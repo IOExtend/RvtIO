@@ -1158,6 +1158,15 @@ missing geometry in most places:
   path or from overlapping fills, not from the railing's line style. Instrumenting the draw call of these bar
   strokes is the next step; the native PDF and the two DXF exports are kept as ground truth outside the repo.
 
+- The draw-path instrumentation contradicts the "fragmented bars" reading. Every railing bar in `content.Edges`
+  reaches `visibleEdges` and is drawn as a full segment: two halves per bar at x 7076..9912 and 10212..13050
+  (lengths 2836 and 2838) at width 0.10 mm, 51 strokes in total, with no mask clipping (`DetailBreaks` count 0)
+  and no styled dash. The earlier 12-run "dashes" were measured at page y 443.5 pt, which is not where those
+  strokes land: the logged page coordinates put the y 2800..3600 bars at 465-474 mm from the page bottom
+  (331-390 mm across), while the native print's eight bars sit at a different page row. The comparison must first
+  reconcile the viewport placement (the South content origin and any crop offset) before any bar is called
+  missing; the current evidence is that the bars are drawn whole.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
