@@ -1217,6 +1217,14 @@ missing geometry in most places:
   group's placement helper/anchor, so it cannot tell that Revit places only `800329` and `800350`. The next step
   is decoding the `ElementGroupType.m_placementHelper`/anchor, not touching the renderer yet.
 
+- The group type does not name the exemplar. `ElementGroupType` `800214` (class 1333) reads
+  `m_definingGroupInstId=800337` and `m_placementHelper=0`; the `ElementGroup` blocks `800330` and `800351`
+  (class 1322) carry no placement helper and an empty `m_gInstRefIds` vector, only geometry (geomSteps, geomTable,
+  cellList, pRefFaces). The exemplar link is therefore not in the group type or the group block; it must be the
+  member association records (`ElementGroupAssociation`, class 1328), which the reader does not decode for these
+  elements. No renderer change until that link is read; the two visible exemplars 800329/800350 cannot be derived
+  from the fields at hand.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
