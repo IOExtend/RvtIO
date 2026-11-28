@@ -1175,6 +1175,13 @@ missing geometry in most places:
   they are lost over the shaded glass at the scorer's 100 dpi, the same thin-stroke limit documented for A105.
   Fixing it means matching the reference's stroke weight over shaded faces, not another hidden-line rule.
 
+- A dedicated railing pen does not pass either. Drawing railing, baluster, railing-rail and top-rail edges with a
+  fixed 0.18 mm pen instead of the 0.10 mm projection pen raises recall to A103 96.3 %, A104 97.1 % and A105
+  93.1 %, but precision falls to 92.9/89.9/92.6 (tone 3.0/2.9/3.1): the heavier strokes ink strokes the
+  reference raster does not resolve at 100 dpi, exactly as the global 1.1x pen sweep did. Reverted. The lower
+  balcony bars are present, thin and light over the shaded pane; making them heavier moves both scores in
+  opposite directions, so the acceptance rule rejects it.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
