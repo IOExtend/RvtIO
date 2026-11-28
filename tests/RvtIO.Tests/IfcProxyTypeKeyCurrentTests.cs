@@ -81,7 +81,7 @@ public class IfcProxyTypeKeyCurrentTests
     }
 
     [Fact]
-    public void MappedTransportElements_AreKeyedByTheirSymbolsAndOwnGeometryAsProxiesAre()
+    public void TransportElements_AreKeyedByTheirSymbolsAndOwnGeometryAsProxiesAre()
     {
         static int Types(Dictionary<int, Element> elements) =>
             Regex.Matches(Write(elements, currentProfile: true, "IFCTRANSPORTELEMENT"), "=IFCTRANSPORTELEMENTTYPE\\(").Count;
@@ -95,6 +95,9 @@ public class IfcProxyTypeKeyCurrentTests
         elements[2].Geometry!.ExactMappedInstances = [new GeoInstance { SymbolId = 602 }];
         elements[602] = new() { Id = 602, Name = "Other symbol", Geometry = new GeometryData() };
         Assert.Equal(2, Types(elements));
+        // no GInstance: compared with the type element
+        Assert.Equal(2, Types(Elements(mapped: false, (7, 15, 3), (7, 15, 2))));
+        Assert.Equal(1, Types(Elements(mapped: false, (7, 15, 2), (7, 15, 2))));
     }
 
     /// <summary>Two proxies of one type element 500; with <paramref name="mapped"/> each has a GInstance of symbol 601.

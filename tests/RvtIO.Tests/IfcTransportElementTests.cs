@@ -182,9 +182,12 @@ public class IfcTransportElementTests
     public void VerticalCirculation_ReferenceIsTheExplicitParameterOrTheTypeName(string? explicitReference, string expected)
     {
         var type = TypeSymbol(200, "Passenger Lift", "Lift Family");
+        type.ValidatedIfcTypeObjectName = "Lift Family:Passenger Lift";
         if (explicitReference != null) type.Parameters = [TextParameter(500, "Reference", explicitReference)];
+        // A name of its own: otherwise the element name already equals the type name.
+        var lift = TransportInstance(101, 200, "Lift 1", "Lift Family");
 
-        string ifc = Export(Document(type, TransportInstance(101, 200, "Passenger Lift", "Lift Family")));
+        string ifc = Export(Document(type, lift));
 
         var common = Regex.Matches(ifc, @"=IFCPROPERTYSET\([^,]+,[^,]+,'Pset_TransportElementCommon',[^,]*,\((#\d+)\)\);");
         Assert.NotEmpty(common);
