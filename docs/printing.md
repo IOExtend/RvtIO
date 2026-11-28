@@ -1129,6 +1129,15 @@ missing geometry in most places:
   shadow edge), not exported linework. The next lead is the study's terrain crease edges (dihedral angle) in
   `ShadedViewport`, not another element scan.
 
+- Generic terrain crease edges do not reproduce the A101 meander. Building the topography edge map in view
+  959071 gives 2397 shared edges and 8160 adjacent face pairs; the dihedral distribution is dominated by smooth
+  facets (5114 pairs at cosine 0.9-1.0, 2586 at 1.0) with a small sharp tail (169 pairs below 0.5). Drawing those
+  169 creases (194 projected segments) into the surface edge ink leaves A101 unchanged because the sun-path dome
+  paints 75 % yellow over the model and lifts a 0.1-0.3 mm black line to about grey 191, above the ink threshold;
+  drawing them as vector lines after the image gives A101 94.6/93.1 (+0.1 recall, -0.1 precision), so the rule
+  rejects it. Reverted. The meander is a specific bold fold of the study, not the set of all sharp creases;
+  reproducing it needs a depth-tested, dome-aware edge pass, not another threshold.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
