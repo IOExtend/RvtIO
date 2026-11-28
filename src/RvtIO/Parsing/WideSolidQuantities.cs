@@ -185,8 +185,9 @@ internal sealed class WideSolidQuantities
         double area = 0;
         foreach (var face in source.Faces)
         {
+            double up = face.FileNormalZ ?? face.XVector[2];
             if (!face.PlaneSurface || (planarMass ? Math.Abs(face.XVector[2]) <= 1e-9
-                : (bottom ? -face.XVector[2] : face.XVector[2]) < 1 - 1e-9)) continue;
+                : (bottom ? -up : up) < 1 - 1e-9)) continue;
             area += PlanarArea(face, measured);
             if (!double.IsFinite(area)) return null;
         }

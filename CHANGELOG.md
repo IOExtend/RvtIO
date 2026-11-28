@@ -34,6 +34,10 @@ API between minor releases.
 
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
   the peak memory of reading a scene from a file of Revit 2022 or of an unknown release. The scene is unchanged.
+- The current IFC profile writes elements of the Vertical Circulation category as `IfcTransportElement` with an
+  `IfcTransportElementType` and `Pset_TransportElementCommon` instead of `IfcBuildingElementProxy`. Their body, ports
+  and `FireRating` are written as before. Elements of the category with fewer than four stored faces or without a type
+  are no longer skipped for want of an IFC class. The legacy profile is unchanged.
 - Reading reuses local family symbol geometry, builds independent elements in parallel, and reduces parameter and geometry
   allocations during decoding and post-processing. Compact JSON prepares properties in bounded batches and writes them
   in element ID order.
@@ -45,10 +49,20 @@ API between minor releases.
 ### Fixed
 
 - IFC export preserves the base of a level-constrained wall whose location line already includes its base offset when its decoded body confirms the base and top. The current profile preserves separately closed sections of a straight wall across a full-height gap.
+- A family instance whose body was cut no longer gets a second copy of its solid from the type: the edges left over from
+  the surface before the cut are ignored on curved faces. In the current IFC profile, the `NetVolume` of a slab that is
+  not a stair part and has an open polygon shell now comes from the surface integrals of its solid nodes when every node
+  has them. A computed horizontal host area tells which side a planar face is on from the flags of the face in the file,
+  where they are read, because the outline of the face can be traced either way round.
 - Nest fixed MEP ports under their host with `IfcRelNests` in IFC4 and write directed port links from source to sink.
 - Avoid overflow when triangulating trimmed faces with 46,341 or more vertices after bridging.
+- A wall with no straight or arc location line, no faces or solids of its own and only a symbol placement that could not
+  be used no longer gets a solid computed from its bounding box: its `Geometry.Solids` stays empty and neither IFC
+  profile writes it, as its mesh already reports no geometry.
 - Read `Global` and `Formats` streams whose last page has exactly the length of a full page and holds no segment marker at the segment position.
 - Use the saved section plane in model millimetres to clip PDF geometry and place detail windows.
+- A closed solid with a trimmed ruled face now gets its volume and area from its surfaces in ordinary element reading,
+  so the current IFC profile no longer takes the `NetVolume` of a pile with such a solid from its tessellated faces.
 
 ## [0.6.3] - 2026-11-20
 
