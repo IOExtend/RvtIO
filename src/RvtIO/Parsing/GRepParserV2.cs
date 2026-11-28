@@ -3420,6 +3420,8 @@ internal static partial class GRepParserV2
                     FirstSourceLoop = loopRings?[0],
                     SourceLoops = loopRings ?? spaceSourceLoops,
                     PlaneSurface = surf.Kind == SurfKind.Plane,
+                    FileNormalZ = surf.Kind == SurfKind.Plane && c.FaceFlagsV9.ContainsKey(kv.Key)
+                        ? MeshCross(surf.X, surf.Y)[2] * (MeshFlipped(c, kv.Key, surf) ? -1 : 1) : null,
                 });
         }
 

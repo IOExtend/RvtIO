@@ -174,6 +174,10 @@ internal record GRepFace
     /// surface.</summary>
     public bool PlaneSurface { get; init; }
 
+    /// <summary>The z of the unit normal of a planar face as the file orients it (the surface normal, turned by the flags of
+    /// the face); null when the flags were not read. XVector follows the winding of the ring, which can run either way.</summary>
+    public double? FileNormalZ { get; init; }
+
     /// <summary>Serialized frame axes of the planar surface this face lies on (the plane's u/v directions).</summary>
     public double[]? PlaneX { get; init; }
     public double[]? PlaneY { get; init; }
