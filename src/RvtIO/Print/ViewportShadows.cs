@@ -33,9 +33,7 @@ internal sealed class ViewportShadows
         _right = horizontal > 0 ? (-y / horizontal, x / horizontal, 0) : (1, 0, 0);
         _up = (-_direction.Z * _right.Y, _direction.Z * _right.X,
             _direction.X * _right.Y - _direction.Y * _right.X);
-        // Empirical calibration on one sample file, not a derived constant: the divisor 60 was chosen because it
-        // scored best on the reference solar study. Treat it as a parameter, not as Revit's rule.
-        _shade = 1 - intensity / 60d;
+        _shade = 1 - intensity / 100d;
         if (groundElevation is double elevation && double.IsFinite(elevation) && _direction.Z > 0
             && Math.Abs(camera.Look[2]) > 1e-8)
             _ground = elevation - camera.OriginZ;
