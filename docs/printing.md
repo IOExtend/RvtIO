@@ -1237,16 +1237,34 @@ residual is not missing geometry in most places:
   group rule.
 
 - Crop-bounded occlusion does bring the A103 panels back; the earlier "no change" was the broken thin-line
-  scorer. With the crop clipping the section faces before `OccludeEdges`, exact planar depth for the equipment
-  faces, the transparent-face branch and the group/template/symbol copies skipped in cut views, the in-crop panel
-  edges run 148 -> 44 -> 43 -> 28 and the frame appears in the 1200 dpi crop. The surviving edges match the
-  native DXF coordinates (for example `(-13581.6,1028.7)-(-12296.5,1028.7)` and
-  `(-12283.2,1030.4)-(-12870.3,858.4)`), and their owners are `800329`/`800350`. The corrected scorer gives A103
-  95.90/93.48 -> 96.03/93.32, A104 96.26/95.55 -> 96.28/95.48 and A105 92.55/93.59 -> 92.72/93.59; the panel
-  block 39.26/100 -> 50.37/100 on 405 reference thin-line pixels. The small precision loss is the added frame
-  drawn darker than the reference's antialiased raster, so under the standing recall-without-precision-loss rule
-  the change is a candidate, not committed. Keeping all 43 pre-consolidation equipment edges instead of 28 drops
-  A103 recall to 95.67, so the merge is still doing useful work.
+  scorer. The frame appears in the 1200 dpi crop and the surviving 28 edges match the native DXF coordinates
+  (for example `(-13581.6,1028.7)-(-12296.5,1028.7)` and `(-12283.2,1030.4)-(-12870.3,858.4)`), with owners
+  `800329`/`800350`. The panel block moves 39.26/100 -> 50.37/100 on 405 reference thin-line pixels. It needs
+  three things together: the equipment group containers skipped in cut views, exact planar depth plus the
+  transparent-face branch on the equipment faces, and a crop-bounded merge. The ablation on the corrected scorer
+  (A103/A104/A105):
+
+  | Variant | A103 | A104 | A105 | panel |
+  |---|---|---|---|---|
+  | baseline | 95.90/93.48 | 96.26/95.55 | 92.55/93.59 | 39.26/100 |
+  | group skip only | 95.94/93.49 | 96.21/95.48 | 92.56/93.59 | 39.26 |
+  | face crop only | 95.92/93.36 | 96.01/95.55 | 92.47/93.58 | 39.26 |
+  | plane + transparency only | 96.03/93.48* | 96.27/95.55 | 92.56/93.59 | 39.26 |
+  | face crop + plane + group skip | 96.03/93.32 | 96.28/95.48 | 92.72/93.59 | 50.37 |
+  | group skip + equipment merge clip | 96.03/93.43 | 96.21/95.48 | 92.56/93.59 | 50.37 |
+
+  The star marks a run whose vector drawings are identical to the baseline (299 531 segments, zero added or
+  removed): the 0.13 point recall difference is rasterizer run noise, so the plane/transparency pair alone is a
+  no-op on this view. The best candidate (group skip + equipment merge clip) keeps the panel and gives A103
+  +0.13 recall for -0.05 precision, but A104 still loses 0.05 recall and 0.07 precision; no combination in the
+  table meets recall-up-without-precision-loss. Keeping all 43 pre-consolidation equipment edges instead of 28
+  drops A103 recall to 95.67, so the merge is doing useful work. Not committed; the remaining cost is group
+  members that the reference hides through geometry the current HLR does not resolve.
+
+- The raster scorer has run-to-run noise of about 0.01-0.02 points: two prints of the same build differ in line
+  ink by a few pixels because overlapping strokes are emitted in a different order. A score change of that size
+  is not evidence of a content change; compare `get_drawings()` segments or the 1200 dpi crops before attributing
+  one.
 
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
