@@ -1200,6 +1200,16 @@ missing geometry in most places:
   instances belong to the A103 viewport and why the other members do not export; the transform arithmetic is
   not the blocker.
 
+- The instance selection is group visibility. A native `FilteredElementCollector(doc, view.Id)` over the thirteen
+  `Sunmodule` instances finds all of them present and none explicitly hidden, but only `800329` and `800350` are
+  visible in view 247014; the others report `visible=false` with `IsHidden=false` - they are non-exemplar members
+  of their groups (`800325` group `800326`, `800340` group `800341`, `778316` group `800213`, ...). Our final
+  panel edges are owned by exactly those non-visible members; the two visible instances (`800329` at x
+  -48.6..-40.3 ft = -14820..-12280 mm, `800350` at -51.5..-43.2 ft) never appear in our edge set. The mismatch is
+  therefore group exemplar selection: Revit draws the exemplar of each placed group and our renderer draws the
+  other members. Deriving the rule requires decoding group placement and exemplar choice, not more geometry or
+  transforms.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
