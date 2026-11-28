@@ -807,10 +807,12 @@ a partial layer. A rule accepted on that score alone is measuring an export arti
 the horizontal-edge, buried-work and railing-diagonal removals were reverted for exactly that reason. Judging
 those pages needs a raster-aware comparison (or a vector-only export of the reference).
 
-**Raster score and residual attribution.** Rendering both PDFs at 100 dpi and scoring thin strokes with a 2 px
-match radius gives, page by page (A001, A101–A105): recall 98.6, 94.2, 94.0, 95.8, 96.3, 92.6% and precision
-99.1, 93.2, 96.9, 93.4, 95.6, 93.6%; tone correlation 0.96–1.00 over the inked blocks. The residual is not
-missing geometry in most places:
+**Raster score and residual attribution.** The scorer is `tools/parity/score.py`: render both PDFs at 100 dpi,
+take ink below 140, keep the thin line ink `ink & ~erosion(ink, 3x3)` and match it with a 5x5 square. On the same
+print it gives, page by page (A001, A101–A105): recall 98.65, 94.49, 94.10, 95.90, 96.27, 92.55% and precision
+99.05, 93.22, 96.84, 93.48, 95.55, 93.59%; tone correlation 0.96–1.00 over the inked blocks. `--self-check`
+erases our thin lines and fails unless recall falls, so the metric cannot pass by ignoring thin strokes. The
+residual is not missing geometry in most places:
 
 - A105 scores 97.6/97.7% at 200 dpi and 98.8/99.7% at 300 dpi. Its largest gaps at the 100 dpi grid are thin
   lines that alias between pixel centres when our vector output is resampled, while the reference keeps them in
@@ -1234,28 +1236,25 @@ missing geometry in most places:
   was an artifact of this one crop and does not select the exemplar. The decoder must clip at the crop, not at a
   group rule.
 
-- Crop-bounded occlusion is correct but does not close the A103 panel block. Clipping the section's faces to the
-  view crop before `OccludeEdges` removes the out-of-crop array members that otherwise cover `800329`/`800350`
-  (the same members Revit's crop removes), yet 1545 panel edges after dedupe become 27 after occlusion and 4 after
-  the merge, all inside the crop: the visible panel's own near face covers its far rails, and the reference's
-  cell appearance is its frame carried through a translucent panel, not a set of hidden-line edges. Giving the
-  equipment faces exact planar depth and transparent-face handling did not change the outcome. The 100 dpi score
-  stays within 0.01 point (full A103 recall 96.705% baseline, 96.696-96.703% with the clipping; panel block
-  40.70% on 172 reference line pixels either way), and the block is 0.08% of the page's line ink, so a perfect
-  panel would move page recall by less than 0.1 point. Not committed; the panel lead is closed as immaterial
-  rather than as a renderer defect.
+- Crop-bounded occlusion does bring the A103 panels back; the earlier "no change" was the broken thin-line
+  scorer. With the crop clipping the section faces before `OccludeEdges`, exact planar depth for the equipment
+  faces, the transparent-face branch and the group/template/symbol copies skipped in cut views, the in-crop panel
+  edges run 148 -> 44 -> 43 -> 28 and the frame appears in the 1200 dpi crop. The surviving edges match the
+  native DXF coordinates (for example `(-13581.6,1028.7)-(-12296.5,1028.7)` and
+  `(-12283.2,1030.4)-(-12870.3,858.4)`), and their owners are `800329`/`800350`. The corrected scorer gives A103
+  95.90/93.48 -> 96.03/93.32, A104 96.26/95.55 -> 96.28/95.48 and A105 92.55/93.59 -> 92.72/93.59; the panel
+  block 39.26/100 -> 50.37/100 on 405 reference thin-line pixels. The small precision loss is the added frame
+  drawn darker than the reference's antialiased raster, so under the standing recall-without-precision-loss rule
+  the change is a candidate, not committed. Keeping all 43 pre-consolidation equipment edges instead of 28 drops
+  A103 recall to 95.67, so the merge is still doing useful work.
 
-- Moving the A102 stair mask from the last nose below the cut to the cut plane loses recall. The reference's blue
-  room fill seems to end one tread above our mask, but interpolating the cut line between the two noses
-  (`PlanPrinter.Stairs`, cut elevation fraction) gives A102 recall 97.63% -> 97.46% with precision unchanged at
-  99.18% on the 100 dpi metric. The stored tread line is the one the reference inks; reverted.
+- Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
+  scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
 
-- The remaining A102/A104/A105 gaps are stroke width, not geometry. Side-by-side 600 dpi crops of the A105 stair
-  section (x 648 pt, y 705-835) and the A104 wall detail (x 705 pt, y 849-993) show the same lines at the same
-  places; the reference's raster strokes are two dark pixels wide at 100 dpi and ours are one antialiased pixel.
-  The reference A103/A104/A105 drawings travel as a 321 dpi raster, and the 100 dpi grid already collapses that
-  difference to a few percent; the counts above (reference 90-122 ink pixels against our 25-57 in those blocks)
-  are width, not missing linework. No renderer change follows from them.
+- The sampled A104/A105 residual bands are stroke width, not geometry. Side-by-side 600 dpi crops of the A105
+  stair section (x 648 pt, y 705-835) and the A104 wall detail (x 705 pt, y 849-993) show the same lines at the
+  same places; the reference's raster strokes are two dark pixels wide at 100 dpi and ours are one antialiased
+  pixel. This covers those bands only; other blocks were not re-attributed after the scorer fix.
 
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
