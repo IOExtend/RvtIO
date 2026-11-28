@@ -1190,6 +1190,16 @@ missing geometry in most places:
   requires expanding the group blocks and applying their transforms; comparing the top-level block extents was
   comparing a single panel with the whole array. The next step is that flattening, not another renderer change.
 
+- Flattening the DXF closes that step with a negative result: the view exports exactly two panel INSERTs
+  (`800329`, `800350`), whose blocks flatten to the 45 lines (bbox x -13581.6..-12271.2, y 424.5..1030.4), and no
+  top-level group INSERTs `800330`/`800331` exist in the entity list. Our final panel edges are 26 strokes at
+  x -20782..-14463, y 607..1137, owned by other array members (`800325`, `800280`, `800340`, `800342`, `800381`,
+  `778316`). The two sets do not overlap in x and differ in width (1.3 m against 6.3 m), so the renderer is not
+  drawing the same panel instances the reference viewport shows: we print an array outline from the member
+  elements, while Revit prints two panel symbols. Matching one-to-one first requires establishing which panel
+  instances belong to the A103 viewport and why the other members do not export; the transform arithmetic is
+  not the blocker.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
