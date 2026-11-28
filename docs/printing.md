@@ -1225,15 +1225,37 @@ missing geometry in most places:
   elements. No renderer change until that link is read; the two visible exemplars 800329/800350 cannot be derived
   from the fields at hand.
 
-- The groups are nested, and the exemplar is a member of the first nested group. Membership decoded from the
-  elements themselves: `800329` belongs to `800330`, which belongs to `800331`; `800325` belongs to `800326`,
-  which also belongs to `800331`; `800350` belongs to `800351`, which belongs to `800352`; `800341` belongs to
-  `800352`. Revit's view collector marks `800329` and `800350` visible - the member of the sub-group that comes
-  first in the placed top group - while their siblings in the same top group (`800325`, `800341`) are not. The
-  member order is not in the decoded fields (`m_gInstRefIds` is empty and `m_memberIndexToTagMap`, a vector of
-  index/tag pairs, is not read). The next step is decoding that map to name the exemplar, after which the
-  elevation stepper can skip the non-exemplar members. The two visible exemplars are not derivable from geometry
-  or group ids alone.
+- Retracted: the A103 panels are selected by the view crop, not by group exemplar order. The collector's visible
+  set (`800329`, `800350`) is exactly the set of members whose bounding box intersects the crop rectangle of view
+  `247014`: the crop spans x -44.559..71.917 ft in the view plane, `800329` spans x -46.618..-40.257 ft and
+  `800350` spans -49.580..-43.218 ft, while every other member ends left of -44.559 ft. The native DXF confirms
+  the same edge: its 45 panel lines start at x -13581.6 mm (-44.559 ft), the crop's left edge. The nested-group
+  membership decoded earlier is correct as a description of the model, but the "first sub-group member" reading
+  was an artifact of this one crop and does not select the exemplar. The decoder must clip at the crop, not at a
+  group rule.
+
+- Crop-bounded occlusion is correct but does not close the A103 panel block. Clipping the section's faces to the
+  view crop before `OccludeEdges` removes the out-of-crop array members that otherwise cover `800329`/`800350`
+  (the same members Revit's crop removes), yet 1545 panel edges after dedupe become 27 after occlusion and 4 after
+  the merge, all inside the crop: the visible panel's own near face covers its far rails, and the reference's
+  cell appearance is its frame carried through a translucent panel, not a set of hidden-line edges. Giving the
+  equipment faces exact planar depth and transparent-face handling did not change the outcome. The 100 dpi score
+  stays within 0.01 point (full A103 recall 96.705% baseline, 96.696-96.703% with the clipping; panel block
+  40.70% on 172 reference line pixels either way), and the block is 0.08% of the page's line ink, so a perfect
+  panel would move page recall by less than 0.1 point. Not committed; the panel lead is closed as immaterial
+  rather than as a renderer defect.
+
+- Moving the A102 stair mask from the last nose below the cut to the cut plane loses recall. The reference's blue
+  room fill seems to end one tread above our mask, but interpolating the cut line between the two noses
+  (`PlanPrinter.Stairs`, cut elevation fraction) gives A102 recall 97.63% -> 97.46% with precision unchanged at
+  99.18% on the 100 dpi metric. The stored tread line is the one the reference inks; reverted.
+
+- The remaining A102/A104/A105 gaps are stroke width, not geometry. Side-by-side 600 dpi crops of the A105 stair
+  section (x 648 pt, y 705-835) and the A104 wall detail (x 705 pt, y 849-993) show the same lines at the same
+  places; the reference's raster strokes are two dark pixels wide at 100 dpi and ours are one antialiased pixel.
+  The reference A103/A104/A105 drawings travel as a 321 dpi raster, and the 100 dpi grid already collapses that
+  difference to a few percent; the counts above (reference 90-122 ink pixels against our 25-57 in those blocks)
+  are width, not missing linework. No renderer change follows from them.
 
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
