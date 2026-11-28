@@ -49,6 +49,10 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export with Revit parameters grouped (`--ifc-revit-parameter-groups`) no longer writes several properties of one
+  name in a property set. Entries of one name and value are merged into one property; if only one is left, it keeps the
+  plain name. If values differ, each remaining property gets ` [parameter id]` appended, then ` #2`, ` #3`, … if that
+  name is still taken.
 - IFC export preserves the base of a level-constrained wall whose location line already includes its base offset when its decoded body confirms the base and top. The current profile preserves separately closed sections of a straight wall across a full-height gap.
 - A family instance whose body was cut no longer gets a second copy of its solid from the type: the edges left over from
   the surface before the cut are ignored on curved faces. In the current IFC profile, the `NetVolume` of a slab that is
