@@ -1210,6 +1210,13 @@ missing geometry in most places:
   other members. Deriving the rule requires decoding group placement and exemplar choice, not more geometry or
   transforms.
 
+- The section path never applies the group filter. For view 247014 the view plane is at -2182 and `cut=True`, so
+  `groupedEquipment` (which requires `!cut`) is false for all fourteen ElectricalEquipment elements; every group
+  member, the template `800336` and the symbol `776839` enter the face pipeline with 667 faces each, and HLR then
+  keeps whichever copy projects in front. The reader has `SerializedGroupId` and `IsGroupTemplate` but not the
+  group's placement helper/anchor, so it cannot tell that Revit places only `800329` and `800350`. The next step
+  is decoding the `ElementGroupType.m_placementHelper`/anchor, not touching the renderer yet.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
