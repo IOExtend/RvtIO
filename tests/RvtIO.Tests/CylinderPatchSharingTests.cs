@@ -20,9 +20,9 @@ public class CylinderPatchSharingTests
         var first = GRepParserV2.CylindricalPatchFace(surface, cylinder, FirstQuad, [1, 1, 0]);
         var second = GRepParserV2.CylindricalPatchFace(surface, cylinder, SecondQuad, [-1, 1, 0]);
 
-        Assert.Equal([5.0, 6, 7], first.AnalyticCylinderOrigin);
-        Assert.Equal([0.0, 0, 1], first.AnalyticCylinderAxis);
-        Assert.Equal([1.0, 0, 0], first.AnalyticCylinderReferenceDirection);
+        Assert.Equal([5.0, 6, 7], first.AnalyticCylinderOrigin!);
+        Assert.Equal([0.0, 0, 1], first.AnalyticCylinderAxis!);
+        Assert.Equal([1.0, 0, 0], first.AnalyticCylinderReferenceDirection!);
         Assert.Equal(1, first.AnalyticCylinderRadius);
         Assert.Same(first.AnalyticCylinderOrigin, second.AnalyticCylinderOrigin);
         Assert.Same(first.AnalyticCylinderAxis, second.AnalyticCylinderAxis);
