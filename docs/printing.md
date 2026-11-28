@@ -1147,6 +1147,17 @@ missing geometry in most places:
   that clip. The DXF cannot show which bar spans the print keeps because the railing is a block reference; the
   masked result exists only in the raster.
 
+- A native Revit PDF of the A103 sheet pins the railing deficit to the draw stage. Exporting the sheet with
+  `PDFExportOptions` and then hiding `566588` and re-exporting shows the railing band at x 938-1108 pt, y 428-466.
+  Sampling a column at x ~1000 pt finds 14 dark bands in Revit's print, including eight evenly spaced bars at
+  y 432.8, 435.7, 438.6, 441.4, 444.2, 447.1, 449.9 and 452.8 pt, while our print shows only six bands and just
+  one bar line at 444.1. The stage trace for the same view (247014's sibling, South 98984) has the bars in the
+  edge set: 26 horizontal railing edges survive occlusion and 23 reach the content (y 2800..3600 in 100 mm steps),
+  so collection and hidden-line removal keep them. A dash audit shows no railing edge uses a styled dash - the
+  only `ViewLineStyleId` dashes are windows (`198349`) and doors (`2028`) - so the fragments come from the draw
+  path or from overlapping fills, not from the railing's line style. Instrumenting the draw call of these bar
+  strokes is the next step; the native PDF and the two DXF exports are kept as ground truth outside the repo.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
