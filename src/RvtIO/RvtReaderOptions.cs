@@ -48,8 +48,9 @@ public class RvtReaderOptions
     /// <summary>Release the decompressed partition streams before the element model is built instead of keeping them to the end of
     /// the read, so that the model is built with less memory in use. For a caller that keeps only the result of the read, such as a
     /// document opened with <see cref="RvtDocument.Open"/>; the model that is read is the same. It applies to a file read in the
-    /// layout the reader ships (a file of Revit 2022 or of an unknown release): a file that is read by its own class schema keeps
-    /// its streams as without the option, also when <see cref="R22Layout"/> rewrites them. Off by default.</summary>
+    /// layout the reader ships (a file of Revit 2022 or of an unknown release) and to a file that <see cref="R22Layout"/> rewrote
+    /// into that layout. A file that is read by its own class schema without the rewrite keeps its streams as without the option,
+    /// and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them. Off by default.</summary>
     public bool ReleasePartitions { get; set; }
 
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>

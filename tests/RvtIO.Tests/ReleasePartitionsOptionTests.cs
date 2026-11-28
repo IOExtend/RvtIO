@@ -61,6 +61,102 @@ public class ReleasePartitionsOptionTests
     public void Test2022_SceneIsTheSameAsFromADocumentThatKeptItsPartitions() =>
         Assert.NotEmpty(AssertSameScene(TestFiles.Find("Test_2022.rvt")).Elements);
 
+    [Fact]
+    public void OptionReleasesThePartitionsOfAFileRewrittenIntoTheRevit2022Layout()
+    {
+        string path = WideModel();
+        try
+        {
+            var keeping = new RvtFileReader(new RvtReaderOptions { R22Layout = true });
+            keeping.Read(path);
+            var releasing = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true });
+            releasing.Read(path);
+
+            Assert.True(releasing.LastParsingState!.R22View);
+            Assert.NotEmpty(keeping.LastParsingState!.Chunks);
+            Assert.NotNull(keeping.LastParsingState.FramedPartitions);
+            Assert.Empty(releasing.LastParsingState.Chunks);
+            Assert.Null(releasing.LastParsingState.FramedPartitions);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>Without the rewrite the values read from the file's own frames still need them.</summary>
+    [Fact]
+    public void FileReadByItsOwnSchemaWithoutTheRewriteKeepsItsPartitions()
+    {
+        string path = WideModel();
+        try
+        {
+            var reader = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true });
+            reader.Read(path);
+
+            Assert.NotNull(reader.LastParsingState!.WideSchema);
+            Assert.False(reader.LastParsingState.R22View);
+            Assert.NotEmpty(reader.LastParsingState.Chunks);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>The wide model that <see cref="RvtReaderOptions.PreserveWideLayout"/> keeps shares the original streams with the read.</summary>
+    [Fact]
+    public void PreservedWideModelKeepsThePartitions()
+    {
+        string path = WideModel();
+        try
+        {
+            var reader = new RvtFileReader(new RvtReaderOptions { R22Layout = true, PreserveWideLayout = true, ReleasePartitions = true });
+            reader.Read(path);
+
+            Assert.NotNull(reader.WideModel);
+            Assert.True(reader.LastParsingState!.R22View);
+            Assert.NotEmpty(reader.LastParsingState.Chunks);
+            Assert.NotEmpty(reader.WideState!.FramedPartitions!);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void RewrittenFile_ElementsParametersGeometryAndLocationAreTheSameWithTheOption()
+    {
+        string path = WideModel();
+        try
+        {
+            var kept = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(path);
+            var released = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true }).Read(path);
+
+            Assert.NotEmpty(kept.Elements);
+            Assert.Equal(Describe(kept), Describe(released));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void RewrittenFile_SceneIsTheSameAsFromADocumentThatKeptItsPartitions()
+    {
+        string path = WideModel();
+        try { AssertSameScene(path); }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>A real file that is read by its own class schema and rewritten into the Revit 2022 layout for the scene.</summary>
+    [SkippableFact]
+    public void Test2025_SceneIsTheSameAsFromADocumentThatKeptItsPartitions() =>
+        Assert.NotEmpty(AssertSameScene(TestFiles.Find("Test_2025.rvt")).Elements);
+
+    /// <summary>Every element of a real rewritten file with all its parameters and its geometry; the scene carries only a part of them.</summary>
+    [SkippableFact]
+    public void Test2025_ElementsParametersGeometryAndLocationAreTheSameWithTheOption()
+    {
+        string path = TestFiles.Find("Test_2025.rvt");
+        var kept = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(path);
+        var released = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true }).Read(path);
+
+        Assert.Contains(kept.Elements, element => element.Geometry != null);
+        Assert.Contains(kept.Elements, element => element.Parameters.Count > 0);
+        Assert.Equal(Describe(kept), Describe(released));
+    }
+
     /// <summary>Compares the scene of <see cref="RvtSceneReader.Read(string, RvtSceneOptions?)"/>, which releases the partitions, with the
     /// scene mapped from a document that was opened with the same options except the release.</summary>
     private static SceneDocument AssertSameScene(string path)
@@ -78,6 +174,14 @@ public class ReleasePartitionsOptionTests
     {
         string path = TestFiles.Scratch($"release-partitions-{Guid.NewGuid():N}.rvt");
         SpatialPhaseTests.WriteSyntheticNativeR22ModelWithPhaseZero(path);
+        return path;
+    }
+
+    /// <summary>A synthetic project that the reader reads by its own class schema and can rewrite into the Revit 2022 layout.</summary>
+    private static string WideModel()
+    {
+        string path = TestFiles.Scratch($"release-partitions-wide-{Guid.NewGuid():N}.rvt");
+        WideElementRecordsTests.WriteWideProject(path);
         return path;
     }
 
