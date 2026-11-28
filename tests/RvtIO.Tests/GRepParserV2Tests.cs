@@ -1034,6 +1034,38 @@ public class GRepParserV2Tests
     [Fact]
     public void CurvedFaceWithCompleteLoops_IgnoresDetachedPreCutEdgesBesideMappedInstance()
     {
+        var parsed = ParseCutCylinderBesideMappedInstance();
+
+        Assert.Empty(parsed.Instances);
+        Assert.NotNull(parsed.NodeMeasures);
+        var measure = Assert.Single(parsed.NodeMeasures);
+        Assert.Equal(2, measure.Node);
+        Assert.InRange(measure.Volume, 6.2, 6.3);
+        var meshNode = Assert.Single(parsed.MeshNodes!);
+        Assert.NotNull(meshNode.SourceMeasures);
+    }
+
+    // The two caps wind opposite ways here, whatever the flags say; the flags alone decide which one faces down.
+    [Theory]
+    [InlineData(0u, 0u, 3, 7)]   // as the surfaces are laid: face 10 faces down, face 11 up
+    [InlineData(2u, 2u, 7, 3)]   // both faces flipped against their surfaces
+    public void HorizontalCapsFaceTheWayTheirFlagsSayWhateverTheirRingsWind(
+        uint flags10, uint flags11, double bottom, double top)
+    {
+        var parsed = ParseCutCylinderBesideMappedInstance(new() { [10] = flags10, [11] = flags11 });
+        // an area of its own marks each cap
+        var marked = parsed with
+        {
+            Faces = parsed.Faces.Select(face => face.SourceFace == 10 ? face with { QuadratureArea = 3 }
+                : face.SourceFace == 11 ? face with { QuadratureArea = 7 } : face).ToList(),
+        };
+
+        Assert.Equal(bottom, WideSolidQuantities.HorizontalArea(marked, bottom: true));
+        Assert.Equal(top, WideSolidQuantities.HorizontalArea(marked, bottom: false));
+    }
+
+    private static GRepData ParseCutCylinderBesideMappedInstance(Dictionary<uint, uint>? faceFlags = null)
+    {
         var parser = typeof(GRepParserV2);
         var curType = parser.GetNestedType("Cur", BindingFlags.NonPublic)!;
         var edgeType = parser.GetNestedType("EdgeRec", BindingFlags.NonPublic)!;
@@ -1189,16 +1221,11 @@ public class GRepParserV2Tests
         instances.Add(Activator.CreateInstance(instType,
             999, new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }, 0)!);
 
-        var build = parser.GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var parsed = Assert.IsType<GRepData>(build.Invoke(null, [cur, false, false, false, false, Enum.ToObject(parser.GetNestedType("BodyMeasure", BindingFlags.NonPublic)!, 0)]));
+        foreach (var (face, flags) in faceFlags ?? [])
+            Get<Dictionary<uint, uint>>("FaceFlagsV9")[face] = flags;
 
-        Assert.Empty(parsed.Instances);
-        Assert.NotNull(parsed.NodeMeasures);
-        var measure = Assert.Single(parsed.NodeMeasures);
-        Assert.Equal(2, measure.Node);
-        Assert.InRange(measure.Volume, 6.2, 6.3);
-        var meshNode = Assert.Single(parsed.MeshNodes!);
-        Assert.NotNull(meshNode.SourceMeasures);
+        var build = parser.GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
+        return Assert.IsType<GRepData>(build.Invoke(null, [cur, false, false, false, false, Enum.ToObject(parser.GetNestedType("BodyMeasure", BindingFlags.NonPublic)!, 0)]));
     }
 
     [Fact]
