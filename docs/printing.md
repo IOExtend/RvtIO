@@ -1182,6 +1182,14 @@ missing geometry in most places:
   balcony bars are present, thin and light over the shaded pane; making them heavier moves both scores in
   opposite directions, so the acceptance rule rejects it.
 
+- The one-to-one panel match needs the nested group blocks flattened first. The final panel edges for view 247014
+  are 26 strokes owned by the array's members (`800325`, `800280`, `800340`, `800342`, `800381`, `778316` and
+  others) at x -20782..-14463, y 607..1137, i.e. one array outline. The native DXF exposes the panels as two
+  INSERTs (`800329`/`800350`) whose blocks are single-panel columns at x -13581..-12271, and the rest of the array
+  is nested inside the model-group INSERTs (`800330`/`800331`). Matching our strokes to the 45 lines therefore
+  requires expanding the group blocks and applying their transforms; comparing the top-level block extents was
+  comparing a single panel with the whole array. The next step is that flattening, not another renderer change.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
