@@ -1167,6 +1167,14 @@ missing geometry in most places:
   reconcile the viewport placement (the South content origin and any crop offset) before any bar is called
   missing; the current evidence is that the bars are drawn whole.
 
+- Reconciled on the page: the upper balcony railing matches Revit row for row (twelve rows at y 340.4-367.3 pt
+  against 340.7-367.7, within 0.3 pt), so the South placement and scale agree there. On the lower balcony Revit
+  has eight evenly spaced bars at 432.8..452.8 pt, while only one of our rows (444.0) crosses 60 % of the width;
+  a 600 dpi crop shows the bars present but thin and light where they cross the shaded pane, and a dark slab band
+  at 463.9-491.5 pt that Revit draws as a thin line. The bars are therefore not missing or misplaced: at 0.10 mm
+  they are lost over the shaded glass at the scorer's 100 dpi, the same thin-stroke limit documented for A105.
+  Fixing it means matching the reference's stroke weight over shaded faces, not another hidden-line rule.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
