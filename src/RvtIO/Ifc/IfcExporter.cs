@@ -66509,9 +66509,14 @@ public partial class IfcExporter
             properties.Add((groupName, paramName, paramDescription, propValue, p.Id));
         }
 
+        // Grouped sets name parameters as Revit's UI does, where two entries that also share a description
+        // and a value cannot be told apart: they are one property.
+        if (RevitParameterGroups && RevitParameterNames == null)
+            properties = properties.DistinctBy(x => (x.Group, x.Name, x.Description, x.Value)).ToList();
+
         // IfcPropertySet requires unique property names, and distinct parameters can share one: in grouped
-        // sets and in the requested naming modes every member of a clash gets its parameter id. The default
-        // flat sets are left as they were.
+        // sets and in the requested naming modes every member of a remaining clash gets its parameter id.
+        // The default flat sets are left as they were.
         var clashes = !RevitParameterGroups && RevitParameterNames == null
             ? null
             : properties.GroupBy(x => (x.Group, x.Name)).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();

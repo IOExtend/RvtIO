@@ -236,12 +236,17 @@ public class IfcExporterQuantityTakeOffPropertySetTests
         // distinct built-ins that the public API gives one name in one group
         beam.Parameters.Add(new Parameter { Id = -1002066, StorageType = StorageType.Double, Value = 10.0 }); // Top Offset
         beam.Parameters.Add(new Parameter { Id = -1001358, StorageType = StorageType.Double, Value = 20.0 }); // Top Offset
+        beam.Parameters.Add(new Parameter { Id = -1002066, StorageType = StorageType.Double, Value = 10.0 }); // the first again
         // one name in two groups lands in two sets, which is no clash
         beam.Parameters.Add(new Parameter { Id = -1002062, StorageType = StorageType.String, Value = "L1" }); // Level, Constraints
         beam.Parameters.Add(new Parameter { Id = -1012014, StorageType = StorageType.String, Value = "L2" }); // Level, Dimensions
         // one ID twice: the ID alone does not tell them apart
         beam.Parameters.Add(new Parameter { Id = -1001203, StorageType = StorageType.String, Value = "A" }); // Mark
         beam.Parameters.Add(new Parameter { Id = -1001203, StorageType = StorageType.String, Value = "B" });
+        // three IDs with one name, two of them with one value: those two are one property under the first ID
+        beam.Parameters.Add(new Parameter { Id = 5001, Definition = new Definition { Name = "Zone" }, StorageType = StorageType.String, Value = "A" });
+        beam.Parameters.Add(new Parameter { Id = 5002, Definition = new Definition { Name = "Zone" }, StorageType = StorageType.String, Value = "A" });
+        beam.Parameters.Add(new Parameter { Id = 5003, Definition = new Definition { Name = "Zone" }, StorageType = StorageType.String, Value = "B" });
         var info = new RevitFileInfo();
         info.Elements.Add(beam);
         string path = TempIfcPath("revit-parameter-name-clash");
@@ -260,9 +265,43 @@ public class IfcExporterQuantityTakeOffPropertySetTests
             Assert.Contains("IFCPROPERTYSINGLEVALUE('Phase Created',", ifc); // unique: stays plain
             Assert.Contains("IFCPROPERTYSINGLEVALUE('Top Offset [-1002066]',$,IFCLENGTHMEASURE(3048.),$)", ifc);
             Assert.Contains("IFCPROPERTYSINGLEVALUE('Top Offset [-1001358]',$,IFCLENGTHMEASURE(6096.),$)", ifc);
+            Assert.Equal(2, Regex.Matches(ifc, @"IFCPROPERTYSINGLEVALUE\('Top Offset").Count); // the repeat adds none
             Assert.Equal(2, Regex.Matches(ifc, @"IFCPROPERTYSINGLEVALUE\('Level',").Count);
             Assert.Contains("IFCPROPERTYSINGLEVALUE('Mark [-1001203]',$,IFCTEXT('A'),$)", ifc);
             Assert.Contains("IFCPROPERTYSINGLEVALUE('Mark [-1001203] #2',$,IFCTEXT('B'),$)", ifc);
+            Assert.Contains("IFCPROPERTYSINGLEVALUE('Zone [5001]',$,IFCLABEL('A'),$)", ifc);
+            Assert.Contains("IFCPROPERTYSINGLEVALUE('Zone [5003]',$,IFCLABEL('B'),$)", ifc);
+            Assert.Equal(2, Regex.Matches(ifc, @"IFCPROPERTYSINGLEVALUE\('Zone").Count);
+        }
+        finally { Cleanup(path); }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void RevitParameterGroups_WritesParametersOfOneNameAndValueOnceUnderThePlainName(IfcSchema schema)
+    {
+        var beam = Beam(id: 290, typeId: 291, name: "BeamType_200x300", centreX: 0);
+        // two built-ins that the public API gives one name in one group, holding one value
+        beam.Parameters.Add(new Parameter { Id = -1002066, StorageType = StorageType.Double, Value = 10.0 }); // Top Offset
+        beam.Parameters.Add(new Parameter { Id = -1001358, StorageType = StorageType.Double, Value = 10.0 }); // Top Offset
+        var info = new RevitFileInfo();
+        info.Elements.Add(beam);
+        string path = TempIfcPath("revit-parameter-name-repeat");
+
+        try
+        {
+            new IfcExporter(includeRevitPropertySets: true)
+            {
+                RevitParameterGroups = true,
+                Profile = IfcProfile.Legacy,
+                Schema = schema,
+            }.Export(info, path);
+            string ifc = File.ReadAllText(path);
+
+            AssertUniquePropertyNamesPerSet(ifc);
+            Assert.Contains("IFCPROPERTYSINGLEVALUE('Top Offset',$,IFCLENGTHMEASURE(3048.),$)", ifc);
+            Assert.Single(Regex.Matches(ifc, @"IFCPROPERTYSINGLEVALUE\('Top Offset"));
         }
         finally { Cleanup(path); }
     }
