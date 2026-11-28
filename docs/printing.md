@@ -1138,6 +1138,15 @@ missing geometry in most places:
   rejects it. Reverted. The meander is a specific bold fold of the study, not the set of all sharp creases;
   reproducing it needs a depth-tested, dome-aware edge pass, not another threshold.
 
+- The A103 South railing exports as a whole symbol, so the DXF gives geometry, not masked visibility. The view
+  holds 20 railing and top-rail elements; hiding `566588` (`SH_1100mm`) removes 6 floor-outline lines and one
+  `A-FLOR-HRAL-OTLN` INSERT whose block `Railing - Railing-566589-South` carries 64 lines: horizontal bar pairs
+  at y 0, +-100, +-200, +-300 and +400 (two profile edges 3.2 units apart) spanning x 7074..13049, plus posts.
+  Other railings are byte-identical in the South export. Disabling the baluster clip in `OccludeEdges` leaves A103
+  unchanged at 95.9/93.5 and costs A104 96.3 -> 95.6 and A105 92.6 -> 91.1, so the A103 railing deficit is not
+  that clip. The DXF cannot show which bar spans the print keeps because the railing is a block reference; the
+  masked result exists only in the raster.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
