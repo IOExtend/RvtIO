@@ -1225,6 +1225,16 @@ missing geometry in most places:
   elements. No renderer change until that link is read; the two visible exemplars 800329/800350 cannot be derived
   from the fields at hand.
 
+- The groups are nested, and the exemplar is a member of the first nested group. Membership decoded from the
+  elements themselves: `800329` belongs to `800330`, which belongs to `800331`; `800325` belongs to `800326`,
+  which also belongs to `800331`; `800350` belongs to `800351`, which belongs to `800352`; `800341` belongs to
+  `800352`. Revit's view collector marks `800329` and `800350` visible - the member of the sub-group that comes
+  first in the placed top group - while their siblings in the same top group (`800325`, `800341`) are not. The
+  member order is not in the decoded fields (`m_gInstRefIds` is empty and `m_memberIndexToTagMap`, a vector of
+  index/tag pairs, is not read). The next step is decoding that map to name the exemplar, after which the
+  elevation stepper can skip the non-exemplar members. The two visible exemplars are not derivable from geometry
+  or group ids alone.
+
 - The frontmost-copy rule for the A103 rails is the sum of parts that were each measured. Selecting the frontmost
   copy is the echo pass already in the code (nearest of the copies that project within a millimetre, A103
   95.9/93.5%). Clipping each rail only by faces in front of that copy gives A103 96.4/92.6%, A104 96.6/93.7%,
