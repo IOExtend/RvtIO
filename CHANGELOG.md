@@ -52,11 +52,17 @@ API between minor releases.
   same faces, when it is first read. The element, its parameters and its bounding box are the same. A consumer that draws
   an instance from its symbol and its placement never reads those faces; one that reads the faces of every element builds
   them twice.
+- `RvtReaderOptions.ShareEqualVertices` (off by default). The vertices of one geometry block that are equal bit for bit are
+  one array, which its faces share, instead of an array for every corner of every face. The coordinates, the faces and
+  their vertex lists are the same. For a consumer that only reads the geometry: writing into a vertex of one face in place
+  then moves it in every face that shares it.
 
 ### Changed
 
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.PlacedFacesOnDemand`: a scene draws
   an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ShareEqualVertices`: a scene reads
+  the vertices and writes none. The scene is unchanged and is read with less memory.
 - The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
   pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
 - With `RvtReaderOptions.ResolveCurrentCopies` (the default), after the stale copies of the records of a framed partition

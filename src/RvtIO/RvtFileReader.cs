@@ -209,6 +209,7 @@ public partial class RvtFileReader
         {
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
             PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
+            ShareEqualVertices = _options.ShareEqualVertices,
             CollectBlockClassInventory = false,
             ElemTable = elemTable,
             ElementIds = ids,
@@ -3149,7 +3150,7 @@ public partial class RvtFileReader
             foreach (int index in elementJobs)
             {
                 var job = jobs[index];
-                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size);
+                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
                 if (geometry == null)
                 {
                     failed[index] = true;
@@ -3175,7 +3176,7 @@ public partial class RvtFileReader
         GRepData? Decode((byte[] Segment, int Start, uint Size, uint Eid) job)
         {
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
-            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size);
+            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;

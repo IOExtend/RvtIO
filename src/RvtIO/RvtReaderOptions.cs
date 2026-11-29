@@ -90,6 +90,13 @@ public class RvtReaderOptions
     /// A consumer that reads the faces of every element pays for building them twice. Off by default.</summary>
     public bool PlacedFacesOnDemand { get; set; }
 
+    /// <summary>The faces a surface is tessellated into repeat the corners of their neighbours, and each face holds its corners
+    /// as arrays of its own. With the option the vertices of one geometry block that are equal bit for bit are one array, which
+    /// the faces share: the coordinates, the faces and their vertex lists are the same, and on a model of pipes many of the
+    /// vertex arrays are not kept twice. For a consumer that only reads the geometry, as a scene does: writing into a vertex
+    /// of one face in place then moves it in every face that shares it. Off by default.</summary>
+    public bool ShareEqualVertices { get; set; }
+
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }
 

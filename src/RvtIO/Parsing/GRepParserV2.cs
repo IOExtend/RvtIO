@@ -831,8 +831,19 @@ internal static partial class GRepParserV2
     /// holds detail-level alternatives that differ (<see cref="GRepData.Coarse"/>).
     /// </summary>
     /// <param name="nativeWallBody">Use native Low edge sampling only after confirming a unique own wall root and GRep.</param>
+    /// <param name="shareEqualVertices">Make the equal vertices of the block one array (<see cref="ShareEqualVertices"/>).</param>
     public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false, bool requireCompleteWalk = false,
-        bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None)
+        bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None,
+        bool shareEqualVertices = false)
+    {
+        var block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
+            measureFills, bodyMeasure);
+        if (shareEqualVertices && block != null) ShareEqualVertices(block);
+        return block;
+    }
+
+    private static GRepData? ParseLevels(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool requireCompleteWalk,
+        bool measureSourceNodes, bool measureLighting, bool measureFills, BodyMeasure bodyMeasure)
     {
         if (!requireCompleteWalk && !measureSourceNodes && !measureLighting && !measureFills && bodyMeasure == BodyMeasure.None)
             return ParseCore(d, blockStart, dataSize, nativeWallBody, includeDetailLevels: true);

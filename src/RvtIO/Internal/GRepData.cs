@@ -133,6 +133,9 @@ internal record GRepFace
     private double[]? _origin, _xVector, _yVector;
     private List<double[]>? _innerLoops;
 
+    /// <summary>The origin the face was given; null while it has none, where <see cref="Origin"/> would make the default.</summary>
+    internal double[]? OriginIfSet => _origin;
+
     // The faces of a symbol are read by the elements built in parallel: all of them get the one default.
     private static T Made<T>(ref T? field, T made) where T : class => Interlocked.CompareExchange(ref field, made, null) ?? made;
 

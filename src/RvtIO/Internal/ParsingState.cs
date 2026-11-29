@@ -17,6 +17,9 @@ internal class ParsingState : JsonReadFacts
     /// reads with different options, even at the same time, do not affect each other.</summary>
     internal bool SeparateFacesWithDistinctOpenings { get; init; }
 
+    /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
+    internal bool ShareEqualVertices { get; init; }
+
     /// <summary>Set with <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: what the faces left to demand are built from again.</summary>
     internal PlacedFaceSource? PlacedFaces
     {
