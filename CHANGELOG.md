@@ -28,8 +28,8 @@ API between minor releases.
 - `RvtReaderOptions.ReleasePartitions` releases the decompressed partition streams before the element model is built,
   instead of keeping them to the end of the read. The model that is read is the same and is built with less memory in
   use. It applies to a file of Revit 2022 or of an unknown release and to a file that `R22Layout` rewrote into that
-  layout; a file that is read by its own class schema without the rewrite keeps its streams, as does a read with
-  `PreserveWideLayout`. Off by default.
+  layout. A file that is read by its own class schema keeps its streams when it is not rewritten, or when
+  `PreserveWideLayout` is set. Off by default.
 
 ### Changed
 
