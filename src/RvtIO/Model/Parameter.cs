@@ -78,6 +78,26 @@ namespace RvtIO.Model
         }
 
         private object? _value;
+
+        // The storage type (low byte) and the flags share one word. With the three references and the id that is 48 bytes for an
+        // object on a 64-bit runtime instead of 56, and a read holds one parameter per value of every element.
+        private int _bits;
+        private const int StorageTypeMask = 0xFF;
+        private const int ReadOnlyFlag = 1 << 8, ApproximateFlag = 1 << 9, NativeFieldsFlag = 1 << 10,
+            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool Has(int flag) => (_bits & flag) != 0;
+
+        // Atomic: two writers of different flags of one parameter keep each other's bit, as they did with a field per flag.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void Set(int flag, bool value)
+        {
+            if (Has(flag) == value) return;
+            if (value) Interlocked.Or(ref _bits, flag);
+            else Interlocked.And(ref _bits, ~flag);
+        }
+
         private static readonly object[] SmallIntegers = [-1, 0, 1, 2, 3];
         private static readonly object DoubleZero = 0.0;
         private static readonly object DoubleOne = 1.0;
@@ -163,7 +183,17 @@ namespace RvtIO.Model
 
         /// <summary>Storage type. Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
-        public StorageType StorageType { get; set; }
+        public StorageType StorageType
+        {
+            get => (StorageType)(_bits & StorageTypeMask);
+            set
+            {
+                int type = (int)value & StorageTypeMask, old;
+                do old = Volatile.Read(ref _bits);
+                while ((old & StorageTypeMask) != type
+                    && Interlocked.CompareExchange(ref _bits, (old & ~StorageTypeMask) | type, old) != old);
+            }
+        }
 
         /// <summary>
         /// Typed value: double, int, string, or int (ElementId).
@@ -184,7 +214,7 @@ namespace RvtIO.Model
         /// <summary>True if the parameter is read-only (computed, system-generated, etc.).
         /// Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
-        public bool IsReadOnly { get; set; }
+        public bool IsReadOnly { get => Has(ReadOnlyFlag); set => Set(ReadOnlyFlag, value); }
 
         /// <summary>Forge TypeId string for user-defined/shared params (e.g. "autodesk.parameter.aec.revit.external.-1:GUID-1.0.0").
         /// Invariant per definition id - lives in ParameterDefinitions.</summary>
@@ -232,21 +262,21 @@ namespace RvtIO.Model
         /// the element's serialized location curve). Per-instance, like <see cref="Value"/> - not invariant
         /// per definition id. Defaults to false (exact).</summary>
         [JsonIgnore]
-        public bool IsApproximate { get; set; }
+        public bool IsApproximate { get => Has(ApproximateFlag); set => Set(ApproximateFlag, value); }
 
         /// <summary>The value was set by <c>ApplyNativeParams</c>: a parameter store of the element or a rule over decoded fields.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
-        internal bool FromNativeFields { get; set; }
+        internal bool FromNativeFields { get => Has(NativeFieldsFlag); set => Set(NativeFieldsFlag, value); }
 
         /// <summary>True when the parameter slot exists on the element with a synthesized default or
         /// unset sentinel, rather than a value stored or computed in Revit.</summary>
         [JsonIgnore]
-        internal bool HasNoRevitValue { get; set; }
+        internal bool HasNoRevitValue { get => Has(NoRevitValueFlag); set => Set(NoRevitValueFlag, value); }
 
         /// <summary>True when a zero <see cref="StorageType.ElementId"/> value resolves to an actual
         /// target element with id <c>0</c> in this parameter's reference domain (such as project phase <c>0</c>).</summary>
         [JsonIgnore]
-        internal bool HasResolvedZeroElementId { get; set; }
+        internal bool HasResolvedZeroElementId { get => Has(ResolvedZeroElementIdFlag); set => Set(ResolvedZeroElementIdFlag, value); }
 
         /// <summary>True when <paramref name="parameterId"/> stores a reference to a <c>ProjectPhase</c> element.</summary>
         internal static bool IsPhaseElementIdParameter(int parameterId) =>
