@@ -1301,6 +1301,16 @@ residual is not missing geometry in most places:
   still 0.11 precision below baseline; the panel block itself is 100% precision, so the residual is lines
   revealed behind the PV panels, not the panel edges. Not committed under the rule.
 
+- The A103 precision loss is not a line behind the PV panels. Restricting the depth to PV equipment whose group
+  is an array/equipment group with a transparent face, plus those group containers, gives A103 96.02/93.37,
+  A104 96.27/95.55, A105 92.55/93.59 and the 50.37% panel. The A103 vector diff against baseline is only 2 added
+  and 4 removed segments, and the panel block precision is 100%. The raster diff clusters (x 590-1109 pt,
+  y 950-1080) have equal add/remove counts (~80 each): the same lines shifted by antialiasing/rendering order,
+  not ink revealed through the panels. Masking the print date stamp raises A103 precision only to 93.39. There
+  is no background line for an occluder to hide; the remaining 0.09 is the scorer's sensitivity to the subpixel
+  placement of unchanged lines. The candidate is content-correct but does not meet the recall-without-precision
+  rule, so it stays uncommitted.
+
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
 
