@@ -72,6 +72,16 @@ API between minor releases.
 - With `RvtReaderOptions.ReleasePartitions` the reader also drops the geometry blocks it decoded and its per-element tables
   as soon as the elements hold what was read from them, instead of at the end of the read. The model is the same. The
   cache of placed family symbols now ends with the last pass that places symbols, in every read.
+- With `RvtReaderOptions.ProjectElementsOnly` and `RvtReaderOptions.ReleasePartitions` together, once the elements are built
+  the reader drops what it holds for the records that were not built: their records, their header outlines and their parsed
+  parameters, and the header categories and design options of every record, which only the creation of an element reads.
+  Of the parsed parameters, what a later pass can still ask for under such an id stays: those of an id of the element table,
+  of the definition of a family parameter, of a record that names the group instance it defines, and of what these hold.
+  The model is the same.
+- A geometry block whose measures are decoded on demand keeps the bytes of the block for that and no longer the whole state
+  of its decoding with the decompressed partition it was read from. A face of a block is completed in place instead of
+  being copied, and gets the arrays the schema-driven decoder never fills only when they are read. The model is the same
+  and is read with less memory.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
   the peak memory and the time of reading a scene of a Revit 2022 file. Apart from three things that can differ for such a
   file, the elements, instances, geometries, property sets and levels of the scene are the same. A material can get the

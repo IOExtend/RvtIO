@@ -909,15 +909,22 @@ public partial class RvtFileReader
         var parameterIds = new HashSet<int>();
         foreach (var bid in state.BlockOnlyIds)
             ElementBuilder.BuildBlockOnlyElement(bid, state, rvtInfo, parameterIds);
-        if (leftOut != null)
-            // Nothing reads the decoded geometry of an element that was not built.
-            foreach (uint id in leftOut) state.GrepBlocks.Remove(id);
-        if (releasePartitions) state.ElemScanStrings = [];
-        // The faces left to demand are built again from their own blocks alone: the state of the read is not held for them.
-        state.PlacedFaces?.Detach(state);
         // A caller of the public option keeps only the model, so the state of the read goes at its last reader. The Compact JSON
         // export and the command line tool read the state after the read and keep all of it.
         bool releaseReaderState = _options.ReleasePartitions && !ReleaseExportPartitions;
+        if (leftOut != null)
+        {
+            // Nothing reads the decoded geometry of an element that was not built.
+            foreach (uint id in leftOut) state.GrepBlocks.Remove(id);
+            if (releaseReaderState)
+            {
+                int dropped = ReleaseRecordsLeftOut(state, leftOut, rvtInfo.Elements);
+                diag?.WriteLine($"Records not built: {leftOut.Count}, parsed parameters dropped for {dropped}");
+            }
+        }
+        if (releasePartitions) state.ElemScanStrings = [];
+        // The faces left to demand are built again from their own blocks alone: the state of the read is not held for them.
+        state.PlacedFaces?.Detach(state);
         if (releaseReaderState)
         {
             // Only the construction of the elements above reads these maps of one entry per element.

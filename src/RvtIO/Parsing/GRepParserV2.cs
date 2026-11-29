@@ -886,6 +886,22 @@ internal static partial class GRepParserV2
     internal static GRepData? ParseNativeWallBodyCandidate(byte[] data, int start, uint size)
         => ParseCore(data, start, size, nativeWallBody: true, includeDetailLevels: true, requireCylinderEdgeBounds: true);
 
+    /// <summary>
+    /// The deferred decode of the quantity view of a block. It is made here and not inside <see cref="ParseCore"/>: a lambda
+    /// written there shares its closure with the others of that method and would keep the whole parse context of the block,
+    /// the decompressed partition included, alive for as long as the block is.
+    /// </summary>
+    internal static Func<GRepData?> CoarseQuantityFactory(byte[] source, uint dataSize, bool nativeWallBody) => () =>
+    {
+        int previousDetailLevel = t_detailLevel;
+        try
+        {
+            t_detailLevel = CoarseDetailLevel;
+            return ParseCore(source, 0, dataSize, nativeWallBody, includeNonVisible: true);
+        }
+        finally { t_detailLevel = previousDetailLevel; }
+    };
+
     private static GRepData? ParseCore(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool includeNonVisible = false,
         bool requireCompleteWalk = false, bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,
         BodyMeasure bodyMeasure = BodyMeasure.None, bool includeDetailLevels = false, bool requireCylinderEdgeBounds = false)
@@ -1075,17 +1091,8 @@ internal static partial class GRepParserV2
                 && c.ObjectGInfo.TryGetValue(node.V, out var info) && IsHiddenInstanceVariant(info.Flags)))
         {
             // Retain only this block, not the decompressed partition; decode quantities only when a consumer needs them.
-            var source = d.AsSpan(blockStart, payloadEnd - blockStart).ToArray();
-            built.SetCoarseQuantityFactory(() =>
-            {
-                int previousDetailLevel = t_detailLevel;
-                try
-                {
-                    t_detailLevel = CoarseDetailLevel;
-                    return ParseCore(source, 0, dataSize, nativeWallBody, includeNonVisible: true);
-                }
-                finally { t_detailLevel = previousDetailLevel; }
-            });
+            built.SetCoarseQuantityFactory(
+                CoarseQuantityFactory(d.AsSpan(blockStart, payloadEnd - blockStart).ToArray(), dataSize, nativeWallBody));
         }
         if (MeshDiagPath != null) WriteMeshDiag(c, built, payloadEnd - blockStart);
         if (includeDetailLevels && built is { HasDetailLevelAlternatives: true })
@@ -3194,29 +3201,29 @@ internal static partial class GRepParserV2
             if (!ReferenceEquals(boundedFace, face)) rejectedFaceHandles.Add(handle);
             var (faceNode, faceStyle) = geometryNodeByFace.GetValueOrDefault(handle, (0, -1));
             bool hasFaceGInfo = c.ObjectGInfo.TryGetValue((int)handle, out var faceGInfo);
-            face = boundedFace with
-            {
-                SourceFace = handle, GeometryNode = faceNode,
-                NodeOrder = faceNode != 0 ? nodeOrders.GetValueOrDefault(Math.Abs(faceNode) - 1) : 0,
-                GeometryStyle = faceStyle,
-                GInfoFlags = hasFaceGInfo ? faceGInfo.Flags : null,
-                GInfoTag = hasFaceGInfo ? faceGInfo.Tag : null,
-                MeshEdgeBounds = meshEdgeBounds.GetValueOrDefault(handle),
-                // (the circular Edges of the loops the face was built from; the others are
-                // leftovers of an earlier state of the join)
-                MeshArcs = meshArcsByFace.GetValueOrDefault(handle) is { } faceArcs
-                    && faceArcs.Where(arc => !chainFaces.Contains(handle) || chainEdges.Contains(arc.Edge)).ToList() is { Count: > 0 } liveArcs
-                    ? liveArcs : null,
-                QuadratureArea = meshFaceAreas.TryGetValue(handle, out double meshFaceArea) ? meshFaceArea : null,
-                MeshPlaneEnvelopeCorners = c.DirectSurfaceByFace.TryGetValue(handle, out var sourcePlane)
-                    && sourcePlane.Kind == SurfKind.Plane && sourcePlane.Env is { Length: 4 } sourceEnv
-                    && World(ToPlane(sourcePlane), sourceEnv[0], sourceEnv[1]) is { } minCorner
-                    && World(ToPlane(sourcePlane), sourceEnv[2], sourceEnv[3]) is { } maxCorner
-                    ? [.. minCorner, .. maxCorner] : null,
-            };
+            // Every caller hands over a face it has just made, and the clip returns that face or a new one: nothing else
+            // holds it, so it is completed in place and not copied.
+            face = boundedFace;
+            face.SourceFace = handle;
+            face.GeometryNode = faceNode;
+            face.NodeOrder = faceNode != 0 ? nodeOrders.GetValueOrDefault(Math.Abs(faceNode) - 1) : 0;
+            face.GeometryStyle = faceStyle;
+            face.GInfoFlags = hasFaceGInfo ? faceGInfo.Flags : null;
+            face.GInfoTag = hasFaceGInfo ? faceGInfo.Tag : null;
+            face.MeshEdgeBounds = meshEdgeBounds.GetValueOrDefault(handle);
+            // (the circular Edges of the loops the face was built from; the others are
+            // leftovers of an earlier state of the join)
+            face.MeshArcs = meshArcsByFace.GetValueOrDefault(handle) is { } faceArcs
+                && faceArcs.Where(arc => !chainFaces.Contains(handle) || chainEdges.Contains(arc.Edge)).ToList() is { Count: > 0 } liveArcs
+                ? liveArcs : null;
+            face.QuadratureArea = meshFaceAreas.TryGetValue(handle, out double meshFaceArea) ? meshFaceArea : null;
+            face.MeshPlaneEnvelopeCorners = c.DirectSurfaceByFace.TryGetValue(handle, out var sourcePlane)
+                && sourcePlane.Kind == SurfKind.Plane && sourcePlane.Env is { Length: 4 } sourceEnv
+                && World(ToPlane(sourcePlane), sourceEnv[0], sourceEnv[1]) is { } minCorner
+                && World(ToPlane(sourcePlane), sourceEnv[2], sourceEnv[3]) is { } maxCorner
+                ? [.. minCorner, .. maxCorner] : null;
             int index = gd.Faces.Count;
-            if (c.FaceRenderStyle.TryGetValue(handle, out int renderStyleId) && face.RenderStyleId != renderStyleId)
-                face = face with { RenderStyleId = renderStyleId };
+            if (c.FaceRenderStyle.TryGetValue(handle, out int renderStyleId)) face.RenderStyleId = renderStyleId;
             gd.Faces.Add(face);
             faceHandleByIndex.Add(handle);
             if (!faceIndicesByHandle.TryGetValue(handle, out var indices))
