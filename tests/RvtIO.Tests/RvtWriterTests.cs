@@ -35,7 +35,8 @@ public sealed class RvtWriterTests : IDisposable
             [2027] = (951, 4757),
         };
 
-    internal static byte[] BuildSchemaBytesForRelease(int release, bool includeFramingMarkers = true)
+    internal static byte[] BuildSchemaBytesForRelease(int release, bool includeFramingMarkers = true,
+        Action<SchemaStreamEditorTests.Writer>? domainClasses = null)
     {
         var writer = new SchemaStreamEditorTests.Writer();
         if (release == 2019)
@@ -66,6 +67,8 @@ public sealed class RvtWriterTests : IDisposable
             writer.Top(new Cls("SyntheticItem", new NoRef(), 2, [new Fld("m_code", 0x05)], ["00112233445566778899aabbccddeeff"]));
             writer.Top(new Cls("RvtLinkSymbol", new NoRef(), 1, [new Fld("m_code", 0x05)], ["112233445566778899aabbccddeeff00"]));
         }
+
+        domainClasses?.Invoke(writer);
 
         while (writer.Placed.Count < totalClasses)
             writer.Top(new Cls("TailClass" + writer.Placed.Count, new NoRef(), 1, [], []));

@@ -25,14 +25,28 @@ API between minor releases.
   and cubic units in both profiles. Default IFC output and JSON units are unchanged. Centimetre areas and volumes are
   written in cm² and cm³ and declared as the conversion-based units `SQUARE CENTIMETRE` and `CUBIC CENTIMETRE`, as the
   inch and foot units are.
+- `RvtReaderOptions.ReleasePartitions` releases the decompressed partition streams before the element model is built,
+  instead of keeping them to the end of the read. The model that is read is the same and is built with less memory in
+  use. It applies to a file of Revit 2022 or of an unknown release and to a file that `R22Layout` rewrote into that
+  layout. A file that is read by its own class schema keeps its streams when it is not rewritten, or when
+  `PreserveWideLayout` is set. Off by default.
 
 ### Changed
 
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
+  the peak memory of reading a scene. The scene is unchanged.
+- The current IFC profile writes elements of the Vertical Circulation category as `IfcTransportElement` with an
+  `IfcTransportElementType` and `Pset_TransportElementCommon` instead of `IfcBuildingElementProxy`. Their body, ports
+  and `FireRating` are written as before. Elements of the category with fewer than four stored faces or without a type
+  are no longer skipped for want of an IFC class. The legacy profile is unchanged.
 - Reading reuses local family symbol geometry, builds independent elements in parallel, and reduces parameter and geometry
   allocations during decoding and post-processing. Compact JSON prepares properties in bounded batches and writes them
   in element ID order.
 - The reader inflates validated partition members in parallel, reuses a single partition walk for wall records, and skips
   repeated geometry work during block recovery. Native parameter decoding keeps the original order of records for each owner.
+- A `Parameter` keeps its storage type and its flags in one field, which makes the object a machine word smaller on a 64-bit
+  runtime; a read holds one for every value of every element. Its properties are unchanged. Only the low byte of a
+  `StorageType` is kept, which holds every declared value.
 - The patches a cylindrical face is tessellated into share one copy of the origin, the axis and the reference direction of
   its cylinder instead of holding a copy each, which lowers the memory of reading a model with many pipes.
 
@@ -40,11 +54,25 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export with Revit parameters grouped (`--ifc-revit-parameter-groups`) no longer writes several properties of one
+  name in a property set. Entries of one name and value are merged into one property; if only one is left, it keeps the
+  plain name. If values differ, each remaining property gets ` [parameter id]` appended, then ` #2`, ` #3`, … if that
+  name is still taken.
 - IFC export preserves the base of a level-constrained wall whose location line already includes its base offset when its decoded body confirms the base and top. The current profile preserves separately closed sections of a straight wall across a full-height gap.
+- A family instance whose body was cut no longer gets a second copy of its solid from the type: the edges left over from
+  the surface before the cut are ignored on curved faces. In the current IFC profile, the `NetVolume` of a slab that is
+  not a stair part and has an open polygon shell now comes from the surface integrals of its solid nodes when every node
+  has them. A computed horizontal host area tells which side a planar face is on from the flags of the face in the file,
+  where they are read, because the outline of the face can be traced either way round.
 - Nest fixed MEP ports under their host with `IfcRelNests` in IFC4 and write directed port links from source to sink.
 - Avoid overflow when triangulating trimmed faces with 46,341 or more vertices after bridging.
+- A wall with no straight or arc location line, no faces or solids of its own and only a symbol placement that could not
+  be used no longer gets a solid computed from its bounding box: its `Geometry.Solids` stays empty and neither IFC
+  profile writes it, as its mesh already reports no geometry.
 - Read `Global` and `Formats` streams whose last page has exactly the length of a full page and holds no segment marker at the segment position.
 - Use the saved section plane in model millimetres to clip PDF geometry and place detail windows.
+- A closed solid with a trimmed ruled face now gets its volume and area from its surfaces in ordinary element reading,
+  so the current IFC profile no longer takes the `NetVolume` of a pile with such a solid from its tessellated faces.
 
 ## [0.6.3] - 2026-11-20
 

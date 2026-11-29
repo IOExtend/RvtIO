@@ -29,6 +29,15 @@ public partial class RvtFileReader
     // readers and the second wide-layout read can still need the original partitions.
     internal bool ReleaseExportPartitions { get; init; }
 
+    // The public option asks for the release that the Compact JSON export turns on for itself.
+    private bool ReleasesPartitions => ReleaseExportPartitions || _options.ReleasePartitions;
+
+    // A file read by its own class schema is released only for the public option and only after the rewrite into the Revit 2022
+    // layout: the Compact JSON export reads such a file a second time, the values read from wide frames need them when there is
+    // no rewrite, and the wide model that PreserveWideLayout keeps shares the original streams.
+    private bool ReleasesPartitionsOf(FileSchema? wideSchema, bool r22View) =>
+        wideSchema == null ? ReleasesPartitions : r22View && _options.ReleasePartitions && !_options.PreserveWideLayout;
+
     /// <summary>The wide-schema model when <see cref="RvtReaderOptions.PreserveWideLayout"/> was requested.</summary>
     internal RevitFileInfo? WideModel { get; private set; }
 
@@ -135,7 +144,7 @@ public partial class RvtFileReader
         }
 
         bool r22View = false;
-        IReadOnlyList<PartitionFraming.Framed?> readFrames = framedStreams;
+        List<PartitionFraming.Framed?> readFrames = framedStreams;
         int partitionChunkCount = partitionStreams.Sum(s => s.Count);
         if (wideSchema != null && _options.R22Layout
             && RewriteToR22Layout(root, wideSchema, chunks, partitionStreams, framedStreams, diag, ids, progress) is { } r22)
@@ -147,7 +156,7 @@ public partial class RvtFileReader
         diag?.WriteLine($"ElemRec histories: {(elemRecHistories != null ? $"{elemRecHistories.Count} (exact)" : "unavailable")}");
 
         LogPhase("Decompression done");
-        bool releasePartitions = ReleaseExportPartitions && wideSchema == null;
+        bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
         var storage = releasePartitions ? ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams) : null;
         var (rvtInfo, state) = ParseModel(root, chunks, readFrames, partitionChunkCount,
             r22View, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
@@ -164,7 +173,7 @@ public partial class RvtFileReader
     private (RevitFileInfo Info, ParsingState State) ParseModel(
         RootStorage root,
         List<byte[]> chunks,
-        IReadOnlyList<PartitionFraming.Framed?> readFrames,
+        List<PartitionFraming.Framed?> readFrames,
         int partitionChunkCount,
         bool r22View,
         List<IReadOnlyList<byte[]>> partitionStreams,
@@ -233,7 +242,7 @@ public partial class RvtFileReader
         // ParseBlocks has finished adding record/block-only IDs. The scalar walk and
         // geometry recovery only read that set; neither consumes the scanned strings.
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
-        bool releasePartitions = ReleaseExportPartitions && wideSchema == null;
+        bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
         var scanIds = new HashSet<uint>(state.AllKnownIds);
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
@@ -762,7 +771,8 @@ public partial class RvtFileReader
         if (releasePartitions)
         {
             ExtractWallFunctions(state);
-            if (TfSchemaReader.Read(root) is { } schema)
+            // The schema the type references are read by without the release: the file's own one when it has one.
+            if ((wideSchema?.Document ?? TfSchemaReader.Read(root)) is { } schema)
             {
                 hasTypeSchema = true;
                 retainedTypes = FramedElementTypes.Prepare(schema, EntitySchemaReader.Read(root, schema), framedStreams,
@@ -775,6 +785,8 @@ public partial class RvtFileReader
             chunks.Clear();
             partitionStreams.Clear();
             framedStreams.Clear();
+            // After a rewrite these are the frames of the rewritten streams, a list of their own.
+            readFrames.Clear();
             state.FramedPartitions = null;
             state.PartitionChunkCount = 0;
         }
