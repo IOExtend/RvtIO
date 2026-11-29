@@ -81,6 +81,11 @@ API between minor releases.
   in element ID order.
 - The reader inflates validated partition members in parallel, reuses a single partition walk for wall records, and skips
   repeated geometry work during block recovery. Native parameter decoding keeps the original order of records for each owner.
+- A `Parameter` keeps its storage type and its flags in one field, which makes the object a machine word smaller on a 64-bit
+  runtime; a read holds one for every value of every element. Its properties are unchanged. Only the low byte of a
+  `StorageType` is kept, which holds every declared value.
+- The patches a cylindrical face is tessellated into share one copy of the origin, the axis and the reference direction of
+  its cylinder instead of holding a copy each, which lowers the memory of reading a model with many pipes.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 
