@@ -73,11 +73,15 @@ API between minor releases.
   as soon as the elements hold what was read from them, instead of at the end of the read. The model is the same. The
   cache of placed family symbols now ends with the last pass that places symbols, in every read.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
-  the peak memory and the time of reading a scene of a Revit 2022 file. The elements, instances, geometries, property sets
-  and levels of the scene are the same. Two things can differ for such a file. A material can get the other of its two
-  names, its own or the one of its appearance: which one it gets depends on what refers to the material, and what is not
-  built no longer counts (the records outside the table never did for a file of another release). And a grid line of a record
-  outside the element table is not in the scene, as it already is not in the IFC export.
+  the peak memory and the time of reading a scene of a Revit 2022 file. Apart from three things that can differ for such a
+  file, the elements, instances, geometries, property sets and levels of the scene are the same. A material can get the
+  other of its two names, its own or the one of its appearance: which one it gets depends on what refers to the material,
+  and what is not built no longer counts (the records outside the table never did for a file of another release). A grid
+  line of a record outside the element table is not in the scene, as it already is not in the IFC export; with
+  `RvtSceneOptions.IncludeDatumGeometry` the datum element of that grid is not in the scene either, with its instance,
+  geometry and property set. And an element that was taken for a type only because records that are not built named it as
+  theirs is no longer taken for one, so it takes the name of its own type as other instances do; with
+  `RvtSceneOptions.IncludeModelLinesAndReinforcement` this can change the name of a model line.
   `RvtSceneReader.Read(document)` maps the document it is given as before.
 - The current IFC profile writes elements of the Vertical Circulation category as `IfcTransportElement` with an
   `IfcTransportElementType` and `Pset_TransportElementCommon` instead of `IfcBuildingElementProxy`. Their body, ports
