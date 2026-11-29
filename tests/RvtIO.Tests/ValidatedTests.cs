@@ -80,7 +80,7 @@ public class ValidatedTests : IClassFixture<TestFileFixture>
         // Root box m_bBox: min=(-36.087, -33.797, 0.0) max=(-35.103, 31.353, 13.123).
         // The tight box ends at 30.996 in Y: the wall is trimmed at its join with wall 263584.
         var elem = _doc.GetElement(263597)!;
-        var bb = elem.BoundingBox!;
+        var bb = elem.Geometry!.BoundingBox!;
         Assert.Equal(-36.087, bb[0], 2);
         Assert.Equal(-33.797, bb[1], 2);
         Assert.Equal(0.0, bb[2], 2);
@@ -235,8 +235,8 @@ public class ValidatedTests : IClassFixture<TestFileFixture>
     [SkippableFact]
     public void FamilyInstance289128_BBox_MatchesReference()
     {
-        // Root box m_bBox: min=(-0.036, -34.453, 0.0) max=(2.654, -32.118, 12.385) is the root box m_bBox;
-        // Element.BoundingBox is the tight box of the solid, centred on the LocationPoint Y (-33.304).
+        // Root box m_bBox: min=(-0.036, -34.453, 0.0) max=(2.654, -32.118, 12.385).
+        // Element.Geometry.BoundingBox is the tight box of the solid, centred on the LocationPoint Y (-33.304).
         var elem = _doc.GetElement(289128)!;
         var root = elem.Geometry!.RootBoundingBox!;
         Assert.Equal(-0.036, root[0], 2);
@@ -245,7 +245,7 @@ public class ValidatedTests : IClassFixture<TestFileFixture>
         Assert.Equal(2.654, root[3], 2);
         Assert.Equal(-32.118, root[4], 2);
         Assert.Equal(12.385, root[5], 1);
-        var bb = elem.BoundingBox!;
+        var bb = elem.Geometry!.BoundingBox!;
         Assert.Equal(0.620, bb[0], 2);
         Assert.Equal(-34.453, bb[1], 2);
         Assert.Equal(1.998, bb[3], 2);
