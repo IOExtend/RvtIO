@@ -55,6 +55,65 @@ public class ProjectElementsOnlyOptionTests
         Assert.Equal([41u], leftOut);
     }
 
+    /// <summary>The geometry of a record outside the table is decoded only once a kept block places it: the block of the
+    /// element places one such record, nothing refers to the other.</summary>
+    [Fact]
+    public void Geometry_OfARecordOutsideTheTable_IsDecodedOnlyWhenSomethingKeptRefersToIt()
+    {
+        const uint Element = 10, Placed = 9988502, Unused = 77;
+        byte[] block = ScaledInstanceComponentTests.SymbolBlock(); // one instance of the symbol 9988502
+        uint size = BitConverter.ToUInt32(block, 8);
+        var state = new ParsingState();
+        state.ElemTable[Element] = 0;
+        state.Records[Placed] = new ElementRecord { ElemId = Placed };
+        state.Records[Unused] = new ElementRecord { ElemId = Unused };
+        state.RecordsNotReferredTo = [Placed, Unused];
+        state.CollectedGReps =
+            [[new(block, Element, 0, size, false), new(block, Placed, 0, size, false), new(block, Unused, 0, size, false)], []];
+
+        // the block scan decodes what is referred to from the start
+        BlockParser.ApplyPendingGReps(state, state.CollectedGReps[0], null, owner => !state.RecordsNotReferredTo.Contains(owner));
+        Assert.Equal([Element], state.GrepBlocks.Keys);
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal([Element, Placed], state.GrepBlocks.Keys.Order());
+        Assert.Equal([Unused], state.RecordsNotReferredTo);
+        Assert.Null(state.CollectedGReps);
+    }
+
+    /// <summary>The same through the block scan and the walk of a stream that holds the three blocks: the scan decodes the block
+    /// of the element alone, the walk then the block of the record it places. The walk and the targeted scan both find the block
+    /// of the record nothing refers to, and neither decodes it.</summary>
+    [Fact]
+    public void BlockScanAndWalk_LeaveTheGeometryOfARecordNothingRefersTo_Undecoded()
+    {
+        const uint Element = 10, Placed = 9988502, Unused = 77;
+        static byte[] BlockOf(uint owner)
+        {
+            byte[] block = ScaledInstanceComponentTests.SymbolBlock(); // one instance of the symbol 9988502
+            BitConverter.GetBytes(owner).CopyTo(block, 0);
+            return block;
+        }
+        byte[] chunk = [.. BlockOf(Element), .. BlockOf(Placed), .. BlockOf(Unused)];
+        var state = new ParsingState { AllKnownIds = [Element, Placed, Unused], Chunks = [chunk], NonRecordChunks = [chunk] };
+        state.ElemTable[Element] = 0;
+        state.Records[Placed] = new ElementRecord { ElemId = Placed };
+        state.Records[Unused] = new ElementRecord { ElemId = Unused };
+        state.RecordsNotReferredTo = [Placed, Unused];
+
+        RvtFileReader.ParseBlocks(state, null);
+
+        Assert.Equal([Element], state.GrepBlocks.Keys);
+        Assert.Equal(3, state.CollectedGReps!.Sum(pass => pass.Count(job => !job.IsFamilyCut)));
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal([Element, Placed], state.GrepBlocks.Keys.Order());
+        Assert.Equal([Unused], state.RecordsNotReferredTo);
+        Assert.Null(state.CollectedGReps);
+    }
+
     /// <summary>An id outside the table is reached through the type of an element, its references, an integer parameter, the
     /// ids its records name, a symbol its geometry places and the material of a face; an id of the table is not.</summary>
     [Fact]
@@ -77,10 +136,28 @@ public class ProjectElementsOnlyOptionTests
         element.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.Integer, 103));
         element.Parameters.Add(BipHelpers.MakeBipParam(-1001300, "TEXT", StorageType.String, "104"));
 
+        // what an element is created with: the references and integers of its record, the integers of its blocks, its base
+        // fields and its own parameter records
+        state.Records[10] = new ElementRecord { ElemId = 10, References = [112], BipParams = [new(-1002050, null, 0, 113)] };
+        state.ElemBipInts[10] = new() { [-1002050] = 114 };
+        state.ElemBaseFields[10] = new()
+        {
+            FamId = 115, AssocLevelId = 119, CreatedPhaseId = 120, DemolishedPhaseId = 121, BaseDesignOptionId = 122,
+        };
+        state.RebarBars[10] = new RebarBars(123, 0, null, []);
+        var native = new TfBlockDeserializer.NativeParams();
+        native.ElementIds.Add((-1002050, 116));
+        native.Ints.Add((-1001000, 117));
+        native.Fields["m_masterSymbolId"] = 118;
+        state.NativeParams[10] = native;
+
         var reached = new HashSet<uint>();
         var added = RvtFileReader.ReachOutsideTheElementTable(state, [element], reached, [200]);
 
-        Assert.Equal(new uint[] { 101, 102, 103, 105, 106, 107, 108, 109, 110, 111 }, added.Order());
+        Assert.Equal(Enumerable.Range(101, 23).Where(id => id != 104).Select(id => (uint)id), added.Order());
+        // the same from the reader state alone, before any element exists
+        Assert.Equal(Enumerable.Range(105, 19).Select(id => (uint)id),
+            RvtFileReader.ReachOutsideTheElementTable(state, [], [], [10, 200]).Order());
         Assert.Equal(added.Order(), reached.Order());
         // a second pass over the same elements adds nothing
         Assert.Empty(RvtFileReader.ReachOutsideTheElementTable(state, [element], reached, [200]));
@@ -94,8 +171,12 @@ public class ProjectElementsOnlyOptionTests
     {
         string path = TestFiles.Find("Test_2022.rvt");
         var all = new RvtFileReader().Read(path);
-        var project = new RvtFileReader(new RvtReaderOptions { ProjectElementsOnly = true }).Read(path);
+        var reader = new RvtFileReader(new RvtReaderOptions { ProjectElementsOnly = true });
+        var project = reader.Read(path);
 
+        // the geometry of what was left out was not decoded, and nothing was built without its geometry
+        Assert.NotEmpty(reader.LastParsingState!.RecordsNotReferredTo!);
+        Assert.Equal(0, reader.LastParsingState.BuiltWithoutDecodedGeometry);
         Assert.True(all.ElemTableIsExact);
         Assert.Contains(all.Elements, element => element.IsDiscovered);
         Assert.True(project.Elements.Count < all.Elements.Count / 2);

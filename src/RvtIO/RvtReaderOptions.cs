@@ -58,8 +58,8 @@ public class RvtReaderOptions
     /// among its references or integer parameters, a symbol its geometry places, the material of a face). A file of Revit 2022
     /// also holds records outside the table - the content of the documents of its loaded families and records that are no
     /// longer in the document - and without the option they are built as elements too, which on a large project is most of the
-    /// elements and of the memory of the read. The elements of the table keep their geometry and the values read from their
-    /// own records. A value that a rule derives from all the elements of the model (which element is a type, the type given to
+    /// elements and of the memory of the read. With the option the geometry of a record that is not built is not decoded
+    /// either. The elements of the table keep their geometry and the values read from their own records. A value that a rule derives from all the elements of the model (which element is a type, the type given to
     /// an element whose own one was not decoded) is derived from the built elements only, as it is for a file read by its own
     /// class schema, where the records outside the table are never built. For a consumer that draws or lists the project, such
     /// as a scene. It applies when the element table of the file was read exactly; otherwise every element is built. Off by

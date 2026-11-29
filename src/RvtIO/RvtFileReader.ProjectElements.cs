@@ -33,8 +33,8 @@ public partial class RvtFileReader
     /// <summary>Adds to <paramref name="reached"/> the ids outside the element table that <paramref name="elements"/> refer to:
     /// the type of an element, the ids among its references and integer parameters, the ids its own records name (type, symbol,
     /// host, cutters), the symbols that its geometry block or its instance record places (through nested symbols as well) and the
-    /// materials its faces name. The geometry blocks of <paramref name="blockOwners"/>, which are no elements yet, are followed
-    /// the same way. Returns the ids this call added.</summary>
+    /// materials its faces name. The reader state of <paramref name="blockOwners"/>, ids that are no elements yet, is followed
+    /// the same way: it holds everything an element is created with. Returns the ids this call added.</summary>
     internal static List<uint> ReachOutsideTheElementTable(ParsingState state, IEnumerable<Element> elements, HashSet<uint> reached,
         IEnumerable<uint>? blockOwners = null)
     {
@@ -64,6 +64,23 @@ public partial class RvtFileReader
 
         void ReachFromState(uint owner)
         {
+            // The references of an element are those of its record, and the integer parameters it is created with are those of
+            // its record, of its blocks and its base fields: followed here, they are known before the elements are built.
+            if (state.Records.TryGetValue(owner, out var record))
+            {
+                foreach (uint reference in record.References) Reach(reference);
+                foreach (var entry in record.BipParams) Reach(entry.Value ?? 0);
+            }
+            if (state.ElemBipInts.TryGetValue(owner, out var integers))
+                foreach (int value in integers.Values) Reach(value);
+            if (state.ElemBaseFields.TryGetValue(owner, out var fields))
+            {
+                Reach(fields.AssocLevelId);
+                Reach(fields.FamId);
+                Reach(fields.CreatedPhaseId);
+                Reach(fields.DemolishedPhaseId);
+                Reach(fields.BaseDesignOptionId);
+            }
             if (state.GrepBlocks.TryGetValue(owner, out var block))
                 // The other detail levels of a block can place other symbols.
                 // shortcut: the quantity view of a block (GRepData.CoarseQuantities) is not followed, reading it would decode it
@@ -93,9 +110,11 @@ public partial class RvtFileReader
             if (state.NativeParams.TryGetValue(owner, out var native))
             {
                 foreach (var (_, id) in native.ElementIds) Reach(id);
+                foreach (var (_, value) in native.Ints) Reach(value);
                 // a field of the record that holds an id (type, master symbol, host, level, super instance) is an integer field
                 foreach (int value in native.Fields.Values) Reach(value);
             }
+            if (state.RebarBars.TryGetValue(owner, out var bars)) Reach(bars.BarTypeId);
         }
     }
 }

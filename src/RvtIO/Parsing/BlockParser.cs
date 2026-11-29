@@ -35,8 +35,11 @@ internal static class BlockParser
 
     /// <summary>Decodes the collected GRep blocks in parallel and applies them in collection order (the merge
     /// rules depend on arrival order).</summary>
-    internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending, HashSet<GRepRange>? unreadable = null)
+    internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending, HashSet<GRepRange>? unreadable = null,
+        Func<uint, bool>? ofOwner = null)
     {
+        // The blocks of one owner keep their order, and the merge of an owner reads no other owner.
+        if (ofOwner != null) pending = pending.Where(job => ofOwner(job.Eid)).ToList();
         if (pending.Count == 0) return;
         if (OperatingSystem.IsBrowser())
         {

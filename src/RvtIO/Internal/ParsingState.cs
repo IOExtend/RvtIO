@@ -145,6 +145,16 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
     public Dictionary<uint, BaseElementFields> ElemBaseFields { get; set; } = new();
     public Dictionary<uint, GRepData> GrepBlocks { get; set; } = new();
+    /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the record ids outside the element table that nothing
+    /// kept refers to so far. Their geometry blocks are not decoded and no element is built for them. Null when every record
+    /// is read.</summary>
+    public HashSet<uint>? RecordsNotReferredTo { get; set; }
+    /// <summary>The geometry blocks the block scan collected in its two passes, kept while <see cref="RecordsNotReferredTo"/>
+    /// holds owners: the blocks of an owner that is referred to after all are decoded from here in their order.</summary>
+    public List<Parsing.BlockParser.PendingGRep>[]? CollectedGReps { get; set; }
+    /// <summary>The records outside the element table that were built although their geometry had not been decoded: an
+    /// element refers to them only through a value that exists once elements are built.</summary>
+    public int BuiltWithoutDecodedGeometry { get; set; }
     // Symbol-local faces are read-only to the placement pass. The cache is scoped to model building.
     internal System.Collections.Concurrent.ConcurrentDictionary<GRepData, Lazy<Model.GeometryData?>>? SymbolPlacementGeometry { get; set; }
     internal Dictionary<uint, Model.Parameter.DefinitionData>? ReaderParameterDefinitions { get; set; }

@@ -235,6 +235,9 @@ public partial class RvtFileReader
         ClassifyAndParseRecords(chunks, state, diag);
         LogPhase("Records parsed");
 
+        // With the option, the geometry of a record outside an exact element table waits until something kept refers to it.
+        if (_options.ProjectElementsOnly && elemTableIsExact && state.WideSchema == null)
+            state.RecordsNotReferredTo = state.Records.Keys.Where(id => !state.ElemTable.ContainsKey(id)).ToHashSet();
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
             overlapGeometry: progress == null && unreadableGReps != null
@@ -855,12 +858,17 @@ public partial class RvtFileReader
         // referred to are built.
         HashSet<uint>? leftOut = null;
         if (_options.ProjectElementsOnly && elemTableIsExact && extraRecordIds.Count > 0)
+        {
             leftOut = BuildReferredToOutsideTheTable(state, rvtInfo.Elements, extraRecordIds, ids =>
             {
                 var built = new List<Element>();
                 BuildOrderedElements(ids, built, (id, parameterIds) => ElementBuilder.CreateDiscoveredElement(id, state, parameterIds));
                 return built;
             });
+            // The geometry was decoded for the records the reader state refers to; an element can refer to one more.
+            if (state.RecordsNotReferredTo is { } undecoded)
+                state.BuiltWithoutDecodedGeometry = undecoded.Count(id => !leftOut.Contains(id));
+        }
         else
             BuildOrderedElements(extraRecordIds, rvtInfo.Elements,
                 (id, parameterIds) => ElementBuilder.CreateDiscoveredElement(id, state, parameterIds));
@@ -2915,11 +2923,18 @@ public partial class RvtFileReader
             blockGeometry.GetAwaiter().GetResult();
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
         }
-        var walkGReps = new List<(byte[] Segment, int Start, uint Size, uint Eid)>();
-        foreach (var candidate in wallGeometryCandidates)
-            if (!state.GrepBlocks.ContainsKey(candidate.Owner))
-                walkGReps.Add((candidate.Data, candidate.Start, candidate.Size, candidate.Owner));
-        ApplyFirstDecodableGReps(state, walkGReps, unreadable);
+        // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
+        var notReferredTo = state.RecordsNotReferredTo;
+        DecodeWalkCandidates(owner => notReferredTo?.Contains(owner) != true);
+
+        void DecodeWalkCandidates(Func<uint, bool> ofOwner)
+        {
+            var walkGReps = new List<(byte[] Segment, int Start, uint Size, uint Eid)>();
+            foreach (var candidate in wallGeometryCandidates)
+                if (!state.GrepBlocks.ContainsKey(candidate.Owner) && ofOwner(candidate.Owner))
+                    walkGReps.Add((candidate.Data, candidate.Start, candidate.Size, candidate.Owner));
+            ApplyFirstDecodableGReps(state, walkGReps, unreadable);
+        }
 
         // Second pass: geometry blocks the anchored walk missed. Family symbols live in
         // the family doc's own id space (absent from ElemTable), so whole symbol regions
@@ -2941,12 +2956,56 @@ public partial class RvtFileReader
             if (!state.GrepBlocks.ContainsKey(id)) missingIds.Add(id);
         // Referenced-but-recordless ids too: sketch-profile lines are often known ONLY via
         // their owner's reference list.
-        foreach (var rec in state.Records.Values)
-            if (rec.References != null)
+        foreach (var (owner, rec) in state.Records)
+            if (rec.References != null && notReferredTo?.Contains(owner) != true)
                 foreach (var r in rec.References)
                     if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missingIds.Add((uint)r);
-        if (missingIds.Count > 0)
+        if (notReferredTo != null) missingIds.ExceptWith(notReferredTo);
+        ScanForMissing(missingIds);
+        // The scan counts the blocks of a room it meets: an id is a target of one scan only.
+        var scanned = missingIds;
+
+        // What the kept ids refer to is kept in its turn, wave by wave, and gets its geometry by the same three steps in the
+        // same order: the collected blocks, the candidates of the walk, the targeted scan.
+        if (notReferredTo is { Count: > 0 })
         {
+            var reached = new HashSet<uint>();
+            var followed = new HashSet<uint>();
+            while (true)
+            {
+                var kept = state.ElemTable.Keys.Concat(state.Records.Keys.Where(id => !notReferredTo.Contains(id)))
+                    .Concat(state.GrepBlocks.Keys).Where(followed.Add).ToList();
+                var wave = ReachOutsideTheElementTable(state, [], reached, kept).Where(notReferredTo.Contains).ToHashSet();
+                if (wave.Count == 0) break;
+                notReferredTo.ExceptWith(wave);
+                foreach (var pass in state.CollectedGReps ?? [])
+                    BlockParser.ApplyPendingGReps(state, pass, unreadable, wave.Contains);
+                DecodeWalkCandidates(wave.Contains);
+                var missing = new HashSet<uint>();
+                foreach (uint id in wave)
+                {
+                    if (!state.GrepBlocks.TryGetValue(id, out var block)) missing.Add(id);
+                    else
+                        foreach (var instance in block.Instances)
+                            if (instance.SymbolElemId > 0 && !state.GrepBlocks.ContainsKey((uint)instance.SymbolElemId))
+                                missing.Add((uint)instance.SymbolElemId);
+                    if (state.Records.TryGetValue(id, out var rec) && rec.References != null)
+                        foreach (var r in rec.References)
+                            if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missing.Add((uint)r);
+                    if (state.RoomNameSource.ContainsKey(id)) missing.Add(id);
+                }
+                missing.ExceptWith(notReferredTo);
+                missing.ExceptWith(scanned);
+                ScanForMissing(missing);
+                scanned.UnionWith(missing);
+            }
+        }
+        state.CollectedGReps = null;
+        ReadOwnWallPlanarBodies(state, wallGeometryCandidates);
+
+        void ScanForMissing(HashSet<uint> missingIds)
+        {
+            if (missingIds.Count == 0) return;
             int foundSketch = 0;
             var scanGReps = new List<(byte[] Segment, int Start, uint Size, uint Eid)>();
             bool scanSlices = dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
@@ -2996,7 +3055,6 @@ public partial class RvtFileReader
                 scanGReps.Add((data, start, ds, eid));
             }
         }
-        ReadOwnWallPlanarBodies(state, wallGeometryCandidates);
     }
 
     /// <summary>Decodes collected GRep blocks in parallel and stores, in collection order, the first decodable block of
@@ -3144,7 +3202,10 @@ public partial class RvtFileReader
             BlockParser.ParseChunk(chunk, state, collectBlockOnlyIds: true, deferred: firstPassGReps);
         foreach (var chunk in state.RecordChunks.Where(Scanned))
             BlockParser.ParseChunk(chunk, state, collectBlockOnlyIds: true, deferred: firstPassGReps);
-        if (!overlapGeometry) BlockParser.ApplyPendingGReps(state, firstPassGReps, unreadable);
+        // The blocks of a record that nothing refers to yet are not decoded; they stay collected for the time it is referred to.
+        var notReferredTo = state.RecordsNotReferredTo;
+        Func<uint, bool>? referredTo = notReferredTo == null ? null : owner => !notReferredTo.Contains(owner);
+        if (!overlapGeometry) BlockParser.ApplyPendingGReps(state, firstPassGReps, unreadable, referredTo);
         diag?.WriteLine($"Block-only elements: {state.BlockOnlyIds.Count}");
 
         Lap("first parse pass");
@@ -3160,8 +3221,9 @@ public partial class RvtFileReader
             foreach (var chunk in state.RecordChunks.Where(Scanned))
                 BlockParser.ParseChunk(chunk, state, deferred: secondPassGReps);
             BlockParser.SkipRepeatedFirstGReps(firstPassGReps, secondPassGReps);
-            if (!overlapGeometry) BlockParser.ApplyPendingGReps(state, secondPassGReps, unreadable);
+            if (!overlapGeometry) BlockParser.ApplyPendingGReps(state, secondPassGReps, unreadable, referredTo);
         }
+        if (notReferredTo != null) state.CollectedGReps = [firstPassGReps, secondPassGReps];
         Lap("second parse pass");
         bool deferGeometry = overlapGeometry && (firstPassGReps.Count > 0 || secondPassGReps.Count > 0);
         if (!deferGeometry) diag?.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
@@ -3177,8 +3239,8 @@ public partial class RvtFileReader
         return deferGeometry
             ? Task.Run(() =>
             {
-                BlockParser.ApplyPendingGReps(state, firstPassGReps, unreadable);
-                BlockParser.ApplyPendingGReps(state, secondPassGReps, unreadable);
+                BlockParser.ApplyPendingGReps(state, firstPassGReps, unreadable, referredTo);
+                BlockParser.ApplyPendingGReps(state, secondPassGReps, unreadable, referredTo);
             })
             : null;
     }
