@@ -30,11 +30,26 @@ API between minor releases.
   use. It applies to a file of Revit 2022 or of an unknown release and to a file that `R22Layout` rewrote into that
   layout. A file that is read by its own class schema keeps its streams when it is not rewritten, or when
   `PreserveWideLayout` is set. Off by default.
+- `RvtReaderOptions.ProjectElementsOnly` builds the elements of the element table, the definitions that exist as a geometry
+  block alone, and of the other records outside the table only those a built element refers to (its type, an id among its
+  references or integer parameters, a symbol its geometry places, the material of a face). A file of Revit 2022 keeps the
+  content of the documents of its loaded families, and records that are no longer in the document, outside the table; built
+  as elements they are most of the elements and of the memory of a large read. The elements of the table keep their
+  geometry and the values of their own records; a value that a rule derives from all the elements of the model is derived
+  from the built ones, as it already is for a file read by its own class schema. It applies when the element table was
+  read exactly. Off by default.
 
 ### Changed
 
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
   the peak memory of reading a scene. The scene is unchanged.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
+  the peak memory and the time of reading a scene of a Revit 2022 file. The elements, instances, geometries, property sets
+  and levels of the scene are the same. Two things can differ for such a file. A material can get the other of its two
+  names, its own or the one of its appearance: which one it gets depends on what refers to the material, and the records
+  outside the table no longer count, as they never did for a file of another release. And a grid line of a record
+  outside the element table is not in the scene, as it already is not in the IFC export.
+  `RvtSceneReader.Read(document)` maps the document it is given as before.
 - The current IFC profile writes elements of the Vertical Circulation category as `IfcTransportElement` with an
   `IfcTransportElementType` and `Pset_TransportElementCommon` instead of `IfcBuildingElementProxy`. Their body, ports
   and `FireRating` are written as before. Elements of the category with fewer than four stored faces or without a type

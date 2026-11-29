@@ -53,6 +53,19 @@ public class RvtReaderOptions
     /// and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them. Off by default.</summary>
     public bool ReleasePartitions { get; set; }
 
+    /// <summary>Build only the elements of the project: those of its element table, the definitions that exist as a geometry
+    /// block alone, and of the other records found outside the table only the ones a built element refers to (its type, an id
+    /// among its references or integer parameters, a symbol its geometry places, the material of a face). A file of Revit 2022
+    /// also holds records outside the table - the content of the documents of its loaded families and records that are no
+    /// longer in the document - and without the option they are built as elements too, which on a large project is most of the
+    /// elements and of the memory of the read. The elements of the table keep their geometry and the values read from their
+    /// own records. A value that a rule derives from all the elements of the model (which element is a type, the type given to
+    /// an element whose own one was not decoded) is derived from the built elements only, as it is for a file read by its own
+    /// class schema, where the records outside the table are never built. For a consumer that draws or lists the project, such
+    /// as a scene. It applies when the element table of the file was read exactly; otherwise every element is built. Off by
+    /// default.</summary>
+    public bool ProjectElementsOnly { get; set; }
+
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }
 

@@ -1103,6 +1103,7 @@ public static partial class RvtRevisionDiffer
             ResolveCurrentCopies = source.ResolveCurrentCopies,
             RaiseLimits = source.RaiseLimits,
             ReleasePartitions = source.ReleasePartitions,
+            ProjectElementsOnly = source.ProjectElementsOnly,
             Diagnostics = diag,
             Progress = source.Progress,
             DiagnosticOutput = source.DiagnosticOutput,

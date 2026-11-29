@@ -41,9 +41,11 @@ public static class RvtSceneReader
 
     /// <summary>Reads the Revit file at <paramref name="path"/> with the options the RvtIO command line tool reads it with for an
     /// IFC export (the Revit 2022 layout, English system family names, faces with distinct openings kept apart) and turns it
-    /// into a scene. The diagnostics also report the read: a stream a reader limit cut (<c>read-cut</c>) and the members of a
-    /// stream that failed to decode, were rebuilt by structural recovery or decoded without a matching checksum
-    /// (<c>failed-members</c>, <c>recovered-members</c>, <c>unverified-members</c>).</summary>
+    /// into a scene. The read builds the elements of the project only (<see cref="RvtReaderOptions.ProjectElementsOnly"/>) and
+    /// releases the partition streams (<see cref="RvtReaderOptions.ReleasePartitions"/>). The diagnostics also report the read:
+    /// a stream a reader limit cut (<c>read-cut</c>) and the members of a stream that failed to decode, were rebuilt by
+    /// structural recovery or decoded without a matching checksum (<c>failed-members</c>, <c>recovered-members</c>,
+    /// <c>unverified-members</c>).</summary>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <see cref="RvtSceneOptions.ModelKey"/> is empty.</exception>
     public static RvtSceneResult Read(string path, RvtSceneOptions? options = null)
     {
@@ -85,6 +87,8 @@ public static class RvtSceneReader
             SeparateFacesWithDistinctOpenings = true,
             // The scene is mapped from the document alone, so the raw partitions would only raise the peak memory of the read.
             ReleasePartitions = true,
+            // A scene draws the project: the records outside its element table that no element refers to are not built for it.
+            ProjectElementsOnly = true,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
         };
