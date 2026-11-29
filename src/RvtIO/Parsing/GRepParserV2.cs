@@ -3225,25 +3225,6 @@ internal static partial class GRepParserV2
             foreach (var p in face.Vertices ?? []) Bump(p);
             foreach (var ring in face.InnerVertices ?? []) foreach (var p in ring) Bump(p);
         }
-        static GRepFace CylindricalPatchFace(
-            SurfaceRec surface, List<double[]> vertices, double[] normal)
-        {
-            var face = new GRepFace
-            {
-                Vertices = vertices,
-                Origin = vertices[0],
-                XVector = normal,
-                CurvedSurface = true,
-            };
-            if (surface.Kind == SurfKind.Cylinder)
-            {
-                face.AnalyticCylinderOrigin = (double[])surface.O.Clone();
-                face.AnalyticCylinderAxis = (double[])surface.Z.Clone();
-                face.AnalyticCylinderReferenceDirection = (double[])surface.X.Clone();
-                face.AnalyticCylinderRadius = Math.Abs(surface.R);
-            }
-            return face;
-        }
         double minx = double.MaxValue, miny = double.MaxValue, minz = double.MaxValue;
         double maxx = double.MinValue, maxy = double.MinValue, maxz = double.MinValue;
         void Bump(double[] p)
@@ -3352,10 +3333,11 @@ internal static partial class GRepParserV2
                     DiagnosticSink.WriteLine($"    trim-grid face={kv.Key} patches={materializedPatches.Count}");
                     cylinderPatches = materializedPatches;
                 }
+                var cylinder = AnalyticCylinder(surf);
                 foreach (var quad in cylinderPatches)
                 {
                     var (n, _) = NewellNormalArea(quad);
-                    AddFace(kv.Key, CylindricalPatchFace(surf, quad, n));
+                    AddFace(kv.Key, CylindricalPatchFace(surf, cylinder, quad, n));
                 }
                 continue;
             }
@@ -3473,11 +3455,12 @@ internal static partial class GRepParserV2
             }
             else if (s.IsCyl)
             {
+                var cylinder = AnalyticCylinder(s);
                 foreach (var quad in TessellateCylinder(c.RingGraph, s, [], [], hasAuthoredTrim: false))
                 {
                     if (!Pass(quad)) continue;
                     var (n, _) = NewellNormalArea(quad);
-                    AddFace(kv.Key, CylindricalPatchFace(s, quad, n));
+                    AddFace(kv.Key, CylindricalPatchFace(s, cylinder, quad, n));
                 }
             }
             else if (s.Kind == SurfKind.Hermite)
