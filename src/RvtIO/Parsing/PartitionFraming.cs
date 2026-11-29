@@ -104,6 +104,8 @@ internal static class PartitionFraming
             var scratch = new InflateScratch();
             using var prefetch = segmentBytes == null || OperatingSystem.IsBrowser() ? null : new SegmentPrefetch(tags);
             long inflated = 0; // output of all finished chains
+            // One buffer for every chain of the stream: a chain is read by onRecord while it lies there and is gone with the next.
+            using var chain = new MemoryStream();
             while (true)
             {
                 Require(input.U16() == tags.ContentMarker, "content-marker");
@@ -120,7 +122,6 @@ internal static class PartitionFraming
                 }
                 Require((blocks != 0 || pointer == 0) && keys.Add(key), "map-key");
                 HashSet<ulong>[] owners = [new(), new(), new()];
-                using var chain = new MemoryStream();
                 uint? chainIndex = null;
                 long countSum = 0, sizeSum = 0;
                 while (true)

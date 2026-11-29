@@ -85,7 +85,8 @@ public static class ElementMeshes
         {
             if (geometry.ExactMappedInstances is not { Count: > 0 } mapped || geometry.PlacedSymbolClipped || geometry.PlacedSymbolBox)
                 return null;
-            bool dropsUntaken = DropsUntakenNodes(geometry.Faces, geometry.GhostNodes is { Count: > 0 });
+            bool dropsUntaken = geometry.FacesOnDemand is { } left ? geometry.GhostNodes is not { Count: > 0 } && left.AnyTakenNode
+                : DropsUntakenNodes(geometry.Faces, geometry.GhostNodes is { Count: > 0 });
             var placements = new List<SymbolPlacement>(mapped.Count);
             int failed = 0;
             int untriangulatedInSymbols = 0;

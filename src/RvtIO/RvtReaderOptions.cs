@@ -77,6 +77,13 @@ public class RvtReaderOptions
     /// same. On by default.</summary>
     public bool DetailLevelQuantities { get; set; } = true;
 
+    /// <summary>An element whose geometry is exactly its symbols placed (an instance of a family) carries the faces of those
+    /// symbols placed in the model. With the option they are not kept: <see cref="Model.GeometryData.Faces"/> of such an element
+    /// builds them again, the same faces, when it is first read. A consumer that draws the instance from the symbol and its
+    /// placement, as a scene does, never reads them, and on a model of many instances they are most of the faces in memory.
+    /// A consumer that reads the faces of every element pays for building them twice. Off by default.</summary>
+    public bool PlacedFacesOnDemand { get; set; }
+
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }
 

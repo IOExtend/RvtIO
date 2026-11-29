@@ -1081,7 +1081,7 @@ public static partial class RvtRevisionDiffer
         return changes;
     }
 
-    private static RvtReaderOptions CloneReaderOptions(RvtReaderOptions? source, RvtReadDiagnostics diag)
+    internal static RvtReaderOptions CloneReaderOptions(RvtReaderOptions? source, RvtReadDiagnostics diag)
     {
         if (source == null)
         {
@@ -1105,6 +1105,7 @@ public static partial class RvtRevisionDiffer
             ReleasePartitions = source.ReleasePartitions,
             ProjectElementsOnly = source.ProjectElementsOnly,
             DetailLevelQuantities = source.DetailLevelQuantities,
+            PlacedFacesOnDemand = source.PlacedFacesOnDemand,
             Diagnostics = diag,
             Progress = source.Progress,
             DiagnosticOutput = source.DiagnosticOutput,

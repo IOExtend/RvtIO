@@ -1,0 +1,300 @@
+using System.Collections;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using IOScene;
+using RvtIO.Diff;
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Scene;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary><see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed does not
+/// keep the placed faces, and gives the same faces when they are read.</summary>
+public class PlacedFacesOnDemandOptionTests
+{
+    private const int NestedId = 6, SymbolId = 5, InstanceId = 9;
+    private static readonly double[] Identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+
+    [Fact]
+    public void OffByDefault_AndASceneReadTurnsItOn()
+    {
+        Assert.False(new RvtReaderOptions().PlacedFacesOnDemand);
+        Assert.True(RvtSceneReader.ReaderOptions(new RvtReadDiagnostics(), null).PlacedFacesOnDemand);
+    }
+
+    /// <summary>A comparison of two files reads each with the options it is given: every yes-or-no option reaches its reader.</summary>
+    [Fact]
+    public void TheDifferReadsWithEveryYesOrNoOptionItIsGiven()
+    {
+        foreach (var option in typeof(RvtReaderOptions).GetProperties()
+            .Where(property => property.PropertyType == typeof(bool) && property.CanWrite && property.GetCustomAttribute<ObsoleteAttribute>() == null))
+        {
+            var given = new RvtReaderOptions();
+            bool changed = !(bool)option.GetValue(given)!;
+            option.SetValue(given, changed);
+
+            var read = RvtRevisionDiffer.CloneReaderOptions(given, new RvtReadDiagnostics());
+
+            Assert.True(changed == (bool)option.GetValue(read)!, option.Name);
+        }
+    }
+
+    [Fact]
+    public void FacesLeftToDemand_AreBuiltOnceWhenRead_AndTheFactsAnswerUntilThen()
+    {
+        var face = new GeoFace();
+        var geometry = new GeometryData { Faces = [face] };
+        int built = 0;
+
+        geometry.LeaveFacesToDemand(new GeometryData.FaceFacts(1, true, false, null), () => { built++; return [face]; });
+
+        Assert.Equal(new GeometryData.FaceFacts(1, true, false, null), geometry.FacesOnDemand);
+        Assert.Equal(0, built);
+        Assert.Same(face, Assert.Single(geometry.Faces));
+        Assert.Same(face, Assert.Single(geometry.Faces));
+        Assert.Equal(1, built);
+        Assert.Null(geometry.FacesOnDemand);
+    }
+
+    /// <summary>Readers on many threads get one list: one of them builds it, the others wait.</summary>
+    [Fact]
+    public void FacesLeftToDemand_AreBuiltOnce_AlsoWhenManyThreadsReadThem()
+    {
+        var geometry = new GeometryData();
+        int built = 0;
+        geometry.LeaveFacesToDemand(new GeometryData.FaceFacts(1, false, false, null), () =>
+        {
+            Interlocked.Increment(ref built);
+            Thread.Sleep(50);
+            return [new GeoFace()];
+        });
+        var read = new List<GeoFace>[16];
+
+        Parallel.For(0, read.Length, new ParallelOptions { MaxDegreeOfParallelism = read.Length }, reader => read[reader] = geometry.Faces);
+
+        Assert.Equal(1, built);
+        Assert.All(read, faces => Assert.Same(read[0], faces));
+    }
+
+    [Fact]
+    public void FacesSetByACaller_ReplaceTheOnesLeftToDemand()
+    {
+        var geometry = new GeometryData();
+        geometry.LeaveFacesToDemand(new GeometryData.FaceFacts(1, false, false, null), () => throw new InvalidOperationException());
+
+        geometry.Faces = [];
+
+        Assert.Null(geometry.FacesOnDemand);
+        Assert.Empty(geometry.Faces);
+    }
+
+    /// <summary>A caller sets the faces while a reader is building the ones left to demand: the list that was set stays.</summary>
+    [Fact]
+    public void FacesSetByACaller_Stay_AlsoWhenAReaderIsBuildingTheOnesLeftToDemand()
+    {
+        var geometry = new GeometryData();
+        using var building = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        geometry.LeaveFacesToDemand(new GeometryData.FaceFacts(1, false, false, null), () =>
+        {
+            building.Set();
+            finish.Wait();
+            return [new GeoFace()];
+        });
+        var set = new List<GeoFace>();
+        var reader = new Thread(() => _ = geometry.Faces);
+        var caller = new Thread(() => geometry.Faces = set);
+
+        reader.Start();
+        building.Wait();
+        caller.Start();
+        // the caller either waits for the reader or has already set its list
+        SpinWait.SpinUntil(() => !caller.IsAlive || caller.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(10));
+        finish.Set();
+        reader.Join();
+        caller.Join();
+
+        Assert.Same(set, geometry.Faces);
+    }
+
+    /// <summary>An instance built by the element builder of the reader, as a read builds it: with the option its placed faces
+    /// are left to demand with the facts of the faces a read without the option keeps, and they are built, the same faces,
+    /// from the blocks kept for them after the read has dropped its own.</summary>
+    [Fact]
+    public void AnInstanceBuiltByTheReader_LeavesItsPlacedFacesToDemand_AndGivesTheFacesOfAReadWithoutTheOption()
+    {
+        var kept = BuiltInstance(onDemand: false).Instance;
+        var left = BuiltInstance(onDemand: true).Instance;
+
+        Assert.Null(kept.Geometry!.FacesOnDemand);
+        // two placements of the triangle of the symbol and of the triangle it places itself
+        Assert.Equal(4, kept.Geometry.Faces.Count);
+        var facts = left.Geometry!.FacesOnDemand;
+        Assert.NotNull(facts);
+        Assert.Equal(kept.Geometry.Faces.Count, facts.Count);
+        Assert.Equal(kept.Geometry.Faces.Any(face => face.GeometryNode > 0), facts.AnyTakenNode);
+        Assert.Equal(ProductRules.HasOnlyUnfilledFaces(kept), ProductRules.HasOnlyUnfilledFaces(left));
+        Assert.Equal(SolidQuantities.OfSingleClosedShell(kept.Geometry), SolidQuantities.OfSingleClosedShell(left.Geometry));
+        Assert.False(ProductRules.IsGeometrylessUnresolvedWall(left));
+        Assert.Equal(Digest(kept, withFaces: false), Digest(left, withFaces: false));
+        // none of the questions above built the faces
+        Assert.NotNull(left.Geometry.FacesOnDemand);
+
+        Assert.Equal(Digest(kept.Geometry.Faces), Digest(left.Geometry.Faces));
+        Assert.Null(left.Geometry.FacesOnDemand);
+    }
+
+    /// <summary>The faces left to demand hold the blocks they are built from and not the state of the read: it can be collected
+    /// while the element lives, and the faces are built after that.</summary>
+    [Fact]
+    public void FacesLeftToDemand_DoNotHoldTheStateOfTheRead()
+    {
+        var (instance, state) = Read();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.False(state.IsAlive, "the state of the read is still held");
+        Assert.Equal(4, instance.Geometry!.Faces.Count);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static (Element Instance, WeakReference State) Read()
+        {
+            var (instance, state) = BuiltInstance(onDemand: true);
+            Assert.NotNull(instance.Geometry!.FacesOnDemand);
+            return (instance, new WeakReference(state));
+        }
+    }
+
+    /// <summary>A real file with instances of families. With the option their faces are left to demand; nothing else of any
+    /// element differs, the parameters measured from the faces included; the questions answered from the facts have the
+    /// answers the faces give; and the faces built on demand are the faces of a read without the option, field by field.</summary>
+    [SkippableFact]
+    public void Test2022_ElementsAreTheSame_AndTheFacesBuiltOnDemandAreTheFacesOfAReadWithoutTheOption()
+    {
+        string path = TestFiles.Find("Test_2022.rvt");
+        var kept = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true, DetailLevelQuantities = false }).Read(path);
+        var onDemand = new RvtFileReader(new RvtReaderOptions
+        {
+            ReleasePartitions = true, DetailLevelQuantities = false, PlacedFacesOnDemand = true,
+        }).Read(path);
+
+        int left = onDemand.Elements.Count(element => element.Geometry?.FacesOnDemand != null);
+        Assert.True(left > 100, $"{left} elements left their faces to demand");
+        Assert.DoesNotContain(kept.Elements, element => element.Geometry?.FacesOnDemand != null);
+        Assert.Equal(kept.Elements.Select(element => Digest(element, withFaces: false)), onDemand.Elements.Select(element => Digest(element, withFaces: false)));
+        foreach (var (with, without) in onDemand.Elements.Zip(kept.Elements).Where(pair => pair.First.Geometry?.FacesOnDemand != null))
+        {
+            var facts = with.Geometry!.FacesOnDemand!;
+            Assert.Equal(without.Geometry!.Faces.Count, facts.Count);
+            Assert.Equal(without.Geometry.Faces.Any(face => face.GeometryNode > 0), facts.AnyTakenNode);
+            Assert.Equal(ProductRules.HasOnlyUnfilledFaces(without), ProductRules.HasOnlyUnfilledFaces(with));
+            Assert.Equal(SolidQuantities.OfSingleClosedShell(without.Geometry), SolidQuantities.OfSingleClosedShell(with.Geometry));
+        }
+        // nothing above read a face
+        Assert.Equal(left, onDemand.Elements.Count(element => element.Geometry?.FacesOnDemand != null));
+
+        Assert.Equal(kept.Elements.Select(element => Digest(element.Geometry?.Faces)), onDemand.Elements.Select(element => Digest(element.Geometry?.Faces)));
+        Assert.DoesNotContain(onDemand.Elements, element => element.Geometry?.FacesOnDemand != null);
+    }
+
+    /// <summary>The scene of a document read with the option equals the scene of a document read without it, and making it
+    /// reads the placed faces of next to none of the instances.</summary>
+    [SkippableFact]
+    public void Test2022_SceneIsTheSame_AndIsMadeWithoutThePlacedFaces()
+    {
+        string path = TestFiles.Find("Test_2022.rvt");
+        var options = RvtSceneReader.ReaderOptions(new RvtReadDiagnostics(), null);
+        var onDemand = RvtDocument.Open(path, options);
+        options = RvtSceneReader.ReaderOptions(new RvtReadDiagnostics(), null);
+        options.PlacedFacesOnDemand = false;
+        var kept = RvtDocument.Open(path, options);
+        int left = onDemand.RawData.Elements.Count(element => element.Geometry?.FacesOnDemand != null);
+
+        var scene = RvtSceneReader.Read(onDemand, new RvtSceneOptions { ModelKey = "model" });
+        var expected = RvtSceneReader.Read(kept, new RvtSceneOptions { ModelKey = "model" });
+
+        Assert.NotEmpty(scene.Document.Elements);
+        Assert.Equal(SceneJson.Write(expected.Document), SceneJson.Write(scene.Document));
+        int still = onDemand.RawData.Elements.Count(element => element.Geometry?.FacesOnDemand != null);
+        Assert.True(left > 100 && still >= left * 9 / 10, $"{still} of {left} instances kept their faces on demand through the scene");
+    }
+
+    /// <summary>A symbol of one triangle that places a nested symbol, and an instance that places the symbol twice: built by
+    /// the element builder of the reader, which then drops the blocks it decoded, as a scene read does.</summary>
+    private static (Element Instance, ParsingState State) BuiltInstance(bool onDemand)
+    {
+        var state = new ParsingState { PlacedFaces = onDemand ? new() : null };
+        state.GrepBlocks[NestedId] = Triangle(5);
+        state.GrepBlocks[SymbolId] = Triangle(0, NestedId);
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            Instances =
+            [
+                new GRepInstance { SymbolElemId = SymbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 20, 30] },
+                new GRepInstance { SymbolElemId = SymbolId, Transform = [0, 1, 0, -1, 0, 0, 0, 0, 1, -4, 0, 2] },
+            ],
+        };
+        var info = new RevitFileInfo();
+        foreach (int id in new[] { NestedId, SymbolId, InstanceId }) ElementBuilder.BuildBlockOnlyElement((uint)id, state, info);
+        state.PlacedFaces?.Detach(state);
+        state.ReleaseDecodedGeometry();
+        return (info.Elements.Single(element => element.Id == InstanceId), state);
+    }
+
+    private static GRepData Triangle(double x, params int[] nested) => new()
+    {
+        Faces = [new GRepFace { Vertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]], Origin = [x, 0, 0], XVector = [0, 0, 1], GeometryNode = 1 }],
+        Instances = nested.Select(id => new GRepInstance { SymbolElemId = id, Transform = Identity }).ToList(),
+    };
+
+    /// <summary>A digest of everything an object holds, field by field through all it refers to; with
+    /// <paramref name="withFaces"/> off, of everything but the faces of a geometry, which are then not read either.</summary>
+    private static string Digest(object? value, bool withFaces = true)
+    {
+        var text = new StringBuilder();
+        Write(value, text, new HashSet<object>(ReferenceEqualityComparer.Instance), withFaces, root: true);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    private static void Write(object? value, StringBuilder text, HashSet<object> seen, bool withFaces, bool root = false)
+    {
+        switch (value)
+        {
+            case null: text.Append('-'); return;
+            case double number: text.Append(number.ToString("R", CultureInfo.InvariantCulture)); return;
+            case string or bool or Enum or IFormattable: text.Append(Convert.ToString(value, CultureInfo.InvariantCulture)); return;
+            case Delegate or Type: return;
+            // another element is named, not walked into
+            case Element other when !root: text.Append('E').Append(other.Id); return;
+        }
+        if (!value.GetType().IsValueType && !seen.Add(value)) { text.Append('#'); return; }
+        if (value is IEnumerable items)
+        {
+            text.Append('[');
+            foreach (object? item in items) { Write(item, text, seen, withFaces); text.Append(','); }
+            text.Append(']');
+            return;
+        }
+        text.Append('{');
+        for (var type = value.GetType(); type != null && type != typeof(object); type = type.BaseType)
+            foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .OrderBy(field => field.Name, StringComparer.Ordinal))
+            {
+                // the three fields of the faces of a geometry: the list, and what stands for it while it is left to demand
+                if (!withFaces && type == typeof(GeometryData) && field.Name is "_faces" or "_facesOnDemand" or "_factsOnDemand") continue;
+                if (withFaces && type == typeof(GeometryData) && field.Name is "_facesOnDemand" or "_factsOnDemand") continue;
+                text.Append(field.Name).Append('=');
+                Write(field.GetValue(value), text, seen, withFaces);
+                text.Append(';');
+            }
+        text.Append('}');
+    }
+}

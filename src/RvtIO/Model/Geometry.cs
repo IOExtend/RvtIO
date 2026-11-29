@@ -19,7 +19,58 @@ namespace RvtIO.Model
         internal double[]? RootBoundingBox { get; set; }
 
         /// <summary>List of geometry nodes (GGroups containing faces/edges).</summary>
-        public List<GeoFace> Faces { get; set; } = new();
+        public List<GeoFace> Faces
+        {
+            get => Volatile.Read(ref _facesOnDemand) == null ? _faces : BuildFacesOnDemand();
+            set
+            {
+                if (Volatile.Read(ref _facesOnDemand) is not { } build) { _faces = value; return; }
+                // behind a reader that is building the faces left to demand, so that the list set here is the one that stays
+                lock (build)
+                {
+                    _faces = value;
+                    _factsOnDemand = null;
+                    Volatile.Write(ref _facesOnDemand, null);
+                }
+            }
+        }
+
+        private List<GeoFace> _faces = new();
+        private Func<List<GeoFace>>? _facesOnDemand;
+        private FaceFacts? _factsOnDemand;
+
+        /// <summary>What a reader learns of the faces without reading them: their number, whether one belongs to a taken Geometry
+        /// node, whether none of them is filled, and the single closed shell they bound.</summary>
+        internal sealed record FaceFacts(int Count, bool AnyTakenNode, bool OnlyUnfilled, RvtIO.Parsing.SolidQuantities.Shell? Shell);
+
+        /// <summary>The facts of the faces while they are left to be built on demand; null when the faces are there.</summary>
+        internal FaceFacts? FacesOnDemand => Volatile.Read(ref _facesOnDemand) == null ? null : _factsOnDemand;
+
+        /// <summary>Drops the faces: <paramref name="build"/> gives the same list again when <see cref="Faces"/> is read, and until
+        /// then <paramref name="facts"/> answer what the readers on the way to a scene ask of them.</summary>
+        internal void LeaveFacesToDemand(FaceFacts facts, Func<List<GeoFace>> build)
+        {
+            _factsOnDemand = facts;
+            _faces = [];
+            Volatile.Write(ref _facesOnDemand, build);
+        }
+
+        private List<GeoFace> BuildFacesOnDemand()
+        {
+            var build = Volatile.Read(ref _facesOnDemand);
+            if (build == null) return _faces;
+            // one reader builds, the others wait for its list
+            lock (build)
+            {
+                if (ReferenceEquals(Volatile.Read(ref _facesOnDemand), build))
+                {
+                    _faces = build();
+                    _factsOnDemand = null;
+                    Volatile.Write(ref _facesOnDemand, null);
+                }
+            }
+            return _faces;
+        }
 
         /// <summary>Classifier-only faces: no boundary and no rendered geometry.</summary>
         internal List<GeoFace>? InactiveFaces { get; set; }

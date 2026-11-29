@@ -61,6 +61,47 @@ internal static partial class ElementBuilder
             elem.Geometry.ExactMappedInstances = expandedTopLevel;
     }
 
+    /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
+    /// whole, gives up the faces it was just given. They are built again by the same two placements, from the same blocks, when
+    /// <see cref="GeometryData.Faces"/> is read; the facts kept are what the readers on the way to a scene ask of the faces.</summary>
+    private static void LeavePlacedFacesToDemand(Element elem, uint elemId, GRepData? grep, ParsingState state, bool transformOnly)
+    {
+        if (state.PlacedFaces is not { } source
+            || elem.Geometry is not { ExactMappedInstances.Count: > 0, PlacedSymbolClipped: false, PlacedSymbolBox: false } geometry
+            || geometry.FacesOnDemand != null || geometry.Faces is not { Count: > 0 } faces)
+            return;
+
+        // what the two placements read: the block of the element and, through every nested instance, the blocks of the symbols
+        if (grep != null) Keep(elemId, state.GrepBlocks, source.Blocks);
+        if (transformOnly && state.FamilyInstanceTransforms.TryGetValue(elemId, out var placement) && placement.SymbolId > 0)
+            Keep((uint)placement.SymbolId, state.GrepBlocks, source.Blocks);
+        static void Keep(uint owner, Dictionary<uint, GRepData> decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> kept)
+        {
+            if (!decoded.TryGetValue(owner, out var block) || !kept.TryAdd(owner, block)) return;
+            foreach (var instance in block.Instances)
+                if (instance.SymbolElemId > 0) Keep((uint)instance.SymbolElemId, decoded, kept);
+        }
+
+        var facts = new GeometryData.FaceFacts(faces.Count, faces.Any(face => face.GeometryNode > 0),
+            faces.All(face => face.GInfoFlags is uint flags && (flags & ProductRules.FaceFillFlag) == 0),
+            SolidQuantities.OfSingleClosedShell(geometry));
+        geometry.LeaveFacesToDemand(facts, PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
+    }
+
+    // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
+    private static Func<List<GeoFace>> PlacedFacesOf(ParsingState.PlacedFaceSource source, GRepData? grep, uint elemId, int id, bool transformOnly) => () =>
+    {
+        var again = new Element { Id = id };
+        var from = source.State;
+        if (grep != null)
+        {
+            again.Geometry = new GeometryData();
+            ExpandInstanceGeometry(again, grep, from);
+        }
+        if (transformOnly) ExpandTransformOnlyInstanceGeometry(again, elemId, from);
+        return again.Geometry?.Faces ?? [];
+    };
+
     /// <summary>
     /// Some FamilyInstance records carry their placement transform but no instance GRep block. In
     /// that layout the mesh is owned directly by SymbolId/typeId.
@@ -1434,6 +1475,7 @@ internal static partial class ElementBuilder
         AttachSketchCurve(elem, elemId, state);
 
         ApplyOwnWallPlanarBody(elem, state);
+        LeavePlacedFacesToDemand(elem, elemId, grepDataForElem, state, transformOnly: true);
         return elem;
     }
 
@@ -4547,6 +4589,7 @@ internal static partial class ElementBuilder
         AttachSketchCurve(elem, eid, state);
 
         ApplyOwnWallPlanarBody(elem, state);
+        LeavePlacedFacesToDemand(elem, eid, grepData, state, transformOnly: true);
         return elem;
     }
 
@@ -4581,6 +4624,7 @@ internal static partial class ElementBuilder
         AttachSketchCurve(elem, bid, state);
 
         ApplyOwnWallPlanarBody(elem, state);
+        LeavePlacedFacesToDemand(elem, bid, grepData, state, transformOnly: false);
         rvtInfo.Elements.Add(elem);
     }
 
