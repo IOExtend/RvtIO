@@ -42,7 +42,6 @@ API between minor releases.
   geometry and the values of their own records; a value that a rule derives from all the elements of the model is derived
   from the built ones, as it already is for a file read by its own class schema. It applies when the element table was
   read exactly. Off by default.
-
 - `RvtReaderOptions.DetailLevelQuantities` (on by default). Off, the reader skips the measures of doors, windows and
   structural columns at the Coarse and Medium detail levels, which only the IFC export reads, and with `ReleasePartitions` it
   drops the geometry blocks it decoded before the finalization passes instead of after them. The elements, their parameters
@@ -60,7 +59,6 @@ API between minor releases.
   an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
 - The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
   pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
-
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
   the peak memory of reading a scene. The scene is unchanged.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read without `RvtReaderOptions.DetailLevelQuantities`: a scene

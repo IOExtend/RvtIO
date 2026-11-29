@@ -150,6 +150,19 @@ public class PlacedFacesOnDemandOptionTests
         Assert.Null(left.Geometry.FacesOnDemand);
     }
 
+    /// <summary>Until the reader detaches the source of the faces from the read, the faces left to demand are built from the
+    /// state of the read itself: a reader of the faces between the two gets the same faces.</summary>
+    [Fact]
+    public void FacesLeftToDemand_AreBuiltFromTheStateOfTheRead_UntilTheSourceIsDetached()
+    {
+        var kept = BuiltInstance(onDemand: false).Instance;
+        var (left, state) = BuiltInstance(onDemand: true, detach: false);
+
+        Assert.Same(state, state.PlacedFaces!.State);
+        Assert.NotNull(left.Geometry!.FacesOnDemand);
+        Assert.Equal(Digest(kept.Geometry!.Faces), Digest(left.Geometry.Faces));
+    }
+
     /// <summary>The faces left to demand hold the blocks they are built from and not the state of the read: it can be collected
     /// while the element lives, and the faces are built after that.</summary>
     [Fact]
@@ -228,8 +241,9 @@ public class PlacedFacesOnDemandOptionTests
     }
 
     /// <summary>A symbol of one triangle that places a nested symbol, and an instance that places the symbol twice: built by
-    /// the element builder of the reader, which then drops the blocks it decoded, as a scene read does.</summary>
-    private static (Element Instance, ParsingState State) BuiltInstance(bool onDemand)
+    /// the element builder of the reader, which then drops the blocks it decoded, as a scene read does. Without
+    /// <paramref name="detach"/> the state is left as the reader has it between building the elements and that.</summary>
+    private static (Element Instance, ParsingState State) BuiltInstance(bool onDemand, bool detach = true)
     {
         var state = new ParsingState { PlacedFaces = onDemand ? new() : null };
         state.GrepBlocks[NestedId] = Triangle(5);
@@ -244,8 +258,11 @@ public class PlacedFacesOnDemandOptionTests
         };
         var info = new RevitFileInfo();
         foreach (int id in new[] { NestedId, SymbolId, InstanceId }) ElementBuilder.BuildBlockOnlyElement((uint)id, state, info);
-        state.PlacedFaces?.Detach(state);
-        state.ReleaseDecodedGeometry();
+        if (detach)
+        {
+            state.PlacedFaces?.Detach(state);
+            state.ReleaseDecodedGeometry();
+        }
         return (info.Elements.Single(element => element.Id == InstanceId), state);
     }
 
