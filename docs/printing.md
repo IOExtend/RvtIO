@@ -1293,6 +1293,14 @@ residual is not missing geometry in most places:
   and A105 92.52/93.57. Neither is recall-up-without-precision-loss on all sheets, so the panel fix remains
   uncommitted.
 
+- The nested instance itself is assembled correctly; the container is not a second placement. `--inspect` on
+  `800329` and `800330` prints the same 667 face bounds, in the same order, with zero differing lines. The A104
+  precision loss was the group/template skip, not the nested expansion. Applying exact planar depth to the
+  photovoltaic glass (ElectricalEquipment faces and equipment groups with a transparent face) and skipping
+  nothing restores the A103 panel to 50.37%: A103 96.03/93.37, A104 96.27/95.55, A105 92.55/93.59. A103 is
+  still 0.11 precision below baseline; the panel block itself is 100% precision, so the residual is lines
+  revealed behind the PV panels, not the panel edges. Not committed under the rule.
+
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
 
