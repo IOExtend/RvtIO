@@ -128,6 +128,35 @@ internal static class RecordRouting
         items.RemoveAll(i => staleAt.Contains(i.Offset));
     }
 
+    /// <summary>The framing of a partition stream on the chunks <see cref="Prune"/> left of it. The records that stay lie where
+    /// they did in the stream without the removed ranges: every one moves back by the bytes removed before it. The chunks the
+    /// pruning changed are then held once, by the stream and by its framing alike. <paramref name="removed"/> is in stream order
+    /// and holds whole records, none of them a record of <paramref name="framed"/>.</summary>
+    internal static PartitionFraming.Framed OnPruned(PartitionFraming.Framed framed, IReadOnlyList<byte[]> pruned,
+        IReadOnlyList<(long Start, int Length)> removed)
+    {
+        var starts = new long[removed.Count];
+        var before = new long[removed.Count + 1];   // the bytes the first ranges removed
+        for (int index = 0; index < removed.Count; index++)
+        {
+            starts[index] = removed[index].Start;
+            before[index + 1] = before[index] + removed[index].Length;
+        }
+        long Moved(long offset)
+        {
+            int at = Array.BinarySearch(starts, offset);
+            return offset - before[at < 0 ? ~at : at];
+        }
+        for (int index = 0; index < framed.Items.Count; index++)
+            framed.Items[index] = framed.Items[index] with { Offset = Moved(framed.Items[index].Offset) };
+        return new PartitionFraming.Framed(pruned, framed.Items, framed.IdWidth, framed.Partition)
+        {
+            FamilyEntityCandidates = [.. framed.FamilyEntityCandidates.Select(candidate =>
+                candidate with { Item = candidate.Item with { Offset = Moved(candidate.Item.Offset) } })],
+            FamilyKeys = framed.FamilyKeys,
+        };
+    }
+
     /// <summary>The chunks of one partition stream without the given byte ranges of its inflated stream. Null when the chunks are
     /// not the segments of the framing (same count, same lengths), so a range could not be placed exactly.</summary>
     internal static List<byte[]>? Prune(IReadOnlyList<byte[]> chunks, IReadOnlyList<int> segmentLengths, IReadOnlyList<(long Start, int Length)> ranges)

@@ -55,17 +55,22 @@ public class RvtReaderOptions
     /// what was read from them. Off by default.</summary>
     public bool ReleasePartitions { get; set; }
 
-    /// <summary>Build only the elements of the project: those of its element table, the definitions that exist as a geometry
-    /// block alone, and of the other records found outside the table only the ones a built element refers to (its type, an id
-    /// among its references or integer parameters, a symbol its geometry places, the material of a face). A file of Revit 2022
-    /// also holds records outside the table - the content of the documents of its loaded families and records that are no
-    /// longer in the document - and without the option they are built as elements too, which on a large project is most of the
-    /// elements and of the memory of the read. With the option the geometry of a record that is not built is not decoded
-    /// either. The elements of the table keep their geometry and the values read from their own records. A value that a rule derives from all the elements of the model (which element is a type, the type given to
-    /// an element whose own one was not decoded) is derived from the built elements only, as it is for a file read by its own
-    /// class schema, where the records outside the table are never built. For a consumer that draws or lists the project, such
-    /// as a scene. It applies when the element table of the file was read exactly; otherwise every element is built. Off by
-    /// default.</summary>
+    /// <summary>Build only the elements of the project: those of its element table that are no content of the document of a
+    /// loaded family, the definitions that exist as a geometry block alone, and of the rest only the ones a built element
+    /// refers to (its type, an id among its references or integer parameters, a symbol its geometry places, the material of a
+    /// face). The rest is the content of the documents of the loaded families and records that are no longer in the document.
+    /// A file of Revit 2022 holds it in two places: as records outside the element table, and as elements of the table whose
+    /// own record names their family (the family id). Without the option all of it is built, which on a large project is most
+    /// of the elements and of the memory of the read. A family lists the content of its document; that is what it owns and
+    /// does not count as a reference to it. The content of a family modelled in place is the body of its instance and is
+    /// built as before. With the option the geometry of what is not built is not decoded either, and an
+    /// element of the table that is not built stays in the model the way an id of the table without a record does: without
+    /// category or geometry. The other elements of the table keep their geometry and the values read from their own
+    /// records. A value that a rule derives from all the elements of the model (which element is a type,
+    /// the type given to an element whose own one was not decoded) is derived from the built elements only, as it is for a
+    /// file read by its own class schema, where the records outside the table are never built. For a consumer that draws or
+    /// lists the project, such as a scene. It applies when the element table of the file was read exactly; otherwise every
+    /// element is built. Off by default.</summary>
     public bool ProjectElementsOnly { get; set; }
 
     /// <summary>Measure doors, windows and structural columns at the detail levels the IFC export measures them at: the surface of

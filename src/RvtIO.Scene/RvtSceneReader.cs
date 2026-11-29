@@ -87,7 +87,8 @@ public static class RvtSceneReader
             SeparateFacesWithDistinctOpenings = true,
             // The scene is mapped from the document alone, so the raw partitions would only raise the peak memory of the read.
             ReleasePartitions = true,
-            // A scene draws the project: the records outside its element table that no element refers to are not built for it.
+            // A scene draws the project: the records outside its element table and the content of the documents of its loaded
+            // families are not built for it, unless an element refers to them.
             ProjectElementsOnly = true,
             // Only the IFC export reads the measures at the other detail levels.
             DetailLevelQuantities = false,

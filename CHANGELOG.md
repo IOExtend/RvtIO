@@ -30,12 +30,16 @@ API between minor releases.
   use. It applies to a file of Revit 2022 or of an unknown release and to a file that `R22Layout` rewrote into that
   layout. A file that is read by its own class schema keeps its streams when it is not rewritten, or when
   `PreserveWideLayout` is set. Off by default.
-- `RvtReaderOptions.ProjectElementsOnly` builds the elements of the element table, the definitions that exist as a geometry
-  block alone, and of the other records outside the table only those a built element refers to (its type, an id among its
-  references or integer parameters, a symbol its geometry places, the material of a face). A file of Revit 2022 keeps the
-  content of the documents of its loaded families, and records that are no longer in the document, outside the table; built
-  as elements they are most of the elements and of the memory of a large read. The geometry of a record that is not built
-  is not decoded. The elements of the table keep their geometry and the values of their own records; a value that a rule derives from all the elements of the model is derived
+- `RvtReaderOptions.ProjectElementsOnly` builds the elements of the element table that are no content of the document of a
+  loaded family, the definitions that exist as a geometry block alone, and of the rest only what a built element refers to
+  (its type, an id among its references or integer parameters, a symbol its geometry places, the material of a face). The
+  rest is the content of the documents of the loaded families and records that are no longer in the document: a file of
+  Revit 2022 keeps it as records outside the element table and as elements of the table whose record names their family,
+  and built as elements it is most of the elements and of the memory of a large read. A family lists its own content, which
+  does not count as a reference to it; the content of a family modelled in place is the body of its instance and is built
+  as before. The geometry of what is not built is not decoded, and an element of the table that
+  is not built stays in the model as an id of the table without a record does. The other elements of the table keep their
+  geometry and the values of their own records; a value that a rule derives from all the elements of the model is derived
   from the built ones, as it already is for a file read by its own class schema. It applies when the element table was
   read exactly. Off by default.
 - `RvtReaderOptions.DetailLevelQuantities` (on by default). Off, the reader skips the measures of doors, windows and
@@ -55,6 +59,9 @@ API between minor releases.
   an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
 - The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
   pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
+- With `RvtReaderOptions.ResolveCurrentCopies` (the default), after the stale copies of the records of a framed partition
+  stream are removed, the reader holds the stream once: the frames read the records from the chunks that are left, instead
+  of the whole segments being kept beside them. The model is the same and is read with less memory.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
   the peak memory of reading a scene. The scene is unchanged.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read without `RvtReaderOptions.DetailLevelQuantities`: a scene
@@ -68,8 +75,8 @@ API between minor releases.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
   the peak memory and the time of reading a scene of a Revit 2022 file. The elements, instances, geometries, property sets
   and levels of the scene are the same. Two things can differ for such a file. A material can get the other of its two
-  names, its own or the one of its appearance: which one it gets depends on what refers to the material, and the records
-  outside the table no longer count, as they never did for a file of another release. And a grid line of a record
+  names, its own or the one of its appearance: which one it gets depends on what refers to the material, and what is not
+  built no longer counts (the records outside the table never did for a file of another release). And a grid line of a record
   outside the element table is not in the scene, as it already is not in the IFC export.
   `RvtSceneReader.Read(document)` maps the document it is given as before.
 - The current IFC profile writes elements of the Vertical Circulation category as `IfcTransportElement` with an
