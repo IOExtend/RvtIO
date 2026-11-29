@@ -1266,6 +1266,18 @@ residual is not missing geometry in most places:
   is not evidence of a content change; compare `get_drawings()` segments or the 1200 dpi crops before attributing
   one.
 
+- Narrowing the group skip and adding the cut caps does not make the panel fix precision-neutral. The array-group
+  type is identifiable from the file (`ElementGroupType.m_definingGroupInstId` > 0; the group instance reaches it
+  through `TypeId`, not `SerializedGroupId`), and skipping only those instances restores the panel (50.37%) but
+  A105 falls to 92.06/93.57: in the A105 view the array containers are the drawn representation, so their
+  members are not a safe replacement there. A container of array groups can be recognised recursively, but the
+  A105 result is the same. Adding the section cut caps as occluders at the plane recovers part of the A103
+  precision (93.32 -> 93.44 with walls only) but not A104: the broad group skip still costs A104 0.07 precision
+  (96.27/95.48), and the A104 vector diff is only 27 added and 29 removed segments in the Building Section
+  details (x 620-1182 pt, y 835-1020), mostly moved detail lines rather than one unrecovered occluder. Caps on
+  every category instead cost A104/A105 recall (96.08/92.31). The panel candidate therefore remains A103
+  96.03/93.44, A104 96.27/95.48, A105 92.58/93.59; not committed under the recall-without-precision-loss rule.
+
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
 
