@@ -16,6 +16,32 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The <see cref="RvtReaderOptions.SeparateFacesWithDistinctOpenings"/> of the read this state belongs to; a value of the read, so
     /// reads with different options, even at the same time, do not affect each other.</summary>
     internal bool SeparateFacesWithDistinctOpenings { get; init; }
+
+    /// <summary>Set with <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: what the faces left to demand are built from again.</summary>
+    internal PlacedFaceSource? PlacedFaces
+    {
+        get => _placedFaces;
+        // The source reads from this state until the reader detaches it: faces read while the elements are built come from here.
+        init { _placedFaces = value; if (value != null) value.State = this; }
+    }
+    private readonly PlacedFaceSource? _placedFaces;
+
+    /// <summary>The geometry blocks of the elements whose placed faces are left to demand, and of the symbols they place, with the
+    /// state the placement reads them from: first the state of the read, after the elements are built a state that holds these
+    /// blocks alone, so that the rest of the read can be released.</summary>
+    internal sealed class PlacedFaceSource
+    {
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> Blocks = new();
+        internal volatile ParsingState State = null!;
+
+        /// <summary>From here on the faces are built from a state that holds their blocks alone: <paramref name="read"/> is not held.</summary>
+        internal void Detach(ParsingState read) => State = new ParsingState
+        {
+            SeparateFacesWithDistinctOpenings = read.SeparateFacesWithDistinctOpenings,
+            GrepBlocks = new Dictionary<uint, GRepData>(Blocks),
+            FamilyInstanceTransforms = read.FamilyInstanceTransforms,
+        };
+    }
     public HashSet<uint> OwnCurrentWallRoots { get; } = new();
     public Dictionary<uint, IReadOnlyDictionary<uint, uint>> OwnCurrentWallFaceGroups { get; } = new();
     /// <summary>Element-table membership. Values are zero: ElemRec has no type/class column.</summary>

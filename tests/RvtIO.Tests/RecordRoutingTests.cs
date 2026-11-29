@@ -257,4 +257,22 @@ public class RecordRoutingTests
         int stale = new[] { 0, 1, 3, 4, 5 }.Sum(p => RecordRouting.Stale(census, current, p).Count);
         Assert.Equal(census.Items.Count(i => current.ContainsKey(i.Owner)) - 3 * current.Count, stale);
     }
+
+    /// <summary>The bytes of the stale ranges leave the chunks: a range inside a chunk, a range that runs from one chunk into
+    /// the next, a range at the very end. A chunk no range reaches is the same array.</summary>
+    [Fact]
+    public void Prune_RemovesTheRangesFromTheChunks_AlsoARangeThatRunsIntoTheNextChunk()
+    {
+        byte[][] chunks = [.. Enumerable.Range(0, 4).Select(chunk => Enumerable.Range(10 * chunk, 10).Select(value => (byte)value).ToArray())];
+
+        var pruned = RecordRouting.Prune(chunks, [10, 10, 10, 10], [(2, 3), (8, 4), (15, 1), (38, 2)]);
+
+        Assert.NotNull(pruned);
+        Assert.Equal(new byte[] { 0, 1, 5, 6, 7 }, pruned[0]);
+        Assert.Equal(new byte[] { 12, 13, 14, 16, 17, 18, 19 }, pruned[1]);
+        Assert.Same(chunks[2], pruned[2]);
+        Assert.Equal(new byte[] { 30, 31, 32, 33, 34, 35, 36, 37 }, pruned[3]);
+        // chunks that are not the segments the ranges were measured in are left alone
+        Assert.Null(RecordRouting.Prune(chunks, [10, 10, 10, 9], [(2, 3)]));
+    }
 }

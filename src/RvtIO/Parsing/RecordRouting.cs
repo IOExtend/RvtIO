@@ -148,19 +148,35 @@ internal static class RecordRouting
                 chunkStart = chunkEnd;
                 continue;
             }
-            var kept = new MemoryStream(chunk.Length);
-            long position = chunkStart;
-            while (next < ranges.Count && ranges[next].Start < chunkEnd)
+            // The ranges of the chunk are walked twice, for the length that stays and for the copy: no buffer in between.
+            byte[]? kept = null;
+            int written = 0;
+            for (int pass = 0; pass < 2; pass++)
             {
-                var (start, length) = ranges[next];
-                long from = Math.Max(start, chunkStart), to = Math.Min(start + length, chunkEnd);
-                if (from > position) kept.Write(chunk, (int)(position - chunkStart), (int)(from - position));
-                position = Math.Max(position, to);
-                if (start + length <= chunkEnd) next++; else break; // a range that continues into the next chunk stays current
+                int at = next;
+                long position = chunkStart;
+                written = 0;
+                while (at < ranges.Count && ranges[at].Start < chunkEnd)
+                {
+                    var (start, length) = ranges[at];
+                    long from = Math.Max(start, chunkStart), to = Math.Min(start + length, chunkEnd);
+                    if (from > position) Keep(position, from);
+                    position = Math.Max(position, to);
+                    if (start + length <= chunkEnd) at++; else break; // a range that continues into the next chunk stays current
+                }
+                if (position < chunkEnd) Keep(position, chunkEnd);
+                if (pass == 0) kept = new byte[written];
+                else next = at;
             }
-            if (position < chunkEnd) kept.Write(chunk, (int)(position - chunkStart), (int)(chunkEnd - position));
-            result.Add(kept.ToArray());
+            result.Add(kept!);
             chunkStart = chunkEnd;
+
+            void Keep(long from, long to)
+            {
+                int count = (int)(to - from);
+                if (kept != null) Array.Copy(chunk, (int)(from - chunkStart), kept, written, count);
+                written += count;
+            }
         }
         return result;
     }

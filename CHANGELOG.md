@@ -43,9 +43,18 @@ API between minor releases.
   drops the geometry blocks it decoded before the finalization passes instead of after them. The elements, their parameters
   and their geometry are the same. A document read without the measures exports other areas and volumes for those elements
   to IFC, so the option is for a consumer that exports no IFC.
+- `RvtReaderOptions.PlacedFacesOnDemand` (off by default). An element whose geometry is exactly its symbols placed, an
+  instance of a family, does not keep the faces of those symbols placed in the model: `GeometryData.Faces` builds them, the
+  same faces, when it is first read. The element, its parameters and its bounding box are the same. A consumer that draws
+  an instance from its symbol and its placement never reads those faces; one that reads the faces of every element builds
+  them twice.
 
 ### Changed
 
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.PlacedFacesOnDemand`: a scene draws
+  an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
+- The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
+  pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
   the peak memory of reading a scene. The scene is unchanged.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read without `RvtReaderOptions.DetailLevelQuantities`: a scene

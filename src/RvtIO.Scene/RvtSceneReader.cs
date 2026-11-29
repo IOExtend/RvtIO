@@ -91,6 +91,8 @@ public static class RvtSceneReader
             ProjectElementsOnly = true,
             // Only the IFC export reads the measures at the other detail levels.
             DetailLevelQuantities = false,
+            // An instance is drawn from its symbol and its placement: the faces of the symbol placed in the model are not kept.
+            PlacedFacesOnDemand = true,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
         };

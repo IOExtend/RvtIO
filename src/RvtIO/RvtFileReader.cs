@@ -208,6 +208,7 @@ public partial class RvtFileReader
         var state = new ParsingState
         {
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
+            PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
             CollectBlockClassInventory = false,
             ElemTable = elemTable,
             ElementIds = ids,
@@ -908,6 +909,8 @@ public partial class RvtFileReader
             // Nothing reads the decoded geometry of an element that was not built.
             foreach (uint id in leftOut) state.GrepBlocks.Remove(id);
         if (releasePartitions) state.ElemScanStrings = [];
+        // The faces left to demand are built again from their own blocks alone: the state of the read is not held for them.
+        state.PlacedFaces?.Detach(state);
         // A caller of the public option keeps only the model, so the state of the read goes at its last reader. The Compact JSON
         // export and the command line tool read the state after the read and keep all of it.
         bool releaseReaderState = _options.ReleasePartitions && !ReleaseExportPartitions;
