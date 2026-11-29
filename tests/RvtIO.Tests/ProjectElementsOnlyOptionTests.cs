@@ -8,8 +8,9 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary><see cref="RvtReaderOptions.ProjectElementsOnly"/>: of the ids the reader finds outside the element table, only those
-/// that an element of the project reaches are built.</summary>
+/// <summary><see cref="RvtReaderOptions.ProjectElementsOnly"/>: of the ids the reader finds outside the element table, and of
+/// the elements of the table that belong to the document of a loaded family, only those that an element of the project reaches
+/// are built.</summary>
 public class ProjectElementsOnlyOptionTests
 {
     [Fact]
@@ -71,10 +72,7 @@ public class ProjectElementsOnlyOptionTests
         state.CollectedGReps =
             [[new(block, Element, 0, size, false), new(block, Placed, 0, size, false), new(block, Unused, 0, size, false)], []];
 
-        // the block scan decodes what is referred to from the start
-        BlockParser.ApplyPendingGReps(state, state.CollectedGReps[0], null, owner => !state.RecordsNotReferredTo.Contains(owner));
-        Assert.Equal([Element], state.GrepBlocks.Keys);
-
+        // the walk decodes the collected blocks: of the element, then of the record its block places
         RvtFileReader.RunTfStreamWalk(state);
 
         Assert.Equal([Element, Placed], state.GrepBlocks.Keys.Order());
@@ -82,11 +80,13 @@ public class ProjectElementsOnlyOptionTests
         Assert.Null(state.CollectedGReps);
     }
 
-    /// <summary>The same through the block scan and the walk of a stream that holds the three blocks: the scan decodes the block
-    /// of the element alone, the walk then the block of the record it places. The walk and the targeted scan both find the block
-    /// of the record nothing refers to, and neither decodes it.</summary>
-    [Fact]
-    public void BlockScanAndWalk_LeaveTheGeometryOfARecordNothingRefersTo_Undecoded()
+    /// <summary>The same through the block scan and the walk of a stream that holds the three blocks: the scan collects them and
+    /// decodes none, the walk decodes the block of the element and then the block of the record it places. The walk and the
+    /// targeted scan both find the block of the record nothing refers to, and neither decodes it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BlockScanAndWalk_LeaveTheGeometryOfARecordNothingRefersTo_Undecoded(bool overlapsTheWalk)
     {
         const uint Element = 10, Placed = 9988502, Unused = 77;
         static byte[] BlockOf(uint owner)
@@ -102,16 +102,123 @@ public class ProjectElementsOnlyOptionTests
         state.Records[Unused] = new ElementRecord { ElemId = Unused };
         state.RecordsNotReferredTo = [Placed, Unused];
 
-        RvtFileReader.ParseBlocks(state, null);
+        // a read without an observer lets the geometry of the scan overlap the walk: with the option nothing runs behind it
+        var unreadable = new HashSet<BlockParser.GRepRange>();
+        var behindTheWalk = overlapsTheWalk
+            ? RvtFileReader.ParseBlocks(state, null, null, unreadable, overlapGeometry: true)
+            : RvtFileReader.ParseBlocks(state, null);
 
-        Assert.Equal([Element], state.GrepBlocks.Keys);
+        if (overlapsTheWalk) Assert.True(behindTheWalk!.IsCompletedSuccessfully);
+        else Assert.Null(behindTheWalk);
+        Assert.Empty(state.GrepBlocks);
         Assert.Equal(3, state.CollectedGReps!.Sum(pass => pass.Count(job => !job.IsFamilyCut)));
 
-        RvtFileReader.RunTfStreamWalk(state);
+        RvtFileReader.RunTfStreamWalk(state, null, overlapsTheWalk ? unreadable : null, behindTheWalk);
 
         Assert.Equal([Element, Placed], state.GrepBlocks.Keys.Order());
         Assert.Equal([Unused], state.RecordsNotReferredTo);
         Assert.Null(state.CollectedGReps);
+    }
+
+    /// <summary>The elements of the table that belong to a family document are those whose own record names a family that
+    /// says it is loaded, not modelled in place. An id outside the table is none, whatever its record says; the content of a
+    /// family in place is the body of its instance, and a family that does not say which it is counts as one in place.</summary>
+    [Fact]
+    public void FamilyDocumentElements_AreTheElementsOfTheTableWhoseRecordNamesALoadedFamily()
+    {
+        const int Loaded = 500, InPlace = 600, Unknown = 700;
+        var state = new ParsingState();
+        foreach (uint id in new uint[] { 10, 11, 12, 13, 14, 15, Loaded, InPlace, Unknown }) state.ElemTable[id] = 0;
+        state.NativeParams[Loaded] = Native(("1773:m_inPlace", 0));
+        state.NativeParams[InPlace] = Native(("1773:m_inPlace", 1));
+        state.NativeParams[Unknown] = Native(("m_famId", -1));
+        state.NativeParams[10] = Native(("m_famId", Loaded));
+        state.NativeParams[11] = Native(("m_famId", -1));
+        state.NativeParams[12] = Native(("m_famId", 0));
+        state.NativeParams[13] = Native(("m_masterSymbolId", Loaded));
+        state.NativeParams[14] = Native(("m_famId", InPlace));
+        state.NativeParams[15] = Native(("m_famId", Unknown));
+        state.NativeParams[77] = Native(("m_famId", Loaded));
+
+        Assert.Equal([KeyValuePair.Create(10u, Loaded)], RvtFileReader.FamilyDocumentElementsOf(state));
+    }
+
+    /// <summary>A family lists the content of its document. That is what the family owns: its content is reached through an
+    /// element of the project that uses it, and through content that is reached, not through the family.</summary>
+    [Fact]
+    public void Reach_TakesTheContentOfAFamilyDocument_ThroughWhatUsesItAndNotThroughItsFamily()
+    {
+        const uint Family = 500, Symbol = 20, Listed = 30, Used = 31, UsedByContent = 32, OtherFamily = 600;
+        var state = new ParsingState { FamilyDocumentElements = new() { [Listed] = 500, [Used] = 500, [UsedByContent] = 500 } };
+        foreach (uint id in new[] { Family, Symbol, Listed, Used, UsedByContent, OtherFamily }) state.ElemTable[id] = 0;
+        state.Records[Family] = new ElementRecord { ElemId = Family, References = [Listed, Used, UsedByContent] };
+        state.Records[Symbol] = new ElementRecord { ElemId = Symbol, References = [Used] };
+        state.Records[Used] = new ElementRecord { ElemId = Used, References = [UsedByContent] };
+
+        Assert.Empty(RvtFileReader.ReachOutsideTheElementTable(state, [new Element { Id = (int)Family, References = [(int)Listed] }], [], [Family]));
+        Assert.Equal([Used, UsedByContent], RvtFileReader.ReachOutsideTheElementTable(state, [], [], [Family, Symbol]).Order());
+        // another family that lists it is no owner of it
+        state.Records[OtherFamily] = new ElementRecord { ElemId = OtherFamily, References = [Listed] };
+        Assert.Equal([Listed], RvtFileReader.ReachOutsideTheElementTable(state, [], [], [Family, OtherFamily]));
+    }
+
+    /// <summary>An element of a family document that an element of the project refers to is built in its place among the
+    /// elements of the table; the one nothing refers to is left out with the records outside the table nothing refers to.</summary>
+    [Fact]
+    public void Build_TakesAnElementOfAFamilyDocumentOnlyWhenReferredTo_InItsPlaceInTheTable()
+    {
+        var state = new ParsingState { FamilyDocumentElements = new() { [20] = 999, [30] = 999 } };
+        foreach (uint id in new uint[] { 10, 20, 30, 40 }) state.ElemTable[id] = 0;
+        var elements = new List<Element> { new() { Id = 10, References = [30, 5] }, new() { Id = 40 } };
+        var waves = new List<uint[]>();
+
+        var leftOut = RvtFileReader.BuildReferredToOutsideTheTable(state, elements, [5, 51, 20, 30], ids =>
+        {
+            waves.Add([.. ids]);
+            return ids.Select(id => new Element { Id = (int)id });
+        });
+
+        Assert.Equal([[5u, 30u]], waves);
+        // the elements of the table by id, then the record outside it, whatever its id
+        Assert.Equal([10, 30, 40, 5], elements.Select(element => element.Id));
+        Assert.Equal([20u, 51u], leftOut.Order());
+    }
+
+    /// <summary>The walk reads the family ids, so it is the walk that knows the elements of family documents: the block of one
+    /// that the block of an element of the project places is decoded, the block of one nothing refers to is not, and what
+    /// only that one refers to is not kept either. The blocks are decoded from both passes of the block scan.</summary>
+    [Fact]
+    public void Geometry_OfAnElementOfAFamilyDocument_IsDecodedOnlyWhenSomethingKeptRefersToIt()
+    {
+        const uint Element = 10, Placed = 9988502, Unused = 77, UsedByTheUnused = 78;
+        byte[] block = ScaledInstanceComponentTests.SymbolBlock(); // one instance of the symbol 9988502
+        uint size = BitConverter.ToUInt32(block, 8);
+        var state = new ParsingState { RecordsNotReferredTo = [UsedByTheUnused] };
+        foreach (uint id in new[] { Element, Placed, Unused }) state.ElemTable[id] = 0;
+        state.NativeParams[500] = Native(("1773:m_inPlace", 0));
+        state.NativeParams[Placed] = Native(("m_famId", 500));
+        state.NativeParams[Unused] = Native(("m_famId", 500));
+        // a record outside the table that the element nothing refers to refers to
+        state.Records[Unused] = new ElementRecord { ElemId = Unused, References = [UsedByTheUnused] };
+        state.Records[UsedByTheUnused] = new ElementRecord { ElemId = UsedByTheUnused };
+        state.CollectedGReps =
+        [
+            [new(block, Element, 0, size, false), new(block, Unused, 0, size, false)],
+            [new(block, Placed, 0, size, false), new(block, UsedByTheUnused, 0, size, false)],
+        ];
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal([Unused, Placed], state.FamilyDocumentElements!.Keys.Order());
+        Assert.Equal([Element, Placed], state.GrepBlocks.Keys.Order());
+        Assert.Equal([Unused, UsedByTheUnused], state.RecordsNotReferredTo.Order());
+    }
+
+    private static TfBlockDeserializer.NativeParams Native(params (string Name, int Value)[] fields)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        foreach (var (name, value) in fields) native.Fields[name] = value;
+        return native;
     }
 
     /// <summary>An id outside the table is reached through the type of an element, its references, an integer parameter, the
@@ -163,9 +270,11 @@ public class ProjectElementsOnlyOptionTests
         Assert.Empty(RvtFileReader.ReachOutsideTheElementTable(state, [element], reached, [200]));
     }
 
-    /// <summary>A real file of Revit 2022 holds the content of its loaded families outside the element table. With the option fewer
-    /// elements are built; every element of the table is there with the same category and geometry; and no element that was built
-    /// refers to an id that only the read of every element has.</summary>
+    /// <summary>A real file of Revit 2022 holds the content of its loaded families outside the element table and, as elements
+    /// with a family id, in it. With the option fewer elements are built; every element of the table that is no content of a
+    /// family document is there with the same category and geometry, and so is the content that something refers to; the
+    /// content nothing refers to is an id without a record; and no element that was built refers to an id that was left out,
+    /// but a family to its own content.</summary>
     [SkippableFact]
     public void Test2022_LeavesOutWhatTheProjectDoesNotReach()
     {
@@ -173,24 +282,40 @@ public class ProjectElementsOnlyOptionTests
         var all = new RvtFileReader().Read(path);
         var reader = new RvtFileReader(new RvtReaderOptions { ProjectElementsOnly = true });
         var project = reader.Read(path);
+        var state = reader.LastParsingState!;
 
         // the geometry of what was left out was not decoded, and nothing was built without its geometry
-        Assert.NotEmpty(reader.LastParsingState!.RecordsNotReferredTo!);
-        Assert.Equal(0, reader.LastParsingState.BuiltWithoutDecodedGeometry);
+        Assert.NotEmpty(state.RecordsNotReferredTo!);
+        Assert.Equal(0, state.BuiltWithoutDecodedGeometry);
         Assert.True(all.ElemTableIsExact);
         Assert.Contains(all.Elements, element => element.IsDiscovered);
         Assert.True(project.Elements.Count < all.Elements.Count / 2);
-        Assert.Equal(all.Elements.Where(element => !element.IsDiscovered).Select(Shape),
-            project.Elements.Where(element => !element.IsDiscovered).Select(Shape));
+
+        // the content of the documents of loaded families in the table: what the full read gives the id of such a family
+        var families = all.Elements.ToDictionary(element => element.Id);
+        var content = all.Elements.Where(element => !element.IsDiscovered && element.SerializedFamilyId is > 0 and int family
+                && state.NativeParams.TryGetValue((uint)family, out var owner) && owner.Fields.GetValueOrDefault("1773:m_inPlace", 1) == 0)
+            .Select(element => (uint)element.Id).ToHashSet();
+        Assert.Equal(content.Order(), state.FamilyDocumentElements!.Keys.Order());
+        Assert.All(state.FamilyDocumentElements.Values.Distinct(), family => Assert.Equal("Family", families[family].RootClassName));
+        var leftOutContent = content.Where(state.RecordsNotReferredTo!.Contains).ToHashSet();
+        Assert.True(leftOutContent.Count > 0 && leftOutContent.Count < content.Count, $"{leftOutContent.Count} of {content.Count} left out");
+        Assert.Equal(all.Elements.Where(element => !element.IsDiscovered && !leftOutContent.Contains((uint)element.Id)).Select(Shape),
+            project.Elements.Where(element => !element.IsDiscovered && !leftOutContent.Contains((uint)element.Id)).Select(Shape));
+        // what stands for an id of the table that was not read has no category and no geometry
+        Assert.Equal(leftOutContent.Count, project.Elements.Count(element => leftOutContent.Contains((uint)element.Id)));
+        Assert.All(project.Elements.Where(element => leftOutContent.Contains((uint)element.Id)),
+            element => Assert.True(element.CategoryId == null && element.Geometry == null && element.SerializedFamilyId == null));
 
         var allIds = all.Elements.Select(element => element.Id).ToHashSet();
         var projectIds = project.Elements.Select(element => element.Id).ToHashSet();
         Assert.Subset(allIds, projectIds);
-        var leftOut = allIds.Except(projectIds).ToHashSet();
-        Assert.DoesNotContain(project.Elements, element => leftOut.Contains(element.TypeId)
-            || element.References?.Any(leftOut.Contains) == true
+        var leftOut = allIds.Except(projectIds).Concat(leftOutContent.Select(id => (int)id)).ToHashSet();
+        int FamilyOf(int id) => state.FamilyDocumentElements.GetValueOrDefault((uint)id, -1);
+        Assert.DoesNotContain(project.Elements.Where(element => !leftOut.Contains(element.Id)), element => leftOut.Contains(element.TypeId)
+            || element.References?.Any(reference => leftOut.Contains(reference) && FamilyOf(reference) != element.Id) == true
             || element.Parameters.Any(parameter => parameter.StorageType == StorageType.ElementId
-                && parameter.Value is int id && leftOut.Contains(id)));
+                && parameter.Value is int id && leftOut.Contains(id) && FamilyOf(id) != element.Id));
     }
 
     /// <summary>The scene of <see cref="RvtSceneReader.Read(string, RvtSceneOptions?)"/>, which reads the project only, has the

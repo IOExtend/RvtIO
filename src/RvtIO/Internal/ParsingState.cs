@@ -165,12 +165,18 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
     public Dictionary<uint, BaseElementFields> ElemBaseFields { get; set; } = new();
     public Dictionary<uint, GRepData> GrepBlocks { get; set; } = new();
-    /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the record ids outside the element table that nothing
-    /// kept refers to so far. Their geometry blocks are not decoded and no element is built for them. Null when every record
-    /// is read.</summary>
+    /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the ids that nothing kept refers to so far, of the
+    /// records outside the element table and, once the walk has read the family ids, of <see cref="FamilyDocumentElements"/>.
+    /// Their geometry blocks are not decoded and no element is built for them. Null when every record is read.</summary>
     public HashSet<uint>? RecordsNotReferredTo { get; set; }
-    /// <summary>The geometry blocks the block scan collected in its two passes, kept while <see cref="RecordsNotReferredTo"/>
-    /// holds owners: the blocks of an owner that is referred to after all are decoded from here in their order.</summary>
+    /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the elements of the element table that belong to the
+    /// document of a loaded family, each with the id of that family: the family id of its own record (m_famId above zero).
+    /// They are no elements of the project: like a record outside the table, one is read only when something kept, other
+    /// than its family, refers to it. Null until the walk has read the family ids, and when every record is read.</summary>
+    public Dictionary<uint, int>? FamilyDocumentElements { get; set; }
+    /// <summary>The geometry blocks the block scan collected in its two passes, when <see cref="RecordsNotReferredTo"/> is set.
+    /// The scan decodes none of them: the walk decodes from here, in their order, the blocks of the owners that do not wait,
+    /// and then those of an owner that is referred to after all.</summary>
     public List<Parsing.BlockParser.PendingGRep>[]? CollectedGReps { get; set; }
     /// <summary>The records outside the element table that were built although their geometry had not been decoded: an
     /// element refers to them only through a value that exists once elements are built.</summary>
