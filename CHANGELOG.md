@@ -38,11 +38,24 @@ API between minor releases.
   is not decoded. The elements of the table keep their geometry and the values of their own records; a value that a rule derives from all the elements of the model is derived
   from the built ones, as it already is for a file read by its own class schema. It applies when the element table was
   read exactly. Off by default.
+- `RvtReaderOptions.DetailLevelQuantities` (on by default). Off, the reader skips the measures of doors, windows and
+  structural columns at the Coarse and Medium detail levels, which only the IFC export reads, and with `ReleasePartitions` it
+  drops the geometry blocks it decoded before the finalization passes instead of after them. The elements, their parameters
+  and their geometry are the same. A document read without the measures exports other areas and volumes for those elements
+  to IFC, so the option is for a consumer that exports no IFC.
 
 ### Changed
 
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
   the peak memory of reading a scene. The scene is unchanged.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read without `RvtReaderOptions.DetailLevelQuantities`: a scene
+  carries none of those measures. The scene is unchanged and is read with less memory and in less time.
+- A read that reports its progress walks the parameter stream in windows, as a read without an observer does, instead of
+  copying each stream into one buffer. `parameter-stream` is reported at the start, after each window of 8 MiB and at the
+  end, where it was reported about every mebibyte.
+- With `RvtReaderOptions.ReleasePartitions` the reader also drops the geometry blocks it decoded and its per-element tables
+  as soon as the elements hold what was read from them, instead of at the end of the read. The model is the same. The
+  cache of placed family symbols now ends with the last pass that places symbols, in every read.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
   the peak memory and the time of reading a scene of a Revit 2022 file. The elements, instances, geometries, property sets
   and levels of the scene are the same. Two things can differ for such a file. A material can get the other of its two

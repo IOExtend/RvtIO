@@ -165,6 +165,19 @@ internal class ParsingState : JsonReadFacts
     /// <summary>FamilySymbol.m_complexCutGeoms decoded as an exact family-local BRep.
     /// Kept separate from the symbol's visible GRep because it is a void operand.</summary>
     public Dictionary<uint, GRepData> FamilyCutGreps { get; } = new();
+
+    /// <summary>Drops the decoded geometry blocks once every element has its own geometry and the quantity pass has read
+    /// them. A caller that reads this state after the read (the Compact JSON export, the command line tool) must not ask for it.</summary>
+    internal void ReleaseDecodedGeometry()
+    {
+        // Emptied in place: a caller's loop variable may still point at a dictionary, and then a replaced one would stay alive.
+        GrepBlocks.Clear();
+        GrepBlocks.TrimExcess();
+        OwnWallPlanarBodies.Clear();
+        OwnWallPlanarBodies.TrimExcess();
+        FamilyCutGreps.Clear();
+        FamilyCutGreps.TrimExcess();
+    }
     /// <summary>FamilySymbol InsertableObj cut profiles decoded from m_pCutLoops,
     /// m_cutDirs and m_cutIndices. These are distinct from m_complexCutGeoms.</summary>
     public Dictionary<uint, List<Model.FamilyCutLoopData>> FamilyCutLoops { get; } = new();

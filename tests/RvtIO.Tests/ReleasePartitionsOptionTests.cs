@@ -29,6 +29,56 @@ public class ReleasePartitionsOptionTests
     }
 
     [Fact]
+    public void OptionReleasesTheDecodedGeometryAndTheMapsOnlyElementConstructionReads()
+    {
+        string path = SyntheticModel();
+        try
+        {
+            var keeping = new RvtFileReader();
+            keeping.Read(path);
+            var releasing = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true });
+            releasing.Read(path);
+
+            Assert.NotEmpty(keeping.LastParsingState!.GrepBlocks);
+            Assert.Empty(releasing.LastParsingState!.GrepBlocks);
+            Assert.Empty(releasing.LastParsingState.FamilyCutGreps);
+            Assert.Empty(releasing.LastParsingState.OwnWallPlanarBodies);
+            Assert.Empty(releasing.LastParsingState.ElemBipDoubles);
+            Assert.Empty(releasing.LastParsingState.ElemBipInts);
+            Assert.Empty(releasing.LastParsingState.ElemParamStrings);
+            Assert.Empty(releasing.LastParsingState.ElemBaseFields);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>The Compact JSON export and the command line tool read the state of the read afterwards, so their read keeps it.</summary>
+    [Fact]
+    public void ExportReadKeepsTheDecodedGeometryAlsoWithTheOption()
+    {
+        string path = SyntheticModel();
+        try
+        {
+            var reader = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true }) { ReleaseExportPartitions = true };
+            reader.Read(path);
+
+            Assert.NotEmpty(reader.LastParsingState!.GrepBlocks);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>A real file of Revit 2022 with doors and windows: the quantity pass reads the decoded geometry before it is released.</summary>
+    [SkippableFact]
+    public void Test2022_ElementsParametersGeometryAndQuantitiesAreTheSameWithTheOption()
+    {
+        string path = TestFiles.Find("Test_2022.rvt");
+        var kept = new RvtFileReader().Read(path);
+        var released = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true }).Read(path);
+
+        Assert.Contains(kept.Elements, element => element.Geometry != null);
+        Assert.Equal(Describe(kept), Describe(released));
+    }
+
+    [Fact]
     public void ElementsParametersGeometryAndLocationAreTheSameWithTheOption()
     {
         string path = SyntheticModel();
@@ -192,6 +242,8 @@ public class ReleasePartitionsOptionTests
             + $"{info.SiteLongitudeRadians}/{info.SiteElevationFeet}/{info.SitePlaceName}",
         .. info.Elements.Select(element => string.Join('|', element.Id, element.CategoryId, element.Category, element.Name, element.TypeId,
             element.UniqueId, element.Geometry?.Faces.Count, Numbers(element.Geometry?.BoundingBox ?? element.BoundingBox),
+            // what the reader takes from the decoded geometry blocks besides the geometry of the element
+            element.CoarseSurfaceArea, element.MediumSolidTotals, element.FamilyCutGeometry?.Faces.Count, element.OwnPrimaryPlanarBody?.Faces.Count,
             string.Join(';', element.Parameters.Select(parameter =>
                 $"{parameter.Id}={parameter.Value}:{parameter.HasNoRevitValue}:{parameter.HasResolvedZeroElementId}")))),
     ];

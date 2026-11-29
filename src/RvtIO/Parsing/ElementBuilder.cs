@@ -5961,7 +5961,8 @@ internal static partial class ElementBuilder
     }
 
     public static IReadOnlyDictionary<int, Element> PostProcess(RevitFileInfo rvtInfo, ParsingState? state = null,
-        TextWriter? diag = null, bool releaseExportData = false)
+        TextWriter? diag = null, bool releaseExportData = false, bool releaseDecodedGeometry = false,
+        bool detailLevelQuantities = true)
     {
         ApplyGridDatums(rvtInfo, state);
         rvtInfo.GraphicsStyles = state?.GraphicsStyles
@@ -6680,14 +6681,19 @@ internal static partial class ElementBuilder
         AddCurtainQuantities(rvtInfo);
         EnrichTypeLevelBips(rvtInfo, state, elemByIdLookup);
         // Detached quantity geometry reads final categories and GRep, independently of parameter propagation.
-        var quantities = state != null && SymbolDiagPath == null && !GRepParserV2.IsDecodeTracingEnabled()
+        var quantities = detailLevelQuantities && state != null && SymbolDiagPath == null && !GRepParserV2.IsDecodeTracingEnabled()
             && Environment.GetEnvironmentVariable("RVTIO_MESH_LOG") != "1"
             && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
             && !TfBlockDeserializer.CaptureAllFields
             ? Task.Run(() => ApplyCoarseDoorWindowSurfaces(rvtInfo, state)) : null;
         try { ApplyParameterAndSketchPasses(); }
         finally { quantities?.GetAwaiter().GetResult(); }
-        if (quantities == null && state != null) ApplyCoarseDoorWindowSurfaces(rvtInfo, state);
+        if (quantities == null && state != null && detailLevelQuantities) ApplyCoarseDoorWindowSurfaces(rvtInfo, state);
+        // The quantity pass was the last to place symbol geometry, so the cache of placed symbols goes here, and with it its
+        // references to the decoded blocks, instead of living through the passes below.
+        if (state != null) state.SymbolPlacementGeometry = null;
+        // It was also the last reader of the decoded geometry blocks: every element has its own geometry by now.
+        if (releaseDecodedGeometry) state?.ReleaseDecodedGeometry();
         ApplyFramingCopingDistance(rvtInfo);
         ApplyColumnAttachments(rvtInfo);
         ApplyMovesWithGrids(rvtInfo);
