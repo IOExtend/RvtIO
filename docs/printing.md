@@ -1278,6 +1278,14 @@ residual is not missing geometry in most places:
   every category instead cost A104/A105 recall (96.08/92.31). The panel candidate therefore remains A103
   96.03/93.44, A104 96.27/95.48, A105 92.58/93.59; not committed under the recall-without-precision-loss rule.
 
+- Gating the array skip on member visibility restores A105 but not A104. A container is skipped only when one of
+  its members' boxes crosses this view's crop rectangle and its section plane; the A105 array containers are then
+  kept (no member reaches that crop) and A105 returns to 92.56/93.59. A103 becomes 96.10/93.41 with the panel at
+  49.14%, and A104 stays at 96.21/95.47. A104's members pass the same visibility test, so the container is
+  skipped there too; the reference's lines are the container's version of the same members, offset by a few
+  millimetres (27 added / 29 removed segments). That is a member-placement difference, not a missing occluder:
+  no additional cut cap can recover it.
+
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
 
