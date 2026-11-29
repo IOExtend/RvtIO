@@ -908,6 +908,28 @@ public partial class RvtFileReader
             // Nothing reads the decoded geometry of an element that was not built.
             foreach (uint id in leftOut) state.GrepBlocks.Remove(id);
         if (releasePartitions) state.ElemScanStrings = [];
+        // A caller of the public option keeps only the model, so the state of the read goes at its last reader. The Compact JSON
+        // export and the command line tool read the state after the read and keep all of it.
+        bool releaseReaderState = _options.ReleasePartitions && !ReleaseExportPartitions;
+        if (releaseReaderState)
+        {
+            // Only the construction of the elements above reads these maps of one entry per element.
+            state.ElemBipDoubles.Clear();
+            state.ElemBipDoubles.TrimExcess();
+            state.ElemBipInts.Clear();
+            state.ElemBipInts.TrimExcess();
+            state.ElemParamStrings.Clear();
+            state.ElemParamStrings.TrimExcess();
+            state.ElemBaseFields.Clear();
+            state.ElemBaseFields.TrimExcess();
+            // Without the quantity pass of the finalization, the elements built above were also the last readers of the decoded
+            // geometry blocks and of the cache of placed symbols.
+            if (!_options.DetailLevelQuantities)
+            {
+                state.SymbolPlacementGeometry = null;
+                state.ReleaseDecodedGeometry();
+            }
+        }
 
         // Wall function extraction: scan all chunks for classIdx=0x00012100 blocks
         if (!releasePartitions) ExtractWallFunctions(state);
@@ -921,7 +943,8 @@ public partial class RvtFileReader
             "Local" or "Central" => true,
             _ => null,
         };
-        var elementsById = ElementBuilder.PostProcess(rvtInfo, state, diag, releaseExportData: releasePartitions);
+        var elementsById = ElementBuilder.PostProcess(rvtInfo, state, diag, releaseExportData: releasePartitions,
+            releaseDecodedGeometry: releaseReaderState, detailLevelQuantities: _options.DetailLevelQuantities);
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;
         if (state.GridAxes is { } axes)
@@ -2741,8 +2764,17 @@ public partial class RvtFileReader
         List<(byte[] Data, int Start, uint Size, ushort Class, uint Owner)>? unanchoredTypeRoots =
             framedRoots ? [] : null;
         if (framedRoots) RecordFramedRoots(state, unanchoredTypeRoots);
-        if (progress is null && dumpGrepEids.Count == 0 && !TfBlockDeserializer.CaptureAllFields)
-            TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds, VisitBlock, VisitRecord, segmentSources);
+        // The walk in windows needs no buffer of a whole stream, with an observer of the progress as well. The progress is
+        // reported once a window, so an observed walk takes smaller windows.
+        if (dumpGrepEids.Count == 0 && !TfBlockDeserializer.CaptureAllFields)
+        {
+            if (progress is null)
+                TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds, VisitBlock, VisitRecord, segmentSources);
+            else
+                TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds, VisitBlock, VisitRecord, segmentSources,
+                    windowSize: 8 * 1024 * 1024,
+                    progress: (completed, total) => progress.Report(new("parameter-stream", completed, total)));
+        }
         else
             TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, VisitBlock, VisitRecord,
                 progress is null ? null : (completed, total) => progress.Report(new("parameter-stream", completed, total)),

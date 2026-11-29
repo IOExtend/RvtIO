@@ -89,6 +89,8 @@ public static class RvtSceneReader
             ReleasePartitions = true,
             // A scene draws the project: the records outside its element table that no element refers to are not built for it.
             ProjectElementsOnly = true,
+            // Only the IFC export reads the measures at the other detail levels.
+            DetailLevelQuantities = false,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
         };

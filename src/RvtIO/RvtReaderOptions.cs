@@ -50,7 +50,9 @@ public class RvtReaderOptions
     /// document opened with <see cref="RvtDocument.Open"/>; the model that is read is the same. It applies to a file read in the
     /// layout the reader ships (a file of Revit 2022 or of an unknown release) and to a file that <see cref="R22Layout"/> rewrote
     /// into that layout. A file that is read by its own class schema without the rewrite keeps its streams as without the option,
-    /// and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them. Off by default.</summary>
+    /// and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them. With the option the reader also
+    /// drops, for a file of any layout, the geometry blocks it decoded and its per-element tables as soon as the elements hold
+    /// what was read from them. Off by default.</summary>
     public bool ReleasePartitions { get; set; }
 
     /// <summary>Build only the elements of the project: those of its element table, the definitions that exist as a geometry
@@ -65,6 +67,15 @@ public class RvtReaderOptions
     /// as a scene. It applies when the element table of the file was read exactly; otherwise every element is built. Off by
     /// default.</summary>
     public bool ProjectElementsOnly { get; set; }
+
+    /// <summary>Measure doors, windows and structural columns at the detail levels the IFC export measures them at: the surface of
+    /// a door or a window at the Coarse level, the solids of a column at the Medium level. Only the IFC export reads these
+    /// measures, and a document read without them exports other areas and volumes for those elements (from the Fine geometry
+    /// or the dimensions): turn the option off only for a consumer that exports no IFC, such as a scene. The reader then skips
+    /// the pass, and with <see cref="ReleasePartitions"/> it drops the geometry blocks it decoded as soon as the elements are
+    /// built, before the finalization passes instead of after them. The elements, their parameters and their geometry are the
+    /// same. On by default.</summary>
+    public bool DetailLevelQuantities { get; set; } = true;
 
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }

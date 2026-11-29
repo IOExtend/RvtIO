@@ -256,6 +256,36 @@ public class TfStreamWalkerStreamingTests
         Assert.Equal([(padding, 0u), (padding + 800_016, 102u)], visits);
     }
 
+    /// <summary>The windowed walk reports the bytes walked: zero first, the total last, never less than before, and at least
+    /// once a window, also for the windows a run without items lets it pass.</summary>
+    [Fact]
+    public void BoundedWalk_ReportsTheBytesWalked_FromZeroToTheTotalWithoutGoingBack()
+    {
+        const int leading = 300_000, stride = 629_013, window = 400_000;
+        byte[] blocks = Blocks([101, 102, 103, 104]);
+        byte[] stream = new byte[leading + blocks.Length + 2_500_000];
+        blocks.CopyTo(stream, leading);
+        byte[][] chunks = [.. Enumerable.Range(0, (stream.Length + stride - 1) / stride)
+            .Select(i => stream[(i * stride)..Math.Min((i + 1) * stride, stream.Length)])];
+        var expected = new List<uint>();
+        var visited = new List<uint>();
+        var reports = new List<(long Completed, long Total)>();
+
+        // the walk that reports each position, as a read with an observer walked before
+        TfStreamWalker.Walk(chunks, [101, 102, 103, 104], (_, _, _, _, id) => expected.Add(id), null, (_, _) => { },
+            segTarget: 3_700_000);
+        TfStreamWalker.WalkBounded(chunks, [101, 102, 103, 104], (_, _, _, _, id) => visited.Add(id), null,
+            new TfStreamWalker.SegmentSources(), segmentTarget: 3_700_000, windowSize: window,
+            progress: (completed, total) => reports.Add((completed, total)));
+
+        Assert.Contains(101u, expected);
+        Assert.Equal(expected, visited);
+        Assert.Equal((0L, (long)stream.Length), reports[0]);
+        Assert.Equal(((long)stream.Length, (long)stream.Length), reports[^1]);
+        Assert.Equal(reports.Select(report => report.Completed).Order(), reports.Select(report => report.Completed));
+        Assert.True(reports.Count > stream.Length / window);
+    }
+
     private static byte[] Blocks(uint[] ids)
     {
         const int size = 800_000, length = size + 16;
