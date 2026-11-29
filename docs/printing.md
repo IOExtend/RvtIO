@@ -1249,22 +1249,18 @@ residual is not missing geometry in most places:
   | baseline | 95.90/93.48 | 96.26/95.55 | 92.55/93.59 | 39.26/100 |
   | group skip only | 95.94/93.49 | 96.21/95.48 | 92.56/93.59 | 39.26 |
   | face crop only | 95.92/93.36 | 96.01/95.55 | 92.47/93.58 | 39.26 |
-  | plane + transparency only | 96.03/93.48* | 96.27/95.55 | 92.56/93.59 | 39.26 |
+  | plane + transparency only | 96.03/93.48 | 96.27/95.55 | 92.56/93.59 | 39.26 |
   | face crop + plane + group skip | 96.03/93.32 | 96.28/95.48 | 92.72/93.59 | 50.37 |
   | group skip + equipment merge clip | 96.03/93.43 | 96.21/95.48 | 92.56/93.59 | 50.37 |
 
-  The star marks a run whose vector drawings are identical to the baseline (299 531 segments, zero added or
-  removed): the 0.13 point recall difference is rasterizer run noise, so the plane/transparency pair alone is a
-  no-op on this view. The best candidate (group skip + equipment merge clip) keeps the panel and gives A103
-  +0.13 recall for -0.05 precision, but A104 still loses 0.05 recall and 0.07 precision; no combination in the
-  table meets recall-up-without-precision-loss. Keeping all 43 pre-consolidation equipment edges instead of 28
-  drops A103 recall to 95.67, so the merge is doing useful work. Not committed; the remaining cost is group
-  members that the reference hides through geometry the current HLR does not resolve.
+  Two prints of the same HEAD differ only by the print date stamp; outside it the page is identical. The
+  plane/transparency run changes 210 dark pixels to 160 outside the stamp, so its 0.13 recall change is real
+  content, later traced to ConsolidateCoincident (below). The best candidate (group skip + equipment merge clip)
+  keeps the panel and gives A103 +0.13 recall for -0.05 precision, but A104 still loses 0.05 recall and 0.07
+  precision. Keeping all 43 pre-consolidation equipment edges instead of 28 drops A103 recall to 95.67, so the
+  merge is doing useful work. Not committed.
 
-- The raster scorer has run-to-run noise of about 0.01-0.02 points: two prints of the same build differ in line
-  ink by a few pixels because overlapping strokes are emitted in a different order. A score change of that size
-  is not evidence of a content change; compare `get_drawings()` segments or the 1200 dpi crops before attributing
-  one.
+
 
 - Narrowing the group skip and adding the cut caps does not make the panel fix precision-neutral. The array-group
   type is identifiable from the file (`ElementGroupType.m_definingGroupInstId` > 0; the group instance reaches it
@@ -1301,15 +1297,19 @@ residual is not missing geometry in most places:
   still 0.11 precision below baseline; the panel block itself is 100% precision, so the residual is lines
   revealed behind the PV panels, not the panel edges. Not committed under the rule.
 
-- The A103 precision loss is not a line behind the PV panels. Restricting the depth to PV equipment whose group
-  is an array/equipment group with a transparent face, plus those group containers, gives A103 96.02/93.37,
-  A104 96.27/95.55, A105 92.55/93.59 and the 50.37% panel. The A103 vector diff against baseline is only 2 added
-  and 4 removed segments, and the panel block precision is 100%. The raster diff clusters (x 590-1109 pt,
-  y 950-1080) have equal add/remove counts (~80 each): the same lines shifted by antialiasing/rendering order,
-  not ink revealed through the panels. Masking the print date stamp raises A103 precision only to 93.39. There
-  is no background line for an occluder to hide; the remaining 0.09 is the scorer's sensitivity to the subpixel
-  placement of unchanged lines. The candidate is content-correct but does not meet the recall-without-precision
-  rule, so it stays uncommitted.
+- The A103 line moves are two merging pairs, not antialiasing. Pair 1 at page x~699, y 968-1028: the door frame
+  and door leaf lines, DXF `A-DOOR-FRAM-MCUT`/`A-DOOR-____-MCUT`, owners 505974/505854, 40.0 mm apart, MidDepth
+  -1596.6/-1587.1, opposite normals `(0,-1000,0,3193)`/`(0,1000,0,-3174)`. Pair 2 at x~949, y 1048-1105: the
+  specialty-equipment lines 684791/684776 on `Q-SPCQ-____-OTLN`, 29.0 mm apart, MidDepth -2181.6 (the cut
+  plane), cut-created with face -1. The 50 mm `ConsolidateCoincident` merged each pair and kept one line. The
+  rule now merges cut edges only when they are exact duplicates, keeps the opposite-facing sides of a thin solid
+  as different lines, and leaves same-normal repeats to the existing merge; tests cover both pairs, the exact
+  duplicate, and the 30-40 mm separation. The candidate then gives A103 96.31/93.37 with the panel at 65.19%,
+  A104 96.28/95.48 and A105 92.63/93.55. A103/A104 precision remain 0.11/0.07 below baseline; the extra lines
+  are DXF profile edges the reference raster hides, not antialiasing or scoring noise. A 3D-segment variant that
+  compares the unprojected endpoints raised the panel block to 89.63%, but the crop showed doubled frame lines,
+  not the cell grid; reverted. The cell grid is not part of the edge set: it needs the panel's surface
+  pattern/hatch.
 
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
