@@ -1283,8 +1283,15 @@ residual is not missing geometry in most places:
   kept (no member reaches that crop) and A105 returns to 92.56/93.59. A103 becomes 96.10/93.41 with the panel at
   49.14%, and A104 stays at 96.21/95.47. A104's members pass the same visibility test, so the container is
   skipped there too; the reference's lines are the container's version of the same members, offset by a few
-  millimetres (27 added / 29 removed segments). That is a member-placement difference, not a missing occluder:
-  no additional cut cap can recover it.
+  millimetres (27 added / 29 removed segments). The placement matrices are in fact identical: `800329` holds
+  the symbol `776839` at translation (-44.408627, 2.835300, 2.109710) ft and the 37-degree rotation, `800350`
+  at (-47.370315, -1.094993, 1.392770), while the containers `800330`/`800351` hold an instance of
+  `800329`/`800350` with the identity matrix, and `800331`/`800352` hold their four subgroup instances with
+  identity too. The 27/29 segments are therefore edge selection and depth of the nested instance, not a
+  transform that can be corrected. A centre-visibility gate with array-only skip gives A103 96.05/93.36,
+  A104 96.27/95.56 and A105 92.53/93.58; adding the definition skip gives A103 96.03/93.57, A104 96.21/95.55
+  and A105 92.52/93.57. Neither is recall-up-without-precision-loss on all sheets, so the panel fix remains
+  uncommitted.
 
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.
