@@ -38,7 +38,6 @@ API between minor releases.
   is not decoded. The elements of the table keep their geometry and the values of their own records; a value that a rule derives from all the elements of the model is derived
   from the built ones, as it already is for a file read by its own class schema. It applies when the element table was
   read exactly. Off by default.
-
 - `RvtReaderOptions.DetailLevelQuantities` (on by default). Off, the reader skips the measures of doors, windows and
   structural columns at the Coarse and Medium detail levels, which only the IFC export reads, and with `ReleasePartitions` it
   drops the geometry blocks it decoded before the finalization passes instead of after them. The elements, their parameters
