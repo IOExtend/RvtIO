@@ -850,8 +850,20 @@ public partial class RvtFileReader
             (entry, parameterIds) => ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds));
 
         LogPhase("Elements built");
-        BuildOrderedElements(extraRecordIds, rvtInfo.Elements,
-            (id, parameterIds) => ElementBuilder.CreateDiscoveredElement(id, state, parameterIds));
+        // With the option and an exact element table, a record outside the table is not an element of the project (the content
+        // of a loaded family document, or a record no longer in the document) unless a built element refers to it; only those
+        // referred to are built.
+        HashSet<uint>? leftOut = null;
+        if (_options.ProjectElementsOnly && elemTableIsExact && extraRecordIds.Count > 0)
+            leftOut = BuildReferredToOutsideTheTable(state, rvtInfo.Elements, extraRecordIds, ids =>
+            {
+                var built = new List<Element>();
+                BuildOrderedElements(ids, built, (id, parameterIds) => ElementBuilder.CreateDiscoveredElement(id, state, parameterIds));
+                return built;
+            });
+        else
+            BuildOrderedElements(extraRecordIds, rvtInfo.Elements,
+                (id, parameterIds) => ElementBuilder.CreateDiscoveredElement(id, state, parameterIds));
         LogPhase("Discovered elements built");
 
         // GRep blocks discovered by the stream walk / targeted scan that no index knows:
@@ -884,6 +896,9 @@ public partial class RvtFileReader
         var parameterIds = new HashSet<int>();
         foreach (var bid in state.BlockOnlyIds)
             ElementBuilder.BuildBlockOnlyElement(bid, state, rvtInfo, parameterIds);
+        if (leftOut != null)
+            // Nothing reads the decoded geometry of an element that was not built.
+            foreach (uint id in leftOut) state.GrepBlocks.Remove(id);
         if (releasePartitions) state.ElemScanStrings = [];
 
         // Wall function extraction: scan all chunks for classIdx=0x00012100 blocks
