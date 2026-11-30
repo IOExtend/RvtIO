@@ -97,6 +97,18 @@ public class RvtReaderOptions
     /// of one face in place then moves it in every face that shares it. Off by default.</summary>
     public bool ShareEqualVertices { get; set; }
 
+    /// <summary>Some elements are never drawn by a mesh extraction: a group template and its members, an element outside an exact
+    /// element table (a record found outside it, a definition that is a geometry block alone) and, with
+    /// <see cref="ProjectElementsOnly"/>, the content of the document of a loaded family. Nothing on the way to a scene reads
+    /// the faces of such an element unless an element that may be drawn places it whole: a symbol that is placed as its box
+    /// only, or that nothing places, is read by no one. With the option such an element does not keep the faces of its own
+    /// geometry block, when the block is faces alone, holds fewer than 128 bytes for each of them, and the element is not a
+    /// wall, a floor, a curtain panel or a mullion (the read measures those from their faces). The element keeps a copy of the
+    /// bytes of the block instead, and <see cref="Model.GeometryData.Faces"/> decodes it again and builds the same faces when
+    /// it is first read. On a model with drawings imported into its families those are most of the faces in memory. A consumer
+    /// that reads the faces of every element pays for decoding those blocks twice. Off by default.</summary>
+    public bool UndrawnFacesOnDemand { get; set; }
+
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }
 

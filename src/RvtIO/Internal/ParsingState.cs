@@ -20,6 +20,22 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
     internal bool ShareEqualVertices { get; init; }
 
+    /// <summary>Set with <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>: a decoded block remembers where its bytes lie until
+    /// <see cref="UndrawnFaces"/> is chosen.</summary>
+    internal bool KeepBlockSources { get; init; }
+
+    /// <summary>With <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>, once the blocks are decoded: the bytes of the blocks
+    /// whose owner gives up its faces when it is built (ElementBuilder.ChooseUndrawnFaces).</summary>
+    internal UndrawnFaceSource? UndrawnFaces { get; set; }
+
+    internal sealed class UndrawnFaceSource
+    {
+        internal readonly Dictionary<uint, (byte[] Bytes, uint Size)> Blocks = new();
+        /// <summary>The elements that gave up their faces, the faces they gave up, and the times such faces were built again.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> Left = new(), Rebuilt = new();
+        internal readonly System.Runtime.CompilerServices.StrongBox<long> LeftFaces = new();
+    }
+
     /// <summary>Set with <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: what the faces left to demand are built from again.</summary>
     internal PlacedFaceSource? PlacedFaces
     {

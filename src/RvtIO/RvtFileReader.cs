@@ -165,6 +165,7 @@ public partial class RvtFileReader
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
         storage?.Apply(rvtInfo);
+        ElementBuilder.ReportUndrawnFacesBuiltAgain(state, diag);
         LastParsingState = state;
         progress?.Report(new("complete", 1, 1));
         return rvtInfo;
@@ -210,6 +211,7 @@ public partial class RvtFileReader
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
             PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
             ShareEqualVertices = _options.ShareEqualVertices,
+            KeepBlockSources = _options.UndrawnFacesOnDemand,
             CollectBlockClassInventory = false,
             ElemTable = elemTable,
             ElementIds = ids,
@@ -772,6 +774,8 @@ public partial class RvtFileReader
                 state.Chunks, state.BasePointCoordinates, state.Records, writer));
         }
         var earlyLocation = releasePartitions ? ReadLocation(locationLog) : default;
+        // The blocks are all decoded and the streams their bytes lie in are still held.
+        if (_options.UndrawnFacesOnDemand) state.UndrawnFaces = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact);
         bool hasTypeSchema = false;
         if (releasePartitions)
         {
@@ -926,6 +930,12 @@ public partial class RvtFileReader
         if (releasePartitions) state.ElemScanStrings = [];
         // The faces left to demand are built again from their own blocks alone: the state of the read is not held for them.
         state.PlacedFaces?.Detach(state);
+        if (state.UndrawnFaces is { } undrawn)
+        {
+            // Each element holds the bytes of its own block; those copied for an element that was not built go here.
+            undrawn.Blocks.Clear();
+            diag?.WriteLine($"Faces of elements that are never drawn left to demand: {undrawn.Left.Value} elements, {undrawn.LeftFaces.Value} faces");
+        }
         if (releaseReaderState)
         {
             // Only the construction of the elements above reads these maps of one entry per element.
@@ -3150,7 +3160,7 @@ public partial class RvtFileReader
             foreach (int index in elementJobs)
             {
                 var job = jobs[index];
-                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources);
                 if (geometry == null)
                 {
                     failed[index] = true;
@@ -3176,7 +3186,7 @@ public partial class RvtFileReader
         GRepData? Decode((byte[] Segment, int Start, uint Size, uint Eid) job)
         {
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
-            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;

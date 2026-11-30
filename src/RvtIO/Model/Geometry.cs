@@ -28,6 +28,8 @@ namespace RvtIO.Model
                 // behind a reader that is building the faces left to demand, so that the list set here is the one that stays
                 lock (build)
                 {
+                    // the lists that were dropped with the faces come back first: they are not what the caller sets
+                    if (_restOnDemand && ReferenceEquals(Volatile.Read(ref _facesOnDemand), build)) build();
                     _faces = value;
                     _factsOnDemand = null;
                     Volatile.Write(ref _facesOnDemand, null);
@@ -41,7 +43,12 @@ namespace RvtIO.Model
 
         /// <summary>What a reader learns of the faces without reading them: their number, whether one belongs to a taken Geometry
         /// node, whether none of them is filled, and the single closed shell they bound.</summary>
-        internal sealed record FaceFacts(int Count, bool AnyTakenNode, bool OnlyUnfilled, RvtIO.Parsing.SolidQuantities.Shell? Shell);
+        internal sealed record FaceFacts(int Count, bool AnyTakenNode, bool OnlyUnfilled, RvtIO.Parsing.SolidQuantities.Shell? Shell)
+        {
+            /// <summary>False when the shell was not measured before the faces were dropped: a reader that asks for it has the
+            /// faces built and measures them.</summary>
+            internal bool ShellMeasured { get; init; } = true;
+        }
 
         /// <summary>The facts of the faces while they are left to be built on demand; null when the faces are there.</summary>
         internal FaceFacts? FacesOnDemand => Volatile.Read(ref _facesOnDemand) == null ? null : _factsOnDemand;
@@ -53,6 +60,40 @@ namespace RvtIO.Model
             _factsOnDemand = facts;
             _faces = [];
             Volatile.Write(ref _facesOnDemand, build);
+        }
+
+        /// <summary>Drops the faces and, with them, the lists of the decoded block that the geometry holds besides them
+        /// (<see cref="InactiveFaces"/>, <see cref="MeshNodes"/>, <see cref="NodeMeasures"/>): <paramref name="rebuild"/> gives the
+        /// geometry of the block again, and a read of any of the four takes them from it.</summary>
+        internal void LeaveGeometryToDemand(FaceFacts facts, Func<GeometryData?> rebuild)
+        {
+            _inactiveFaces = null;
+            _meshNodes = null;
+            _nodeMeasures = null;
+            _restOnDemand = true;
+            LeaveFacesToDemand(facts, () =>
+            {
+                // The faces counted before they went are the faces that come back; anything else is a block that did not decode
+                // the second time as it did the first, and is not passed off as the geometry.
+                if (rebuild() is not { } again || again._faces.Count != facts.Count)
+                    throw new InvalidOperationException("The geometry block of an element could not be decoded again to the faces it gave.");
+                _inactiveFaces = again._inactiveFaces;
+                _meshNodes = again._meshNodes;
+                _nodeMeasures = again._nodeMeasures;
+                return again._faces;
+            });
+        }
+
+        // Set when the three lists below were dropped with the faces; they are there again once the faces are. A list set by a
+        // caller while they are dropped stays: the dropped ones come back first.
+        private bool _restOnDemand;
+        private List<GeoFace>? _inactiveFaces;
+        private List<RvtIO.Parsing.GeometryNode>? _meshNodes;
+        private List<RvtIO.Parsing.MeshNodeMeasure>? _nodeMeasures;
+
+        private void BuildRestOnDemand()
+        {
+            if (_restOnDemand && Volatile.Read(ref _facesOnDemand) != null) BuildFacesOnDemand();
         }
 
         private List<GeoFace> BuildFacesOnDemand()
@@ -73,13 +114,13 @@ namespace RvtIO.Model
         }
 
         /// <summary>Classifier-only faces: no boundary and no rendered geometry.</summary>
-        internal List<GeoFace>? InactiveFaces { get; set; }
+        internal List<GeoFace>? InactiveFaces { get { BuildRestOnDemand(); return _inactiveFaces; } set { BuildRestOnDemand(); _inactiveFaces = value; } }
 
         /// <summary>The Geometry nodes written as triangle sets, in the frame of <see cref="Faces"/> (see GRepParserV2.BuildNodes).</summary>
-        internal List<RvtIO.Parsing.GeometryNode>? MeshNodes { get; set; }
+        internal List<RvtIO.Parsing.GeometryNode>? MeshNodes { get { BuildRestOnDemand(); return _meshNodes; } set { BuildRestOnDemand(); _meshNodes = value; } }
 
         /// <summary>The surface integrals of the Geometry nodes (see GRepData.NodeMeasures), under the node ids of <see cref="Faces"/>.</summary>
-        internal List<RvtIO.Parsing.MeshNodeMeasure>? NodeMeasures { get; set; }
+        internal List<RvtIO.Parsing.MeshNodeMeasure>? NodeMeasures { get { BuildRestOnDemand(); return _nodeMeasures; } set { BuildRestOnDemand(); _nodeMeasures = value; } }
 
         /// <summary>A Geometry node written as a triangle set has a face that is not a plane (a round end, a hole): the body is the face meshes,
         /// whatever the dense polygons of the planar faces close into.</summary>

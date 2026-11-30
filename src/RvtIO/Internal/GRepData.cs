@@ -104,6 +104,10 @@ internal record GRepData
 
     /// <summary>The same block at the Medium detail level, kept only when it differs from this (Fine) one.</summary>
     public GRepData? Medium { get; set; }
+
+    /// <summary>Where the bytes this block was decoded from lie, when the decoder was asked to remember (see
+    /// ElementBuilder.ChooseUndrawnFaces, which clears it): the array holds a whole stream segment.</summary>
+    internal (byte[] Data, int Start, uint Size)? Source { get; set; }
 }
 
 internal record GRepInstance

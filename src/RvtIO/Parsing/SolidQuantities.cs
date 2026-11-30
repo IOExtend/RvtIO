@@ -41,7 +41,7 @@ internal static class SolidQuantities
     internal static Shell? OfSingleClosedShell(GeometryData? geometry)
     {
         // faces left to be built on demand were measured before they were dropped
-        if (geometry?.FacesOnDemand is { } left) return left.Shell;
+        if (geometry?.FacesOnDemand is { ShellMeasured: true } left) return left.Shell;
         if (geometry?.BrepSolids is not { Count: 1 } solids || !solids[0].IsClosed) return null;
         var faces = new List<List<List<double[]>>>(); // face -> loops (outer first) -> points
         foreach (int index in solids[0].FaceIndices)

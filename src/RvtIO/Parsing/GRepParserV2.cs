@@ -841,15 +841,28 @@ internal static partial class GRepParserV2
     /// </summary>
     /// <param name="nativeWallBody">Use native Low edge sampling only after confirming a unique own wall root and GRep.</param>
     /// <param name="shareEqualVertices">Make the equal vertices of the block one array (<see cref="ShareEqualVertices"/>).</param>
+    /// <param name="keepSource">Remember on the block where its bytes lie (<see cref="GRepData.Source"/>).</param>
     public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false, bool requireCompleteWalk = false,
         bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None,
-        bool shareEqualVertices = false)
+        bool shareEqualVertices = false, bool keepSource = false)
     {
         var block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
             measureFills, bodyMeasure);
         if (shareEqualVertices && block != null) ShareEqualVertices(block);
+        if (keepSource && block != null) block.Source = (d, blockStart, dataSize);
         return block;
     }
+
+    /// <summary>A copy of the bytes a block is decoded from: decoded at offset 0 with the same size it gives the same block. The
+    /// copy goes a little beyond the block where the array does: the decoder reads the fixed head of an object before it tests
+    /// that the object lies inside the block, and so can look at the bytes that follow.</summary>
+    internal static byte[] BlockBytes(byte[] d, int blockStart, uint dataSize) =>
+        d.AsSpan(blockStart, Math.Min(BlockLength(d, blockStart, dataSize) + BytesReadBeyondABlock, d.Length - blockStart)).ToArray();
+
+    private const int BytesReadBeyondABlock = 256;
+
+    /// <summary>The number of bytes a block is decoded from: its header and data, as far as the array goes.</summary>
+    internal static int BlockLength(byte[] d, int blockStart, uint dataSize) => (int)Math.Min((long)blockStart + 16 + dataSize, d.Length) - blockStart;
 
     private static GRepData? ParseLevels(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool requireCompleteWalk,
         bool measureSourceNodes, bool measureLighting, bool measureFills, BodyMeasure bodyMeasure)

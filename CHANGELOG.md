@@ -56,6 +56,14 @@ API between minor releases.
   one array, which its faces share, instead of an array for every corner of every face. The coordinates, the faces and
   their vertex lists are the same. For a consumer that only reads the geometry: writing into a vertex of one face in place
   then moves it in every face that shares it.
+- `RvtReaderOptions.UndrawnFacesOnDemand` (off by default). An element that a mesh extraction never draws (a group template
+  or one of its members, an element outside an exact element table, and with `ProjectElementsOnly` the content of the
+  document of a loaded family) and that no element which may be drawn places whole does not keep the faces of its own
+  geometry block, when the block is faces alone and holds fewer than 128 bytes for each of them, and the element is not a
+  wall, a floor, a curtain panel or a mullion. It keeps a copy of the bytes of the block, and `GeometryData.Faces` decodes
+  it again and builds the same faces when it is first read. The element, its parameters and its bounding box are the same.
+  On a model with drawings imported into its families those are most of the faces in memory; a consumer that reads the
+  faces of every element decodes those blocks twice.
 
 ### Changed
 
@@ -63,6 +71,9 @@ API between minor releases.
   an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ShareEqualVertices`: a scene reads
   the vertices and writes none. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.UndrawnFacesOnDemand`: a scene
+  reads the faces of the elements it draws and of the symbols they place. The scene is unchanged and is read with less
+  memory.
 - The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
   pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
 - With `RvtReaderOptions.ResolveCurrentCopies` (the default), after the stale copies of the records of a framed partition

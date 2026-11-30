@@ -82,10 +82,7 @@ internal static partial class ElementBuilder
                 if (instance.SymbolElemId > 0) Keep((uint)instance.SymbolElemId, decoded, kept);
         }
 
-        var facts = new GeometryData.FaceFacts(faces.Count, faces.Any(face => face.GeometryNode > 0),
-            faces.All(face => face.GInfoFlags is uint flags && (flags & ProductRules.FaceFillFlag) == 0),
-            SolidQuantities.OfSingleClosedShell(geometry));
-        geometry.LeaveFacesToDemand(facts, PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
+        geometry.LeaveFacesToDemand(FactsOf(geometry, faces), PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
     }
 
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
@@ -1481,6 +1478,7 @@ internal static partial class ElementBuilder
 
         ApplyOwnWallPlanarBody(elem, state);
         LeavePlacedFacesToDemand(elem, elemId, grepDataForElem, state, transformOnly: true);
+        LeaveUndrawnFacesToDemand(elem, elemId, state);
         return elem;
     }
 
@@ -3386,14 +3384,7 @@ internal static partial class ElementBuilder
         var groupOfMember = new Dictionary<int, int>();
         foreach (var (group, members) in state.GroupMembers.OrderBy(pair => pair.Key))
             foreach (int member in members) groupOfMember.TryAdd(member, (int)group);
-        var templateIds = new HashSet<int>();
-        foreach (var native in state.NativeParams.Values)
-            if (native.Fields.TryGetValue("1333:m_definingGroupInstId", out int defining) && defining > 0)
-            {
-                templateIds.Add(defining);
-                if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
-                    foreach (int member in templateMembers) templateIds.Add(member);
-            }
+        var templateIds = GroupTemplateIds(state);
         bool hasZeroPhase = Parameter.HasZeroProjectPhase(info, state);
         bool hasZeroDimStyle = Parameter.HasZeroDimensionStyle(info, state);
         if (info.Elements.Count > 0)
@@ -4595,6 +4586,7 @@ internal static partial class ElementBuilder
 
         ApplyOwnWallPlanarBody(elem, state);
         LeavePlacedFacesToDemand(elem, eid, grepData, state, transformOnly: true);
+        LeaveUndrawnFacesToDemand(elem, eid, state);
         return elem;
     }
 
@@ -4630,6 +4622,7 @@ internal static partial class ElementBuilder
 
         ApplyOwnWallPlanarBody(elem, state);
         LeavePlacedFacesToDemand(elem, bid, grepData, state, transformOnly: false);
+        LeaveUndrawnFacesToDemand(elem, bid, state);
         rvtInfo.Elements.Add(elem);
     }
 
@@ -7010,15 +7003,9 @@ internal static partial class ElementBuilder
             if (e.CategoryId is int c && c != -1 && e.Category != null && !nameByCat.ContainsKey(c))
                 nameByCat[c] = e.Category;
 
-        bool useHeader = state.WideSchema?.Release == 2027 && !state.R22View;
         foreach (var e in info.Elements)
         {
-            if (e.Id < 0) continue;
-            int cat;
-            if (state.CurrentFramedCategories.GetValueOrDefault((uint)e.Id) is int current) cat = current;
-            else if (useHeader && e.NativeHeaderCategoryId is int header && header != -1) cat = header;
-            else if (!state.ElemClassIdx.TryGetValue((uint)e.Id, out var cls)
-                || !TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out cat)) continue;
+            if (CategoryOfClass(e, state) is not int cat) continue;
             if (e.CategoryId == cat && (e.Id != 0 || e.Parameters.Any(p => p.Id == -1140362))) continue;
             e.CategoryId = cat;
             if (nameByCat.TryGetValue(cat, out var nm) || BuiltInCategoryNames.Lookup.TryGetValue(cat, out nm)) e.Category = nm;
@@ -7029,6 +7016,17 @@ internal static partial class ElementBuilder
             if (cpm != null) { cpm.Value = cat; cpm.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, cat));
         }
+    }
+
+    /// <summary>The category <see cref="FixCategoryFromClassIdx"/> gives an element whatever category it has: that of its
+    /// framed record, of its header in a file of Revit 2027 read by its own schema, or of its class. Null when it has none.</summary>
+    internal static int? CategoryOfClass(Element e, ParsingState state)
+    {
+        if (e.Id < 0) return null;
+        if (state.CurrentFramedCategories.GetValueOrDefault((uint)e.Id) is int current) return current;
+        if (state.WideSchema?.Release == 2027 && !state.R22View && e.NativeHeaderCategoryId is int header && header != -1) return header;
+        return state.ElemClassIdx.TryGetValue((uint)e.Id, out var cls) && TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out int category)
+            ? category : null;
     }
 
     /// <summary>An instance's category equals its type's category.</summary>

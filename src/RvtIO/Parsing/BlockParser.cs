@@ -45,7 +45,8 @@ internal static class BlockParser
         {
             foreach (var job in pending)
             {
-                var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+                var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
+                    keepSource: state.KeepBlockSources && !job.IsFamilyCut);
                 if (geometry == null) unreadable?.Add(new(job.Chunk, job.Start, job.Size));
                 ApplyPendingGRep(state, job, geometry);
             }
@@ -60,7 +61,8 @@ internal static class BlockParser
             {
                 var job = pending[offset + index];
                 if (unreadable?.Contains(new GRepRange(job.Chunk, job.Start, job.Size)) != true)
-                    decoded[index] = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+                    decoded[index] = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
+                        keepSource: state.KeepBlockSources && !job.IsFamilyCut);
             });
             for (int index = 0; index < count; index++)
             {
