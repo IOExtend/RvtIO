@@ -401,17 +401,28 @@ internal static partial class ElementBuilder
         if (geometry.BrepSolids is not { Count: > 0 }) return;
         var solidKeys = new HashSet<string>(StringComparer.Ordinal);
         var uniqueSolids = new List<GeoBrepSolid>();
+        var taken = new HashSet<int>();
         foreach (var solid in geometry.BrepSolids)
         {
-            var mapped = solid.FaceIndices
-                .Where(index => (uint)index < oldToNew.Length)
-                .Select(index => oldToNew[index]).Distinct().OrderBy(index => index).ToList();
+            var mapped = new List<int>(solid.FaceIndices.Count);
+            taken.Clear();
+            foreach (int index in solid.FaceIndices)
+                if ((uint)index < oldToNew.Length && taken.Add(oldToNew[index])) mapped.Add(oldToNew[index]);
+            Ordering.Ascending(CollectionsMarshal.AsSpan(mapped));
             if (mapped.Count < 4) continue;
             string key = $"{solid.IsClosed}:{string.Join(',', mapped)}";
             if (solidKeys.Add(key))
-                uniqueSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                uniqueSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
         }
         geometry.BrepSolids = uniqueSolids.Count > 0 ? uniqueSolids : null;
+    }
+
+    /// <summary>The list without the room it was given for the numbers that were then left out: a model keeps one such
+    /// list for every solid.</summary>
+    private static List<int> Exact(List<int> list)
+    {
+        list.Capacity = list.Count;
+        return list;
     }
 
     private sealed class ExactFaceComparer : IEqualityComparer<GeoFace>
@@ -647,13 +658,15 @@ internal static partial class ElementBuilder
         if (faceMap != null && sym.BrepSolids is { } solids)
         {
             outGeo.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in solids)
             {
-                var mapped = solid.FaceIndices
-                    .Where(i => (uint)i < (uint)faceMap.Length && faceMap[i] > 0)
-                    .Select(i => faceMap[i] - 1).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                foreach (int i in solid.FaceIndices)
+                    if ((uint)i < (uint)faceMap.Length && faceMap[i] > 0 && taken.Add(faceMap[i] - 1)) mapped.Add(faceMap[i] - 1);
                 if (mapped.Count >= 4)
-                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }
             if (outGeo.BrepSolids.Count == 0) outGeo.BrepSolids = null;
         }
@@ -831,16 +844,19 @@ internal static partial class ElementBuilder
         if (source.BrepSolids is { Count: > 0 })
         {
             result.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in source.BrepSolids)
             {
-                var mapped = solid.FaceIndices.Where(oldToNew.ContainsKey)
-                    .Select(index => oldToNew[index]).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                bool anyClipped = false;
+                foreach (int index in solid.FaceIndices)
+                {
+                    if (oldToNew.TryGetValue(index, out int newIndex) && taken.Add(newIndex)) mapped.Add(newIndex);
+                    anyClipped |= clippedFaces.Contains(index);
+                }
                 if (mapped.Count >= 4)
-                    result.BrepSolids.Add(new GeoBrepSolid
-                    {
-                        FaceIndices = mapped,
-                        IsClosed = solid.IsClosed && !solid.FaceIndices.Any(clippedFaces.Contains),
-                    });
+                    result.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed && !anyClipped });
             }
             if (result.BrepSolids.Count == 0) result.BrepSolids = null;
         }
@@ -857,7 +873,8 @@ internal static partial class ElementBuilder
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct QuantizedCorner(long X, long Y, long Z) : IComparable<QuantizedCorner>
     {
-        public int CompareTo(QuantizedCorner other) => (X, Y, Z).CompareTo((other.X, other.Y, other.Z));
+        public int CompareTo(QuantizedCorner other) =>
+            X != other.X ? X.CompareTo(other.X) : Y != other.Y ? Y.CompareTo(other.Y) : Z.CompareTo(other.Z);
     }
 
     /// <summary>Equality key of the quantized corner multiset. Base64 keeps the opening separators outside the ring alphabet.</summary>
@@ -869,7 +886,8 @@ internal static partial class ElementBuilder
             var p = cs[i];
             corners[i] = new((long)Math.Round(p[0] * 1e4), (long)Math.Round(p[1] * 1e4), (long)Math.Round(p[2] * 1e4));
         }
-        corners.Sort();
+        // not Span.Sort: see Ordering
+        Ordering.Ascending(corners);
         return Convert.ToBase64String(MemoryMarshal.AsBytes(corners));
     }
 
@@ -1087,7 +1105,9 @@ internal static partial class ElementBuilder
         }
 
         // Revit exports every Geometry node as a solid.
-        var nodesWithPolygons = geo.Faces.Select(face => face.GeometryNode).Where(node => node > 0).ToHashSet();
+        var nodesWithPolygons = new HashSet<int>();
+        foreach (var polygonFace in geo.Faces)
+            if (polygonFace.GeometryNode > 0) nodesWithPolygons.Add(polygonFace.GeometryNode);
         var ghostNodes = grep.Faces.Where(face => face.GeometryNode > 0 && !nodesWithPolygons.Contains(face.GeometryNode))
             .GroupBy(face => face.GeometryNode)
             .Where(group => group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
@@ -1107,13 +1127,15 @@ internal static partial class ElementBuilder
         if (grep.Solids.Count > 0)
         {
             geo.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in grep.Solids)
             {
-                var mapped = solid.FaceIndices
-                    .Where(i => (uint)i < (uint)grepFaceToGeoFace.Length)
-                    .Select(i => grepFaceToGeoFace[i]).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                foreach (int i in solid.FaceIndices)
+                    if ((uint)i < (uint)grepFaceToGeoFace.Length && taken.Add(grepFaceToGeoFace[i])) mapped.Add(grepFaceToGeoFace[i]);
                 if (mapped.Count >= 4)
-                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }
             if (geo.BrepSolids.Count == 0) geo.BrepSolids = null;
         }
