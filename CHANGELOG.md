@@ -128,6 +128,9 @@ API between minor releases.
   `StorageType` is kept, which holds every declared value.
 - The patches a cylindrical face is tessellated into share one copy of the origin, the axis and the reference direction of
   its cylinder instead of holding a copy each, which lowers the memory of reading a model with many pipes.
+- The named fields the reader keeps for each record it has parsed are, once the record is stored, a list of keys shared by
+  the records with the same keys and an array of values for each record, instead of a dictionary for each record. The model
+  is the same and is read with less memory.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 

@@ -270,7 +270,7 @@ internal static class BlockParser
             if (TfBlockDeserializer.ExtractLevelElevation(
                 chunk, pos, dataSize, tfClassId) is double levelElevation)
                 np.DoubleFields["__levelElevation"] = levelElevation;
-            state.NativeParams[eid] = np;
+            state.NativeParams[eid] = np.Stored(state.NativeFieldLayouts);
         }
 
         // An image symbol's own block (class 0x089A) holds the pixel size of the image: two u32 at data+0x80.

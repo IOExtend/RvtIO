@@ -17,6 +17,9 @@ internal class ParsingState : JsonReadFacts
     /// reads with different options, even at the same time, do not affect each other.</summary>
     internal bool SeparateFacesWithDistinctOpenings { get; init; }
 
+    /// <summary>The key layouts that the named fields of the stored records share (see <see cref="Parsing.NativeFieldMap{TValue}"/>).</summary>
+    internal Parsing.NativeFieldLayouts NativeFieldLayouts { get; } = new();
+
     /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
     internal bool ShareEqualVertices { get; init; }
 

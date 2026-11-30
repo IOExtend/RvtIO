@@ -776,6 +776,20 @@ public partial class RvtFileReader
                 state.Chunks, state.BasePointCoordinates, state.Records, writer));
         }
         var earlyLocation = releasePartitions ? ReadLocation(locationLog) : default;
+        if (diag != null)
+        {
+            int withFields = 0, compact = 0;
+            long fields = 0;
+            foreach (var native in state.NativeParams.Values)
+            {
+                if (native.Fields.Count == 0) continue;
+                withFields++;
+                fields += native.Fields.Count;
+                if (native.Fields.IsCompact) compact++;
+            }
+            diag.WriteLine($"Named fields of the stored records: {withFields} records, {fields} fields; "
+                + $"{compact} records share {state.NativeFieldLayouts.Count} key layouts, {withFields - compact} keep a dictionary");
+        }
         // The blocks are all decoded and the streams their bytes lie in are still held.
         if (state.UndrawnFaces != null) ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact);
         bool hasTypeSchema = false;
@@ -1413,7 +1427,7 @@ public partial class RvtFileReader
                     var key = schema.Get(rootClass)!.Name + ": " + (list[0].Walk.Error ?? "no error, short of the payload end");
                     walkFailures[key] = walkFailures.GetValueOrDefault(key) + 1;
                 }
-                state.NativeParams[id] = np;
+                state.NativeParams[id] = np.Stored(state.NativeFieldLayouts);
                 state.NativeParamsFromRootClass.Add(id);
                 if (fields.R22Id(rootClass) is > 0 and <= ushort.MaxValue and int r22)
                 {
@@ -2660,7 +2674,7 @@ public partial class RvtFileReader
                     && TfBlockDeserializer.ExtractParams(data, start, size, classId) is { Count: > 0 } roomParams
                     && roomParams.Fields.TryGetValue("m_id", out int roomId) && (uint)roomId == owner)
                 {
-                    state.NativeParams[owner] = roomParams;
+                    state.NativeParams[owner] = roomParams.Stored(state.NativeFieldLayouts);
                     state.NativeParamsFromRootClass.Add(owner);
                 }
             }
@@ -2773,6 +2787,7 @@ public partial class RvtFileReader
                 continue;
             if (native == null) state.NativeParams.Add(owner, native = new());
             native.Fields[typeField] = typeId;
+            native.Stored(state.NativeFieldLayouts);
         }
     }
 
@@ -2977,7 +2992,7 @@ public partial class RvtFileReader
                     && (TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, start, size, classId) != typeId
                         || state.WalkedElementClassRoots.GetValueOrDefault((uint)typeId) is not { BlockCount: 1, ClassId: 1829 }))
                     continue;
-                state.NativeParams[owner] = parameters;
+                state.NativeParams[owner] = parameters.Stored(state.NativeFieldLayouts);
                 state.NativeParamsFromRootClass.Add(owner);
             }
         }

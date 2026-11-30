@@ -519,23 +519,31 @@ internal static class NativeFieldParameters
     internal static void CollectPresentRows(TfBlockDeserializer.NativeParams native, List<int> rows, object?[] valuesByRow)
     {
         rows.Clear();
-        Collect(native.Fields, IntegerRows, rows, valuesByRow);
+        CollectFields(native.Fields, IntegerRows, rows, valuesByRow);
         Collect(native.CapturedDoubleFields, DoubleRows, rows, valuesByRow);
         Collect(native.CapturedStringFields, StringRows, rows, valuesByRow);
         // Several rows can set the same parameter, so replay the table's original order.
         rows.Sort();
 
+        // Two loops, one for each kind of store: each uses the enumerator of its store, which is a value.
+        static void CollectFields(NativeFieldMap<int> fields, Dictionary<string, int[]> index, List<int> rows, object?[] valuesByRow)
+        {
+            foreach (var field in fields) Add(field.Key, field.Value, index, rows, valuesByRow);
+        }
+
         static void Collect<T>(Dictionary<string, T>? fields, Dictionary<string, int[]> index,
             List<int> rows, object?[] valuesByRow)
         {
             if (fields == null) return;
-            foreach (var field in fields)
-            {
-                if (!index.TryGetValue(field.Key, out var matches)) continue;
-                var value = Parameter.BoxParsedValue(field.Value);
-                rows.AddRange(matches);
-                foreach (int row in matches) valuesByRow[row] = value;
-            }
+            foreach (var field in fields) Add(field.Key, field.Value, index, rows, valuesByRow);
+        }
+
+        static void Add<T>(string key, T fieldValue, Dictionary<string, int[]> index, List<int> rows, object?[] valuesByRow)
+        {
+            if (!index.TryGetValue(key, out var matches)) return;
+            var value = Parameter.BoxParsedValue(fieldValue);
+            rows.AddRange(matches);
+            foreach (int row in matches) valuesByRow[row] = value;
         }
     }
 

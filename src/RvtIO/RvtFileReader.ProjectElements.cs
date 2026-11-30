@@ -126,7 +126,7 @@ public partial class RvtFileReader
             if (!state.NativeParams.TryGetValue(owner, out var native)) return;
             foreach (var (_, id) in native.ElementIds) Stay(id);
             foreach (var (_, value) in native.Ints) Stay(value);
-            foreach (int value in native.Fields.Values) Stay(value);
+            foreach (var (_, value) in native.Fields) Stay(value);
         }
 
         void Stay(int id)
@@ -225,7 +225,7 @@ public partial class RvtFileReader
                 foreach (var (_, id) in native.ElementIds) Reach(id);
                 foreach (var (_, value) in native.Ints) Reach(value);
                 // a field of the record that holds an id (type, master symbol, host, level, super instance) is an integer field
-                foreach (int value in native.Fields.Values) Reach(value);
+                foreach (var (_, value) in native.Fields) Reach(value);
             }
             if (state.RebarBars.TryGetValue(owner, out var bars)) Reach(bars.BarTypeId);
         }
