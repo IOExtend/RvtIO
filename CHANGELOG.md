@@ -121,6 +121,10 @@ API between minor releases.
 - Use the saved section plane in model millimetres to clip PDF geometry and place detail windows.
 - A closed solid with a trimmed ruled face now gets its volume and area from its surfaces in ordinary element reading,
   so the current IFC profile no longer takes the `NetVolume` of a pile with such a solid from its tessellated faces.
+- Building an element no longer adds the node data of the symbols it places to the decoded geometry block it is built
+  from. An element that placed that definition, or a later build from the block, could hold the same data twice, and which
+  elements did could differ between two reads of one file. The IFC export uses this data for triangle-set bodies and for
+  some base quantities.
 
 ## [0.6.3] - 2026-11-20
 
