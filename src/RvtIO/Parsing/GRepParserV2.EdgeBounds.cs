@@ -19,18 +19,18 @@ internal static partial class GRepParserV2
             || Math.Abs(Dot(plane.X, cylinder.Z)) > 1e-10
             || Math.Abs(Dot(plane.Y, cylinder.Z)) > 1e-10) return null;
         var source = new List<EdgeUV> { edge.Start }; source.AddRange(edge.Interior); source.Add(edge.EndP);
-        double U(EdgeUV p) => cylinderA ? p.UA : p.UB;
-        double V(EdgeUV p) => cylinderA ? p.VA : p.VB;
-        double first = U(source[0]), last = U(source[^1]), height = V(source[0]);
+        double first = U(cylinderA, source[0]), last = U(cylinderA, source[^1]), height = V(cylinderA, source[0]);
         if (!double.IsFinite(first) || !double.IsFinite(last) || !double.IsFinite(height)
-            || Math.Abs(last - first) > 2 * Math.PI || first == last
-            || source.Any(p => !double.IsFinite(U(p)) || !double.IsFinite(V(p)) || Math.Abs(V(p) - height) > 1e-10)) return null;
+            || Math.Abs(last - first) > 2 * Math.PI || first == last) return null;
+        // Called for every circular edge of a model: no closure, so nothing is allocated for the many edges that return early.
+        foreach (var p in source)
+            if (!double.IsFinite(U(cylinderA, p)) || !double.IsFinite(V(cylinderA, p)) || Math.Abs(V(cylinderA, p) - height) > 1e-10) return null;
         for (int i = 1; i < source.Count; i++)
-            if ((U(source[i]) - U(source[i - 1])) * (last - first) < 0) return null;
+            if ((U(cylinderA, source[i]) - U(cylinderA, source[i - 1])) * (last - first) < 0) return null;
         double radius = Math.Abs(cylinder.R);
         if (!double.IsFinite(radius) || radius <= 0) return null;
         var circle = new Arc(
-            Enumerable.Range(0, 3).Select(k => cylinder.O[k] + height * cylinder.Z[k]).ToArray(),
+            [cylinder.O[0] + height * cylinder.Z[0], cylinder.O[1] + height * cylinder.Z[1], cylinder.O[2] + height * cylinder.Z[2]],
             (double[])cylinder.X.Clone(), (double[])cylinder.Y.Clone(), cylinder.R, first, last, edge.Handle);
         if (!resample) return circle;
         // Native Low LOD surfaceTolerance is halved before the arc sample points are appended.
@@ -51,9 +51,13 @@ internal static partial class GRepParserV2
         for (int i = 0; i <= (int)count; i++)
         {
             double u = first + (last - first) * i / count;
-            var world = Enumerable.Range(0, 3).Select(k => cylinder.O[k]
-                + cylinder.R * (Math.Cos(u) * cylinder.X[k] + Math.Sin(u) * cylinder.Y[k])
-                + height * cylinder.Z[k] - plane.O[k]).ToArray();
+            double cos = Math.Cos(u), sin = Math.Sin(u);
+            double[] world =
+            [
+                cylinder.O[0] + cylinder.R * (cos * cylinder.X[0] + sin * cylinder.Y[0]) + height * cylinder.Z[0] - plane.O[0],
+                cylinder.O[1] + cylinder.R * (cos * cylinder.X[1] + sin * cylinder.Y[1]) + height * cylinder.Z[1] - plane.O[1],
+                cylinder.O[2] + cylinder.R * (cos * cylinder.X[2] + sin * cylinder.Y[2]) + height * cylinder.Z[2] - plane.O[2],
+            ];
             double px = Dot(world, plane.X), py = Dot(world, plane.Y);
             double pu = (px * yy - py * xy) / determinant, pv = (py * xx - px * xy) / determinant;
             if (!double.IsFinite(pu) || !double.IsFinite(pv)) return circle;
@@ -61,8 +65,10 @@ internal static partial class GRepParserV2
                 : new() { UA = pu, VA = pv, UB = u, VB = height });
         }
         edge.AuthoredStart ??= edge.Start; edge.AuthoredEndP ??= edge.EndP; edge.AuthoredInterior ??= edge.Interior;
-        edge.Start = sampled[0]; edge.EndP = sampled[^1]; edge.Interior = sampled.Skip(1).SkipLast(1).ToList();
+        edge.Start = sampled[0]; edge.EndP = sampled[^1]; edge.Interior = sampled.GetRange(1, sampled.Count - 2);
         return circle;
+        static double U(bool cylinderA, EdgeUV p) => cylinderA ? p.UA : p.UB;
+        static double V(bool cylinderA, EdgeUV p) => cylinderA ? p.VA : p.VB;
         static double Dot(double[] x, double[] y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
     }
 

@@ -1281,7 +1281,6 @@ internal static partial class ElementBuilder
             && !cat.Contains("Specialty") && !cat.Contains("Entourage"))
             return;
 
-        var existingBips = new HashSet<int>(elem.Parameters.Select(p => p.Id));
         double dx = box[3] - box[0];
         double dy = box[4] - box[1];
         double dz = box[5] - box[2];
@@ -1298,11 +1297,17 @@ internal static partial class ElementBuilder
             elem.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, value));
             (elem.BoundingBoxDimensionParamIds ??= new HashSet<int>()).Add(id);
         }
-        if (!existingBips.Contains(-1001301) && width > 1e-6) // GENERIC_WIDTH
+        // Each id is tested once, before its own add, so a live scan sees what a snapshot of the ids would.
+        bool Has(int id)
+        {
+            foreach (var p in elem.Parameters) if (p.Id == id) return true;
+            return false;
+        }
+        if (!Has(-1001301) && width > 1e-6) // GENERIC_WIDTH
             AddApproximate(-1001301, "GENERIC_WIDTH", width);
-        if (!existingBips.Contains(-1001300) && height > 1e-6) // GENERIC_HEIGHT
+        if (!Has(-1001300) && height > 1e-6) // GENERIC_HEIGHT
             AddApproximate(-1001300, "GENERIC_HEIGHT", height);
-        if (!existingBips.Contains(-1001302) && thickness > 1e-6) // GENERIC_THICKNESS
+        if (!Has(-1001302) && thickness > 1e-6) // GENERIC_THICKNESS
             AddApproximate(-1001302, "GENERIC_THICKNESS", thickness);
     }
 

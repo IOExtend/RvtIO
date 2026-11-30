@@ -158,7 +158,13 @@ internal static partial class GRepParserV2
                 var edge = edges[coedge.SourceEdge]!;
                 uint neighbor = coedge.SecondFace ? edge.FaceA : edge.FaceB;
                 if (!surfaces.TryGetValue(neighbor, out var side)) return null;
-                var uv = edge.AuthoredPoints().Select(point => coedge.SecondFace ? (point.UA, point.VA) : (point.UB, point.VB)).ToList();
+                var samples = edge.AuthoredView();
+                var uv = new List<(double, double)>(samples.Count);
+                for (int i = 0; i < samples.Count; i++)
+                {
+                    var point = samples[i];
+                    uv.Add(coedge.SecondFace ? (point.UA, point.VA) : (point.UB, point.VB));
+                }
                 double segment = 0, length = Math.Sqrt((u1 - u0) * (u1 - u0) + (v1 - v0) * (v1 - v0));
                 if (side.Kind == SurfKind.Cylinder || extrusions.ContainsKey(neighbor))
                 {
