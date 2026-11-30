@@ -49,11 +49,12 @@ public class RvtReaderOptions
     /// the read, so that the model is built with less memory in use. For a caller that keeps only the result of the read, such as a
     /// document opened with <see cref="RvtDocument.Open"/>; the model that is read is the same. It applies to a file read in the
     /// layout the reader ships (a file of Revit 2022 or of an unknown release) and to a file that <see cref="R22Layout"/> rewrote
-    /// into that layout. A file that is read by its own class schema without the rewrite keeps its streams as without the option,
-    /// and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them. With the option the reader also
-    /// drops, for a file of any layout, the geometry blocks it decoded and its per-element tables as soon as the elements hold
-    /// what was read from them. Where <see cref="ProjectElementsOnly"/> leaves records unbuilt, it drops what it holds for
-    /// them as well. Off by default.</summary>
+    /// into that layout; of a rewritten file the streams of the file itself go earlier, once its element records are read, and
+    /// the rewritten ones before the model is built. A file that is read by its own class schema without the rewrite keeps its
+    /// streams as without the option, and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them.
+    /// With the option the reader also drops, for a file of any layout, the geometry blocks it decoded and its per-element
+    /// tables as soon as the elements hold what was read from them. Where <see cref="ProjectElementsOnly"/> leaves records
+    /// unbuilt, it drops what it holds for them as well. Off by default.</summary>
     public bool ReleasePartitions { get; set; }
 
     /// <summary>Build only the elements of the project: those of its element table that are no content of the document of a

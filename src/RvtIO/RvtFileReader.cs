@@ -251,6 +251,20 @@ public partial class RvtFileReader
         progress?.Report(new("element-records"));
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
         ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
+        // A rewritten file: from here on the read works on the rewritten streams, and the streams of the file itself are
+        // read once more, for the type references of their records. With those prepared now the streams of the file go
+        // before the blocks are decoded, instead of lying beside the rewritten ones until the model is built.
+        FramedElementTypes? typesOfTheFileStreams = null;
+        bool fileStreamsReleased = false;
+        if (wideSchema != null && r22View && ReleasesPartitionsOf(wideSchema, r22View)
+            && (wideSchema.Document ?? TfSchemaReader.Read(root)) is { } schemaOfTheFile
+            && FramedElementTypes.TryPrepareBeforeTheWalk(schemaOfTheFile, EntitySchemaReader.Read(root, schemaOfTheFile), framedStreams,
+                state, routing.UnroutedTypePartitions, !_options.ResolveCurrentCopies, out typesOfTheFileStreams))
+        {
+            fileStreamsReleased = state.FileStreamsReleasedBeforeBlocks = true;
+            partitionStreams.Clear();
+            framedStreams.Clear();
+        }
         ClassifyAndParseRecords(chunks, state, diag);
         LogPhase("Records parsed");
 
@@ -805,7 +819,12 @@ public partial class RvtFileReader
         {
             ExtractWallFunctions(state);
             // The schema the type references are read by without the release: the file's own one when it has one.
-            if ((wideSchema?.Document ?? TfSchemaReader.Read(root)) is { } schema)
+            if (fileStreamsReleased)
+            {
+                hasTypeSchema = true;
+                retainedTypes = typesOfTheFileStreams;
+            }
+            else if ((wideSchema?.Document ?? TfSchemaReader.Read(root)) is { } schema)
             {
                 hasTypeSchema = true;
                 retainedTypes = FramedElementTypes.Prepare(schema, EntitySchemaReader.Read(root, schema), framedStreams,

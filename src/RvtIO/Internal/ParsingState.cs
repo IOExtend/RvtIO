@@ -193,6 +193,9 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
+    /// <summary>True when the streams of a file that was rewritten into the Revit 2022 layout were let go once its element
+    /// records were read, before the blocks were decoded (a read that releases its partitions).</summary>
+    internal bool FileStreamsReleasedBeforeBlocks { get; set; }
 
     /// <summary>True for a file in the Revit 2022 layout (without its own class schema, or in the <see cref="R22View"/>) whose every
     /// partition stream is read by its framing: the readers take the records of the project's own block (<see cref="FramedPartitions"/>)
