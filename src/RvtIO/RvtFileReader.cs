@@ -775,7 +775,9 @@ public partial class RvtFileReader
         }
         var earlyLocation = releasePartitions ? ReadLocation(locationLog) : default;
         // The blocks are all decoded and the streams their bytes lie in are still held.
-        if (_options.UndrawnFacesOnDemand) state.UndrawnFaces = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact);
+        // Without the measures at the other detail levels nothing but the placements below reads a block again.
+        if (_options.UndrawnFacesOnDemand)
+            state.UndrawnFaces = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact, leaveBlocks: !_options.DetailLevelQuantities);
         bool hasTypeSchema = false;
         if (releasePartitions)
         {
@@ -895,7 +897,7 @@ public partial class RvtFileReader
             foreach (var instance in g.Instances)
                 if (instance.SymbolElemId > 0) referencedSyms.Add((uint)instance.SymbolElemId);
         foreach (var kv in state.GrepBlocks)
-            if ((state.WideSchema == null || state.R22View) && (kv.Value.Faces.Count >= 4 || referencedSyms.Contains(kv.Key))
+            if ((state.WideSchema == null || state.R22View) && (kv.Value.FaceCount >= 4 || referencedSyms.Contains(kv.Key))
                 && !state.ElemTable.ContainsKey(kv.Key)
                 && !state.Records.ContainsKey(kv.Key))
                 state.BlockOnlyIds.Add(kv.Key);
@@ -934,7 +936,9 @@ public partial class RvtFileReader
         {
             // Each element holds the bytes of its own block; those copied for an element that was not built go here.
             undrawn.Blocks.Clear();
-            diag?.WriteLine($"Faces of elements that are never drawn left to demand: {undrawn.Left.Value} elements, {undrawn.LeftFaces.Value} faces");
+            diag?.WriteLine($"Faces of elements that are never drawn left to demand: {undrawn.Left.Value} elements, {undrawn.LeftFaces.Value} faces; "
+                + $"blocks left to demand: {undrawn.BlocksLeft.Value}, geometries made for them and not taken: {undrawn.Prebuilt.Count}");
+            undrawn.Prebuilt.Clear();
         }
         if (releaseReaderState)
         {

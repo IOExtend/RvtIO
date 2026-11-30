@@ -31,8 +31,12 @@ internal class ParsingState : JsonReadFacts
     internal sealed class UndrawnFaceSource
     {
         internal readonly Dictionary<uint, (byte[] Bytes, uint Size)> Blocks = new();
-        /// <summary>The elements that gave up their faces, the faces they gave up, and the times such faces were built again.</summary>
-        internal readonly System.Runtime.CompilerServices.StrongBox<int> Left = new(), Rebuilt = new();
+        /// <summary>The geometry of the owners whose block gave up its faces as soon as it was chosen: built from the faces
+        /// before they went, and left to demand itself. The build of the element takes it from here.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, RvtIO.Model.GeometryData> Prebuilt = new();
+        /// <summary>The elements that gave up their faces, the faces they gave up, the times such faces were built again, the
+        /// blocks that gave up their faces and the times such a block was decoded again.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> Left = new(), Rebuilt = new(), BlocksLeft = new(), BlocksDecodedAgain = new();
         internal readonly System.Runtime.CompilerServices.StrongBox<long> LeftFaces = new();
     }
 

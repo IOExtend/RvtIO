@@ -106,7 +106,7 @@ internal static partial class ElementBuilder
     private static void ExpandTransformOnlyInstanceGeometry(
         Element elem, uint elemId, ParsingState state, GeometryDetail detail = GeometryDetail.Fine)
     {
-        if ((elem.Geometry?.Faces?.Count ?? 0) >= 3) return;
+        if (FaceCountOf(elem.Geometry) >= 3) return;
         if (!state.FamilyInstanceTransforms.TryGetValue(elemId, out var fi)) return;
         if (fi.SymbolId <= 0 || fi.SymbolId == elem.Id) return;
         var placedBox = new StrongBox<bool>();
@@ -120,7 +120,7 @@ internal static partial class ElementBuilder
             return;
         }
         elem.Geometry ??= new GeometryData();
-        bool hadOwnFaces = elem.Geometry.Faces.Count > 0;
+        bool hadOwnFaces = FaceCountOf(elem.Geometry) > 0;
         AppendPlacedGeometry(elem.Geometry, placed);
         if (placedBox.Value) elem.Geometry.PlacedSymbolBox = true;
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
@@ -182,7 +182,7 @@ internal static partial class ElementBuilder
     {
         if (SymbolDiagPath == null) return;
         string block = state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)
-            ? $"present faces={symbol.Faces.Count} instances={symbol.Instances.Count} "
+            ? $"present faces={symbol.FaceCount} instances={symbol.Instances.Count} "
                 + $"box=[{string.Join(',', symbol.BoundingBox ?? [])}]"
             : "absent";
         File.AppendAllText(SymbolDiagPath,
@@ -282,15 +282,9 @@ internal static partial class ElementBuilder
         {
             if (!state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)) return null;
             symbol = SelectDetailGeometry(symbol, detail)!;
-            if (symbol.Faces.Count > scaledComponentFaceBudget && IsRescaledPlacement(transform))
+            if (symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform))
             {
-                // The most frequent face material and graphics style of the replaced component (the
-                // smaller id on a tie).
-                static int MostFrequent(IEnumerable<int> values) => values.GroupBy(value => value)
-                    .OrderByDescending(group => group.Count()).ThenBy(group => group.Key)
-                    .Select(group => group.Key).FirstOrDefault(-1);
-                int material = MostFrequent(symbol.Faces.Select(face => face.RenderStyleId ?? 0).Where(id => id > 0));
-                int style = MostFrequent(symbol.Faces.Select(face => face.GeometryStyle).Where(id => id > 0));
+                var (material, style) = MostFrequentMaterialAndStyle(symbol);
                 if (placedBox != null) placedBox.Value = true;
                 return BuildPlacedBox(symbol.BoundingBox, transform, material > 0 ? material : null, style);
             }
@@ -298,7 +292,7 @@ internal static partial class ElementBuilder
 
             var cache = state.SymbolPlacementGeometry;
             GeometryData? own;
-            if (symbol.Faces.Count == 0) own = null;
+            if (symbol.FaceCount == 0) own = null;
             else if (cache == null) own = BuildGeometryData(symbol, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
             else
             {
@@ -1149,7 +1143,7 @@ internal static partial class ElementBuilder
 
     public static void AddComputedBipsFromGeometry(Element elem, GRepData grep, ParsingState state)
     {
-        if (grep.Faces.Count == 0) return;
+        if (grep.FaceCount == 0) return;
         // Face-derived quantities hold only for slab-like categories (floors/ceilings/roofs/foundations).
         bool slabLike = elem.CategoryId is -2000032 or -2000038 or -2000035 or -2001300;
         if (!slabLike) return;
@@ -1453,7 +1447,7 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepDataForElem, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(elemId, grepDataForElem, state);
             ExpandInstanceGeometry(elem, grepDataForElem, state);
         }
 
@@ -4543,7 +4537,7 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepData, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(eid, grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -4603,7 +4597,7 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepData, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(bid, grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -7005,7 +6999,7 @@ internal static partial class ElementBuilder
 
         foreach (var e in info.Elements)
         {
-            if (CategoryOfClass(e, state) is not int cat) continue;
+            if (CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) is not int cat) continue;
             if (e.CategoryId == cat && (e.Id != 0 || e.Parameters.Any(p => p.Id == -1140362))) continue;
             e.CategoryId = cat;
             if (nameByCat.TryGetValue(cat, out var nm) || BuiltInCategoryNames.Lookup.TryGetValue(cat, out nm)) e.Category = nm;
@@ -7020,12 +7014,12 @@ internal static partial class ElementBuilder
 
     /// <summary>The category <see cref="FixCategoryFromClassIdx"/> gives an element whatever category it has: that of its
     /// framed record, of its header in a file of Revit 2027 read by its own schema, or of its class. Null when it has none.</summary>
-    internal static int? CategoryOfClass(Element e, ParsingState state)
+    internal static int? CategoryOfClass(int id, int? nativeHeaderCategoryId, ParsingState state)
     {
-        if (e.Id < 0) return null;
-        if (state.CurrentFramedCategories.GetValueOrDefault((uint)e.Id) is int current) return current;
-        if (state.WideSchema?.Release == 2027 && !state.R22View && e.NativeHeaderCategoryId is int header && header != -1) return header;
-        return state.ElemClassIdx.TryGetValue((uint)e.Id, out var cls) && TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out int category)
+        if (id < 0) return null;
+        if (state.CurrentFramedCategories.GetValueOrDefault((uint)id) is int current) return current;
+        if (state.WideSchema?.Release == 2027 && !state.R22View && nativeHeaderCategoryId is int header && header != -1) return header;
+        return state.ElemClassIdx.TryGetValue((uint)id, out var cls) && TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out int category)
             ? category : null;
     }
 
@@ -9188,8 +9182,9 @@ internal static partial class ElementBuilder
             return;
         }
 
+        // The direction of the first face chooses between candidates: without them the block is not read for it.
         double[]? worldDir = null;
-        if (state.GrepBlocks.TryGetValue(elemId, out var grep) && grep.Faces.Count > 0)
+        if (candidates is { Count: > 0 } && state.GrepBlocks.TryGetValue(elemId, out var grep) && grep.Faces.Count > 0)
         {
             worldDir = grep.Faces[0].XVector;
         }

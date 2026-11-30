@@ -203,12 +203,12 @@ public partial class RvtFileReader
                     if (level == null) continue;
                     Reach(level.SymbolElemId);
                     foreach (var instance in level.Instances) Reach(instance.SymbolElemId);
-                    // the material of a face: its own, or the one of the graphics style of its node
-                    foreach (var face in level.Faces)
+                    // the material of a face: its own, or the one of the graphics style of its node; of faces left to be decoded
+                    // again, the same ones in the order the faces first name them
+                    foreach (var (isStyle, id) in (IEnumerable<(bool IsStyle, int Id)>?)level.FacesOnDemand?.Named ?? RvtIO.Parsing.ElementBuilder.NamedByFaces(level.Faces))
                     {
-                        if (face.RenderStyleId is > 0 and int material) Reach(material);
-                        if (face.GeometryStyle > 0 && state.GraphicsStyles.TryGetValue((uint)face.GeometryStyle, out var style)
-                            && style.MaterialId is > 0 and int styleMaterial)
+                        if (!isStyle) Reach(id);
+                        else if (state.GraphicsStyles.TryGetValue((uint)id, out var style) && style.MaterialId is > 0 and int styleMaterial)
                             Reach(styleMaterial);
                     }
                 }

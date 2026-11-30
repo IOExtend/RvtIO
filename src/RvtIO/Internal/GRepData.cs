@@ -9,18 +9,72 @@ internal record GRepData
     /// <summary>The m_bbox of the root representation, as read for the family symbol bounding box: the tight box (<see cref="BoundingBox"/>)
     /// is smaller where non-visible geometry reaches out of the visible one.</summary>
     public double[]? RootBoundingBox { get; set; }
-    public List<GRepFace> Faces { get; set; } = new();
+    public List<GRepFace> Faces { get { if (Volatile.Read(ref _again) != null) Fill(); return _faces; } set { if (Volatile.Read(ref _again) != null) Fill(); _faces = value; } }
 
     /// <summary>Inactive physical faces with directly decoded surfaces; the simple-wall test looks at them.</summary>
-    public List<GRepFace>? InactiveFaces { get; set; }
+    public List<GRepFace>? InactiveFaces { get { if (Volatile.Read(ref _again) != null) Fill(); return _inactiveFaces; } set { if (Volatile.Read(ref _again) != null) Fill(); _inactiveFaces = value; } }
 
     /// <summary>The Geometry nodes written as triangle sets (see GRepParserV2.BuildNodes); null when the mesher is off or no node qualifies.</summary>
-    public List<RvtIO.Parsing.GeometryNode>? MeshNodes { get; set; }
+    public List<RvtIO.Parsing.GeometryNode>? MeshNodes { get { if (Volatile.Read(ref _again) != null) Fill(); return _meshNodes; } set { if (Volatile.Read(ref _again) != null) Fill(); _meshNodes = value; } }
+
+    private List<GRepFace> _faces = new();
+    private List<GRepFace>? _inactiveFaces;
+    private List<RvtIO.Parsing.GeometryNode>? _meshNodes;
+    private List<RvtIO.Parsing.MeshNodeMeasure>? _nodeMeasures;
+    private List<GRepSolid> _solids = new();
+
+    /// <summary>What the readers that do not need the faces themselves ask of them: their number, the most frequent material
+    /// and graphics style (the box a large symbol is replaced by, see ElementBuilder.BuildPlacedSymbolGeometry), and the
+    /// materials and graphics styles in the order the faces first name them (what the block refers to).</summary>
+    internal sealed record FaceSummary(int Count, int Material, int Style, (bool IsStyle, int Id)[] Named);
+
+    private FaceSummary? _summary;
+    private Func<GRepData?>? _again;
+
+    /// <summary>The summary of the faces while they are left to be decoded again; null when they are there.</summary>
+    internal FaceSummary? FacesOnDemand => Volatile.Read(ref _again) == null ? null : _summary;
+
+    /// <summary>The number of faces, without decoding them when they are left to demand.</summary>
+    internal int FaceCount => FacesOnDemand?.Count ?? _faces.Count;
+
+    /// <summary>Drops the faces, the inactive faces, the mesh nodes, their measures and the solids: <paramref name="again"/>
+    /// decodes the block a second time when one of the five is read, and until then <paramref name="summary"/> answers.</summary>
+    internal void LeaveFacesToDemand(FaceSummary summary, Func<GRepData?> again)
+    {
+        _summary = summary;
+        _faces = [];
+        _inactiveFaces = null;
+        _meshNodes = null;
+        _nodeMeasures = null;
+        _solids = [];
+        Volatile.Write(ref _again, again);
+    }
+
+    private void Fill()
+    {
+        var again = Volatile.Read(ref _again);
+        if (again == null) return;
+        // one reader decodes, the others wait for its lists
+        lock (again)
+        {
+            if (!ReferenceEquals(Volatile.Read(ref _again), again)) return;
+            // The faces counted before they went are the faces that come back; anything else is a block that did not decode
+            // the second time as it did the first, and is not passed off as the block.
+            if (again() is not { } block || block._faces.Count != _summary!.Count)
+                throw new InvalidOperationException("A geometry block could not be decoded again to the faces it gave.");
+            _faces = block._faces;
+            _inactiveFaces = block._inactiveFaces;
+            _meshNodes = block._meshNodes;
+            _nodeMeasures = block._nodeMeasures;
+            _solids = block._solids;
+            Volatile.Write(ref _again, null);
+        }
+    }
 
     /// <summary>The area and signed volume of every Geometry node whose faces are all planes, cylinders and cones (the surface integrals the exporter's
     /// NetVolumeCalculator and NetSurfaceAreaCalculator sum), in the frame of the symbol; a negative volume marks a closed node the exporter takes no
     /// solid from. Null when none is measured.</summary>
-    public List<RvtIO.Parsing.MeshNodeMeasure>? NodeMeasures { get; set; }
+    public List<RvtIO.Parsing.MeshNodeMeasure>? NodeMeasures { get { if (Volatile.Read(ref _again) != null) Fill(); return _nodeMeasures; } set { if (Volatile.Read(ref _again) != null) Fill(); _nodeMeasures = value; } }
 
     /// <summary>The cache is the boundary of a room with a round wall (see GRepParserV2.ParseCurvedSpaceBoundary), not a planar one.</summary>
     public bool CurvedSpaceBoundary { get; set; }
@@ -28,7 +82,7 @@ internal record GRepData
     /// <summary>Connected BRep shells recovered from face adjacency.  A GElement may own
     /// several independent solids; keeping them separate is required for valid IFC
     /// ClosedShell items and for lossless family geometry.</summary>
-    public List<GRepSolid> Solids { get; set; } = new();
+    public List<GRepSolid> Solids { get { if (Volatile.Read(ref _again) != null) Fill(); return _solids; } set { if (Volatile.Read(ref _again) != null) Fill(); _solids = value; } }
 
     /// <summary>Geometry nodes (id = queue index + 1, graphics style, material of their faces) that are exported as solids
     /// but whose faces are all display surfaces (GInfo bit 0x00200000), so no body face of them is decoded. Material

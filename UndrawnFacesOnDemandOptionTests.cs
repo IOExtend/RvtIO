@@ -331,16 +331,22 @@ public class UndrawnFacesOnDemandOptionTests
     /// it gives up its faces and the lists of its block, the facts answer what the faces of a read without the option answer,
     /// and the geometry that comes back is the geometry of that read, field by field.</summary>
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    [InlineData(0, true)]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    public void AnElementNeverDrawn_BuiltByTheReader_GivesUpItsFaces_AndGivesTheGeometryOfAReadWithoutTheOption(int kind, bool shareEqualVertices)
+    [InlineData(0, false, false)]
+    [InlineData(1, false, false)]
+    [InlineData(2, false, false)]
+    [InlineData(0, true, false)]
+    [InlineData(1, true, false)]
+    [InlineData(2, true, false)]
+    [InlineData(0, false, true)]
+    [InlineData(1, true, true)]
+    [InlineData(2, true, true)]
+    public void AnElementNeverDrawn_BuiltByTheReader_GivesUpItsFaces_AndGivesTheGeometryOfAReadWithoutTheOption(int kind, bool shareEqualVertices,
+        bool leaveBlocks)
     {
         var kept = Built(kind, onDemand: false, shareEqualVertices).Element;
-        var (left, state) = Built(kind, onDemand: true, shareEqualVertices);
+        var (left, state) = Built(kind, onDemand: true, shareEqualVertices, leaveBlocks);
+        // with the block left to demand the element took the geometry made before the faces went, and nothing was decoded twice
+        Assert.Equal((leaveBlocks ? 1 : 0, 0), (state.UndrawnFaces!.BlocksLeft.Value, state.UndrawnFaces.BlocksDecodedAgain.Value));
 
         Assert.Null(kept.Geometry!.FacesOnDemand);
         Assert.True(kept.Geometry.Faces.Count > 4);
@@ -361,6 +367,7 @@ public class UndrawnFacesOnDemandOptionTests
         Assert.Equal(kept.Geometry.Faces.Count, left.Geometry.Faces.Count);
         Assert.Null(DeepDifference.Of(kept, left, "_restOnDemand"));
         Assert.Equal(1, state.UndrawnFaces.Rebuilt.Value);
+        Assert.Equal(0, state.UndrawnFaces.BlocksDecodedAgain.Value);
         // the second decode shares the equal vertices exactly when the first did
         Assert.Equal(Arrays(kept.Geometry), Arrays(left.Geometry));
         Assert.Equal(shareEqualVertices, Arrays(left.Geometry) < Arrays(Built(kind, onDemand: false, shareEqualVertices: false).Element.Geometry!));
@@ -441,7 +448,7 @@ public class UndrawnFacesOnDemandOptionTests
         var element = Assert.Single(info.Elements);
         Assert.Equal(-2000151, element.CategoryId);
         Assert.Equal(by != 2, element.Geometry!.FacesOnDemand == null);
-        Assert.Equal(by switch { 0 => -2000011, 1 => -2000032, _ => TfClassRegistry.HighPurityClassCategory[otherClass] }, ElementBuilder.CategoryOfClass(element, state));
+        Assert.Equal(by switch { 0 => -2000011, 1 => -2000032, _ => TfClassRegistry.HighPurityClassCategory[otherClass] }, ElementBuilder.CategoryOfClass(element.Id, element.NativeHeaderCategoryId, state));
     }
 
     /// <summary>A real read with the option: the reader asks the decoder to remember the bytes, makes its choice before the
@@ -481,6 +488,288 @@ public class UndrawnFacesOnDemandOptionTests
         finally { File.Delete(path); }
     }
 
+    /// <summary>A block gives up its faces, its inactive faces, its mesh nodes, their measures and its solids, and answers the
+    /// number of its faces, the most frequent material and style and what the faces name from a summary. A read of any of
+    /// the five decodes it again, once, and the block is the block it was, field by field.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void ABlockLeftToDemand_AnswersFromItsSummary_AndComesBackWhole_WhicheverOfItsListsIsRead(int first)
+    {
+        var (bytes, size) = Block();
+        var whole = GRepParserV2.Parse(bytes, 0, size)!;
+        var block = GRepParserV2.Parse(bytes, 0, size)!;
+        var summary = new GRepData.FaceSummary(block.Faces.Count, ElementBuilder.MostFrequentMaterialAndStyle(block).Material,
+            ElementBuilder.MostFrequentMaterialAndStyle(block).Style, ElementBuilder.NamedByFaces(block.Faces).ToArray());
+        int decoded = 0;
+
+        block.LeaveFacesToDemand(summary, () => { decoded++; return GRepParserV2.Parse(bytes, 0, size); });
+
+        Assert.Same(summary, block.FacesOnDemand);
+        Assert.Equal(whole.Faces.Count, block.FaceCount);
+        Assert.Equal(ElementBuilder.MostFrequentMaterialAndStyle(whole), ElementBuilder.MostFrequentMaterialAndStyle(block));
+        Assert.Equal(whole.BoundingBox, block.BoundingBox);
+        Assert.Equal(0, decoded);
+        object? read = first switch { 0 => block.Faces, 1 => block.Solids, 2 => block.InactiveFaces, 3 => block.MeshNodes, _ => block.NodeMeasures };
+        Assert.Equal(1, decoded);
+        Assert.Null(block.FacesOnDemand);
+        Assert.Equal(whole.Faces.Count, block.FaceCount);
+        Assert.Null(DeepDifference.Of(whole, block, "_summary"));
+        _ = block.Faces.Count + block.Solids.Count;
+        Assert.Equal(1, decoded);
+        GC.KeepAlive(read);
+    }
+
+    /// <summary>The block as the reader leaves it: its summary is the number of its faces, their most frequent material and
+    /// style and what they name, and the bytes it is decoded from again are its own, giving the block it was.</summary>
+    [Fact]
+    public void ABlockLeftByTheReader_HasTheSummaryOfItsFaces_AndIsDecodedAgainFromItsOwnBytes()
+    {
+        var (bytes, size) = Block();
+        var whole = GRepParserV2.Parse(bytes, 0, size)!;
+        byte[] stream = [.. new byte[11], .. bytes, .. new byte[300]];
+        var state = new ParsingState { ElemTable = new() { [InTable] = 0 }, KeepBlockSources = true };
+        state.GrepBlocks[Outside] = GRepParserV2.Parse(stream, 11, size, keepSource: true)!;
+        state.GrepBlocks[Member] = GRepParserV2.Parse(stream, 11, size, keepSource: true)!;
+
+        var chosen = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue, leaveBlocks: true);
+        Array.Clear(stream);
+
+        Assert.Equal(2, chosen.BlocksLeft.Value);
+        Assert.Equal(new uint[] { Member, Outside }, chosen.Prebuilt.Keys.Order());
+        var block = state.GrepBlocks[Outside];
+        var summary = block.FacesOnDemand!;
+        Assert.Equal(whole.Faces.Count, summary.Count);
+        Assert.Equal(ElementBuilder.MostFrequentMaterialAndStyle(whole), (summary.Material, summary.Style));
+        Assert.Equal(ElementBuilder.NamedByFaces(whole.Faces), summary.Named);
+        Assert.Equal(0, chosen.BlocksDecodedAgain.Value);
+
+        Assert.Equal(whole.Faces.Count, block.Faces.Count);
+        Assert.Equal(1, chosen.BlocksDecodedAgain.Value);
+        Assert.Null(DeepDifference.Of(whole, block, "_summary"));
+        Assert.NotNull(state.GrepBlocks[Member].FacesOnDemand);
+    }
+
+    /// <summary>A file read by its own class schema builds no element from a record outside the element table: the block of
+    /// such an owner gives up its faces, and no geometry is made for an element that will not be. A definition that is a
+    /// block alone is built, and gets its geometry.</summary>
+    [Fact]
+    public void ABlockWhoseOwnerGetsNoElement_GivesUpItsFaces_AndNoGeometryIsMadeForIt()
+    {
+        var (bytes, size) = Block();
+        var state = new ParsingState
+        {
+            ElemTable = new() { [InTable] = 0 }, KeepBlockSources = true, WideSchema = new FileSchema(new SchemaDocument()),
+        };
+        state.GrepBlocks[Outside] = GRepParserV2.Parse(bytes, 0, size, keepSource: true)!;
+        state.Records[Outside] = new ElementRecord { ElemId = Outside };
+        state.GrepBlocks[Member] = GRepParserV2.Parse(bytes, 0, size, keepSource: true)!;
+
+        var chosen = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue, leaveBlocks: true);
+
+        Assert.Equal(2, chosen.BlocksLeft.Value);
+        Assert.NotNull(state.GrepBlocks[Outside].FacesOnDemand);
+        Assert.Equal(new uint[] { Member }, chosen.Prebuilt.Keys);
+    }
+
+    /// <summary>Each of the five lists set by a caller on a block left to demand stays, after the lists that went have come
+    /// back: the second decode does not run over it.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void AListSetByACallerOnABlockLeftToDemand_Stays_AndTheRestComesBack(int which)
+    {
+        var (bytes, size) = Block();
+        var whole = GRepParserV2.Parse(bytes, 0, size)!;
+        var block = GRepParserV2.Parse(bytes, 0, size)!;
+        int decoded = 0;
+        block.LeaveFacesToDemand(new GRepData.FaceSummary(block.Faces.Count, -1, -1, []), () => { decoded++; return GRepParserV2.Parse(bytes, 0, size); });
+        var faces = new List<GRepFace>(); var inactive = new List<GRepFace>(); var nodes = new List<GeometryNode>();
+        var measures = new List<MeshNodeMeasure>(); var solids = new List<GRepSolid>();
+
+        switch (which)
+        {
+            case 0: block.Faces = faces; break;
+            case 1: block.InactiveFaces = inactive; break;
+            case 2: block.MeshNodes = nodes; break;
+            case 3: block.NodeMeasures = measures; break;
+            default: block.Solids = solids; break;
+        }
+
+        Assert.Equal(1, decoded);
+        Assert.Null(block.FacesOnDemand);
+        if (which == 0) Assert.Same(faces, block.Faces); else Assert.Equal(whole.Faces.Count, block.Faces.Count);
+        if (which == 1) Assert.Same(inactive, block.InactiveFaces); else Assert.Equal(whole.InactiveFaces?.Count, block.InactiveFaces?.Count);
+        if (which == 2) Assert.Same(nodes, block.MeshNodes); else Assert.Equal(whole.MeshNodes?.Count, block.MeshNodes?.Count);
+        if (which == 3) Assert.Same(measures, block.NodeMeasures); else Assert.Equal(whole.NodeMeasures?.Count, block.NodeMeasures?.Count);
+        if (which == 4) Assert.Same(solids, block.Solids); else Assert.Equal(whole.Solids.Count, block.Solids.Count);
+        Assert.Equal(1, decoded);
+    }
+
+    /// <summary>A block that does not decode again to the faces it gave fails the read of its faces and stays left to demand;
+    /// a list set by a caller stays, after the lists that went have come back.</summary>
+    [Fact]
+    public void ABlockLeftToDemand_ThatDoesNotComeBackAsItWas_FailsTheRead_AndAListSetByACallerStays()
+    {
+        var (bytes, size) = Block();
+        var block = GRepParserV2.Parse(bytes, 0, size)!;
+        var whole = GRepParserV2.Parse(bytes, 0, size)!;
+        var summary = new GRepData.FaceSummary(block.Faces.Count, -1, -1, []);
+        int decoded = 0;
+        block.LeaveFacesToDemand(summary, () => ++decoded switch { 1 => null, 2 => new GRepData(), _ => GRepParserV2.Parse(bytes, 0, size) });
+
+        Assert.Throws<InvalidOperationException>(() => block.Faces);
+        Assert.Throws<InvalidOperationException>(() => block.Solids);
+        Assert.Same(summary, block.FacesOnDemand);
+        var set = new List<GRepSolid>();
+        block.Solids = set;
+
+        Assert.Same(set, block.Solids);
+        Assert.Null(block.FacesOnDemand);
+        Assert.Equal(whole.Faces.Count, block.Faces.Count);
+        Assert.Equal(3, decoded);
+    }
+
+    /// <summary>What the faces name is what the reader follows from a block: each material and each graphics style once, in
+    /// the order the faces first name them, the material of a face before its style.</summary>
+    [Fact]
+    public void NamedByFaces_AreTheMaterialsAndStyles_EachOnce_InTheOrderTheFacesFirstNameThem()
+    {
+        List<GRepFace> faces =
+        [
+            new() { RenderStyleId = 7, GeometryStyle = 3 }, new() { RenderStyleId = null, GeometryStyle = 0 },
+            new() { RenderStyleId = 5, GeometryStyle = 3 }, new() { RenderStyleId = 7, GeometryStyle = 9 }, new() { RenderStyleId = -1, GeometryStyle = -1 },
+        ];
+
+        Assert.Equal(new[] { (false, 7), (true, 3), (false, 5), (true, 9) }, ElementBuilder.NamedByFaces(faces));
+        var block = new GRepData { Faces = faces };
+        Assert.Equal((7, 3), ElementBuilder.MostFrequentMaterialAndStyle(block));
+        Assert.Equal((-1, -1), ElementBuilder.MostFrequentMaterialAndStyle(new GRepData { Faces = [new GRepFace()] }));
+    }
+
+    /// <summary>The placements that read the faces of a symbol are found as the builder places: through nested symbols with the
+    /// transforms composed, stopping at a box (a symbol of more faces than the budget at a rescaled placement) and at a symbol
+    /// that places itself, from the blocks of every owner, the placement records and the computed symbols.</summary>
+    [Fact]
+    public void SymbolsReadByPlacements_AreFoundThroughNestedPlacements_WithComposedTransforms_ButForTheBoxes()
+    {
+        const int plain = 50, nesting = 51, large = 52, largeUnderAScale = 53, byRecord = 54, computed = 55, onlyBoxed = 56, self = 57, child = 58;
+        double[] enlarged = [100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0];
+        var state = new ParsingState();
+        foreach (int id in new[] { large, largeUnderAScale, onlyBoxed }) state.GrepBlocks[(uint)id] = Faces(ElementBuilder.ScaledComponentFaceBudget + 1);
+        state.GrepBlocks[plain] = Faces(3);
+        state.GrepBlocks[child] = Faces(3);
+        // a symbol that places a large one rescaled (a box), another large one enlarged back to its size (read), and itself
+        state.GrepBlocks[nesting] = new GRepData
+        {
+            Instances =
+            [
+                new GRepInstance { SymbolElemId = onlyBoxed, Transform = Rescaled },
+                new GRepInstance { SymbolElemId = largeUnderAScale, Transform = enlarged },
+                new GRepInstance { SymbolElemId = nesting, Transform = Identity },
+            ],
+        };
+        state.GrepBlocks[self] = new GRepData { Instances = [new GRepInstance { SymbolElemId = self, Transform = Identity }, new GRepInstance { SymbolElemId = child, Transform = Identity }] };
+        state.GrepBlocks[Outside] = new GRepData
+        {
+            Instances =
+            [
+                new GRepInstance { SymbolElemId = plain, Transform = Identity },
+                new GRepInstance { SymbolElemId = nesting, Transform = Rescaled },
+                new GRepInstance { SymbolElemId = large, Transform = Identity },
+                new GRepInstance { SymbolElemId = 999, Transform = Identity },
+                new GRepInstance { SymbolElemId = plain, Transform = [1, 0, 0] },
+            ],
+        };
+        state.FamilyInstanceTransforms[2] = new FamilyInstanceData { SymbolId = byRecord, Trf = Identity };
+        state.GrepBlocks[byRecord] = Faces(3);
+        state.FamilyInstanceTransforms[3] = new FamilyInstanceData { SymbolId = self, Trf = Identity };
+        state.ComputedFamilySymbols[4] = (1, new TfBlockDeserializer.ComputedFamilySymbol(computed, 0, 0, 0) { Transform = Identity });
+
+        var read = ElementBuilder.SymbolsReadByPlacements(state);
+
+        // under the placement rescaled by 0.01 the symbol enlarged by 100 is at its own size again, and the one rescaled once more is a box
+        Assert.Equal(new HashSet<int> { plain, nesting, largeUnderAScale, large, byRecord, self, child, computed }, read);
+    }
+
+    /// <summary>A large symbol placed as its box is placed the same from a block that has given up its faces as from the block
+    /// with its faces, and the block is not decoded for it.</summary>
+    [Fact]
+    public void ASymbolPlacedAsItsBox_IsPlacedTheSame_FromABlockLeftToDemand_WithoutDecodingIt()
+    {
+        var (bytes, size) = Block();
+        var full = new ParsingState();
+        var hollow = new ParsingState();
+        int decoded = 0;
+        foreach (var state in new[] { full, hollow })
+        {
+            var block = GRepParserV2.Parse(bytes, 0, size)!;
+            block.Faces.AddRange(Enumerable.Range(0, ElementBuilder.ScaledComponentFaceBudget).Select(i => new GRepFace { RenderStyleId = 5 + i % 2, GeometryStyle = 3 }));
+            state.GrepBlocks[Outside] = block;
+        }
+        var summarized = hollow.GrepBlocks[Outside];
+        summarized.LeaveFacesToDemand(new GRepData.FaceSummary(summarized.Faces.Count, ElementBuilder.MostFrequentMaterialAndStyle(summarized).Material,
+            ElementBuilder.MostFrequentMaterialAndStyle(summarized).Style, ElementBuilder.NamedByFaces(summarized.Faces).ToArray()), () => { decoded++; return null; });
+
+        var boxed = new StrongBox<bool>();
+        var expected = ElementBuilder.BuildPlacedSymbolGeometry((int)Outside, Rescaled, full, [], placedBox: new StrongBox<bool>());
+        var actual = ElementBuilder.BuildPlacedSymbolGeometry((int)Outside, Rescaled, hollow, [], placedBox: boxed);
+
+        Assert.True(boxed.Value);
+        Assert.Equal(6, expected!.Faces.Count);
+        Assert.Null(DeepDifference.Of(expected, actual));
+        Assert.Equal(0, decoded);
+        Assert.NotNull(summarized.FacesOnDemand);
+    }
+
+    /// <summary>A chosen block keeps its faces until its element is built when a placement reads them, when the block has
+    /// another detail level, or when the element will have a category whose faces the read measures; its element still gives
+    /// up its own faces afterwards.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void AChosenBlock_KeepsItsFaces_WhenAPlacementOrTheReadNeedsThem(int why)
+    {
+        var (bytes, size) = Block();
+        var state = new ParsingState { ElemTable = new() { [InTable] = 0 }, KeepBlockSources = true };
+        state.GrepBlocks[Outside] = GRepParserV2.Parse(bytes, 0, size, keepSource: true)!;
+        // 0: nothing needs them
+        if (why == 1) state.GrepBlocks[Member] = new GRepData { Instances = [new GRepInstance { SymbolElemId = (int)Outside, Transform = Identity }] };
+        if (why == 1) state.NativeParams[300] = Native(("1333:m_definingGroupInstId", (int)Member));
+        if (why == 2) state.GrepBlocks[Outside].Coarse = new GRepData();
+        if (why == 3) state.Records[Outside] = new ElementRecord { ElemId = Outside, CategoryId = -2000038 };
+        if (why == 4) state.CurrentFramedCategories[Outside] = -2000011;
+        // a placement record of the owner itself: its symbol is placed into a geometry of fewer than three faces
+        if (why == 5) state.FamilyInstanceTransforms[Outside] = new FamilyInstanceData { SymbolId = 999, Trf = Identity };
+        // a face drawn from its envelope: the geometry then holds vertices and edges besides the faces
+        if (why == 6) state.GrepBlocks[Outside].Faces.Add(new GRepFace { Envelope = [0, 0, 1, 1] });
+        if (why == 7) state.GrepBlocks[Outside].Medium = new GRepData();
+
+        var chosen = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue, leaveBlocks: true);
+
+        Assert.Contains(Outside, chosen.Blocks.Keys);
+        Assert.Equal(why == 0, state.GrepBlocks[Outside].FacesOnDemand != null);
+        Assert.Equal(why == 0 ? 1 : 0, chosen.BlocksLeft.Value);
+        Assert.Equal(why == 0, chosen.Prebuilt.ContainsKey(Outside));
+        // without the request no block gives up its faces
+        var again = new ParsingState { ElemTable = new() { [InTable] = 0 }, KeepBlockSources = true };
+        again.GrepBlocks[Outside] = GRepParserV2.Parse(bytes, 0, size, keepSource: true)!;
+        Assert.Empty(ElementBuilder.ChooseUndrawnFaces(again, elemTableIsExact: true, bytesPerFace: int.MaxValue).Prebuilt);
+        Assert.Null(again.GrepBlocks[Outside].FacesOnDemand);
+    }
+
     /// <summary>The geometry left to demand holds the bytes of its block and not the state of the read: it can be collected
     /// while the element lives, and the geometry comes back after that.</summary>
     [Fact]
@@ -507,7 +796,7 @@ public class UndrawnFacesOnDemandOptionTests
     /// <summary>One element with the real block, built by each of the three builds of the reader: a definition that is a block
     /// alone (0) and a record outside the exact element table (1), and an element of the table that is content of a family
     /// document (2). The reader then drops the blocks it decoded, as a scene read does.</summary>
-    private static (Element Element, ParsingState State) Built(int kind, bool onDemand, bool shareEqualVertices)
+    private static (Element Element, ParsingState State) Built(int kind, bool onDemand, bool shareEqualVertices, bool leaveBlocks = false)
     {
         var (bytes, size) = Block();
         // the block lies inside a stream, which is gone once the choice is made: the faces come back from the copy
@@ -525,7 +814,12 @@ public class UndrawnFacesOnDemandOptionTests
             state.ElemTable[owner] = 0;
             state.FamilyDocumentElements = new() { [owner] = (int)Family };
         }
-        if (onDemand) state.UndrawnFaces = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue);
+        if (onDemand)
+        {
+            state.UndrawnFaces = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue, leaveBlocks: leaveBlocks);
+            Assert.Equal(leaveBlocks, state.GrepBlocks[owner].FacesOnDemand != null);
+            Assert.Equal(leaveBlocks ? [owner] : [], state.UndrawnFaces.Prebuilt.Keys);
+        }
         Array.Clear(stream);
         var info = new RevitFileInfo();
         switch (kind)
