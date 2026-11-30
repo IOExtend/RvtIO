@@ -329,8 +329,20 @@ internal sealed class R22Transcoder
     /// <summary>The bytes <c>[start, end)</c> with the edits applied (insertions sort before the replacement that starts at the same place).</summary>
     private static byte[] Apply(byte[] data, int start, int end, List<Edit> edits)
     {
-        var ordered = edits.OrderBy(e => e.Start).ThenBy(e => e.End > e.Start ? 1 : 0).ToList();
-        var output = new byte[end - start + ordered.Sum(e => e.Replacement.Length - (e.End - e.Start))];
+        // The edits are added as the bytes are read, so they come nearly in order: an insertion sort moves few of them, and
+        // it keeps the order of equal ones as the ordering by two keys did. A loop also stays in compiled code in the
+        // browser, where the ordering of a list of structs by its keys runs through the interpreter.
+        var ordered = edits.ToArray();
+        int growth = 0;
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            var edit = ordered[i];
+            growth = checked(growth + edit.Replacement.Length - (edit.End - edit.Start));
+            int j = i - 1;
+            for (; j >= 0 && After(ordered[j], edit); j--) ordered[j + 1] = ordered[j];
+            ordered[j + 1] = edit;
+        }
+        var output = new byte[end - start + growth];
         int at = 0, source = start;
         foreach (var e in ordered)
         {
@@ -344,6 +356,9 @@ internal sealed class R22Transcoder
         }
         Buffer.BlockCopy(data, source, output, at, end - source);
         return output;
+
+        // an edit that starts later, or a replacement against an insertion at the same place
+        static bool After(Edit a, Edit b) => a.Start > b.Start || a.Start == b.Start && a.End > a.Start && !(b.End > b.Start);
     }
 
     private static byte[] Tag(int id)

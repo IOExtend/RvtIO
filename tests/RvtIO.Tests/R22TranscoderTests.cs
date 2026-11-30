@@ -245,4 +245,71 @@ public class R22TranscoderTests
         Assert.Equal(1, stats.RecordsRewritten);
         Assert.Empty(stats.Failures);
     }
+
+    /// <summary>The edits of an object are applied in the order of their places, an insertion before the replacement that
+    /// starts at the same place, and equal ones in the order they were given in: whatever order they come in, the bytes are
+    /// those of that ordering.</summary>
+    [Fact]
+    public void Edits_AreAppliedInTheOrderOfTheirPlaces_WhateverOrderTheyComeIn()
+    {
+        var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var editType = typeof(R22Transcoder).GetNestedType("Edit", System.Reflection.BindingFlags.NonPublic)!;
+        var apply = typeof(R22Transcoder).GetMethod("Apply", flags)!;
+        var random = new Random(20241130);
+        for (int round = 0; round < 300; round++)
+        {
+            var data = new byte[random.Next(1, 200)];
+            random.NextBytes(data);
+            int start = random.Next(0, data.Length / 2 + 1), end = random.Next(start, data.Length + 1);
+            // replacements that do not overlap, and insertions anywhere between them, several at one place too
+            var edits = new List<(int Start, int End, byte[] Replacement)>();
+            for (int at = start; at < end;)
+            {
+                int from = at + random.Next(0, 6), to = Math.Min(end, from + random.Next(1, 5));
+                if (from >= end) break;
+                edits.Add((from, to, Bytes(random.Next(0, 4))));
+                at = to;
+            }
+            for (int i = random.Next(0, 6); i > 0; i--)
+            {
+                int at = random.Next(start, end + 1);
+                if (!edits.Any(e => e.End > e.Start && at > e.Start && at < e.End)) edits.Add((at, at, Bytes(random.Next(1, 4))));
+            }
+            for (int i = edits.Count - 1; i > 0; i--)
+            {
+                int other = random.Next(i + 1);
+                (edits[i], edits[other]) = (edits[other], edits[i]);
+            }
+
+            var expected = new List<byte>();
+            int source = start;
+            foreach (var e in edits.OrderBy(e => e.Start).ThenBy(e => e.End > e.Start ? 1 : 0))
+            {
+                expected.AddRange(data[source..e.Start]);
+                expected.AddRange(e.Replacement);
+                source = e.End;
+            }
+            expected.AddRange(data[source..end]);
+
+            var given = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(editType))!;
+            foreach (var e in edits) given.Add(Activator.CreateInstance(editType, e.Start, e.End, e.Replacement));
+            Assert.Equal(expected.ToArray(), (byte[])apply.Invoke(null, [data, start, end, given])!);
+        }
+
+        // two replacements that overlap are refused whatever order they come in
+        foreach (var overlapping in new[] { new[] { (2, 6), (4, 8) }, new[] { (4, 8), (2, 6) } })
+        {
+            var given = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(editType))!;
+            foreach (var (from, to) in overlapping) given.Add(Activator.CreateInstance(editType, from, to, Array.Empty<byte>()));
+            var refused = Assert.Throws<System.Reflection.TargetInvocationException>(() => apply.Invoke(null, [new byte[10], 0, 10, given]));
+            Assert.Equal("overlapping edits", refused.InnerException!.Message);
+        }
+
+        byte[] Bytes(int count)
+        {
+            var bytes = new byte[count];
+            random.NextBytes(bytes);
+            return bytes;
+        }
+    }
 }
