@@ -158,6 +158,66 @@ public class R22TranscoderTests
         Assert.Null(transcoder.Framed(source with { IdWidth = 4 }, out _));
     }
 
+    /// <summary>A frame lists records of its stream. Once the stream is rewritten, the rewritten frame is those records where
+    /// the stream wrote them: the same records with the same bytes as a rewrite of the frame on its own, held once.</summary>
+    [Fact]
+    public void FramedOver_ReadsTheRecordsOfTheFrameFromTheChunksOfItsRewrittenStream()
+    {
+        var pair = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
+        var unknown = Bytes(w => { w.Write((ushort)4); w.Write(1); });
+        // a record is [owner:8][size:4][payload][size:4], a block has four bytes more before its size
+        byte[] Item(ulong owner, bool record, byte[] body) => Bytes(w =>
+        {
+            w.Write(owner);
+            if (!record) w.Write(0u);
+            w.Write((uint)body.Length); w.Write(body); w.Write((uint)body.Length);
+        });
+        byte[] record = Item(123, true, pair), root = Item(123, false, pair), otherRoot = Item(456, false, pair), second = Item(123, false, unknown);
+        // one section of a stream: records, root blocks, second blocks, each closed by its separator
+        byte[] stream = Bytes(w =>
+        {
+            w.Write(record);
+            w.Write(ulong.MaxValue); w.Write(0L);
+            w.Write(root); w.Write(otherRoot);
+            w.Write(ulong.MaxValue); w.Write(2); w.Write(0L);
+            w.Write(second);
+            w.Write(ulong.MaxValue); w.Write(1); w.Write(0L);
+        });
+        int rootAt = record.Length + 16, otherRootAt = rootAt + root.Length, secondAt = otherRootAt + otherRoot.Length + 20;
+        // the second root block runs from one chunk into the next
+        List<byte[]> chunks = [stream[..(otherRootAt + 10)], stream[(otherRootAt + 10)..]];
+        var source = new PartitionFraming.Framed(chunks,
+            [new(101, 123, 0, record.Length), new(102, 123, rootAt, root.Length), new(102, 456, otherRootAt, otherRoot.Length),
+                new(103, 123, secondAt, second.Length)], 8);
+
+        var alone = new R22Transcoder(Source(), Target(), 8).Framed(source, out var aloneStats)!;
+        var transcoder = new R22Transcoder(Source(), Target(), 8);
+        var placed = new Dictionary<long, R22Transcoder.Placed>();
+        var rewritten = transcoder.Stream(chunks, out var streamStats, placed);
+        var over = transcoder.FramedOver(source, rewritten, placed, out var stats)!;
+
+        Assert.Equal(0, streamStats.UnparsedBytes);
+        Assert.Same(rewritten, over.Segments);
+        Assert.Equal(4, over.IdWidth);
+        Assert.Equal(alone.Items.Select(i => (i.Channel, i.Owner, i.Length)), over.Items.Select(i => (i.Channel, i.Owner, i.Length)));
+        Assert.Equal([(102, 123UL), (102, 456UL), (103, 123UL)], over.Items.Select(i => (i.Channel, i.Owner)));
+        Assert.Equal((aloneStats.RootBlocks, aloneStats.RootBlocksRewritten, aloneStats.OtherBlocks, aloneStats.OtherBlocksRewritten),
+            (stats.RootBlocks, stats.RootBlocksRewritten, stats.OtherBlocks, stats.OtherBlocksRewritten));
+        Assert.Equal((2, 2, 1, 0), (stats.RootBlocks, stats.RootBlocksRewritten, stats.OtherBlocks, stats.OtherBlocksRewritten));
+        for (int i = 0; i < over.Items.Count; i++)
+        {
+            var (expected, expectedStart, _) = alone.Bytes(alone.Items[i]);
+            var (data, start, copied) = over.Bytes(over.Items[i]);
+            Assert.False(copied);
+            Assert.Equal(expected.AsSpan(expectedStart, alone.Items[i].Length).ToArray(), data.AsSpan(start, over.Items[i].Length).ToArray());
+        }
+
+        // a record that is no block of the stream, or not the whole of one: the frame is left to a rewrite of its own
+        Assert.Null(transcoder.FramedOver(source with { Items = [.. source.Items, new(102, 9, rootAt + 3, root.Length)] }, rewritten, placed, out _));
+        Assert.Null(transcoder.FramedOver(source with { Items = [new(102, 123, rootAt, root.Length - 1)] }, rewritten, placed, out _));
+        Assert.Null(transcoder.FramedOver(source with { IdWidth = 4 }, rewritten, placed, out _));
+    }
+
     private static uint Adler32(byte[] data)
     {
         uint a = 1, b = 0;

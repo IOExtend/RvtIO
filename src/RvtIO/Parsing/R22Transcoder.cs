@@ -53,9 +53,14 @@ internal sealed class R22Transcoder
     internal int TargetId(int sourceClass) => _tagMap.GetValueOrDefault(sourceClass);
 
 
+    /// <summary>Where <see cref="Stream"/> wrote a block of its input: <see cref="At"/> in the concatenation of the chunks it
+    /// returned, for <see cref="Length"/> bytes; the block was <see cref="SourceLength"/> bytes in the input.</summary>
+    internal readonly record struct Placed(long At, int Length, int SourceLength, bool Rewritten);
+
     /// <summary>The chunks of one partition stream in the 2022 layout, cut at item boundaries; the input is the same stream
-    /// concatenated. Bytes outside the section grammar are copied as they are.</summary>
-    internal List<byte[]> Stream(IReadOnlyList<byte[]> chunks, out Stats stats)
+    /// concatenated. Bytes outside the section grammar are copied as they are. <paramref name="placed"/>, when given, receives
+    /// every block by its offset in the input.</summary>
+    internal List<byte[]> Stream(IReadOnlyList<byte[]> chunks, out Stats stats, Dictionary<long, Placed>? placed = null)
     {
         long total = 0;
         foreach (var c in chunks) total += c.Length;
@@ -67,9 +72,22 @@ internal sealed class R22Transcoder
         stats = new Stats();
         int w = _sourceWidth;
         int n = buf.Length, p = 0;
+        long flushed = 0;
+        var counts = stats;
         void Flush(bool force)
         {
-            if (output.Length > 0 && (force || output.Length >= 1 << 20)) { result.Add(output.ToArray()); output.SetLength(0); }
+            if (output.Length > 0 && (force || output.Length >= 1 << 20))
+            {
+                flushed += output.Length;
+                result.Add(output.ToArray());
+                output.SetLength(0);
+            }
+        }
+        void Block(int length, bool root)
+        {
+            long at = flushed + output.Length;
+            bool rewritten = WriteBlock(buf, p, output, counts, root);
+            placed?.Add(p, new(at, (int)(flushed + output.Length - at), length, rewritten));
         }
         void Separator(int length, bool counted)
         {
@@ -106,7 +124,7 @@ internal sealed class R22Transcoder
             // root blocks
             while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(buf, p, w, out int length))
             {
-                WriteBlock(buf, p, output, stats, root: true);
+                Block(length, root: true);
                 p += length;
                 Flush(false);
             }
@@ -115,7 +133,7 @@ internal sealed class R22Transcoder
             // second blocks (one per record: placeholders and geometry)
             while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(buf, p, w, out int length))
             {
-                WriteBlock(buf, p, output, stats, root: false);
+                Block(length, root: false);
                 p += length;
                 Flush(false);
             }
@@ -154,6 +172,37 @@ internal sealed class R22Transcoder
         }
         if (output.Length > 0) segments.Add(output.ToArray());
         return new(segments, items, 4, source.Partition);
+    }
+
+    /// <summary>The frame <see cref="Framed"/> gives, read from the chunks <see cref="Stream"/> wrote for the stream of
+    /// <paramref name="source"/> instead of from a second rewrite of its records: every record of a frame is a block of its
+    /// stream, so the rewritten records are held once, as the records are in a file that needs no rewrite.
+    /// <paramref name="placed"/> is what Stream reported for that stream, whose input chunks must be the segments of
+    /// <paramref name="source"/>. Null when a record of the frame is not among the blocks Stream wrote; the caller then
+    /// rewrites the frame on its own.</summary>
+    internal PartitionFraming.Framed? FramedOver(PartitionFraming.Framed source, IReadOnlyList<byte[]> rewritten,
+        Dictionary<long, Placed> placed, out Stats stats)
+    {
+        stats = new Stats();
+        if (source.IdWidth != _sourceWidth) return null;
+        int count = 0;
+        foreach (var item in source.Items)
+        {
+            if (item.Channel == 101 || item.Length < _sourceWidth + 14) continue;
+            if (!placed.TryGetValue(item.Offset, out var block) || block.SourceLength != item.Length) return null;
+            count++;
+        }
+        var items = new List<PartitionFraming.ProjectItem>(count);
+        foreach (var item in source.Items)
+        {
+            if (item.Channel == 101 || item.Length < _sourceWidth + 14) continue;
+            var block = placed[item.Offset];
+            if (item.Channel == 102) { stats.RootBlocks++; if (block.Rewritten) stats.RootBlocksRewritten++; }
+            else { stats.OtherBlocks++; if (block.Rewritten) stats.OtherBlocksRewritten++; }
+            ulong owner = _ids == null ? item.Owner : unchecked((uint)_ids.Key(unchecked((long)item.Owner)));
+            items.Add(new(item.Channel, owner, block.At, block.Length));
+        }
+        return new(rewritten, items, 4, source.Partition);
     }
 
     internal sealed class Stats
@@ -211,21 +260,24 @@ internal sealed class R22Transcoder
         WriteFramed(output, payload, adler: false);
     }
 
-    private void WriteBlock(byte[] b, int p, MemoryStream output, Stats stats, bool root)
+    /// <summary>True when the payload was rewritten, false when it was copied with the tag of an unknown class.</summary>
+    private bool WriteBlock(byte[] b, int p, MemoryStream output, Stats stats, bool root)
     {
         int w = _sourceWidth;
         int size = (int)BitConverter.ToUInt32(b, p + w + 4);
         var payload = Payload(b, p + w + 8, size, out var failure);
-        if (payload == null)
+        bool rewritten = payload != null;
+        if (!rewritten)
         {
             string reason = failure ?? "unknown";
             stats.Failures[reason] = stats.Failures.GetValueOrDefault(reason) + 1;
         }
-        if (root) { stats.RootBlocks++; if (payload != null) stats.RootBlocksRewritten++; }
-        else { stats.OtherBlocks++; if (payload != null) stats.OtherBlocksRewritten++; }
+        if (root) { stats.RootBlocks++; if (rewritten) stats.RootBlocksRewritten++; }
+        else { stats.OtherBlocks++; if (rewritten) stats.OtherBlocksRewritten++; }
         payload ??= Unknown(b, p + w + 8, size);
         WriteId(b, p, output);
         WriteFramed(output, payload, adler: true);
+        return rewritten;
     }
 
     private static byte[] Unknown(byte[] b, int offset, int size)
