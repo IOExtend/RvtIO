@@ -212,6 +212,8 @@ public partial class RvtFileReader
             PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
             ShareEqualVertices = _options.ShareEqualVertices,
             KeepBlockSources = _options.UndrawnFacesOnDemand,
+            // Without the measures at the other detail levels nothing but the placements reads a block again.
+            UndrawnFaces = _options.UndrawnFacesOnDemand ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
             CollectBlockClassInventory = false,
             ElemTable = elemTable,
             ElementIds = ids,
@@ -775,9 +777,7 @@ public partial class RvtFileReader
         }
         var earlyLocation = releasePartitions ? ReadLocation(locationLog) : default;
         // The blocks are all decoded and the streams their bytes lie in are still held.
-        // Without the measures at the other detail levels nothing but the placements below reads a block again.
-        if (_options.UndrawnFacesOnDemand)
-            state.UndrawnFaces = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact, leaveBlocks: !_options.DetailLevelQuantities);
+        if (state.UndrawnFaces != null) ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact);
         bool hasTypeSchema = false;
         if (releasePartitions)
         {
@@ -937,7 +937,8 @@ public partial class RvtFileReader
             // Each element holds the bytes of its own block; those copied for an element that was not built go here.
             undrawn.Blocks.Clear();
             diag?.WriteLine($"Faces of elements that are never drawn left to demand: {undrawn.Left.Value} elements, {undrawn.LeftFaces.Value} faces; "
-                + $"blocks left to demand: {undrawn.BlocksLeft.Value}, geometries made for them and not taken: {undrawn.Prebuilt.Count}");
+                + $"blocks left to demand: {undrawn.BlocksLeft.Value}, of them as soon as decoded: {undrawn.BlocksLeftAtDecode.Value}; "
+                + $"geometries made for them and not taken: {undrawn.Prebuilt.Count}");
             undrawn.Prebuilt.Clear();
         }
         if (releaseReaderState)
@@ -2996,6 +2997,8 @@ public partial class RvtFileReader
             // collected are decoded now, for the owners that do not wait.
             state.FamilyDocumentElements = FamilyDocumentElementsOf(state);
             notReferredTo.UnionWith(state.FamilyDocumentElements.Keys);
+            // The owners that are never drawn are known from here on, before a block of theirs is decoded.
+            if (state.UndrawnFaces is { LeaveBlocks: true }) ElementBuilder.LeaveBlocksAtDecode(state);
             foreach (var pass in state.CollectedGReps ?? [])
                 BlockParser.ApplyPendingGReps(state, pass, unreadable, owner => !notReferredTo.Contains(owner));
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements; {state.FamilyDocumentElements.Count} elements of family documents wait");
@@ -3170,6 +3173,8 @@ public partial class RvtFileReader
                     failed[index] = true;
                     continue;
                 }
+                // the first block that decodes is the one its owner keeps
+                ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Segment, job.Start, job.Size, onlyBlock: true);
                 decoded[index] = geometry;
                 break;
             }

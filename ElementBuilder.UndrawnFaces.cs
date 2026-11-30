@@ -69,15 +69,17 @@ internal static partial class ElementBuilder
     /// transforms, the same test of the box, the same stop at a symbol that places itself. It follows the placements of the
     /// Fine level, the one the build of the elements places; the measures at the other detail levels place those of their own
     /// (the reader asks for no block to give up its faces when it takes them).</summary>
-    internal static HashSet<int> SymbolsReadByPlacements(ParsingState state)
+    /// <param name="decoded">A block that is decoded and not stored yet, with its owner: the walk reads it as the block of
+    /// that owner.</param>
+    internal static HashSet<int> SymbolsReadByPlacements(ParsingState state, (int Owner, GRepData Block)? decoded = null)
     {
         var read = new HashSet<int>();
         var path = new HashSet<int>();
         void Walk(int symbolId, double[] transform)
         {
             if (symbolId <= 0 || transform.Length < 12 || !path.Add(symbolId)) return;
-            if (state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)
-                && !(symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform)))
+            var symbol = decoded is { } one && one.Owner == symbolId ? one.Block : state.GrepBlocks.GetValueOrDefault((uint)symbolId);
+            if (symbol != null && !(symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform)))
             {
                 read.Add(symbolId);
                 foreach (var child in symbol.Instances) Walk(child.SymbolElemId, ComposeTransforms(transform, child.Transform));
@@ -128,11 +130,12 @@ internal static partial class ElementBuilder
     /// the block now.</summary>
     private static GeometryData? OwnGeometry(uint elemId, GRepData block, ParsingState state)
     {
-        if (state.UndrawnFaces is not { } undrawn || !undrawn.Prebuilt.TryRemove(elemId, out var prebuilt))
+        // A block that replaced the one the geometry was made from (the native body of a wall) has a geometry of its own.
+        if (state.UndrawnFaces is not { } undrawn || !undrawn.Prebuilt.TryRemove(elemId, out var prebuilt) || !ReferenceEquals(prebuilt.Block, block))
             return BuildGeometryData(block, state.SeparateFacesWithDistinctOpenings);
         Interlocked.Increment(ref undrawn.Left.Value);
-        Interlocked.Add(ref undrawn.LeftFaces.Value, prebuilt.FacesOnDemand?.Count ?? 0);
-        return prebuilt;
+        Interlocked.Add(ref undrawn.LeftFaces.Value, prebuilt.Geometry.FacesOnDemand?.Count ?? 0);
+        return prebuilt.Geometry;
     }
 
     /// <summary>The categories whose faces the build of an element reads from its block: the quantities of a floor, a ceiling, a
@@ -150,11 +153,14 @@ internal static partial class ElementBuilder
     /// blocks too. Every block forgets where its bytes were.</summary>
     /// <param name="leaveBlocks">Also drop the faces of a chosen block itself, here, when no placement reads them and the
     /// category the owner will have is not one whose faces the read measures: the geometry of the owner is built from the
-    /// faces first and left to demand, and the block answers from a summary until one of its lists is read.</param>
+    /// faces first and left to demand, and the block answers from a summary until one of its lists is read. A state that
+    /// already holds the choice of a decode says so itself (UndrawnFaceSource.LeaveBlocks).</param>
     internal static ParsingState.UndrawnFaceSource ChooseUndrawnFaces(ParsingState state, bool elemTableIsExact,
         int bytesPerFace = UndrawnBlockBytesPerFace, bool leaveBlocks = false)
     {
-        var chosen = new ParsingState.UndrawnFaceSource();
+        var chosen = state.UndrawnFaces ?? new ParsingState.UndrawnFaceSource { LeaveBlocks = leaveBlocks };
+        leaveBlocks = chosen.LeaveBlocks;
+        chosen.AtDecode = null;
         var neverDrawn = OwnersNeverDrawn(state, elemTableIsExact);
         var placedWhole = neverDrawn.Count == 0 ? null : SymbolsPlacedWhole(state, neverDrawn);
         foreach (var (owner, block) in state.GrepBlocks)
@@ -165,10 +171,41 @@ internal static partial class ElementBuilder
                 || !neverDrawn.Contains(owner) || owner > int.MaxValue || placedWhole!.Contains((int)owner))
                 continue;
             if (GRepParserV2.BlockLength(source.Data, source.Start, source.Size) >= (long)bytesPerFace * block.Faces.Count) continue;
-            chosen.Blocks[owner] = (GRepParserV2.BlockBytes(source.Data, source.Start, source.Size), source.Size);
+            chosen.Blocks[owner] = (GRepParserV2.BlockBytes(source.Data, source.Start, source.Size), source.Size, block);
         }
         if (leaveBlocks && chosen.Blocks.Count > 0) LeaveBlocksToDemand(state, chosen);
         return chosen;
+    }
+
+    /// <summary>With <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>, in the thread that has just decoded a block and before
+    /// the block is stored: a large block of an owner that waits gives up its faces at once, as
+    /// <see cref="LeaveBlocksToDemand"/> would make it when all blocks are decoded, so that the largest blocks of a model are
+    /// not held together. An owner that waits (content of a family document, a record outside the element table) is never
+    /// drawn, and its block is decoded only after the blocks that refer to it are stored: the placements read here are those
+    /// of the blocks stored so far, and a placement that turns up in a later wave and reads the faces has the block decoded
+    /// again. A definition that is a block alone and a group template are decoded with the blocks that place them, before
+    /// any of those is stored: they wait for the choice made when all blocks are decoded. So does the own root of a wall,
+    /// whose block that pass may replace. Nothing is stored while blocks are decoded side by side, so the state is only read
+    /// here.</summary>
+    /// <param name="onlyBlock">The block is the one its owner keeps: the first that decodes for an owner that has none. A
+    /// collected block is that when it is the only one collected for its owner.</param>
+    internal static void LeaveBlockAtDecode(ParsingState state, uint owner, GRepData block, byte[] data, int start, uint size, bool onlyBlock = false)
+    {
+        if (state.UndrawnFaces is not { AtDecode: { } rule } undrawn || owner > int.MaxValue
+            || block.Faces.Count < rule.MinFaces || block.Faces.Count == 0 || block.Instances.Count > 0 || block.SymbolElemId != 0
+            || block is not { Coarse: null, Medium: null }
+            || !(onlyBlock || rule.Collected.GetValueOrDefault(owner) == 1) || state.GrepBlocks.ContainsKey(owner)
+            || !(state.FamilyDocumentElements?.ContainsKey(owner) == true
+                || state.Records.ContainsKey(owner) && !state.ElemTable.ContainsKey(owner))
+            || state.OwnedElementClassRoots.TryGetValue(owner, out var root) && root.ClassId is 3524 or 361
+            || GRepParserV2.BlockLength(data, start, size) >= (long)rule.BytesPerFace * block.Faces.Count
+            || !block.Faces.All(face => face.Vertices is { Count: >= 3 })
+            || NeedsTheFacesOfItsBlock(owner, state)
+            || SymbolsReadByPlacements(state, ((int)owner, block)).Contains((int)owner))
+            return;
+        if (!LeaveBlockToDemand(state, undrawn, owner, block, GRepParserV2.BlockBytes(data, start, size), size)) return;
+        block.Source = null;
+        Interlocked.Increment(ref undrawn.BlocksLeftAtDecode.Value);
     }
 
     private static void LeaveBlocksToDemand(ParsingState state, ParsingState.UndrawnFaceSource chosen)
@@ -182,24 +219,41 @@ internal static partial class ElementBuilder
             && !NeedsTheFacesOfItsBlock(owner, state)).ToArray();
         // The blocks chosen are the largest of a model: their geometries are built side by side.
         Parallel.ForEach(owners, owner =>
+            LeaveBlockToDemand(state, chosen, owner, state.GrepBlocks[owner], chosen.Blocks[owner].Bytes, chosen.Blocks[owner].Size));
+    }
+
+    /// <summary>Makes the geometry of the owner from the faces of the block and leaves it to demand, then makes the block give
+    /// up its faces. False when the geometry the faces give is not faces alone: the block then keeps them.</summary>
+    private static bool LeaveBlockToDemand(ParsingState state, ParsingState.UndrawnFaceSource chosen, uint owner, GRepData block, byte[] bytes, uint size)
+    {
+        var (material, style) = MostFrequentMaterialAndStyle(block);
+        var summary = new GRepData.FaceSummary(block.Faces.Count, material, style, NamedByFaces(block.Faces).ToArray());
+        // An owner that gets no element needs no geometry: only its block gives up its faces.
+        if (IsBuilt(owner, state))
         {
-            var block = state.GrepBlocks[owner];
-            var (bytes, size) = chosen.Blocks[owner];
-            var (material, style) = MostFrequentMaterialAndStyle(block);
-            var summary = new GRepData.FaceSummary(block.Faces.Count, material, style, NamedByFaces(block.Faces).ToArray());
-            // An owner that gets no element needs no geometry: only its block gives up its faces.
-            if (IsBuilt(owner, state))
-            {
-                if (BuildGeometryData(block, state.SeparateFacesWithDistinctOpenings)
-                    is not { ExactMappedInstances: null, Instances: null, Vertices: null, Edges: null, Faces.Count: > 0 } geometry)
-                    return;
-                geometry.LeaveGeometryToDemand(FactsOf(geometry, geometry.Faces, measureShell: false),
-                    GeometryOf(bytes, size, state.ShareEqualVertices, state.SeparateFacesWithDistinctOpenings, chosen.Rebuilt));
-                chosen.Prebuilt[owner] = geometry;
-            }
-            block.LeaveFacesToDemand(summary, BlockOf(bytes, size, state.ShareEqualVertices, chosen.BlocksDecodedAgain));
-            Interlocked.Increment(ref chosen.BlocksLeft.Value);
-        });
+            if (BuildGeometryData(block, state.SeparateFacesWithDistinctOpenings)
+                is not { ExactMappedInstances: null, Instances: null, Vertices: null, Edges: null, Faces.Count: > 0 } geometry)
+                return false;
+            geometry.LeaveGeometryToDemand(FactsOf(geometry, geometry.Faces, measureShell: false),
+                GeometryOf(bytes, size, state.ShareEqualVertices, state.SeparateFacesWithDistinctOpenings, chosen.Rebuilt));
+            chosen.Prebuilt[owner] = (geometry, block);
+        }
+        block.LeaveFacesToDemand(summary, BlockOf(bytes, size, state.ShareEqualVertices, chosen.BlocksDecodedAgain));
+        Interlocked.Increment(ref chosen.BlocksLeft.Value);
+        return true;
+    }
+
+    /// <summary>Before the blocks are decoded, when the owners that wait are known (the element table is exact and the family
+    /// of every element has been read): lets the decode make a large block of such an owner give up its faces as soon as it
+    /// is decoded.</summary>
+    internal static void LeaveBlocksAtDecode(ParsingState state, int minFaces = ScaledComponentFaceBudget + 1, int bytesPerFace = UndrawnBlockBytesPerFace)
+    {
+        if (state.UndrawnFaces is not { } undrawn) return;
+        var collected = new Dictionary<uint, int>();
+        foreach (var pass in state.CollectedGReps ?? [])
+            foreach (var job in pass)
+                if (!job.IsFamilyCut) collected[job.Eid] = collected.GetValueOrDefault(job.Eid) + 1;
+        undrawn.AtDecode = new(collected, minFaces, bytesPerFace);
     }
 
     /// <summary>Whether the reader builds an element for an owner outside the element table: a file read by its own class
@@ -244,7 +298,9 @@ internal static partial class ElementBuilder
     /// last step of the build of the element: the steps before it read the faces.</summary>
     private static void LeaveUndrawnFacesToDemand(Element elem, uint elemId, ParsingState state)
     {
+        // The bytes are those of the block that was chosen: a block that has taken its place since keeps its faces.
         if (state.UndrawnFaces is not { } undrawn || !undrawn.Blocks.TryGetValue(elemId, out var block)
+            || !state.GrepBlocks.TryGetValue(elemId, out var current) || !ReferenceEquals(current, block.Block)
             || FinalizationReadsFaces(elem.CategoryId)
             || FinalizationReadsFaces(CategoryOfClass(elem.Id, elem.NativeHeaderCategoryId, state))
             || elem.Geometry is not { ExactMappedInstances: null, Instances: null, Vertices: null, Edges: null } geometry

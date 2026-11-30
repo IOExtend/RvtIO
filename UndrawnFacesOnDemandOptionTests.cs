@@ -553,6 +553,129 @@ public class UndrawnFacesOnDemandOptionTests
         Assert.NotNull(state.GrepBlocks[Member].FacesOnDemand);
     }
 
+    /// <summary>A large block of an owner that waits (a record outside the exact element table, content of a family document)
+    /// gives up its faces in the decode itself, before it is stored: when it is the only block collected for its owner, and no
+    /// placement of the blocks stored so far reads it. What the decode did not let go, the choice made when all blocks are
+    /// decoded does, where it may; and the block that comes back is the block that was decoded.</summary>
+    [Theory]
+    [InlineData(0, true, true)]
+    [InlineData(1, false, true)]
+    [InlineData(2, false, false)]
+    [InlineData(3, false, false)]
+    [InlineData(4, false, true)]
+    [InlineData(5, false, true)]
+    [InlineData(6, false, true)]
+    [InlineData(7, true, true)]
+    [InlineData(8, true, true)]
+    public void ALargeBlockOfAnOwnerThatWaits_GivesUpItsFacesAsSoonAsItIsDecoded(int why, bool atDecode, bool atTheChoice)
+    {
+        var (bytes, size) = Block();
+        var state = new ParsingState
+        {
+            ElemTable = new() { [InTable] = 0 }, KeepBlockSources = true, UndrawnFaces = new() { LeaveBlocks = true },
+        };
+        // 0: a record outside the table; 3: an owner of the table that is no content of a family document may be drawn;
+        // 7: content of a family document
+        uint owner = why switch { 3 => InTable, 7 => FamilyContent, _ => Outside };
+        // 5: a definition that is a block alone is decoded with the blocks that place it, and waits for the choice
+        if (why != 5) state.Records[owner] = new ElementRecord { ElemId = owner };
+        if (why == 7)
+        {
+            state.ElemTable[owner] = 0;
+            state.FamilyDocumentElements = new() { [owner] = (int)Family };
+        }
+        var job = new BlockParser.PendingGRep(bytes, owner, 0, size, false);
+        // 1: two blocks were collected for the owner, and the second may replace the first; 8: a cutter of the family of the
+        // same owner is no block of the owner
+        state.CollectedGReps = [[job], why == 1 ? [job] : why == 8 ? [job with { IsFamilyCut = true }] : []];
+        // 2: a block that is stored places it whole
+        if (why == 2) state.GrepBlocks[Member] = new GRepData { Instances = [new GRepInstance { SymbolElemId = (int)owner, Transform = Identity }] };
+        // 6: the own root of a wall, whose block the read may replace by the native body
+        if (why == 6) state.OwnedElementClassRoots[owner] = new(1, 3524);
+        // 4: it has fewer faces than the blocks that go at once
+        ElementBuilder.LeaveBlocksAtDecode(state, minFaces: why == 4 ? int.MaxValue : 1, bytesPerFace: int.MaxValue);
+
+        BlockParser.ApplyPendingGReps(state, state.CollectedGReps[0]);
+
+        var undrawn = state.UndrawnFaces!;
+        var block = state.GrepBlocks[owner];
+        Assert.Equal(atDecode, block.FacesOnDemand != null);
+        Assert.Equal(atDecode ? 1 : 0, undrawn.BlocksLeftAtDecode.Value);
+        Assert.Equal(atDecode, undrawn.Prebuilt.ContainsKey(owner));
+        Assert.Equal(atDecode, block.Source == null);
+
+        var chosen = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue);
+
+        Assert.Same(undrawn, chosen);
+        Assert.Null(chosen.AtDecode);
+        Assert.All(state.GrepBlocks.Values, each => Assert.Null(each.Source));
+        Assert.Equal(atTheChoice, block.FacesOnDemand != null);
+        Assert.Equal(atTheChoice ? 1 : 0, chosen.BlocksLeft.Value);
+        Assert.Equal(0, chosen.BlocksDecodedAgain.Value);
+
+        // the element takes the geometry made when the faces went, and it is the element of a read without the option
+        if (why is 0 or 7)
+        {
+            var plain = new ParsingState { ElemTable = new(state.ElemTable), FamilyDocumentElements = state.FamilyDocumentElements };
+            plain.GrepBlocks[owner] = GRepParserV2.Parse(bytes, 0, size)!;
+            plain.Records[owner] = new ElementRecord { ElemId = owner };
+            var (kept, left) = (new RevitFileInfo(), new RevitFileInfo());
+            if (why == 0) ElementBuilder.BuildDiscoveredElement(owner, plain, kept); else ElementBuilder.BuildElemTableElement(owner, 0, plain, kept);
+            if (why == 0) ElementBuilder.BuildDiscoveredElement(owner, state, left); else ElementBuilder.BuildElemTableElement(owner, 0, state, left);
+            Assert.NotNull(left.Elements.Single().Geometry!.FacesOnDemand);
+            Assert.Empty(chosen.Prebuilt);
+            Assert.Equal(kept.Elements.Single().Geometry!.Faces.Count, left.Elements.Single().Geometry!.Faces.Count);
+            Assert.Null(DeepDifference.Of(kept.Elements.Single(), left.Elements.Single(), "_restOnDemand"));
+            Assert.Equal((1, 0), (chosen.Rebuilt.Value, chosen.BlocksDecodedAgain.Value));
+        }
+        Assert.Null(DeepDifference.Of(GRepParserV2.Parse(bytes, 0, size)!, WithItsFaces(block), "_summary"));
+        Assert.Equal(atTheChoice ? 1 : 0, chosen.BlocksDecodedAgain.Value);
+
+        static GRepData WithItsFaces(GRepData block) { _ = block.Faces; return block; }
+    }
+
+    /// <summary>The blocks of a batch are decoded side by side, and each owner that waits lets its own block go: every one of
+    /// them, once, with a geometry for its element.</summary>
+    [Fact]
+    public void TheBlocksOfABatch_GiveUpTheirFacesSideBySide()
+    {
+        var (bytes, size) = Block();
+        var state = new ParsingState { ElemTable = new() { [InTable] = 0 }, KeepBlockSources = true, UndrawnFaces = new() { LeaveBlocks = true } };
+        var owners = Enumerable.Range(100, 64).Select(id => (uint)id).ToArray();
+        foreach (uint owner in owners) state.Records[owner] = new ElementRecord { ElemId = owner };
+        state.CollectedGReps = [owners.Select(owner => new BlockParser.PendingGRep(bytes, owner, 0, size, false)).ToList(), []];
+        ElementBuilder.LeaveBlocksAtDecode(state, minFaces: 1, bytesPerFace: int.MaxValue);
+
+        BlockParser.ApplyPendingGReps(state, state.CollectedGReps[0]);
+
+        Assert.Equal(owners.Length, state.UndrawnFaces!.BlocksLeftAtDecode.Value);
+        Assert.Equal(owners.Length, state.UndrawnFaces.BlocksLeft.Value);
+        Assert.Equal(owners, state.UndrawnFaces.Prebuilt.Keys.Order());
+        Assert.All(owners, owner => Assert.NotNull(state.GrepBlocks[owner].FacesOnDemand));
+        Assert.All(owners, owner => Assert.Same(state.GrepBlocks[owner], state.UndrawnFaces.Prebuilt[owner].Block));
+    }
+
+    /// <summary>A geometry made ahead is the geometry of the block it was made from: when another block has taken the place of
+    /// that one, the element is built from the block that is there.</summary>
+    [Fact]
+    public void AGeometryMadeAhead_IsNotTakenForABlockThatReplacedItsOwn()
+    {
+        var (bytes, size) = Block();
+        var state = new ParsingState { ElemTable = new() { [InTable] = 0 }, KeepBlockSources = true };
+        state.GrepBlocks[Outside] = GRepParserV2.Parse(bytes, 0, size, keepSource: true)!;
+        state.UndrawnFaces = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue, leaveBlocks: true);
+        Assert.True(state.UndrawnFaces.Prebuilt.ContainsKey(Outside));
+        state.GrepBlocks[Outside] = new GRepData { Faces = [new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], Origin = [0, 0, 0], XVector = [0, 0, 1] }] };
+        var info = new RevitFileInfo();
+
+        ElementBuilder.BuildBlockOnlyElement(Outside, state, info);
+
+        var geometry = info.Elements.Single().Geometry!;
+        Assert.Null(geometry.FacesOnDemand);
+        Assert.Single(geometry.Faces);
+        Assert.Equal(0, state.UndrawnFaces.Left.Value);
+    }
+
     /// <summary>A file read by its own class schema builds no element from a record outside the element table: the block of
     /// such an owner gives up its faces, and no geometry is made for an element that will not be. A definition that is a
     /// block alone is built, and gets its geometry.</summary>
