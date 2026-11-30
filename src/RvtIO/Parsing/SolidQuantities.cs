@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -150,7 +151,7 @@ internal static class SolidQuantities
     /// <summary>Numbers the points of a shell, one number per position within <see cref="VertexTolerance"/>.</summary>
     private sealed class VertexIndex
     {
-        private readonly Dictionary<(long, long, long), List<(double[] Point, int Id)>> _cells = new();
+        private readonly Dictionary<(long, long, long), List<(double[] Point, int Id)>> _cells = new(LongTripleComparer.Instance);
         private int _count;
 
         public int Id(double[] point)

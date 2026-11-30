@@ -3,7 +3,7 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>The sort that stands in for that of the library gives what the library gives.</summary>
+/// <summary>The sort and the key comparer that stand in for those of the library give what the library gives.</summary>
 public class OrderingTests
 {
     private readonly record struct Triple(long X, long Y, long Z) : IComparable<Triple>
@@ -70,5 +70,49 @@ public class OrderingTests
             }
 
         long Next() => random.Next(5) switch { 0 => long.MinValue, 1 => long.MaxValue, _ => random.Next(-2, 3) };
+    }
+
+    [Fact]
+    public void LongTripleComparer_FindsTheKeysTheDefaultComparerFinds()
+    {
+        var random = new Random(3);
+        var withComparer = new Dictionary<(long, long, long), int>(LongTripleComparer.Instance);
+        var byDefault = new Dictionary<(long, long, long), int>();
+        var keys = new List<(long, long, long)>();
+        for (int i = 0; i < 20_000; i++)
+        {
+            var key = (Next(), Next(), Next());
+            keys.Add(key);
+            Assert.Equal(byDefault.TryAdd(key, i), withComparer.TryAdd(key, i));
+        }
+
+        Assert.Equal(byDefault.Count, withComparer.Count);
+        foreach (var key in keys) Assert.Equal(byDefault[key], withComparer[key]);
+        for (int i = 0; i < 20_000; i++)
+        {
+            var key = (Next(), Next(), Next());
+            Assert.Equal(byDefault.ContainsKey(key), withComparer.ContainsKey(key));
+        }
+
+        // few distinct numbers, so that keys repeat, and the ends of the range
+        long Next() => random.Next(8) switch { 0 => long.MinValue, 1 => long.MaxValue, 2 => random.NextInt64(), _ => random.Next(-4, 5) };
+    }
+
+    [Fact]
+    public void LongTripleComparer_TellsKeysApartByEachOfTheirNumbers()
+    {
+        var comparer = LongTripleComparer.Instance;
+        Assert.True(comparer.Equals((1, -2, 3), (1, -2, 3)));
+        Assert.Equal(comparer.GetHashCode((1, -2, 3)), comparer.GetHashCode((1, -2, 3)));
+        Assert.False(comparer.Equals((1, -2, 3), (0, -2, 3)));
+        Assert.False(comparer.Equals((1, -2, 3), (1, 2, 3)));
+        Assert.False(comparer.Equals((1, -2, 3), (1, -2, 4)));
+        // the cells of a grid differ by one in one number: their hashes are not all the same
+        var hashes = new HashSet<int>();
+        for (long x = -8; x <= 8; x++)
+            for (long y = -8; y <= 8; y++)
+                for (long z = -8; z <= 8; z++)
+                    hashes.Add(comparer.GetHashCode((x, y, z)));
+        Assert.True(hashes.Count > 17 * 17 * 17 * 9 / 10);
     }
 }

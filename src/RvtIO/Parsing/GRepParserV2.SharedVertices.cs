@@ -27,7 +27,7 @@ internal static partial class GRepParserV2
     {
         if (level.Faces.Count < 2) return;
         // by the bits of the three coordinates: a zero and a negative zero stay two vertices
-        var first = new Dictionary<(long, long, long), double[]>();
+        var first = new Dictionary<(long, long, long), double[]>(LongTripleComparer.Instance);
         foreach (var face in level.Faces)
         {
             if (face.Vertices is { } outer) Share(outer, face);
