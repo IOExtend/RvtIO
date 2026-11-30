@@ -87,7 +87,9 @@ public class RvtReaderOptions
     /// symbols placed in the model. With the option they are not kept: <see cref="Model.GeometryData.Faces"/> of such an element
     /// builds them again, the same faces, when it is first read. A consumer that draws the instance from the symbol and its
     /// placement, as a scene does, never reads them, and on a model of many instances they are most of the faces in memory.
-    /// A consumer that reads the faces of every element pays for building them twice. Off by default.</summary>
+    /// An element whose symbols were cut to its bounding box is drawn from the faces that are left and keeps them, unless
+    /// <see cref="UndrawnFacesOnDemand"/> is on and the element is never drawn. A consumer that reads the faces of every
+    /// element pays for building them twice. Off by default.</summary>
     public bool PlacedFacesOnDemand { get; set; }
 
     /// <summary>The faces a surface is tessellated into repeat the corners of their neighbours, and each face holds its corners
@@ -105,8 +107,13 @@ public class RvtReaderOptions
     /// geometry block, when the block is faces alone, holds fewer than 128 bytes for each of them, and the element is not a
     /// wall, a floor, a curtain panel or a mullion (the read measures those from their faces). The element keeps a copy of the
     /// bytes of the block instead, and <see cref="Model.GeometryData.Faces"/> decodes it again and builds the same faces when
-    /// it is first read. On a model with drawings imported into its families those are most of the faces in memory. A consumer
-    /// that reads the faces of every element pays for decoding those blocks twice. Off by default.</summary>
+    /// it is first read. With <see cref="DetailLevelQuantities"/> off, a block of such an element that no placement reads
+    /// gives its faces up inside the read itself (when all blocks are decoded, and a large one as soon as it is decoded), so
+    /// the peak memory of the read is lower too, not only what the document holds. With <see cref="PlacedFacesOnDemand"/> on
+    /// as well, such an element whose geometry is its symbols placed gives up those faces also where the symbols were cut to
+    /// its bounding box, when they are at least as many as the faces of the blocks that build them again. On a model with
+    /// drawings imported into its families those are most of the faces in memory. A consumer that reads the faces of every
+    /// element pays for decoding those blocks twice. Off by default.</summary>
     public bool UndrawnFacesOnDemand { get; set; }
 
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>

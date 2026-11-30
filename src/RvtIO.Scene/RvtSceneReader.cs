@@ -96,7 +96,8 @@ public static class RvtSceneReader
             PlacedFacesOnDemand = true,
             // A scene reads the vertices and writes none: the equal ones of a block need not be kept apart.
             ShareEqualVertices = true,
-            // An element that is never drawn and that nothing places whole keeps no faces of its own.
+            // An element that is never drawn and that nothing places whole keeps no faces of its own, and none of the
+            // symbols it places.
             UndrawnFacesOnDemand = true,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,

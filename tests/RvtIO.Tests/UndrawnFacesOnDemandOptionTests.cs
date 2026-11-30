@@ -776,6 +776,78 @@ public class UndrawnFacesOnDemandOptionTests
         Assert.Equal((-1, -1), ElementBuilder.MostFrequentMaterialAndStyle(new GRepData { Faces = [new GRepFace()] }));
     }
 
+    /// <summary>Symbols clipped to the box of the element that places them: an element that may be drawn is drawn from the
+    /// clipped faces and keeps them; one that is never drawn gives them up, unless the finalization measures it or the blocks
+    /// held to build them again have more faces than it gives up. The faces read later, after the read has dropped the
+    /// blocks it decoded, are the faces a read without the options keeps.</summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(5, true)]
+    public void SymbolsClippedToTheBoxOfAnElement_AreLeftToDemand_WhenTheElementIsNeverDrawn(int why, bool left)
+    {
+        var kept = Placed(new ParsingState());
+        // 0: an element that may be drawn
+        var state = new ParsingState { PlacedFaces = new(), UndrawnFaces = new() { NeverDrawn = why == 0 ? [] : [Outside] } };
+        var element = Placed(state);
+
+        // 5: symbols placed whole are given up by every element, and are no clipped ones
+        Assert.Equal(why != 5, kept.Geometry!.PlacedSymbolClipped);
+        Assert.Single(kept.Geometry.Faces);
+        Assert.Equal(left, element.Geometry!.FacesOnDemand != null);
+        Assert.Equal(left && why != 5 ? 1 : 0, state.PlacedFaces.LeftClipped.Value);
+        // a block is held for the faces that were given up, and for no others
+        Assert.Equal(left ? new[] { InTable, Outside } : Array.Empty<uint>(), state.PlacedFaces.Blocks.Keys.Order());
+        state.PlacedFaces.Detach(state);
+        state.ReleaseDecodedGeometry();
+        Assert.Equal(0, state.PlacedFaces.Rebuilt.Value);
+
+        Assert.Single(element.Geometry.Faces);
+        Assert.Null(DeepDifference.Of(kept, element));
+        Assert.Equal(left ? 1 : 0, state.PlacedFaces.Rebuilt.Value);
+
+        Element Placed(ParsingState of)
+        {
+            var symbol = new GRepData
+            {
+                Faces = [new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], Origin = [0, 0, 0], XVector = [0, 0, 1], RenderStyleId = 42 }],
+            };
+            // 4: a face of the symbol that the box cuts away: the block has more faces than the element would give up
+            if (why == 4) symbol.Faces.Add(new GRepFace { Vertices = [[5, 0, 0], [6, 0, 0], [5, 1, 0]], Origin = [5, 0, 0], XVector = [0, 0, 1] });
+            of.GrepBlocks[InTable] = symbol;
+            of.GrepBlocks[Outside] = new GRepData
+            {
+                BoundingBox = why == 5 ? [-9, -9, -9, 9, 9, 9] : [0.5, 0, 0, 1, 1, 1],
+                Instances = [new GRepInstance { SymbolElemId = (int)InTable, Transform = Identity }],
+            };
+            // 2: a mullion, which the finalization measures; 3: a wall by its class
+            of.Records[Outside] = new ElementRecord { ElemId = Outside, CategoryId = why == 2 ? -2000171 : -2000151 };
+            if (why == 3) of.ElemClassIdx[Outside] = TfClassRegistry.HighPurityClassCategory.First(pair => pair.Value == -2000011).Key;
+            var info = new RevitFileInfo();
+            ElementBuilder.BuildDiscoveredElement(Outside, of, info);
+            return Assert.Single(info.Elements);
+        }
+    }
+
+    /// <summary>The owners that are never drawn are remembered past the choice only for a read that leaves placed faces to
+    /// demand: nothing else asks for them while the elements are built.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheChoice_RemembersTheOwnersNeverDrawn_OnlyForAReadThatLeavesPlacedFacesToDemand(bool placedFaces)
+    {
+        var state = new ParsingState { ElemTable = new() { [InTable] = 0 }, PlacedFaces = placedFaces ? new ParsingState.PlacedFaceSource() : null };
+        state.GrepBlocks[Outside] = Faces(1);
+
+        var chosen = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true);
+
+        if (placedFaces) Assert.Equal(new HashSet<uint> { Outside }, chosen.NeverDrawn);
+        else Assert.Null(chosen.NeverDrawn);
+    }
+
     /// <summary>The placements that read the faces of a symbol are found as the builder places: through nested symbols with the
     /// transforms composed, stopping at a box (a symbol of more faces than the budget at a rescaled placement) and at a symbol
     /// that places itself, from the blocks of every owner, the placement records and the computed symbols.</summary>

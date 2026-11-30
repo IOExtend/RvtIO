@@ -62,8 +62,12 @@ API between minor releases.
   geometry block, when the block is faces alone and holds fewer than 128 bytes for each of them, and the element is not a
   wall, a floor, a curtain panel or a mullion. It keeps a copy of the bytes of the block, and `GeometryData.Faces` decodes
   it again and builds the same faces when it is first read. The element, its parameters and its bounding box are the same.
-  On a model with drawings imported into its families those are most of the faces in memory; a consumer that reads the
-  faces of every element decodes those blocks twice.
+  With `DetailLevelQuantities` off, a block of such an element that no placement reads gives its faces up inside the read
+  itself (when all blocks are decoded, and a large one as soon as it is decoded), which lowers the peak memory of the read
+  and not only what the document holds. With `PlacedFacesOnDemand` on as well, such an element whose geometry is its
+  symbols placed gives up those faces also where the symbols were cut to its bounding box (an element that may be drawn is
+  drawn from them and keeps them). On a model with drawings imported into its families those are most of the faces in
+  memory; a consumer that reads the faces of every element decodes those blocks twice.
 
 ### Changed
 

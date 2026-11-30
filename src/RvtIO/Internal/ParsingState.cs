@@ -31,6 +31,9 @@ internal class ParsingState : JsonReadFacts
     internal sealed class UndrawnFaceSource
     {
         internal readonly Dictionary<uint, (byte[] Bytes, uint Size, GRepData Block)> Blocks = new();
+        /// <summary>The owners that are never drawn (ElementBuilder.OwnersNeverDrawn), from the choice until the elements are
+        /// built: such an element gives up the faces of the symbols it places also where they were clipped to its box.</summary>
+        internal HashSet<uint>? NeverDrawn;
         /// <summary>The reader takes no measures at the other detail levels: a block may give up its faces itself.</summary>
         internal bool LeaveBlocks { get; init; }
         /// <summary>The geometry of the owners whose block gave up its faces as soon as it was chosen: built from the faces
@@ -74,6 +77,8 @@ internal class ParsingState : JsonReadFacts
     {
         internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> Blocks = new();
         internal volatile ParsingState State = null!;
+        /// <summary>The elements that gave up placed faces clipped to their box, and the times placed faces were built again.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> LeftClipped = new(), Rebuilt = new();
 
         /// <summary>From here on the faces are built from a state that holds their blocks alone: <paramref name="read"/> is not held.</summary>
         internal void Detach(ParsingState read) => State = new ParsingState

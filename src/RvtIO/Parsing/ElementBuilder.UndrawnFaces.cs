@@ -162,6 +162,8 @@ internal static partial class ElementBuilder
         leaveBlocks = chosen.LeaveBlocks;
         chosen.AtDecode = null;
         var neverDrawn = OwnersNeverDrawn(state, elemTableIsExact);
+        // Only the placed faces ask for it while the elements are built.
+        chosen.NeverDrawn = state.PlacedFaces != null ? neverDrawn : null;
         var placedWhole = neverDrawn.Count == 0 ? null : SymbolsPlacedWhole(state, neverDrawn);
         foreach (var (owner, block) in state.GrepBlocks)
         {
@@ -292,6 +294,14 @@ internal static partial class ElementBuilder
     /// that gets such a category from its type or from an element it refers to builds its faces again.</summary>
     private static bool FinalizationReadsFaces(int? categoryId) => categoryId is -2000011 or -2000032 or -2000170 or -2000171;
 
+    /// <summary>With <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>: whether nothing on the way to a scene reads the faces
+    /// of this element, whatever they are: it is never drawn, and no finalization pass measures it. A mesh extraction takes a
+    /// symbol from the faces of its element only where they are the symbol placed whole.</summary>
+    private static bool FacesAreNeverRead(Element elem, uint elemId, ParsingState state) =>
+        state.UndrawnFaces?.NeverDrawn?.Contains(elemId) == true
+        && !FinalizationReadsFaces(elem.CategoryId)
+        && !FinalizationReadsFaces(CategoryOfClass(elem.Id, elem.NativeHeaderCategoryId, state));
+
     /// <summary>With <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>: an element that is never drawn, that no element
     /// places whole and whose geometry is the faces of its own block gives up those faces, and the lists of the block its
     /// geometry holds besides them. They are built again, the same, from the bytes of the block when one of them is read. The
@@ -328,5 +338,8 @@ internal static partial class ElementBuilder
         if (state.UndrawnFaces is { } undrawn)
             diag?.WriteLine($"Faces of elements that are never drawn built again by the read: {undrawn.Rebuilt.Value} elements; "
                 + $"blocks decoded again: {undrawn.BlocksDecodedAgain.Value}");
+        if (state.PlacedFaces is { } placed)
+            diag?.WriteLine($"Placed faces left to demand though clipped, by elements that are never drawn: {placed.LeftClipped.Value}; "
+                + $"placed faces built again by the read: {placed.Rebuilt.Value}");
     }
 }

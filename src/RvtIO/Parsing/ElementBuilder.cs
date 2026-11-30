@@ -63,18 +63,40 @@ internal static partial class ElementBuilder
 
     /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
     /// whole, gives up the faces it was just given. They are built again by the same two placements, from the same blocks, when
-    /// <see cref="GeometryData.Faces"/> is read; the facts kept are what the readers on the way to a scene ask of the faces.</summary>
+    /// <see cref="GeometryData.Faces"/> is read; the facts kept are what the readers on the way to a scene ask of the faces.
+    /// Symbols clipped to the box of the element are drawn from these faces, so they stay, unless the element is never drawn
+    /// (see <see cref="FacesAreNeverRead"/>): the same placements clip them the same when they are read.</summary>
     private static void LeavePlacedFacesToDemand(Element elem, uint elemId, GRepData? grep, ParsingState state, bool transformOnly)
     {
         if (state.PlacedFaces is not { } source
-            || elem.Geometry is not { ExactMappedInstances.Count: > 0, PlacedSymbolClipped: false, PlacedSymbolBox: false } geometry
+            || elem.Geometry is not { ExactMappedInstances.Count: > 0, PlacedSymbolBox: false } geometry
+            || geometry.PlacedSymbolClipped && !FacesAreNeverRead(elem, elemId, state)
             || geometry.FacesOnDemand != null || geometry.Faces is not { Count: > 0 } faces)
             return;
 
         // what the two placements read: the block of the element and, through every nested instance, the blocks of the symbols
-        if (grep != null) Keep(elemId, state.GrepBlocks, source.Blocks);
+        var roots = new List<uint>(2);
+        if (grep != null) roots.Add(elemId);
         if (transformOnly && state.FamilyInstanceTransforms.TryGetValue(elemId, out var placement) && placement.SymbolId > 0)
-            Keep((uint)placement.SymbolId, state.GrepBlocks, source.Blocks);
+            roots.Add((uint)placement.SymbolId);
+        // A symbol cut down to a few faces would have its whole block held for those few: clipped faces are given up only
+        // when they are at least as many as the faces of the blocks that build them again. Every block counts, also one
+        // that another element holds already, so that the answer does not depend on the order the elements are built in.
+        if (geometry.PlacedSymbolClipped)
+        {
+            var read = new HashSet<uint>();
+            long held = 0;
+            void Count(uint owner)
+            {
+                if (!state.GrepBlocks.TryGetValue(owner, out var block) || !read.Add(owner)) return;
+                held += block.FaceCount;
+                foreach (var instance in block.Instances)
+                    if (instance.SymbolElemId > 0) Count((uint)instance.SymbolElemId);
+            }
+            foreach (uint root in roots) Count(root);
+            if (held > faces.Count) return;
+        }
+        foreach (uint root in roots) Keep(root, state.GrepBlocks, source.Blocks);
         static void Keep(uint owner, Dictionary<uint, GRepData> decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> kept)
         {
             if (!decoded.TryGetValue(owner, out var block) || !kept.TryAdd(owner, block)) return;
@@ -82,12 +104,14 @@ internal static partial class ElementBuilder
                 if (instance.SymbolElemId > 0) Keep((uint)instance.SymbolElemId, decoded, kept);
         }
 
+        if (geometry.PlacedSymbolClipped) Interlocked.Increment(ref source.LeftClipped.Value);
         geometry.LeaveFacesToDemand(FactsOf(geometry, faces), PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
     }
 
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
     private static Func<List<GeoFace>> PlacedFacesOf(ParsingState.PlacedFaceSource source, GRepData? grep, uint elemId, int id, bool transformOnly) => () =>
     {
+        Interlocked.Increment(ref source.Rebuilt.Value);
         var again = new Element { Id = id };
         var from = source.State;
         if (grep != null)

@@ -936,6 +936,7 @@ public partial class RvtFileReader
         {
             // Each element holds the bytes of its own block; those copied for an element that was not built go here.
             undrawn.Blocks.Clear();
+            undrawn.NeverDrawn = null;
             diag?.WriteLine($"Faces of elements that are never drawn left to demand: {undrawn.Left.Value} elements, {undrawn.LeftFaces.Value} faces; "
                 + $"blocks left to demand: {undrawn.BlocksLeft.Value}, of them as soon as decoded: {undrawn.BlocksLeftAtDecode.Value}; "
                 + $"geometries made for them and not taken: {undrawn.Prebuilt.Count}");
