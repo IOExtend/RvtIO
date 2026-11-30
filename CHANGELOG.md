@@ -131,6 +131,10 @@ API between minor releases.
 - The named fields the reader keeps for each record it has parsed are, once the record is stored, a list of keys shared by
   the records with the same keys and an array of values for each record, instead of a dictionary for each record. The model
   is the same and is read with less memory.
+- A face keeps what few faces hold (what a planar face of the file carries besides its polygon, and the envelope, the
+  area, the inner loops and the edge indices of a `GeoFace`) in an object of its own, made when the first of those is
+  given a value. The properties of `GeoFace` are unchanged; a model of pipes, whose faces are patches of cylinders, is
+  read with less memory.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 

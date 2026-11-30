@@ -223,6 +223,29 @@ namespace RvtIO.Model
             _yVector = includePlaneAxes ? DeferredAxis : [];
         }
 
+        // Faces are the most numerous objects of a document. Few of them hold what a planar face of the file carries besides
+        // its polygon, or the envelope, the area, the inner loops and the edge indices that only a face made by a caller
+        // has: a face holds those in an object of its own, made when the first of them is given a value, and the other
+        // faces are that much smaller. What every placed face is given (the mesh marker, the nested material) stays here.
+        private RareFields? _rare;
+        private RareFields Rare => _rare ?? Interlocked.CompareExchange(ref _rare, new RareFields(), null) ?? _rare!;
+
+        private sealed class RareFields
+        {
+            public double[]? Envelope;
+            public double? Area;
+            public List<double[]>? InnerLoops;
+            public List<List<double[]>>? InnerVertices;
+            public List<double[]>? AlternativeOuterVertices;
+            public double[]? MeshPlaneEnvelopeCorners;
+            public IReadOnlyList<RvtIO.Internal.Arc>? MeshArcs;
+            public double? QuadratureArea;
+            public double[]? PlaneXAxis, PlaneYAxis;
+            public IReadOnlyList<double[]>? FirstSourceLoop;
+            public IReadOnlyList<List<double[]>>? SourceLoops;
+            public List<int>? EdgeIndices;
+        }
+
         // Placed polygon faces expose writable zero axes, which a mesh export rarely reads.
         private static readonly double[] DeferredAxis = new double[0];
         private double[] _xVector;
@@ -262,23 +285,43 @@ namespace RvtIO.Model
         public double[] Normal { get; set; }
 
         /// <summary>2D envelope of the face in parametric space [minU, minV, maxU, maxV].</summary>
-        public double[]? Envelope { get; set; }
+        public double[]? Envelope
+        {
+            get => _rare?.Envelope;
+            set { if (value != null || _rare != null) Rare.Envelope = value; }
+        }
 
         /// <summary>Net face area in ft^2 = envelope area minus inner-loop (opening) areas.</summary>
-        public double? Area { get; set; }
+        public double? Area
+        {
+            get => _rare?.Area;
+            set { if (value != null || _rare != null) Rare.Area = value; }
+        }
 
         /// <summary>Inner loop envelopes (openings/holes). Each = [minU, minV, maxU, maxV].</summary>
-        public List<double[]>? InnerLoops { get; set; }
+        public List<double[]>? InnerLoops
+        {
+            get => _rare?.InnerLoops;
+            set { if (value != null || _rare != null) Rare.InnerLoops = value; }
+        }
 
         /// <summary>Outer boundary vertices [x,y,z] computed from envelope + plane. 4 corners CCW.</summary>
         public List<double[]>? OuterVertices { get; set; }
 
         /// <summary>Inner loop (opening) vertices. Each list = 4 corners CCW for one opening.</summary>
-        public List<List<double[]>>? InnerVertices { get; set; }
+        public List<List<double[]>>? InnerVertices
+        {
+            get => _rare?.InnerVertices;
+            set { if (value != null || _rare != null) Rare.InnerVertices = value; }
+        }
 
         /// <summary>Alternative containing cycle from the same exact GRep edge graph.
         /// Internal because it is validation input, not an additional rendered face.</summary>
-        internal List<double[]>? AlternativeOuterVertices { get; set; }
+        internal List<double[]>? AlternativeOuterVertices
+        {
+            get => _rare?.AlternativeOuterVertices;
+            set { if (value != null || _rare != null) Rare.AlternativeOuterVertices = value; }
+        }
 
         /// <summary>Serialized analytic-cylinder source for this tessellated patch.
         /// Internal provenance used to recover semantic IFC swept solids without
@@ -290,13 +333,25 @@ namespace RvtIO.Model
 
         /// <summary>Bounds of this source Face's authored Edge points in the same frame as the vertices.</summary>
         internal double[]? MeshEdgeBounds { get; set; }
-        internal double[]? MeshPlaneEnvelopeCorners { get; set; }
+        internal double[]? MeshPlaneEnvelopeCorners
+        {
+            get => _rare?.MeshPlaneEnvelopeCorners;
+            set { if (value != null || _rare != null) Rare.MeshPlaneEnvelopeCorners = value; }
+        }
 
         /// <summary>The circular edges of a planar face with their stored parameter spans (see <c>Internal.Arc</c>).</summary>
-        internal IReadOnlyList<RvtIO.Internal.Arc>? MeshArcs { get; set; }
+        internal IReadOnlyList<RvtIO.Internal.Arc>? MeshArcs
+        {
+            get => _rare?.MeshArcs;
+            set { if (value != null || _rare != null) Rare.MeshArcs = value; }
+        }
 
         /// <summary>The area of the serialized Face of this region (see GRepFace.QuadratureArea); null: the polygon area.</summary>
-        internal double? QuadratureArea { get; set; }
+        internal double? QuadratureArea
+        {
+            get => _rare?.QuadratureArea;
+            set { if (value != null || _rare != null) Rare.QuadratureArea = value; }
+        }
 
         /// <summary>True for a tessellated patch of a non-planar surface.</summary>
         internal bool CurvedSurface { get; set; }
@@ -306,8 +361,16 @@ namespace RvtIO.Model
         internal bool PlaneSurface { get; set; }
 
         /// <summary>The u/v frame axes of the serialized planar surface (the face envelope is evaluated in this frame).</summary>
-        internal double[]? PlaneXAxis { get; set; }
-        internal double[]? PlaneYAxis { get; set; }
+        internal double[]? PlaneXAxis
+        {
+            get => _rare?.PlaneXAxis;
+            set { if (value != null || _rare != null) Rare.PlaneXAxis = value; }
+        }
+        internal double[]? PlaneYAxis
+        {
+            get => _rare?.PlaneYAxis;
+            set { if (value != null || _rare != null) Rare.PlaneYAxis = value; }
+        }
 
         /// <summary>Handle of the serialized Face this region came from (0 when unknown); one face per handle.</summary>
         internal uint SourceFace { get; set; }
@@ -315,11 +378,19 @@ namespace RvtIO.Model
         /// <summary>The handle of the serialized Face of a face that was placed from a symbol (the placed copies drop <see cref="SourceFace"/>): the
         /// key of the face meshes of the node the face belongs to.</summary>
         internal uint MeshMarker { get; set; }
-        internal IReadOnlyList<double[]>? FirstSourceLoop { get; set; }
+        internal IReadOnlyList<double[]>? FirstSourceLoop
+        {
+            get => _rare?.FirstSourceLoop;
+            set { if (value != null || _rare != null) Rare.FirstSourceLoop = value; }
+        }
 
         /// <summary>All the loops of the serialized Face this region came from, in the order of the file (shared by the regions of
         /// one Face); the bounds of an IfcFace are written in that order.</summary>
-        internal IReadOnlyList<List<double[]>>? SourceLoops { get; set; }
+        internal IReadOnlyList<List<double[]>>? SourceLoops
+        {
+            get => _rare?.SourceLoops;
+            set { if (value != null || _rare != null) Rare.SourceLoops = value; }
+        }
 
         /// <summary>The Geometry node that owns the face in its GRep (0 when not known). Each Geometry
         /// node is exported as one solid, however many disjoint shells it holds; ids are unique within one GeometryData.</summary>
@@ -342,7 +413,11 @@ namespace RvtIO.Model
         internal int? NestedRenderStyleId { get; set; }
 
         /// <summary>Edge indices belonging to this face.</summary>
-        public List<int>? EdgeIndices { get; set; }
+        public List<int>? EdgeIndices
+        {
+            get => _rare?.EdgeIndices;
+            set { if (value != null || _rare != null) Rare.EdgeIndices = value; }
+        }
     }
 
     /// <summary>An edge connecting two 3D points.</summary>

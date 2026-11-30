@@ -12,8 +12,8 @@ public class GRepParserV2Tests
     {
         var face = new GRepFace();
         var made = typeof(GRepFace).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
-            .Where(field => field.Name is "_origin" or "_xVector" or "_yVector" or "_innerLoops").ToList();
-        Assert.Equal(4, made.Count);
+            .Where(field => field.Name is "_origin" or "_xVector" or "_rare").ToList();
+        Assert.Equal(3, made.Count);
         Assert.All(made, field => Assert.Null(field.GetValue(face)));
 
         Assert.Equal(new double[3], face.Origin);

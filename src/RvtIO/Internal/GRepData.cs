@@ -178,7 +178,6 @@ internal record GRepFace
     /// <summary>GFace.m_renderStyleId: the material element of the face; absent when not read.</summary>
     public int? RenderStyleId { get; set; }
 
-    public double[] Envelope { get; set; } = Array.Empty<double>();
     public bool Orient { get; set; }
 
     // Faces are the most numerous objects of a read. The schema-driven decoder gives a face its origin and its normal and
@@ -186,10 +185,7 @@ internal record GRepFace
     // kept unread for the other two: each default is made when it is first read.
     public double[] Origin { get => _origin ?? Made(ref _origin, new double[3]); set => _origin = value; }
     public double[] XVector { get => _xVector ?? Made(ref _xVector, new double[3]); set => _xVector = value; }
-    public double[] YVector { get => _yVector ?? Made(ref _yVector, new double[3]); set => _yVector = value; }
-    public List<double[]> InnerLoops { get => _innerLoops ?? Made(ref _innerLoops, new()); set => _innerLoops = value; }
-    private double[]? _origin, _xVector, _yVector;
-    private List<double[]>? _innerLoops;
+    private double[]? _origin, _xVector;
 
     /// <summary>The origin the face was given; null while it has none, where <see cref="Origin"/> would make the default.</summary>
     internal double[]? OriginIfSet => _origin;
@@ -202,19 +198,6 @@ internal record GRepFace
     /// geometry uses these directly instead of reconstructing from Envelope+plane.</summary>
     public List<double[]>? Vertices { get; set; }
 
-    /// <summary>Explicit inner boundary rings (holes) of a schema-decoded face.</summary>
-    public List<List<double[]>>? InnerVertices { get; set; }
-    public List<double[]>? FirstSourceLoop { get; init; }
-
-    /// <summary>All the loops of the serialized Face in the order the file lists them (the first one is <see cref="FirstSourceLoop"/>),
-    /// the same list for every region the Face was split into; null when the loops were not read in order.</summary>
-    public IReadOnlyList<List<double[]>>? SourceLoops { get; init; }
-
-    /// <summary>An independently closed containing cycle recovered from the same authored
-    /// edge graph. Kept separate so incomplete/notched topology does not replace the primary
-    /// decoded face; consumers may use it only after validating the owning solid.</summary>
-    public List<double[]>? AlternativeOuterVertices { get; set; }
-
     /// <summary>Exact analytic-cylinder provenance from the serialized GSurface. These
     /// values describe the source surface in feet and are set only for SurfCylinder,
     /// never for a cone or for a cylinder inferred from polygon coordinates.</summary>
@@ -225,15 +208,6 @@ internal record GRepFace
 
     /// <summary>Bounds of the authored Edge samples evaluated on each Edge's first active Face.</summary>
     public double[]? MeshEdgeBounds { get; set; }
-    public double[]? MeshPlaneEnvelopeCorners { get; set; }
-
-    /// <summary>The circular Edges (cylinder meets this plane square to its axis) on the boundary of a planar face, with the
-    /// stored parameter span a profile arc is sampled over.</summary>
-    public IReadOnlyList<Arc>? MeshArcs { get; set; }
-
-    /// <summary>The area of the serialized planar Face (RvtIO.Geometry.Meshing.FaceArea), the same for every
-    /// region of the Face; set only for a Face with a curved Edge, whose quadrature differs from the polygon area.</summary>
-    public double? QuadratureArea { get; set; }
 
     /// <summary>True for a tessellated patch of a non-planar surface (cylinder, cone, revolution, ruled, Hermite).</summary>
     public bool CurvedSurface { get; init; }
@@ -243,14 +217,6 @@ internal record GRepFace
     /// False for faces tessellated from other surfaces (CurvedSurface) and for faces of unknown
     /// surface.</summary>
     public bool PlaneSurface { get; init; }
-
-    /// <summary>The z of the unit normal of a planar face as the file orients it (the surface normal, turned by the flags of
-    /// the face); null when the flags were not read. XVector follows the winding of the ring, which can run either way.</summary>
-    public double? FileNormalZ { get; init; }
-
-    /// <summary>Serialized frame axes of the planar surface this face lies on (the plane's u/v directions).</summary>
-    public double[]? PlaneX { get; init; }
-    public double[]? PlaneY { get; init; }
 
     /// <summary>Handle of the serialized Face this region came from; one Face can own several coplanar regions.</summary>
     public uint SourceFace { get; set; }
@@ -270,6 +236,181 @@ internal record GRepFace
 
     /// <summary>Face tag used by the owning element's geometry history.</summary>
     public int? GInfoTag { get; set; }
+
+    // What follows is what few faces hold: what a planar face of the file carries besides its polygon (a patch of a
+    // cylinder, as most faces of a model of pipes are, has none of it), and what no decoder of today fills. A face holds
+    // it in an object of its own, made when the first of these is given a value (or the Y vector or the inner loops are
+    // read), so that the other faces are little more than half as large.
+    private RareFields? _rare;
+    private RareFields Rare => _rare ?? Interlocked.CompareExchange(ref _rare, new RareFields(), null) ?? _rare!;
+
+    private sealed class RareFields
+    {
+        internal static readonly RareFields Default = new();
+
+        public double[] Envelope = Array.Empty<double>();
+        public double[]? YVector;
+        public List<double[]>? InnerLoops;
+        public List<List<double[]>>? InnerVertices;
+        public List<double[]>? FirstSourceLoop;
+        public IReadOnlyList<List<double[]>>? SourceLoops;
+        public List<double[]>? AlternativeOuterVertices;
+        public double[]? MeshPlaneEnvelopeCorners;
+        public IReadOnlyList<Arc>? MeshArcs;
+        public double? QuadratureArea;
+        public double? FileNormalZ;
+        public double[]? PlaneX, PlaneY;
+
+        internal RareFields Copy() => (RareFields)MemberwiseClone();
+
+        // As the fields of a record compare: values by value, arrays and lists by identity. A face without the object
+        // compares as one whose object holds the defaults.
+        internal static bool Same(RareFields? one, RareFields? other)
+        {
+            if (ReferenceEquals(one, other)) return true;
+            one ??= Default;
+            other ??= Default;
+            return ReferenceEquals(one.Envelope, other.Envelope) && ReferenceEquals(one.YVector, other.YVector)
+                && ReferenceEquals(one.InnerLoops, other.InnerLoops) && ReferenceEquals(one.InnerVertices, other.InnerVertices)
+                && ReferenceEquals(one.FirstSourceLoop, other.FirstSourceLoop) && ReferenceEquals(one.SourceLoops, other.SourceLoops)
+                && ReferenceEquals(one.AlternativeOuterVertices, other.AlternativeOuterVertices)
+                && ReferenceEquals(one.MeshPlaneEnvelopeCorners, other.MeshPlaneEnvelopeCorners) && ReferenceEquals(one.MeshArcs, other.MeshArcs)
+                && Nullable.Equals(one.QuadratureArea, other.QuadratureArea) && Nullable.Equals(one.FileNormalZ, other.FileNormalZ)
+                && ReferenceEquals(one.PlaneX, other.PlaneX) && ReferenceEquals(one.PlaneY, other.PlaneY);
+        }
+    }
+
+    public double[] Envelope
+    {
+        get => _rare is { } rare ? rare.Envelope : Array.Empty<double>();
+        set { if (_rare != null || !ReferenceEquals(value, Array.Empty<double>())) Rare.Envelope = value; }
+    }
+
+    public double[] YVector
+    {
+        get { var rare = Rare; return rare.YVector ?? Made(ref rare.YVector, new double[3]); }
+        set { if (value != null || _rare != null) Rare.YVector = value; }
+    }
+
+    public List<double[]> InnerLoops
+    {
+        get { var rare = Rare; return rare.InnerLoops ?? Made(ref rare.InnerLoops, new()); }
+        set { if (value != null || _rare != null) Rare.InnerLoops = value; }
+    }
+
+    /// <summary>Explicit inner boundary rings (holes) of a schema-decoded face.</summary>
+    public List<List<double[]>>? InnerVertices
+    {
+        get => _rare?.InnerVertices;
+        set { if (value != null || _rare != null) Rare.InnerVertices = value; }
+    }
+
+    public List<double[]>? FirstSourceLoop
+    {
+        get => _rare?.FirstSourceLoop;
+        init { if (value != null || _rare != null) Rare.FirstSourceLoop = value; }
+    }
+
+    /// <summary>All the loops of the serialized Face in the order the file lists them (the first one is <see cref="FirstSourceLoop"/>),
+    /// the same list for every region the Face was split into; null when the loops were not read in order.</summary>
+    public IReadOnlyList<List<double[]>>? SourceLoops
+    {
+        get => _rare?.SourceLoops;
+        init { if (value != null || _rare != null) Rare.SourceLoops = value; }
+    }
+
+    /// <summary>An independently closed containing cycle recovered from the same authored
+    /// edge graph. Kept separate so incomplete/notched topology does not replace the primary
+    /// decoded face; consumers may use it only after validating the owning solid.</summary>
+    public List<double[]>? AlternativeOuterVertices
+    {
+        get => _rare?.AlternativeOuterVertices;
+        set { if (value != null || _rare != null) Rare.AlternativeOuterVertices = value; }
+    }
+
+    public double[]? MeshPlaneEnvelopeCorners
+    {
+        get => _rare?.MeshPlaneEnvelopeCorners;
+        set { if (value != null || _rare != null) Rare.MeshPlaneEnvelopeCorners = value; }
+    }
+
+    /// <summary>The circular Edges (cylinder meets this plane square to its axis) on the boundary of a planar face, with the
+    /// stored parameter span a profile arc is sampled over.</summary>
+    public IReadOnlyList<Arc>? MeshArcs
+    {
+        get => _rare?.MeshArcs;
+        set { if (value != null || _rare != null) Rare.MeshArcs = value; }
+    }
+
+    /// <summary>The area of the serialized planar Face (RvtIO.Geometry.Meshing.FaceArea), the same for every
+    /// region of the Face; set only for a Face with a curved Edge, whose quadrature differs from the polygon area.</summary>
+    public double? QuadratureArea
+    {
+        get => _rare?.QuadratureArea;
+        set { if (value != null || _rare != null) Rare.QuadratureArea = value; }
+    }
+
+    /// <summary>The z of the unit normal of a planar face as the file orients it (the surface normal, turned by the flags of
+    /// the face); null when the flags were not read. XVector follows the winding of the ring, which can run either way.</summary>
+    public double? FileNormalZ
+    {
+        get => _rare?.FileNormalZ;
+        init { if (value != null || _rare != null) Rare.FileNormalZ = value; }
+    }
+
+    /// <summary>Serialized frame axes of the planar surface this face lies on (the plane's u/v directions).</summary>
+    public double[]? PlaneX
+    {
+        get => _rare?.PlaneX;
+        init { if (value != null || _rare != null) Rare.PlaneX = value; }
+    }
+
+    public double[]? PlaneY
+    {
+        get => _rare?.PlaneY;
+        init { if (value != null || _rare != null) Rare.PlaneY = value; }
+    }
+
+    public GRepFace() { }
+
+    // The copy of a 'with' expression: every field, and the rare ones in an object of its own, so that a value given to the
+    // copy is not given to the face it was copied from.
+    protected GRepFace(GRepFace original)
+    {
+        RenderStyleId = original.RenderStyleId;
+        Orient = original.Orient;
+        _origin = original._origin;
+        _xVector = original._xVector;
+        Vertices = original.Vertices;
+        AnalyticCylinderOrigin = original.AnalyticCylinderOrigin;
+        AnalyticCylinderAxis = original.AnalyticCylinderAxis;
+        AnalyticCylinderReferenceDirection = original.AnalyticCylinderReferenceDirection;
+        AnalyticCylinderRadius = original.AnalyticCylinderRadius;
+        MeshEdgeBounds = original.MeshEdgeBounds;
+        CurvedSurface = original.CurvedSurface;
+        PlaneSurface = original.PlaneSurface;
+        SourceFace = original.SourceFace;
+        GeometryNode = original.GeometryNode;
+        NodeOrder = original.NodeOrder;
+        GeometryStyle = original.GeometryStyle;
+        GInfoFlags = original.GInfoFlags;
+        GInfoTag = original.GInfoTag;
+        _rare = original._rare?.Copy();
+    }
+
+    // Two faces are equal as two records with these fields would be: values by value, arrays and lists by identity.
+    public virtual bool Equals(GRepFace? other) =>
+        other is not null && EqualityContract == other.EqualityContract
+        && RenderStyleId == other.RenderStyleId && Orient == other.Orient
+        && ReferenceEquals(_origin, other._origin) && ReferenceEquals(_xVector, other._xVector) && ReferenceEquals(Vertices, other.Vertices)
+        && ReferenceEquals(AnalyticCylinderOrigin, other.AnalyticCylinderOrigin) && ReferenceEquals(AnalyticCylinderAxis, other.AnalyticCylinderAxis)
+        && ReferenceEquals(AnalyticCylinderReferenceDirection, other.AnalyticCylinderReferenceDirection)
+        && AnalyticCylinderRadius.Equals(other.AnalyticCylinderRadius) && ReferenceEquals(MeshEdgeBounds, other.MeshEdgeBounds)
+        && CurvedSurface == other.CurvedSurface && PlaneSurface == other.PlaneSurface && SourceFace == other.SourceFace
+        && GeometryNode == other.GeometryNode && NodeOrder == other.NodeOrder && GeometryStyle == other.GeometryStyle
+        && GInfoFlags == other.GInfoFlags && GInfoTag == other.GInfoTag && RareFields.Same(_rare, other._rare);
+
+    public override int GetHashCode() => HashCode.Combine(SourceFace, GeometryNode, NodeOrder, RenderStyleId, GInfoFlags, GInfoTag);
 }
 
 /// <summary>A circular Edge as the file stores it: the circle (centre, unit X and Y, radius, in feet) and the parameters of its two
