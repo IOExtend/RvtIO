@@ -171,6 +171,19 @@ public partial class RvtFileReader
         return rvtInfo;
     }
 
+    /// <summary>Waits for the background tasks of a read. A single failure keeps its type; two surface together instead of one
+    /// hiding the other.</summary>
+    /// <remarks>A method of its own, called from a finally block: the browser runtime compiles ahead of time no method that
+    /// catches inside a finally block, and runs the whole of it in its interpreter.</remarks>
+    private static void JoinBackgroundTasks(Task? blockGeometry, Task? stringScan)
+    {
+        try { Task.WaitAll(new Task?[] { blockGeometry, stringScan }.OfType<Task>().ToArray()); }
+        catch (AggregateException failure) when (failure.InnerExceptions.Count == 1)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure.InnerExceptions[0]).Throw();
+        }
+    }
+
     private (RevitFileInfo Info, ParsingState State) ParseModel(
         RootStorage root,
         List<byte[]> chunks,
@@ -263,12 +276,7 @@ public partial class RvtFileReader
         }
         finally
         {
-            // Join both background tasks. A single failure keeps its type; two surface together instead of one hiding the other.
-            try { Task.WaitAll(new Task?[] { blockGeometry, stringScan }.OfType<Task>().ToArray()); }
-            catch (AggregateException failure) when (failure.InnerExceptions.Count == 1)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure.InnerExceptions[0]).Throw();
-            }
+            JoinBackgroundTasks(blockGeometry, stringScan);
         }
         unreadableGReps = null;
         blockGeometry = null;
@@ -873,8 +881,9 @@ public partial class RvtFileReader
         state.ReaderParameterDefinitions = ElementBuilder.ReaderParameterDefinitions(state);
         // With the option, the elements of the table that are content of a family document wait with the records outside it.
         var familyContent = state.FamilyDocumentElements;
-        BuildOrderedElements(state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray(), rvtInfo.Elements,
-            (entry, parameterIds) => ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds));
+        var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
+        BuildOrderedElements(tableEntries.Length, rvtInfo.Elements, (index, parameterIds) =>
+            ElementBuilder.CreateElemTableElement(tableEntries[index].Key, tableEntries[index].Value, state, parameterIds));
 
         LogPhase("Elements built");
         // With the option and an exact element table, a record outside the table is not an element of the project (the content
@@ -886,9 +895,9 @@ public partial class RvtFileReader
             leftOut = BuildReferredToOutsideTheTable(state, rvtInfo.Elements, [.. extraRecordIds, .. (IEnumerable<uint>?)familyContent?.Keys ?? []], ids =>
             {
                 var built = new List<Element>();
-                BuildOrderedElements(ids, built, (id, parameterIds) => state.ElemTable.TryGetValue(id, out uint row)
-                    ? ElementBuilder.CreateElemTableElement(id, row, state, parameterIds)
-                    : ElementBuilder.CreateDiscoveredElement(id, state, parameterIds));
+                BuildOrderedElements(ids.Count, built, (index, parameterIds) => state.ElemTable.TryGetValue(ids[index], out uint row)
+                    ? ElementBuilder.CreateElemTableElement(ids[index], row, state, parameterIds)
+                    : ElementBuilder.CreateDiscoveredElement(ids[index], state, parameterIds));
                 return built;
             });
             // The geometry was decoded for the records the reader state refers to; an element can refer to one more.
@@ -896,8 +905,8 @@ public partial class RvtFileReader
                 state.BuiltWithoutDecodedGeometry = undecoded.Count(id => !leftOut.Contains(id));
         }
         else
-            BuildOrderedElements(extraRecordIds, rvtInfo.Elements,
-                (id, parameterIds) => ElementBuilder.CreateDiscoveredElement(id, state, parameterIds));
+            BuildOrderedElements(extraRecordIds.Count, rvtInfo.Elements,
+                (index, parameterIds) => ElementBuilder.CreateDiscoveredElement(extraRecordIds[index], state, parameterIds));
         LogPhase("Discovered elements built");
 
         // GRep blocks discovered by the stream walk / targeted scan that no index knows:
@@ -1116,16 +1125,16 @@ public partial class RvtFileReader
         return (rvtInfo, state);
     }
 
-    private static void BuildOrderedElements<T>(IReadOnlyList<T> input, List<Element> output,
-        Func<T, HashSet<int>, Element> build)
+    /// <summary>Builds <paramref name="count"/> elements on several threads and appends them in the order of their indexes.</summary>
+    private static void BuildOrderedElements(int count, List<Element> output, Func<int, HashSet<int>, Element> build)
     {
-        if (input.Count == 0) return;
-        var elements = new Element[input.Count];
-        Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, input.Count), range =>
+        if (count == 0) return;
+        var elements = new Element[count];
+        Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, count), range =>
         {
             var parameterIds = new HashSet<int>();
             for (int index = range.Item1; index < range.Item2; index++)
-                elements[index] = build(input[index], parameterIds);
+                elements[index] = build(index, parameterIds);
         });
         output.AddRange(elements);
     }
