@@ -145,10 +145,12 @@ public partial class RvtFileReader
 
         bool r22View = false;
         List<PartitionFraming.Framed?> readFrames = framedStreams;
+        List<byte[]>? chunksOfTheFile = null;
         int partitionChunkCount = partitionStreams.Sum(s => s.Count);
         if (wideSchema != null && _options.R22Layout
             && RewriteToR22Layout(root, wideSchema, chunks, partitionStreams, framedStreams, diag, ids, progress) is { } r22)
         {
+            chunksOfTheFile = chunks;
             (chunks, partitionChunkCount, var r22Frames) = r22;
             readFrames = r22Frames;
             r22View = true;
@@ -157,6 +159,9 @@ public partial class RvtFileReader
 
         LogPhase("Decompression done");
         bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
+        // The read works on the rewritten chunks; the streams of the file are read by their own lists. Emptied, not just
+        // dropped: see ReleaseStreams.
+        if (releasePartitions) chunksOfTheFile?.Clear();
         var storage = releasePartitions ? ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams) : null;
         var (rvtInfo, state) = ParseModel(root, chunks, readFrames, partitionChunkCount,
             r22View, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
@@ -182,6 +187,27 @@ public partial class RvtFileReader
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure.InnerExceptions[0]).Throw();
         }
+    }
+
+    /// <summary>Lets the chunks of partition streams go: empties the list of chunks of every stream and of every frame, and
+    /// the lists of streams and frames themselves.</summary>
+    /// <remarks>Emptying the outer lists alone is enough where the collector knows exactly what is still referred to. The
+    /// browser runtime scans the stack conservatively: a list of chunks that an abandoned slot of the stack still points at
+    /// would keep every chunk of its stream, hundreds of megabytes, until the read is over.</remarks>
+    private static void ReleaseStreams(List<IReadOnlyList<byte[]>>? streams, List<PartitionFraming.Framed?> frames)
+    {
+        if (streams != null)
+        {
+            foreach (var stream in streams) (stream as List<byte[]>)?.Clear();
+            streams.Clear();
+        }
+        foreach (var frame in frames)
+        {
+            if (frame == null) continue;
+            (frame.Segments as List<byte[]>)?.Clear();
+            frame.Items.Clear();
+        }
+        frames.Clear();
     }
 
     private (RevitFileInfo Info, ParsingState State) ParseModel(
@@ -262,8 +288,7 @@ public partial class RvtFileReader
                 state, routing.UnroutedTypePartitions, !_options.ResolveCurrentCopies, out typesOfTheFileStreams))
         {
             fileStreamsReleased = state.FileStreamsReleasedBeforeBlocks = true;
-            partitionStreams.Clear();
-            framedStreams.Clear();
+            ReleaseStreams(partitionStreams, framedStreams);
         }
         ClassifyAndParseRecords(chunks, state, diag);
         LogPhase("Records parsed");
@@ -835,10 +860,9 @@ public partial class RvtFileReader
             state.RecordChunks.Clear();
             state.NonRecordChunks.Clear();
             chunks.Clear();
-            partitionStreams.Clear();
-            framedStreams.Clear();
+            ReleaseStreams(partitionStreams, framedStreams);
             // After a rewrite these are the frames of the rewritten streams, a list of their own.
-            readFrames.Clear();
+            ReleaseStreams(null, readFrames);
             state.FramedPartitions = null;
             state.PartitionChunkCount = 0;
         }

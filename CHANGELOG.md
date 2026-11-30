@@ -147,6 +147,9 @@ API between minor releases.
   notes or dimensions, whose types then depend on the walk. The rewritten records of the project are held once, in the
   rewritten streams, instead of a second time on their own, and are rewritten once. The rewrite reads a stream as the
   chunks it is held in instead of making one array of the whole stream.
+- The release of the partition streams empties the lists of their chunks, not only the lists of the streams. Where the
+  collector finds the objects in use by scanning the stack conservatively, as in a browser, a list that a word of the stack
+  still points at kept every chunk of its stream to the end of the read.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 
