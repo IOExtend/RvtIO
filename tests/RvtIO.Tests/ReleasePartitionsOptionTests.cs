@@ -181,6 +181,9 @@ public class ReleasePartitionsOptionTests
             Assert.NotNull(keeping.LastParsingState.FramedPartitions);
             Assert.Empty(releasing.LastParsingState.Chunks);
             Assert.Null(releasing.LastParsingState.FramedPartitions);
+            // the streams of the file itself, which lie beside the rewritten ones, go already before the blocks are decoded
+            Assert.True(releasing.LastParsingState.FileStreamsReleasedBeforeBlocks);
+            Assert.False(keeping.LastParsingState.FileStreamsReleasedBeforeBlocks);
         }
         finally { File.Delete(path); }
     }
@@ -216,6 +219,8 @@ public class ReleasePartitionsOptionTests
             Assert.True(reader.LastParsingState!.R22View);
             Assert.NotEmpty(reader.LastParsingState.Chunks);
             Assert.NotEmpty(reader.WideState!.FramedPartitions!);
+            Assert.False(reader.LastParsingState.FileStreamsReleasedBeforeBlocks);
+            Assert.False(reader.WideState.FileStreamsReleasedBeforeBlocks);
         }
         finally { File.Delete(path); }
     }
@@ -258,6 +263,38 @@ public class ReleasePartitionsOptionTests
 
         Assert.Contains(kept.Elements, element => element.Geometry != null);
         Assert.Contains(kept.Elements, element => element.Parameters.Count > 0);
+        Assert.Equal(Describe(kept), Describe(released));
+    }
+
+    /// <summary>A rewritten file has two sets of streams, its own and the rewritten ones. The read that releases its partitions
+    /// lets the streams of the file go once the element records are read, before the blocks are decoded; the two tests above
+    /// compare what it reads. A read that keeps its partitions keeps both sets.</summary>
+    [SkippableFact]
+    public void Test2025_TheStreamsOfTheFileGoBeforeTheBlocksAreDecoded()
+    {
+        string path = TestFiles.Find("Test_2025.rvt");
+        var releasing = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true });
+        releasing.Read(path);
+        var keeping = new RvtFileReader(new RvtReaderOptions { R22Layout = true });
+        keeping.Read(path);
+
+        Assert.True(releasing.LastParsingState!.FileStreamsReleasedBeforeBlocks);
+        Assert.False(keeping.LastParsingState!.FileStreamsReleasedBeforeBlocks);
+    }
+
+    /// <summary>With <see cref="RvtReaderOptions.ResolveCurrentCopies"/> off the type of a wall, a text note or a dimension
+    /// depends on what the stream walk anchors, so the streams of a file with such records stay until the walk is over; the
+    /// model is the one read without the release.</summary>
+    [SkippableFact]
+    public void Test2025_WithoutCurrentCopiesTheStreamsOfTheFileWaitForTheWalk_AndTheModelIsTheSame()
+    {
+        string path = TestFiles.Find("Test_2025.rvt");
+        var keeping = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ResolveCurrentCopies = false });
+        var kept = keeping.Read(path);
+        var releasing = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true, ResolveCurrentCopies = false });
+        var released = releasing.Read(path);
+
+        Assert.False(releasing.LastParsingState!.FileStreamsReleasedBeforeBlocks);
         Assert.Equal(Describe(kept), Describe(released));
     }
 

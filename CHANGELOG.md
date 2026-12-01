@@ -135,6 +135,21 @@ API between minor releases.
   area, the inner loops and the edge indices of a `GeoFace`) in an object of its own, made when the first of those is
   given a value. The properties of `GeoFace` are unchanged; a model of pipes, whose faces are patches of cylinders, is
   read with less memory.
+- Reading in a browser (a WebAssembly build compiled ahead of time) takes less time; the model is the same. A decoder
+  that cannot read a field throws a new exception object each time instead of one kept for its thread: that runtime adds
+  the frames of each throw to the trace the object already carries, so the cost of the throws grew with the square of their
+  number. The read of a model no longer catches an exception inside a `finally` block and no longer builds its elements in
+  a generic method: that runtime leaves such a method, and the body of a parallel loop in it, to its interpreter. The edits
+  of a record that is rewritten into the Revit 2022 layout are put in order by a loop instead of a query.
+- A file of a later release that `R22Layout` rewrites is read with less memory when `ReleasePartitions` is set; the model
+  is the same. The streams of the file itself are released once its element records are read instead of just before the
+  model is built; with `ResolveCurrentCopies` off they stay until the stream walk is over when the file has walls, text
+  notes or dimensions, whose types then depend on the walk. The rewritten records of the project are held once, in the
+  rewritten streams, instead of a second time on their own, and are rewritten once. The rewrite reads a stream as the
+  chunks it is held in instead of making one array of the whole stream.
+- The release of the partition streams empties the lists of their chunks, not only the lists of the streams. Where the
+  collector finds the objects in use by scanning the stack conservatively, as in a browser, a list that a word of the stack
+  still points at kept every chunk of its stream to the end of the read.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 

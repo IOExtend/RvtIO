@@ -158,6 +158,66 @@ public class R22TranscoderTests
         Assert.Null(transcoder.Framed(source with { IdWidth = 4 }, out _));
     }
 
+    /// <summary>A frame lists records of its stream. Once the stream is rewritten, the rewritten frame is those records where
+    /// the stream wrote them: the same records with the same bytes as a rewrite of the frame on its own, held once.</summary>
+    [Fact]
+    public void FramedOver_ReadsTheRecordsOfTheFrameFromTheChunksOfItsRewrittenStream()
+    {
+        var pair = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
+        var unknown = Bytes(w => { w.Write((ushort)4); w.Write(1); });
+        // a record is [owner:8][size:4][payload][size:4], a block has four bytes more before its size
+        byte[] Item(ulong owner, bool record, byte[] body) => Bytes(w =>
+        {
+            w.Write(owner);
+            if (!record) w.Write(0u);
+            w.Write((uint)body.Length); w.Write(body); w.Write((uint)body.Length);
+        });
+        byte[] record = Item(123, true, pair), root = Item(123, false, pair), otherRoot = Item(456, false, pair), second = Item(123, false, unknown);
+        // one section of a stream: records, root blocks, second blocks, each closed by its separator
+        byte[] stream = Bytes(w =>
+        {
+            w.Write(record);
+            w.Write(ulong.MaxValue); w.Write(0L);
+            w.Write(root); w.Write(otherRoot);
+            w.Write(ulong.MaxValue); w.Write(2); w.Write(0L);
+            w.Write(second);
+            w.Write(ulong.MaxValue); w.Write(1); w.Write(0L);
+        });
+        int rootAt = record.Length + 16, otherRootAt = rootAt + root.Length, secondAt = otherRootAt + otherRoot.Length + 20;
+        // the second root block runs from one chunk into the next
+        List<byte[]> chunks = [stream[..(otherRootAt + 10)], stream[(otherRootAt + 10)..]];
+        var source = new PartitionFraming.Framed(chunks,
+            [new(101, 123, 0, record.Length), new(102, 123, rootAt, root.Length), new(102, 456, otherRootAt, otherRoot.Length),
+                new(103, 123, secondAt, second.Length)], 8);
+
+        var alone = new R22Transcoder(Source(), Target(), 8).Framed(source, out var aloneStats)!;
+        var transcoder = new R22Transcoder(Source(), Target(), 8);
+        var placed = new Dictionary<long, R22Transcoder.Placed>();
+        var rewritten = transcoder.Stream(chunks, out var streamStats, placed);
+        var over = transcoder.FramedOver(source, rewritten, placed, out var stats)!;
+
+        Assert.Equal(0, streamStats.UnparsedBytes);
+        Assert.Same(rewritten, over.Segments);
+        Assert.Equal(4, over.IdWidth);
+        Assert.Equal(alone.Items.Select(i => (i.Channel, i.Owner, i.Length)), over.Items.Select(i => (i.Channel, i.Owner, i.Length)));
+        Assert.Equal([(102, 123UL), (102, 456UL), (103, 123UL)], over.Items.Select(i => (i.Channel, i.Owner)));
+        Assert.Equal((aloneStats.RootBlocks, aloneStats.RootBlocksRewritten, aloneStats.OtherBlocks, aloneStats.OtherBlocksRewritten),
+            (stats.RootBlocks, stats.RootBlocksRewritten, stats.OtherBlocks, stats.OtherBlocksRewritten));
+        Assert.Equal((2, 2, 1, 0), (stats.RootBlocks, stats.RootBlocksRewritten, stats.OtherBlocks, stats.OtherBlocksRewritten));
+        for (int i = 0; i < over.Items.Count; i++)
+        {
+            var (expected, expectedStart, _) = alone.Bytes(alone.Items[i]);
+            var (data, start, copied) = over.Bytes(over.Items[i]);
+            Assert.False(copied);
+            Assert.Equal(expected.AsSpan(expectedStart, alone.Items[i].Length).ToArray(), data.AsSpan(start, over.Items[i].Length).ToArray());
+        }
+
+        // a record that is no block of the stream, or not the whole of one: the frame is left to a rewrite of its own
+        Assert.Null(transcoder.FramedOver(source with { Items = [.. source.Items, new(102, 9, rootAt + 3, root.Length)] }, rewritten, placed, out _));
+        Assert.Null(transcoder.FramedOver(source with { Items = [new(102, 123, rootAt, root.Length - 1)] }, rewritten, placed, out _));
+        Assert.Null(transcoder.FramedOver(source with { IdWidth = 4 }, rewritten, placed, out _));
+    }
+
     private static uint Adler32(byte[] data)
     {
         uint a = 1, b = 0;
@@ -244,5 +304,72 @@ public class R22TranscoderTests
         Assert.Equal(1, stats.Records);
         Assert.Equal(1, stats.RecordsRewritten);
         Assert.Empty(stats.Failures);
+    }
+
+    /// <summary>The edits of an object are applied in the order of their places, an insertion before the replacement that
+    /// starts at the same place, and equal ones in the order they were given in: whatever order they come in, the bytes are
+    /// those of that ordering.</summary>
+    [Fact]
+    public void Edits_AreAppliedInTheOrderOfTheirPlaces_WhateverOrderTheyComeIn()
+    {
+        var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var editType = typeof(R22Transcoder).GetNestedType("Edit", System.Reflection.BindingFlags.NonPublic)!;
+        var apply = typeof(R22Transcoder).GetMethod("Apply", flags)!;
+        var random = new Random(20241130);
+        for (int round = 0; round < 300; round++)
+        {
+            var data = new byte[random.Next(1, 200)];
+            random.NextBytes(data);
+            int start = random.Next(0, data.Length / 2 + 1), end = random.Next(start, data.Length + 1);
+            // replacements that do not overlap, and insertions anywhere between them, several at one place too
+            var edits = new List<(int Start, int End, byte[] Replacement)>();
+            for (int at = start; at < end;)
+            {
+                int from = at + random.Next(0, 6), to = Math.Min(end, from + random.Next(1, 5));
+                if (from >= end) break;
+                edits.Add((from, to, Bytes(random.Next(0, 4))));
+                at = to;
+            }
+            for (int i = random.Next(0, 6); i > 0; i--)
+            {
+                int at = random.Next(start, end + 1);
+                if (!edits.Any(e => e.End > e.Start && at > e.Start && at < e.End)) edits.Add((at, at, Bytes(random.Next(1, 4))));
+            }
+            for (int i = edits.Count - 1; i > 0; i--)
+            {
+                int other = random.Next(i + 1);
+                (edits[i], edits[other]) = (edits[other], edits[i]);
+            }
+
+            var expected = new List<byte>();
+            int source = start;
+            foreach (var e in edits.OrderBy(e => e.Start).ThenBy(e => e.End > e.Start ? 1 : 0))
+            {
+                expected.AddRange(data[source..e.Start]);
+                expected.AddRange(e.Replacement);
+                source = e.End;
+            }
+            expected.AddRange(data[source..end]);
+
+            var given = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(editType))!;
+            foreach (var e in edits) given.Add(Activator.CreateInstance(editType, e.Start, e.End, e.Replacement));
+            Assert.Equal(expected.ToArray(), (byte[])apply.Invoke(null, [data, start, end, given])!);
+        }
+
+        // two replacements that overlap are refused whatever order they come in
+        foreach (var overlapping in new[] { new[] { (2, 6), (4, 8) }, new[] { (4, 8), (2, 6) } })
+        {
+            var given = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(editType))!;
+            foreach (var (from, to) in overlapping) given.Add(Activator.CreateInstance(editType, from, to, Array.Empty<byte>()));
+            var refused = Assert.Throws<System.Reflection.TargetInvocationException>(() => apply.Invoke(null, [new byte[10], 0, 10, given]));
+            Assert.Equal("overlapping edits", refused.InnerException!.Message);
+        }
+
+        byte[] Bytes(int count)
+        {
+            var bytes = new byte[count];
+            random.NextBytes(bytes);
+            return bytes;
+        }
     }
 }

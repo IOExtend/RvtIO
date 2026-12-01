@@ -679,8 +679,10 @@ internal static partial class TfBlockDeserializer
     }
 
     private sealed class DecodeFail : Exception { }
-    [ThreadStatic] private static DecodeFail? _fail;
-    private static DecodeFail Fail => _fail ??= new();
+    // A new object for every throw. The browser runtime adds the frames of a throw to the trace the object already carries,
+    // so an object thrown again costs more with every throw: a read that fails tens of thousands of fields spends most of
+    // the parameter pass there.
+    private static DecodeFail Fail => new();
 
     // Param-store deferred tags -> record class ids (record schemas drive field order).
     private static readonly Dictionary<int, (char Kind, int RecordClass)> ParamSetTags = new()

@@ -178,8 +178,28 @@ internal sealed class FramedElementTypes
     // the detail-component filter until categories have been resolved.
     internal static FramedElementTypes? Prepare(SchemaDocument schema, IReadOnlyDictionary<Guid, SchemaField[]?> entities,
         IReadOnlyList<PartitionFraming.Framed?> frames, ParsingState state,
-        IReadOnlyDictionary<ulong, int>? unroutedTypePartitions, bool recoverUnanchoredTypes, HashSet<long>? details = null)
+        IReadOnlyDictionary<ulong, int>? unroutedTypePartitions, bool recoverUnanchoredTypes, HashSet<long>? details = null) =>
+        Prepare(schema, entities, frames, state, unroutedTypePartitions, recoverUnanchoredTypes, details, beforeTheWalk: false, out _);
+
+    /// <summary>The same before the stream walk has run, for a caller that wants to let the frames go early. Of the reader's
+    /// state the candidates depend on what never changes after the element records are read, except for a record of a class
+    /// whose type the walk may anchor: its answer is in <see cref="ParsingState.NativeParamsFromRootClass"/>, which the walk
+    /// goes on filling. False when the frames hold such a record; the caller then prepares after the walk.</summary>
+    internal static bool TryPrepareBeforeTheWalk(SchemaDocument schema, IReadOnlyDictionary<Guid, SchemaField[]?> entities,
+        IReadOnlyList<PartitionFraming.Framed?> frames, ParsingState state,
+        IReadOnlyDictionary<ulong, int>? unroutedTypePartitions, bool recoverUnanchoredTypes, out FramedElementTypes? types)
     {
+        types = Prepare(schema, entities, frames, state, unroutedTypePartitions, recoverUnanchoredTypes, details: null,
+            beforeTheWalk: true, out bool needsTheWalk);
+        return !needsTheWalk;
+    }
+
+    private static FramedElementTypes? Prepare(SchemaDocument schema, IReadOnlyDictionary<Guid, SchemaField[]?> entities,
+        IReadOnlyList<PartitionFraming.Framed?> frames, ParsingState state,
+        IReadOnlyDictionary<ulong, int>? unroutedTypePartitions, bool recoverUnanchoredTypes, HashSet<long>? details,
+        bool beforeTheWalk, out bool needsTheWalk)
+    {
+        needsTheWalk = false;
         if (frames.Count == 0 || frames.Any(frame => frame == null)) return null;
         var routes = recoverUnanchoredTypes ? state.IncrementRoutedPartitions : null;
         var reader = new FramedElementTypes(schema, entities, recoverUnanchoredTypes, routes is { Count: > 0 });
@@ -194,6 +214,12 @@ internal sealed class FramedElementTypes
                 if (!reader._classes.Contains(tag) || reader._walker.Class(tag) is not { } kind) continue;
                 bool routed = routes?.ContainsKey((uint)key) == true && RoutedTypes.ContainsKey(kind.Name);
                 bool needsDetail = !routed && kind.Name == "FamilyInstance" && unroutedTypePartitions?.ContainsKey(item.Owner) != true;
+                // the test below would read what the walk has not filled yet
+                if (beforeTheWalk && !routed && UnanchoredTypes.ContainsKey(kind.Name))
+                {
+                    needsTheWalk = true;
+                    return null;
+                }
                 if (!routed && (!Classes.Contains(kind.Name) && !UnanchoredTypes.ContainsKey(kind.Name)
                         && RoutedTypes.ContainsKey(kind.Name)
                     || UnanchoredTypes.ContainsKey(kind.Name) && state.NativeParamsFromRootClass.Contains((uint)key)

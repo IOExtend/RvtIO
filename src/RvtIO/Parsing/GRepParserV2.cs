@@ -27,8 +27,8 @@ internal static partial class GRepParserV2
     private static double ChordTolerance => TessellationChordToleranceFeet * (t_coarseTessellation ? 16 : 1);
 
     private sealed class DecodeStop : Exception { }
-    [ThreadStatic] private static DecodeStop? t_stop;
-    private static DecodeStop Stop => t_stop ??= new();
+    // A new object for every throw, for the reason given at TfBlockDeserializer.Fail.
+    private static DecodeStop Stop => new();
 
     /// <summary>
     /// Serialized class ids of the Face and Edge objects whose per-block counts feed <see
