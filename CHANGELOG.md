@@ -150,6 +150,12 @@ API between minor releases.
 - The release of the partition streams empties the lists of their chunks, not only the lists of the streams. Where the
   collector finds the objects in use by scanning the stack conservatively, as in a browser, a list that a word of the stack
   still points at kept every chunk of its stream to the end of the read.
+- Reading in a browser takes less time where the geometry of the elements is built; the model is the same. A browser
+  runtime that is compiled ahead of time has no compiled code for a query over numbers or structs, for the .NET sort of a
+  struct, for the default comparer of a tuple key, or for an array of structs read through a list interface, and ran them
+  in its interpreter. The faces of a solid are renumbered, the loops of a profile are gathered and told apart as outer
+  loops and holes, and the nodes that have a polygon are collected by loops; the corners of a face are sorted by code of
+  the reader, and the dictionaries that are looked up for every vertex compare their keys with a comparer of the reader.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 

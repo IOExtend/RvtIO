@@ -612,6 +612,19 @@ internal static class GeTess
         return s / 2;
     }
 
+    /// <summary>The same for an array, read as an array: a browser runtime compiled ahead of time reads an array of structs
+    /// through the list interface in its interpreter, item by item.</summary>
+    internal static double SignedArea((double X, double Y)[] poly)
+    {
+        double s = 0.0;
+        for (int i = 0; i < poly.Length; i++)
+        {
+            var a = poly[i]; var b = poly[(i + 1) % poly.Length];
+            s += a.X * b.Y - b.X * a.Y;
+        }
+        return s / 2;
+    }
+
     internal static bool InsideEvenOdd((double X, double Y) pt, IReadOnlyList<IReadOnlyList<(double X, double Y)>> loops)
     {
         bool c = false;
@@ -656,36 +669,68 @@ internal static class GeTess
     /// </summary>
     private static List<(int Outer, List<int> Holes)> ClassifyProfile(List<List<(double X, double Y)>> polys, bool[]? outerFlags)
     {
-        outerFlags ??= polys.Select(p => SignedArea(p) > 0).ToArray();
-        var outers = Enumerable.Range(0, polys.Count).Where(i => outerFlags[i]).ToList();
-        var groups = outers.ToDictionary(i => i, _ => new List<int>());
+        if (outerFlags == null)
+        {
+            outerFlags = new bool[polys.Count];
+            for (int i = 0; i < polys.Count; i++) outerFlags[i] = SignedArea(polys[i]) > 0;
+        }
+        var outers = new List<int>();
+        for (int i = 0; i < polys.Count; i++)
+            if (outerFlags[i]) outers.Add(i);
+        var groups = new Dictionary<int, List<int>>(outers.Count);
+        foreach (int o in outers) groups.Add(o, new List<int>());
         for (int h = 0; h < polys.Count; h++)
         {
             if (outerFlags[h]) continue;
             int best = -1;
             // the outer loop a hole lies in holds most of the hole's own points (the centre of a hole can lie in an island inside it)
             foreach (int o in outers)
-                if (polys[h].Count(p => InsideEvenOdd(p, new IReadOnlyList<(double X, double Y)>[] { polys[o] })) * 2 > polys[h].Count
+            {
+                var loop = new IReadOnlyList<(double X, double Y)>[] { polys[o] };
+                int inside = 0;
+                foreach (var p in polys[h])
+                    if (InsideEvenOdd(p, loop)) inside++;
+                if (inside * 2 > polys[h].Count
                     && (best < 0 || Math.Abs(SignedArea(polys[o])) < Math.Abs(SignedArea(polys[best])))) best = o;
+            }
             if (best >= 0) groups[best].Add(h);
         }
-        return outers.Select(o => (o, groups[o])).ToList();
+        var result = new List<(int Outer, List<int> Holes)>(outers.Count);
+        foreach (int o in outers) result.Add((o, groups[o]));
+        return result;
     }
 
     internal static List<(int A, int B, int C)> TriangulateProfile(IReadOnlyList<(double X, double Y)> pts,
         IReadOnlyList<int[]> loops, bool[]? outerFlags = null)
     {
-        var flat = loops.SelectMany(l => l).ToArray();
-        var coords = flat.Select(i => pts[i]).ToArray();
-        var local = new List<int[]>();
+        // loops, not queries: a query over numbers or structs runs through the interpreter of a browser runtime
+        int total = 0;
+        foreach (var lp in loops) total += lp.Length;
+        var flat = new int[total];
+        var coords = new (double X, double Y)[total];
+        var local = new List<int[]>(loops.Count);
+        var polys = new List<List<(double X, double Y)>>(loops.Count);
         int k = 0;
-        foreach (var lp in loops) { local.Add(Enumerable.Range(k, lp.Length).ToArray()); k += lp.Length; }
-        var polys = loops.Select(lp => lp.Select(i => pts[i]).ToList()).ToList();
+        foreach (var lp in loops)
+        {
+            var own = new int[lp.Length];
+            var poly = new List<(double X, double Y)>(lp.Length);
+            for (int i = 0; i < lp.Length; i++)
+            {
+                var point = pts[lp[i]];
+                flat[k] = lp[i];
+                coords[k] = point;
+                own[i] = k++;
+                poly.Add(point);
+            }
+            local.Add(own);
+            polys.Add(poly);
+        }
         var tris = new List<(int A, int B, int C)>();
         foreach (var (outer, holes) in ClassifyProfile(polys, outerFlags))
         {
-            var region = new List<int[]> { local[outer] };
-            region.AddRange(holes.Select(h => local[h]));
+            var region = new List<int[]>(holes.Count + 1) { local[outer] };
+            foreach (int h in holes) region.Add(local[h]);
             foreach (var piece in ConvexPieces(coords, region))
                 for (int j = 1; j < piece.Length - 1; j++)
                     tris.Add((flat[piece[0]], flat[piece[j]], flat[piece[j + 1]]));

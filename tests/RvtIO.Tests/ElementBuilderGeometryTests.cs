@@ -73,6 +73,88 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void DeduplicateExactFaces_RenumbersTheFacesOfASolidOnceEachInAscendingOrder()
+    {
+        static GeoFace Face(double z) => new() { OuterVertices = [[0, 0, z], [1, 0, z], [0, 1, z]] };
+        var geometry = new GeometryData
+        {
+            // the third face is the first once more
+            Faces = [Face(0), Face(1), Face(0), Face(2), Face(3), Face(4)],
+            BrepSolids =
+            [
+                // numbers outside the faces are left out; 2 and 0 are one face after the removal
+                new GeoBrepSolid { IsClosed = true, FaceIndices = [5, 2, 0, 1, 3, 4, 99, -1, 0] },
+                // three faces after the removal: no solid
+                new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 2, 1, 3] },
+                // the faces of the first in another order: the same solid
+                new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 3, 4, 5] },
+                new GeoBrepSolid { IsClosed = false, FaceIndices = [4, 3, 1, 0, 5] },
+            ],
+        };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        Assert.Equal(5, geometry.Faces.Count);
+        Assert.Collection(geometry.BrepSolids!,
+            solid => { Assert.True(solid.IsClosed); Assert.Equal([0, 1, 2, 3, 4], solid.FaceIndices); },
+            solid => { Assert.False(solid.IsClosed); Assert.Equal([0, 1, 2, 3, 4], solid.FaceIndices); });
+    }
+
+    [Fact]
+    public void DeduplicateExactFaces_PutsTheFacesOfALargeSolidInAscendingOrder()
+    {
+        const int Count = 60;
+        var faces = new List<GeoFace>();
+        for (int i = 0; i < Count; i++) faces.Add(new GeoFace { OuterVertices = [[0, 0, i], [1, 0, i], [0, 1, i]] });
+        faces.Add(new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]] });
+        var geometry = new GeometryData
+        {
+            Faces = faces,
+            // from the copy of the first face down to the first face itself
+            BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, Count + 1).Reverse()] }],
+        };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        Assert.Equal(Enumerable.Range(0, Count), Assert.Single(geometry.BrepSolids!).FaceIndices);
+    }
+
+    [Fact]
+    public void ClipGeometryToBounds_RenumbersTheFacesOfASolidAndOpensTheSolidOfACutFace()
+    {
+        static GeoFace Face(params double[][] corners) => new() { OuterVertices = [.. corners] };
+        double[] a = [0, 0, 0], b = [1, 0, 0], c = [1, 1, 0], d = [0, 1, 0];
+        double[] e = [0, 0, 1], f = [1, 0, 1], g = [1, 1, 1], h = [0, 1, 1];
+        static GeoFace Small(double z) => Face([0.2, 0.2, z], [0.4, 0.2, z], [0.2, 0.4, z]);
+        var source = new GeometryData
+        {
+            Faces =
+            [
+                Face(a, b, c, d), Face(e, f, g, h),                                     // bottom, top
+                Face(a, b, f, e), Face(b, c, g, f), Face(c, d, h, g), Face(d, a, e, h), // sides
+                Small(0.1), Small(0.2), Small(0.3), Small(0.4),
+            ],
+            BrepSolids =
+            [
+                // the top goes, the sides are cut; 42 is no face and 5 comes twice
+                new GeoBrepSolid { IsClosed = true, FaceIndices = [5, 4, 3, 2, 1, 0, 5, 42] },
+                // wholly inside: stays closed
+                new GeoBrepSolid { IsClosed = true, FaceIndices = [6, 7, 8, 9, 6] },
+                // three faces are left of it: no solid
+                new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 6, 7] },
+            ],
+        };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, 0, 0, 1, 1, 0.5], out bool changed);
+
+        Assert.True(changed);
+        Assert.Equal(9, clipped!.Faces.Count);
+        Assert.Collection(clipped.BrepSolids!,
+            solid => { Assert.False(solid.IsClosed); Assert.Equal([4, 3, 2, 1, 0], solid.FaceIndices); },
+            solid => { Assert.True(solid.IsClosed); Assert.Equal([5, 6, 7, 8], solid.FaceIndices); });
+    }
+
+    [Fact]
     public void DeduplicateExactFaces_PreservesOneBitCoordinateDifference()
     {
         double adjacent = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(1.0) + 1);
@@ -322,6 +404,32 @@ public class ElementBuilderGeometryTests
         block.NodeMeasures = [new MeshNodeMeasure(1, 1, volume)];
         block.MeshNodes = [new GeometryNode(1, 0, [], 1)];
         return block;
+    }
+
+    [Fact]
+    public void PlacedSymbol_KeepsTheFacesOfASolidOnceEachInTheOrderOfTheSolid()
+    {
+        var symbol = new GRepData
+        {
+            Faces = [.. Enumerable.Range(0, 5).Select(index => TriangleAt(index * 3).Faces[0])],
+            // 4 comes twice; 99 and -1 are no faces
+            Solids = [new GRepSolid { IsClosed = true, FaceIndices = [4, 3, 2, 1, 0, 4, 99, -1] }],
+        };
+        var state = new ParsingState();
+        state.GrepBlocks[1] = symbol;
+
+        // the geometry of the block, and the same geometry placed
+        var own = ElementBuilder.BuildGeometryData(symbol)!;
+        var placed = ElementBuilder.BuildPlacedSymbolGeometry(1, [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 0], state, [])!;
+
+        Assert.Equal(5, own.Faces.Count);
+        Assert.Equal(5, placed.Faces.Count);
+        foreach (var geometry in new[] { own, placed })
+        {
+            var solid = Assert.Single(geometry.BrepSolids!);
+            Assert.True(solid.IsClosed);
+            Assert.Equal([4, 3, 2, 1, 0], solid.FaceIndices);
+        }
     }
 
     private static GRepData TriangleAt(double x) => new()
