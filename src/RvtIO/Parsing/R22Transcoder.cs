@@ -299,12 +299,12 @@ internal sealed class R22Transcoder
                 var (tag, dropped) = c.Queue[i];
                 if (dropped || !_tagMap.ContainsKey(tag))
                 {
-                    // an object of a class the 2022 table does not know: read it with the source grammar and cut it out
+                    // an object of a class the 2022 table does not know: read it with the source grammar and cut it out.
+                    // Reading it adds no edits; an insert at its start adds the last fields of the object before it
                     int start = c.Pos, mark = c.Queue.Count;
                     c.Cutting = true;
                     ReadObject(c, tag);
                     c.Cutting = false;
-                    c.Edits.RemoveAll(e => e.Start >= start);
                     c.Edits.Add(new(start, c.Pos, []));
                     for (int j = mark; j < c.Queue.Count; j++) c.Queue[j] = (c.Queue[j].Tag, true);
                     continue;

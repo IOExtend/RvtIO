@@ -125,6 +125,9 @@ API between minor releases.
   from. An element that placed that definition, or a later build from the block, could hold the same data twice, and which
   elements did could differ between two reads of one file. The IFC export uses this data for triangle-set bodies and for
   some base quantities.
+- The rewrite of a Revit 2023 or later file into the 2022 layout keeps the fields it adds at the end of an object when
+  the object that follows has no Revit 2022 class and is cut out. Those fields were lost, which shifted the data after
+  them.
 
 ## [0.6.3] - 2026-11-20
 

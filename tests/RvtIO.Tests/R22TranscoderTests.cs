@@ -82,6 +82,37 @@ public class R22TranscoderTests
         Assert.True(walk.Exact, walk.Error);
     }
 
+    // the fields the 2022 class adds at the end of an object are inserted where the next object starts: cutting that one keeps them
+    [Fact]
+    public void Payload_KeepsTheFieldsAddedAtTheEndOfAnObjectBeforeOneItCuts()
+    {
+        var target = Target();
+        target.Classes[target.Classes.FindIndex(c => c.Id == 10)] = new(10, "Store", 0, 1, [Field("m_value", 4), Field("m_later", 4)], []);
+        var block = Bytes(w =>
+        {
+            w.Write((ushort)5);
+            Owned(w, 3);                                   // m_pStore
+            w.Write(1u); Owned(w, 4);                      // m_items: an Extra
+            w.Write(77L); w.Write(5);                      // m_id, m_added
+            w.Write(0u);                                   // m_name, empty
+            w.Write(42);                                   // Store
+            w.Write(9);                                    // Extra
+        });
+        var expected = Bytes(w =>
+        {
+            w.Write((ushort)11);
+            Owned(w, 10);
+            w.Write(0u);
+            w.Write(77); w.Write(0);                       // m_id, m_gone
+            w.Write(0u);
+            w.Write(42); w.Write(0);                       // Store: m_value, m_later
+        });
+        var result = new R22Transcoder(Source(), target, 8).Payload(block, 0, block.Length);
+        Assert.Equal(expected, result);
+        var walk = new WideBlockWalker(target, (_, _) => null, []).Run(result!, 0, result!.Length, 11);
+        Assert.True(walk.Exact, walk.Error);
+    }
+
     [Fact]
     public void Payload_WritesFieldsInTheOrderOfThe2022Class()
     {
