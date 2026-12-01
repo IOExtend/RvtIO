@@ -1,0 +1,118 @@
+using System.Globalization;
+
+namespace RvtIO.Families;
+
+/// <summary>
+/// Whether the profiles of solved variable values still describe the forms of the family: every segment keeps a length
+/// and its direction, segments meet only where consecutive ones of a loop share a corner, every loop stays inside the
+/// loops it was inside, an extrusion ends above its start, and a labelled dimension is more than zero.
+/// </summary>
+internal static class FamilyContourChecks
+{
+    private const double Tolerance = 1e-6; // feet
+
+    public static RvtFamilyRefusal? Check(FamilyModel model, IReadOnlyList<double> positions,
+        IReadOnlyDictionary<long, double> values)
+    {
+        foreach (var equation in model.Equations)
+            if (!equation.IsOffset && equation.ParameterId is long parameter && values.TryGetValue(parameter, out double value)
+                && !(value > Tolerance))
+                return Refused(parameter);
+        var stored = model.Variables.Select(variable => variable.Stored).ToArray();
+        foreach (var extrusion in model.Extrusions)
+            if (!Holds(extrusion, positions, stored)) return Refused(extrusion.ElementId);
+        return null;
+    }
+
+    /// <summary>The loops of <paramref name="extrusion"/> in the two axes that follow its own, which are right-handed
+    /// with it.</summary>
+    internal static List<(double U, double V)[]> Profiles(FamilyExtrusion extrusion, IReadOnlyList<double> positions)
+    {
+        int u = (extrusion.Axis + 1) % 3, v = (extrusion.Axis + 2) % 3;
+        static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
+        return extrusion.Loops.Select(loop => loop
+            .Select(vertex => (positions[Component(vertex, u)], positions[Component(vertex, v)])).ToArray()).ToList();
+    }
+
+    /// <summary>[i, j] is true when loop j lies inside loop i; the loops do not meet each other.</summary>
+    internal static bool[,] Nesting(IReadOnlyList<(double U, double V)[]> loops)
+    {
+        var inside = new bool[loops.Count, loops.Count];
+        for (int i = 0; i < loops.Count; i++)
+            for (int j = 0; j < loops.Count; j++)
+                inside[i, j] = i != j && Contains(loops[i], loops[j][0]);
+        return inside;
+    }
+
+    private static bool Holds(FamilyExtrusion extrusion, IReadOnlyList<double> positions, double[] stored)
+    {
+        double height = positions[extrusion.End] - positions[extrusion.Start];
+        if (!(height > Tolerance && double.IsFinite(height))) return false;
+        var loops = Profiles(extrusion, positions);
+        var saved = Profiles(extrusion, stored);
+
+        var segments = new List<(int Loop, int Index, (double U, double V) A, (double U, double V) B)>();
+        for (int l = 0; l < loops.Count; l++)
+        {
+            int count = loops[l].Length;
+            if (count < 3) return false;
+            for (int i = 0; i < count; i++)
+            {
+                var (a, b) = (loops[l][i], loops[l][(i + 1) % count]);
+                var (du, dv) = (b.U - a.U, b.V - a.V);
+                var (savedA, savedB) = (saved[l][i], saved[l][(i + 1) % count]);
+                // Both comparisons are false for a position that is not a number.
+                if (!(Math.Sqrt(du * du + dv * dv) > Tolerance
+                    && du * (savedB.U - savedA.U) + dv * (savedB.V - savedA.V) > 0)) return false;
+                segments.Add((l, i, a, b));
+            }
+        }
+
+        for (int first = 0; first < segments.Count; first++)
+            for (int second = first + 1; second < segments.Count; second++)
+            {
+                var (s, t) = (segments[first], segments[second]);
+                bool follows = s.Loop == t.Loop && (s.Index + 1) % loops[s.Loop].Length == t.Index;
+                bool precedes = s.Loop == t.Loop && (t.Index + 1) % loops[s.Loop].Length == s.Index;
+                if (follows || precedes)
+                {
+                    // They share a corner; neither may run back along the other.
+                    var (before, after) = follows ? (s, t) : (t, s);
+                    if (Distance(before.A, after.A, after.B) <= Tolerance
+                        || Distance(after.B, before.A, before.B) <= Tolerance) return false;
+                }
+                else if (Cross(s.A, s.B, t.A) * Cross(s.A, s.B, t.B) < 0 && Cross(t.A, t.B, s.A) * Cross(t.A, t.B, s.B) < 0
+                    || Distance(s.A, t.A, t.B) <= Tolerance || Distance(s.B, t.A, t.B) <= Tolerance
+                    || Distance(t.A, s.A, s.B) <= Tolerance || Distance(t.B, s.A, s.B) <= Tolerance) return false;
+            }
+
+        return Nesting(loops).Cast<bool>().SequenceEqual(Nesting(saved).Cast<bool>());
+    }
+
+    private static double Cross((double U, double V) a, (double U, double V) b, (double U, double V) point) =>
+        (b.U - a.U) * (point.V - a.V) - (b.V - a.V) * (point.U - a.U);
+
+    // From a point to the segment a-b, which has a length.
+    private static double Distance((double U, double V) point, (double U, double V) a, (double U, double V) b)
+    {
+        var (du, dv) = (b.U - a.U, b.V - a.V);
+        double along = Math.Clamp(((point.U - a.U) * du + (point.V - a.V) * dv) / (du * du + dv * dv), 0, 1);
+        var (x, y) = (point.U - a.U - along * du, point.V - a.V - along * dv);
+        return Math.Sqrt(x * x + y * y);
+    }
+
+    private static bool Contains((double U, double V)[] loop, (double U, double V) point)
+    {
+        bool inside = false;
+        for (int i = 0; i < loop.Length; i++)
+        {
+            var (a, b) = (loop[i], loop[(i + 1) % loop.Length]);
+            if ((a.V > point.V) != (b.V > point.V) && point.U < a.U + (point.V - a.V) / (b.V - a.V) * (b.U - a.U))
+                inside = !inside;
+        }
+        return inside;
+    }
+
+    private static RvtFamilyRefusal Refused(long id) =>
+        new("degenerate-geometry", id.ToString(CultureInfo.InvariantCulture));
+}

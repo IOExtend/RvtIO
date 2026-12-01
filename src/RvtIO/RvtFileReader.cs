@@ -1,4 +1,5 @@
 using OpenMcdf;
+using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -98,6 +99,11 @@ public partial class RvtFileReader
         diag?.WriteLine($"ProjectInfo: {projectInfo.Count} fields");
         bool isStandaloneFamily = root.TryOpenStream("PartAtom", out var partAtom);
         partAtom?.Dispose();
+        // Only a file with the family catalogue entry is asked for its owner: the question decompresses the document stream.
+        long? owner = isStandaloneFamily ? FamilyDocument.OwnerId(root) : null;
+        int? familyOwnerId = owner is not long id ? null : ids != null ? ids.Key(id) : id <= int.MaxValue ? (int)id : null;
+        // The content of a family document is its elements: nothing of it is left out as a loaded family's content.
+        bool projectElementsOnly = _options.ProjectElementsOnly && familyOwnerId == null;
 
         var transmissionData = TransmissionDataReader.Read(root);
         diag?.WriteLine($"TransmissionData: {transmissionData?.ExternalReferences.Count ?? 0} external refs");
@@ -137,8 +143,9 @@ public partial class RvtFileReader
             var (wideInfo, wideState) = ParseModel(root, chunks, framedStreams, partitionStreams.Sum(s => s.Count),
                 r22View: false, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
                 projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-                staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids);
+                staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly);
             wideInfo.IsStandaloneFamily = isStandaloneFamily;
+            wideInfo.FamilyOwnerId = familyOwnerId;
             WideModel = wideInfo;
             WideState = wideState;
         }
@@ -166,10 +173,12 @@ public partial class RvtFileReader
         var (rvtInfo, state) = ParseModel(root, chunks, readFrames, partitionChunkCount,
             r22View, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
             projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-            staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, progress);
+            staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly, progress);
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
+        rvtInfo.FamilyOwnerId = familyOwnerId;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
         storage?.Apply(rvtInfo);
+        if (owner is long familyId) rvtInfo.Family = FamilyRecordReader.Read(root, rvtInfo, ids, familyId, routing.Current);
         ElementBuilder.ReportUndrawnFacesBuiltAgain(state, diag);
         LastParsingState = state;
         progress?.Report(new("complete", 1, 1));
@@ -237,6 +246,7 @@ public partial class RvtFileReader
         TextWriter? diag,
         Action<string> LogPhase,
         ElementIdMap? ids,
+        bool projectElementsOnly,
         IProgress<RvtReadProgress>? progress = null)
     {
         if (ids != null && !r22View)
@@ -294,7 +304,7 @@ public partial class RvtFileReader
         LogPhase("Records parsed");
 
         // With the option, the geometry of a record outside an exact element table waits until something kept refers to it.
-        if (_options.ProjectElementsOnly && elemTableIsExact && state.WideSchema == null)
+        if (projectElementsOnly && elemTableIsExact && state.WideSchema == null)
             state.RecordsNotReferredTo = state.Records.Keys.Where(id => !state.ElemTable.ContainsKey(id)).ToHashSet();
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
@@ -933,7 +943,7 @@ public partial class RvtFileReader
         // of a loaded family document, or a record no longer in the document) unless a built element refers to it, and neither
         // is an element of the table that belongs to a family document; only those referred to are built.
         HashSet<uint>? leftOut = null;
-        if (_options.ProjectElementsOnly && elemTableIsExact && (extraRecordIds.Count > 0 || familyContent is { Count: > 0 }))
+        if (projectElementsOnly && elemTableIsExact && (extraRecordIds.Count > 0 || familyContent is { Count: > 0 }))
         {
             leftOut = BuildReferredToOutsideTheTable(state, rvtInfo.Elements, [.. extraRecordIds, .. (IEnumerable<uint>?)familyContent?.Keys ?? []], ids =>
             {
@@ -3955,16 +3965,23 @@ public partial class RvtFileReader
                 var units = bySource.GetOrAdd(key, static (source, parsingState) =>
                 {
                     string? specType = source.ForgeId == null ? null : parsingState.ForgeParamSpecs.GetValueOrDefault(source.ForgeId);
-                    string? unitCat = specType != null ? GetUnitCategory(specType) : null;
-                    if (unitCat == null && source.Name is { } bipName)
-                        unitCat = GetUnitCategoryFromBipName(bipName);
-                    if (unitCat == null) return null;
-                    var (symbol, factor) = GetUnitDisplay(unitCat);
-                    return new Parameter.Metadata(SpecType: specType, Symbol: symbol, Factor: factor);
+                    return DisplayUnits(specType, source.Name);
                 }, state);
                 if (units != null) param.SetDisplayUnits(units);
             }
         });
+    }
+
+    /// <summary>The display unit of a number: by its spec, else by the words of its built-in name; null when neither gives
+    /// one.</summary>
+    internal static Parameter.Metadata? DisplayUnits(string? specType, string? name)
+    {
+        string? unitCat = specType != null ? GetUnitCategory(specType) : null;
+        if (unitCat == null && name != null)
+            unitCat = GetUnitCategoryFromBipName(name);
+        if (unitCat == null) return null;
+        var (symbol, factor) = GetUnitDisplay(unitCat);
+        return new Parameter.Metadata(SpecType: specType, Symbol: symbol, Factor: factor);
     }
 
     /// <summary>Extract unit category from spec type URN.</summary>

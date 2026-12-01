@@ -8,6 +8,17 @@ API between minor releases.
 
 ### Added
 
+- `RvtDocument.FamilyOwnerId` names the owner family of a family document (`.rfa`). `ProjectElementsOnly` no longer
+  leaves out the content of a family document: it was the whole model, so a scene of a family had no geometry.
+- The meshes and the scene of a family file show the family at its saved type: solid forms and nested families, without
+  the hosts, reference planes and voids of the template. A form hidden by the family parameter that drives its visibility
+  has no geometry. `MeshSet.FamilyGaps` and the `family-incomplete` scene diagnostic say when the shape is incomplete.
+- `RvtDocument.FamilyTypes` reads the types of a family file and their parameter values from its records, and
+  `RvtSceneResult.FamilyTypes` lists them with value texts. The scene still holds the saved type only.
+- `ElementMeshes.ComputeFamilyType` computes the shape of a family file in another of its types from the relations of the
+  family, and `RvtSceneResult.FamilyTypes` gives each computed type its instances. Families of extrusions with straight
+  sides along the family axes are computed, and only when the computed saved type is what the file stores; any other type
+  says why it is not computed, and no approximate shape is given.
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
   `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see
@@ -161,6 +172,8 @@ API between minor releases.
 
 ### Fixed
 
+- A face of a surface of revolution that is bounded only by its meridians and meets the axis at both ends, such as half
+  a sphere, is no longer drawn flat: its triangles now follow the angle between the meridians.
 - IFC export with Revit parameters grouped (`--ifc-revit-parameter-groups`) no longer writes several properties of one
   name in a property set. Entries of one name and value are merged into one property; if only one is left, it keeps the
   plain name. If values differ, each remaining property gets ` [parameter id]` appended, then ` #2`, ` #3`, … if that

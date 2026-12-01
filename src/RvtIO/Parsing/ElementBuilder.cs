@@ -1028,6 +1028,7 @@ internal static partial class ElementBuilder
                     NodeOrder = fp.NodeOrder,
                     GeometryStyle = fp.GeometryStyle,
                     GInfoFlags = fp.GInfoFlags,
+                    GInfoTag = fp.GInfoTag ?? 0,
                 };
                 int added = geo.Faces.Count;
                 geo.Faces.Add(gf);
@@ -1064,6 +1065,7 @@ internal static partial class ElementBuilder
                 NodeOrder = fp.NodeOrder,
                 GeometryStyle = fp.GeometryStyle,
                 GInfoFlags = fp.GInfoFlags,
+                GInfoTag = fp.GInfoTag ?? 0,
             };
             if (fp.Envelope is { Length: 4 } env2)
             {

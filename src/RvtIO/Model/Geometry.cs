@@ -408,6 +408,10 @@ namespace RvtIO.Model
         /// or not read (see <see cref="ProductRules.HasOnlyUnfilledFaces"/>).</summary>
         internal uint? GInfoFlags { get; set; }
 
+        /// <summary>GInfo tag of that face, the number its element's geometry history gives it; meaningful only with
+        /// <see cref="GInfoFlags"/>.</summary>
+        internal int GInfoTag { get; set; }
+
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>
         internal int? NestedRenderStyleId { get; set; }

@@ -1,4 +1,6 @@
+using System.Globalization;
 using RvtIO.BuiltIns;
+using RvtIO.Families;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Internal;
 using RvtIO.Model;
@@ -46,21 +48,16 @@ public static class ElementMeshes
         ArgumentNullException.ThrowIfNull(document);
         options ??= new ElementMeshOptions();
         var info = document.RawData;
-        var drawable = DrawableElements(info, options.IncludeModelLinesAndReinforcement);
+        // A family document shows the content of its own family: no project rules, lines or datums apply to it.
+        (List<(Element Element, GeometryData? Body)> Listed, HashSet<int> Hidden, string[] Gaps)? familyShape =
+            info.Family is { } family ? FamilyElements(info, family) : null;
+        if (familyShape != null) options = new ElementMeshOptions { UseSymbolPlacements = options.UseSymbolPlacements };
+        var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement);
         var drawableIds = drawable.Select(item => item.Element.Id).ToHashSet();
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
         var placedSymbols = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
 
-        bool IsMaterial(int id) => document.GetElement(id)?.CategoryId == MaterialsCategoryId;
-        int MaterialOf(GeoFace face)
-        {
-            if (face.RenderStyleId is > 0 and int own && IsMaterial(own)) return own;
-            if (face.NestedRenderStyleId is > 0 and int nested && IsMaterial(nested)) return nested;
-            if (face.GeometryStyle > 0 && info.GraphicsStyles?.TryGetValue(face.GeometryStyle, out var style) == true
-                && style.Material > 0 && IsMaterial(style.Material))
-                return style.Material;
-            return 0;
-        }
+        int MaterialOf(GeoFace face) => ElementMeshes.MaterialOf(document, face);
 
         SymbolMeshes? SymbolOf(int symbolId)
         {
@@ -111,6 +108,12 @@ public static class ElementMeshes
         var elements = new List<ElementMesh>();
         foreach (var (element, body) in drawable)
         {
+            // Hidden by the saved type: listed without geometry, so that another type has the element to show.
+            if (familyShape?.Hidden.Contains(element.Id) == true)
+            {
+                elements.Add(new ElementMesh { ElementId = element.Id, Coverage = MeshCoverage.Complete });
+                continue;
+            }
             if (options.IncludeModelLinesAndReinforcement && IsStairContainer(element, body, drawableIds))
             {
                 elements.Add(new ElementMesh
@@ -183,7 +186,152 @@ public static class ElementMeshes
                     });
                 }
         }
-        return new MeshSet { Elements = elements, Symbols = placedSymbols, GeometryUndecoded = info.WideLayoutNotRewritten };
+        return new MeshSet
+        {
+            Elements = elements, Symbols = placedSymbols, GeometryUndecoded = info.WideLayoutNotRewritten,
+            FamilyGaps = familyShape?.Gaps ?? (info.IsStandaloneFamily ? ["owner"] : []),
+        };
+    }
+
+    /// <summary>The material of a face: its own, else that of the symbol face it was placed from, else that of the graphics
+    /// style of its Geometry node, else none (0).</summary>
+    private static int MaterialOf(RvtDocument document, GeoFace face)
+    {
+        bool IsMaterial(int id) => document.GetElement(id)?.CategoryId == MaterialsCategoryId;
+        if (face.RenderStyleId is > 0 and int own && IsMaterial(own)) return own;
+        if (face.NestedRenderStyleId is > 0 and int nested && IsMaterial(nested)) return nested;
+        if (face.GeometryStyle > 0 && document.RawData.GraphicsStyles?.TryGetValue(face.GeometryStyle, out var style) == true
+            && style.Material > 0 && IsMaterial(style.Material))
+            return style.Material;
+        return 0;
+    }
+
+    /// <summary>The shape of a family file in the type <paramref name="typeIndex"/> of <see cref="RvtDocument.FamilyTypes"/>,
+    /// computed from the relations of the family, or why it is not computed. The relations are used only when they and the
+    /// forms built from them reproduce what the file stores for the type it was saved at.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
+    public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        if (document.RawData.Family is not { Types: { } types } family || typeIndex < 0 || typeIndex >= types.Types.Count)
+            throw new ArgumentOutOfRangeException(nameof(typeIndex), typeIndex, "The document has no family type of this index.");
+        var prepared = family.Prepared ??= PrepareFamily(document, family, types);
+        if (prepared.Refusal is { } refused) return new(null, refused);
+
+        var model = prepared.Model!;
+        var values = ValuesOf(types.Types[typeIndex]);
+        RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
+        foreach (var extrusion in model.Extrusions)
+            if (extrusion.VisibilityParameterId is long visibility && !values.ContainsKey(visibility))
+                return Refused("underdetermined", visibility);
+        var shown = model with { Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion, values))] };
+        foreach (var extrusion in shown.Extrusions)
+            if (extrusion.MaterialParameterId is long finish && !values.ContainsKey(finish))
+                return Refused("underdetermined", finish);
+        var solution = FamilySolver.Solve(shown, values);
+        if (solution.Positions is not { } positions) return new(null, solution.Refusal);
+        if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);
+
+        var material = MaterialIn(values);
+        var built = shown.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
+        var elements = new List<ElementMesh>();
+        foreach (int id in prepared.Elements)
+        {
+            if (!built.TryGetValue(id, out var extrusion))
+            {
+                elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
+                continue;
+            }
+            var keys = new List<FamilyFaceKey>();
+            var faces = FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
+            {
+                keys.Add(key);
+                return material(extrusion, key);
+            });
+            foreach (var (face, key) in faces.Zip(keys))
+            {
+                if (!prepared.Faces!.TryGetValue((id, key), out var stored)) return Refused("degenerate-geometry", id);
+                // What gives a face without a material of its own one is that of the stored face it is computed for.
+                face.GeometryStyle = stored.GeometryStyle;
+                face.NestedRenderStyleId = stored.NestedRenderStyleId;
+            }
+            var (meshes, failed) = Triangulate(faces, face => MaterialOf(document, face));
+            if (failed > 0) return Refused("degenerate-geometry", id);
+            elements.Add(new ElementMesh { ElementId = id, Meshes = meshes, Coverage = MeshCoverage.Complete });
+        }
+        return new(elements, null);
+    }
+
+    /// <summary>The model of a family, once its saved state is reproduced, or why no type of it is computed.</summary>
+    private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
+    {
+        static FamilyPreparation No(string code, string detail) => new(null, null, [], new(code, detail));
+        var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
+        // A shape that is incomplete in the saved type cannot be computed complete in another.
+        if (gaps.Length > 0) return No("unsupported-construct", "incomplete: " + string.Join(", ", gaps));
+        if (family.Records is not { } records) return No("unrecognized-reference", "the records of the family");
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        if (model == null) return No(refusal!.Code, refusal.Detail);
+
+        // The forms of the model are those the saved type lists, and its values show and hide them as the file does.
+        var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        if (!listed.Select(item => item.Element.Id).Order().SequenceEqual(model.Extrusions.Select(e => e.ElementId).Order())
+            || model.Extrusions.Any(extrusion => IsShown(extrusion, saved) == hidden.Contains(extrusion.ElementId)))
+            return No("saved-state-mismatch", "the forms of the saved type");
+
+        var storedFaces = new Dictionary<int, IReadOnlyList<GeoFace>>();
+        foreach (var (element, body) in listed)
+        {
+            // Faces the file holds only in part cannot be compared.
+            if (body == null || body.PlacedSymbolBox || body.UnresolvedSymbol || body.UntriangulatedFaces > 0
+                || body.GhostNodes is { Count: > 0 }) continue;
+            bool dropUntaken = DropsUntakenNodes(body.Faces, false);
+            storedFaces[element.Id] = body.Faces.Where(face => !dropUntaken || face.GeometryNode >= 0).ToList();
+        }
+        var (matched, mismatch) = FamilySavedState.Match(model, saved, MaterialIn(saved), storedFaces);
+        return matched == null ? No(mismatch!.Code, mismatch.Detail)
+            : new(model, matched, listed.Select(item => item.Element.Id).ToArray(), null);
+    }
+
+    /// <summary>The numbers of a type by parameter: lengths and other measures, yes/no as 1 or 0, and element keys.</summary>
+    private static Dictionary<long, double> ValuesOf(RvtFamilyType type)
+    {
+        var values = new Dictionary<long, double>();
+        foreach (var parameter in type.Parameters)
+            if (parameter.StorageType is StorageType.Double or StorageType.Integer or StorageType.ElementId)
+            {
+                if (parameter.Value is double real) values[parameter.Id] = real;
+                else if (parameter.Value is int whole) values[parameter.Id] = whole;
+            }
+        return values;
+    }
+
+    private static bool IsShown(FamilyExtrusion extrusion, IReadOnlyDictionary<long, double> values) =>
+        extrusion.VisibilityParameterId is not long parameter || values.TryGetValue(parameter, out double value) && value != 0;
+
+    /// <summary>The material of each face in a type: that of the parameter that gives it, else the stored one.</summary>
+    private static Func<FamilyExtrusion, FamilyFaceKey, int> MaterialIn(IReadOnlyDictionary<long, double> values) =>
+        (extrusion, key) => extrusion.MaterialParameterId is not long parameter ? extrusion.Materials.GetValueOrDefault(key)
+            : values.TryGetValue(parameter, out double material) ? (int)material : 0;
+
+    /// <summary>The elements of a family document that are listed (shown or hidden by the saved type), in document order, each
+    /// with the geometry that is its body, and why the shape is incomplete.</summary>
+    private static (List<(Element Element, GeometryData? Body)> Listed, HashSet<int> Hidden, string[] Gaps) FamilyElements(
+        RevitFileInfo info, FamilyData family)
+    {
+        var classified = family.Elements.ToDictionary(facts => facts.ElementId, facts => FamilyContent.Classify(facts));
+        var listed = new List<(Element, GeometryData?)>();
+        var hidden = new HashSet<int>();
+        foreach (var element in info.Elements)
+        {
+            if (element.IsBlockOnly || !classified.TryGetValue(element.Id, out var content)) continue;
+            if (content.Kind == FamilyContentKind.Hidden) hidden.Add(element.Id);
+            else if (content.Kind != FamilyContentKind.Shown) continue;
+            listed.Add((element, element.SerializedComputedSymbolGeometry ?? element.Geometry));
+        }
+        return (listed, hidden, classified.Values.Select(content => content.Gap).OfType<string>().Distinct()
+            .Order(StringComparer.Ordinal).ToArray());
     }
 
     private static MeshVector[]? DatumLinePairs(Element element, double lowestLevel)
@@ -517,3 +665,9 @@ public static class ElementMeshes
         };
     }
 }
+
+/// <summary>The meshes of the shape of a family in one of its types.</summary>
+/// <param name="Elements">The elements of the shape in document order, those the type hides without geometry; null for a
+/// type that is not computed.</param>
+/// <param name="Refusal">Why the type is not computed; null for one that is.</param>
+public sealed record RvtFamilyTypeMeshes(IReadOnlyList<ElementMesh>? Elements, RvtFamilyRefusal? Refusal);

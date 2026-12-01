@@ -1,0 +1,15 @@
+using RvtIO.Model;
+
+namespace RvtIO;
+
+/// <summary>One type of the family of a family document.</summary>
+/// <param name="Name">The name as stored; blank for the type Revit keeps for a family without named types.</param>
+/// <param name="Parameters">The values the type stores, with ids that are keys of <see cref="RvtDocument.Elements"/> for the
+/// parameters of the family and negative for built-in ones. A value is in Revit's internal units. A built-in parameter whose
+/// kind of value is not established has <see cref="StorageType.None"/> and no value.</param>
+public sealed record RvtFamilyType(string Name, IReadOnlyList<Parameter> Parameters);
+
+/// <summary>The types of the family of a family document, in stored order.</summary>
+/// <param name="CurrentIndex">The type the file was saved at, whose geometry the file holds.</param>
+/// <param name="Types">The types.</param>
+public sealed record RvtFamilyTypes(int CurrentIndex, IReadOnlyList<RvtFamilyType> Types);

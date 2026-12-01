@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using IOScene;
 using RvtIO.BuiltIns;
+using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
 
@@ -178,9 +179,11 @@ public static class RvtSceneReader
         {
             Id = ModelId, Key = modelKey, Name = modelKey, SourceFormat = "rvt", SourceLengthUnit = "ft", Producer = Producer,
         });
-        AddGrids(scene, document);
-        var storeys = document.GetBuildingStoreyCatalog();
-        foreach (var storey in storeys.Storeys)
+        // A family file has no levels or grids of its own: those it holds come from its template.
+        bool family = document.FamilyOwnerId != null || meshes.FamilyGaps.Count > 0;
+        if (!family) AddGrids(scene, document);
+        var storeys = family ? null : document.GetBuildingStoreyCatalog();
+        foreach (var storey in storeys?.Storeys ?? [])
             scene.Levels.Add(new SceneLevel
             {
                 Id = storey.Id,
@@ -207,6 +210,7 @@ public static class RvtSceneReader
 
         var typeSets = new Dictionary<int, int?>();
         var coverage = new Dictionary<MeshCoverage, int>();
+        var incomplete = new List<string>(meshes.FamilyGaps);
         int withGeometry = 0, placements = 0, withoutUniqueId = 0;
         foreach (var mesh in meshes.Elements)
         {
@@ -215,7 +219,7 @@ public static class RvtSceneReader
             {
                 Id = mesh.ElementId,
                 ModelId = ModelId,
-                LevelId = mesh.IsDatum ? null : storeys.GetStoreyId(mesh.ElementId),
+                LevelId = mesh.IsDatum ? null : storeys?.GetStoreyId(mesh.ElementId),
                 SourceId = element?.UniqueId,
                 IfcGuid = element != null ? IfcGuidOf(element) : null,
                 Kind = SceneNodeKind.Element,
@@ -299,8 +303,15 @@ public static class RvtSceneReader
             if (scene.Instances.Count > instancesBefore) withGeometry++;
 
             coverage[mesh.Coverage] = coverage.GetValueOrDefault(mesh.Coverage) + 1;
-            if (CoverageDiagnostic(mesh, sceneElement.SourceId) is { } diagnostic) report.Add(diagnostic);
+            if (CoverageDiagnostic(mesh, sceneElement.SourceId) is { } diagnostic)
+            {
+                report.Add(diagnostic);
+                if (family && !incomplete.Contains(diagnostic.Code)) incomplete.Add(diagnostic.Code);
+            }
         }
+        if (incomplete.Count > 0)
+            report.Add(new(SceneSeverity.Warning, "family-incomplete",
+                $"The shape of the family may be incomplete: {string.Join(", ", incomplete)}."));
         Dictionary<long, SceneElement>? sceneElements = null;
         foreach (var mesh in meshes.Elements)
         {
@@ -314,9 +325,12 @@ public static class RvtSceneReader
             report.Add(new(SceneSeverity.Warning, "no-source-id",
                 $"{withoutUniqueId} elements have no Revit UniqueId: their SourceId is empty and they cannot be identified outside this scene."));
 
+        var familyTypes = FamilyTypesOf(document, scene, report);
+
         return new RvtSceneResult
         {
             Document = scene,
+            FamilyTypes = familyTypes,
             Diagnostics = report,
             ElementCount = scene.Elements.Count,
             ElementsWithGeometry = withGeometry,
@@ -327,6 +341,101 @@ public static class RvtSceneReader
             PlacementCount = placements,
         };
     }
+
+    /// <summary>The types of the family, those computed with instances over the geometries of the scene and over geometries of
+    /// their own; <paramref name="scene"/> is complete and is not changed.</summary>
+    private static RvtSceneFamilyTypes? FamilyTypesOf(RvtDocument document, SceneDocument scene, List<SceneDiagnostic> report)
+    {
+        if (document.FamilyTypesError is { } error)
+            report.Add(new(SceneSeverity.Warning, "family-types-unreadable", $"The types of the family were not read: {error}"));
+        if (document.FamilyTypes is not { } types) return null;
+        var listed = new List<RvtSceneFamilyType>();
+        var geometries = new List<SceneGeometry>();
+        var materials = new List<SceneMaterial>();
+        var elementIds = scene.Elements.Select(element => element.Id).ToHashSet();
+        var materialIds = scene.Materials.Select(material => (long)material.Id).ToHashSet();
+        // Equal arrays have equal sums of their coordinates: only geometries of one key are compared value by value.
+        var equalCandidates = scene.Geometries.GroupBy(Key).ToDictionary(group => group.Key, group => group.ToList());
+        int saved = 0;
+        for (int index = 0; index < types.Types.Count; index++)
+        {
+            var type = types.Types[index];
+            bool current = index == types.CurrentIndex;
+            // Revit keeps a type without a name for a family that has no named types.
+            if (!current && string.IsNullOrWhiteSpace(type.Name)) continue;
+            if (current) saved = listed.Count;
+            var (instances, refusal) = current ? (null, null) : Computed(ElementMeshes.ComputeFamilyType(document, index));
+            listed.Add(new(type.Name, type.Parameters.Select(parameter => new RvtSceneFamilyValue(
+                parameter.Definition?.Name ?? parameter.Id.ToString(CultureInfo.InvariantCulture),
+                parameter.HasRevitValue ? FamilyText(document, parameter) : null)).ToArray())
+            {
+                Instances = instances,
+                Refusal = refusal,
+            });
+        }
+        return new(saved, listed) { Geometries = geometries, Materials = materials };
+
+        (IReadOnlyList<SceneInstance>?, RvtFamilyRefusal?) Computed(RvtFamilyTypeMeshes computed)
+        {
+            if (computed.Elements is not { } meshes) return (null, computed.Refusal);
+            // Meshes the caller gave the scene may leave out elements: a type of them cannot be shown in this scene.
+            if (meshes.FirstOrDefault(mesh => mesh.Meshes.Count > 0 && !elementIds.Contains(mesh.ElementId)) is { } missing)
+                return (null, new("not-computed", $"element {missing.ElementId} is not in the scene"));
+            var instances = new List<SceneInstance>();
+            foreach (var mesh in meshes)
+            {
+                if (mesh.Meshes.Count == 0) continue;
+                var origin = LowestCorner(mesh.Meshes);
+                var transform = Transform3d.Translate(Vector(origin) * MetresPerFoot);
+                foreach (var own in mesh.Meshes)
+                {
+                    if (own.MaterialId > 0 && materialIds.Add(own.MaterialId)) materials.Add(Material(document, own.MaterialId));
+                    instances.Add(new SceneInstance
+                    {
+                        ElementId = mesh.ElementId, GeometryId = Shared(own, origin), Transform = transform,
+                        MaterialId = own.MaterialId > 0 ? own.MaterialId : null,
+                    });
+                }
+            }
+            return (instances, null);
+        }
+
+        // The id of the geometry of the mesh: that of an equal one of the scene or of another type, else a new one.
+        int Shared(TriangleMesh mesh, MeshVector origin)
+        {
+            var geometry = Geometry(scene.Geometries.Count + geometries.Count + 1, mesh, origin);
+            if (!equalCandidates.TryGetValue(Key(geometry), out var candidates)) equalCandidates[Key(geometry)] = candidates = [];
+            foreach (var candidate in candidates)
+                if (Equal(candidate, geometry)) return candidate.Id;
+            candidates.Add(geometry);
+            geometries.Add(geometry);
+            return geometry.Id;
+        }
+
+        static (int, int, double, double, double) Key(SceneGeometry geometry) => (geometry.Vertices.Count(),
+            geometry.Indices.Count(), geometry.Vertices.Sum(v => v.X), geometry.Vertices.Sum(v => v.Y), geometry.Vertices.Sum(v => v.Z));
+
+        static bool Equal(SceneGeometry a, SceneGeometry b) => a.Topology == b.Topology
+            && a.Vertices.SequenceEqual(b.Vertices) && a.Indices.SequenceEqual(b.Indices)
+            && (a.Normals == null ? b.Normals == null : b.Normals != null && a.Normals.SequenceEqual(b.Normals));
+    }
+
+    /// <summary>The text of a value in the list of types: the name of a material, the text the scene properties give, and for a
+    /// length without such a text its millimetres, the conversion from feet being exact.</summary>
+    private static string? FamilyText(RvtDocument document, Parameter parameter)
+    {
+        if (parameter.StorageType == StorageType.ElementId && parameter.Value is int key
+            && document.GetElement(key) is { CategoryId: (int)BuiltInCategory.OST_Materials, Name: { Length: > 0 } material })
+            return material;
+        if (DisplayText(parameter) is { } text) return text;
+        return parameter.Value is double length
+            && (parameter.SpecType is { } spec && (spec == LengthSpec || spec.StartsWith(LengthSpec + "-", StringComparison.Ordinal))
+                || (BuiltInParameter)parameter.Id is BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM
+                    or BuiltInParameter.FAMILY_FREEINST_DEFAULT_ELEVATION)
+            ? string.Create(CultureInfo.InvariantCulture, $"{length * 304.8:G6} mm") : null;
+    }
+
+    private const string LengthSpec = "autodesk.spec.aec:length";
 
     private static void AddGrids(SceneDocument scene, RvtDocument document)
     {
@@ -483,6 +592,13 @@ public static class RvtSceneReader
     /// <summary>Adds the mesh as a geometry in metres, its vertices relative to <paramref name="origin"/> (feet).</summary>
     private static int AddGeometry(SceneDocument scene, TriangleMesh mesh, MeshVector origin)
     {
+        var geometry = Geometry(scene.Geometries.Count + 1, mesh, origin);
+        scene.Geometries.Add(geometry);
+        return geometry.Id;
+    }
+
+    private static SceneGeometry Geometry(int id, TriangleMesh mesh, MeshVector origin)
+    {
         var vertices = new Vector3d[mesh.Positions.Length / 3];
         for (int vertex = 0; vertex < vertices.Length; vertex++)
             vertices[vertex] = new Vector3d(
@@ -492,9 +608,7 @@ public static class RvtSceneReader
         var normals = new Vector3d[mesh.Normals.Length / 3];
         for (int vertex = 0; vertex < normals.Length; vertex++)
             normals[vertex] = new Vector3d(mesh.Normals[3 * vertex], mesh.Normals[3 * vertex + 1], mesh.Normals[3 * vertex + 2]);
-        int id = scene.Geometries.Count + 1;
-        scene.Geometries.Add(new SceneGeometry { Id = id, Topology = SceneTopology.Triangles, Vertices = vertices, Indices = mesh.Indices, Normals = normals });
-        return id;
+        return new SceneGeometry { Id = id, Topology = SceneTopology.Triangles, Vertices = vertices, Indices = mesh.Indices, Normals = normals };
     }
 
     /// <summary>The lowest x, y and z of the vertices of <paramref name="meshes"/>, in feet.</summary>

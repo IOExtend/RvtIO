@@ -72,7 +72,8 @@ public class RvtReaderOptions
     /// the type given to an element whose own one was not decoded) is derived from the built elements only, as it is for a
     /// file read by its own class schema, where the records outside the table are never built. For a consumer that draws or
     /// lists the project, such as a scene. It applies when the element table of the file was read exactly; otherwise every
-    /// element is built. Off by default.</summary>
+    /// element is built. It has no effect on a family document (<see cref="RvtDocument.FamilyOwnerId"/>), whose elements are
+    /// the content of its family. Off by default.</summary>
     public bool ProjectElementsOnly { get; set; }
 
     /// <summary>Measure doors, windows and structural columns at the detail levels the IFC export measures them at: the surface of

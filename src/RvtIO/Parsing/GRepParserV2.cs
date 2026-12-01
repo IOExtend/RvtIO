@@ -4711,7 +4711,7 @@ internal static partial class GRepParserV2
     /// around the axis (surface O, Z). u = revolution angle, v = profile arc parameter (radians).
     /// Pipe elbows are the common case (torus patch).
     /// </summary>
-    private static IEnumerable<List<double[]>> TessellateRevolution(RingGraph ringGraph, SurfaceRec s, ArcRec arc,
+    internal static IEnumerable<List<double[]>> TessellateRevolution(RingGraph ringGraph, SurfaceRec s, ArcRec arc,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim, bool emitPolygons = true)
     {
@@ -4781,6 +4781,7 @@ internal static partial class GRepParserV2
                     vSamples = RefineAngularSamples(vSamples,
                         Math.Max(Math.Abs(arc.R), Math.Abs(arc.RY)));
             }
+            else uSamples = RefineUncrossedAngles(uSamples, samplingEdges, arc, maxRevolutionRadius);
         }
         var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, Point) : null;
         var trimmed = TessellateTrimmedGrid(
@@ -4803,6 +4804,41 @@ internal static partial class GRepParserV2
                 if (ok) yield return quad;
             }
         }
+    }
+
+    /// <summary>
+    /// The angular samples of a trimmed surface of revolution, with the steps of <see cref="RefineAngularSamples"/> in every
+    /// gap that no trim edge off the axis spans. A face closed through the poles has only edges of no length there, so
+    /// without this the angles between its meridians would be one flat strip.
+    /// </summary>
+    private static List<double> RefineUncrossedAngles(List<double> samples,
+        List<(double U1, double V1, double U2, double V2)> edges, ArcRec profile, double radius)
+    {
+        if (samples.Count < 2) return samples;
+        double eps = 2 * Math.Max(1e-10, Math.Abs(samples[^1] - samples[0]) * 1e-10);
+        var turning = edges.Where(edge => Math.Abs(edge.U2 - edge.U1) > eps
+            && !(Math.Abs(edge.V2 - edge.V1) <= PoleEdgeResolution && IsOnAxis(profile, (edge.V1 + edge.V2) / 2))).ToList();
+        var result = new List<double>(samples.Count) { samples[0] };
+        for (int i = 0; i + 1 < samples.Count; i++)
+        {
+            double low = samples[i], high = samples[i + 1];
+            if (turning.Any(edge => Math.Min(edge.U1, edge.U2) <= low + eps && Math.Max(edge.U1, edge.U2) >= high - eps))
+                result.Add(high);
+            else result.AddRange(RefineAngularSamples([low, high], radius).Skip(1));
+        }
+        return result;
+    }
+
+    // The distance in the parameters within which two ends of trim edges are one corner of the loop.
+    private const double PoleEdgeResolution = 1e-4;
+
+    /// <summary>True when the profile point at <paramref name="v"/> is on the axis (its radial coordinate is zero).</summary>
+    private static bool IsOnAxis(ArcRec profile, double v)
+    {
+        var point = profile.Eval(v);
+        if (point.Any(value => !IsFinite(value))) return false;
+        double scale = Math.Max(1, point.Max(Math.Abs));
+        return Math.Abs(point[0]) <= scale * 64 * Math.ScaleB(1.0, -52);
     }
 
     private static List<double> ParameterSamples(
@@ -5004,9 +5040,8 @@ internal static partial class GRepParserV2
         List<(double U1, double V1, double U2, double V2)> edges, ArcRec profile)
     {
         if (edges.Count < 2) return edges;
-        const double endpointResolution = 1e-4;
         static (long U, long V) Key(double u, double v) =>
-            ((long)Math.Round(u / endpointResolution), (long)Math.Round(v / endpointResolution));
+            ((long)Math.Round(u / PoleEdgeResolution), (long)Math.Round(v / PoleEdgeResolution));
 
         // Two ends per edge, and one node per end of a closed loop: the table is not regrown while it is filled.
         var nodes = new Dictionary<(long U, long V), (int Degree, double U, double V)>(edges.Count);
@@ -5026,16 +5061,11 @@ internal static partial class GRepParserV2
 
         var additions = new List<(double U1, double V1, double U2, double V2)>();
         foreach (var group in nodes.Values.Where(node => node.Degree % 2 != 0)
-            .GroupBy(node => (long)Math.Round(node.V / endpointResolution)))
+            .GroupBy(node => (long)Math.Round(node.V / PoleEdgeResolution)))
         {
             var ends = group.OrderBy(node => node.U).ToList();
             if (ends.Count != 2) continue;
-            double v = (ends[0].V + ends[1].V) / 2;
-            var point = profile.Eval(v);
-            if (point.Any(value => !IsFinite(value))) continue;
-            double scale = Math.Max(1, point.Max(Math.Abs));
-            double roundoff = scale * 64 * Math.ScaleB(1.0, -52);
-            if (Math.Abs(point[0]) > roundoff) continue;
+            if (!IsOnAxis(profile, (ends[0].V + ends[1].V) / 2)) continue;
             additions.Add((ends[0].U, ends[0].V, ends[1].U, ends[1].V));
         }
         if (additions.Count == 0) return edges;
@@ -6060,7 +6090,7 @@ internal static partial class GRepParserV2
     }
 
     // Each decoder reuses these buffers across faces. Returned rings own their lists and point references.
-    private sealed class RingGraph
+    internal sealed class RingGraph
     {
         private readonly Dictionary<(long, long, long), int> nodeByKey = new();
         private readonly HashSet<(int, int)> seenEdges = new();
