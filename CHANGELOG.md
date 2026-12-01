@@ -56,6 +56,18 @@ API between minor releases.
   one array, which its faces share, instead of an array for every corner of every face. The coordinates, the faces and
   their vertex lists are the same. For a consumer that only reads the geometry: writing into a vertex of one face in place
   then moves it in every face that shares it.
+- `RvtReaderOptions.UndrawnFacesOnDemand` (off by default). An element that a mesh extraction never draws (a group template
+  or one of its members, an element outside an exact element table, and with `ProjectElementsOnly` the content of the
+  document of a loaded family) and that no element which may be drawn places whole does not keep the faces of its own
+  geometry block, when the block is faces alone and holds fewer than 128 bytes for each of them, and the element is not a
+  wall, a floor, a curtain panel or a mullion. It keeps a copy of the bytes of the block, and `GeometryData.Faces` decodes
+  it again and builds the same faces when it is first read. The element, its parameters and its bounding box are the same.
+  With `DetailLevelQuantities` off, a block of such an element that no placement reads gives its faces up inside the read
+  itself (when all blocks are decoded, and a large one as soon as it is decoded), which lowers the peak memory of the read
+  and not only what the document holds. With `PlacedFacesOnDemand` on as well, such an element whose geometry is its
+  symbols placed gives up those faces also where the symbols were cut to its bounding box (an element that may be drawn is
+  drawn from them and keeps them). On a model with drawings imported into its families those are most of the faces in
+  memory; a consumer that reads the faces of every element decodes those blocks twice.
 
 ### Changed
 
@@ -63,6 +75,9 @@ API between minor releases.
   an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ShareEqualVertices`: a scene reads
   the vertices and writes none. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.UndrawnFacesOnDemand`: a scene
+  reads the faces of the elements it draws and of the symbols they place. The scene is unchanged and is read with less
+  memory.
 - The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
   pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
 - With `RvtReaderOptions.ResolveCurrentCopies` (the default), after the stale copies of the records of a framed partition
@@ -113,6 +128,13 @@ API between minor releases.
   `StorageType` is kept, which holds every declared value.
 - The patches a cylindrical face is tessellated into share one copy of the origin, the axis and the reference direction of
   its cylinder instead of holding a copy each, which lowers the memory of reading a model with many pipes.
+- The named fields the reader keeps for each record it has parsed are, once the record is stored, a list of keys shared by
+  the records with the same keys and an array of values for each record, instead of a dictionary for each record. The model
+  is the same and is read with less memory.
+- A face keeps what few faces hold (what a planar face of the file carries besides its polygon, and the envelope, the
+  area, the inner loops and the edge indices of a `GeoFace`) in an object of its own, made when the first of those is
+  given a value. The properties of `GeoFace` are unchanged; a model of pipes, whose faces are patches of cylinders, is
+  read with less memory.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 

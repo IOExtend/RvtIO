@@ -192,6 +192,20 @@ internal static partial class GRepParserV2
     /// <summary>A point's UV in both adjacent faces: (uA,vA) and (uB,vB).</summary>
     internal struct EdgeUV { public double UA, VA, UB, VB; }
 
+    /// <summary>The points of an edge in order (start, interior points, end) without a copy of the list.</summary>
+    internal readonly struct EdgePointView(EdgeUV start, List<EdgeUV> interior, EdgeUV end)
+    {
+        public int Count => interior.Count + 2;
+        public EdgeUV this[int index] => index == 0 ? start : index == interior.Count + 1 ? end : interior[index - 1];
+        public List<EdgeUV> ToList()
+        {
+            var points = new List<EdgeUV>(interior.Count + 2) { start };
+            points.AddRange(interior);
+            points.Add(end);
+            return points;
+        }
+    }
+
     private readonly record struct PlaneRec(double[] O, double[] X, double[] Y);
 
     internal enum SurfKind { Unknown, Plane, Cylinder, Cone, Rev, Ruled, Hermite }
@@ -350,28 +364,23 @@ internal static partial class GRepParserV2
         /// <summary>
         /// The points of the edge for the Revit decoder in order: start, interior points, end.
         /// </summary>
-        public List<EdgeUV> AuthoredPoints()
-        {
-            if (MeshRawEdgePoints && RawInterior != null && !FreeformShared)
-            {
-                var raw = new List<EdgeUV>(RawInterior.Count + 2) { RawStart };
-                raw.AddRange(RawInterior);
-                raw.Add(RawEndP);
-                return raw;
-            }
-            return FreeformPoints();
-        }
+        public List<EdgeUV> AuthoredPoints() => AuthoredView().ToList();
+        /// <summary>
+        /// The points of <see cref="AuthoredPoints"/> read in place, for a caller that only reads
+        /// them before the edge changes.
+        /// </summary>
+        public EdgePointView AuthoredView() =>
+            MeshRawEdgePoints && RawInterior != null && !FreeformShared
+                ? new EdgePointView(RawStart, RawInterior, RawEndP)
+                : FreeformView();
         /// <summary>
         /// The points the free form track works on: a shared edge is sampled once and refined with
         /// the grids of the free form faces next to it.
         /// </summary>
-        public List<EdgeUV> FreeformPoints()
-        {
-            var points = new List<EdgeUV>(Interior.Count + 2) { MeshStoredEdgePoints ? AuthoredStart ?? Start : Start };
-            points.AddRange(FreeformInterior);
-            points.Add(MeshStoredEdgePoints ? AuthoredEndP ?? EndP : EndP);
-            return points;
-        }
+        public List<EdgeUV> FreeformPoints() => FreeformView().ToList();
+        /// <summary>The points of <see cref="FreeformPoints"/> read in place.</summary>
+        public EdgePointView FreeformView() =>
+            new(MeshStoredEdgePoints ? AuthoredStart ?? Start : Start, FreeformInterior, MeshStoredEdgePoints ? AuthoredEndP ?? EndP : EndP);
         public EdgeUV StoredStart => MeshRawEdgePoints && RawInterior != null && !FreeformShared ? RawStart : MeshStoredEdgePoints ? AuthoredStart ?? Start : Start;
         public EdgeUV StoredEndP => MeshRawEdgePoints && RawInterior != null && !FreeformShared ? RawEndP : MeshStoredEdgePoints ? AuthoredEndP ?? EndP : EndP;
     }
@@ -832,15 +841,28 @@ internal static partial class GRepParserV2
     /// </summary>
     /// <param name="nativeWallBody">Use native Low edge sampling only after confirming a unique own wall root and GRep.</param>
     /// <param name="shareEqualVertices">Make the equal vertices of the block one array (<see cref="ShareEqualVertices"/>).</param>
+    /// <param name="keepSource">Remember on the block where its bytes lie (<see cref="GRepData.Source"/>).</param>
     public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false, bool requireCompleteWalk = false,
         bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None,
-        bool shareEqualVertices = false)
+        bool shareEqualVertices = false, bool keepSource = false)
     {
         var block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
             measureFills, bodyMeasure);
         if (shareEqualVertices && block != null) ShareEqualVertices(block);
+        if (keepSource && block != null) block.Source = (d, blockStart, dataSize);
         return block;
     }
+
+    /// <summary>A copy of the bytes a block is decoded from: decoded at offset 0 with the same size it gives the same block. The
+    /// copy goes a little beyond the block where the array does: the decoder reads the fixed head of an object before it tests
+    /// that the object lies inside the block, and so can look at the bytes that follow.</summary>
+    internal static byte[] BlockBytes(byte[] d, int blockStart, uint dataSize) =>
+        d.AsSpan(blockStart, Math.Min(BlockLength(d, blockStart, dataSize) + BytesReadBeyondABlock, d.Length - blockStart)).ToArray();
+
+    private const int BytesReadBeyondABlock = 256;
+
+    /// <summary>The number of bytes a block is decoded from: its header and data, as far as the array goes.</summary>
+    internal static int BlockLength(byte[] d, int blockStart, uint dataSize) => (int)Math.Min((long)blockStart + 16 + dataSize, d.Length) - blockStart;
 
     private static GRepData? ParseLevels(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool requireCompleteWalk,
         bool measureSourceNodes, bool measureLighting, bool measureFills, BodyMeasure bodyMeasure)
@@ -3224,9 +3246,14 @@ internal static partial class GRepParserV2
             face.MeshEdgeBounds = meshEdgeBounds.GetValueOrDefault(handle);
             // (the circular Edges of the loops the face was built from; the others are
             // leftovers of an earlier state of the join)
-            face.MeshArcs = meshArcsByFace.GetValueOrDefault(handle) is { } faceArcs
-                && faceArcs.Where(arc => !chainFaces.Contains(handle) || chainEdges.Contains(arc.Edge)).ToList() is { Count: > 0 } liveArcs
-                ? liveArcs : null;
+            List<Arc>? liveArcs = null;
+            if (meshArcsByFace.GetValueOrDefault(handle) is { } faceArcs)
+            {
+                bool ofAChain = chainFaces.Contains(handle);
+                foreach (var arc in faceArcs)
+                    if (!ofAChain || chainEdges.Contains(arc.Edge)) (liveArcs ??= new()).Add(arc);
+            }
+            face.MeshArcs = liveArcs;
             face.QuadratureArea = meshFaceAreas.TryGetValue(handle, out double meshFaceArea) ? meshFaceArea : null;
             face.MeshPlaneEnvelopeCorners = c.DirectSurfaceByFace.TryGetValue(handle, out var sourcePlane)
                 && sourcePlane.Kind == SurfKind.Plane && sourcePlane.Env is { Length: 4 } sourceEnv
@@ -3240,8 +3267,11 @@ internal static partial class GRepParserV2
             if (!faceIndicesByHandle.TryGetValue(handle, out var indices))
                 faceIndicesByHandle[handle] = indices = new();
             indices.Add(index);
-            foreach (var p in face.Vertices ?? []) Bump(p);
-            foreach (var ring in face.InnerVertices ?? []) foreach (var p in ring) Bump(p);
+            if (face.Vertices is { } outer)
+                foreach (var p in outer) Bump(p);
+            if (face.InnerVertices is { } holes)
+                foreach (var hole in holes)
+                    foreach (var p in hole) Bump(p);
         }
         double minx = double.MaxValue, miny = double.MaxValue, minz = double.MaxValue;
         double maxx = double.MinValue, maxy = double.MinValue, maxz = double.MinValue;
@@ -3666,8 +3696,9 @@ internal static partial class GRepParserV2
             }
             return (bins[0], bins[1], bins[2]);
         }
-        var edges = new HashSet<((long, long, long) A, (long, long, long) B)>();
-        var degrees = new Dictionary<(long, long, long), int>();
+        // Each segment adds at most one edge and two vertices, so neither table grows while it is filled.
+        var edges = new HashSet<((long, long, long) A, (long, long, long) B)>(source.Count);
+        var degrees = new Dictionary<(long, long, long), int>(2 * source.Count);
         foreach (var (start, end) in source)
         {
             if (Key(start) is not { } a || Key(end) is not { } b || a == b)
@@ -3757,7 +3788,7 @@ internal static partial class GRepParserV2
         var solids = new List<GRepSolid>();
         foreach (var component in Enumerable.Range(0, faces.Count).GroupBy(Find))
         {
-            var faceIndices = component.OrderBy(index => index).ToList();
+            var faceIndices = component.ToList();
             if (faceIndices.Count < 4) continue;
 
             // Every valid edge between emitted faces joined their components above.
@@ -3784,9 +3815,21 @@ internal static partial class GRepParserV2
             (long X, long Y, long Z) a, (long X, long Y, long Z) b)
             => a.CompareTo(b) <= 0 ? (a, b) : (b, a);
 
+        // A closed shell has half as many edges as ring corners. The count only sizes the table, so a face that the
+        // loop below rejects may stop it early.
+        int corners = 0;
+        foreach (int faceIndex in faceIndices)
+        {
+            if ((uint)faceIndex >= faces.Count) break;
+            var counted = faces[faceIndex];
+            if (counted.Vertices is not { Count: >= 3 } countedOuter) continue;
+            corners += countedOuter.Count;
+            if (counted.InnerVertices is { } countedHoles)
+                foreach (var hole in countedHoles) corners += hole.Count;
+        }
         var edgeUses = new Dictionary<
             ((long X, long Y, long Z) A, (long X, long Y, long Z) B),
-            (int Count, int DirectionBalance)>();
+            (int Count, int DirectionBalance)>(corners / 2);
         foreach (int faceIndex in faceIndices)
         {
             if ((uint)faceIndex >= faces.Count) return false;
@@ -4091,13 +4134,23 @@ internal static partial class GRepParserV2
     {
         if (bounds is not { Length: >= 6 }) return true;
         const double MachineEpsilon = 2.2204460492503131e-16;
-        double scale = Math.Max(1.0, bounds.Take(6).Select(Math.Abs).Max());
+        double scale = Math.Max(1.0, MaxAbsIgnoringNaN(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]));
         double roundoff = 64 * MachineEpsilon * scale;
-        return (face.Vertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(x => x))
-            .All(point => point.Length >= 3
-                && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
-                && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
-                && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff);
+        // Asked of every face of every block: plain loops over the outer ring and then the holes, the order the points
+        // were tested in, without the iterators and the empty lists a query would make for each face.
+        if (face.Vertices is { } outer)
+            foreach (var point in outer)
+                if (!Within(point)) return false;
+        if (face.InnerVertices is { } holes)
+            foreach (var hole in holes)
+                foreach (var point in hole)
+                    if (!Within(point)) return false;
+        return true;
+
+        bool Within(double[] point) => point.Length >= 3
+            && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
+            && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
+            && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff;
     }
 
     /// <summary>
@@ -4757,7 +4810,8 @@ internal static partial class GRepParserV2
         bool useU, double min, double max)
     {
         double eps = Math.Max(1e-10, Math.Abs(max - min) * 1e-10);
-        var values = new List<double> { min, max };
+        // At most two values per edge are added, so the list never grows while it is filled.
+        var values = new List<double>(2 + 2 * edges.Count) { min, max };
         foreach (var edge in edges)
         {
             double a = useU ? edge.U1 : edge.V1;
@@ -4766,7 +4820,7 @@ internal static partial class GRepParserV2
             if (IsFinite(b) && b >= min - eps && b <= max + eps) values.Add(Math.Clamp(b, min, max));
         }
         values.Sort();
-        var result = new List<double>();
+        var result = new List<double>(values.Count);
         foreach (double value in values)
             if (result.Count == 0 || value - result[^1] > eps)
                 result.Add(value);
@@ -4782,7 +4836,8 @@ internal static partial class GRepParserV2
         ArcRec curve, double min, double max)
     {
         if (!IsFinite(min) || !IsFinite(max) || max <= min) return [min, max];
-        var samples = new List<double> { min, max };
+        // The knots and the Hermite parameters are filtered, never repeated: that is the most that can be added.
+        var samples = new List<double>(2 + (curve.NurbKnots?.Length ?? 0) + (curve.HermiteNodes?.Count ?? 0)) { min, max };
         if (curve.NurbKnots is { Length: > 0 } knots)
             samples.AddRange(knots.Where(value => value > min && value < max));
         if (curve.HermiteNodes is { Count: > 0 } nodes)
@@ -4870,8 +4925,9 @@ internal static partial class GRepParserV2
 
         const double keyResolution = 1e-9;
         static long Key(double value) => (long)Math.Round(value / keyResolution);
-        var nodeByKey = new Dictionary<(long Cos, long Sin, long V), int>();
-        var raw = new List<(double U, double V)>();
+        // A closed trim loop has one node per edge; a loop of another shape only grows the tables, as before.
+        var nodeByKey = new Dictionary<(long Cos, long Sin, long V), int>(edges.Count);
+        var raw = new List<(double U, double V)>(edges.Count);
         int Node(double u, double v)
         {
             double angle = u * (2 * Math.PI / period);
@@ -4952,7 +5008,8 @@ internal static partial class GRepParserV2
         static (long U, long V) Key(double u, double v) =>
             ((long)Math.Round(u / endpointResolution), (long)Math.Round(v / endpointResolution));
 
-        var nodes = new Dictionary<(long U, long V), (int Degree, double U, double V)>();
+        // Two ends per edge, and one node per end of a closed loop: the table is not regrown while it is filled.
+        var nodes = new Dictionary<(long U, long V), (int Degree, double U, double V)>(edges.Count);
         void Add(double u, double v)
         {
             var key = Key(u, v);
@@ -5032,13 +5089,16 @@ internal static partial class GRepParserV2
         double edgeScale = 1.0;
         foreach (var edge in authoredEdges)
             edgeScale = Math.Max(edgeScale, MaxAbsIgnoringNaN(edge.U1, edge.V1, edge.U2, edge.V2, 0, 0));
-        return (u, v) => EvaluateTrimBoundaryChord(u, v, authoredEdges, evaluate, worldBoundary, edgeScale);
+        // The two ends of a trim edge are the same two points for every vertex that lies on the edge, and a strip of a pipe
+        // has every corner of every cell on one: each end is evaluated when it is first asked for, and only read after.
+        var ends = worldBoundary == null ? new (double[]? First, double[]? Second)[authoredEdges.Count] : null;
+        return (u, v) => EvaluateTrimBoundaryChord(u, v, authoredEdges, evaluate, worldBoundary, edgeScale, ends);
     }
 
     private static double[] EvaluateTrimBoundaryChord(double u, double v,
         IReadOnlyList<(double U1, double V1, double U2, double V2)> authoredEdges,
         Func<double, double, double[]> evaluate, IReadOnlyList<(double[] First, double[] Second)>? worldBoundary,
-        double edgeScale)
+        double edgeScale, (double[]? First, double[]? Second)[]? ends)
     {
         const double toleranceFactor = 128 * 2.2204460492503131e-16;
         double scale = Math.Max(edgeScale, Math.Max(Math.Abs(u), Math.Abs(v)));
@@ -5084,8 +5144,13 @@ internal static partial class GRepParserV2
             ? (u - boundary.U1) / boundaryDu
             : (v - boundary.V1) / boundaryDv;
         bestFraction = Math.Clamp(bestFraction, 0, 1);
-        var first = worldBoundary == null ? evaluate(boundary.U1, boundary.V1) : worldBoundary[bestEdge].First;
-        var second = worldBoundary == null ? evaluate(boundary.U2, boundary.V2) : worldBoundary[bestEdge].Second;
+        double[] first, second;
+        if (ends == null) (first, second) = worldBoundary![bestEdge];
+        else
+        {
+            first = ends[bestEdge].First ??= evaluate(boundary.U1, boundary.V1);
+            second = ends[bestEdge].Second ??= evaluate(boundary.U2, boundary.V2);
+        }
         return
         [
             first[0] + (second[0] - first[0]) * bestFraction,
@@ -5811,7 +5876,7 @@ internal static partial class GRepParserV2
         return value;
     }
 
-    private static List<double> RefineAngularSamples(List<double> source, double radius)
+    internal static List<double> RefineAngularSamples(List<double> source, double radius)
     {
         if (source.Count < 2 || !IsFinite(radius) || radius <= 1e-12) return source;
         double cosine = Math.Clamp(1 - ChordTolerance / radius, -1, 1);
@@ -5821,11 +5886,17 @@ internal static partial class GRepParserV2
         maxStep = Math.Min(maxStep, Math.PI / 2);
         if (!IsFinite(maxStep) || maxStep <= 1e-12) return source;
 
-        var refined = new List<double> { source[0] };
+        static int Segments(double a, double b, double maxStep) =>
+            Math.Max(1, (int)Math.Ceiling(Math.Abs(b - a) / maxStep));
+        // The exact length of the result: the first sample and every segment of every pair.
+        long total = 1;
+        for (int i = 0; i + 1 < source.Count; i++)
+            total += Segments(source[i], source[i + 1], maxStep);
+        var refined = new List<double>((int)Math.Min(total, Array.MaxLength)) { source[0] };
         for (int i = 0; i + 1 < source.Count; i++)
         {
             double a = source[i], b = source[i + 1];
-            int segments = Math.Max(1, (int)Math.Ceiling(Math.Abs(b - a) / maxStep));
+            int segments = Segments(a, b, maxStep);
             for (int j = 1; j <= segments; j++)
                 refined.Add(a + (b - a) * j / segments);
         }
@@ -6106,7 +6177,9 @@ internal static partial class GRepParserV2
         {
             var target = graphEdges[firstEdge];
             int previous = firstEdge, node = target.A;
-            var ring = new List<double[]> { points[node] };
+            // A ring visits each point at most once, and the unmasked call is the degree-two case where it visits them all.
+            var ring = surviving == null ? new List<double[]>(points.Count) : new List<double[]>();
+            ring.Add(points[node]);
             while (node != target.B)
                 for (int slot = adjacentStart[node]; slot < adjacentStart[node + 1]; slot++)
                 {

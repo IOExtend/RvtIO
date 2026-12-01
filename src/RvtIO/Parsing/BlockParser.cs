@@ -45,7 +45,9 @@ internal static class BlockParser
         {
             foreach (var job in pending)
             {
-                var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+                var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
+                    keepSource: state.KeepBlockSources && !job.IsFamilyCut);
+                if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
                 if (geometry == null) unreadable?.Add(new(job.Chunk, job.Start, job.Size));
                 ApplyPendingGRep(state, job, geometry);
             }
@@ -60,7 +62,12 @@ internal static class BlockParser
             {
                 var job = pending[offset + index];
                 if (unreadable?.Contains(new GRepRange(job.Chunk, job.Start, job.Size)) != true)
-                    decoded[index] = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+                {
+                    var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
+                        keepSource: state.KeepBlockSources && !job.IsFamilyCut);
+                    if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
+                    decoded[index] = geometry;
+                }
             });
             for (int index = 0; index < count; index++)
             {
@@ -263,7 +270,7 @@ internal static class BlockParser
             if (TfBlockDeserializer.ExtractLevelElevation(
                 chunk, pos, dataSize, tfClassId) is double levelElevation)
                 np.DoubleFields["__levelElevation"] = levelElevation;
-            state.NativeParams[eid] = np;
+            state.NativeParams[eid] = np.Stored(state.NativeFieldLayouts);
         }
 
         // An image symbol's own block (class 0x089A) holds the pixel size of the image: two u32 at data+0x80.

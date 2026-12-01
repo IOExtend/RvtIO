@@ -165,6 +165,7 @@ public partial class RvtFileReader
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
         storage?.Apply(rvtInfo);
+        ElementBuilder.ReportUndrawnFacesBuiltAgain(state, diag);
         LastParsingState = state;
         progress?.Report(new("complete", 1, 1));
         return rvtInfo;
@@ -210,6 +211,9 @@ public partial class RvtFileReader
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
             PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
             ShareEqualVertices = _options.ShareEqualVertices,
+            KeepBlockSources = _options.UndrawnFacesOnDemand,
+            // Without the measures at the other detail levels nothing but the placements reads a block again.
+            UndrawnFaces = _options.UndrawnFacesOnDemand ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
             CollectBlockClassInventory = false,
             ElemTable = elemTable,
             ElementIds = ids,
@@ -772,6 +776,22 @@ public partial class RvtFileReader
                 state.Chunks, state.BasePointCoordinates, state.Records, writer));
         }
         var earlyLocation = releasePartitions ? ReadLocation(locationLog) : default;
+        if (diag != null)
+        {
+            int withFields = 0, compact = 0;
+            long fields = 0;
+            foreach (var native in state.NativeParams.Values)
+            {
+                if (native.Fields.Count == 0) continue;
+                withFields++;
+                fields += native.Fields.Count;
+                if (native.Fields.IsCompact) compact++;
+            }
+            diag.WriteLine($"Named fields of the stored records: {withFields} records, {fields} fields; "
+                + $"{compact} records share {state.NativeFieldLayouts.Count} key layouts, {withFields - compact} keep a dictionary");
+        }
+        // The blocks are all decoded and the streams their bytes lie in are still held.
+        if (state.UndrawnFaces != null) ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact);
         bool hasTypeSchema = false;
         if (releasePartitions)
         {
@@ -891,7 +911,7 @@ public partial class RvtFileReader
             foreach (var instance in g.Instances)
                 if (instance.SymbolElemId > 0) referencedSyms.Add((uint)instance.SymbolElemId);
         foreach (var kv in state.GrepBlocks)
-            if ((state.WideSchema == null || state.R22View) && (kv.Value.Faces.Count >= 4 || referencedSyms.Contains(kv.Key))
+            if ((state.WideSchema == null || state.R22View) && (kv.Value.FaceCount >= 4 || referencedSyms.Contains(kv.Key))
                 && !state.ElemTable.ContainsKey(kv.Key)
                 && !state.Records.ContainsKey(kv.Key))
                 state.BlockOnlyIds.Add(kv.Key);
@@ -926,6 +946,16 @@ public partial class RvtFileReader
         if (releasePartitions) state.ElemScanStrings = [];
         // The faces left to demand are built again from their own blocks alone: the state of the read is not held for them.
         state.PlacedFaces?.Detach(state);
+        if (state.UndrawnFaces is { } undrawn)
+        {
+            // Each element holds the bytes of its own block; those copied for an element that was not built go here.
+            undrawn.Blocks.Clear();
+            undrawn.NeverDrawn = null;
+            diag?.WriteLine($"Faces of elements that are never drawn left to demand: {undrawn.Left.Value} elements, {undrawn.LeftFaces.Value} faces; "
+                + $"blocks left to demand: {undrawn.BlocksLeft.Value}, of them as soon as decoded: {undrawn.BlocksLeftAtDecode.Value}; "
+                + $"geometries made for them and not taken: {undrawn.Prebuilt.Count}");
+            undrawn.Prebuilt.Clear();
+        }
         if (releaseReaderState)
         {
             // Only the construction of the elements above reads these maps of one entry per element.
@@ -1397,7 +1427,7 @@ public partial class RvtFileReader
                     var key = schema.Get(rootClass)!.Name + ": " + (list[0].Walk.Error ?? "no error, short of the payload end");
                     walkFailures[key] = walkFailures.GetValueOrDefault(key) + 1;
                 }
-                state.NativeParams[id] = np;
+                state.NativeParams[id] = np.Stored(state.NativeFieldLayouts);
                 state.NativeParamsFromRootClass.Add(id);
                 if (fields.R22Id(rootClass) is > 0 and <= ushort.MaxValue and int r22)
                 {
@@ -2644,7 +2674,7 @@ public partial class RvtFileReader
                     && TfBlockDeserializer.ExtractParams(data, start, size, classId) is { Count: > 0 } roomParams
                     && roomParams.Fields.TryGetValue("m_id", out int roomId) && (uint)roomId == owner)
                 {
-                    state.NativeParams[owner] = roomParams;
+                    state.NativeParams[owner] = roomParams.Stored(state.NativeFieldLayouts);
                     state.NativeParamsFromRootClass.Add(owner);
                 }
             }
@@ -2757,6 +2787,7 @@ public partial class RvtFileReader
                 continue;
             if (native == null) state.NativeParams.Add(owner, native = new());
             native.Fields[typeField] = typeId;
+            native.Stored(state.NativeFieldLayouts);
         }
     }
 
@@ -2961,7 +2992,7 @@ public partial class RvtFileReader
                     && (TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, start, size, classId) != typeId
                         || state.WalkedElementClassRoots.GetValueOrDefault((uint)typeId) is not { BlockCount: 1, ClassId: 1829 }))
                     continue;
-                state.NativeParams[owner] = parameters;
+                state.NativeParams[owner] = parameters.Stored(state.NativeFieldLayouts);
                 state.NativeParamsFromRootClass.Add(owner);
             }
         }
@@ -2982,6 +3013,8 @@ public partial class RvtFileReader
             // collected are decoded now, for the owners that do not wait.
             state.FamilyDocumentElements = FamilyDocumentElementsOf(state);
             notReferredTo.UnionWith(state.FamilyDocumentElements.Keys);
+            // The owners that are never drawn are known from here on, before a block of theirs is decoded.
+            if (state.UndrawnFaces is { LeaveBlocks: true }) ElementBuilder.LeaveBlocksAtDecode(state);
             foreach (var pass in state.CollectedGReps ?? [])
                 BlockParser.ApplyPendingGReps(state, pass, unreadable, owner => !notReferredTo.Contains(owner));
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements; {state.FamilyDocumentElements.Count} elements of family documents wait");
@@ -3150,12 +3183,14 @@ public partial class RvtFileReader
             foreach (int index in elementJobs)
             {
                 var job = jobs[index];
-                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources);
                 if (geometry == null)
                 {
                     failed[index] = true;
                     continue;
                 }
+                // the first block that decodes is the one its owner keeps
+                ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Segment, job.Start, job.Size, onlyBlock: true);
                 decoded[index] = geometry;
                 break;
             }
@@ -3176,7 +3211,7 @@ public partial class RvtFileReader
         GRepData? Decode((byte[] Segment, int Start, uint Size, uint Eid) job)
         {
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
-            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices);
+            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;

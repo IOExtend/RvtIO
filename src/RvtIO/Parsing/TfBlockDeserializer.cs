@@ -114,7 +114,7 @@ internal static partial class TfBlockDeserializer
 
         /// <summary>Named schema fields captured during the walk (interesting ElementId
         /// refs like m_masterSymbolId / m_scheduleOnlyLevelId and small enums).</summary>
-        public Dictionary<string, int> Fields { get; } = new();
+        public NativeFieldMap<int> Fields { get; } = new();
         private Dictionary<string, double>? _doubleFields;
         private Dictionary<string, string>? _stringFields;
         public Dictionary<string, double>? CapturedDoubleFields => _doubleFields;
@@ -126,6 +126,14 @@ internal static partial class TfBlockDeserializer
         public NativeRows<NamedParamRecord> NamedParams;
         public int Count => Doubles.Count + Ints.Count + Strings.Count + ElementIds.Count
             + Fields.Count + (_doubleFields?.Count ?? 0) + (_stringFields?.Count ?? 0);
+
+        /// <summary>The record is complete and is stored for the rest of the read, or was stored and has just been given a
+        /// field: its named fields give up their dictionary for a layout shared with the records of the same keys.</summary>
+        internal NativeParams Stored(NativeFieldLayouts layouts)
+        {
+            Fields.Compact(layouts);
+            return this;
+        }
     }
 
     /// <summary>One NamedParam of FamilyParams.m_params. Which of Value/ElemId/Int/Str is meaningful depends on the

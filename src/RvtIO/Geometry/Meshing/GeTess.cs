@@ -39,13 +39,13 @@ internal static class GeTess
             return v;
         }
 
-        public List<Vtx> Verts()
+        public int VertexCount()
         {
-            var list = new List<Vtx>();
-            if (Head is not { } h) return list;
+            if (Head is not { } h) return 0;
+            int n = 0;
             var v = h;
-            do { list.Add(v); v = v.Nxt; } while (v != h);
-            return list;
+            do { n++; v = v.Nxt; } while (v != h);
+            return n;
         }
 
         public (double X, double Y) Pt(Vtx v) => Pts[v.Idx];
@@ -75,30 +75,38 @@ internal static class GeTess
     private static double CalcMaxCoord(Contour c)
     {
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
-        foreach (var v in c.Verts())
+        if (c.Head is { } head)
         {
-            var p = c.Pt(v);
-            minX = Math.Min(minX, p.X); maxX = Math.Max(maxX, p.X); minY = Math.Min(minY, p.Y); maxY = Math.Max(maxY, p.Y);
+            var v = head;
+            do
+            {
+                var p = c.Pt(v);
+                minX = Math.Min(minX, p.X); maxX = Math.Max(maxX, p.X); minY = Math.Min(minY, p.Y); maxY = Math.Max(maxY, p.Y);
+                v = v.Nxt;
+            } while (v != head);
         }
         return Hypot(maxX - minX, maxY - minY);
     }
 
     private static double SquareTolerance(Contour c, double a2, bool flag)
     {
-        var vs = c.Verts();
+        var head = c.Head!; // callers check Head first; the snapshot threw on an empty contour
         double sx = 0, sy = 0, mx = 0, my = 0;
-        var p0 = c.Pt(vs[0]);
+        var p0 = c.Pt(head);
         double minx = Math.Abs(p0.X), miny = Math.Abs(p0.Y);
-        foreach (var v in vs)
+        int n = 0;
+        var v = head;
+        do
         {
             var p = c.Pt(v);
             double ax = Math.Abs(p.X), ay = Math.Abs(p.Y);
             sx += ax; sy += ay;
             minx = Math.Min(minx, ax); miny = Math.Min(miny, ay);
             mx = Math.Max(ax, mx); my = Math.Max(ay, my);
-        }
+            n++;
+            v = v.Nxt;
+        } while (v != head);
         double m = Math.Max(my, mx);
-        int n = vs.Count;
         if (flag)
         {
             double k = (my - miny + mx - minx) * n;
@@ -110,17 +118,19 @@ internal static class GeTess
 
     private static double AreaOf(Contour c, bool relative)
     {
-        var vs = c.Verts();
-        var first = c.Pt(vs[0]);
+        var head = c.Head!; // callers check Head first; the snapshot threw on an empty contour
+        var first = c.Pt(head);
         double x0 = relative ? first.X : 0.0, y0 = relative ? first.Y : 0.0;
         double s = 0.0;
         var p = first;
-        for (int k = 0; k < vs.Count; k++)
+        var v = head;
+        do
         {
-            var q = c.Pt(vs[(k + 1) % vs.Count]);
+            var q = c.Pt(v.Nxt);
             s += (p.Y - y0) * (q.X - x0) - (q.Y - y0) * (p.X - x0);
             p = q;
-        }
+            v = v.Nxt;
+        } while (v != head);
         return s * 0.5;
     }
 
@@ -239,20 +249,24 @@ internal static class GeTess
         var output = new List<(Vtx V, double T)>();
         for (Contour? c = chain; c != null; c = c.Next)
         {
-            if (c.Head != null)
+            if (c.Head is { } head)
             {
-                foreach (var v1 in c.Verts())
+                var v1 = head;
+                do
                 {
                     var v2 = v1.Nxt;
-                    if (v1.Idx == skipA || v2.Idx == skipA || v1.Idx == skipB || v2.Idx == skipB) continue;
-                    var cc = P(v1); var dd = P(v2);
-                    if ((minx - tol <= cc.X || minx - tol <= dd.X) && (cc.X <= tol + maxx || dd.X <= tol + maxx)
-                        && (miny - tol <= cc.Y || miny - tol <= dd.Y) && (cc.Y <= tol + maxy || dd.Y <= tol + maxy))
+                    if (!(v1.Idx == skipA || v2.Idx == skipA || v1.Idx == skipB || v2.Idx == skipB))
                     {
-                        var (hit, t) = SegHit(a, b, lenSq, cc, dd, tolSq);
-                        if (hit) output.Add((v1, t));
+                        var cc = P(v1); var dd = P(v2);
+                        if ((minx - tol <= cc.X || minx - tol <= dd.X) && (cc.X <= tol + maxx || dd.X <= tol + maxx)
+                            && (miny - tol <= cc.Y || miny - tol <= dd.Y) && (cc.Y <= tol + maxy || dd.Y <= tol + maxy))
+                        {
+                            var (hit, t) = SegHit(a, b, lenSq, cc, dd, tolSq);
+                            if (hit) output.Add((v1, t));
+                        }
                     }
-                }
+                    v1 = v2;
+                } while (v1 != head);
             }
             if (!allContours) break;
         }
@@ -322,7 +336,9 @@ internal static class GeTess
 
     private static void Relabel(Contour c)
     {
-        foreach (var v in c.Verts()) v.C = c;
+        if (c.Head is not { } head) return;
+        var v = head;
+        do { v.C = c; v = v.Nxt; } while (v != head);
     }
 
     private static void ConcatContours(Contour self, Vtx a2, Contour other, Vtx a4)
@@ -573,8 +589,14 @@ internal static class GeTess
         for (var c = root; c != null; c = c.Next)
         {
             if ((c.Flag & flagMask) != 0) ok = false;
-            var vs = c.Verts();
-            if (vs.Count >= 3) pieces.Add(vs.Select(v => v.Idx).ToArray());
+            int count = c.VertexCount();
+            if (count >= 3)
+            {
+                var piece = new int[count];
+                var v = c.Head!;
+                for (int i = 0; i < count; i++, v = v.Nxt) piece[i] = v.Idx;
+                pieces.Add(piece);
+            }
         }
         return pieces;
     }

@@ -55,6 +55,30 @@ public class DerivedInstanceParamsTests
     private static Parameter P(int id, StorageType storage, object value) => BipHelpers.MakeBipParam(id, id.ToString(), storage, value);
     private static object? Value(Element e, int id) => e.Parameters.FirstOrDefault(p => p.Id == id)?.Value;
 
+    /// <summary>Each of the three estimates is added when the element has no parameter of that id, whatever the other two are.</summary>
+    [Fact]
+    public void BoundingBoxEstimatesAreAddedForEachDimensionTheElementLacks()
+    {
+        // width is the longer horizontal side, height the vertical one, thickness the shorter horizontal side
+        (int Id, double Value)[] estimates = [(-1001301, 3.0), (-1001300, 1.0), (-1001302, 2.0)];
+        for (int present = 0; present < 8; present++)
+        {
+            var element = new Element { Id = 1, Category = "Generic Models", BoundingBox = [0, 0, 0, 3, 2, 1] };
+            element.Parameters.Add(P(-1001361, StorageType.Double, 0.5));
+            for (int k = 0; k < 3; k++)
+                if ((present & 1 << k) != 0) element.Parameters.Add(P(estimates[k].Id, StorageType.Double, 9.0));
+            int[] before = [.. element.Parameters.Select(p => p.Id)];
+
+            ElementBuilder.AddBboxDimensionsIfMissing(element, new ParsingState());
+
+            int[] added = [.. Enumerable.Range(0, 3).Where(k => (present & 1 << k) == 0).Select(k => estimates[k].Id)];
+            Assert.Equal(before.Concat(added), element.Parameters.Select(p => p.Id));
+            for (int k = 0; k < 3; k++)
+                Assert.Equal((present & 1 << k) != 0 ? 9.0 : estimates[k].Value, Value(element, estimates[k].Id));
+            Assert.Equal(added.Length == 0 ? null : added.ToHashSet(), element.BoundingBoxDimensionParamIds);
+        }
+    }
+
     [Fact]
     public void TypeVotesCountEachOwnerOnceAndKeepTheFirstReferenceOnATie()
     {

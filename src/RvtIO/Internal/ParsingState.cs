@@ -17,8 +17,52 @@ internal class ParsingState : JsonReadFacts
     /// reads with different options, even at the same time, do not affect each other.</summary>
     internal bool SeparateFacesWithDistinctOpenings { get; init; }
 
+    /// <summary>The key layouts that the named fields of the stored records share (see <see cref="Parsing.NativeFieldMap{TValue}"/>).</summary>
+    internal Parsing.NativeFieldLayouts NativeFieldLayouts { get; } = new();
+
     /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
     internal bool ShareEqualVertices { get; init; }
+
+    /// <summary>Set with <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>: a decoded block remembers where its bytes lie until
+    /// <see cref="UndrawnFaces"/> is chosen.</summary>
+    internal bool KeepBlockSources { get; init; }
+
+    /// <summary>With <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>, once the blocks are decoded: the bytes of the blocks
+    /// whose owner gives up its faces when it is built (ElementBuilder.ChooseUndrawnFaces).</summary>
+    internal UndrawnFaceSource? UndrawnFaces { get; set; }
+
+    internal sealed class UndrawnFaceSource
+    {
+        internal readonly Dictionary<uint, (byte[] Bytes, uint Size, GRepData Block)> Blocks = new();
+        /// <summary>The owners that are never drawn (ElementBuilder.OwnersNeverDrawn), from the choice until the elements are
+        /// built: such an element gives up the faces of the symbols it places also where they were clipped to its box.</summary>
+        internal HashSet<uint>? NeverDrawn;
+        /// <summary>The reader takes no measures at the other detail levels: a block may give up its faces itself.</summary>
+        internal bool LeaveBlocks { get; init; }
+        /// <summary>The geometry of the owners whose block gave up its faces as soon as it was chosen: built from the faces
+        /// before they went, and left to demand itself. The build of the element takes it from here.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, (RvtIO.Model.GeometryData Geometry, GRepData Block)> Prebuilt = new();
+        /// <summary>The elements that gave up their faces, the faces they gave up, the times such faces were built again, the
+        /// blocks that gave up their faces and the times such a block was decoded again.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> Left = new(), Rebuilt = new(), BlocksLeft = new(), BlocksDecodedAgain = new();
+        internal readonly System.Runtime.CompilerServices.StrongBox<long> LeftFaces = new();
+
+        /// <summary>Set when the blocks of the owners that wait are about to be decoded: a large block of such an owner gives up
+        /// its faces in the thread that decoded it (ElementBuilder.LeaveBlockAtDecode), so that the largest blocks of a model
+        /// are not all held until the last one is decoded. The owners that wait are never drawn (the content of the documents
+        /// of loaded families and the records outside the element table, which is exact), and a block of theirs is decoded
+        /// only after the blocks that led to it are stored, so the placements that read it are mostly known.</summary>
+        internal DecodeLeave? AtDecode;
+
+        /// <param name="Collected">How many blocks the scan collected for each owner: a block that is the only one of its
+        /// owner is the block the owner keeps.</param>
+        /// <param name="MinFaces">A block of fewer faces waits for the choice made when all blocks are decoded.</param>
+        /// <param name="BytesPerFace">See ElementBuilder.UndrawnBlockBytesPerFace.</param>
+        internal sealed record DecodeLeave(Dictionary<uint, int> Collected, int MinFaces, int BytesPerFace);
+
+        /// <summary>The blocks that gave up their faces in the thread that decoded them.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> BlocksLeftAtDecode = new();
+    }
 
     /// <summary>Set with <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: what the faces left to demand are built from again.</summary>
     internal PlacedFaceSource? PlacedFaces
@@ -36,6 +80,8 @@ internal class ParsingState : JsonReadFacts
     {
         internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> Blocks = new();
         internal volatile ParsingState State = null!;
+        /// <summary>The elements that gave up placed faces clipped to their box, and the times placed faces were built again.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> LeftClipped = new(), Rebuilt = new();
 
         /// <summary>From here on the faces are built from a state that holds their blocks alone: <paramref name="read"/> is not held.</summary>
         internal void Detach(ParsingState read) => State = new ParsingState

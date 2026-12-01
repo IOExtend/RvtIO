@@ -12,8 +12,8 @@ public class GRepParserV2Tests
     {
         var face = new GRepFace();
         var made = typeof(GRepFace).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
-            .Where(field => field.Name is "_origin" or "_xVector" or "_yVector" or "_innerLoops").ToList();
-        Assert.Equal(4, made.Count);
+            .Where(field => field.Name is "_origin" or "_xVector" or "_rare").ToList();
+        Assert.Equal(3, made.Count);
         Assert.All(made, field => Assert.Null(field.GetValue(face)));
 
         Assert.Equal(new double[3], face.Origin);
@@ -807,6 +807,31 @@ public class GRepParserV2Tests
 
         Assert.True(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5]));
         Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4]));
+
+        // an index that is no face makes the shell open, wherever it stands
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5, 6]));
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [-1, 0, 1, 2, 3, 4, 5]));
+        // a face with no ring adds no edge
+        faces.Add(new GRepFace());
+        Assert.True(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5, 6]));
+        // a ring of two points makes the shell open
+        faces.Add(new GRepFace { Vertices = [p[0], p[1], p[2]], InnerVertices = [[p[4], p[5]]] });
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5, 7]));
+    }
+
+    [Fact]
+    public void ExactClosedShell_CountsTheEdgesOfTheHoles()
+    {
+        double[] a = [0, 0, 0], b = [4, 0, 0], c = [4, 4, 0], d = [0, 4, 0], e = [1, 1, 0], f = [2, 1, 0], g = [1, 2, 0];
+        var faces = new List<GRepFace>
+        {
+            new() { Vertices = [a, b, c, d], InnerVertices = [[e, g, f]] },
+            new() { Vertices = [d, c, b, a], InnerVertices = [[f, g, e]] },
+            new() { Vertices = [d, c, b, a] },
+        };
+
+        Assert.True(GRepParserV2.IsExactClosedShell(faces, [0, 1]));
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 2]));
     }
 
     [Fact]
