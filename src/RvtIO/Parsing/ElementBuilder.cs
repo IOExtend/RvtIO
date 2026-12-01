@@ -893,9 +893,10 @@ internal static partial class ElementBuilder
                 SourceFace = face.SourceFace, GeometryNode = face.GeometryNode,
                 Normal = face.XVector, CurvedSurface = face.CurvedSurface,
             }).ToList(),
-            MeshNodes = grep.MeshNodes,
+            // Copies: what is placed into this geometry is appended to these two lists, and others read the block as decoded.
+            MeshNodes = grep.MeshNodes?.ToList(),
             UntriangulatedFaces = grep.UntriangulatedFaces,
-            NodeMeasures = grep.NodeMeasures,
+            NodeMeasures = grep.NodeMeasures?.ToList(),
             Transform = grep.Transform,
             Instances = includeEdgesAndInstances && grep.Instances.Count > 0
                 ? grep.Instances.Select(instance => new GeoInstance
