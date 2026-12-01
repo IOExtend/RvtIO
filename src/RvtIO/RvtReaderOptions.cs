@@ -52,7 +52,8 @@ public class RvtReaderOptions
     /// into that layout. A file that is read by its own class schema without the rewrite keeps its streams as without the option,
     /// and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them. With the option the reader also
     /// drops, for a file of any layout, the geometry blocks it decoded and its per-element tables as soon as the elements hold
-    /// what was read from them. Off by default.</summary>
+    /// what was read from them. Where <see cref="ProjectElementsOnly"/> leaves records unbuilt, it drops what it holds for
+    /// them as well. Off by default.</summary>
     public bool ReleasePartitions { get; set; }
 
     /// <summary>Build only the elements of the project: those of its element table that are no content of the document of a
@@ -88,6 +89,13 @@ public class RvtReaderOptions
     /// placement, as a scene does, never reads them, and on a model of many instances they are most of the faces in memory.
     /// A consumer that reads the faces of every element pays for building them twice. Off by default.</summary>
     public bool PlacedFacesOnDemand { get; set; }
+
+    /// <summary>The faces a surface is tessellated into repeat the corners of their neighbours, and each face holds its corners
+    /// as arrays of its own. With the option the vertices of one geometry block that are equal bit for bit are one array, which
+    /// the faces share: the coordinates, the faces and their vertex lists are the same, and on a model of pipes many of the
+    /// vertex arrays are not kept twice. For a consumer that only reads the geometry, as a scene does: writing into a vertex
+    /// of one face in place then moves it in every face that shares it. Off by default.</summary>
+    public bool ShareEqualVertices { get; set; }
 
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }

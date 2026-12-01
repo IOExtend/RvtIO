@@ -23,6 +23,20 @@ public class NonVisibleQuantityGeometryTests
         Assert.Equal(1, reads);
     }
 
+    [Fact]
+    public void QuantityView_KeepsTheBytesOfItsBlockAndNothingElseOfTheParse()
+    {
+        var source = new byte[32];
+        var factory = GRepParserV2.CoarseQuantityFactory(source, 16, nativeWallBody: false);
+
+        // What the deferred decode holds lives as long as the block: the parse context or the partition must not be among it.
+        var held = factory.Target!.GetType().GetFields().Select(field => field.GetValue(factory.Target)).ToList();
+        Assert.Equal(3, held.Count);
+        Assert.Contains(held, value => ReferenceEquals(value, source));
+        Assert.Contains(held, value => value is uint and 16);
+        Assert.Contains(held, value => value is false);
+    }
+
     private static GRepFace Quad(double z) => new()
     {
         Vertices = [[0, 0, z], [1, 0, z], [1, 1, z], [0, 1, z]],

@@ -58,6 +58,83 @@ public partial class RvtFileReader
         return leftOut;
     }
 
+    /// <summary>Drops from the tables of the read what belongs to <paramref name="leftOut"/>, the records that were not built,
+    /// once the elements are there: on a project with many loaded families that is most of every table. For a caller that
+    /// does not keep the state of the read. The records themselves go for every id of <paramref name="leftOut"/>; the header
+    /// outline goes unless the id is one of the element table or of the workset table; the header categories and design
+    /// options go for every id, built or not, because only the creation of an element reads them. Of the parsed parameters
+    /// (<c>NativeParams</c>) what a later pass can still ask for under an id of
+    /// <paramref name="leftOut"/> stays:
+    /// <list type="bullet">
+    /// <item>an id of the element table or of the workset table: the read ends by making an empty element for each of them
+    /// that has none, and the system and connector passes read its parsed parameters;</item>
+    /// <item>a record that names the group instance it defines: the template ids are gathered from every record;</item>
+    /// <item>the definition of a family parameter: an element names it by the id of the parameter, which no reference follows;</item>
+    /// <item>id 0 and an id above the positive integers: a pass can ask for an id it did not find;</item>
+    /// <item>every id that is held by a record that stays, or by what no reach followed: an id of the two tables (the element
+    /// made for it at the end was never a source of the reach), an element whose id is not positive, a definition that is a
+    /// geometry block alone.</item>
+    /// </list>
+    /// Returns the number of records whose parsed parameters were dropped.</summary>
+    internal static int ReleaseRecordsLeftOut(ParsingState state, HashSet<uint> leftOut, IReadOnlyList<Element> elements)
+    {
+        bool OfATable(uint id) => state.ElemTable.ContainsKey(id) || state.ElemWorksets.ContainsKey(id);
+
+        // After the build only the record of a built element is read.
+        foreach (uint id in leftOut)
+        {
+            state.Records.Remove(id);
+            if (!OfATable(id)) state.HeaderBoundingBoxes.Remove(id);
+        }
+        state.Records.TrimExcess();
+        state.HeaderBoundingBoxes.TrimExcess();
+        // Only the creation of an element reads these two.
+        state.HeaderCategories.Clear();
+        state.HeaderCategories.TrimExcess();
+        state.HeaderDesignOptions.Clear();
+        state.HeaderDesignOptions.TrimExcess();
+        state.RecordsNotReferredTo = null;
+
+        var stays = new HashSet<uint>();
+        var pending = new Queue<uint>();
+        foreach (uint id in leftOut)
+            if (id == 0 || id > int.MaxValue || OfATable(id)
+                || state.NativeParams.TryGetValue(id, out var native)
+                    && (native.Fields.ContainsKey("1333:m_definingGroupInstId") || native.Fields.ContainsKey("2870:m_pParamDef.class")))
+            {
+                stays.Add(id);
+                pending.Enqueue(id);
+            }
+        // An id of the two tables that got no element gets an empty one at the end, whether it is among the records left out
+        // or not; for one that has an element this follows what the reach already built.
+        foreach (uint id in state.ElemTable.Keys) Follow(id);
+        foreach (uint id in state.ElemWorksets.Keys) Follow(id);
+        foreach (var element in elements)
+            if (element.Id <= 0) Follow((uint)element.Id);
+        foreach (uint blockOnly in state.BlockOnlyIds) Follow(blockOnly);
+        while (pending.Count > 0) Follow(pending.Dequeue());
+
+        var dropped = leftOut.Where(id => !stays.Contains(id) && state.NativeParams.ContainsKey(id)).ToList();
+        // A pass returns early on an empty table, so the table is left alone when every record of it would go.
+        if (dropped.Count == 0 || dropped.Count == state.NativeParams.Count) return 0;
+        foreach (uint id in dropped) state.NativeParams.Remove(id);
+        state.NativeParams.TrimExcess();
+        return dropped.Count;
+
+        void Follow(uint owner)
+        {
+            if (!state.NativeParams.TryGetValue(owner, out var native)) return;
+            foreach (var (_, id) in native.ElementIds) Stay(id);
+            foreach (var (_, value) in native.Ints) Stay(value);
+            foreach (int value in native.Fields.Values) Stay(value);
+        }
+
+        void Stay(int id)
+        {
+            if (id > 0 && leftOut.Contains((uint)id) && stays.Add((uint)id)) pending.Enqueue((uint)id);
+        }
+    }
+
     /// <summary>Adds to <paramref name="reached"/> the ids outside the elements of the project (outside the element table, or
     /// in it as content of a family document) that <paramref name="elements"/> refer to:
     /// the type of an element, the ids among its references and integer parameters, the ids its own records name (type, symbol,

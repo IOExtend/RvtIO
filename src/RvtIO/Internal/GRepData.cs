@@ -118,14 +118,26 @@ internal record GRepInstance
 internal record GRepFace
 {
     /// <summary>GFace.m_renderStyleId: the material element of the face; absent when not read.</summary>
-    public int? RenderStyleId { get; init; }
+    public int? RenderStyleId { get; set; }
 
     public double[] Envelope { get; set; } = Array.Empty<double>();
     public bool Orient { get; set; }
-    public double[] Origin { get; set; } = new double[3];
-    public double[] XVector { get; set; } = new double[3];
-    public double[] YVector { get; set; } = new double[3];
-    public List<double[]> InnerLoops { get; set; } = new();
+
+    // Faces are the most numerous objects of a read. The schema-driven decoder gives a face its origin and its normal and
+    // never fills the Y vector and the inner loops, so a default made with the face would be dropped for the first two and
+    // kept unread for the other two: each default is made when it is first read.
+    public double[] Origin { get => _origin ?? Made(ref _origin, new double[3]); set => _origin = value; }
+    public double[] XVector { get => _xVector ?? Made(ref _xVector, new double[3]); set => _xVector = value; }
+    public double[] YVector { get => _yVector ?? Made(ref _yVector, new double[3]); set => _yVector = value; }
+    public List<double[]> InnerLoops { get => _innerLoops ?? Made(ref _innerLoops, new()); set => _innerLoops = value; }
+    private double[]? _origin, _xVector, _yVector;
+    private List<double[]>? _innerLoops;
+
+    /// <summary>The origin the face was given; null while it has none, where <see cref="Origin"/> would make the default.</summary>
+    internal double[]? OriginIfSet => _origin;
+
+    // The faces of a symbol are read by the elements built in parallel: all of them get the one default.
+    private static T Made<T>(ref T? field, T made) where T : class => Interlocked.CompareExchange(ref field, made, null) ?? made;
 
     /// <summary>Explicit polygon vertices [x,y,z] (feet) from the schema-driven decoder
     /// (GRepParserV2) - real tessellated boundary, not an envelope. When set, downstream
@@ -154,16 +166,16 @@ internal record GRepFace
     public double AnalyticCylinderRadius { get; set; }
 
     /// <summary>Bounds of the authored Edge samples evaluated on each Edge's first active Face.</summary>
-    public double[]? MeshEdgeBounds { get; init; }
-    public double[]? MeshPlaneEnvelopeCorners { get; init; }
+    public double[]? MeshEdgeBounds { get; set; }
+    public double[]? MeshPlaneEnvelopeCorners { get; set; }
 
     /// <summary>The circular Edges (cylinder meets this plane square to its axis) on the boundary of a planar face, with the
     /// stored parameter span a profile arc is sampled over.</summary>
-    public IReadOnlyList<Arc>? MeshArcs { get; init; }
+    public IReadOnlyList<Arc>? MeshArcs { get; set; }
 
     /// <summary>The area of the serialized planar Face (RvtIO.Geometry.Meshing.FaceArea), the same for every
     /// region of the Face; set only for a Face with a curved Edge, whose quadrature differs from the polygon area.</summary>
-    public double? QuadratureArea { get; init; }
+    public double? QuadratureArea { get; set; }
 
     /// <summary>True for a tessellated patch of a non-planar surface (cylinder, cone, revolution, ruled, Hermite).</summary>
     public bool CurvedSurface { get; init; }
@@ -183,23 +195,23 @@ internal record GRepFace
     public double[]? PlaneY { get; init; }
 
     /// <summary>Handle of the serialized Face this region came from; one Face can own several coplanar regions.</summary>
-    public uint SourceFace { get; init; }
+    public uint SourceFace { get; set; }
 
     /// <summary>The Geometry node that owns the Face (queue index + 1 of the nearest Geometry ancestor in the
     /// serialized graph; 0 when not known). Each Geometry node is exported as one solid.</summary>
-    public int GeometryNode { get; init; }
+    public int GeometryNode { get; set; }
 
     /// <summary>Where the Geometry node that owns the Face stands in the depth-first walk of the nodes (0 when not known).</summary>
-    public long NodeOrder { get; init; }
+    public long NodeOrder { get; set; }
 
     /// <summary>The graphics style (GStyleElem id) in the GInfo of the Geometry node that owns the Face; -1 for none.</summary>
-    public int GeometryStyle { get; init; } = -1;
+    public int GeometryStyle { get; set; } = -1;
 
     /// <summary>GInfo flags of the serialized Face (null when not read).</summary>
-    public uint? GInfoFlags { get; init; }
+    public uint? GInfoFlags { get; set; }
 
     /// <summary>Face tag used by the owning element's geometry history.</summary>
-    public int? GInfoTag { get; init; }
+    public int? GInfoTag { get; set; }
 }
 
 /// <summary>A circular Edge as the file stores it: the circle (centre, unit X and Y, radius, in feet) and the parameters of its two

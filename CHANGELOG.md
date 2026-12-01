@@ -52,11 +52,17 @@ API between minor releases.
   same faces, when it is first read. The element, its parameters and its bounding box are the same. A consumer that draws
   an instance from its symbol and its placement never reads those faces; one that reads the faces of every element builds
   them twice.
+- `RvtReaderOptions.ShareEqualVertices` (off by default). The vertices of one geometry block that are equal bit for bit are
+  one array, which its faces share, instead of an array for every corner of every face. The coordinates, the faces and
+  their vertex lists are the same. For a consumer that only reads the geometry: writing into a vertex of one face in place
+  then moves it in every face that shares it.
 
 ### Changed
 
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.PlacedFacesOnDemand`: a scene draws
   an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ShareEqualVertices`: a scene reads
+  the vertices and writes none. The scene is unchanged and is read with less memory.
 - The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
   pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
 - With `RvtReaderOptions.ResolveCurrentCopies` (the default), after the stale copies of the records of a framed partition
@@ -72,6 +78,16 @@ API between minor releases.
 - With `RvtReaderOptions.ReleasePartitions` the reader also drops the geometry blocks it decoded and its per-element tables
   as soon as the elements hold what was read from them, instead of at the end of the read. The model is the same. The
   cache of placed family symbols now ends with the last pass that places symbols, in every read.
+- With `RvtReaderOptions.ProjectElementsOnly` and `RvtReaderOptions.ReleasePartitions` together, once the elements are built
+  the reader drops what it holds for the records that were not built: their records, their header outlines and their parsed
+  parameters, and the header categories and design options of every record, which only the creation of an element reads.
+  Of the parsed parameters, what a later pass can still ask for under such an id stays: those of an id of the element table,
+  of the definition of a family parameter, of a record that names the group instance it defines, and of what these hold.
+  The model is the same.
+- A geometry block whose measures are decoded on demand keeps the bytes of the block for that and no longer the whole state
+  of its decoding with the decompressed partition it was read from. A face of a block is completed in place instead of
+  being copied, and gets the arrays the schema-driven decoder never fills only when they are read. The model is the same
+  and is read with less memory.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
   the peak memory and the time of reading a scene of a Revit 2022 file. Apart from three things that can differ for such a
   file, the elements, instances, geometries, property sets and levels of the scene are the same. A material can get the

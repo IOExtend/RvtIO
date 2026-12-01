@@ -1106,6 +1106,7 @@ public static partial class RvtRevisionDiffer
             ProjectElementsOnly = source.ProjectElementsOnly,
             DetailLevelQuantities = source.DetailLevelQuantities,
             PlacedFacesOnDemand = source.PlacedFacesOnDemand,
+            ShareEqualVertices = source.ShareEqualVertices,
             Diagnostics = diag,
             Progress = source.Progress,
             DiagnosticOutput = source.DiagnosticOutput,

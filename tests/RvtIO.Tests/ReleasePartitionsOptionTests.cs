@@ -78,6 +78,60 @@ public class ReleasePartitionsOptionTests
         Assert.Equal(Describe(kept), Describe(released));
     }
 
+    /// <summary>With the project alone built, the release also drops the state of the records that were not built, before the
+    /// finalization: every element must come out of it the same, with every value the passes give it.</summary>
+    [SkippableFact]
+    public void Test2022_ProjectAlone_EveryValueOfEveryElementIsTheSameWithTheOption()
+    {
+        string path = TestFiles.Find("Test_2022.rvt");
+        var keeping = new RvtFileReader(new RvtReaderOptions { ProjectElementsOnly = true });
+        var kept = keeping.Read(path);
+        // without a diagnostic writer, as a scene read runs
+        var releasing = new RvtFileReader(new RvtReaderOptions { ProjectElementsOnly = true, ReleasePartitions = true });
+        var released = releasing.Read(path);
+
+        // the release took effect
+        Assert.True(releasing.LastParsingState!.NativeParams.Count < keeping.LastParsingState!.NativeParams.Count);
+        Assert.True(releasing.LastParsingState.Records.Count < keeping.LastParsingState.Records.Count);
+        Assert.NotEmpty(keeping.LastParsingState.HeaderCategories);
+        Assert.Empty(releasing.LastParsingState.HeaderCategories);
+        Assert.NotNull(keeping.LastParsingState.RecordsNotReferredTo);
+        Assert.Null(releasing.LastParsingState.RecordsNotReferredTo);
+        Assert.Equal(Describe(kept), Describe(released));
+        Assert.Equal(kept.Elements.Select(Values), released.Elements.Select(Values));
+        // the comparison reads the values the finalization takes from the parsed parameters
+        Assert.Contains(kept.Elements, element => Values(element).Contains("NativeRecordClass="));
+
+        // The Compact JSON export and the command line tool read the state after the read: their read keeps all of it.
+        var exporting = new RvtFileReader(new RvtReaderOptions { ProjectElementsOnly = true, ReleasePartitions = true }) { ReleaseExportPartitions = true };
+        exporting.Read(path);
+        Assert.Equal(keeping.LastParsingState.NativeParams.Count, exporting.LastParsingState!.NativeParams.Count);
+        Assert.Equal(keeping.LastParsingState.Records.Count, exporting.LastParsingState.Records.Count);
+        Assert.NotEmpty(exporting.LastParsingState.HeaderCategories);
+    }
+
+    // Every property of an element that holds a plain value or a list of them, the internal ones as well.
+    private static string Values(Element element) => string.Join('|', typeof(Element)
+        .GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+        .Where(property => property.GetIndexParameters().Length == 0 && IsPlain(property.PropertyType))
+        .OrderBy(property => property.Name, StringComparer.Ordinal)
+        .Select(property => property.GetValue(element) switch
+        {
+            null => "",
+            string text => $"{property.Name}={text}",
+            System.Collections.IEnumerable items => $"{property.Name}=[{string.Join(',', items.Cast<object?>())}]",
+            var value => $"{property.Name}={value}",
+        }));
+
+    private static bool IsPlain(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        if (type.IsPrimitive || type.IsEnum || type == typeof(string)) return true;
+        var item = type.IsArray ? type.GetElementType()
+            : type.IsGenericType && type.GetGenericArguments() is [var argument] && typeof(System.Collections.IEnumerable).IsAssignableFrom(type) ? argument : null;
+        return item != null && (item.IsPrimitive || item.IsEnum || item == typeof(string));
+    }
+
     [Fact]
     public void ElementsParametersGeometryAndLocationAreTheSameWithTheOption()
     {
@@ -245,7 +299,7 @@ public class ReleasePartitionsOptionTests
             // what the reader takes from the decoded geometry blocks besides the geometry of the element
             element.CoarseSurfaceArea, element.MediumSolidTotals, element.FamilyCutGeometry?.Faces.Count, element.OwnPrimaryPlanarBody?.Faces.Count,
             string.Join(';', element.Parameters.Select(parameter =>
-                $"{parameter.Id}={parameter.Value}:{parameter.HasNoRevitValue}:{parameter.HasResolvedZeroElementId}")))),
+                $"{parameter.Id}={parameter.Value}:{parameter.HasNoRevitValue}:{parameter.HasResolvedZeroElementId}:{parameter.DefinitionName}:{parameter.StorageType}")))),
     ];
 
     private static string Numbers(double[]? values) => values == null ? "-" : string.Join(',', values);

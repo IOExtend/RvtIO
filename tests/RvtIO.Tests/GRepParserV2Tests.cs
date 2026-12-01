@@ -7,6 +7,77 @@ namespace RvtIO.Tests;
 
 public class GRepParserV2Tests
 {
+    [Fact]
+    public void AFaceOfABlock_MakesItsDefaultsWhenFirstRead_AndKeepsThem()
+    {
+        var face = new GRepFace();
+        var made = typeof(GRepFace).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Where(field => field.Name is "_origin" or "_xVector" or "_yVector" or "_innerLoops").ToList();
+        Assert.Equal(4, made.Count);
+        Assert.All(made, field => Assert.Null(field.GetValue(face)));
+
+        Assert.Equal(new double[3], face.Origin);
+        Assert.Equal(new double[3], face.XVector);
+        Assert.Equal(new double[3], face.YVector);
+        Assert.Empty(face.InnerLoops);
+        Assert.Same(face.Origin, face.Origin);
+        Assert.Same(face.XVector, face.XVector);
+        Assert.Same(face.YVector, face.YVector);
+        face.InnerLoops.Add([0, 0, 1, 1]);
+        Assert.Single(face.InnerLoops);
+
+        double[] origin = [1, 2, 3], normal = [0, 0, 1], y = [0, 1, 0];
+        List<double[]> loops = [[0, 0, 1, 1]];
+        var set = new GRepFace { Origin = origin, XVector = normal, YVector = y, InnerLoops = loops };
+        Assert.Same(origin, set.Origin);
+        Assert.Same(normal, set.XVector);
+        Assert.Same(y, set.YVector);
+        Assert.Same(loops, set.InnerLoops);
+    }
+
+    /// <summary>The elements built in parallel read the faces of one symbol: whoever reads a default first, all get that one.</summary>
+    [Fact]
+    public void AFaceOfABlock_GivesEveryReaderTheSameDefaults()
+    {
+        const int Readers = 4, Rounds = 5000;
+        var faces = Enumerable.Range(0, Rounds).Select(_ => new GRepFace()).ToArray();
+        var seen = Enumerable.Range(0, Readers).Select(_ => new object[Rounds][]).ToArray();
+        using var barrier = new Barrier(Readers);
+        var threads = Enumerable.Range(0, Readers).Select(reader => new Thread(() =>
+        {
+            for (int round = 0; round < Rounds; round++)
+            {
+                barrier.SignalAndWait();
+                var face = faces[round];
+                seen[reader][round] = [face.Origin, face.XVector, face.YVector, face.InnerLoops];
+            }
+        })).ToList();
+        threads.ForEach(thread => thread.Start());
+        threads.ForEach(thread => thread.Join());
+
+        for (int round = 0; round < Rounds; round++)
+            for (int reader = 1; reader < Readers; reader++)
+                for (int member = 0; member < 4; member++)
+                    Assert.Same(seen[0][round][member], seen[reader][round][member]);
+    }
+
+    /// <summary>A face added to a block carries the handle, the flags and the tag of its serialized Face, and every entry of
+    /// the list is a face of its own: the decoder completes the face it is given, it does not copy it.</summary>
+    [Fact]
+    public void FacesOfABlock_CarryTheHandleAndTheGInfoOfTheirSerializedFace_EachAFaceOfItsOwn()
+    {
+        var parsed = ParseCutCylinderBesideMappedInstance();
+
+        Assert.NotEmpty(parsed.Faces);
+        Assert.Equal(parsed.Faces.Count, parsed.Faces.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.All(parsed.Faces, face =>
+        {
+            Assert.InRange(face.SourceFace, 10u, 14u);
+            Assert.Equal(face.SourceFace == 13 ? 0x00008204u : 0x00088204u, face.GInfoFlags);
+            Assert.Equal(0, face.GInfoTag);
+        });
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
