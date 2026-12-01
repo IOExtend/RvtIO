@@ -49,6 +49,8 @@ internal static partial class TfBlockDeserializer
         internal List<PlanNoteLeader>? PlanNoteLeaders { get; set; }
         internal HashSet<int>? ViewHiddenElements { get; set; }
         internal HashSet<int>? ViewHiddenCategories { get; set; }
+        internal List<(int, int)>? ViewDesignOptions { get; set; }
+        internal int[]? PhaseStatusPresentation { get; set; }
         internal ViewModelBounds? ModelClipBox { get; set; }
         internal double[]? SunStudyOutline { get; set; }
         internal List<SiteContour>? SiteContours { get; set; }
@@ -356,6 +358,8 @@ internal static partial class TfBlockDeserializer
         "3878:m_idAnnotation", "3878:m_sunPathSize", "3878:m_startDateTime", "3878:m_endDateTime",
         "3878:m_activeFrame", "3878:m_eSunStudyTimeInterval", "3878:m_sunriseToSunset",
         "108:m_bCustomScaleName", "108:m_strCustomScaleName",
+        // The far clipping of a view (ElementBuilder.ApplyViewCrops).
+        "108:m_backClipping",
         "3475:m_symbolId", "3475:m_bLeader", "3475:m_bLeaderIsStraight",
         "3475:m_leaderAnchor@0", "3475:m_leaderAnchor@1",
         "3475:m_tagOffset@0", "3475:m_tagOffset@1",
@@ -655,7 +659,7 @@ internal static partial class TfBlockDeserializer
         int breakFaces = -1, breakPlanes = -1;
         int propertyCurve = -1, dimensionLine = -1, linearFormat = -1;
         int noteRtf = -1, noteLeaderStart = -1, noteLeaderEnd = -1;
-        int viewHiddenElements = -1, viewHiddenCategories = -1, viewDisplay = -1, planRange = -1;
+        int viewHiddenElements = -1, viewHiddenCategories = -1, viewDisplay = -1, planRange = -1, viewDesignOptions = -1;
         int contourLabels = -1;
         if (CaptureAllFields)
         {
@@ -702,6 +706,8 @@ internal static partial class TfBlockDeserializer
                     if (f is { Declaring: 108, Name: "m_oHiddenElementsViewSettings" }
                         && queue[next].Cls == 2160)
                         viewHiddenElements = next;
+                    if (f is { Declaring: 108, Name: "m_oDesignOptionViewSettings" } && queue[next].Cls == 1083)
+                        viewDesignOptions = next;
                     if (f is { Declaring: 108, Name: "m_pViewDisplayMgr" } && queue[next].Cls == 4107)
                         viewDisplay = next;
                     if (f is { Declaring: 1005, Name: "m_pPlanViewRange2", Type: 14, Mods: 2 }
@@ -816,6 +822,17 @@ internal static partial class TfBlockDeserializer
                             {
                                 if (field is { Declaring: 2160, Name: "m_hiddenElements", Type: 14, Mods: 80, Ref: 20 })
                                     (res.ViewHiddenElements ??= []).UnionWith(ReadViewIdSet(cur));
+                                else
+                                    ReadField(cur, field, queue, 1, null);
+                            }
+                            continue;
+                        }
+                        if (qi == viewDesignOptions)
+                        {
+                            foreach (var field in qf)
+                            {
+                                if (field is { Declaring: 1083, Name: "m_mOverridingOptions2", Type: 14, Mods: 80, Ref: 24 })
+                                    res.ViewDesignOptions = ReadViewIdPairs(cur);
                                 else
                                     ReadField(cur, field, queue, 1, null);
                             }
@@ -7412,6 +7429,17 @@ internal static partial class TfBlockDeserializer
             case (690, "m_colorFillArr") when f is { Type: 14, Mods: 80, Ref: 687 } && capture != null:
                 capture.RoomColors = ReadRoomColorEntries(c);
                 return true;
+            // PhaseFilterElem: how the filter presents each element status, in ElementOnPhaseStatus order.
+            case (2955, "m_phaseStatusPresentation") when f is { Type: 4, Mods: 80 } && capture != null:
+            {
+                uint count = ReadU32(c);
+                if (count == uint.MaxValue) return true;
+                if (count > 16) throw Fail;
+                var presentation = new int[count];
+                for (int i = 0; i < presentation.Length; i++) presentation[i] = ReadI32(c);
+                capture.PhaseStatusPresentation = presentation;
+                return true;
+            }
             case (693, "m_categoryToSchema") when f is { Type: 14, Mods: 80, Ref: 24 } && capture != null:
             {
                 uint count = ReadU32(c);

@@ -186,6 +186,8 @@ internal record GRepFace
     /// <summary>True for a tessellated patch of a non-planar surface (cylinder, cone, revolution, ruled, Hermite).</summary>
     public bool CurvedSurface { get; init; }
     public bool PolygonMesh { get; init; }
+    /// <summary>The graphics style (GStyleElem id) in the GInfo of the GPolyMesh node of a polygon mesh face; -1 for none.</summary>
+    public int PolyMeshStyle { get; init; } = -1;
 
     /// <summary>The face lies on a plane surface of the file (GSurface class Plane). When every face of a closed shell lies
     /// on a plane, all its edges are straight lines and the shell is a polyhedron whose volume is exact.

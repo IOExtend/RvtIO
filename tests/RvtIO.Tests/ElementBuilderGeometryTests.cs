@@ -210,4 +210,29 @@ public class ElementBuilderGeometryTests
         Assert.Equal(2, built.ViewFacingLines!.Count);
         Assert.Single(grep.ViewFacingLines);
     }
+
+    [Fact]
+    public void EveryFaceCopy_KeepsTheGraphicsStyleOfThePolygonMeshNode()
+    {
+        var grep = new GRepData
+        {
+            Faces =
+            [
+                new GRepFace
+                {
+                    Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], Origin = [0, 0, 0], XVector = [0, 0, 1],
+                    PolygonMesh = true, PolyMeshStyle = 293358,
+                },
+            ],
+        };
+
+        var built = ElementBuilder.BuildGeometryData(grep)!;
+        var placed = ElementBuilder.TransformGeometry(built, [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 0])!;
+        var appended = new GeometryData { Faces = [] };
+        ElementBuilder.AppendGeometry(appended, placed);
+        var clipped = ElementBuilder.ClipGeometryToBounds(appended, [-10, -10, -10, 10, 10, 10])!;
+
+        Assert.All(new[] { built, placed, appended, clipped },
+            geometry => Assert.Equal(293358, Assert.Single(geometry.Faces).PolyMeshStyle));
+    }
 }

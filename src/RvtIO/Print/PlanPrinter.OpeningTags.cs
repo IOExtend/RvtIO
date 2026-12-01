@@ -1,3 +1,4 @@
+using RvtIO.Model;
 using RvtIO.BuiltIns;
 using RvtIO.Pdf;
 
@@ -12,7 +13,7 @@ public static partial class PlanPrinter
             || document.RawData.PlanOpeningTags?.GetValueOrDefault(view) is not { Count: > 0 } tags
             || document.RawData.PlanOpeningTagStyles is not { Count: > 0 } styles) return false;
 
-        var hidden = document.RawData.ViewHiddenElements?.GetValueOrDefault(view);
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view);
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view);
         bool ownTags = false;
         foreach (var tag in tags)

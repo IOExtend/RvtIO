@@ -85,7 +85,7 @@ public partial class RvtFileReader
         {
             int view = element.OwnerViewId!.Value;
             if (!styles.TryGetValue(element.TypeId, out var style)
-                || info.ViewHiddenElements?.GetValueOrDefault(view)?.Contains(element.Id) == true
+                || ViewPhaseVisibility.Hides(info, view, element.Id)
                 || !state.ComputedFamilySymbols.TryGetValue((uint)element.Id, out var instance)
                 || instance is not { BlockCount: 1, Symbol: { Transform: { Length: 12 } transform } computed }
                 || computed.SymbolId != element.TypeId) continue;

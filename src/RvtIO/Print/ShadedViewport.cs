@@ -125,7 +125,7 @@ internal static class ShadedViewport
         }
 
         var surfaces = new List<Surface>();
-        var hidden = document.RawData.ViewHiddenElements?.GetValueOrDefault(view.Id);
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
         double left = double.PositiveInfinity, right = double.NegativeInfinity;
         double bottom = double.PositiveInfinity, top = double.NegativeInfinity;
@@ -181,7 +181,8 @@ internal static class ShadedViewport
             if (rpcType != null && ClipsRpcOutline(element, rpcType)) continue;
             foreach (var face in geometry.Faces)
             {
-                if (face.OuterVertices is not { Count: >= 3 } ring) continue;
+                if (face.OuterVertices is not { Count: >= 3 } ring
+                    || ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)) continue;
                 bool rpcMesh = rpcType != null && face.PolygonMesh;
                 var normal = face.Normal;
                 double facing = Dot(normal[0], normal[1], normal[2], camera.Look);

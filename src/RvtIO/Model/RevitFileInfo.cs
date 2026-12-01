@@ -204,6 +204,11 @@ namespace RvtIO.Model
             string? DownText, double CapHeight, double TextX, double TextY);
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenCategories { get; set; }
+        /// <summary>A view's own design option choices (DesignOptionViewSettings.m_mOverridingOptions2), as stored id pairs.</summary>
+        internal IReadOnlyDictionary<int, IReadOnlyList<(int, int)>>? ViewDesignOptionOverrides { get; set; }
+        /// <summary>What each view leaves out for its phase and design options, computed once (<see cref="ViewPhaseVisibility"/>).</summary>
+        internal System.Collections.Concurrent.ConcurrentDictionary<int, HashSet<int>> LeftOutByView { get; } = new();
+        internal ViewPhaseVisibility.ElementGroups? PhaseGroups { get; set; }
         internal IReadOnlySet<int>? OpaquePlanViews { get; set; }
         internal IReadOnlyDictionary<int, (int Sky, int Horizon, int? Ground)>? ViewSkyGradients { get; set; }
         internal IReadOnlyDictionary<int, (double Azimuth, double Altitude, int GroundLevel, int Intensity)>? ViewGroundShadows { get; set; }

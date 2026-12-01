@@ -129,6 +129,41 @@ public class SitePrinterTests
     }
 
     [Fact]
+    public void CollectTags_APlantingTagGoesWithAPlantTheDesignOptionsLeaveOut()
+    {
+        const int view = 10, symbol = 500;
+        var type = new Element { Id = 300, NativeIsSymbol = true };
+        type.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ALL_MODEL_TYPE_MARK, "ALL_MODEL_TYPE_MARK",
+            StorageType.String, "P1"));
+        var shown = Plant(200, 2, 2, 4);
+        var other = Plant(201, 8, 2, 4);
+        shown.TypeId = other.TypeId = type.Id;
+        shown.NativeHeaderDesignOptionId = 51;
+        other.NativeHeaderDesignOptionId = 52;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            [
+                type, shown, other,
+                new Element { Id = 50, NativePrimaryDesignOptionId = 51 },
+                new Element { Id = 51, NativeDesignOptionSetId = 50 },
+                new Element { Id = 52, NativeDesignOptionSetId = 50 },
+            ],
+            SitePlantingTags = new Dictionary<int, List<RevitFileInfo.SitePlantingTag>>
+                { [view] = [new(200, symbol, 2, 4, (2, 5), (2, 3)), new(201, symbol, 8, 4, (8, 5), (8, 3))] },
+            PlanOpeningTagStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle>
+            {
+                [symbol] = new(new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0,
+                    (int)BuiltInParameter.ALL_MODEL_TYPE_MARK, "", ""), 10, [new(-1, 0, 1, 0, 0)], []),
+            },
+        });
+
+        var tag = Assert.Single(SitePrinter.CollectTags(document, view, null));
+
+        Assert.Equal(2 * FeetToMillimetres, tag.Head.X, 3);
+    }
+
+    [Fact]
     public void Collect_ProjectsTheTopographyAndThePlanting()
     {
         var document = RvtDocument.FromInfo(new RevitFileInfo

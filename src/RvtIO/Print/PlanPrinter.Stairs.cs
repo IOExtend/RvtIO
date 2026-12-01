@@ -17,7 +17,7 @@ public static partial class PlanPrinter
             return;
         double width = PenWidths.TryAnnotationWidth(document, pen, out double saved) ? saved : 0.1;
         var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
-        var hidden = document.RawData.ViewHiddenElements?.GetValueOrDefault(viewId);
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         Point Paper(Point p) => ((p.X * FeetToMillimetres - content.MinX) / scale + originX,
             (p.Y * FeetToMillimetres - content.MinY) / scale + originY);
         static Point Mid(TfBlockDeserializer.StairPlanLine line) =>

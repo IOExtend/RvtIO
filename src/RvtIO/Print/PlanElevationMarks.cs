@@ -20,7 +20,7 @@ internal static class PlanElevationMarks
 
         double cut = level + offsets[0];
         if (!double.IsFinite(cut)) return;
-        var hidden = document.RawData.ViewHiddenElements?.GetValueOrDefault(plan.Id);
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, plan.Id);
         double pen = PenWidths.TryGetPenNumber(document, (int)BuiltInCategory.OST_ElevationMarks, false, out int weight)
             && PenWidths.TryAnnotationWidth(document, weight, out double width) ? width : 0.1;
         foreach (var mark in marks)

@@ -13,10 +13,13 @@ public static partial class SitePrinter
     {
         if (document.RawData.SitePlantingTags?.GetValueOrDefault(viewId) is not { } tags
             || document.RawData.PlanOpeningTagStyles is not { } styles) return [];
+        // A tag goes with a plant the view's phase or design options leave out.
+        // shortcut: a view whose saved tags are all left out gets the generated ones for its other plants.
+        var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, viewId);
         var result = new List<PlantingAnnotation>();
         foreach (var tag in tags)
         {
-            if (!styles.TryGetValue(tag.SymbolId, out var style) || style.Lines.Count == 0
+            if (leftOut.Contains(tag.ElementId) || !styles.TryGetValue(tag.SymbolId, out var style) || style.Lines.Count == 0
                 || !IsLocalPlantingTag(document.GetElement(tag.ElementId), style.Label.ParamId, out string mark)) continue;
             result.Add(new(mark, style, ToView(tag.X, tag.Y), ToView(tag.Elbow.X, tag.Elbow.Y),
                 ToView(tag.End.X, tag.End.Y)));

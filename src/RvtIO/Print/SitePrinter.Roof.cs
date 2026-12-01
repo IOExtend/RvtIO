@@ -22,7 +22,7 @@ public static partial class SitePrinter
     internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis)
     {
         if (PlanPrinter.GetPlanRange(document, -1, viewId) is not { } range) return null;
-        var hidden = document.RawData.ViewHiddenElements?.GetValueOrDefault(viewId);
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
         bool showPatterns = document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(viewId) == true;
         var roofWindows = document.Elements.Where(window =>

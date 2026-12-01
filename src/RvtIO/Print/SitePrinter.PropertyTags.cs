@@ -20,7 +20,7 @@ public static partial class SitePrinter
             || raw.SitePropertyTagStyles is not { } styles
             || raw.SerializedFormatSettings is not { } formatting || page.Owner.Font is not { } font) return;
 
-        var hidden = raw.ViewHiddenElements?.GetValueOrDefault(viewId);
+        var hidden = ViewPhaseVisibility.HiddenInView(raw, viewId);
         // A tag follows its boundary: no tag is left standing where the view hides the lines.
         var hiddenCategories = raw.ViewHiddenCategories?.GetValueOrDefault(viewId);
         if (PropertyLineHidden(hiddenCategories)) return;

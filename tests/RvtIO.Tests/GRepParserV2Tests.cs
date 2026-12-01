@@ -24,6 +24,30 @@ public class GRepParserV2Tests
         Assert.Equal(thinned.Distinct().Count(), thinned.Count);
     }
 
+    // A polygon mesh node names its graphics style in its GInfo. A view that hides the style's subcategory, such as the
+    // Light Source of a lighting fixture, can only be honoured when the faces keep it.
+    [Theory]
+    [InlineData(293358)]
+    [InlineData(-1)]
+    public void AppendPolyMeshes_KeepsTheGraphicsStyleOfTheMeshNode(int style)
+    {
+        var cursor = new GRepParserV2.Cur();
+        cursor.Queue.Add((2038, 7));
+        cursor.QueueLinks.Add((-1, "m_subNodes"));
+        cursor.ObjectGInfo[7] = (0, 0, style, 0x0008E004u);
+        cursor.PolyMeshes.Add(new GRepParserV2.PolyMeshRec
+        {
+            OwnerQueueIndex = 0,
+            Points = [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+            Triangles = [(0, 1, 2)],
+        });
+        var geometry = new GRepData { Faces = new List<GRepFace>() };
+
+        GRepParserV2.AppendPolyMeshes(geometry, cursor);
+
+        Assert.Equal(style, Assert.Single(geometry.Faces).PolyMeshStyle);
+    }
+
     [Fact]
     public void FamilyComplexCutter_AcceptsClosedBranchWithoutDummyHostPlane()
     {

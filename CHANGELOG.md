@@ -8,6 +8,57 @@ API between minor releases.
 
 ### Fixed
 
+- Printed views follow their phase, phase filter and design options: plans, elevations, sections, the site plan and the
+  stand-in for a 3D view, on sheets and printed on their own, together with the tags of what they leave out. Before,
+  every phase and every design option printed on top of one another. A print without a view draws the last phase and
+  the primary options. A view that this leaves with nothing to project prints a page with its name. See
+  [printing](docs/printing.md#phases-and-design-options), also for the limits.
+- A plan on a sheet leaves out the walls, columns, floors and rooms that its view hides, by element or by category.
+  Before, only doors, windows, stairs and railings followed the view's hiding, so a wall that the view hid still
+  printed. No page of the 33 sample sheets changes.
+- The isometric stand-in for a 3D view now looks down on the model from above its south west corner, as intended.
+  Its up vector was wrong, so the sheet showed the model from below while its lines were ordered by depth from above.
+  Many lines are still missing from the stand-in.
+- In elevations, sections and the isometric stand-in for a 3D view, an edge whose depth along its length is known is
+  cut to the stretches that nearer faces leave visible, with a flat face read at its depth beside the edge. Before,
+  the middle of an edge decided for all of it and a face counted at its nearest corner, so one louvre across the
+  middle removed a whole brace, as with the cross braces on the South elevation of rst_basic sheet S206. Some lines
+  that the reference hides now print too, many of them in the stand-in. See-through faces and the edges of
+  tessellated surfaces other than structural framing keep the older rule.
+- Elevation, section and detail viewports on sheets apply the view's far clipping: elements wholly past the far
+  plane are left out and faces that cross it are cut, with or without a closing line as the view says. Before, they
+  drew everything past the view plane, such as the north wall on the South elevation of rst_basic sheet S206.
+- Elevation and section viewports on sheets leave out the categories their view hides in every display mode, not only
+  in regular fine sections and details with painted cuts. A view that hides parts to show their originals no longer
+  prints the parts as well. Printing an elevation on its own still reads none of the view's visibility.
+- With an exact element table, elevations, sections and the isometric stand-in for a 3D view leave out the Mass and
+  Mass Form records that a family owns. On sheet S206 of rst_basic, this and the hidden categories together bring
+  back the roof frame that a conceptual mass printed over on the South and West elevations.
+- Sections build exact occlusion planes for grouped electrical equipment and model groups, so the solar panels print
+  their frames, legs and cell grid.
+- Nearly parallel lines in elevations and sections merge only when they would print as one stroke, whatever their
+  depths, so pairs a few centimetres apart, such as a curtain mullion edge beside a nearer column edge or a third
+  frame line of a window, no longer lose one line. The isometric massing that stands in for a 3D view still keeps
+  only the nearer of two such lines at different depths.
+- Of the edges that project onto one another, elevations and sections print the nearest, so a face between the
+  copies no longer removes the only stroke.
+- The facet joints of a saved curved surface no longer print inside its outline.
+- Where two elements are cut along one line at one depth, the heavier cut pen prints.
+- Sections draw the categories Revit never cuts, such as furniture, specialty equipment and plumbing fixtures, with
+  the projection pen instead of the wall cut pen.
+- Elevations and sections of every kind leave out records outside an exact element table, such as the host wall of
+  a loaded window family, which printed near the origin and hid real linework.
+- With an exact element table, elevations and sections also leave out family types. Their geometry, in the family's
+  own coordinates, printed at the model origin, such as a second washing machine that hid a column outline.
+- Opaque overview sections print the contour of furniture whose small mesh facets inked no line, such as dining
+  chairs and bar stools.
+- Elevations, sections and shaded 3D viewports skip the polygon meshes of a subcategory the view hides, such as the
+  Light Source of lighting fixtures. Its mesh no longer prints as a bell of lines around a pendant lamp or hides the
+  lamp stem.
+- Which lines print in elevations and sections no longer depends on the order the edges were collected in, so
+  adding unrelated geometry to a view does not change which of two close lines survives.
+- Two parallel lines running opposite ways on both sides of the model origin are no longer merged into one, such as
+  the two jambs of a wall centred on the origin. Overlapping lines that run opposite ways along one line now merge.
 - A railing repeats every bar in its element and in the nested symbol it places; the copies project within a
   millimetre of each other, so both were inked and the sheet carried a doubled line. The elevation now groups the
   horizontal railing bars within a one-millimetre tolerance and keeps the copy nearest the viewer, leaving a

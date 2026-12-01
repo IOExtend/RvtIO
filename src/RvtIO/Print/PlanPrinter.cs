@@ -290,9 +290,10 @@ public static partial class PlanPrinter
             int? best = null;
             int bestCount = 0;
             var counts = new Dictionary<int, int>();
+            var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, null);
             foreach (var element in document.Elements)
             {
-                if (!IsWallOrColumn(element) || !HasDrawableGeometry(element)) continue;
+                if (!IsWallOrColumn(element) || !HasDrawableGeometry(element) || leftOut.Contains(element.Id)) continue;
                 if (LevelOf(element) is not int level) continue;
                 counts[level] = counts.TryGetValue(level, out int count) ? count + 1 : 1;
                 if (counts[level] > bestCount) { best = level; bestCount = counts[level]; }
@@ -331,7 +332,7 @@ public static partial class PlanPrinter
         {
             if (!views.TryGetValue(viewId, out var view))
                 throw new InvalidOperationException($"View {viewId} is not a printable plan view (see PlanPrinter.Views).");
-            AddPlanPage(pdf, document, view.LevelId, view.Scale, view.Name, options);
+            AddPlanPage(pdf, document, view.LevelId, view.Scale, view.Name, options, view.ViewId);
         }
         if (pdf.Pages.Count == 0) throw new InvalidOperationException("No view was given to print.");
         return pdf;
@@ -340,14 +341,23 @@ public static partial class PlanPrinter
     /// <summary>Collects what the plan of a level draws: its walls (cut at the openings of their doors and windows),
     /// columns and grids, and the extents they span in model millimetres. Null when the level has nothing to draw.
     /// <paramref name="viewId"/> adds the view's own view range, so elements below the level that the range shows
-    /// (a roof deck's top rail) are collected too.</summary>
-    internal static PlanContent? CollectLevel(RvtDocument document, int levelId, int? viewId = null)
+    /// (a roof deck's top rail) are collected too. <paramref name="phaseViewId"/> takes only that view's phase and
+    /// design options.</summary>
+    internal static PlanContent? CollectLevel(RvtDocument document, int levelId, int? viewId = null,
+        int? phaseViewId = null)
     {
         var walls = new List<(int Id, double X1, double Y1, double X2, double Y2, double Width)>();
         var columns = new List<(double X, double Y, double Width, double Height)>();
         Dictionary<int, ColumnProfile>? columnProfiles = null;
         double? cutHeight = viewId is int cutView ? PlanCutHeight(document, cutView) : null;
         var planRange = GetPlanRange(document, levelId, viewId);
+        // What the view's phase and design options leave out does not exist in it: it cuts no opening either.
+        var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, viewId ?? phaseViewId);
+        // What the view hides itself, by element or by category, is not in its plan either.
+        var hiddenElements = viewId is int openingView ? ViewPhaseVisibility.HiddenInView(document.RawData, openingView) : leftOut;
+        var hiddenCategories = viewId is int categoryView ? document.RawData.ViewHiddenCategories?.GetValueOrDefault(categoryView) : null;
+        bool IsHidden(Element element) => hiddenElements?.Contains(element.Id) == true
+            || element.CategoryId is int category && hiddenCategories?.Contains(category) == true;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         void Grow(double x, double y)
         {
@@ -357,7 +367,7 @@ public static partial class PlanPrinter
 
         foreach (var element in document.Elements)
         {
-            if (LevelOf(element) != levelId) continue;
+            if (LevelOf(element) != levelId || IsHidden(element)) continue;
 
             if (element.CategoryId == (int)BuiltInCategory.OST_Walls)
             {
@@ -383,6 +393,8 @@ public static partial class PlanPrinter
             }
         }
 
+        // shortcut: a plan whose view hides every wall and column has no extent to frame, so its viewport stays empty
+        // although its floors, rooms and doors are visible; draw those with their own bounds if such a view turns up.
         if (walls.Count == 0 && columns.Count == 0) return null;
 
         // Openings: the cut loop of a hosted door or window, transformed to the model, gives the stretch of its wall to
@@ -393,14 +405,11 @@ public static partial class PlanPrinter
         var windowGaps = new List<(int HostId, double From, double To)>();
         var doorGaps = new List<(int HostId, double From, double To)>();
         List<(DoorPlanSymbol Symbol, double[] Transform)>? doorSymbols = null;
-        var hiddenElements = viewId is int openingView ? document.RawData.ViewHiddenElements?.GetValueOrDefault(openingView) : null;
-        var hiddenCategories = viewId is int categoryView ? document.RawData.ViewHiddenCategories?.GetValueOrDefault(categoryView) : null;
-        bool IsHidden(Element element) => hiddenElements?.Contains(element.Id) == true
-            || element.CategoryId is int category && hiddenCategories?.Contains(category) == true;
         var tags = new List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)>();
         foreach (var insert in document.Elements)
         {
-            if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)) continue;
+            if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)
+                || leftOut.Contains(insert.Id)) continue;
             // A hidden door or window leaves its opening in the wall: the opening is the wall's, and only what the
             // insert itself draws (its leaf, glass, symbol and tag) is dropped.
             bool hiddenInsert = IsHidden(insert);
@@ -425,6 +434,7 @@ public static partial class PlanPrinter
                         $"curves={symbol.Curves.Count} arcs={symbol.Curves.Count(c => c.R > 0)} cut={symbol.CutRange} h={cutHeight:F2}");
             }
             if (insert.OwnSingleFamilyCutout is not { } cutout || cutout.Transform is not { Length: 12 } matrix) continue;
+            // shortcut: a door whose host wall the view hides keeps its saved leaf but gets no approximated swing or mark.
             if (!wallById.TryGetValue(cutout.HostId, out var wall)) continue;
             double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
             double length = Math.Sqrt(dx * dx + dy * dy);
@@ -471,7 +481,7 @@ public static partial class PlanPrinter
         var floorLoops = new List<List<(double X, double Y)>>();
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Floors) continue;
+            if (element.CategoryId != (int)BuiltInCategory.OST_Floors || IsHidden(element)) continue;
             if (LevelOf(element) != levelId || element.SketchLoops is not { Count: > 0 } loops) continue;
             foreach (var loop in loops)
             {
@@ -486,7 +496,7 @@ public static partial class PlanPrinter
         var rooms = new List<(List<(double X, double Y)> Polygon, string Name, string Number, double AreaSquareFeet)>();
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Rooms) continue;
+            if (element.CategoryId != (int)BuiltInCategory.OST_Rooms || IsHidden(element)) continue;
             if (element.LookupParameter(BuiltInParameter.ROOM_LEVEL_ID)?.Value is not int roomLevel
                 || roomLevel != levelId) continue;
             if (element.SerializedSpaceBoundaryCurrent is not { Faces.Count: > 0 } boundary) continue;
@@ -523,7 +533,7 @@ public static partial class PlanPrinter
             var floors = new List<(List<(double X, double Y)> Polygon, double TopZ, int MaterialId)>();
             foreach (var element in document.Elements)
             {
-                if (element.CategoryId != (int)BuiltInCategory.OST_Floors) continue;
+                if (element.CategoryId != (int)BuiltInCategory.OST_Floors || IsHidden(element)) continue;
                 if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
                 var type = element.TypeId > 0 ? document.GetElement(element.TypeId) : null;
                 var layers = type?.SerializedHostTypeLayers;
@@ -1234,9 +1244,20 @@ public static partial class PlanPrinter
 
     /// <summary>Draws the plan of a level as one page of the document.</summary>
     internal static void AddPlanPage(PdfDocument pdf, RvtDocument document, int levelId, int scale, string? title,
-        PlanPrintOptions options)
+        PlanPrintOptions options, int? phaseViewId = null)
     {
-        PlanContent content = CollectLevel(document, levelId)
+        PlanContent? collected = CollectLevel(document, levelId, phaseViewId: phaseViewId);
+        if (collected == null && phaseViewId != null)
+        {
+            var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId);
+            if (document.Elements.Any(element => leftOut.Contains(element.Id) && IsWallOrColumn(element)
+                && HasDrawableGeometry(element) && LevelOf(element) == levelId))
+            {
+                AddEmptyViewPage(pdf, title, options);
+                return;
+            }
+        }
+        PlanContent content = collected
             ?? throw new InvalidOperationException("The level has no wall or column with a location line to draw.");
         double contentWidth = (content.MaxX - content.MinX) / scale;
         double contentHeight = (content.MaxY - content.MinY) / scale;
@@ -1276,6 +1297,22 @@ public static partial class PlanPrinter
             page.DrawText($"1:{printedScale}", margin + 3, paper.HeightMillimetres - margin - 15, 3.5,
                 PdfTextAlignment.Left, 0.35);
         }
+    }
+
+    /// <summary>The page of a view whose phase or design options leave nothing to project: its frame and name, so the
+    /// other views of the set still print.</summary>
+    // shortcut: the page stays blank, floors and grids included; collect them without walls when such a view matters.
+    internal static void AddEmptyViewPage(PdfDocument pdf, string? title, PlanPrintOptions options)
+    {
+        PdfPageSize paper = options.PaperSize ?? PdfPageSize.A4.Landscape;
+        PdfPage page = pdf.AddPage(paper);
+        double margin = options.MarginMillimetres;
+        if (options.DrawFrame)
+            page.DrawRectangle(margin, margin, paper.WidthMillimetres - 2 * margin, paper.HeightMillimetres - 2 * margin,
+                0.25);
+        if (string.IsNullOrEmpty(title)) return;
+        page.OutlineTitle = title;
+        if (pdf.Font != null) page.DrawText(title, margin + 3, paper.HeightMillimetres - margin - 8, 4.5);
     }
 
     /// <summary>A grid bubble: a white circle with the grid name centred in it, as a plan prints the end of a grid

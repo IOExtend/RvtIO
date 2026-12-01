@@ -158,10 +158,11 @@ public static partial class ElevationPrinter
 
     internal static ElevationContent? Collect(RvtDocument document, string direction, bool stairsOnly = false,
         Element? planeView = null, (double Width, double Height)? window = null, bool isDetail = false,
-        (double X0, double Y0, double X1, double Y1)? cropWindow = null, int? viewportScale = null)
+        (double X0, double Y0, double X1, double Y1)? cropWindow = null, int? viewportScale = null,
+        int? phaseViewId = null)
     {
         var content = CollectPlane(document, direction, stairsOnly, planeView, window, isDetail, cropWindow,
-            viewportScale, planeView?.ViewOrigin);
+            viewportScale, planeView?.ViewOrigin, phaseViewId);
         if (direction != "section" || planeView is not
             {
                 SectionViewerId: int viewerId, ViewOrigin: { Length: 3 } origin,
@@ -202,7 +203,7 @@ public static partial class ElevationPrinter
             double[] shiftedOrigin = [origin[0] + look[0] * delta, origin[1] + look[1] * delta,
                 origin[2] + look[2] * delta];
             var bandContent = CollectPlane(document, direction, stairsOnly, planeView, window, isDetail, cropWindow,
-                viewportScale, shiftedOrigin);
+                viewportScale, shiftedOrigin, phaseViewId);
             if (bandContent != null)
                 bands.Add(new(left, right, bandContent with { Edges = TrimProjectedEdgesAtCuts(bandContent.Edges).ToList() }));
         }
@@ -218,9 +219,17 @@ public static partial class ElevationPrinter
         };
     }
 
+    // A polygon mesh is drawn in the subcategory its graphics style names, and a view can hide that subcategory alone, as
+    // it does the Light Source of lighting fixtures. The element's own category stays visible then.
+    internal static bool MeshHiddenInView(RvtDocument document, GeoFace face, IReadOnlySet<int>? hiddenCategories) =>
+        face.PolyMeshStyle > 0 && hiddenCategories != null
+        && document.RawData.GraphicsStyles?.TryGetValue(face.PolyMeshStyle, out var style) == true
+        && hiddenCategories.Contains(style.Category);
+
     private static ElevationContent? CollectPlane(RvtDocument document, string direction, bool stairsOnly,
         Element? planeView, (double Width, double Height)? window, bool isDetail,
-        (double X0, double Y0, double X1, double Y1)? cropWindow, int? viewportScale, double[]? projectionOrigin)
+        (double X0, double Y0, double X1, double Y1)? cropWindow, int? viewportScale, double[]? projectionOrigin,
+        int? phaseViewId)
     {
         double[] planeOrigin = [];
         bool cut = false;
@@ -263,11 +272,13 @@ public static partial class ElevationPrinter
             "north" => (new[] { -1.0, 0, 0 }, new[] { 0.0, 0, 1 }, new[] { 0.0, -1, 0 }),
             "east" => (new[] { 0.0, 1, 0 }, new[] { 0.0, 0, 1 }, new[] { -1.0, 0, 0 }),
             // The view of a 3D view: an isometric projection from above the south west corner.
-            "iso" => (new[] { 0.7071068, -0.7071068, 0 }, new[] { -0.4082483, -0.4082483, 0.8164966 },
+            "iso" => (new[] { 0.7071068, -0.7071068, 0 }, new[] { 0.4082483, 0.4082483, 0.8164966 },
                 new[] { 0.5773503, 0.5773503, -0.5773503 }),
             _ => (new[] { 0.0, -1, 0 }, new[] { 0.0, 0, 1 }, new[] { 1.0, 0, 0 }),
         };
         }
+        // "iso" stands in for a 3D view and applies none of that view's crop or visibility.
+        bool isometricStandIn = direction == "iso";
         var faces = new List<(List<(double X, double Y)> Points, double Depth, bool Outline)>();
         // The plants, the topography and the site surfaces print as the faded background of an elevation, behind the
         // building, the way the reference export fades them.
@@ -275,11 +286,11 @@ public static partial class ElevationPrinter
         // The outlined faces for the shared-edge pass below, with their 3D rings for midpoint depths
         // and the category of the element they came from (a cut edge inks with its own category's pen).
         var edgeFaces = new List<ProjectionFace>();
-        // Every face for the occlusion pass below: its smallest corner depth, so an edge hidden
-        // behind nearer mass is not inked even though the painter's fills cover it only visually. A face counts
-        // as nearer when its nearest corner stands nearer, even a face turned away from the view.
+        // Every face for the occlusion pass below, even a face turned away from the view, so that an edge hidden behind
+        // nearer mass is not inked although the painter's fills cover it only visually. DepthPlane gives the depth a flat
+        // face has at each point; where an edge is judged whole, a face counts at its nearest corner.
         var faceOccluders = new List<(double MinDepth, int ElementId, int? HostId, int CategoryId,
-            PlanarOcclusion? Plane)>();
+            PlanarOcclusion? Plane, FaceDepth? DepthPlane, bool MeshFacet, bool Transparent)>();
         var roofInsertFaces = new HashSet<int>();
         var stairMasks = new Dictionary<int, List<(double X, double Y)>>();
         var railingMaskDepths = new Dictionary<int, double>();
@@ -401,6 +412,14 @@ public static partial class ElevationPrinter
         double[]? towardViewer = drawTerrainCut && !cut ? [-D[0], -D[1], -D[2]] : null;
         double viewPlaneDepth = planeOrigin.Length == 3
             ? planeOrigin[0] * D[0] + planeOrigin[1] * D[1] + planeOrigin[2] * D[2] : 0;
+        // The far clipping plane as a depth along D, measured from the view's own origin: a jogged section moves
+        // the cut plane of a band, not this one.
+        // shortcut: what stands wholly beyond it is left out, and faces, openings and round shafts are cut at it. The
+        // outlines of planting and other meshes, billboard silhouettes, entourage wires and the single lines of thin
+        // rail tubes are not, so an element crossing the plane keeps those whole, until a sample view shows one.
+        double? farClipDepth = planeOrigin.Length == 3 && planeView?.ViewCrop is { FarClip: double farOffset } farCrop
+            && SheetComposer.ViewBasisMatches(planeView, farCrop)
+            ? Project([farCrop.OriginX, farCrop.OriginY, farCrop.OriginZ], D) + farOffset * FeetToMillimetres : null;
         var plantingOutlines = drawTerrainCut && showSurfacePatterns
             ? new ElevationShadows.PlantingOutlines(H, V, D, viewPlaneDepth, shadows) : null;
         var terrainEdges = new List<CollectedEdge>();
@@ -419,6 +438,7 @@ public static partial class ElevationPrinter
             ? new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>() : null;
         var elevationCutEdges = new List<CollectedEdge>();
         var meshSilhouettes = new List<CollectedEdge>();
+        var furnitureStandIns = new HashSet<int>();
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
         var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
             ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
@@ -437,19 +457,28 @@ public static partial class ElevationPrinter
                 ? pen : 0.2;
             maxElevationTubeDiameter = width * scale / FeetToMillimetres;
         }
-        var hiddenElements = planeView == null ? null : document.RawData.ViewHiddenElements?.GetValueOrDefault(planeView.Id);
-        var hiddenCategories = regularFineSection || paintDetailCuts
-            ? document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView!.Id) : null;
+        // The 3D stand-in takes only the phase and design options of its view, a view-less print the default ones.
+        var hiddenElements = planeView == null
+            ? ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId)
+            : ViewPhaseVisibility.HiddenInView(document.RawData, planeView.Id);
+        var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
         foreach (var element in document.Elements)
         {
             if (hiddenElements?.Contains(element.Id) == true
                 || element.CategoryId is int category && hiddenCategories?.Contains(category) == true) continue;
-            if (opaqueFineSection && document.RawData.ElemTableIsExact
+            // With an exact element table, neither a record outside it nor a family type places anything: the first
+            // is loaded family content or a record the document no longer holds, and a type's geometry is in the
+            // family's own coordinates, which would draw it at the model origin.
+            if (document.RawData.ElemTableIsExact && (element.IsDiscovered || element.NativeIsSymbol == true
+                || element.RootClassIs("FamilySymbol"))) continue;
+            // The mass forms a family owns define it and are not placed; a mass placed from it has its own geometry.
+            if ((opaqueFineSection
+                    || element.CategoryId is (int)BuiltInCategory.OST_Mass or (int)BuiltInCategory.OST_MassForm)
+                && document.RawData.ElemTableIsExact
                 && element.SerializedOwningElementId is > 0 and int owner
                 && document.GetElement(owner)?.RootClassIs("Family") == true) continue;
             if (regularFineSection && (element.NativeIsSymbol == true || element.SerializedUnplacedOwnerId is > 0
-                || element.RootClassIs("FamilySymbol") || element.RootClassName == "FillPatternElem"
-                || document.RawData.ElemTableIsExact && element.IsDiscovered)) continue;
+                || element.RootClassIs("FamilySymbol") || element.RootClassName == "FillPatternElem")) continue;
             if (regularOpaqueSection && document.RawData.ElemTableIsExact
                 && element.CategoryId is ((int)BuiltInCategory.OST_Casework or (int)BuiltInCategory.OST_StructuralColumns
                     or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_Furniture
@@ -459,6 +488,7 @@ public static partial class ElevationPrinter
             if (element.IsDiscovered && element.CategoryId is (int)BuiltInCategory.OST_Materials
                 or (int)BuiltInCategory.OST_Constraints or (int)BuiltInCategory.OST_CLines
                 or (int)BuiltInCategory.OST_LightingFixtureSource) continue;
+            if (farClipDepth is double bound && element.Geometry is { } body && StandsBeyond(body, D, bound)) continue;
             bool siteCategory = element.CategoryId is (int)BuiltInCategory.OST_Planting
                 or (int)BuiltInCategory.OST_Topography or (int)BuiltInCategory.OST_Site or (int)BuiltInCategory.OST_Entourage;
             bool outlineSiteObject = siteSilhouettes != null
@@ -516,6 +546,7 @@ public static partial class ElevationPrinter
                             siteLight?.AddCaster(face, world, siteOnly: !planting, planting: planting,
                                 groundOnly: groundOnly, castsOnVisiblePlanting: proxyBeforePlane, castsOnSoilCut: !outlineBeforePlane);
                         var visible = retainRpcProxy ? world : ClipBehind(world, planeOrigin, D);
+                        if (farClipDepth is double siteBound) visible = ClipToDepth(visible, D, siteBound).Ring;
                         var ring = visible.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList();
                         double area = PlanPrinter.SignedArea(ring);
                         if (tree != null) plantingOutlines!.AddFacet(tree, world, ring, face, visible);
@@ -597,6 +628,7 @@ public static partial class ElevationPrinter
                         bool clipTerrain = placedSectionTerrain || upwardTerrain && drawTerrainCut && skyGradient?.Ground != null;
                         var visible = clipSiteContext || clipTerrain
                             ? ClipBehind(world, planeOrigin, D) : world;
+                        if (farClipDepth is double terrainBound) visible = ClipToDepth(visible, D, terrainBound).Ring;
                         if (visible.Count < 3) continue;
                         if (regularFineSection && planarTerrain && ambient != null
                             && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
@@ -671,12 +703,18 @@ public static partial class ElevationPrinter
                 && element.RootClassIs("FamilyInstance");
             bool fineFurnitureMesh = calloutFurnitureMeshes && categoryId == (int)BuiltInCategory.OST_Furniture
                 && element.RootClassIs("FamilyInstance");
+            // The sliver filter can erase furniture of small mesh facets from an overview section altogether.
+            bool overviewFurnitureMesh = !calloutFurnitureMeshes && overviewSection && opaqueSection
+                && categoryId == (int)BuiltInCategory.OST_Furniture && element.RootClassIs("FamilyInstance");
             var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurnitureMesh
+                || overviewFurnitureMesh
                 || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
                 ? ProjectSectionMeshSilhouette(geometry, H, V, D, viewPlaneDepth, element.Id, categoryId,
-                    multipleRevolvedNodes: fineEquipmentMesh, cylindricalFurniture: fineFurnitureMesh)
+                    multipleRevolvedNodes: fineEquipmentMesh,
+                    cylindricalFurniture: fineFurnitureMesh || overviewFurnitureMesh)
                 : null;
             if (meshSilhouette != null) meshSilhouettes.AddRange(meshSilhouette);
+            if (meshSilhouette != null && overviewFurnitureMesh) furnitureStandIns.Add(element.Id);
             bool castColumnShadow = shadows != null && categoryId == (int)BuiltInCategory.OST_StructuralColumns
                 && PlacedSiteElement(element);
             bool shadeDoorFinish = keepDoorDepths && ambient != null && categoryId == (int)BuiltInCategory.OST_Doors
@@ -810,14 +848,14 @@ public static partial class ElevationPrinter
             bool isRoof = element.CategoryId == (int)BuiltInCategory.OST_Roofs;
             bool fineFixture = fineSection && categoryId == (int)BuiltInCategory.OST_LightingFixtures
                 && !element.IsDiscovered;
-            bool groupedEquipment = !cut && planeOrigin.Length == 3
+            bool groupedEquipment = planeOrigin.Length == 3
                 && categoryId == (int)BuiltInCategory.OST_ElectricalEquipment
                 && element.SerializedGroupId is > 0 && !element.IsGroupTemplate && !element.IsDiscovered
                 && element.RootClassIs("FamilyInstance");
             bool reachesViewPlane = (towardViewer != null || groupedEquipment) && geometry.Faces.Any(face =>
                 face.OuterVertices?.Any(vertex => Project(vertex, D) >= viewPlaneDepth) == true);
             bool visibleEquipment = groupedEquipment && reachesViewPlane;
-            bool preciseGroupDepth = visibleEquipment || !cut && planeOrigin.Length == 3
+            bool preciseGroupDepth = visibleEquipment || planeOrigin.Length == 3
                 && categoryId == (int)BuiltInCategory.OST_IOSModelGroups;
             List<(int Index, GeoFace Face)>? roofLayers = showSurfacePatterns && isRoof
                 && geometry.BrepSolids is [{ IsClosed: true } shell] && shell.FaceIndices.Count == geometry.Faces.Count
@@ -840,12 +878,14 @@ public static partial class ElevationPrinter
             bool shadeStair = ambient != null && IsStairBodyCategory(categoryId);
             var outwardStairFaces = shadeStair ? OutwardConvexStairFaces(geometry) : null;
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
+            var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
             foreach (var (face, projectedSilhouette) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
-                maxElevationTubeDiameter, elevationTubeEdges))
+                maxElevationTubeDiameter, elevationTubeEdges, farClipDepth))
             {
                 bool roundShaft = projectRoundShafts && projectedSilhouette;
-                if (face.OuterVertices is not { Count: >= 3 } vertices) continue;
+                if (face.OuterVertices is not { Count: >= 3 } vertices
+                    || MeshHiddenInView(document, face, hiddenCategories)) continue;
                 if (face.CurvedSurface) continue;
                 var corners = new List<double[]>(vertices.Count);
                 foreach (var vertex in vertices)
@@ -934,6 +974,14 @@ public static partial class ElevationPrinter
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
                 }
+                bool[]? incomingEdges = null;
+                if (farClipDepth is double faceBound && corners.Any(corner => Project(corner, D, 1) > faceBound))
+                {
+                    (corners, var farEdges) = ClipToDepth(corners, D, faceBound);
+                    if (corners.Count < 3) continue;
+                    // Without a line the cut stays open.
+                    if (planeView!.ViewCrop!.FarClipLine is false) incomingEdges = farEdges;
+                }
                 bool ambientBlocker = physicalOccluder && !roundShaft
                     && (face.PlaneSurface || regularFineSection && corners.All(corner =>
                         Math.Abs(Project(corner, face.Normal, 1) - Project(corners[0], face.Normal, 1)) < 1e-6))
@@ -955,15 +1003,24 @@ public static partial class ElevationPrinter
                     points.Add((corner[0] * H[0] + corner[1] * H[1] + corner[2] * H[2],
                         corner[0] * V[0] + corner[1] * V[1] + corner[2] * V[2]));
                 var railBoundary = straightTopRail && Math.Abs(facing - 1) < 1e-9 ? points : null;
-                bool[]? incomingEdges = null;
                 if (window is { } detail && cut && planeOrigin.Length == 3)
                 {
                     // A detail section shows the part of the cut around the point of its plane, at the height its kind
                     // stands at (a roof detail high, a foundation detail low).
                     double cx = planeOrigin[0] * H[0] + planeOrigin[1] * H[1] + planeOrigin[2] * H[2];
                     double cy = planeOrigin[0] * V[0] + planeOrigin[1] * V[1] + planeOrigin[2] * V[2];
-                    points = ClipToWindow(points, cx - detail.Width / 2, cx + detail.Width / 2,
-                        cy - detail.Height / 2, cy + detail.Height / 2);
+                    if (incomingEdges == null)
+                        points = ClipToWindow(points, cx - detail.Width / 2, cx + detail.Width / 2,
+                            cy - detail.Height / 2, cy + detail.Height / 2);
+                    else
+                    {
+                        // An open far cut stays open only while ring and flags are clipped together. The sides of the
+                        // window ink, as they do above.
+                        (corners, incomingEdges) = ClipToWindow3(corners, H, V, cx - detail.Width / 2,
+                            cx + detail.Width / 2, cy - detail.Height / 2, cy + detail.Height / 2,
+                            incomingEdges, inkWindow: true);
+                        points = corners.Select(corner => (Project(corner, H, 1), Project(corner, V, 1))).ToList();
+                    }
                     if (points.Count < 3) continue;
                     foreach (var point in points)
                     {
@@ -979,7 +1036,8 @@ public static partial class ElevationPrinter
                     // The clip runs on the 3D ring and projects afterwards: clipping the projected points alone
                     // broke the one-to-one correspondence with the ring, and `isCut` (which reads the ring) was
                     // never computed, so every detail view lost its cut profile.
-                    (corners, incomingEdges) = ClipToWindow3(corners, H, V, cropRect.X0, cropRect.X1, cropRect.Y0, cropRect.Y1);
+                    (corners, incomingEdges) = ClipToWindow3(corners, H, V, cropRect.X0, cropRect.X1, cropRect.Y0, cropRect.Y1,
+                        incomingEdges);
                     if (corners.Count < 3) continue;
                     points = corners.Select(corner => (
                         corner[0] * H[0] + corner[1] * H[1] + corner[2] * H[2],
@@ -1236,7 +1294,11 @@ public static partial class ElevationPrinter
                             faceOpenings, seeThrough, exactStairProjectionDepth);
                     }
                 }
-                faceOccluders.Add((minDepth, element.Id, hostId, categoryId, occludingPlane));
+                faceOccluders.Add((minDepth, element.Id, hostId, categoryId, occludingPlane,
+                    FaceDepth.Of(corners, H, V, D),
+                    !face.PlaneSurface && face.MeshMarker != 0,
+                    document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                        ?.SerializedMaterialTransparency is > 0));
                 if (meshCovers != null && face.PlaneSurface && !seeThrough && !glazedFace
                     && faceOpenings is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 }
                     && face.InnerVertices is not { Count: > 0 })
@@ -1292,7 +1354,12 @@ public static partial class ElevationPrinter
                     edgeFaces.Add(new ProjectionFace(points, corners, depth,
                         (long)Math.Round(nx * 1000), (long)Math.Round(ny * 1000), (long)Math.Round(nz * 1000),
                         (long)Math.Round((nx * corner[0] + ny * corner[1] + nz * corner[2]) * 2.0),
-                        faces.Count - 1, element.CategoryId ?? 0, incomingEdges));
+                        faces.Count - 1, element.CategoryId ?? 0, incomingEdges)
+                    {
+                        Surface = !face.PlaneSurface && face.MeshMarker != 0
+                            && smoothSurfaces?.TryGetValue((face.GeometryNode, face.MeshMarker), out var surface) == true
+                            ? surface : null,
+                    });
                     if (railBoundary != null)
                     {
                         for (int i = 0; i < railBoundary.Count; i++)
@@ -1355,7 +1422,8 @@ public static partial class ElevationPrinter
                         && (viewDetail is not (>= 1 and <= 3)
                             || !Parsing.GRepParserV2.CompareSerializedInteger(viewDetail.Value, detail.Comparison, detail.Level))) continue;
                     double startDepth = Project(line.Start, D), endDepth = Project(line.End, D);
-                    if (Math.Min(startDepth, endDepth) < viewPlaneDepth - 1e-6) continue;
+                    if (Math.Min(startDepth, endDepth) < viewPlaneDepth - 1e-6
+                        || Math.Max(startDepth, endDepth) > farClipDepth + 1e-6) continue;
                     double depth = (startDepth + endDepth) / 2;
                     viewLines.Add(new CollectedEdge(Project(line.Start, H), Project(line.Start, V),
                         Project(line.End, H), Project(line.End, V), depth, depth, firstFace, -1, 0, 0, 0, 0,
@@ -1597,13 +1665,14 @@ public static partial class ElevationPrinter
         int sectionPenScale = viewportScale ?? viewScale;
         double wallCutWidth = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls, true,
             sectionPenScale, out double wallPen) ? wallPen : 0.2;
+        // A category Revit never cuts has its projection pen only, so a real cut sharing a line outweighs it.
         double CutWidth(CollectedEdge edge) =>
-            PenWidths.TryGetWidth(document, edge.CategoryId, true, sectionPenScale, out double width)
-                ? width : wallCutWidth;
+            PenWidths.TryGetWidth(document, edge.CategoryId, !PenWidths.NeverCuts(document, edge.CategoryId),
+                sectionPenScale, out double width) ? width : wallCutWidth;
         if (detailRoofCuts is { Count: > 0 } && detailWallCuts is { Count: > 0 })
             occluded = ResolveRoofWallCutJoins(occluded, detailRoofCuts, detailWallCuts,
                 viewPlaneDepth, (pnx, pny, pnz, poff));
-        List<CollectedEdge> edges = MergeOverlaps(occluded, paintDetailCuts ? CutWidth : null);
+        List<CollectedEdge> edges = MergeOverlaps(occluded, CutWidth);
         // Every visible edge inks, horizontals included: the reference prints the wall top, the slab and roof
         // outlines and the ground line. (An earlier rule dropped model horizontals because the reference's vector
         // layer lacks them вЂ” but on A101/A103/A104/A105 the reference carries the drawing as a raster image and only
@@ -1657,19 +1726,15 @@ public static partial class ElevationPrinter
         }
         // A detail keeps its fine construction lines; anywhere else coincident modeling
         // (a railing family drawing the same board four times) inks once.
+        int lineScale = viewportScale ?? viewScale;
+        double projectedPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls,
+            false, lineScale, out double projectedPenWidth)
+            ? projectedPenWidth : cut ? DefaultProjectionPen : DefaultOutlinePen;
+        // The width of a projected line in model millimetres.
+        double strokeWidth = lineScale * projectedPen;
         if (window == null && !isDetail)
-        {
-            double elevationRailPenWidth = 0;
-            if (!cut && planeOrigin.Length == 3)
-            {
-                int scale = viewportScale ?? viewScale;
-                double outlinePen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls,
-                    false, scale, out double width) ? width : DefaultOutlinePen;
-                elevationRailPenWidth = scale * outlinePen;
-            }
-            edges = ConsolidateCoincident(edges, keepFineSectionProfiles: fineSection,
-                elevationRailPenWidth: elevationRailPenWidth);
-        }
+            edges = ConsolidateCoincident(edges, keepFineSectionProfiles: fineSection, strokeWidth: strokeWidth,
+                cutWidth: CutWidth, isometricStandIn: isometricStandIn);
         if (roundElevationEdges is { Count: > 0 })
         {
             // Both sides of a round shaft are distinct even when they are closer than the merge tolerance.
@@ -1682,11 +1747,15 @@ public static partial class ElevationPrinter
             // Resolve the two sides of roof inserts before reducing them to projected lines.
             var roofEdges = DedupeEdges(edgeFaces.Where(face => roofInsertFaces.Contains(face.FaceIndex)).ToList(),
                 D, cut ? planeOrigin : null, roofInsertFaces: roofInsertFaces);
-            var visibleRoofEdges = OccludeEdges(faces, faceOccluders, roofEdges, false, roofInsertFaces)
+            var visibleRoofEdges = OccludeEdges(faces, faceOccluders, roofEdges, keepWindowJambs: false,
+                    roofInsertFaces: roofInsertFaces)
                 .GroupBy(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))
                 .Select(group => group.MinBy(edge => edge.MidDepth)!).ToList();
             edges.RemoveAll(edge => roofInsertFaces.Contains(edge.FaceA));
-            edges.AddRange(window == null && !isDetail ? ConsolidateCoincident(visibleRoofEdges) : visibleRoofEdges);
+            edges.AddRange(window == null && !isDetail
+                ? ConsolidateCoincident(visibleRoofEdges, strokeWidth: strokeWidth,
+                    isometricStandIn: isometricStandIn)
+                : visibleRoofEdges);
         }
         if (topRailEdges.Count > 0)
         {
@@ -1703,7 +1772,8 @@ public static partial class ElevationPrinter
             var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
             var restored = MergeOverlaps(behindRailings.SelectMany(ClipAtStairs).SelectMany(ClipAtRailings).ToList());
             // Fine railing profiles can have two visible edges just millimetres apart.
-            var jambs = ConsolidateCoincident(restored.FindAll(edge => !IsRailingCategory(edge.CategoryId)));
+            var jambs = ConsolidateCoincident(restored.FindAll(edge => !IsRailingCategory(edge.CategoryId)),
+                strokeWidth: strokeWidth, isometricStandIn: isometricStandIn);
             foreach (var edge in jambs.Concat(restored.Where(edge => IsRailingCategory(edge.CategoryId))))
                 if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
         }
@@ -1713,6 +1783,15 @@ public static partial class ElevationPrinter
                         && ClipsAtBaluster(edge, faceOccluders[mask.Key].CategoryId))
                     .Select(mask => faces[mask.Key].Points), [], coverBoundary: false)
                 : new[] { edge };
+        if (furnitureStandIns.Count > 0)
+        {
+            // An overview silhouette stands in only for furniture that inks no line of its own: it has no interior
+            // edges, so replacing printed furniture with it would lose them.
+            var inking = edges.Where(edge => !edge.IsCut && edge.FaceA >= 0)
+                .Select(edge => faceOccluders[edge.FaceA].ElementId).ToHashSet();
+            meshSilhouettes.RemoveAll(edge => edge.SilhouetteOwnerId is int owner
+                && furnitureStandIns.Contains(owner) && inking.Contains(owner));
+        }
         if (meshCovers != null && meshSilhouettes.Count > 0)
         {
             // Replace the owning mesh's strokes after resolving the adjacent model's edge candidates.
@@ -1804,9 +1883,11 @@ public static partial class ElevationPrinter
             edges = edges.SelectMany(ClipWallOverlap).ToList();
             if (trimmedSpans.Count > 0)
             {
+                // What nearer mass leaves of the trimmed spans stands in for them.
                 var visible = OccludeEdges(faces, faceOccluders, trimmedSpans, keepWindowJambs: false);
-                var hidden = trimmedSpans.Except(visible).ToHashSet();
-                edges.RemoveAll(hidden.Contains);
+                var trimmed = trimmedSpans.ToHashSet();
+                edges.RemoveAll(trimmed.Contains);
+                edges.AddRange(visible);
             }
 
             IEnumerable<CollectedEdge> ClipWallOverlap(CollectedEdge edge)
@@ -1869,7 +1950,7 @@ public static partial class ElevationPrinter
             if (element.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is not double elevation) continue;
             levels.Add((elevation * FeetToMillimetres, element.Name ?? "", element));
         }
-        levels.Sort((left, right) => left.Y.CompareTo(right.Y));
+        levels = levels.OrderBy(level => level.Y).ToList();
         // The project holds many level elements at the same height (one per family); an elevation notes each height
         // once, with the first name it finds. The line of a level runs to its datum envelope projected on the
         // view's right axis (rvt-prt datums.py); without a decoded plane it spans the content like before.
@@ -2016,8 +2097,8 @@ public static partial class ElevationPrinter
                     nativeGrids.TryAdd(x, new NativeGridLine(bottom, top, radius));
             }
         }
-        grids.Sort((left, right) => left.X.CompareTo(right.X));
-        context.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+        grids = grids.OrderBy(grid => grid.X).ToList();
+        context = context.OrderByDescending(shape => shape.Depth).ToList();
         // Detail datums need authored ends or a decoded annotation crop. A detail without a model crop
         // also omits the level rows because their visible height is unknown.
         if (window != null || isDetail)
@@ -2042,8 +2123,9 @@ public static partial class ElevationPrinter
         if (clippedCalloutWalls.Count > 0)
         {
             // Adding the split spans earlier can change the selection of unrelated coincident edges.
-            edges.RemoveAll(edge => IsSlopingWall(edge)
-                && clippedCalloutWalls.Contains((ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2), edge.MidDepth)));
+            edges.RemoveAll(edge => (edge.Unsliced ?? edge) is var whole && IsSlopingWall(whole)
+                && clippedCalloutWalls.Contains((ProjectedEdgeKey(whole.X1, whole.Y1, whole.X2, whole.Y2),
+                    whole.MidDepth)));
             var visibleSlopes = OccludeEdges(faces, faceOccluders, calloutWallSpans, keepWindowJambs: false,
                 useDetailPlaneDepth: detailWallOccluders != null);
             edges.AddRange(MergeOverlaps(visibleSlopes.SelectMany(ClipAtStairs).SelectMany(ClipAtRailings).ToList()));
@@ -2068,32 +2150,13 @@ public static partial class ElevationPrinter
             sectionTerrain?.Sort();
             edges = terrainOcclusion.ClipEdges(edges, cut);
         }
-        if (!cut && drawTerrainCut && showSurfacePatterns)
-        {
-            var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
-            // A projected stair edge may have lost its nearer copy during ordinary mesh edge selection.
-            var missing = deduped.Where(edge => IsStairBodyCategory(edge.CategoryId)
-                    && !inked.Contains(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)))
-                .GroupBy(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))
-                .ToDictionary(group => group.Key, group => group.Min(edge => edge.MidDepth));
-            if (missing.Count > 0)
-            {
-                var nearer = DedupeEdges(edgeFaces.Where(face => IsStairBodyCategory(face.CategoryId)).ToList(),
-                        D, keepStairDepths: true)
-                    .Where(edge => missing.TryGetValue(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2),
-                        out double farDepth) && edge.MidDepth < farDepth - 1).ToList();
-                var visible = OccludeEdges(faces, faceOccluders, nearer, keepWindowJambs: false);
-                if (terrainOcclusion != null) visible = terrainOcclusion.ClipEdges(visible, cut: false);
-                foreach (var edge in ConsolidateCoincident(visible))
-                    if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
-            }
-        }
         if (elevationTubeEdges.Count > 0)
         {
             var visible = OccludeEdges(faces, faceOccluders, elevationTubeEdges, keepWindowJambs: false);
             if (terrainOcclusion != null) visible = terrainOcclusion.ClipEdges(visible, cut: false, requireFace: false);
             var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
-            foreach (var edge in ConsolidateCoincident(visible))
+            foreach (var edge in ConsolidateCoincident(visible, strokeWidth: strokeWidth,
+                isometricStandIn: isometricStandIn))
                 if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
         }
         if (sectionBillboards.Count > 0)
@@ -2138,9 +2201,14 @@ public static partial class ElevationPrinter
                 .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
                     screenPaneOwners, screenWallReceivers, ambientTones)
             : null;
+        // The cut flag has done its geometric work; what Revit never cuts draws with the projection pen.
+        for (int i = 0; i < edges.Count; i++)
+            if (edges[i].IsCut && PenWidths.NeverCuts(document, edges[i].CategoryId))
+                edges[i] = edges[i] with { IsCut = false };
         // Visibility uses face indices in collection order. Reorder the fills only for painting.
-        faces.Sort((left, right) => right.Depth.CompareTo(left.Depth));
-        return new ElevationContent(faces, distinctLevels, grids, context, edges, minX, minY, maxX, maxY,
+        // Stable: faces at one depth paint in collection order, whatever else the view holds.
+        var painted = faces.OrderByDescending(face => face.Depth).ToList();
+        return new ElevationContent(painted, distinctLevels, grids, context, edges, minX, minY, maxX, maxY,
             groundHatch, nativeLevels, nativeGrids, insulationLines, detailBreaks, layerHatches,
             CircularAnnotations.Project(document, planeView?.Id, H, V), surfaceHatches,
             modelHatches.Count > 0 ? modelHatches : null, castShadows, skyGradient,
@@ -2208,6 +2276,7 @@ public static partial class ElevationPrinter
         {
             var ring = vertices.Select(p => p.Select(value => value * FeetToMillimetres).ToArray()).ToList();
             if (cut || drawTerrainCut) ring = ClipBehind(ring, planeOrigin, D);
+            if (farClipDepth is double ringBound) ring = ClipToDepth(ring, D, ringBound).Ring;
             var points = ring.Select(p => (X: Project(p, H, 1), Y: Project(p, V, 1))).ToList();
             return cropWindow is { } crop ? ClipToWindow(points, crop.X0, crop.X1, crop.Y0, crop.Y1) : points;
         }
@@ -2266,8 +2335,32 @@ public static partial class ElevationPrinter
     {
         internal int ViewLineStyleId { get; init; }
         internal CollectedEdge? UnclippedViewLine { get; init; }
+        /// <summary>For a piece that occlusion cut out of an edge, that whole edge.</summary>
+        internal CollectedEdge? Unsliced { get; init; }
         internal (int Ring, int Segment)? SourceRingEdge { get; init; }
         internal int? SilhouetteOwnerId { get; init; }
+    }
+
+    // Which of two lines at one depth prints must follow from those two lines. List.Sort is unstable, so wherever a
+    // comparison leaves them tied, any other line of the view can swap them. This order leaves no tie between lines
+    // that differ in print. Longer lines come first, then cut ones: where two print as one stroke, the one kept
+    // loses the least ink.
+    private static readonly Comparer<CollectedEdge> TieOrder =
+        Comparer<CollectedEdge>.Create((left, right) => TieKey(left).CompareTo(TieKey(right)));
+
+    private static (double, bool, double, double, double, double, double, double?, int, int, int, int, int?,
+        (long, long, long, long)) TieKey(CollectedEdge edge)
+    {
+        double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1;
+        return (-(dx * dx + dy * dy), !edge.IsCut, edge.X1, edge.Y1, edge.X2, edge.Y2, edge.MidDepth, edge.NearDepth,
+            edge.CategoryId, edge.ViewLineStyleId, edge.FaceA, edge.FaceB, edge.SilhouetteOwnerId,
+            (edge.Nx, edge.Ny, edge.Nz, edge.Off));
+    }
+
+    private static int FarthestFirst(CollectedEdge left, CollectedEdge right)
+    {
+        int depth = right.Depth.CompareTo(left.Depth);
+        return depth != 0 ? depth : TieOrder.Compare(left, right);
     }
 
     internal static (long Ax, long Ay, long Bx, long By) ProjectedEdgeKey(double x1, double y1, double x2, double y2)
@@ -2283,7 +2376,11 @@ public static partial class ElevationPrinter
     /// and plane offsets to 0.5 mm. Each edge carries its 3D midpoint depth and its incident faces. An edge
     /// both of whose 3D ends lie on the cut plane (within a millimetre) is cut-created.</summary>
     private sealed record ProjectionFace(List<(double X, double Y)> Points, List<double[]> Ring,
-        double Depth, long Nx, long Ny, long Nz, long Off, int FaceIndex, int CategoryId, bool[]? IncomingEdges);
+        double Depth, long Nx, long Ny, long Nz, long Off, int FaceIndex, int CategoryId, bool[]? IncomingEdges)
+    {
+        /// <summary>The curved surface this flat face is a facet of; null for a face of the model.</summary>
+        internal SmoothSurface? Surface { get; init; }
+    }
 
     private static List<CollectedEdge> DedupeEdges(
         List<ProjectionFace> edgeFaces,
@@ -2307,7 +2404,8 @@ public static partial class ElevationPrinter
             }
         }
         var edges = new List<CollectedEdge>();
-        var seen = new HashSet<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End)>();
+        var standing = new Dictionary<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End),
+            (int Face, int Vertex)>();
         for (int f = 0; f < edgeFaces.Count; f++)
         {
             var (points, ring, depth, nx, ny, nz, off, faceIndex, categoryId, incomingEdges) = edgeFaces[f];
@@ -2322,8 +2420,9 @@ public static partial class ElevationPrinter
                 var b = points[next];
                 var key = EdgeKey(points, ring, PreserveDepth(edgeFaces[f], i), i);
                 if (key.Edge.Ax == key.Edge.Bx && key.Edge.Ay == key.Edge.By) continue;
-                if (!seen.Add(key)) continue;
                 var members = byEdge[key];
+                if (!standing.TryGetValue(key, out var copy)) standing[key] = copy = NearestCopy(members);
+                if (copy != (f, i) || hasRing && IsFacetJoint(copy, members)) continue;
                 if (railSeams != null && IsRailingCategory(categoryId) && members.Count > 2 && IsProjectedRailSeam(members, a, b))
                     railSeams.Add(key.Edge);
                 int other = members.Count == 2 ? (members[0].Face == f ? members[1].Face : members[0].Face) : -1;
@@ -2387,8 +2486,47 @@ public static partial class ElevationPrinter
             }
             if (drop.Count > 0) edges = edges.Where((_, index) => !drop.Contains(index)).ToList();
         }
-        edges.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+        edges.Sort(FarthestFirst);
         return edges;
+
+        // The copy nearest the viewer stands for the edges that share a projection: a face between them can hide a
+        // farther copy, and with it the only stroke. Of the copies within a millimetre of it, the first listed stands.
+        (int Face, int Vertex) NearestCopy(List<(int Face, int Vertex)> members)
+        {
+            double nearest = members.Min(CopyDepth);
+            return members.First(member => CopyDepth(member) <= nearest + 1);
+        }
+
+        double CopyDepth((int Face, int Vertex) member)
+        {
+            var face = edgeFaces[member.Face];
+            if (face.Ring.Count != face.Points.Count) return face.Depth;
+            return (Project(face.Ring[member.Vertex], viewDir, 1)
+                + Project(face.Ring[(member.Vertex + 1) % face.Ring.Count], viewDir, 1)) / 2;
+        }
+
+        // A joint of two facets is no edge of the model: it inks only where their surface turns away from the viewer,
+        // with one facet seen from the front and the other from behind or edge-on.
+        bool IsFacetJoint((int Face, int Vertex) own, List<(int Face, int Vertex)> members)
+        {
+            var face = edgeFaces[own.Face];
+            if (face.Surface is not { } surface) return false;
+            double[] a = face.Ring[own.Vertex], b = face.Ring[(own.Vertex + 1) % face.Ring.Count];
+            var turns = new List<double>(2);
+            foreach (var (index, vertex) in members)
+            {
+                var other = edgeFaces[index];
+                if (other.Surface != surface || other.Ring.Count != other.Points.Count) continue;
+                double[] c = other.Ring[vertex], d = other.Ring[(vertex + 1) % other.Ring.Count];
+                if (SamePoint(a, c) && SamePoint(b, d) || SamePoint(a, d) && SamePoint(b, c))
+                    turns.Add(other.Nx * viewDir[0] + other.Ny * viewDir[1] + other.Nz * viewDir[2]);
+            }
+            // The normals are kept in thousandths; within one of them a facet is seen edge-on.
+            return turns is [var first, var second] && Math.Abs(first) > 1 && Math.Abs(second) > 1 && first * second > 0;
+
+            static bool SamePoint(double[] p, double[] q) => Math.Abs(p[0] - q[0]) < 0.01
+                && Math.Abs(p[1] - q[1]) < 0.01 && Math.Abs(p[2] - q[2]) < 0.01;
+        }
 
         bool PreserveDepth(ProjectionFace face, int index) => roofInsertFaces?.Contains(face.FaceIndex) == true
             || fineSection && face.CategoryId == (int)BuiltInCategory.OST_LightingFixtures
@@ -2480,16 +2618,18 @@ public static partial class ElevationPrinter
         internal double DepthAt(double x, double y) => OriginDepth + Dx * x + Dy * y;
     }
 
-    /// <summary>Edges with their midpoint hidden behind nearer mass removed: an edge whose midpoint lies inside
-    /// another face strictly nearer the viewer (1 mm or more) is occluded. A uniform grid over the frame keeps
-    /// each edge to the faces overlapping its cell; the edge's own incident faces never occlude it. A midpoint
-    /// on the boundary of the nearer face counts as inside (half a millimetre): stacked wall layers and window
-    /// frames project their edges onto the silhouette of the mass in front, and the reference draws that
-    /// silhouette once.</summary>
+    /// <summary>Edges without what nearer mass hides of them. In a projection of the model, where the depth along an
+    /// edge is known, each nearer face takes away the stretch it covers, a flat face counting at the depth it has there.
+    /// Any other edge goes or stays whole: a face hides it when the midpoint lies inside the face and the face's
+    /// nearest corner stands 1 mm or more nearer. A uniform grid over the frame keeps each edge to the faces
+    /// overlapping its cells; the edge's own incident faces never occlude it. A point
+    /// on the boundary of a nearer face counts as inside (half a millimetre): stacked wall layers and window frames
+    /// project their edges onto the silhouette of the mass in front, and the reference draws that silhouette
+    /// once.</summary>
     private static List<CollectedEdge> OccludeEdges(
         List<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces,
         List<(double MinDepth, int ElementId, int? HostId, int CategoryId,
-            PlanarOcclusion? Plane)> faceOccluders,
+            PlanarOcclusion? Plane, FaceDepth? DepthPlane, bool MeshFacet, bool Transparent)> faceOccluders,
         List<CollectedEdge> edges, bool keepWindowJambs, IReadOnlySet<int>? roofInsertFaces = null,
         IReadOnlyDictionary<int, List<(double X, double Y)>>? stairMaskFaces = null,
         IReadOnlyDictionary<int, double>? railingMaskDepths = null,
@@ -2507,6 +2647,7 @@ public static partial class ElevationPrinter
         if (!(maxX > minX) || !(maxY > minY) || faces.Count == 0 || edges.Count == 0) return edges;
         double cellW = (maxX - minX) / Cells + 1e-9, cellH = (maxY - minY) / Cells + 1e-9;
         var grid = new List<int>[Cells * Cells];
+        var boxes = new (double Left, double Bottom, double Right, double Top)[faces.Count];
         for (int f = 0; f < faces.Count; f++)
         {
             double fx0 = double.MaxValue, fy0 = double.MaxValue, fx1 = double.MinValue, fy1 = double.MinValue;
@@ -2515,6 +2656,7 @@ public static partial class ElevationPrinter
                 fx0 = Math.Min(fx0, x); fy0 = Math.Min(fy0, y);
                 fx1 = Math.Max(fx1, x); fy1 = Math.Max(fy1, y);
             }
+            boxes[f] = (fx0, fy0, fx1, fy1);
             int gx0 = Math.Clamp((int)((fx0 - minX) / cellW), 0, Cells - 1);
             int gx1 = Math.Clamp((int)((fx1 - minX) / cellW), 0, Cells - 1);
             int gy0 = Math.Clamp((int)((fy0 - minY) / cellH), 0, Cells - 1);
@@ -2524,13 +2666,16 @@ public static partial class ElevationPrinter
                     (grid[gy * Cells + gx] ??= new List<int>()).Add(f);
         }
         var kept = new List<CollectedEdge>(edges.Count);
-        foreach (var edge in edges)
+        // The last edge each face was read for: a face lies in several of the cells along one edge.
+        var readFor = new int[faces.Count];
+        var parameters = new List<double>();
+        var behind = new List<(double From, double To)>();
+        var deep = new List<(double From, double To)>();
+        var stretches = new List<(double From, double To, bool Rail)>();
+        for (int number = 1; number <= edges.Count; number++)
         {
-            double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;
-            int gx = Math.Clamp((int)((mx - minX) / cellW), 0, Cells - 1);
-            int gy = Math.Clamp((int)((my - minY) / cellH), 0, Cells - 1);
-            bool hidden = false;
-            bool hiddenByRail = false;
+            var edge = edges[number - 1];
+            double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
             bool isInsert = edge.CategoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
             bool roofInsert = roofInsertFaces?.Contains(edge.FaceA) == true;
@@ -2543,74 +2688,213 @@ public static partial class ElevationPrinter
                 ? edge.NearDepth : null;
             double? railingDepth = railingMaskDepths != null ? RailingClipDepth(edge) : null;
             double? furnitureDepth = furnitureCovers is { Count: > 0 } ? FurnitureClipDepth(edge) : null;
-            var candidates = grid[gy * Cells + gx];
-            if (candidates != null)
+            // The plane of FaceA is the edge's own only where the edge came off that face. View lines and the strokes
+            // without a plane key name a face of their element, not the one they lie on.
+            FaceDepth? ownPlane = edge.ViewLineStyleId == 0 && edge.FaceA >= 0
+                && (edge.Nx, edge.Ny, edge.Nz) != (0, 0, 0) ? faceOccluders[edge.FaceA].DepthPlane : null;
+            bool clipsToStretches = length > 1e-9
+                // The depth along the edge has to be known: it lies on a flat face or stands at one depth.
+                && (ownPlane != null || edge.IsCut || edge.ViewLineStyleId > 0
+                    || edge.NearDepth is double nearest && Math.Abs(nearest - edge.MidDepth) < 1e-6)
+                // shortcut: a tessellated surface inks facet joints wherever the steep facets beside them never become
+                // edges, and only the midpoint rule hides some of those strokes. Structural framing, the round braces,
+                // is clipped; the rest can follow once such a surface inks its silhouette only.
+                && (edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
+                    || !IsMeshFacet(edge.FaceA) && !IsMeshFacet(edge.FaceB));
+            if (!clipsToStretches)
             {
-                foreach (int f in candidates)
+                double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;
+                int gx = Math.Clamp((int)((mx - minX) / cellW), 0, Cells - 1);
+                int gy = Math.Clamp((int)((my - minY) / cellH), 0, Cells - 1);
+                bool hidden = false;
+                bool hiddenByRail = false;
+                var candidates = grid[gy * Cells + gx];
+                if (candidates != null)
                 {
-                    if (f == edge.FaceA || f == edge.FaceB) continue;
-                    if (furnitureDepth is double lineDepth && furnitureCovers!.TryGetValue(f, out double farDepth)
-                        && farDepth < lineDepth - 1) continue;
-                    var (coverDepth, elementId, hostId, categoryId, plane) = faceOccluders[f];
-                    // The projected union already resolves overlaps within this mesh.
-                    if (edge.SilhouetteOwnerId == elementId) continue;
-                    if (stairDepth is double near && coverDepth < near - 1 && stairMaskFaces?.ContainsKey(f) == true)
-                        continue; // This face clips the span after midpoint occlusion.
-                    if (plane != null && (roofInsert && elementId == source.ElementId
-                        || source.Plane != null && source.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipment
-                            && categoryId is ((int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_IOSModelGroups)))
+                    foreach (int f in candidates)
                     {
-                        if (plane.Transparent || plane.Openings?.Any(hole => PointInPolygon(mx, my, hole)) == true) continue;
-                        coverDepth = plane.DepthAt(mx, my);
+                        if (!HidesAtMiddle(f)) continue;
+                        if (MasksAsRailing(f))
+                        {
+                            hiddenByRail = true;
+                            continue;
+                        }
+                        hidden = true;
+                        break;
                     }
-                    if (categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Windows
-                        or (int)BuiltInCategory.OST_Doors && plane?.Openings is { Count: > 0 } openings)
-                    {
-                        if (openings.Any(hole => PointInPolygon(mx, my, hole))) continue;
-                        coverDepth = plane.DepthAt(mx, my);
-                    }
-                    if (plane != null && (stairProjection && plane.ExactStairProjectionDepth
-                        && (categoryId == (int)BuiltInCategory.OST_Walls
-                            || assembly > 0 && Math.Abs(plane.Dx) > 1e-6 && Math.Abs(plane.Dy) < 1e-6
-                                && (elementId == source.ElementId || stairAssembly?.Invoke(elementId) == assembly))
-                        || useDetailPlaneDepth
-                        && (IsStairBodyCategory(categoryId)
-                            || categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors))))
-                        coverDepth = plane.DepthAt(mx, my);
-                    if (elementId == source.HostId)
-                    {
-                        // shortcut: exempt the host wall until its openings are projected.
-                        if (categoryId == (int)BuiltInCategory.OST_Walls || plane?.Openings?.Any(hole => PointInPolygon(mx, my, hole)) == true) continue;
-                        if (plane != null) coverDepth = plane.DepthAt(mx, my);
-                    }
-                    // shortcut: keep the insert's inset detail until the occlusion pass handles glazing materials.
-                    double clearance = !roofInsert && isInsert && elementId == source.ElementId ? 500.0 : 1.0;
-                    if (coverDepth >= edge.MidDepth - clearance) continue;
-                    var polygon = faces[f].Points;
-                    if (!PointInPolygon(mx, my, polygon) && DistToPolygon(mx, my, polygon) > 0.5) continue;
-                    // Ganged windows touch at a projected jamb, so the adjacent pane cannot hide that edge.
-                    if (keepWindowJambs && edge.CategoryId == (int)BuiltInCategory.OST_Windows
-                        && Math.Abs(edge.X2 - edge.X1) <= 0.1
-                        && categoryId == edge.CategoryId && elementId != source.ElementId
-                        && hostId.HasValue && hostId == source.HostId
-                        && ProjectedSide((edge.X1, edge.Y1), (edge.X2, edge.Y2), polygon)
-                            * ProjectedSide((edge.X1, edge.Y1), (edge.X2, edge.Y2), faces[edge.FaceA].Points) == -1)
-                        continue;
-                    if (railingDepth is double limit && railingMaskDepths!.TryGetValue(f, out var far)
-                        && far < limit && ClipsAtBaluster(edge, categoryId))
-                    {
-                        hiddenByRail = true;
-                        continue;
-                    }
-                    hidden = true;
-                    break;
                 }
+                if (hidden) continue;
+                if (hiddenByRail) behindRailings!.Add(edge);
+                else kept.Add(edge);
+                continue;
             }
-            if (hidden) continue;
-            if (hiddenByRail) behindRailings!.Add(edge);
-            else kept.Add(edge);
+
+            double farthest = ownPlane == null ? edge.MidDepth
+                : Math.Max(ownPlane.At(edge.X1, edge.Y1), ownPlane.At(edge.X2, edge.Y2));
+            stretches.Clear();
+            foreach (int cell in CellsAlong(edge, minX, minY, cellW, cellH, Cells))
+                if (grid[cell] is { } bucket)
+                    foreach (int f in bucket)
+                        if (readFor[f] != number)
+                        {
+                            readFor[f] = number;
+                            AddHiddenStretches(f);
+                        }
+            if (stretches.Count == 0)
+            {
+                kept.Add(edge);
+                continue;
+            }
+            var covered = JoinStretches(stretches.Select(stretch => (stretch.From, stretch.To)));
+            covered.RemoveAll(stretch => (stretch.To - stretch.From) * length <= 0.1
+                && (stretch.From > 1e-9 || stretch.To < 1 - 1e-9));
+            AddPieces(kept, edge, covered);
+            if (behindRailings == null) continue;
+            // What only a railing covers waits for the railing pass.
+            var solid = JoinStretches(stretches.Where(stretch => !stretch.Rail)
+                .Select(stretch => (stretch.From, stretch.To)));
+            foreach (var (from, to) in covered) AddPieces(behindRailings, edge, solid, from, to);
+
+            void AddHiddenStretches(int f)
+            {
+                if (f == edge.FaceA || f == edge.FaceB) return;
+                var (left, bottom, right, top) = boxes[f];
+                if (Math.Max(edge.X1, edge.X2) < left - 0.5 || Math.Min(edge.X1, edge.X2) > right + 0.5
+                    || Math.Max(edge.Y1, edge.Y2) < bottom - 0.5 || Math.Min(edge.Y1, edge.Y2) > top + 0.5) return;
+                var polygon = faces[f].Points;
+                var cover = faceOccluders[f];
+                bool rail = MasksAsRailing(f);
+                if (cover.Transparent)
+                {
+                    // A see-through face cuts no stretch out of an edge: it hides one whole or leaves it whole.
+                    // shortcut: it still counts at its nearest corner, so one pane over the middle of a long edge takes
+                    // all of it. Reading it on its plane added wrong lines to the samples; change this together with
+                    // a measured rule for what the reference shows through glass.
+                    if (HidesAtMiddle(f)) stretches.Add((0, 1, rail));
+                    return;
+                }
+                // A face that nowhere stands in front of any of the edge has no stretch to take.
+                if ((cover.DepthPlane != null || cover.Plane == null)
+                    && farthest - (cover.DepthPlane?.Near ?? cover.MinDepth) - (Clearance(f) - 1) <= 1) return;
+                parameters.Clear();
+                parameters.Add(0);
+                parameters.Add(1);
+                AddRingBreaks(edge, polygon, parameters);
+                if (cover.Plane?.Openings is { } holes)
+                    foreach (var hole in holes) AddRingBreaks(edge, hole, parameters);
+                cover.DepthPlane?.AddKinks(edge, parameters);
+                ownPlane?.AddKinks(edge, parameters);
+                parameters.Sort();
+                behind.Clear();
+                deep.Clear();
+                for (int i = 1; i < parameters.Count; i++)
+                {
+                    double from = parameters[i - 1], to = parameters[i];
+                    if (to - from < 1e-9) continue;
+                    double x = edge.X1 + dx * (from + to) / 2, y = edge.Y1 + dy * (from + to) / 2;
+                    if (!Within(polygon, x, y) || !CanHide(f, x, y, out var sloped) || IsNeighbourPaneBeside(f))
+                        continue;
+                    // How far the face stands in front of the edge, past what an insert is allowed to be set back by.
+                    // Linear between two parameters.
+                    double Lead(double at)
+                    {
+                        double px = edge.X1 + dx * at, py = edge.Y1 + dy * at;
+                        double depth = cover.DepthPlane?.At(px, py) ?? sloped?.DepthAt(px, py) ?? cover.MinDepth;
+                        return (ownPlane?.At(px, py) ?? edge.MidDepth) - depth - (Clearance(f) - 1);
+                    }
+                    double first = Lead(from), last = Lead(to);
+                    if (BelowZero(from, to, 0.01 - first, 0.01 - last) is { } passed) behind.Add(passed);
+                    if (BelowZero(from, to, 1 - first, 1 - last) is { } clear) deep.Add(clear);
+                }
+                // A millimetre decides whether the face hides the edge, but the edge is cut where it passes behind the
+                // face: one sinking from a face it starts on would otherwise leave a stub there.
+                if (deep.Count == 0) return;
+                foreach (var (from, to) in JoinStretches(behind))
+                    if (deep.Any(part => part.From >= from - 1e-9 && part.To <= to + 1e-9))
+                        stretches.Add((from, to, rail));
+            }
+
+            bool HidesAtMiddle(int f)
+            {
+                double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;
+                if (!CanHide(f, mx, my, out var sloped)) return false;
+                double coverDepth = sloped?.DepthAt(mx, my) ?? faceOccluders[f].MinDepth;
+                return coverDepth < edge.MidDepth - Clearance(f) && Within(faces[f].Points, mx, my)
+                    && !IsNeighbourPaneBeside(f);
+            }
+
+            // Whether the face may hide the edge at a point of it, whatever the depths. sloped is the plane its depth is
+            // read on there, null where the face counts at its nearest corner.
+            bool CanHide(int f, double x, double y, out PlanarOcclusion? sloped)
+            {
+                sloped = null;
+                if (f == edge.FaceA || f == edge.FaceB) return false;
+                if (furnitureDepth is double lineDepth && furnitureCovers!.TryGetValue(f, out double farDepth)
+                    && farDepth < lineDepth - 1) return false;
+                var cover = faceOccluders[f];
+                int elementId = cover.ElementId, categoryId = cover.CategoryId;
+                var plane = cover.Plane;
+                // The projected union already resolves overlaps within this mesh.
+                if (edge.SilhouetteOwnerId == elementId) return false;
+                if (stairDepth is double near && cover.MinDepth < near - 1 && stairMaskFaces?.ContainsKey(f) == true)
+                    return false; // This face clips the span after midpoint occlusion.
+                if (plane != null && (roofInsert && elementId == source.ElementId
+                    || source.Plane != null && source.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipment
+                        && categoryId is ((int)BuiltInCategory.OST_ElectricalEquipment
+                            or (int)BuiltInCategory.OST_IOSModelGroups)))
+                {
+                    if (plane.Transparent || plane.Openings?.Any(hole => PointInPolygon(x, y, hole)) == true)
+                        return false;
+                    sloped = plane;
+                }
+                if (categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Windows
+                    or (int)BuiltInCategory.OST_Doors && plane?.Openings is { Count: > 0 } openings)
+                {
+                    if (openings.Any(hole => PointInPolygon(x, y, hole))) return false;
+                    sloped = plane;
+                }
+                if (plane != null && (stairProjection && plane.ExactStairProjectionDepth
+                    && (categoryId == (int)BuiltInCategory.OST_Walls
+                        || assembly > 0 && Math.Abs(plane.Dx) > 1e-6 && Math.Abs(plane.Dy) < 1e-6
+                            && (elementId == source.ElementId || stairAssembly?.Invoke(elementId) == assembly))
+                    || useDetailPlaneDepth
+                    && (IsStairBodyCategory(categoryId)
+                        || categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors))))
+                    sloped = plane;
+                if (elementId == source.HostId)
+                {
+                    // shortcut: exempt the host wall until its openings are projected.
+                    if (categoryId == (int)BuiltInCategory.OST_Walls
+                        || plane?.Openings?.Any(hole => PointInPolygon(x, y, hole)) == true) return false;
+                    if (plane != null) sloped = plane;
+                }
+                return true;
+            }
+
+            // shortcut: keep the insert's inset detail until the occlusion pass handles glazing materials.
+            double Clearance(int f) =>
+                !roofInsert && isInsert && faceOccluders[f].ElementId == source.ElementId ? 500.0 : 1.0;
+
+            static bool Within(List<(double X, double Y)> polygon, double x, double y) =>
+                PointInPolygon(x, y, polygon) || DistToPolygon(x, y, polygon) <= 0.5;
+
+            // Ganged windows touch at a projected jamb, so the adjacent pane cannot hide that edge.
+            bool IsNeighbourPaneBeside(int f)
+            {
+                var pane = faceOccluders[f];
+                return keepWindowJambs && edge.CategoryId == (int)BuiltInCategory.OST_Windows
+                    && Math.Abs(edge.X2 - edge.X1) <= 0.1
+                    && pane.CategoryId == edge.CategoryId && pane.ElementId != source.ElementId
+                    && pane.HostId.HasValue && pane.HostId == source.HostId
+                    && ProjectedSide((edge.X1, edge.Y1), (edge.X2, edge.Y2), faces[f].Points)
+                        * ProjectedSide((edge.X1, edge.Y1), (edge.X2, edge.Y2), faces[edge.FaceA].Points) == -1;
+            }
+
+            bool MasksAsRailing(int f) => railingDepth is double limit
+                && railingMaskDepths!.TryGetValue(f, out var far) && far < limit
+                && ClipsAtBaluster(edge, faceOccluders[f].CategoryId);
         }
-        kept.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+        kept.Sort(FarthestFirst);
         if (furnitureCovers is not { Count: > 0 }) return kept;
 
         // Keep the original order of coincident edges for the later merge. Only replace a jamb
@@ -2622,6 +2906,8 @@ public static partial class ElevationPrinter
                 Bottom: polygon.Min(p => p.Y), Top: polygon.Max(p => p.Y));
         }).ToArray();
         return kept.SelectMany(ClipAtFurniture).ToList();
+
+        bool IsMeshFacet(int f) => f >= 0 && faceOccluders[f].MeshFacet;
 
         IEnumerable<CollectedEdge> ClipAtFurniture(CollectedEdge edge)
         {
@@ -2675,8 +2961,10 @@ public static partial class ElevationPrinter
             double len = Math.Sqrt(dx * dx + dy * dy);
             if (!(len > 1e-9)) continue;
             // The line orientation (0..180 degrees) and its offset from the origin, coarsened to the edge quantum.
+            // Both come from one direction of the line: an offset signed by the edge's own direction would group
+            // opposed lines on the two sides of the origin.
+            if (dy < 0 || dy == 0 && dx < 0) (dx, dy) = (-dx, -dy);
             double ang = Math.Atan2(dy, dx);
-            if (ang < 0) ang += Math.PI;
             double off = edge.X1 * -dy / len + edge.Y1 * dx / len;
             var key = ((long)Math.Round(ang * 360.0), (long)Math.Round(off * 10),
                 edge.Nx, edge.Ny, edge.Nz, edge.Off);
@@ -2687,6 +2975,7 @@ public static partial class ElevationPrinter
         foreach (var list in groups.Values)
         {
             if (list.Count == 1) { merged.Add(list[0]); continue; }
+            list.Sort(TieOrder);
             bool horizontal = Math.Abs(list[0].Y2 - list[0].Y1) <= Math.Abs(list[0].X2 - list[0].X1);
             var spans = new List<(double Lo, double Hi, CollectedEdge Edge)>(list.Count);
             foreach (var edge in list)
@@ -2717,41 +3006,54 @@ public static partial class ElevationPrinter
                     continue;
                 }
             }
-            spans.Sort((a, b) => a.Lo.CompareTo(b.Lo));
+            spans = spans.OrderBy(span => span.Lo).ToList();
             double curLo = spans[0].Lo, curHi = spans[0].Hi, curDepth = spans[0].Edge.Depth;
             var cur = spans[0].Edge;
+            bool lengthened = false;
             for (int i = 1; i < spans.Count; i++)
             {
                 if (spans[i].Lo < curHi - 0.1)
                 {
+                    lengthened |= spans[i].Hi > curHi + 0.1;
                     curHi = Math.Max(curHi, spans[i].Hi);
                     curDepth = Math.Max(curDepth, spans[i].Edge.Depth);
                 }
                 else
                 {
-                    merged.Add(WithSpan(cur, curLo, curHi, horizontal) with { Depth = curDepth });
+                    Emit();
                     cur = spans[i].Edge;
                     curLo = spans[i].Lo; curHi = spans[i].Hi; curDepth = spans[i].Edge.Depth;
+                    lengthened = false;
                 }
             }
-            merged.Add(WithSpan(cur, curLo, curHi, horizontal) with { Depth = curDepth });
+            Emit();
+
+            // A line that another edge lengthens is no longer a piece of any one edge.
+            void Emit() => merged.Add(WithSpan(cur, curLo, curHi, horizontal) with
+            {
+                Depth = curDepth, Unsliced = lengthened ? null : cur.Unsliced,
+            });
         }
-        merged.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+        merged.Sort(FarthestFirst);
         return merged;
     }
 
     /// <summary>Collapses coincident modeling drawn several times into one inked line: edges parallel within
-    /// 50 mm, overlapping over most of their length, at the same depth and of the same length (a railing family
-    /// drawing one board four times, a window jamb doubled by its frame). Only full duplicates collapse: a short
-    /// edge on a long one stays (a head on a wall top), lines at different depths stay (a rail in front of its
-    /// wall), and staggered layers stay. The nearest edge survives, the way the reference inks the visible one.</summary>
+    /// 50 mm, within 50 mm of depth, overlapping over most of their length and of about the same length (a railing
+    /// family drawing one board four times, a window jamb doubled by its frame). Only full duplicates collapse: a
+    /// short edge on a long one stays (a head on a wall top), lines farther apart in depth stay (a rail in front
+    /// of its wall), and staggered layers stay. Lines collapse only when they would print as one stroke: closer
+    /// than the stroke width, or within a millimetre. The nearest edge survives, the way the reference inks the
+    /// visible one. <paramref name="isometricStandIn"/> also lets the nearer of two lines that print apart stand
+    /// for both when their depths differ.</summary>
     internal static List<CollectedEdge> ConsolidateCoincident(List<CollectedEdge> edges,
-        bool keepFineSectionProfiles = false, double elevationRailPenWidth = 0)
+        bool keepFineSectionProfiles = false, double strokeWidth = 0, Func<CollectedEdge, double>? cutWidth = null,
+        bool isometricStandIn = false)
     {
-        const double ToleranceMillimetres = 50.0;
+        const double ToleranceMillimetres = 50.0, DuplicateMillimetres = 1.0;
         var survivors = new List<CollectedEdge>(edges.Count);
         List<CollectedEdge>? fineProfiles = null;
-        foreach (var edge in edges.OrderBy(e => e.MidDepth))
+        foreach (var edge in edges.OrderBy(e => e.MidDepth).ThenBy(e => e, TieOrder))
         {
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1;
             double len = Math.Sqrt(dx * dx + dy * dy);
@@ -2760,8 +3062,9 @@ public static partial class ElevationPrinter
             double lo = horizontal ? Math.Min(edge.X1, edge.X2) : Math.Min(edge.Y1, edge.Y2);
             double hi = horizontal ? Math.Max(edge.X1, edge.X2) : Math.Max(edge.Y1, edge.Y2);
             bool absorbed = false;
-            foreach (var kept in survivors)
+            for (int k = 0; k < survivors.Count; k++)
             {
+                var kept = survivors[k];
                 double kdx = kept.X2 - kept.X1, kdy = kept.Y2 - kept.Y1;
                 double klen = Math.Sqrt(kdx * kdx + kdy * kdy);
                 if (!(klen > 1e-9)) continue;
@@ -2776,30 +3079,33 @@ public static partial class ElevationPrinter
                 if (sep > 0.1 && keepFineSectionProfiles
                     && (edge.IsCut && IsStairBodyCategory(edge.CategoryId) || kept.IsCut && IsStairBodyCategory(kept.CategoryId))) continue;
                 if (Math.Abs(edge.MidDepth - kept.MidDepth) > ToleranceMillimetres) continue;
+                // Lines that print apart both stay. The isometric stand-in for a 3D view, which applies none of that
+                // view's crop or visibility, keeps the older rule: the nearer line still stands for both across depths.
+                if (sep > Math.Max(DuplicateMillimetres, strokeWidth)
+                    && (!isometricStandIn || Math.Abs(edge.MidDepth - kept.MidDepth) <= DuplicateMillimetres)) continue;
                 double klo = horizontal ? Math.Min(kept.X1, kept.X2) : Math.Min(kept.Y1, kept.Y2);
                 double khi = horizontal ? Math.Max(kept.X1, kept.X2) : Math.Max(kept.Y1, kept.Y2);
                 double overlap = Math.Min(hi, khi) - Math.Max(lo, klo);
                 double shorter = Math.Min(len, klen);
                 if (overlap < 0.8 * shorter) continue;
                 if (Math.Min(len, klen) < 0.8 * Math.Max(len, klen)) continue;
-                // At elevation scale, sub-pen-width boundaries of a rail read as one stroke.
-                bool separateElevationRail = elevationRailPenWidth > 0 && sep > elevationRailPenWidth
-                    && (Math.Abs(dx) < 1e-6 && Math.Abs(kdx) < 1e-6
-                        || Math.Abs(dy) < 1e-6 && Math.Abs(kdy) < 1e-6);
-                if (sep > 0.1 && !edge.IsCut && !kept.IsCut
-                    && (keepFineSectionProfiles && edge.CategoryId == (int)BuiltInCategory.OST_Doors
-                        || IsRailingCategory(edge.CategoryId) && (keepFineSectionProfiles || separateElevationRail))
+                if (sep > 0.1 && !edge.IsCut && !kept.IsCut && keepFineSectionProfiles
+                    && (edge.CategoryId == (int)BuiltInCategory.OST_Doors || IsRailingCategory(edge.CategoryId))
                     && kept.CategoryId == edge.CategoryId
                     && edge.FaceA >= 0 && kept.FaceA >= 0
                     && (edge.FaceA == kept.FaceA || edge.FaceA == kept.FaceB
                         || edge.FaceB >= 0 && (edge.FaceB == kept.FaceA || edge.FaceB == kept.FaceB)))
                     (fineProfiles ??= []).Add(edge);
+                // Two cuts along one line at one depth: neither is nearer, so the heavier pen prints.
+                if (cutWidth != null && edge.IsCut && kept.IsCut
+                    && Math.Abs(edge.MidDepth - kept.MidDepth) <= DuplicateMillimetres && cutWidth(edge) > cutWidth(kept))
+                    survivors[k] = edge;
                 absorbed = true;
                 break;
             }
             if (!absorbed) survivors.Add(edge);
         }
-        survivors.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+        survivors.Sort(FarthestFirst);
         if (fineProfiles != null)
         {
             // Recover both edges of the same profile face without changing the model edge selection.
@@ -3450,7 +3756,17 @@ public static partial class ElevationPrinter
     internal static void AddElevationPage(PdfDocument pdf, RvtDocument document, ElevationView view,
         PlanPrintOptions options, Element? planeView = null)
     {
-        ElevationContent content = Collect(document, view.Direction, false, planeView)
+        ElevationContent? collected = Collect(document, view.Direction, false, planeView, phaseViewId: view.ViewId);
+        if (collected == null)
+        {
+            var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, view.ViewId);
+            if (document.Elements.Any(element => leftOut.Contains(element.Id) && element.Geometry is { Faces.Count: > 0 }))
+            {
+                PlanPrinter.AddEmptyViewPage(pdf, view.Name, options);
+                return;
+            }
+        }
+        ElevationContent content = collected
             ?? throw new InvalidOperationException($"The model has no face to project for the {view.Name} elevation.");
         double width = (content.MaxX - content.MinX) / view.Scale + LabelMarginMillimetres;
         double height = (content.MaxY - content.MinY) / view.Scale;
@@ -3650,20 +3966,44 @@ public static partial class ElevationPrinter
         }
     }
 
+    // Whether every face vertex stands past the depth; a body without one gives nothing to tell by.
+    private static bool StandsBeyond(GeometryData geometry, double[] direction, double depth)
+    {
+        bool any = false;
+        foreach (var face in geometry.Faces)
+            foreach (var vertex in face.OuterVertices ?? [])
+            {
+                if (Project(vertex, direction) <= depth + 1e-6) return false;
+                any = true;
+            }
+        return any;
+    }
+
+    /// <summary>The part of a polygon no deeper than <paramref name="depth"/>, retaining which edges came from its
+    /// perimeter.</summary>
+    private static (List<double[]> Ring, bool[] IncomingEdges) ClipToDepth(List<double[]> ring, double[] direction,
+        double depth)
+    {
+        var vertices = ClipHalfPlane3(ring.Select(point => (Point: point, IncomingEdge: true)).ToList(),
+            point => depth - Project(point, direction, 1));
+        return (vertices.Select(vertex => vertex.Point).ToList(), vertices.Select(vertex => vertex.IncomingEdge).ToArray());
+    }
+
     /// <summary>Clips a face for painting and occlusion, retaining which edges came from its perimeter.</summary>
     private static (List<double[]> Ring, bool[] IncomingEdges) ClipToWindow3(List<double[]> ring,
-        double[] horizontal, double[] vertical, double left, double right, double bottom, double top)
+        double[] horizontal, double[] vertical, double left, double right, double bottom, double top,
+        bool[]? incomingEdges = null, bool inkWindow = false)
     {
-        var vertices = ring.Select(point => (Point: point, IncomingEdge: true)).ToList();
-        vertices = ClipHalfPlane3(vertices, point => Project(point, horizontal, 1) - left);
-        vertices = ClipHalfPlane3(vertices, point => right - Project(point, horizontal, 1));
-        vertices = ClipHalfPlane3(vertices, point => Project(point, vertical, 1) - bottom);
-        vertices = ClipHalfPlane3(vertices, point => top - Project(point, vertical, 1));
+        var vertices = ring.Select((point, i) => (Point: point, IncomingEdge: incomingEdges?[i] ?? true)).ToList();
+        vertices = ClipHalfPlane3(vertices, point => Project(point, horizontal, 1) - left, inkWindow);
+        vertices = ClipHalfPlane3(vertices, point => right - Project(point, horizontal, 1), inkWindow);
+        vertices = ClipHalfPlane3(vertices, point => Project(point, vertical, 1) - bottom, inkWindow);
+        vertices = ClipHalfPlane3(vertices, point => top - Project(point, vertical, 1), inkWindow);
         return (vertices.Select(vertex => vertex.Point).ToList(), vertices.Select(vertex => vertex.IncomingEdge).ToArray());
     }
 
     internal static List<(double[] Point, bool IncomingEdge)> ClipHalfPlane3(
-        List<(double[] Point, bool IncomingEdge)> ring, Func<double[], double> distance)
+        List<(double[] Point, bool IncomingEdge)> ring, Func<double[], double> distance, bool inkBoundary = false)
     {
         var result = new List<(double[] Point, bool IncomingEdge)>(ring.Count + 2);
         for (int i = 0; i < ring.Count; i++)
@@ -3680,7 +4020,7 @@ public static partial class ElevationPrinter
             var to = b.Point;
             // Along the crop boundary the entrance follows the previous exit across an artificial edge.
             result.Add(([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t,
-                from[2] + (to[2] - from[2]) * t], insideA && b.IncomingEdge));
+                from[2] + (to[2] - from[2]) * t], insideA ? b.IncomingEdge : inkBoundary));
         }
         return result;
     }
@@ -3802,7 +4142,7 @@ public static partial class ElevationPrinter
         int? viewportViewId = null, double? viewportScaleDenominator = null)
     {
         var marks = new List<SectionMark>();
-        var hidden = viewportViewId is int planId ? document.RawData.ViewHiddenElements?.GetValueOrDefault(planId) : null;
+        var hidden = viewportViewId is int planId ? ViewPhaseVisibility.HiddenInView(document.RawData, planId) : null;
         var planExtents = viewportViewId is int ownerId
             && document.GetElement(ownerId) is { ViewAnnotationCropActive: false, ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } }
             && document.RawData.DatumExtents?.GetValueOrDefault(ownerId) is { Normal: [0, 0, -1] } savedExtents
@@ -3943,7 +4283,7 @@ public static partial class ElevationPrinter
         }
     }
 
-    private const double DefaultOutlinePen = 0.2;
+    private const double DefaultOutlinePen = 0.2, DefaultProjectionPen = 0.1;
 
     private static void DrawModel(PdfPage page, ElevationContent content, double scale, double originX,
         double originY, double faceFill, RvtDocument? document,
@@ -3956,7 +4296,7 @@ public static partial class ElevationPrinter
         // projection pen. Only the edges the cut created ink cut; the projected edges of a section ink thin
         // like the reference does.
         bool isSection = faceFill < 1;
-        double faceLine = DefaultOutlinePen, projLine = 0.1;
+        double faceLine = DefaultOutlinePen, projLine = DefaultProjectionPen;
         int penScale = (int)Math.Round(scale);
         if (document != null)
         {

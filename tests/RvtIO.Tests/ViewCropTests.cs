@@ -124,6 +124,38 @@ public class ViewCropTests
         Assert.False(view.ViewCrop!.Active);
     }
 
+    [Theory]
+    // The stored mode: 0 none, 1 clip with a line, 2 clip without a line; -1 leaves it to the far side of the box.
+    [InlineData("DBViewSection", -1, true, true, false)]
+    [InlineData("DBViewSection", -1, false, false, false)]
+    [InlineData("DBViewSection", 0, true, false, false)]
+    [InlineData("DBViewSection", 1, true, true, true)]
+    [InlineData("DBViewSection", 2, true, true, false)]
+    [InlineData("DBViewSection", null, true, false, false)]
+    [InlineData("DBViewPlan", 2, true, false, false)]
+    public void ApplyViewCrops_ReadsTheFarClippingOfASection(string viewClass, int? stored, bool farSideActive,
+        bool clips, bool line)
+    {
+        var state = new ParsingState();
+        state.ViewCropBlocks[313] = ([0, 0, 10], [[1, 0, 0], [0, 1, 0], [0, 0, -1]],
+            [45.0, -20.0, 15.0, -50.0, 37.5, -100], [true, true, true, true, farSideActive, false], 312);
+        var view = new Element { Id = 312, NativeRootClassName = viewClass };
+        if (stored is int mode)
+        {
+            state.NativeParams[312] = new TfBlockDeserializer.NativeParams();
+            state.NativeParams[312].Fields["108:m_backClipping"] = mode;
+        }
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view] }, state);
+
+        Assert.Equal(clips ? 37.5 : null, view.ViewCrop!.FarClip);
+        Assert.Equal(line, view.ViewCrop.FarClipLine);
+    }
+
+    [Fact]
+    public void FarClippingMode_IsKeptByAProductionParse() =>
+        Assert.True(TfBlockDeserializer.IsCapturedInProduction("108:m_backClipping"));
+
     [Fact]
     public void ApplyViewCrops_UnknownViewIsIgnored()
     {

@@ -134,7 +134,7 @@ internal static class DetailAnnotations
     internal static List<BreakLine> BreakLines(RvtDocument document, int viewId, double[] right, double[] up)
     {
         var result = new List<BreakLine>();
-        var hidden = document.RawData.ViewHiddenElements?.GetValueOrDefault(viewId);
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         foreach (var element in document.Elements)
         {
             if (element.OwnerViewId != viewId || hidden?.Contains(element.Id) == true

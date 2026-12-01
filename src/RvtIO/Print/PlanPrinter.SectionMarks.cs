@@ -1,3 +1,4 @@
+using RvtIO.Model;
 using RvtIO.BuiltIns;
 using RvtIO.Pdf;
 
@@ -12,7 +13,7 @@ public static partial class PlanPrinter
         if (page.Owner.Font is not { } font
             || document.GetElement(planId)?.ViewCrop is not { Right: [1, 0, 0], Up: [0, 1, 0] }
             || document.GetElement(sectionId) is not { ViewDirection: [var dx, var dy, 0] } section
-            || document.RawData.ViewHiddenElements?.GetValueOrDefault(planId)?.Contains(sectionId) == true
+            || ViewPhaseVisibility.Hides(document.RawData, planId, sectionId)
             || document.GetElement(section.TypeId)?.LookupParameter(BuiltInParameter.SECTION_TAG)?.Value is not int tag
             || document.RawData.SectionMarkerSymbols?.GetValueOrDefault(tag) is not (var head, var tail)
             || document.GetElement(head) is not { FamilyName: "M_Section Head - Filled", BoundingBox: { Length: 6 } headBox }

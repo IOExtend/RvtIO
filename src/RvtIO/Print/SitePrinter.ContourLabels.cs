@@ -18,7 +18,7 @@ public static partial class SitePrinter
             || document?.RawData.SerializedFormatSettings is not { } formatting
             || document.RawData.SiteContourLabels?.GetValueOrDefault(view) is not { } labels)
             return result;
-        var hidden = document.RawData.ViewHiddenElements?.GetValueOrDefault(view);
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view);
         foreach (var label in labels)
         {
             if (hidden?.Contains(label.ElementId) == true || hidden?.Contains(label.SurfaceId) == true) continue;

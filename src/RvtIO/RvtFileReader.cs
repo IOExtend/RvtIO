@@ -859,6 +859,8 @@ public partial class RvtFileReader
                 $"{rvtInfo.Elements.Where(e => e.SketchLoops != null).Sum(e => e.SketchLoops!.Count)} loops");
 
         rvtInfo.UserParameters = UserParameterCatalog.Build(state);
+        rvtInfo.LeftOutByView.Clear();
+        rvtInfo.PhaseGroups = null;
         return (rvtInfo, state);
     }
 
@@ -1096,6 +1098,7 @@ public partial class RvtFileReader
                     state.ProjectPhaseOrderSource = (priorOrder.BlockCount + 1, priorOrder.BlockCount == 0 ? phaseOrder : null);
                 }
                 if (fields.RoomPhase(list[0].Walk, rootClass) is int roomPhase) state.ExactRoomPhaseIds[id] = roomPhase;
+                np.PhaseStatusPresentation = fields.PhaseStatusPresentation(list[0].Walk, rootClass);
                 walked++;
                 if (list[0].Walk.Exact) exact++;
                 else if (diag != null)

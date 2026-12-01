@@ -5,6 +5,25 @@ namespace RvtIO.Print;
 
 public static partial class ElevationPrinter
 {
+    private readonly record struct SmoothSurface(int ElementId, int Node, int Marker, double Radius,
+        double X, double Y, double Z, double AxisX, double AxisY, double AxisZ);
+
+    /// <summary>The curved surfaces of an element by the node and the marker its facets carry. The native faces of one
+    /// cylinder (its two halves) are one surface; any other curved face stands for itself.</summary>
+    private static Dictionary<(int Node, uint Marker), SmoothSurface>? SmoothSurfaces(int elementId, GeometryData geometry)
+    {
+        if (geometry.MeshNodes is not { Count: > 0 } nodes) return null;
+        var surfaces = new Dictionary<(int Node, uint Marker), SmoothSurface>();
+        foreach (var node in nodes)
+            foreach (var face in node.Faces)
+                if (face.SurfaceKind != SurfaceKind.Plane)
+                    surfaces[(node.Node, (uint)face.Marker)] = face.Cylinder is { } cylinder
+                        ? new(elementId, node.Node, 0, cylinder.Radius, cylinder.Origin[0], cylinder.Origin[1],
+                            cylinder.Origin[2], cylinder.Axis[0], cylinder.Axis[1], cylinder.Axis[2])
+                        : new(elementId, node.Node, face.Marker, 0, 0, 0, 0, 0, 0, 0);
+        return surfaces;
+    }
+
     private static List<CollectedEdge>? ProjectSectionMeshSilhouette(GeometryData geometry,
         double[] horizontal, double[] vertical, double[] direction, double planeDepth, int elementId, int category,
         bool multipleRevolvedNodes, bool cylindricalFurniture)

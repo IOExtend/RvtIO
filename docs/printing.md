@@ -86,9 +86,10 @@ for axis-aligned placements. The constructed title block strip keeps its existin
 
 ## 3D views
 
-A regular 3D view prints as an isometric projection of the model with white faces and outlines. An analysis view
-with a decoded orthographic camera and an active model section box prints the model at its saved sheet position
-and scale, using the RVT material colours. The view's saved category visibility controls which model geometry
+A regular 3D view prints as an isometric projection of the model, seen from above its south west corner, with white
+faces and outlines. An analysis view with a decoded orthographic camera and an active model section box prints the
+model at its saved sheet position and scale, using the RVT material colours.
+The view's saved category visibility controls which model geometry
 appears and casts shadows. The section box clips the geometry in model space. With patterns enabled,
 its vertical terrain cuts use the soil material's drafting hatch and colour. The camera foreshortens
 the saved paper-sized grid on each cut plane. The grid starts from the model origin projected onto
@@ -195,21 +196,43 @@ the top faces, and their solid faces cast shadows onto the visible model and ter
 model (walls, floors, roofs, columns, windows and doors) is projected on the vertical plane of the view and painted
 white from the farthest to the nearest, so nearer mass covers what stands behind it. Only the shared edge set is
 inked: an edge two coplanar faces share is a triangulation diagonal inside a flat surface and is left out, every
-other edge is drawn once, and an edge whose midpoint hides behind nearer mass is occluded. Coincident modeling
-collapses to one line: parallel edges within 50 mm at the same depth and of the same length (a railing family
-drawing one board four times, a window jamb doubled by its frame) ink once, keeping the nearest; a short edge on
-a long one stays, lines at different depths stay, and staggered layers stay, so distinct linework is never lost.
+other edge is drawn once, and what nearer mass hides of it is left out too (see line hiding below). Of the edges that
+project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a farther
+one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the model
+(the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
+On a sheet, the projected model of an elevation or section viewport leaves out the categories its view hides, as
+saved in the file: their elements neither print nor hide other lines. Levels and grids are drawn separately and
+follow only the view's hidden elements. Printing an elevation on its own, with `--view` or `--all-views`, reads
+neither the view's hidden elements nor its hidden categories (its phase and design options do apply, see
+[Phases and design options](#phases-and-design-options)). With an exact element table, every path, the isometric
+stand-in for a 3D view included, leaves out the Mass and Mass Form records that a family owns: they define the family
+and are not placed.
+Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
+50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
+print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the
+sample) or within a millimetre, and never farther apart than 50 mm. A short edge on a long one stays, lines farther
+apart in depth stay, and staggered layers stay. The isometric massing that stands in for a 3D view applies none of
+that view's crop or visibility; there two edges more than a millimetre apart in depth still collapse within 50 mm
+even when they would print apart. Where two elements are cut along one line at one depth, the heavier cut pen
+prints.
 Windowed details skip this and keep every fine construction line. Fine sections retain separated
 projection edges from the same visible door frame face and add them after model-edge selection.
-A face counts as nearer
-by its nearest corner (a wall end turned away from the view still covers what stands behind it), and a midpoint on
-the boundary of the nearer face counts as inside (half a millimetre): stacked wall layers and window frames project
+Line hiding works in two ways. In an elevation or section view, and in the isometric stand-in for a 3D view, an edge
+whose depth along its length is known (it lies on a flat face, or stands at one depth) is cut to the stretches that
+nearer faces leave visible. A flat face counts at the depth it has beside the edge, never outside the depths of its
+corners. It takes a stretch only where it comes to stand more than 1 mm in front, and the cut falls where the edge
+passes behind it. A see-through face cuts no stretch: it hides an edge whole or leaves it whole, by the older rule.
+That older rule judges a whole edge at its midpoint, with a face counting at its nearest corner (a wall end turned
+away from the view still covers what stands behind it). It still serves edges whose depth along their length is not
+known and the edges of tessellated surfaces other than structural framing: such a surface still inks some facet
+joints, and the older rule hides some of them. Under both rules a point on the boundary of a nearer face counts as
+inside (half a millimetre): stacked wall layers and window frames project
 onto the silhouette of the mass in front, and the reference draws that silhouette once. A window or door edge
 can show through the wall identified by the insert's stored host ID. A skylight can show through the
-decoded opening of its host roof face. For the host roof, depth is measured on the face at the projected
-edge midpoint, so a nearer corner elsewhere on the slope cannot hide the window frame. Other roof faces
-can still hide it. Fine sections and elevations that see the skylight glazing edge-on keep coincident skylight edges
-at their model depths through occlusion.
+decoded opening of its host roof face. For the host roof, depth is measured on the face beside the projected
+edge (at its midpoint under the older rule), so a nearer corner elsewhere on the slope cannot hide the window frame.
+Other roof faces can still hide it. Fine sections and elevations that see the skylight glazing edge-on keep
+coincident skylight edges at their model depths through occlusion.
 Opaque frame faces hide farther edges and transparent glazing leaves them visible. The visible edges are
 then merged in projection. Other inserts use a 500 mm clearance for their own faces to keep inset frame
 details visible. Faces of other elements use the standard depth tolerance. At 1:100 and coarser, adjacent windows on the same host keep
@@ -247,6 +270,22 @@ at generation time (the scorer counts vectors, not the page clip), and levels, g
 stored rectangle is origin-relative view feet (rvt-prt's viewer_frames), while the collected content runs in absolute
 projected millimetres, so the filter offsets it by the view origin's projection; without the offset the frame lands
 right but the wrong slice of the model is drawn (the stair viewport missed by 146 mm, the 1:20 detail by 365 mm).
+
+Elevation, section and detail viewports on sheets apply the view's far clipping. The view stores its mode
+(`m_backClipping`: 0 no clip, 1 clip with a line, 2 clip without a line; -1 leaves it to the active flag of the
+far side of the crop box, and a set flag clips without a line), and the far side of that box gives the distance along
+the view direction from the view origin, whether or not the crop region is on. Elements wholly past the plane are left
+out, and faces that cross it are cut there, with their openings; without a line the cut stays open. A round column that
+the plane cuts in front of its axis prints the width of that chord. A jogged section measures the distance
+from the view origin for all of its spans. The outlines of planting and other meshes, billboard silhouettes,
+entourage wires and the single lines of thin rails are not cut, so an element that crosses the plane can still print
+them past it. 3D and plan views are not clipped this way, and printing an elevation on its own reads none of it. Which
+shadows Revit casts from geometry past the plane was not checked: an element wholly past it casts none here.
+
+In Revit 2022, through the API, the three values were set on a copy of rst_basic and each view was exported: they
+are the values the file stores, 1 closes a wall cut by the plane with a vertical line and 2 leaves its edges open.
+On the 68 elevation, section and detail views of the five samples, the rule gives Revit's mode on every view, and
+the distance equals `VIEWER_BOUND_OFFSET_FAR`. Revit clips 29 of them, all without a line.
 
 Sections with an orthogonal jog in the saved front-cut polyline project each horizontal span from its
 own cut plane and join the spans at the saved jog. The end planes extend to the crop beyond the plan
@@ -334,7 +373,13 @@ geometry behind their glazing. Their printed tone uses the pane material and the
 with local ambient shadow sampling. Other supported glazing blends visible backing surfaces in model depth order
 within the pane.
 Regular cropped fine sections with the saved opaque display exclude model geometry in categories hidden in that view.
-When the project element table has been read exactly, these sections leave geometry discovered outside the table out of the projection.
+In every elevation and section, when the project element table has been read exactly, geometry that places nothing
+stays out of the drawing: records discovered outside the table, which are loaded family content or records the
+document no longer holds, and family types, whose geometry is in the family's own coordinates.
+A category Revit never cuts, one whose Object Styles hold a projection style and no cut style (furniture, specialty
+equipment, plumbing, electrical and lighting fixtures among them), draws every section line with the projection pen.
+Model groups are excluded, because their members keep their own categories. The section plane still clips these
+elements, which Revit prints whole.
 Opaque fine sections with an exact element table project placed family instances and skip geometry directly owned by a family definition.
 Fill pattern definitions supply material graphics for faces and are excluded from the model geometry pass.
 A sloping wall edge at constant view depth keeps the spans outside closer opaque planar faces in
@@ -518,7 +563,9 @@ Nearer railing faces and separately stored balusters clip the covered spans of p
 In opaque fine sections, nearer slab sides facing the view clip the spans of upright wall and railing
 profiles that they cover.
 Closed furniture meshes with saved cylindrical facets print their projected contour in fine section callouts.
-The projection skips edge-on faces with openings because they cover zero area.
+The projection skips edge-on faces with openings because they cover zero area. An opaque overview section prints
+the same contour for a placed furniture family instance that would otherwise ink no line, such as a chair whose
+facets all project under the sliver area; furniture with lines of its own keeps them.
 In fine opaque cropped details, coincident vertical railing and curtain-wall mullion edges retain their native depths through clipping.
 A nearer solid can mask the middle of a post while its upper and lower spans remain visible.
 Fine sections retain separately visible edges of the same thin rail profile when consolidating
@@ -673,6 +720,37 @@ its box and any rotation are not decoded, so a note is drawn from its stored pos
 A placed view is not composed into the page yet (its viewport has no decoded position), so the drawing area of a sheet
 stays empty.
 
+## Phases and design options
+
+A view shows what its phase, its phase filter and its design options show. This holds for plans, elevations, sections,
+the site plan with its building, and the isometric stand-in for a 3D view, on a sheet and printed on its own
+(`--view`, `--all-views`, `PlanPrinter.RenderView`). A room tag, an opening mark, a property segment tag and a planting
+tag go with the element they tag.
+
+- **Phase.** An element is existing, new, demolished or temporary in the view's phase, and the view's phase filter says
+  whether that status is displayed. No filter shows an element that is not built yet or was demolished in an earlier
+  phase. A view without a stored phase is not filtered by phase, and one without a filter, or with the filter "None",
+  only leaves out the rooms of other phases. Elements without a phase, such as annotation and datums, stay.
+- **Rooms and spaces** are drawn only in their own phase.
+- **Stairs and railings.** A part that stores no phase takes the phase of the stair or railing that owns it.
+- **Design options.** An element of a design option is drawn when the view shows that option: the one the view picks for
+  the set, else the primary option.
+- **Without a view** (`--level`), the print draws what exists in the last phase of the project, in the primary options.
+  Rooms are not filtered by phase there.
+- A view whose phase or options leave nothing to project prints a page with its name, so the other views of a set still
+  print.
+
+A view printed on its own takes only its phase and design options this way. It still does not read its view range, its
+crop, or its hidden elements and categories.
+
+Limits:
+
+- The "Overridden" presentation of a phase filter prints as "By Category": phase graphic overrides are not applied.
+- A model whose phase order is not decoded is not filtered by phase; the design options still apply.
+- In files saved by Revit 2024 or later, the design option a view picks is not read, so the view shows the primary one.
+- A legacy stair whose phase is not decoded is not filtered.
+- In elevations, the opening that a left-out door or window cut stays in the wall. Plans close it.
+
 ## What is drawn
 
 | Content | Source |
@@ -694,6 +772,11 @@ instance placement. The plan's cut height selects the symbol's saved range. For 
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.
 Wall openings come from the family's cut loop. The swing approximation covers cut-loop openings
 without a matching symbol.
+On a sheet, a plan leaves out the walls, columns, floors and rooms that its view hides, by element or by category, as
+saved in the file; a wall the view hides has no wall gaps and no approximated door swing or mark for the doors it hosts
+(the saved plan symbol of such a door is still drawn). A plan whose view hides every wall and column leaves its
+viewport empty, because the plan takes its extent from them. A plan printed on its own does not read these hiding
+settings (see [Phases and design options](#phases-and-design-options)).
 A door or window that the view hides, by element or by category, prints no leaf, glass, frame outline, symbol or mark, but its
 opening stays in the wall. The saved opening marks of hidden hosts are not printed, and a view that has saved marks of
 its own gets no generated mark for the openings left untagged. Hidden stairs and railings, by element or category,
@@ -811,7 +894,9 @@ those pages needs a raster-aware comparison (or a vector-only export of the refe
 take ink below 140, keep the thin line ink `ink & ~erosion(ink, 3x3)` and match it with a 5x5 square. On the same
 print it gives, page by page (A001, A101–A105): recall 98.65, 94.49, 94.10, 95.90, 96.27, 92.55% and precision
 99.05, 93.22, 96.84, 93.48, 95.55, 93.59%; tone correlation 0.96–1.00 over the inked blocks. `--self-check`
-erases our thin lines and fails unless recall falls, so the metric cannot pass by ignoring thin strokes. The
+erases our thin lines and fails unless recall falls, so the metric cannot pass by ignoring thin strokes. At
+100 dpi many one-pixel lines of the reference raster render lighter than 140 and drop out of the reference side,
+so a correct thin line of ours can score as unmatched. The
 residual is not missing geometry in most places:
 
 - A105 scores 97.6/97.7% at 200 dpi and 98.8/99.7% at 300 dpi. Its largest gaps at the 100 dpi grid are thin
@@ -1297,19 +1382,407 @@ residual is not missing geometry in most places:
   still 0.11 precision below baseline; the panel block itself is 100% precision, so the residual is lines
   revealed behind the PV panels, not the panel edges. Not committed under the rule.
 
-- The A103 line moves are two merging pairs, not antialiasing. Pair 1 at page x~699, y 968-1028: the door frame
-  and door leaf lines, DXF `A-DOOR-FRAM-MCUT`/`A-DOOR-____-MCUT`, owners 505974/505854, 40.0 mm apart, MidDepth
-  -1596.6/-1587.1, opposite normals `(0,-1000,0,3193)`/`(0,1000,0,-3174)`. Pair 2 at x~949, y 1048-1105: the
-  specialty-equipment lines 684791/684776 on `Q-SPCQ-____-OTLN`, 29.0 mm apart, MidDepth -2181.6 (the cut
-  plane), cut-created with face -1. The 50 mm `ConsolidateCoincident` merged each pair and kept one line. The
-  rule now merges cut edges only when they are exact duplicates, keeps the opposite-facing sides of a thin solid
-  as different lines, and leaves same-normal repeats to the existing merge; tests cover both pairs, the exact
-  duplicate, and the 30-40 mm separation. The candidate then gives A103 96.31/93.37 with the panel at 65.19%,
-  A104 96.28/95.48 and A105 92.63/93.55. A103/A104 precision remain 0.11/0.07 below baseline; the extra lines
-  are DXF profile edges the reference raster hides, not antialiasing or scoring noise. A 3D-segment variant that
-  compares the unprojected endpoints raised the panel block to 89.63%, but the crop showed doubled frame lines,
-  not the cell grid; reverted. The cell grid is not part of the edge set: it needs the panel's surface
-  pattern/hatch.
+- The A103 panel and the line pairs lost on A103-A105 had two causes; this supersedes the panel entries above,
+  whose array-group, transparency and merge variants were not committed.
+  - Sections built no exact occlusion planes for grouped electrical equipment and model groups: both flags
+    required a view without a cut, so those sloping faces covered the panel lines by their nearest vertex.
+    With the planes in sections too, the panel prints its frame, legs and cell grid. The grid comes from the
+    edge set; no surface pattern is needed for it.
+  - `ConsolidateCoincident` kept one of two lines within 50 mm even at one depth. No line is nearer there, and
+    the survivor came from the unstable depth sort over the whole view, so lines moved when unrelated edges
+    changed: on A103, 168 of 1013 merges of lines more than 10 mm apart were such ties. Lines at one depth now
+    collapse only when they would print as one stroke. On A104 at x = 918 pt, y 880-915, the reference lines
+    with one of ours within 0.3 pt go from 11 to 19 of 20.
+
+  The scorer gives A103 95.91/93.48 -> 96.41/93.20, A104 96.26/95.55 -> 96.37/95.35, A105 92.55/93.59 ->
+  92.76/93.55 and the A103 panel block 39.26/100 -> 95.06/100. A001, A101 and A102 are pixel-identical outside the
+  print date stamp. With the ink threshold at 220 no figure falls; at 180 only A103 precision does, by 0.11. At
+  100 dpi many one-pixel reference lines are lighter than 140 (on A104 at x = 918 pt only 6 of 16 are darker). Not
+  every new stroke is right: in a 400 dpi comparison of thin dark strokes, 31 474 of 34 947 new pixels on A103,
+  29 615 of 30 172 on A104 and 10 335 of 10 460 on A105 lie within 0.54 pt of a reference stroke.
+
+  The pen was chosen against the reference. With a 1 mm limit instead, pairs a few millimetres apart widen the
+  stroke and A104 precision falls to 90.69. An 18 mm limit drops more reference strokes than the pen does.
+
+- Edges that project onto one another could lose their only stroke: the first listed copy stood for them, and a
+  face between the copies hid it. The nearest copy stands now (within a millimetre of it, the first listed). That
+  made two more rules necessary or possible:
+  - A joint between two facets of one saved curved surface inks only where the surface turns away from the viewer.
+    The two halves of a saved cylinder (the same radius, origin and axis) are one surface. Pile `512475` is ten flat
+    facets on two cylinder faces; the reference draws only its two silhouettes.
+  - Where two elements are cut along one line at one depth, the heavier cut pen prints.
+  - The stair-only pass that re-ran the edge selection in patterned elevations is removed: its edge selection runs
+    only in uncut views, where the first selection already keeps the nearest copy. All six sheets print the same
+    vectors without it.
+
+  In a 400 dpi comparison of thin dark strokes, new pixels on a reference stroke number 9 458 on A103, 12 737 on
+  A104 and 34 749 on A105, against 6 527, 3 137 and 1 311 off it. The change loses 887, 1 074 and 29 pixels that
+  matched the reference and removes 287, 775 and 492 that did not. A001-A102 are unchanged. The scorer gives A103
+  96.41/93.20 -> 96.44/93.12, A104 96.37/95.35 -> 96.29/95.14 and A105 92.76/93.55 -> 93.49/93.70. A104 recall
+  rises at ink thresholds of 180 (94.41 -> 94.46) and 220 (95.37 -> 95.59). Its drop at 140 includes a stack of
+  horizontals 1 mm apart whose merged copy moved by 0.04 pt; the pens on shared geometry did not change. A103
+  precision falls at every threshold (92.50 -> 91.82 at 180, 96.66 -> 96.35 at 220). One of the added strokes is
+  the edge of a host wall (`1047174`) that belongs to an embedded family document and prints in the project view.
+  The midpoint occlusion test also still keeps some long edges that the reference hides.
+
+- The printer now leaves the records outside an exact element table out of every view, as the scene reader, the
+  IFC export and the meshes already do. They are the content of loaded families, in the families' own coordinates,
+  and records the document no longer holds; only some view modes filtered them. On the sample, 139 such records
+  with geometry besides materials reach the views, 137 of them from 33 loaded families. Among them is the host wall
+  `1047174`: it printed edges at the origin and covered real linework. On A103 the kitchen table with its bottles,
+  the drawer handle and the glass strokes appear, as in the reference. In the 400 dpi comparison A103 gains 3 622
+  pixels on reference strokes and 2 789 off them, loses 1 480 on and 3 735 off; A104 gains 26 and 442, loses 166
+  and 641; the other sheets do not change. The scorer moves A103 96.45/93.12 -> 96.46/93.07 at ink 140 and
+  93.83/96.36 -> 93.93/96.28 at 220, A104 stays within 0.01 at 140. The A105 precision dip at 140 (93.69 -> 93.58)
+  is the 1 mm horizontal stack again; at 180 and 220 it does not change. A washing machine still printed behind the
+  stippled column, which had lost its right outline; the next step finds the cause.
+
+- With an exact element table, family types are now left out of these views too. A type's geometry is in the
+  family's own coordinates, so elevations and sections other than regular fine sections drew it at the model origin;
+  on the sample 105 types carry faces, about 96 000 in all. The washing machine behind the column was the type
+  `674355`: its face hid the right outline of the round column `414482`. The phantom is gone and the outline is
+  back, as in the reference. In the 400 dpi comparison with the previous step A103 gains 3 379 pixels on reference
+  strokes and 90 off them, loses 1 514 on and 5 363 off; A105 gains 1 351 and 0, loses 34 and 477; A104 loses 10
+  on. At ink 140 the scorer moves A103 96.46/93.07 -> 96.48/93.24, A104 96.29/95.14 -> 96.48/95.15 and A105
+  93.49/93.59 -> 93.52/93.71; none of these three falls at 140, 180 or 220. The A101 and A102 page streams differ
+  only in the printed time, which alone moves their figures by up to 0.02. The three records of the sample that
+  carry an unplaced owner stay; they have not been analysed.
+
+- The solar cells on A103 print as uneven black and white patches where the reference shows even dark cells with
+  thin white gaps. A model group record repeats the faces of its members (all 22 such records of the sample, face
+  for face, with the same materials) and paints them white, while the panels inside paint their material gray; the
+  painter orders near-coplanar faces by their mean depth, which also lets the backing sheet cover cells. Leaving the
+  group copies unpainted loses 19 220 matching thin-line pixels on A103, because the white copies hide part of the
+  ordering fault, so they stay. A fix needs hidden surface removal between near-coplanar layers.
+
+- Chairs and stools made of small mesh facets vanished from the overview sections: the sliver filter, added to cut
+  the file size, drops every one of their facets. Such furniture now prints the joined contour of its saved mesh,
+  the projection the fine callouts already use. Dropping the area limit for mesh facets was tried first and
+  rejected: the facets become occluders that dot the chair backs and the toilet on A104 and A105, thin-line recall
+  falls there, and printing takes four to five times as long with files up to twice as large. Replacing the lines
+  of all overview furniture with the contour was rejected too: it rounds the sofa corners on A104 as the reference
+  does, but removes real interior lines such as cabinet worktops. In the 400 dpi comparison A103 gains 1 152 pixels
+  on reference strokes (the chairs at the table) and A104 1 428 (the bar stool among them), with nothing added off
+  them and nothing lost; the other sheets do not change. At ink 140 the scorer moves A103 96.48/93.24 ->
+  96.58/93.25 and A104 96.48/95.15 -> 96.51/95.14. The glasses on the A103 table still do not print.
+
+- Appliances, light fixtures and the buried water tank printed with the wall cut pen where the section plane crosses
+  them. Their categories have no cut style in the file, so there is no cut pen to use; the printer fell back to the
+  wall's. They now draw with the projection pen, as the reference does, and a wall cut sharing a line keeps its heavy
+  pen. In the 400 dpi comparison A103 gains 10 pixels on reference strokes and loses 237, with 35 removed off them
+  and nothing added there; the thin-line mask of the other sheets does not change (it does not see most of a heavy
+  stroke getting thinner). At ink 140 the scorer moves A103 96.58/93.25 -> 96.58/93.58.
+
+- Printing those categories whole, as Revit does, was tried and is not in the code. The reference shows the tank's
+  front half hiding the fittings behind it, and no shelves inside the refrigerator or parts inside the range hood.
+  Without the clip the range hood matches the reference. The tank does not: the joints between the rings of its
+  corrugated shell print as horizontal stripes and its wavy sides vanish, because the hidden line pass has neither
+  silhouettes of curved surfaces nor a way to tell a smooth joint from a crease. Against the pen change alone, thin
+  line precision on A103 at ink 180 falls from 92.15 to 91.40. The rims of face openings would have to become edges too:
+  without them the three vents of the tumble dryer disappear.
+
+- Merging two cut lines at one depth by the cut pen width instead of the projection pen width was tried and rejected:
+  it removes a wall edge on A105 that the reference draws.
+
+- The changes were checked on four more Revit 2022 samples, rst_basic, rst_advanced, Technical_school and
+  rme_advanced, against `Document.Export` PDFs (`PDFExportOptions`, DPI300) that Revit 2022 made from copies of the
+  models: 26 sheets. Revit did not export rme_advanced E102, which we print as a page without viewports. For
+  rac_basic the same kind of export measures our print within 1.2 of what the user's reference gives at ink 140 and
+  within 0.31 at 220; at 180 the two differ by up to 5.2, so 180 is not used. A Revit page can be 3 pt smaller than
+  ours (we use the nominal ISO sheet size) with the same bottom-left corner. The pages have to be aligned there
+  first, otherwise the 1189x841 sheets score wrong.
+
+- The other samples are far behind rac_basic with the committed build as well. The framing plans of rst_basic S101
+  print almost empty (recall 14 %). Most of the wall section sheet S202 (reinforcement, the wall detail with its
+  table, the 3D view) is missing. rme_advanced M601 prints geometry below the view's crop, and E301 prints in black
+  what Revit draws in halftone. For the 2021, 2023 and 2024 samples tried, `--list-sheets` reports 0 views on every
+  sheet (the committed build says the same for the 2024 rac_basic, whose 2022 file lists 3 to 7 views a sheet).
+
+- Measured 2026-12-02 on the working tree (uncommitted, with the phase and design option rule and the view hiding of
+  plans), all 33 sheets of the five 2022 samples against the native Revit export of each sheet; one sheet, rme_advanced
+  E102, has no export, so 32 are scored. `tools/parity/score.py` metric, our page placed at the bottom-left of the
+  Revit page, mean over sheets, recall / precision in per cent:
+
+  | Sample | Sheets | ink < 140 | ink < 220 |
+  |---|---|---|---|
+  | rac_basic | 6 | 95.8 / 94.6 | 96.6 / 98.5 |
+  | rst_basic | 8 | 38.5 / 71.2 | 42.7 / 73.5 |
+  | Technical_school | 2 | 53.9 / 65.8 | 57.1 / 72.7 |
+  | rst_advanced | 9 | 58.2 / 96.4 | 39.8 / 96.7 |
+  | rme_advanced | 7 | 60.5 / 75.8 | 56.8 / 72.0 |
+  | all | 32 | 60.5 / 83.4 | 56.0 / 84.3 |
+
+  Weakest sheets at ink < 140: rst_basic S101 14 / 95, S203 19 / 20, S202 21 / 34, S001 55 / 37, S204 21 / 99,
+  S205 16 / 100; Technical_school A1 34 / 41; rme_advanced E201 36 / 44, M100 36 / 87; the graphical column schedules
+  of rst_advanced S-2.x 57 to 66 / 99.9 (35 at ink < 180 and 220). The cause is known for S101, S202, S203, S001, M601
+  and E301 (above and in the earlier entries) and was not looked into for the schedule sheets. The phase rule
+  moved rst_basic S001 from 24.1 / 55.0 to 55.6 / 36.6, S202 from 20.9 / 75.1 to 21.6 / 33.5 and S203 from 12.0 / 54.2
+  to 18.9 / 20.4 (recall / precision at ink < 140, pages not aligned): the stand-in draws the whole building where
+  Revit shows only the walls or the footing.
+  The multi-sample scorer is a script outside the repository; the native exports were made with the Revit 2022 API on
+  2026-11-29.
+
+- Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
+  pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are
+  lost. Ten sheets move at ink 140. Recall rises most on rst_basic S201 34.11 -> 42.24 and S206 39.54 -> 45.80.
+  Precision rises on four: rst_basic S201 87.41 -> 89.14, S203 74.55 -> 86.56 and S206 80.23 -> 86.05, and
+  rme_advanced E101 73.78 -> 74.67. It falls on six: rst_basic S001 85.75 -> 82.15 and S202 82.59 -> 75.32,
+  rme_advanced E301 53.92 -> 51.53 and M601 80.87 -> 80.11, rst_advanced S-1.0 70.98 -> 70.01 and
+  Technical_school A2 89.73 -> 89.51.
+
+- Printing the nearest of coincident edges, alone, adds 775 thousand pixels on Revit lines and 291 thousand off them
+  over these four samples and rac_basic, and loses 8 thousand real ones. It stays, but on rst_basic S202 it adds
+  three wrong pixels for each real one and on rme_advanced M601 two: the farther copy was often hidden, and the
+  nearer one shows what visibility still gets wrong. On S202 two lines appear inside the cut wall. On E301 a bell of
+  mesh lines appeared around each pendant light, where Revit draws a stem and a disk (the next entry).
+
+- The bell was the light distribution mesh of the lighting fixtures: a polygon mesh node whose graphics style belongs
+  to the Light Source subcategory (-2001121). The Revit 2022 API returns the same mesh with that style, and the three
+  views of E301 hide the subcategory, as do all 140 views of rme_advanced where Revit lets it be hidden. The parser
+  dropped the style of the node, so the print could not apply the view setting, and the mesh also hid the lamp stem.
+  A mesh face keeps the style as `PolyMeshStyle`, apart from `GeometryStyle`, which the mesh and IFC exports read, so
+  those still contain the mesh (whether Revit's IFC export does was not checked). Elevations, sections and shaded 3D
+  viewports skip a mesh whose subcategory the view hides.
+
+  Over the five samples the print changes on rac_basic page 6 and rme_advanced E101, E301 and M601. Thin lines at
+  400 dpi against Revit, any tone, print time stamp excluded: E301 adds 2086 real and 397 wrong pixels, drops 22 799
+  wrong and 7822 real ones; E101 drops 6018 wrong and 197 real and adds 558 wrong; M601 drops 1884 wrong and 238
+  real. In the lost clusters that were looked at, the real pixels were pieces of bell lines lying on a heavy Revit
+  stroke. At ink 140 precision moves E101 74.67 -> 74.74, E301 51.51 -> 51.72 and M601 80.11 -> 80.16, and E301
+  recall 66.69 -> 66.60.
+
+  Still open. The top of the pendant is not printed. The placeholder isometric of a 3D view (on a rme_advanced sheet,
+  only M601) is built without the view, so it applies no visibility setting and still holds these meshes. The
+  planting, entourage and site passes, the furniture mesh silhouette pass and the plan printer do not apply the
+  filter; in the five samples no mesh of their categories has a graphics style. The file is read as hiding Light
+  Source in 121 of the rme_advanced views for which hidden categories are read, fewer than the 140 Revit reports.
+  The views of the rac_basic and rme_advanced sheets that printed with their view drew no such mesh.
+
+- rac_basic page 6 changes for another reason. Two edges at one depth closer than the pen collapse into one (on A105
+  a curtain panel edge and a mullion edge 5.5 mm apart), and the one that stays follows the order the unstable depth
+  sorts leave, which depends on unrelated faces. Without the lamp faces the print keeps the panel edge and loses a
+  mullion stroke the reference inks. With depth sorts that keep the input order, the filter changes no pixel of that
+  sheet, but they keep the panel edge too and A105 recall at ink 140 is 93.29 against 93.38, so they are not in the
+  code. The scores of the page against the reference stay at 93.38/93.57 (ink 140). The next entry supersedes this.
+
+- Which lines print now follows from the set of edges, not from the order they were collected in. One order on an
+  edge's own properties (the longer line first, then the cut one, then coordinates, depth, category, styles, faces and
+  plane) breaks every tie in the edge depth sorts, in `MergeOverlaps` and in `ConsolidateCoincident`. Stable sorts
+  alone would not do: the later regroup passes and a third line could still reorder a pair. Faces, context shapes,
+  levels and grids are sorted stably, so their ties keep element order. With the edge lists shuffled by two seeds
+  before the edge sort, before occlusion, before the merge and before the consolidation, all 33 pages of the five
+  samples print the same vector paths. That run did not shuffle the face, level and grid lists; unit tests cover them.
+  In a comparison of stroked straight lines, the new order loses no line of rac_basic at a tolerance of one pen
+  (0.29 pt). One line of rst_basic S206 moves by less than 0.35 pt, 25 pt of line on an rme_advanced page by less
+  than 0.6 pt, and Technical_school differs in a few fragments under 1 pt. rst_advanced has no difference beyond a
+  pen.
+
+- `MergeOverlaps` also signed a line's offset by the edge's own direction after folding its angle into half a turn.
+  Parallel lines running opposite ways on both sides of the model origin fell into one group and could merge, so one
+  of them disappeared (both jambs of a wall centred on the origin), and opposed spans of one line never merged. Both
+  terms come from one direction now.
+
+  This costs one stroke that the reference draws, on rac_basic page 6: a curtain mullion edge 40 mm from a column
+  edge that is 26 mm nearer. Its pieces run both ways, so they were never joined, and pieces of 3000 and 2700 mm were
+  too short to count as copies of the 6000 mm column edge. Joined, it is 5700 mm long, and `ConsolidateCoincident`
+  keeps only the nearer of two such lines within 50 mm. The same mullion would have been dropped before if its pieces
+  had run one way. A later entry below changes that rule for lines at different depths.
+
+  The two changes together do not bring the print closer to the reference by pixels. Against the previous step, thin
+  lines at 400 dpi over the five samples, a Revit line of any tone counting: 3 611 pixels appear on Revit lines and
+  320 off them, 3 997 on them and 57 off them disappear. The largest loss, 2 325 on S206, is the line that moved by
+  about a pen. At ink 140 recall moves S206 45.79 -> 45.68 and rac_basic page 6 93.38 -> 93.25 (unchanged at 220);
+  precision moves rac_basic page 4 93.51 -> 93.62 and rst_advanced S-1.0 70.00 -> 69.72, where nine verticals moved
+  by about 0.2 pt.
+
+- Using the pen rule at every depth, so that two lines that print apart both stay, was first measured on the five
+  samples in a trial build. In every view it adds 14 640 pt of stroked straight lines and removes none (one-pen
+  tolerance). On rst_basic S001, S202 and S203 all it adds comes from the isometric massing that stands in for a 3D
+  view, where it doubles long diagonals. Reading these as lines the reference leaves out went too far: the next
+  entries show that this stand-in cannot be compared with the reference. With it left on the current rule, it adds
+  12 574 pt on rac_basic pages 4-6, Technical_school A2 and rst_advanced S-1.0, 73 % of it on a Revit line within
+  0.54 pt. Beside an old stroke that is on a Revit line, 8 846 pt of the new ones are on one and 2 091 pt are not;
+  beside an old stroke that is off, 283 pt are on and 1 344 pt are not. The mullion edge on page 6 returns, and the
+  windows on page 5 get the third frame the reference draws. The cost shows on page 4: in a narrow strip where the
+  reference draws nothing and we already draw two lines, the added ones merge into a black bar.
+
+  For that second variant, thin lines at 400 dpi, any tone, give 77 265 new pixels on Revit lines and 25 654 off
+  them. The 1 822 and 426 counted as vanished are not removed strokes, as the vectors show none. The scores barely
+  move: over the five changed pages recall/precision change on average by +0.09/-0.09 at ink 140 and -0.05/+0.03 at
+  220; the largest falls are precision -0.36 on page 4 at 140 and recall -0.16 on page 5 at 220. With the rule in
+  every view the mean precision falls by 0.69 at 140, down to -2.56 on S203.
+
+  The code now has that second variant. All 33 pages have the same vector paths as in the trial build, and two runs
+  with shuffled edge lists print the same paths again. A separate rule that kept both profile edges of a railing in
+  an elevation when they were farther apart than the pen is gone, since the general rule covers it. The one
+  difference is edges closer than a millimetre under a stroke narrower than that (a 0.1 mm pen at scales finer than
+  1:10), which now merge. Two older limits remain. A single view printed outside a sheet measures the stroke at
+  1:100, while its page picks the pen at the draw scale. The separation of two sloping lines is read between their
+  end coordinates, not square to them, so sloping lines offset along one axis can merge although they print apart.
+
+- That sloping-line limit was measured on the five samples with a trial switch that takes the separation square to
+  the kept line; it is not in the code. In every view it adds five sloping pieces, 2 067 pt, on rst_basic S001, S202
+  and S203, 0.75-2.58 pt from the stroke that is kept now. With the isometric stand-in left out it adds none, so all
+  five come from the stand-in. On S001 and S203, rendered whole, no model can be recognised where the reference has
+  its 3D views; there are long diagonals, one running past the sheet frame. The five lie on no reference line, which
+  says nothing about them. In the other direction 73 stroke paths leave rac_basic pages 4-5 and Technical_school A2
+  and one appears. Only 33 pt, in nine pieces, are left with no stroke within a pen, and all of it lies on reference
+  lines (400 dpi, 0.54 pt). Recall and precision of the pages with those removals move by 0.09 or less.
+  rst_advanced and rme_advanced do not change. No test pins either formula: the net10.0 suite passes with the switch
+  on.
+
+- Why the isometric stand-in shows only diagonals on rst_basic, measured with trial switches that are not in the
+  code. The geometry is complete: with line hiding switched off and the mass categories left out, the stand-in shows
+  the building with its roof frames, floors and piles. When measured, before the change in the next entry, hiding
+  kept 55 of 18 498 edges. Three things add up. Conceptual masses (categories Mass and Mass Form) were collected and
+  wrapped the building (the placed mass still is); the stand-in
+  is built without the view, so no visibility setting hides them, and the reference shows none on S001 and S203.
+  Asked later through its API, Revit 2022 lists no mass element as visible in any sheet view of the five samples that
+  it can list elements for, including "Structure (Complete)", which does not hide the Mass category. A
+  face counts as nearer by its nearest corner; in isometry the faces are oblique, so a long face hides what stands in
+  front of its far end. An edge is judged by its midpoint alone, so a thin part crossing there removes the whole edge.
+  Edges left after hiding: 59 without Mass Form only, 311 without both mass categories, 2 046 with each flat face's
+  own depth at the midpoint (openings make no difference to the printed paths), 4 570 with those two together. Cutting
+  edges into pieces of at most 150 mm as well leaves 20 454 pieces of 104 568; cutting alone leaves 436. Even with all
+  three the sloping roof rafters are missing, for a reason not yet traced, so these trial switches are not a fix. The
+  stand-in also keeps its own camera and applies no view crop, so "Central Pile - 3D" would show the whole building
+  even with correct hiding. In history, the S001 viewports still show the building at 5bd1cbe2, which compared the
+  farthest corner, and only the diagonals at the next commit, e91cf4ce, which moved to the nearest corner and also
+  began to count a midpoint on a face boundary as inside. It was measured on rac_basic elevations A103-A105.
+
+- The same masses also broke ordinary elevations and sections. On rst_basic S206 the South and West elevations
+  printed the outline of a mass where the reference draws the roof purlins, posts and gable frame. Two things kept it
+  there. The file lists Mass among the hidden categories of these views, but the elevation printer dropped elements by
+  that list only in regular fine sections and in details with painted cuts. And the mass family's own forms (category
+  Mass Form, which none of the lists read holds) were collected as if placed, although the family record owns them.
+  The list now holds in every elevation and section viewport on a sheet (printing one view on its own still passes no
+  view to the printer), and with an exact element table the family-owned records of both
+  mass categories are left out. On S206 the list alone mostly removes strokes; the structure appears when both apply.
+  Leaving out every category's family-owned records in every view was tried and not taken: some of them have faces
+  that no placed instance repeats (a roof profile in Technical_school, a blend in rme_advanced, six records in
+  rac_basic).
+
+  Checked with a read-only query in Revit 2022 on copies of the five samples. The 32 elevations, sections and details
+  placed on their sheets all have a saved list here, and each agrees with Revit on every category Revit lets be
+  hidden: nothing hidden that Revit shows and nothing missing. Of all 71 views placed on sheets, 48 have a list
+  here and agree in the same way; of the other 23 (legends, drafting views, renderings, schedules and one 3D view)
+  Revit hides Mass only in the 3D view. Revit lists only family instances as mass elements, none of the forms a
+  family owns. A first version of this change kept listed parts in see-through views, because hiding them removed
+  765 pt of S206 strokes that the reference draws. The view's own settings speak against that: both S206 elevations
+  are set to show originals only and hide the Parts category, and Revit lists no part in them. What inks those lines
+  is taken up two entries below.
+
+  In the five samples 11 pages change and rst_advanced does not. At ink 140, recall/precision move from 45.68/86.00
+  to 79.20/92.47 on rst_basic S206 and from 42.24/89.13 to 74.34/89.08 on S201; Technical_school A2 goes from
+  72.83/89.45 to 72.95/90.85 and rac_basic hardly moves. It is not a gain everywhere. On rme_advanced E101 recall
+  rises 69.16 -> 72.78 and precision falls 74.74 -> 72.55: where the page was blank, walls and a door now print away
+  from the reference's, a separate error the mass covered. On the pages with a stand-in (rst_basic S001 and S203,
+  rme_advanced M601) precision falls by up to 3.5 points at ink 140 and 4.2 at ink 220, since more of a model seen by
+  another camera prints. rst_basic S202 loses 0.9 points of recall and gains 15.6 of precision at ink 140; the 695 pt
+  of its removed strokes that lie on reference ink belong to a beam the reference does not draw, lying on a hatch.
+  The cross braces of the S206 South elevation were still missing then; the next entry traces them, and a later one
+  prints them.
+
+- Why the S206 South cross braces are missing, traced edge by edge; the trial switches are not in the code. The
+  braces are 30 mm rods (Structural Framing) that slope in depth as well as across the view. Their faces are collected
+  and painted, 64 sloped edges of 16 rods reach line hiding, and none survives it. Two rules of `OccludeEdges` do
+  this together. A face counts at its nearest corner, so a face of a sloping rod stands in front of the rod's own
+  edges and of the braces beside it. An edge follows its midpoint alone, so a louvre crossing the midpoint removes the
+  whole edge, although the reference shows the brace in every gap between the louvres. A reimplementation of the
+  rules, compared with the reference's strokes along the same edge lines, keeps none of that ink with both rules as
+  they are, 42 % (precision 76 %) with each face at its own plane depth, and 96 % (precision 100 %) when every piece
+  of an edge is also judged by itself. In the real pipeline, applying the latter to the brace edges only, the printed
+  strokes go from 30 % of that ink (louvre strokes crossing the lines) to 91 %, and the braces stand where the
+  reference draws them; recall of S206 rises by 0.47 at ink 140. These are the first two of the three causes found for
+  the isometric stand-in. The rules served every elevation and section; changing them for all was measured later (the
+  entry on cutting edges into visible stretches).
+
+- The strokes that `DPart` geometry fell on are the outlines of the divided parts themselves. The reference inks a
+  closed rectangle for each 1.5 m piece of the S206 South elevation's near wall, 10 mm apart, and their sides agree
+  with the parts' extents within 0.02 pt, down to a 39 mm sliver at the end. The two `CL_W1` walls underneath are plain
+  six-face boxes here, and their material has only a drafting stipple (Sand - Dense). Against that stand the saved
+  `VIEW_PARTS_VISIBILITY` of 1 (originals only), the Parts category in the hidden list, and Revit's own answer: no
+  part in the view. In rst_basic the only view where Revit lists parts is a 3D view that shows them. Which element
+  Revit inks there is not established. It needs an export from a copy with the parts, and separately the walls,
+  removed inside a transaction that is rolled back.
+
+- One more line missing from that S206 elevation, at x 268 pt, is not a part line: it is the near edge of a side
+  `CL_W1` wall. A flat wall 280 mm nearer covers the edge's midpoint, so the whole edge goes, although the reference
+  inks the pieces above and below that wall. Here the depths are right and the midpoint rule alone is at fault: judging
+  that wall's edges piece by piece prints both pieces within 0.1 pt of the reference's. Cutting edges into visible
+  stretches (the entry after the next one) now prints both.
+
+- Far clipping on elevations and sections, measured on the five samples. The rule first tried, to clip wherever the
+  far side's flag is set, was wrong: it would clip 12 views that Revit does not, Technical_school 212766 among them.
+  The mode decides, and the flag only stands in for mode -1. With the rule in the code, only pages with a clipped
+  viewport change: rst_basic S001, S201, S202, S203 and S206, Technical_school A2, and rme_advanced E101, E301 and
+  M601; rac_basic and rst_advanced do not. At ink 140 precision falls on none of the nine and rises by 1.5 points on
+  average (S206 92.47 -> 95.10, M601 79.68 -> 85.76); mean recall moves by +0.03, up on one page and down on five,
+  E301 the most (66.60 -> 65.83). At ink 220 mean recall rises by 1.54 and precision by 1.08. E301's jump there from
+  55.23 to 64.84 is the metric, as an earlier trial with the same E301 scores showed: faces beyond the bound filled
+  much of Section 18 gray, the line metric cannot see a line inside such a fill, and 27392 of the 27393 newly matched
+  reference line pixels lie beside it. Parts of the largest clusters of matches lost on S206, M601, E301 and A2 were
+  examined, not all of them. On S206 solid strokes beyond the plane had lain on the reference's dashed level line. On
+  M601 and A2 they had run a point or two beside a heavy reference stroke, with our own stroke for it still there.
+  On E301 they had also crossed its hatches and gray fills. The square duct sections that the reference fills gray on
+  E301 now print white: their gray came from geometry beyond the plane. No sample has an opening, a windowed detail
+  or a round shaft across a far plane, and no sample view clips with a line; unit tests cover those paths.
+
+- Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
+  that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped
+  over all pages. Two changes were tried: reading a flat face on its plane, and judging an edge stretch by stretch.
+  Used in every view, the two together added 3.06 million pixels off the reference, 85% of them on the pages with
+  the isometric stand-in (S001, S203, M601), and mean precision at ink 140 fell by 10.4 points, so the stand-in
+  was left on the midpoint rule then (that comparison used the wrong isometric basis; the next entry repeats it
+  and records the later change). Outside it,
+  the plane alone gains a net 219k pixels on the reference and 55k off it, the stretches alone 8k and -34k, both
+  together 295k and 23k. Along the S206 braces the print covers 30.3% of the reference's ink before, 60% with the
+  plane alone, 24% with the stretches alone and 90.9% with both. Using both in elevations only gains 66k and -2k, in
+  structural framing only 147k and -6k. Keeping the midpoint rule for the edges of tessellated surfaces other than
+  framing gains 271k and -9k, and that scope is the one in the code.
+
+  As implemented the net is 264k on the reference and -7k off it. Twelve pages change: rac_basic A103-A105,
+  rst_basic S001, S201, S202 and S206, Technical_school A2, rst_advanced S-1.0, and rme_advanced E101, E301 and
+  M601. Over them mean recall and precision rise by 0.85 and 0.12 points at ink 140 (recall up on ten pages and down
+  on two, precision up on seven and down on five) and by 0.18 and 0.02 at ink 220. The largest gains at ink 140 are
+  recall on S202 (16.77 -> 20.01), S201 (74.34 -> 77.56) and S206 (80.29 -> 82.99); the largest precision loss is
+  S001 (79.89 -> 79.29). The x 268 pt line of S206 prints in both pieces. The S206 braces stand where the reference
+  draws them, though some print as one line where it draws both edges of the rod, and a few pieces stop short of the
+  louvres.
+
+  It also prints lines the reference does not have. The longest one examined, on rac_basic A103, is the bottom edge
+  of an 11 m wall that runs at an angle to the view. At its middle another face of that wall and a pad face lie
+  35 cm behind it, but their nearest corners are 4 m in front, so the older rule hid the whole edge. Read on their
+  planes they hide nothing. Strips 4 mm high of other elements, which do stand in front, take 2.6 m there, and
+  3.8 m beyond them print. Line hiding finds no face in front of that part, and what hides it in the reference was
+  not looked into. On Technical_school
+  A2 the reverse limit stays: a 1.27 m curtain panel over the middle of edges about 32 m long takes them whole, as
+  before, because a see-through face keeps the older rule. Reading it on its plane was tried: it did not bring back
+  what the trial with both changes had there, and on rac_basic A103 it added 522 pixels on the reference and 1278
+  off it. Printing all sheets of the five samples took 5-8% longer in total over two single paired runs, while the
+  same baseline build varied by up to 23% on one sample between them. Skipping faces that lie nowhere in front of
+  an edge showed no gain beyond that noise.
+
+- The isometric basis was wrong, a cause not found by the entry on why the stand-in shows only diagonals. Beside a
+  right of (0.707, -0.707, 0) and a view direction of (0.577, 0.577, -0.577), the up vector (-0.408, -0.408, 0.816)
+  was not square to that direction (dot product -0.94). The sheet therefore projected along (1, 1, 1) and showed the
+  model from below, while depth was measured from above. For a point at height y on the sheet and distance t along
+  the projection line the depth was -0.94 y + 0.33 t, so a face counted at its nearest corner counted mostly by how
+  high it reached on the sheet. The up vector is now (0.408, 0.408, 0.816). In the five samples only the pages with a
+  stand-in change: rst_basic S001, S202 and S203 and rme_advanced M601. Over them mean precision falls by 3.1 points
+  at ink 140 and recall rises by 0.1 (S001 20.54/79.29 -> 20.84/75.87, S202 20.05/92.14 -> 20.12/89.99, S203
+  10.51/83.05 -> 10.33/79.09, M601 52.80/85.75 -> 53.04/82.84). These figures cannot judge the stand-in: with its own
+  camera, scale and visibility, its lines do not lie where the reference draws the same parts. By eye the flat round
+  roof on M601 now lies on top of its outline, and rst_basic still prints little more than long diagonals.
+
+  On the corrected basis the line-hiding rules of the entry above were tried on the stand-in again, with a trial
+  switch. On S001 the left retaining wall with its footing and panel joints and the end wall with the sloping top
+  appear, laid out as in the reference and not mirrored. On M601 a whole building appears, with its floors and
+  rooftop equipment. Large faces still hide most of the rst_basic structure. Over the four pages the trial adds a net
+  99k pixels on the reference and 1.02 million off it, and mean precision falls by a further 16.9 points at ink 140
+  while recall rises by 1.5. The stand-in has hidden lines by these rules since then, because by eye it shows far
+  more of the model and the figures cannot judge it. With the rules in the code, all pages of the five samples print
+  as in the trial. The stand-in also draws level lines across itself, as an elevation does; that is unchanged.
 
 - Moving the A102 stair mask from the last nose below the cut to the cut plane is still a loss under the corrected
   scorer: A102 94.09/96.84 -> 94.02/96.78. The stored tread line is the one the reference inks; reverted.

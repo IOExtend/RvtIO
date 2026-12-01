@@ -56,6 +56,43 @@ public class ElevationPrinterTests
         };
     }
 
+    // An elevation or a 3D view printed on its own, not placed on a sheet, is drawn in its own phase.
+    [Theory]
+    [InlineData("DBViewSection", "South")]
+    [InlineData("DBView3d", "Massing")]
+    public void Render_OfAViewOnItsOwnDrawsTheViewsPhase(string viewClass, string name)
+    {
+        string Print(int? secondWallPhase, int firstWallPhase = 10)
+        {
+            var view = new Element
+            {
+                Id = 900, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = viewClass,
+                NativeStoredParameterIds = [(int)BuiltInParameter.VIEW_PHASE, (int)BuiltInParameter.VIEW_PHASE_FILTER],
+            };
+            Add(view, BuiltInParameter.VIEW_NAME, StorageType.String, name);
+            Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 20);
+            Add(view, BuiltInParameter.VIEW_PHASE_FILTER, StorageType.ElementId, 800);
+            var filter = new Element { Id = 800, SerializedPhaseStatusPresentation = [0, 0, 2, 2, 1, 2, 0] };
+            var wall = QuadWall(600, [[0, 0, 0], [4, 0, 0], [4, 0, 3], [0, 0, 3]], [0, -1, 0]);
+            wall.SerializedCreatedPhaseId = firstWallPhase;
+            List<Element> elements = [view, filter, wall];
+            if (secondWallPhase is int phase)
+            {
+                var second = QuadWall(601, [[6, 0, 0], [9, 0, 0], [9, 0, 5], [6, 0, 5]], [0, -1, 0]);
+                second.SerializedCreatedPhaseId = phase;
+                elements.Add(second);
+            }
+            var document = Document([.. elements]);
+            document.RawData.SerializedProjectPhaseIds = [10, 20, 30];
+            return PdfTestContent.Read(ViewPrinter.Render(document, [900]));
+        }
+
+        Assert.NotEqual(Print(null), Print(20));
+        Assert.Equal(Print(null), Print(30));
+        // Nothing exists in the view's phase yet: the view still prints its page.
+        Assert.Contains("/Type /Page", Print(null, firstWallPhase: 30));
+    }
+
     private static Element QuadWall(int id, double[][] vertices, double[] normal,
         int category = (int)BuiltInCategory.OST_Walls)
     {
@@ -307,13 +344,21 @@ public class ElevationPrinterTests
     [InlineData(100, true, false, true, false, true, true)]
     [InlineData(100, true, false, false, false, false, false, true)]
     [InlineData(100, true, false, true, false, false, false, true)]
+    // The column's axis stands 4 ft deep (4.2 ft when placed) and its radius is 1 ft.
+    [InlineData(100, true, false, false, false, false, false, false, 4.5)]
+    [InlineData(100, true, false, false, false, false, false, false, 3.5)]
+    [InlineData(100, true, false, true, false, false, false, false, 3.5)]
+    [InlineData(100, true, false, false, false, false, false, true, 3.5)]
     public void Collect_ProjectsAVerifiedRoundShaftWithItsSurfacePattern(int scale, bool matchingPlacement,
         bool backingWall, bool genericModel, bool missingTangent, bool foregroundWall = false, bool opening = false,
-        bool placed = false)
+        bool placed = false, double farClip = 0)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
-        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 6, true);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 6, true)
+        {
+            FarClip = farClip > 0 ? farClip : null,
+        };
         var material = new Element { Id = 901, HasShadingAppearance = true, SerializedMaterialUsesRenderAppearance = true };
         Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0xc0c0c0);
         var solid = new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] };
@@ -328,6 +373,9 @@ public class ElevationPrinterTests
         double[] Place(double[] point) =>
             [transform[9] + c * point[0] - s * point[1], transform[10] + s * point[0] + c * point[1], point[2]];
         double centreAcross = Place(axisOrigin)[1];
+        // A far plane in front of the axis leaves the chord it cuts from the circle.
+        double beyond = farClip > 0 ? Math.Max(0, -Place(axisOrigin)[0] - farClip) : 0;
+        double halfWidth = Math.Sqrt(1 - beyond * beyond);
         var column = new Element
         {
             Id = 903, CategoryId = (int)(genericModel ? BuiltInCategory.OST_GenericModel : BuiltInCategory.OST_StructuralColumns),
@@ -371,15 +419,17 @@ public class ElevationPrinterTests
         if (matchingPlacement && !missingTangent)
         {
             var face = Assert.Single(content.Faces, face => content.Hatch!.DashedFaces.ContainsKey(face.Points));
-            Assert.Equal((centreAcross - 1) * FeetToMillimetres, face.Points.Min(point => point.X), 6);
-            Assert.Equal((centreAcross + 1) * FeetToMillimetres, face.Points.Max(point => point.X), 6);
+            Assert.Equal((centreAcross - halfWidth) * FeetToMillimetres, face.Points.Min(point => point.X), 5);
+            Assert.Equal((centreAcross + halfWidth) * FeetToMillimetres, face.Points.Max(point => point.X), 5);
             Assert.Same(grid, Assert.Single(Assert.Single(content.Hatch!.DashedFaces).Value));
             if (genericModel)
             {
                 var outline = content.Edges.Where(edge => edge.CategoryId == column.CategoryId
                     && Math.Abs(edge.X1 - edge.X2) < 1e-6).ToList();
-                Assert.Contains(outline, edge => Math.Abs(edge.X1 - (centreAcross - 1) * FeetToMillimetres) < 1e-6);
-                Assert.Contains(outline, edge => Math.Abs(edge.X1 - (centreAcross + 1) * FeetToMillimetres) < 1e-6);
+                Assert.Contains(outline,
+                    edge => Math.Abs(edge.X1 - (centreAcross - halfWidth) * FeetToMillimetres) < 1e-5);
+                Assert.Contains(outline,
+                    edge => Math.Abs(edge.X1 - (centreAcross + halfWidth) * FeetToMillimetres) < 1e-5);
                 if (foregroundWall)
                 {
                     Assert.Equal(opening ? 4 : 2, outline.Count);
@@ -471,6 +521,172 @@ public class ElevationPrinterTests
 
         Assert.Contains(content.Edges, edge => edge.X1 < 0 && edge.X2 < 0);
         Assert.Equal(!exactTable, content.Edges.Any(edge => edge.X1 > 0 && edge.X2 > 0));
+    }
+
+    // The view looks along -X from x = 10 ft, so a far bound 4 ft away is the plane x = 6.
+    private static Element FarClippedView(double? farClip, bool line = false)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -10, -10, 10, 10, true)
+        {
+            FarClip = farClip, FarClipLine = line,
+        };
+        return view;
+    }
+
+    [Theory]
+    [InlineData("section", false, false, false)]
+    [InlineData("section", true, false, false)]
+    [InlineData("section", true, true, false)]
+    [InlineData("section", true, false, true)]
+    [InlineData("section", true, true, true)]
+    [InlineData("east", false, false, false)]
+    [InlineData("east", true, false, false)]
+    [InlineData("east", true, true, false)]
+    public void Collect_ClipsAFaceAtTheFarBound(string direction, bool clips, bool line, bool cropped)
+    {
+        var view = FarClippedView(clips ? 4 : null, line);
+        // The wall runs from x = 8 at y = 0 to x = 4 at y = 4, so it crosses the far plane at y = 2.
+        var wall = QuadWall(901, [[8, 0, 0], [4, 4, 0], [4, 4, 3], [8, 0, 3]],
+            [0.7071067811865476, 0.7071067811865476, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+
+        var edges = ElevationPrinter.Collect(Document(view, wall), direction, planeView: view,
+            cropWindow: cropped ? (-1000, -1000, 5000, 2000) : null)!.Edges
+            .Where(edge => edge.CategoryId == wall.CategoryId).ToList();
+
+        double end = (clips ? 2 : 4) * FeetToMillimetres, top = 3 * FeetToMillimetres;
+        Assert.Equal(end, edges.Max(edge => Math.Max(edge.X1, edge.X2)), 6);
+        Assert.Contains(edges, edge => Math.Abs(edge.Y1 - top) < 1e-6 && Math.Abs(edge.Y2 - top) < 1e-6
+            && Math.Abs(Math.Max(edge.X1, edge.X2) - end) < 1e-6);
+        // Revit closes a clipped face with a line only in the "clip with line" mode.
+        Assert.Equal(!clips || line,
+            edges.Any(edge => Math.Abs(edge.X1 - end) < 1e-6 && Math.Abs(edge.X2 - end) < 1e-6));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_KeepsTheFarCutThroughADetailWindow(bool line)
+    {
+        var view = FarClippedView(4, line);
+        // The far plane cuts the wall at y = 2, and the 3000 by 2200 mm window then cuts off its top.
+        var wall = QuadWall(901, [[8, 0, 0], [4, 4, 0], [4, 4, 5], [8, 0, 3]],
+            [0.7071067811865476, 0.7071067811865476, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+
+        var edges = ElevationPrinter.Collect(Document(view, wall), "section", planeView: view,
+            window: (3000, 2200), isDetail: true)!.Edges.Where(edge => edge.CategoryId == wall.CategoryId).ToList();
+
+        double end = 2 * FeetToMillimetres;
+        Assert.Contains(edges, edge => Math.Abs(edge.Y1 - 1100) < 1e-6 && Math.Abs(edge.Y2 - 1100) < 1e-6
+            && Math.Abs(Math.Max(edge.X1, edge.X2) - end) < 1e-6);
+        Assert.Equal(line, edges.Any(edge => Math.Abs(edge.X1 - end) < 1e-6 && Math.Abs(edge.X2 - end) < 1e-6));
+    }
+
+    [Theory]
+    [InlineData(false, 1, 3, 2.0)]
+    [InlineData(false, 3, 3.5, null)]
+    [InlineData(true, 1, 3, 3.0)]
+    public void Collect_CutsTheOpeningsOfAFaceAtTheFarBound(bool unclipped, double from, double to, double? end)
+    {
+        var view = FarClippedView(unclipped ? null : 4);
+        var wall = QuadWall(901, [[8, 0, 0], [4, 4, 0], [4, 4, 3], [8, 0, 3]],
+            [0.7071067811865476, 0.7071067811865476, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        wall.Geometry.Faces[0].InnerVertices =
+            [[[8 - from, from, 1], [8 - to, to, 1], [8 - to, to, 2], [8 - from, from, 2]]];
+
+        var content = ElevationPrinter.Collect(Document(view, wall), "section", planeView: view)!;
+        var openings = content.FaceOpenings?.Values.SelectMany(rings => rings).ToList() ?? [];
+
+        if (end is not double right)
+        {
+            Assert.Empty(openings);
+            return;
+        }
+        var opening = Assert.Single(openings);
+        Assert.Equal(from * FeetToMillimetres, opening.Min(point => point.X), 6);
+        Assert.Equal(right * FeetToMillimetres, opening.Max(point => point.X), 6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_ClipsASiteSilhouetteAtTheFarBound(bool clips)
+    {
+        var view = FarClippedView(clips ? 4 : null);
+        var plant = QuadWall(901, [[8, 0, 0], [4, 4, 0], [4, 4, 3]], [0.7071067811865476, 0.7071067811865476, 0],
+            (int)BuiltInCategory.OST_Entourage);
+        plant.SerializedOwnElementClassId = 1794;
+        plant.Geometry!.Faces[0].PolygonMesh = true;
+
+        var content = ElevationPrinter.Collect(Document(view, plant), "east", planeView: view)!;
+
+        Assert.Equal((clips ? 2 : 4) * FeetToMillimetres,
+            content.SiteSilhouettes!.SelectMany(ring => ring).Max(point => point.X), 6);
+    }
+
+    [Theory]
+    [InlineData("section", false)]
+    [InlineData("section", true)]
+    [InlineData("east", false)]
+    [InlineData("east", true)]
+    public void Collect_OmitsWhatStandsBeyondTheFarBound(string direction, bool clips)
+    {
+        var view = FarClippedView(clips ? 4 : null);
+        var near = QuadWall(901, [[8, -4, 0], [8, -2, 0], [8, -2, 3], [8, -4, 3]], [1, 0, 0]);
+        var beyond = QuadWall(902, [[3, 6, 0], [3, 8, 0], [3, 8, 3], [3, 6, 3]], [1, 0, 0]);
+        // A view-facing line of an insert prints apart from its faces.
+        var window = QuadWall(903, [[9, -8, 0], [9, -6, 0], [9, -6, 3], [9, -8, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Windows);
+        window.Geometry!.ViewFacingLines = [new([5, 1, 1], [5, 3, 1], [-1, 0, 0], 700, null)];
+
+        var content = ElevationPrinter.Collect(Document(view, near, beyond, window), direction, planeView: view)!;
+
+        Assert.Contains(content.Edges, edge => Math.Min(edge.X1, edge.X2) < 0);
+        Assert.Equal(!clips, content.Edges.Any(edge => Math.Min(edge.X1, edge.X2) > 5 * FeetToMillimetres));
+        Assert.Equal(!clips, content.Edges.Any(edge => edge.ViewLineStyleId == 700));
+        Assert.Equal((clips ? -2 : 8) * FeetToMillimetres, content.MaxX, 6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_ClipsTheTerrainBehindTheBuildingAtTheFarBound(bool clips)
+    {
+        var view = FarClippedView(clips ? 4 : null);
+        // The wall frames the drawing; context outside that frame is not printed at all.
+        var near = QuadWall(901, [[9, -1, 0], [9, 5, 0], [9, 5, 5], [9, -1, 5]], [1, 0, 0]);
+        // A slope from x = 8 up to x = 4 that spreads 4 ft along the view.
+        var terrain = QuadWall(902, [[8, 0, 0], [8, 4, 0], [4, 4, 4], [4, 0, 4]],
+            [0.7071067811865476, 0, 0.7071067811865476], (int)BuiltInCategory.OST_Topography);
+
+        var content = ElevationPrinter.Collect(Document(view, near, terrain), "east", planeView: view)!;
+
+        Assert.Equal((clips ? 2 : 4) * FeetToMillimetres, Assert.Single(content.Context).Points.Max(point => point.Y), 6);
+    }
+
+    [Fact]
+    public void Collect_MeasuresTheFarBoundOfAJoggedSectionFromTheViewOrigin()
+    {
+        var view = FarClippedView(4);
+        view.SectionViewerId = 800;
+        // Right of y = 2 the cut plane steps 3 ft deeper, to x = 7; the far bound stays at x = 6.
+        var first = QuadWall(901, [[8, -3, 0], [8, 0, 0], [8, 0, 3], [8, -3, 3]], [1, 0, 0]);
+        var inside = QuadWall(902, [[6.5, 3, 4], [6.5, 6, 4], [6.5, 6, 5], [6.5, 3, 5]], [1, 0, 0]);
+        var beyond = QuadWall(903, [[5.5, 3, 0], [5.5, 6, 0], [5.5, 6, 3], [5.5, 3, 3]], [1, 0, 0]);
+        var document = Document(view, first, inside, beyond);
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [800] = (-1, 0, [[10, -5, 0], [10, 2, 0], [7, 2, 0], [7, 8, 0]]),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var deeper = content.SectionBands![1].Content.Edges.Where(edge => Math.Min(edge.X1, edge.X2) > 0).ToList();
+
+        Assert.Contains(deeper, edge => Math.Max(edge.Y1, edge.Y2) > 4 * FeetToMillimetres);
+        Assert.DoesNotContain(deeper, edge => Math.Min(edge.Y1, edge.Y2) < 3.5 * FeetToMillimetres);
     }
 
     [Theory]
@@ -590,6 +806,59 @@ public class ElevationPrinterTests
         Assert.Equal(new[] { (0.0, 400.0, walls), (400.0, 850.0, floors), (850.0, 1000.0, walls),
                 (1200.0, 1400.0, floors) },
             result.OrderBy(edge => edge.X1).Select(edge => (edge.X1, edge.X2, edge.CategoryId)));
+    }
+
+    [Fact]
+    public void MergeOverlaps_GivesALineJoinedFromPiecesNoWholeEdge()
+    {
+        // A later pass may drop the pieces of one edge by that edge, which must not take another edge's ink along.
+        var whole = new ElevationPrinter.CollectedEdge(0, 0, 1000, 0, 0, 0, 0, -1, 1000, 0, 0, 0);
+        var piece = whole with { X2 = 600, Unsliced = whole };
+        var other = whole with { X1 = 400, X2 = 900, FaceA = 1 };
+        var lone = piece with { X1 = 1200, X2 = 1400 };
+        // A line another edge only doubles, without lengthening it, is still the piece it was.
+        var doubled = piece with { X1 = 1600, X2 = 1900 };
+        var inner = other with { X1 = 1700, X2 = 1800 };
+
+        var result = ElevationPrinter.MergeOverlaps([piece, other, lone, doubled, inner])
+            .OrderBy(edge => edge.X1).ToList();
+
+        Assert.Equal(new[] { (0.0, 900.0), (1200.0, 1400.0), (1600.0, 1900.0) },
+            result.Select(edge => (edge.X1, edge.X2)));
+        Assert.Null(result[0].Unsliced);
+        Assert.Same(whole, result[1].Unsliced);
+        Assert.Same(whole, result[2].Unsliced);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MergeOverlaps_KeepsOpposedLinesOnBothSidesOfTheOrigin(bool horizontal)
+    {
+        // The two sides of a closed outline run opposite ways; centred on the origin they are 1.8 m apart.
+        var first = horizontal
+            ? new ElevationPrinter.CollectedEdge(0, 914.4, 914.4, 914.4, 0, 0, 0, -1, 1000, 0, 0, 0)
+            : new ElevationPrinter.CollectedEdge(914.4, 0, 914.4, 914.4, 0, 0, 0, -1, 1000, 0, 0, 0);
+        var second = horizontal
+            ? first with { X1 = 914.4, Y1 = -914.4, X2 = 0, Y2 = -914.4 }
+            : first with { X1 = -914.4, Y1 = 914.4, X2 = -914.4, Y2 = 0 };
+
+        Assert.Equal(2, ElevationPrinter.MergeOverlaps([first, second]).Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MergeOverlaps_JoinsOpposedSpansOfOneLine(bool horizontal)
+    {
+        var first = horizontal
+            ? new ElevationPrinter.CollectedEdge(0, 500, 600, 500, 0, 0, 0, -1, 1000, 0, 0, 0)
+            : new ElevationPrinter.CollectedEdge(500, 0, 500, 600, 0, 0, 0, -1, 1000, 0, 0, 0);
+        var second = horizontal ? first with { X1 = 900, X2 = 400 } : first with { Y1 = 900, Y2 = 400 };
+
+        var union = Assert.Single(ElevationPrinter.MergeOverlaps([first, second]));
+
+        Assert.Equal(900, horizontal ? Math.Abs(union.X2 - union.X1) : Math.Abs(union.Y2 - union.Y1), 9);
     }
 
     [Theory]
@@ -896,13 +1165,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(9.5, 1.25, 2.75, false, 2)]
-    [InlineData(9.5, 0.25, 0.75, false, 2)]
-    [InlineData(9.5, -0.25, 4.25, false, 0)]
-    [InlineData(8.5, 1.25, 2.75, false, 1)]
-    [InlineData(9.5, 0.25, 0.75, true, 1)]
+    [InlineData(9.5, 1.25, 2.75, false, 2, 1)]
+    [InlineData(9.5, 0.25, 0.75, false, 2, 1)]
+    [InlineData(9.5, -0.25, 4.25, false, 0, 1.5)] // it also hides the ends of the head and the sill
+    [InlineData(8.5, 1.25, 2.75, false, 1, 1)]
+    [InlineData(9.5, 0.25, 0.75, true, 1, 1)]
     public void Collect_ClipsWindowJambsAtNearerFurniture(double coverX, double bottom, double top,
-        bool transparent, int visibleSpans)
+        bool transparent, int visibleSpans, double railStart)
     {
         int windowCategory = (int)BuiltInCategory.OST_Windows;
         var view = SectionView(900, [10, 0, 0]);
@@ -923,7 +1192,7 @@ public class ElevationPrinterTests
         Assert.Equal(2, rails.Length);
         Assert.All(rails, edge =>
         {
-            Assert.Equal(FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
+            Assert.Equal(railStart * FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
             Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
         });
         var right = Assert.Single(jambs, edge => edge.X1 == 3 * FeetToMillimetres);
@@ -1298,8 +1567,9 @@ public class ElevationPrinterTests
     [Theory]
     [InlineData(true, false, true)]
     [InlineData(true, true, false)]
-    [InlineData(false, false, false)]
-    public void Collect_RestoresTheVisibleStairEdgeFromItsNearerFace(bool surfacePatterns, bool blocked, bool expected)
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    public void Collect_InksTheStairEdgeFromItsNearerFace(bool surfacePatterns, bool blocked, bool expected)
     {
         const int stairs = (int)BuiltInCategory.OST_Stairs;
         var view = SectionView(1, [10, 0, 0]);
@@ -1688,6 +1958,110 @@ public class ElevationPrinterTests
                 Math.Round(Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres, 9)))
             .OrderBy(span => span.Item1).ToArray();
         Assert.Equal(clipped ? [(0d, 1d), (2d, 3d)] : [(0d, 3d)], spans);
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_SpecialityEquipment, false, false)]
+    [InlineData(BuiltInCategory.OST_Casework, true, true)]
+    [InlineData(BuiltInCategory.OST_IOSModelGroups, false, true)]
+    [InlineData(BuiltInCategory.OST_SpecialityEquipment, null, true)]
+    public void Collect_GivesNoCutLineToACategoryRevitNeverCuts(BuiltInCategory category, bool? cutStyle,
+        bool expectCut)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        // Both side faces cross the view plane at y = 4 ft, the one of the item listed ahead of the wall's.
+        Element Crossing(int id, int itemCategory, double top)
+        {
+            var side = QuadWall(id, [[7, 4, 0], [11, 4, 0], [11, 4, top], [7, 4, top]], [0, 1, 0], itemCategory);
+            side.Geometry!.Faces[0].PlaneSurface = true;
+            return side;
+        }
+        var item = Crossing(901, (int)category, 2);
+        var wall = Crossing(902, (int)BuiltInCategory.OST_Walls, 2);
+        var aside = QuadWall(903, [[2, 10, 0], [2, 12, 0], [2, 12, 2], [2, 10, 2]], [1, 0, 0]);
+        var alone = Document(view, item, aside);
+        var shared = Document(view, item, wall, aside);
+        // Object Styles give a cut style only to a category Revit can cut; null leaves the category without styles.
+        var styles = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [1] = ((int)BuiltInCategory.OST_Walls, -1, 1, 1, 0, 0),
+            [2] = ((int)BuiltInCategory.OST_Walls, -1, 2, 2, 0, 0),
+        };
+        if (cutStyle != null) styles[3] = ((int)category, -1, 1, 1, 0, 0);
+        if (cutStyle == true) styles[4] = ((int)category, -1, 2, 2, 0, 0);
+        foreach (var document in new[] { alone, shared })
+        {
+            document.RawData.GraphicsStylePens = styles;
+            document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.26 / 864, 1.0 / 864] }, []);
+        }
+
+        List<ElevationPrinter.CollectedEdge> Section(RvtDocument document) =>
+            ElevationPrinter.Collect(document, "section", planeView: view)!.Edges
+                .Where(edge => Math.Abs(edge.X1 - 4 * FeetToMillimetres) < 1e-6
+                    && Math.Abs(edge.X2 - 4 * FeetToMillimetres) < 1e-6).ToList();
+
+        var own = Section(alone);
+        Assert.NotEmpty(own);
+        Assert.All(own, edge => Assert.Equal(expectCut, edge.IsCut));
+        // Where a wall's cut shares the line, the wall's pen prints it.
+        if (cutStyle == false && category == BuiltInCategory.OST_SpecialityEquipment)
+        {
+            var line = Assert.Single(Section(shared));
+            Assert.Equal((true, (int)BuiltInCategory.OST_Walls), (line.IsCut, line.CategoryId));
+        }
+    }
+
+    [Theory]
+    [InlineData(0.1, false, true, true)]
+    [InlineData(0.1, true, false, false)]
+    [InlineData(2.0, false, false, true)]
+    // The far bound is the plane x = 5, behind the furniture, or x = 8, in front of it.
+    [InlineData(0.1, false, true, true, 5.0)]
+    [InlineData(0.1, false, false, false, 2.0)]
+    public void Collect_StandsInTheSilhouetteForOverviewFurnitureThatInksNoLine(double size, bool covered,
+        bool expectSilhouette, bool expectLines, double? farClip = null)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        // At the small size every face projects under the sliver area, so the face pipeline inks nothing.
+        double s = size, top = 1.2 * size;
+        var furniture = QuadWall(901, [[7, 0, 0], [7, s, 0], [7, s, s], [7, 0, s]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Furniture);
+        furniture.NativeRootClassName = "FamilyInstance";
+        furniture.NativeRootClassChain = ["FamilyInstance"];
+        var geometry = furniture.Geometry!;
+        geometry.Faces[0].PlaneSurface = true;
+        geometry.Faces.AddRange([
+            new() { OuterVertices = [[7, 0, s], [7, s, s], [7, 0, top]], Normal = [1, 0, 0], GeometryNode = 11, MeshMarker = 1 },
+            new() { OuterVertices = [[6, 0, 0], [6, 0, top], [6, s, s], [6, s, 0]], Normal = [-1, 0, 0], PlaneSurface = true },
+            new() { OuterVertices = [[6, 0, 0], [7, 0, 0], [7, 0, top], [6, 0, top]], Normal = [0, -1, 0], PlaneSurface = true },
+            new() { OuterVertices = [[6, s, 0], [6, s, s], [7, s, s], [7, s, 0]], Normal = [0, 1, 0], PlaneSurface = true },
+            new() { OuterVertices = [[6, 0, 0], [6, s, 0], [7, s, 0], [7, 0, 0]], Normal = [0, 0, -1], PlaneSurface = true },
+            new() { OuterVertices = [[6, 0, top], [7, 0, top], [7, s, s], [6, s, s]], Normal = [0, 0.19611613513818404, 0.9805806756909202], PlaneSurface = true },
+        ]);
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList() }];
+        geometry.MeshNodes = [new GeometryNode(11, 0,
+            [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [] }], 1)];
+        // A wall aside gives the view something to print besides the furniture.
+        double asideX = farClip.HasValue ? 9 : 2;
+        var aside = QuadWall(903, [[asideX, 10, 0], [asideX, 12, 0], [asideX, 12, 2], [asideX, 10, 2]], [1, 0, 0]);
+        if (farClip.HasValue)
+            view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -10, -10, 20, 10, false)
+            {
+                FarClip = farClip,
+            };
+        var document = covered
+            ? Document(view, furniture, aside,
+                QuadWall(902, [[8, -1, -1], [8, 3, -1], [8, 3, 3], [8, -1, 3]], [1, 0, 0]))
+            : Document(view, furniture, aside);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var lines = content.Edges.Where(edge => edge.CategoryId == furniture.CategoryId).ToList();
+
+        Assert.Equal(expectSilhouette, lines.Any(edge => edge.SilhouetteOwnerId == furniture.Id));
+        Assert.Equal(expectLines, lines.Count > 0);
     }
 
     [Theory]
@@ -2631,8 +3005,10 @@ public class ElevationPrinterTests
         Assert.Equal(8, content.Edges.Count(edge => edge.CategoryId == (int)category));
     }
 
-    [Fact]
-    public void Collect_KeepsSlopingGroupedEquipmentEdgesThroughStoredGlass()
+    [Theory]
+    [InlineData("south")]
+    [InlineData("section")]
+    public void Collect_KeepsSlopingGroupedEquipmentEdgesThroughStoredGlass(string direction)
     {
         var view = new Element
         {
@@ -2656,11 +3032,11 @@ public class ElevationPrinterTests
         });
         var material = new Element { Id = 602, CategoryId = (int)BuiltInCategory.OST_Materials };
 
-        Assert.DoesNotContain(ElevationPrinter.Collect(Document(view, cell, glass, material), "south", planeView: view)!.Edges,
+        Assert.DoesNotContain(ElevationPrinter.Collect(Document(view, cell, glass, material), direction, planeView: view)!.Edges,
             edge => edge.CategoryId == equipment);
         material.SerializedMaterialTransparency = 0.5;
 
-        var content = ElevationPrinter.Collect(Document(view, cell, glass, material), "south", planeView: view)!;
+        var content = ElevationPrinter.Collect(Document(view, cell, glass, material), direction, planeView: view)!;
         Assert.Single(content.Faces, face => face.Outline);
         Assert.Equal(4, content.Edges.Count(edge => edge.CategoryId == equipment));
     }
@@ -3729,6 +4105,38 @@ public class ElevationPrinterTests
         Assert.Null(ElevationPrinter.Collect(Document(), "south"));
     }
 
+    [Theory]
+    [InlineData(true, "discovered", -2)]
+    [InlineData(false, "discovered", -5)]
+    [InlineData(true, "symbolClass", -2)]
+    [InlineData(false, "symbolClass", -5)]
+    [InlineData(true, "symbolFlag", -2)]
+    [InlineData(false, "symbolFlag", -5)]
+    public void Collect_LeavesRecordsThatPlaceNothingOutOfEveryViewOfAnExactElementTable(bool exactTable,
+        string kind, int inkedFaceX)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var wall = QuadWall(901, [[2, 1, 0], [2, 2, 0], [2, 2, 1], [2, 1, 1]], [1, 0, 0]);
+        // Geometry in front of the wall that is not a placed element: the host wall of an embedded family document,
+        // or a family type drawn in its own coordinates. Without an exact table it stays and covers the wall.
+        var stray = QuadWall(902, [[5, 0, -1], [5, 4, -1], [5, 4, 2], [5, 0, 2]], [1, 0, 0]);
+        if (kind == "discovered") stray.IsDiscovered = true;
+        else if (kind == "symbolFlag") stray.NativeIsSymbol = true;
+        else
+        {
+            stray.NativeRootClassName = "FamilySymbol";
+            stray.NativeRootClassChain = ["FamilySymbol"];
+        }
+        var document = Document(view, wall, stray);
+        document.RawData.ElemTableIsExact = exactTable;
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(4, content.Edges.Count);
+        Assert.All(content.Edges, edge => Assert.Equal(inkedFaceX * FeetToMillimetres, edge.MidDepth, 6));
+    }
+
     [Fact]
     public void Collect_IgnoresDiscoveredLightSourceConstructionFaces()
     {
@@ -4696,11 +5104,15 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void Collect_SkipsTheSectionViewsHiddenGeometry(bool byCategory, bool detail)
+    [InlineData(false, false, "section", true)]
+    [InlineData(true, false, "section", true)]
+    [InlineData(false, true, "section", true)]
+    [InlineData(true, true, "section", true)]
+    // The saved category list holds whatever the view's display mode: a see-through section, detail or elevation too.
+    [InlineData(true, false, "section", false)]
+    [InlineData(true, true, "section", false)]
+    [InlineData(true, false, "south", false)]
+    public void Collect_SkipsTheViewsHiddenGeometry(bool byCategory, bool detail, string direction, bool opaque)
     {
         var view = SectionView(900, [0, 0, 0]);
         var other = SectionView(901, [0, 0, 0]);
@@ -4713,14 +5125,14 @@ public class ElevationPrinterTests
             Add(section, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
             section.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
         }
-        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id, other.Id };
+        if (opaque) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id, other.Id };
         if (byCategory)
             document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [(int)BuiltInCategory.OST_Mass] };
         else
             document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [cover.Id] };
 
         ElevationPrinter.ElevationContent Collect(Element section) =>
-            ElevationPrinter.Collect(document, "section", planeView: section, isDetail: detail,
+            ElevationPrinter.Collect(document, direction, planeView: section, isDetail: detail,
                 cropWindow: detail ? SheetComposer.CropContentRect(section.ViewCrop!) : null)!;
 
         var content = Collect(view);
@@ -4729,6 +5141,118 @@ public class ElevationPrinterTests
         var both = Collect(other);
         Assert.Equal(2, both.Faces.Count);
         Assert.DoesNotContain(both.Edges, edge => edge.CategoryId == wall.CategoryId);
+    }
+
+    [Theory]
+    // The view's own phase and filter: "Show Complete" leaves out what its phase demolishes, "Show All" keeps it.
+    [InlineData("section", false, 1)]
+    [InlineData("section", true, 2)]
+    // A view shows only the primary option of a set, and so does the 3D stand-in collected without a view.
+    [InlineData("iso", true, 2)]
+    public void Collect_LeavesOutWhatThePhaseFilterAndTheDesignOptionsDoNotShow(string direction, bool showAll, int faces)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 20);
+        Add(view, BuiltInParameter.VIEW_PHASE_FILTER, StorageType.ElementId, 800);
+        view.NativeStoredParameterIds = [(int)BuiltInParameter.VIEW_PHASE, (int)BuiltInParameter.VIEW_PHASE_FILTER];
+        var filter = new Element { Id = 800, SerializedPhaseStatusPresentation = showAll ? [0, 0, 2, 2, 1, 2, 0] : [0, 0, 1, 0, 1, 0, 0] };
+        var wall = QuadWall(600, [[-2, 0, 0], [-2, 4, 0], [-2, 4, 3], [-2, 0, 3]], [1, 0, 0]);
+        wall.SerializedCreatedPhaseId = 20;
+        var demolished = QuadWall(601, [[-2, 6, 0], [-2, 9, 0], [-2, 9, 3], [-2, 6, 3]], [1, 0, 0]);
+        demolished.SerializedCreatedPhaseId = 10;
+        // The view demolishes it. The view-less case leaves it standing: only the design option rule is tested there.
+        demolished.SerializedDemolishedPhaseId = direction == "iso" ? -1 : 20;
+        var option = QuadWall(602, [[-2, 12, 0], [-2, 15, 0], [-2, 15, 3], [-2, 12, 3]], [1, 0, 0]);
+        option.NativeHeaderDesignOptionId = 52;
+        var document = Document(view, filter, wall, demolished, option,
+            new Element { Id = 50, NativePrimaryDesignOptionId = 51 }, new Element { Id = 51, NativeDesignOptionSetId = 50 },
+            new Element { Id = 52, NativeDesignOptionSetId = 50 });
+        document.RawData.SerializedProjectPhaseIds = [10, 20, 30];
+
+        var content = ElevationPrinter.Collect(document, direction, planeView: direction == "iso" ? null : view)!;
+
+        Assert.Equal(faces, content.Faces.Count);
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_Mass, "section", true, 1)]
+    [InlineData((int)BuiltInCategory.OST_MassForm, "section", true, 1)]
+    [InlineData((int)BuiltInCategory.OST_MassForm, "south", true, 1)]
+    // The isometric stand-in for a 3D view is collected without a view.
+    [InlineData((int)BuiltInCategory.OST_MassForm, "iso", true, 1)]
+    // Without an exact element table the owner proves nothing, and other categories keep their family content.
+    [InlineData((int)BuiltInCategory.OST_MassForm, "section", false, 2)]
+    [InlineData((int)BuiltInCategory.OST_GenericModel, "section", true, 2)]
+    public void Collect_LeavesOutAMassFamilysOwnForms(int category, string direction, bool exactTable, int faces)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        var wall = QuadWall(600, [[-2, 0, 0], [-2, 4, 0], [-2, 4, 3], [-2, 0, 3]], [1, 0, 0]);
+        var form = QuadWall(601, [[-1, -1, -1], [-1, 5, -1], [-1, 5, 4], [-1, -1, 4]], [1, 0, 0], category);
+        var family = new Element { Id = 602, NativeRootClassName = "Family", NativeRootClassChain = ["Family"] };
+        form.SerializedOwningElementId = family.Id;
+        var document = Document(view, wall, form, family);
+        document.RawData.ElemTableIsExact = exactTable;
+
+        var content = ElevationPrinter.Collect(document, direction, planeView: direction == "iso" ? null : view)!;
+
+        Assert.Equal(faces, content.Faces.Count);
+        Assert.Equal(faces == 1, content.Edges.Any(edge => edge.CategoryId == wall.CategoryId));
+    }
+
+    // Revit 2022 reports the Parts category hidden, and shows no part, in the see-through South and West elevations of
+    // rst_basic.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_HidesListedPartsInASeeThroughViewToo(bool detail)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        var wall = QuadWall(600, [[-2, 0, 0], [-2, 4, 0], [-2, 4, 3], [-2, 0, 3]], [1, 0, 0]);
+        var part = QuadWall(601, [[-1, -1, -1], [-1, 5, -1], [-1, 5, 4], [-1, -1, 4]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Parts);
+        var document = Document(view, wall, part);
+        document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [(int)BuiltInCategory.OST_Parts] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: detail ? SheetComposer.CropContentRect(view.ViewCrop!) : null)!;
+
+        Assert.Single(content.Faces);
+    }
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(100)]
+    public void Collect_SkipsTheMeshOfASubcategoryTheViewHides(int scale)
+    {
+        // A pendant light: its solid stem prints, and its light distribution mesh is drawn in the Light Source
+        // subcategory, which this view hides and the other view shows.
+        const int style = 700, lightSource = (int)BuiltInCategory.OST_LightingFixtureSource;
+        var view = SectionView(900, [0, 0, 0]);
+        var other = SectionView(901, [0, 0, 0]);
+        var lamp = QuadWall(600, [[-1, 0, 0], [-1, 1, 0], [-1, 1, 3], [-1, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_LightingFixtures);
+        lamp.Geometry!.Faces.Add(new GeoFace
+        {
+            Origin = [-1, 3, 0], XVector = [0, 1, 0], YVector = [0, 0, 1], Normal = [1, 0, 0],
+            OuterVertices = [[-1, 3, 0], [-1, 6, 0], [-1, 6, 3]], PolygonMesh = true, PolyMeshStyle = style,
+        });
+        var document = Document(view, other, lamp);
+        foreach (var section in new[] { view, other })
+        {
+            Add(section, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+            section.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 8, 5, true);
+        }
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id, other.Id };
+        document.RawData.GraphicsStyles = new Dictionary<int, (int Material, int Category)> { [style] = (-1, lightSource) };
+        document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [lightSource] };
+
+        double Right(Element section) => ElevationPrinter.Collect(document, "section", planeView: section)!
+            .Edges.Max(edge => Math.Max(edge.X1, edge.X2));
+
+        Assert.Equal(1 * 304.8, Right(view), 6);
+        Assert.Equal(6 * 304.8, Right(other), 6);
     }
 
     [Theory]
@@ -5192,6 +5716,252 @@ public class ElevationPrinterTests
         Assert.Equal(4, content.Edges.Count);
     }
 
+    // The point that lands at (a, b) on the sheet at depth c, all in feet. In "south" a, b and c are x, z and y.
+    // The stand-in for a 3D view is seen from above its south west corner.
+    private static double[] InView(string direction, double a, double b, double c)
+    {
+        if (direction != "iso") return [a, c, b];
+        double[] right = [0.7071068, -0.7071068, 0], up = [0.4082483, 0.4082483, 0.8164966],
+            forward = [0.5773503, 0.5773503, -0.5773503];
+        return [.. Enumerable.Range(0, 3).Select(i => a * right[i] + b * up[i] + c * forward[i])];
+    }
+
+    // A flat face from (left, bottom) to (right, top), turned to the viewer; its sides may differ in depth.
+    private static Element Panel(int id, double left, double right, double bottom, double top,
+        double leftAway, double rightAway, BuiltInCategory category = BuiltInCategory.OST_Walls,
+        string direction = "south")
+    {
+        double[][] corners = [InView(direction, left, bottom, leftAway), InView(direction, right, bottom, rightAway),
+            InView(direction, right, top, rightAway), InView(direction, left, top, leftAway)];
+        double[] u = [.. Enumerable.Range(0, 3).Select(i => corners[1][i] - corners[0][i])];
+        double[] w = [.. Enumerable.Range(0, 3).Select(i => corners[3][i] - corners[0][i])];
+        double[] n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        double length = Math.Sqrt(n.Sum(x => x * x));
+        var panel = QuadWall(id, corners, [.. n.Select(x => x / length)], (int)category);
+        panel.Geometry!.Faces[0].PlaneSurface = true;
+        return panel;
+    }
+
+    // The stretches, in feet across the sheet, that a category inks level at one height.
+    private static List<(double From, double To)> LevelSpans(ElevationPrinter.ElevationContent content,
+        BuiltInCategory category, double height) =>
+        content.Edges.Where(edge => edge.CategoryId == (int)category
+                && Math.Abs(edge.Y1 - height * FeetToMillimetres) < 0.01
+                && Math.Abs(edge.Y2 - height * FeetToMillimetres) < 0.01)
+            .Select(edge => (From: Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 3),
+                To: Math.Round(Math.Max(edge.X1, edge.X2) / FeetToMillimetres, 3)))
+            .Order().ToList();
+
+    [Theory]
+    [InlineData(3.0)]
+    [InlineData(2 - 0.3 / FeetToMillimetres)] // the strip's top runs along the upper edge, 0.3 mm under it
+    public void Collect_ANearerStripHidesOnlyTheStretchItCovers(double stripTop)
+    {
+        const BuiltInCategory category = BuiltInCategory.OST_GenericModel;
+        var rear = Panel(901, 0, 10, 1, 2, 0, 0, category);
+        var strip = Panel(902, 4, 6, 0, stripTop, -2, -2);
+
+        var content = ElevationPrinter.Collect(Document(rear, strip), "south")!;
+
+        var expected = new List<(double, double)> { (0, 4), (6, 10) };
+        Assert.Equal(expected, LevelSpans(content, category, 1));
+        Assert.Equal(expected, LevelSpans(content, category, 2));
+    }
+
+    [Theory]
+    [InlineData("south")]
+    [InlineData("iso")] // the stand-in for a 3D view hides lines the same way
+    public void Collect_PrintsBothStretchesOfAnEdgeBesideAStripOverItsMiddle(string direction)
+    {
+        const BuiltInCategory category = BuiltInCategory.OST_GenericModel;
+        var rear = Panel(901, 0, 10, 1, 2, 0, 0, category, direction);
+        var strip = Panel(902, 4, 6, 0, 3, -2, -2, direction: direction);
+
+        var content = ElevationPrinter.Collect(Document(rear, strip), direction)!;
+
+        var expected = new List<(double, double)> { (0, 4), (6, 10) };
+        Assert.Equal(expected, LevelSpans(content, category, 1));
+        Assert.Equal(expected, LevelSpans(content, category, 2));
+    }
+
+    [Fact]
+    public void Collect_LooksDownOnTheModelFromTheSouthWestInTheStandInFor3D()
+    {
+        // A level square: seen from above, its south west corner is the lowest on the sheet and the north east one
+        // the highest, with the south east corner to the right.
+        var floor = QuadWall(901, [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], [0, 0, 1],
+            (int)BuiltInCategory.OST_Floors);
+
+        var corners = ElevationPrinter.Collect(Document(floor), "iso")!.Edges
+            .SelectMany(edge => new[] { (X: edge.X1, Y: edge.Y1), (X: edge.X2, Y: edge.Y2) })
+            .Select(point => (X: Math.Round(point.X / FeetToMillimetres, 3) + 0.0,
+                Y: Math.Round(point.Y / FeetToMillimetres, 3) + 0.0))
+            .Distinct().Order().ToList();
+
+        Assert.Equal(new[] { (-7.071, 4.082), (0.0, 0.0), (0.0, 8.165), (7.071, 4.082) }, corners);
+    }
+
+    [Fact]
+    public void Collect_HidesWhatStandsStraightBehindInTheStandInFor3D()
+    {
+        // Two panels square to the view, the small one 20 ft straight behind the middle of the large one.
+        var front = Panel(901, -5, 5, -5, 5, 0, 0, direction: "iso");
+        var rear = Panel(902, -1, 1, -1, 1, 20, 20, BuiltInCategory.OST_GenericModel, "iso");
+
+        var content = ElevationPrinter.Collect(Document(front, rear), "iso")!;
+
+        Assert.Contains(content.Edges, edge => edge.CategoryId == (int)BuiltInCategory.OST_Walls);
+        Assert.DoesNotContain(content.Edges, edge => edge.CategoryId == (int)BuiltInCategory.OST_GenericModel);
+    }
+
+    [Fact]
+    public void Collect_ShowsTheStretchOfAnEdgeSeenThroughAnOpeningOfANearerWall()
+    {
+        const BuiltInCategory category = BuiltInCategory.OST_GenericModel;
+        var rear = Panel(901, 0, 10, 1, 2, 0, 0, category);
+        var wall = Panel(902, -1, 11, 0, 3, -2, -2);
+        wall.Geometry!.Faces[0].InnerVertices =
+        [
+            [InView("south", 4, 0.5, -2), InView("south", 6, 0.5, -2), InView("south", 6, 2.5, -2),
+                InView("south", 4, 2.5, -2)],
+        ];
+
+        var content = ElevationPrinter.Collect(Document(rear, wall), "south")!;
+
+        var expected = new List<(double, double)> { (4, 6) };
+        Assert.Equal(expected, LevelSpans(content, category, 1));
+        Assert.Equal(expected, LevelSpans(content, category, 2));
+    }
+
+    [Theory]
+    [InlineData("south")]
+    [InlineData("iso")]
+    public void Collect_JudgesACoverByItsDepthBesideTheEdgeNotByItsNearestCorner(string direction)
+    {
+        var frame = Panel(901, 1, 2, 1, 4, 0, 0, BuiltInCategory.OST_GenericModel, direction);
+        // The cover starts 3 ft in front of the frame, but where the frame stands it is already 2 to 3 ft behind.
+        var cover = Panel(902, -4, 3, 0, 5, -3, 4, direction: direction);
+
+        var content = ElevationPrinter.Collect(Document(frame, cover), direction)!;
+
+        Assert.Equal(4, content.Edges.Count(edge => edge.CategoryId == frame.CategoryId));
+    }
+
+    [Fact]
+    public void Collect_ClipsALeaningEdgeWhereItPassesBehindAFlatFace()
+    {
+        const BuiltInCategory category = BuiltInCategory.OST_GenericModel;
+        var leaning = Panel(901, 0, 6, 1, 2, -3, 3, category);
+        var wall = Panel(902, -1, 7, 0, 3, 0, 0);
+
+        var content = ElevationPrinter.Collect(Document(leaning, wall), "south")!;
+
+        // It is cut where it passes through the wall, not where it is a millimetre behind it.
+        var expected = new List<(double, double)> { (0, 3) };
+        Assert.Equal(expected, LevelSpans(content, category, 1));
+        Assert.Equal(expected, LevelSpans(content, category, 2));
+        Assert.DoesNotContain(content.Edges, edge => edge.CategoryId == (int)category
+            && Math.Abs(Math.Min(edge.X1, edge.X2) - 6 * FeetToMillimetres) < 1);
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, 2)]
+    // shortcut: other tessellated surfaces keep the midpoint rule until only their silhouettes are inked.
+    [InlineData(BuiltInCategory.OST_GenericModel, 0)]
+    public void Collect_ClipsTheEdgesOfATessellatedSurfaceByPiecesOnlyInStructuralFraming(
+        BuiltInCategory category, int pieces)
+    {
+        var rear = Panel(901, 0, 10, 1, 2, 0, 0, category);
+        var facet = rear.Geometry!.Faces[0];
+        facet.PlaneSurface = false;
+        facet.MeshMarker = 1;
+        facet.GeometryNode = 11;
+        var strip = Panel(902, 4, 6, 0, 3, -2, -2);
+
+        var content = ElevationPrinter.Collect(Document(rear, strip), "south")!;
+
+        Assert.Equal(pieces, LevelSpans(content, category, 1).Count);
+    }
+
+    [Fact]
+    public void Collect_DoesNotBringBackBehindARailingWhatAWallAlsoCovers()
+    {
+        // The rail's lower side runs along the head of the window, which the railing pass inks again. A pier in front
+        // of both hides the middle of that head, and the pass must leave that stretch hidden.
+        const int windows = (int)BuiltInCategory.OST_Windows;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        var window = QuadWall(901, [[8, 0, 1], [8, 6, 1], [8, 6, 3], [8, 0, 3]], [1, 0, 0], windows);
+        var rail = QuadWall(902, [[9, -1, 3], [9, 7, 3], [9, 7, 3.5], [9, -1, 3.5]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StairsRailing);
+        var pier = QuadWall(903, [[9.5, 2, 0], [9.5, 4, 0], [9.5, 4, 4], [9.5, 2, 4]], [1, 0, 0]);
+
+        var content = ElevationPrinter.Collect(Document(view, window, rail, pier), "section", planeView: view)!;
+
+        Assert.Equal(new List<(double, double)> { (0, 2), (4, 6) },
+            LevelSpans(content, BuiltInCategory.OST_Windows, 3));
+    }
+
+    [Fact]
+    public void AddPieces_KeepsAnEdgeNothingIsTakenFromHoweverShort()
+    {
+        var edge = new ElevationPrinter.CollectedEdge(0, 0, 0.08, 0, 0, 0, 0, -1, 0, 0, 0, 0);
+        var pieces = new List<ElevationPrinter.CollectedEdge>();
+
+        ElevationPrinter.AddPieces(pieces, edge, []);
+        ElevationPrinter.AddPieces(pieces, edge, [(0, 1)]);
+
+        Assert.Same(edge, Assert.Single(pieces));
+    }
+
+    [Fact]
+    public void Collect_ANearlyEdgeOnFaceIsNeverNearerThanItsNearestCorner()
+    {
+        // The sliver is 0.9 mm wide on the sheet and 8 ft deep. Its plane, carried 0.3 mm past its side,
+        // would stand 3.7 ft in front of the frame although every corner of the sliver is behind it.
+        double width = 0.9 / FeetToMillimetres, beside = 1.2 / FeetToMillimetres;
+        var sliver = Panel(901, 0, width, 0, 20, 7, -1);
+        var frame = Panel(902, beside, 2, 5, 15, -1.5, -1.5, BuiltInCategory.OST_GenericModel);
+
+        var content = ElevationPrinter.Collect(Document(sliver, frame), "south")!;
+
+        var side = Assert.Single(content.Edges, edge => edge.CategoryId == frame.CategoryId
+            && Math.Abs(edge.X1 - 1.2) < 0.01 && Math.Abs(edge.X2 - 1.2) < 0.01);
+        Assert.Equal(10 * FeetToMillimetres, Math.Abs(side.Y2 - side.Y1), 3);
+    }
+
+    [Fact]
+    public void Collect_KeepsTheDashOriginOfAViewLineCutByANearerWall()
+    {
+        const int styleId = 700;
+        var view = SectionView(900, [10, 0, 0]);
+        var window = QuadWall(600, [[9, 0, 0], [9, 4, 0], [9, 4, 3], [9, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Windows);
+        window.Geometry!.ViewFacingLines = [new([9, 1, 1], [9, 3, 1], [-1, 0, 0], styleId, null)];
+        var pier = QuadWall(601, [[9.5, 1.75, 0], [9.5, 2.25, 0], [9.5, 2.25, 2], [9.5, 1.75, 2]], [1, 0, 0]);
+        var document = Document(view, window, pier);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [styleId] = (707, -1, 1, 1, 0, 711),
+        };
+        document.RawData.LinePatterns = new Dictionary<int, (string, List<(double, int)>)>
+        {
+            [711] = ("Dash", [(0.005, 0), (0.0025, 1)]),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var lines = content.Edges.Where(edge => edge.ViewLineStyleId == styleId).OrderBy(edge => edge.X1).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(1.75 * FeetToMillimetres, lines[0].X2, 6);
+        Assert.Equal(2.25 * FeetToMillimetres, lines[1].X1, 6);
+        Assert.All(lines, line =>
+        {
+            Assert.Equal(FeetToMillimetres, Assert.IsType<ElevationPrinter.CollectedEdge>(line.UnclippedViewLine).X1, 6);
+            Assert.Equal(3 * FeetToMillimetres, line.UnclippedViewLine!.X2, 6);
+        });
+    }
+
     private static Element ProjectLevel(int id, string name, double elevationFeet) => Level(id, name, elevationFeet, "Level");
 
     private static Element FamilyLevel(int id, string name, double elevationFeet) => Level(id, name, elevationFeet, null);
@@ -5509,12 +6279,16 @@ public class ElevationPrinterTests
     public void ConsolidateCoincident_KeepsBothSidesOfFineStairCut()
     {
         var tread = H(0, 342, 700, -12000) with { IsCut = true, CategoryId = (int)BuiltInCategory.OST_StairsTrisers };
-        var opposite = tread with { Y1 = 750, Y2 = 750 };
+        // The far side is seen below the cut, deeper than the cut tread.
+        var opposite = tread with { Y1 = 750, Y2 = 750, Depth = -11990, MidDepth = -11990, IsCut = false };
         var duplicate = tread with { CategoryId = (int)BuiltInCategory.OST_StairsRuns };
 
-        var edges = ElevationPrinter.ConsolidateCoincident([tread, opposite, duplicate], keepFineSectionProfiles: true);
+        // A 50 mm pen prints the two sides as one stroke, so only the fine section keeps both.
+        var edges = ElevationPrinter.ConsolidateCoincident([tread, opposite, duplicate], keepFineSectionProfiles: true,
+            strokeWidth: 50);
 
         Assert.Equal(new[] { 700.0, 750.0 }, edges.Select(edge => edge.Y1).Order().ToArray());
+        Assert.Single(ElevationPrinter.ConsolidateCoincident([tread, opposite, duplicate], strokeWidth: 50));
     }
 
     [Theory]
@@ -5525,36 +6299,41 @@ public class ElevationPrinterTests
     {
         var outer = new ElevationPrinter.CollectedEdge(0, 0, 0, 2000, 100, 100,
             8, 9, 1000, 0, 0, 200, CategoryId: (int)category);
-        var inner = outer with { X1 = separation, X2 = separation, Y1 = 40, Y2 = 1960, FaceA = 9, FaceB = 8 };
+        var inner = outer with { X1 = separation, X2 = separation, Y1 = 40, Y2 = 1960, FaceA = 9, FaceB = 8,
+            Depth = 110, MidDepth = 110 };
         var duplicate = inner with { Y1 = inner.Y2, Y2 = inner.Y1 };
-        var unrelated = outer with { X1 = 20, X2 = 20, FaceA = 32, FaceB = 33 };
+        var unrelated = outer with { X1 = 20, X2 = 20, FaceA = 32, FaceB = 33, Depth = 110, MidDepth = 110 };
 
+        // Under a 50 mm pen all of them print as one stroke, and only a fine section keeps the profile's two edges.
         var fine = ElevationPrinter.ConsolidateCoincident([outer, inner, duplicate, unrelated],
-            keepFineSectionProfiles: true);
+            keepFineSectionProfiles: true, strokeWidth: 50);
 
         Assert.Equal(new[] { outer, inner }, fine);
-        Assert.Equal(outer, Assert.Single(ElevationPrinter.ConsolidateCoincident([outer, inner, duplicate, unrelated])));
+        Assert.Equal(outer, Assert.Single(
+            ElevationPrinter.ConsolidateCoincident([outer, inner, duplicate, unrelated], strokeWidth: 50)));
     }
 
     [Theory]
-    [InlineData(25, true, true)]
-    [InlineData(20, true, false)]
-    [InlineData(2.75, true, false)]
-    [InlineData(25, false, false)]
-    public void ConsolidateCoincident_ElevationKeepsRailProfileWiderThanItsPen(
-        double separation, bool sharedFace, bool keepOpposite)
+    [InlineData(25, 0, true)]
+    [InlineData(20, 0, false)]
+    [InlineData(2.75, 0, false)]
+    [InlineData(25, 10, true)]
+    [InlineData(20, 10, false)]
+    public void ConsolidateCoincident_KeepsRailProfileEdgesThatPrintApart(
+        double separation, double depthStep, bool keepOpposite)
     {
         var edge = H(0, 2000, 1000, 200) with
         {
             CategoryId = (int)BuiltInCategory.OST_StairsRailing,
             FaceA = 8,
         };
-        var opposite = edge with { Y1 = edge.Y1 + separation, Y2 = edge.Y2 + separation, FaceA = sharedFace ? 8 : 9 };
+        var opposite = edge with { Y1 = edge.Y1 + separation, Y2 = edge.Y2 + separation, FaceA = 9,
+            Depth = 200 + depthStep, MidDepth = 200 + depthStep };
         var duplicate = opposite with { X1 = opposite.X2, X2 = opposite.X1 };
 
-        var result = ElevationPrinter.ConsolidateCoincident([edge, opposite, duplicate], elevationRailPenWidth: 20);
+        var result = ElevationPrinter.ConsolidateCoincident([edge, opposite, duplicate], strokeWidth: 20);
 
-        Assert.Equal(keepOpposite ? new[] { edge, opposite } : new[] { edge }, result);
+        Assert.Equal(keepOpposite ? new[] { edge, opposite } : new[] { edge }, result.OrderBy(line => line.Y1));
     }
 
     [Fact]
@@ -5567,9 +6346,350 @@ public class ElevationPrinterTests
         var deep = H(0, 10000, 0, -13060);
         var head = H(2000, 4000, 0, -13000);
 
-        Assert.Equal(2, ElevationPrinter.ConsolidateCoincident([wall, apart]).Count);
+        // A 100 mm pen would print the pair as one stroke, so only the 50 mm limit keeps both.
+        Assert.Equal(2, ElevationPrinter.ConsolidateCoincident([wall, apart], strokeWidth: 100).Count);
         Assert.Equal(2, ElevationPrinter.ConsolidateCoincident([wall, deep]).Count);
         Assert.Equal(2, ElevationPrinter.ConsolidateCoincident([wall, head]).Count);
+    }
+
+    [Theory]
+    [InlineData(40, 10, 0, 2)]
+    [InlineData(17, 10, 0, 2)]
+    [InlineData(3.2, 10, 0, 1)]
+    [InlineData(1.5, 0, 0, 2)]
+    [InlineData(0.7, 0, 0, 1)]
+    [InlineData(40, 10, 10, 2)]
+    [InlineData(17, 10, 40, 2)]
+    [InlineData(3.2, 10, 40, 1)]
+    public void ConsolidateCoincident_KeepsBothLinesOnlyWhenTheyPrintApart(
+        double separation, double strokeWidth, double depthStep, int printed)
+    {
+        // One line can stand for another only when the two print as one stroke, however far apart they are in depth,
+        // and the input order must not choose between them.
+        var first = H(0, 2000, 0, -1596);
+        var second = H(0, 2000, separation, -1596 + depthStep);
+
+        Assert.Equal(printed,
+            ElevationPrinter.ConsolidateCoincident([first, second], strokeWidth: strokeWidth).Count);
+        Assert.Equal(printed,
+            ElevationPrinter.ConsolidateCoincident([second, first], strokeWidth: strokeWidth).Count);
+    }
+
+    [Fact]
+    public void ConsolidateCoincident_KeepsTheNearerOfLinesThatPrintAsOne()
+    {
+        var nearer = H(0, 2000, 8, -1596);
+        var farther = H(0, 2000, 0, -1586);
+
+        Assert.Equal(nearer, Assert.Single(ElevationPrinter.ConsolidateCoincident([farther, nearer], strokeWidth: 10)));
+    }
+
+    [Theory]
+    [InlineData("south", 20, 2)]
+    [InlineData("iso", 20, 1)]
+    [InlineData("iso", 0, 2)]
+    public void Collect_KeepsLinesThatPrintApartExceptAcrossDepthsInTheIsometricStandIn(
+        string direction, double depthStep, int printed)
+    {
+        // Two panels leave a 40 mm gap on screen, twice the 0.2 mm outline pen at 1:100, and the right one is farther
+        // by the depth step. A view inks both facing jambs. The isometric stand-in for a 3D view applies none of that
+        // view's crop or visibility, and there the nearer of two lines at different depths still stands for both.
+        bool iso = direction == "iso";
+        // In the isometric basis a model step (a, b) moves a vertical line (a - b) * 0.7071 across the screen and
+        // (a + b) * 0.5774 into it.
+        double a = iso ? (40 / 0.7071068 + depthStep / 0.5773503) / 2 : 40;
+        double b = iso ? (depthStep / 0.5773503 - 40 / 0.7071068) / 2 : depthStep;
+        Element Panel(int id, double x0, double y0, double x1, double y1) => QuadWall(id,
+            [[x0 / FeetToMillimetres, y0 / FeetToMillimetres, 0], [x1 / FeetToMillimetres, y1 / FeetToMillimetres, 0],
+                [x1 / FeetToMillimetres, y1 / FeetToMillimetres, 10], [x0 / FeetToMillimetres, y0 / FeetToMillimetres, 10]],
+            iso ? [-1, 0, 0] : [0, -1, 0]);
+        var left = iso ? Panel(601, 0, 0, 0, 304.8) : Panel(601, -304.8, 0, 0, 0);
+        var right = iso ? Panel(602, a, b - 304.8, a, b) : Panel(602, a, b, a + 304.8, b);
+
+        var jambs = ElevationPrinter.Collect(Document(left, right), direction)!.Edges
+            .Where(edge => Math.Abs(edge.X1 - edge.X2) < 0.01 && edge.X1 > -5 && edge.X1 < 45)
+            .Select(edge => Math.Round(edge.X1)).Order().ToList();
+
+        Assert.Equal(printed == 2 ? new[] { 0.0, 40.0 } : new[] { 0.0 }, jambs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConsolidateCoincident_InksTheHeavierOfCutLinesAtOneDepth(bool heavyFirst)
+    {
+        // Two elements cut along one line: neither is nearer, so the pen must not depend on the input order.
+        var light = H(0, 2000, 0, -1596) with { IsCut = true, CategoryId = (int)BuiltInCategory.OST_Floors };
+        var heavy = light with { CategoryId = (int)BuiltInCategory.OST_Walls };
+        double Pen(ElevationPrinter.CollectedEdge edge) => edge.CategoryId == heavy.CategoryId ? 50 : 18;
+        List<ElevationPrinter.CollectedEdge> edges = heavyFirst ? [heavy, light] : [light, heavy];
+
+        Assert.Equal(heavy, Assert.Single(ElevationPrinter.ConsolidateCoincident(edges, strokeWidth: 10, cutWidth: Pen)));
+    }
+
+    [Fact]
+    public void ConsolidateCoincident_KeepsTheNearerCutLineAtDifferentDepths()
+    {
+        var nearer = H(0, 2000, 0, -1596) with { IsCut = true, CategoryId = (int)BuiltInCategory.OST_Floors };
+        var farther = H(0, 2000, 0, -1586) with { IsCut = true, CategoryId = (int)BuiltInCategory.OST_Walls };
+        double Pen(ElevationPrinter.CollectedEdge edge) => edge.CategoryId == farther.CategoryId ? 50 : 18;
+
+        Assert.Equal(nearer, Assert.Single(ElevationPrinter.ConsolidateCoincident([farther, nearer], cutWidth: Pen)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConsolidateCoincident_AtOneDepthKeepsTheLongerOfLinesThatPrintAsOne(bool longerFirst)
+    {
+        // A curtain panel edge 5.5 mm beside a mullion edge at one depth: one stroke stands for both, and the
+        // longer line loses the least ink.
+        var mullion = new ElevationPrinter.CollectedEdge(2898.406, 0, 2898.406, 3000, -11581.93, -11581.93,
+            2, -1, 1000, 0, 0, 0, CategoryId: (int)BuiltInCategory.OST_CurtainWallMullions);
+        var panel = mullion with { X1 = 2892.856, X2 = 2892.856, Y1 = 40, Y2 = 2980, FaceA = 1,
+            CategoryId = (int)BuiltInCategory.OST_CurtainWallPanels };
+        List<ElevationPrinter.CollectedEdge> edges = longerFirst ? [mullion, panel] : [panel, mullion];
+
+        Assert.Equal(mullion, Assert.Single(ElevationPrinter.ConsolidateCoincident(edges, strokeWidth: 10)));
+    }
+
+    [Fact]
+    public void ConsolidateCoincident_GivesOneResultForEveryInputOrder()
+    {
+        // Equal depths everywhere: two coincident copies of two categories, one reversed copy and two lines apart.
+        var wall = H(0, 2000, 0, 500) with { CategoryId = (int)BuiltInCategory.OST_Walls };
+        var floor = wall with { CategoryId = (int)BuiltInCategory.OST_Floors, FaceA = 1 };
+        var reversed = wall with { X1 = 2000, X2 = 0, FaceA = 2 };
+        var above = H(0, 2000, 300, 500) with { FaceA = 3 };
+        var below = H(0, 2000, -300, 500) with { FaceA = 4 };
+
+        AssertSameForEveryOrder([wall, floor, reversed, above, below],
+            edges => ElevationPrinter.ConsolidateCoincident(edges, strokeWidth: 10));
+    }
+
+    [Fact]
+    public void MergeOverlaps_GivesOneResultForEveryInputOrder()
+    {
+        // Two spans that start together carry different attributes, a far span shares their line, and another
+        // line has the same depth.
+        var start = H(0, 1000, 0, 500) with { CategoryId = (int)BuiltInCategory.OST_Walls };
+        var sameStart = start with { X2 = 600, MidDepth = 505, FaceA = 1,
+            CategoryId = (int)BuiltInCategory.OST_Floors };
+        var farOnTheSameLine = start with { X1 = 5000, X2 = 6000, FaceA = 2 };
+        var otherLine = H(0, 1000, 300, 500) with { FaceA = 3 };
+
+        AssertSameForEveryOrder([start, sameStart, farOnTheSameLine, otherLine],
+            edges => ElevationPrinter.MergeOverlaps(edges));
+    }
+
+    [Fact]
+    public void MergeOverlaps_GivesOneResultForEveryOrderOfCutsWithEqualPens()
+    {
+        var wall = H(0, 1000, 0, 500) with { IsCut = true, CategoryId = (int)BuiltInCategory.OST_Walls };
+        var floor = wall with { CategoryId = (int)BuiltInCategory.OST_Floors };
+        var thin = wall with { X1 = 400, X2 = 1400, CategoryId = (int)BuiltInCategory.OST_Roofs };
+
+        AssertSameForEveryOrder([wall, floor, thin], edges => ElevationPrinter.MergeOverlaps(edges,
+            edge => edge.CategoryId == thin.CategoryId ? 0.18 : 0.5));
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(5, false)]
+    [InlineData(10, false)]
+    [InlineData(20, false)]
+    [InlineData(40, false)]
+    [InlineData(80, false)]
+    [InlineData(0, true)]
+    [InlineData(40, true)]
+    public void Collect_PrintsTheSameLinesBesideUnrelatedElements(int unrelated, bool reversed)
+    {
+        // Two overlapping panels 5.5 mm apart in one plane: their jambs print as one stroke. Which jamb prints
+        // must follow from the two panels, not from how many other panels stand on that plane or who comes first.
+        var view = SectionView(900, [0, 0, 0]);
+        const double shift = 5.5 / FeetToMillimetres;
+        Element Panel(int id, double left, double bottom, double top) => QuadWall(id,
+            [[-2, left, bottom], [-2, left + 1, bottom], [-2, left + 1, top], [-2, left, top]], [1, 0, 0],
+            (int)BuiltInCategory.OST_GenericModel);
+        List<(double, double, double, double)> Printed(int others, bool swap)
+        {
+            var pair = new[] { Panel(901, 1, 0, 3), Panel(902, 1 + shift, 0.05, 2.95) };
+            if (swap) Array.Reverse(pair);
+            var elements = new List<Element> { view };
+            elements.AddRange(pair);
+            elements.AddRange(Enumerable.Range(0, others).Select(i => Panel(1000 + i, 10 + 3 * i, 0, 3)));
+            // At 1:100 the default 0.1 mm pen is 10 mm of the model.
+            return ElevationPrinter.Collect(Document(elements.ToArray()), "section", planeView: view,
+                    viewportScale: 100)!.Edges
+                .Where(edge => Math.Max(edge.X1, edge.X2) < 5 * FeetToMillimetres)
+                .Select(edge => (Math.Round(Math.Min(edge.X1, edge.X2), 3), Math.Round(Math.Min(edge.Y1, edge.Y2), 3),
+                    Math.Round(Math.Max(edge.X1, edge.X2), 3), Math.Round(Math.Max(edge.Y1, edge.Y2), 3)))
+                .Order().ToList();
+        }
+
+        var alone = Printed(0, false);
+        Assert.Single(alone, line => line.Item1 == line.Item3 && line.Item1 < 1.5 * FeetToMillimetres);
+        Assert.Equal(alone, Printed(unrelated, reversed));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConsolidateCoincident_AtOneDepthKeepsTheCutOfCoincidentLines(bool cutFirst)
+    {
+        var cut = H(0, 2000, 0, 500) with { IsCut = true };
+        var projected = cut with { IsCut = false };
+        List<ElevationPrinter.CollectedEdge> edges = cutFirst ? [cut, projected] : [projected, cut];
+
+        Assert.Equal(cut, Assert.Single(ElevationPrinter.ConsolidateCoincident(edges)));
+    }
+
+    [Fact]
+    public void Collect_PaintsFacesAtOneDepthInTheOrderOfTheirElements()
+    {
+        // Later fills cover earlier ones, so faces at one depth must not trade places when others join the view.
+        var view = SectionView(900, [0, 0, 0]);
+        var elements = new List<Element> { view };
+        elements.AddRange(Enumerable.Range(0, 40).Select(i => QuadWall(1000 + i,
+            [[-2, 2 * i, 0], [-2, 2 * i + 1, 0], [-2, 2 * i + 1, 3], [-2, 2 * i, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_GenericModel)));
+
+        var content = ElevationPrinter.Collect(Document(elements.ToArray()), "section", planeView: view)!;
+
+        var painted = content.Faces.Select(face => face.Points.Min(point => point.X)).ToList();
+        Assert.Equal(40, painted.Count);
+        Assert.Equal(painted.Order(), painted);
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(14)]
+    [InlineData(16)]
+    [InlineData(20)]
+    [InlineData(25)]
+    [InlineData(30)]
+    [InlineData(47)]
+    [InlineData(90)]
+    public void Collect_NamesALevelHeightByItsFirstElement(int others)
+    {
+        // Several levels share one height; levels at other heights must not change whose name prints there.
+        var elements = new List<Element> { WallWithFace(600) };
+        elements.AddRange(Enumerable.Range(1, others).Select(i => ProjectLevel(800 + i, $"Other {i}", others + 1 - i)));
+        elements.Insert(1 + others / 3, ProjectLevel(700, "First", 0));
+        elements.AddRange(Enumerable.Range(1, 3).Select(i => ProjectLevel(700 + i, $"Same {i}", 0)));
+
+        var content = ElevationPrinter.Collect(Document(elements.ToArray()), "south")!;
+
+        Assert.Equal("First", Assert.Single(content.Levels, level => level.Y == 0).Label);
+    }
+
+    [Theory]
+    [InlineData(14)]
+    [InlineData(20)]
+    [InlineData(30)]
+    [InlineData(47)]
+    public void Collect_PaintsCoincidentGridsInElementOrder(int others)
+    {
+        // The later bubble covers the earlier one, so grids at one place must not trade places when others join.
+        static Element Grid(int id, string name, double x) => new()
+        {
+            Id = id, Name = name, CategoryId = (int)BuiltInCategory.OST_Grids,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [x, 0, 0], EndPoint = [x, 1, 0] },
+        };
+        var elements = new List<Element> { WallWithFace(600) };
+        elements.AddRange(Enumerable.Range(1, others).Select(i => Grid(800 + i, $"Other {i}", others + 1 - i)));
+        elements.Insert(1 + others / 3, Grid(700, "First", 0));
+        elements.AddRange(Enumerable.Range(1, 3).Select(i => Grid(700 + i, $"Same {i}", 0)));
+
+        var content = ElevationPrinter.Collect(Document(elements.ToArray()), "south")!;
+
+        Assert.Equal(["First", "Same 1", "Same 2", "Same 3"],
+            content.Grids.Where(grid => grid.X == 0).Select(grid => grid.Name));
+    }
+
+    private static void AssertSameForEveryOrder(List<ElevationPrinter.CollectedEdge> edges,
+        Func<List<ElevationPrinter.CollectedEdge>, List<ElevationPrinter.CollectedEdge>> print)
+    {
+        var expected = print([.. edges]);
+        foreach (var order in Permutations(edges))
+            Assert.Equal(expected, print(order));
+    }
+
+    private static IEnumerable<List<T>> Permutations<T>(List<T> items)
+    {
+        if (items.Count <= 1)
+        {
+            yield return [.. items];
+            yield break;
+        }
+        for (int i = 0; i < items.Count; i++)
+        {
+            var rest = new List<T>(items);
+            rest.RemoveAt(i);
+            foreach (var tail in Permutations(rest))
+                yield return [items[i], .. tail];
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_InksTheNearestOfTheEdgesThatShareAProjection(bool farFirst)
+    {
+        // Two panels project onto one outline and a larger one stands between them: it hides only the far copy.
+        var view = SectionView(900, [0, 0, 0]);
+        Element Panel(int id, double depth, double left, double right, double bottom, double top) => QuadWall(id,
+            [[-depth, left, bottom], [-depth, right, bottom], [-depth, right, top], [-depth, left, top]], [1, 0, 0],
+            (int)BuiltInCategory.OST_GenericModel);
+        var near = Panel(901, 2, 1, 3, 0, 2);
+        var between = Panel(902, 4, 0, 4, -1, 3);
+        var far = Panel(903, 6, 1, 3, 0, 2);
+        var document = farFirst ? Document(view, far, between, near) : Document(view, near, between, far);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        // The two jambs of the near panel.
+        Assert.Equal(new[] { FeetToMillimetres, 3 * FeetToMillimetres }, content.Edges
+            .Where(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6 && edge.MidDepth < 3 * FeetToMillimetres)
+            .Select(edge => edge.X1).Order());
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 5)]
+    public void Collect_InksOnlyTheSilhouetteOfATessellatedCylinder(bool cylinder, int jambs)
+    {
+        // The side of a round pile: two halves of one cylinder, each in flat facets, meeting in front of the viewer.
+        // The facet joints and the joint of the halves are no edges of the model; a prism of the same shape has them.
+        var view = SectionView(900, [0, 0, 0]);
+        const double radius = 1, x = -5, y = 5;
+        double[] At(double degrees, double z) =>
+            [x + radius * Math.Cos(degrees * Math.PI / 180), y + radius * Math.Sin(degrees * Math.PI / 180), z];
+        GeoFace Facet(double from, uint marker) => new()
+        {
+            OuterVertices = [At(from, 0), At(from + 36, 0), At(from + 36, 4), At(from, 4)],
+            Normal = [Math.Cos((from + 18) * Math.PI / 180), Math.Sin((from + 18) * Math.PI / 180), 0],
+            GeometryNode = 16, MeshMarker = marker,
+        };
+        var geometry = new GeometryData
+        {
+            Faces = [Facet(-108, 20), Facet(-72, 20), Facet(-36, 20), Facet(0, 19), Facet(36, 19), Facet(72, 19)],
+        };
+        BrFace Half(int marker, double angle) => new()
+        {
+            Marker = marker, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+            Cylinder = new CylinderSurface
+            {
+                Radius = radius, Origin = [x, y, 0], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = radius,
+                AngleLo = angle, AngleHi = angle + Math.PI, HeightLo = 0, HeightHi = 4,
+            },
+        };
+        if (cylinder) geometry.MeshNodes = [new GeometryNode(16, 0, [Half(19, 0), Half(20, Math.PI)], 5)];
+        var pile = new Element { Id = 901, CategoryId = (int)BuiltInCategory.OST_GenericModel, Geometry = geometry };
+
+        var content = ElevationPrinter.Collect(Document(view, pile), "section", planeView: view)!;
+
+        Assert.Equal(jambs, content.Edges.Count(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6));
     }
 
     private static Element DatumLevel(int id, string name, double elevationFeet, double[] envelope)

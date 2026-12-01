@@ -56,7 +56,7 @@ public partial class RvtFileReader
             if (view <= 0 || head == null
                 || values.GetValueOrDefault("3934:m_rotationAngle", double.NaN) != 0
                 || fields.GetValueOrDefault("3934:m_orientation", -1) != 0
-                || info.ViewHiddenElements?.GetValueOrDefault(view)?.Contains((int)id) == true) continue;
+                || ViewPhaseVisibility.Hides(info, view, (int)id)) continue;
 
             int spatial = fields.GetValueOrDefault("3934:m_isSpatialElementTag", -1);
             if (spatial == 0 && fields.GetValueOrDefault("527:singleTaggedElement") == 1
@@ -210,7 +210,7 @@ public partial class RvtFileReader
             if (!contentKeys.TryGetValue(element.TypeId, out var key)
                 || source.GetValueOrDefault(key) is not { UnresolvedCurves: false, HasFill: false } graphics
                 || graphics.Lines.Count + graphics.Arcs.Count == 0
-                || info.ViewHiddenElements?.GetValueOrDefault(owner)?.Contains(element.Id) == true
+                || ViewPhaseVisibility.Hides(info, owner, element.Id)
                 || state.ComputedFamilySymbols.GetValueOrDefault((uint)element.Id)
                     is not { BlockCount: 1, Symbol: { Transform.Length: 12 } computed }
                 || computed.SymbolId != element.TypeId

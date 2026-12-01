@@ -84,6 +84,54 @@ public class SheetComposerTests
         return wall;
     }
 
+    // On a sheet the building of a site view and the stand-in of a 3D view are drawn in that view's phase.
+    [Theory]
+    [InlineData("Site", null)]
+    [InlineData("Massing", "DBView3d")]
+    public void Render_DrawsTheBuildingOfASheetsViewInThatViewsPhase(string name, string? viewClass)
+    {
+        string Print(int? secondWallPhase)
+        {
+            var view = View(30, name, 1);
+            view.Name = name;
+            view.NativeRootClassName = viewClass;
+            view.NativeStoredParameterIds =
+                [(int)BuiltInParameter.VIEW_PHASE, (int)BuiltInParameter.VIEW_PHASE_FILTER];
+            Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 20);
+            Add(view, BuiltInParameter.VIEW_PHASE_FILTER, StorageType.ElementId, 800);
+            var filter = new Element { Id = 800, SerializedPhaseStatusPresentation = [0, 0, 2, 2, 1, 2, 0] };
+            var terrain = new Element
+            {
+                Id = 400, CategoryId = (int)BuiltInCategory.OST_Topography,
+                Geometry = new()
+                {
+                    Faces = [new() { Normal = [0, 0, 1], OuterVertices = [[-5, -5, 0], [40, -5, 0], [40, 40, 0], [-5, 40, 0]] }],
+                },
+            };
+            List<Element> elements = [Sheet(100, "A101", "Plans"), TitleBlockType(300), TitleBlock(301, 100, 300),
+                Viewport(200, 100, 30, 400, 300), view, filter, terrain, Level(1, "First"), Phased(500, 0, 10)];
+            if (secondWallPhase is int phase) elements.Add(Phased(501, 6000, phase));
+            var document = Document([.. elements]);
+            document.RawData.SerializedProjectPhaseIds = [10, 20, 30];
+            return Assert.Single(SheetComposer.Render(document, 100).Pages).Content;
+        }
+
+        Assert.NotEqual(Print(null), Print(20));
+        Assert.Equal(Print(null), Print(30));
+
+        static Element Phased(int id, double y, int phase)
+        {
+            var wall = Wall(id, 1, 0, y, 5000, y);
+            double at = y / FeetToMillimetres;
+            wall.Geometry = new()
+            {
+                Faces = [new() { Normal = [0, -1, 0], OuterVertices = [[0, at, 0], [16, at, 0], [16, at, 9], [0, at, 9]] }],
+            };
+            wall.SerializedCreatedPhaseId = phase;
+            return wall;
+        }
+    }
+
     private static RvtDocument Document(params Element[] elements) =>
         RvtDocument.FromInfo(new RevitFileInfo { Elements = elements.ToList() });
 
@@ -1012,6 +1060,40 @@ public class SheetComposerTests
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [view, model] });
         if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [category] };
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+
+        Assert.Equal(!hidden, ShadedViewport.Render(page, document, view, 100, 100, 100).HasValue);
+        Assert.Equal(hidden ? 0 : 1, page.Images.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShadedViewport_RespectsTheSavedVisibilityOfAMeshSubcategory(bool hidden)
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [2, -2, 2, -2, 5, 0], [true, true, true, true, true, true]);
+        const int style = 700, lightSource = (int)BuiltInCategory.OST_LightingFixtureSource;
+        var lamp = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
+            Geometry = new()
+            {
+                Faces =
+                [
+                    new()
+                    {
+                        Normal = [0, 0, 1], OuterVertices = [[-1, -1, 1], [1, -1, 1], [0, 1, 1]],
+                        PolygonMesh = true, PolyMeshStyle = style,
+                    },
+                ],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [view, lamp] });
+        document.RawData.GraphicsStyles = new Dictionary<int, (int Material, int Category)> { [style] = (-1, lightSource) };
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [lightSource] };
         var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
 
         Assert.Equal(!hidden, ShadedViewport.Render(page, document, view, 100, 100, 100).HasValue);

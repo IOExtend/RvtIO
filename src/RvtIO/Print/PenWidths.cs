@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 
 namespace RvtIO.Print;
@@ -32,6 +33,12 @@ internal static class PenWidths
         }
         return false;
     }
+
+    /// <summary>True for a category Revit never cuts: its Object Styles hold a projection style and no cut style.
+    /// A model group is no such category, its members keep their own.</summary>
+    internal static bool NeverCuts(RvtDocument document, int categoryId) =>
+        categoryId != (int)BuiltInCategory.OST_IOSModelGroups
+        && TryGetPenNumber(document, categoryId, false, out _) && !TryGetPenNumber(document, categoryId, true, out _);
 
     /// <summary>Width in millimetres a category's cut (isCut) or projection lines print at for a view scale
     /// denominator (100 for 1:100). False when the category has no style for that kind or the table did not decode.</summary>

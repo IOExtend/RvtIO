@@ -182,6 +182,8 @@ public class PlanPrinterTests
         const int panels = (int)BuiltInCategory.OST_CurtainWallPanels;
         const int mullions = (int)BuiltInCategory.OST_CurtainWallMullions;
         var host = Wall(20, level, 0, 0, 10, 0);
+        // A wall the view keeps, so the plan still has content when it hides the host.
+        var other = Wall(21, level, 0, 5, 10, 5);
         var pane = Part(40, panels, 0, 8, true);
         var post = Part(41, mullions, 0, 8, true);
         var above = Part(42, panels, 5, 8, true);
@@ -190,7 +192,7 @@ public class PlanPrinterTests
         var below = Part(45, mullions, -2, -1, true);
         var info = new RevitFileInfo
         {
-            Elements = { Level(level, "Level 1", 0), host, pane, post, above, open, sill, below },
+            Elements = { Level(level, "Level 1", 0), host, other, pane, post, above, open, sill, below },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
             GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
             {
@@ -1734,6 +1736,57 @@ public class PlanPrinterTests
         return Count(Content(pdf), " Tj ET");
     }
 
+    // The view shows phase 20 and has one saved room tag; a second room of its phase has none. The saved tag's number is
+    // the only text; once its room belongs to another phase the tag goes, and no generated tags take its place.
+    [SkippableTheory]
+    [InlineData(20, 1)]
+    [InlineData(10, 0)]
+    public void DrawContent_ARoomTagGoesWithARoomThePhaseLeavesOut(int taggedRoomPhase, int texts)
+    {
+        const int viewId = 30, symbol = 900;
+        var view = new Element
+        {
+            Id = viewId, CategoryId = (int)BuiltInCategory.OST_Views,
+            NativeStoredParameterIds = [(int)BuiltInParameter.VIEW_PHASE],
+        };
+        Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 20);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0), view,
+                PhasedRoom(700, taggedRoomPhase, "101"), PhasedRoom(701, 20, "102")],
+            SerializedProjectPhaseIds = [10, 20],
+            PlanRoomTags = new Dictionary<int, List<RevitFileInfo.PlanRoomTag>>
+                { [viewId] = [new(700, symbol, 2, 2, null, null)] },
+            PlanRoomTagStyles = new Dictionary<int, RevitFileInfo.PlanRoomTagStyle>
+            {
+                [symbol] = new([(new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0,
+                    (int)BuiltInParameter.ROOM_NUMBER, "", ""), 10)], []),
+            },
+        });
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        var pdf = new PdfDocument { Font = font };
+
+        PlanPrinter.DrawContent(pdf.AddPage(PdfPageSize.A3), PlanPrinter.CollectLevel(document, 1, viewId)!, 100, 20, 20,
+            0.9, null, document, planViewId: viewId);
+
+        Assert.Equal(texts, Count(Content(pdf), " Tj ET"));
+
+        static Element PhasedRoom(int id, int phase, string number)
+        {
+            var room = new Element
+            {
+                Id = id, Name = "Room", CategoryId = (int)BuiltInCategory.OST_Rooms, SerializedRoomPhaseId = phase,
+                SerializedSpaceBoundary = new GeometryData
+                {
+                    Faces = [new GeoFace { Normal = [0, 0, 1], OuterVertices = [[0, 0, 0], [5, 0, 0], [5, 4, 0], [0, 4, 0]] }],
+                },
+            };
+            Add(room, BuiltInParameter.ROOM_LEVEL_ID, StorageType.ElementId, 1);
+            Add(room, BuiltInParameter.ROOM_NUMBER, StorageType.String, number);
+            return room;
+        }
+    }
+
     [SkippableFact]
     public void DrawContent_OpeningMarksUseTheViewsSavedTagsAndKeepGeneratedOnesForAViewWithoutAny()
     {
@@ -1858,6 +1911,129 @@ public class PlanPrinterTests
         var document = Document(Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => PlanPrinter.Render(document, 1, scale: 0));
+    }
+
+    // A view printed on its own, not placed on a sheet, is drawn in its own phase: what comes later is not in it.
+    [Theory]
+    [InlineData(10, 20, 2)]
+    [InlineData(10, 30, 1)]
+    // Nothing of the level exists yet: the view still prints its page, so a set of views is not cut short.
+    [InlineData(30, 30, 0)]
+    public void RenderView_DrawsTheViewsOwnPhase(int firstWallPhase, int secondWallPhase, int walls)
+    {
+        var view = new Element
+        {
+            Id = 30, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewPlan",
+            NativeStoredParameterIds = [(int)BuiltInParameter.VIEW_PHASE, (int)BuiltInParameter.VIEW_PHASE_FILTER],
+        };
+        Add(view, BuiltInParameter.VIEW_NAME, StorageType.String, "First");
+        Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 20);
+        Add(view, BuiltInParameter.VIEW_PHASE_FILTER, StorageType.ElementId, 800);
+        var filter = new Element { Id = 800, SerializedPhaseStatusPresentation = [0, 0, 2, 2, 1, 2, 0] };
+        var first = Wall(100, 1, 0, 0, 10, 0);
+        first.SerializedCreatedPhaseId = firstWallPhase;
+        var second = Wall(101, 1, 0, 5, 10, 5);
+        second.SerializedCreatedPhaseId = secondWallPhase;
+        var document = Document(Level(1, "First", 0), view, filter, first, second);
+        document.RawData.SerializedProjectPhaseIds = [10, 20, 30];
+
+        PdfDocument pdf = PlanPrinter.RenderView(document, 30);
+
+        Assert.Single(pdf.Pages);
+        Assert.Equal(walls, Count(Content(pdf), " h B"));
+    }
+
+    // What the view hides itself, by element or by category, is not in its plan: no wall, column, floor or room.
+    [Theory]
+    [InlineData("wall", "shown")]
+    [InlineData("wall", "element")]
+    [InlineData("wall", "category")]
+    [InlineData("column", "shown")]
+    [InlineData("column", "element")]
+    [InlineData("column", "category")]
+    [InlineData("floor", "shown")]
+    [InlineData("floor", "element")]
+    [InlineData("floor", "category")]
+    [InlineData("room", "shown")]
+    [InlineData("room", "element")]
+    [InlineData("room", "category")]
+    public void CollectLevel_LeavesOutWhatTheViewHidesItself(string kind, string hiding)
+    {
+        const int view = 30;
+        var target = kind switch
+        {
+            "wall" => Wall(101, 1, 0, 5, 10, 5),
+            "column" => Column(101, 1, 2, 2, 2.5, 2.5),
+            "floor" => new Element
+            {
+                Id = 101, CategoryId = (int)BuiltInCategory.OST_Floors,
+                SketchLoops = [[[0, 0, 0], [10, 0, 0], [10, 5, 0], [0, 5, 0]]],
+            },
+            _ => new Element
+            {
+                Id = 101, Name = "Living", CategoryId = (int)BuiltInCategory.OST_Rooms,
+                SerializedSpaceBoundary = new GeometryData
+                {
+                    Faces = [new GeoFace { Normal = [0, 0, 1], OuterVertices = [[0, 0, 0], [5, 0, 0], [5, 4, 0], [0, 4, 0]] }],
+                },
+            },
+        };
+        Add(target, kind == "room" ? BuiltInParameter.ROOM_LEVEL_ID : BuiltInParameter.LEVEL_PARAM, StorageType.ElementId, 1);
+        // Something else stays, so the plan has content when the whole category goes.
+        var kept = kind == "wall" ? Column(200, 1, 8, 8, 8.5, 8.5) : Wall(100, 1, 0, 0, 10, 0);
+        var document = Document(Level(1, "First", 0), kept, target);
+        document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hiding == "element" ? [101] : [] };
+        document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+            { [view] = hiding == "category" ? [target.CategoryId!.Value] : [] };
+
+        var content = PlanPrinter.CollectLevel(document, 1, view)!;
+
+        int drawn = kind switch
+        {
+            "wall" => content.Walls.Count,
+            "column" => content.Columns.Count,
+            "floor" => content.FloorLoops.Count,
+            _ => content.Rooms.Count,
+        };
+        Assert.Equal(hiding == "shown" ? 1 : 0, drawn);
+    }
+
+    // A plan printed without its sheet viewport takes only the phase and options of the view, not what the view hides.
+    [Fact]
+    public void CollectLevel_WithAPhaseViewOnlyKeepsWhatTheViewHides()
+    {
+        const int view = 30;
+        var hidden = Wall(101, 1, 0, 5, 10, 5);
+        var column = Column(102, 1, 2, 2, 2.5, 2.5);
+        var document = Document(Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0), hidden, column);
+        document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [101] };
+        document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view] = [column.CategoryId!.Value] };
+
+        var content = PlanPrinter.CollectLevel(document, 1, phaseViewId: view)!;
+
+        Assert.Equal(2, content.Walls.Count);
+        Assert.Single(content.Columns);
+    }
+
+    [Fact]
+    public void Render_PicksTheLevelByTheWallsItWillDraw()
+    {
+        var gone = new[] { Wall(100, 1, 0, 0, 10, 0), Wall(101, 1, 0, 5, 10, 5) };
+        foreach (var wall in gone)
+        {
+            wall.SerializedCreatedPhaseId = 10;
+            wall.SerializedDemolishedPhaseId = 20;
+        }
+        var kept = Wall(102, 2, 0, 0, 10, 0);
+        kept.SerializedCreatedPhaseId = 10;
+        var document = Document(Level(1, "First", 0), Level(2, "Second", 10), gone[0], gone[1], kept,
+            new Element { Id = 10, NativeRootClassName = "ProjectPhase" },
+            new Element { Id = 20, NativeRootClassName = "ProjectPhase" });
+        document.RawData.SerializedProjectPhaseIds = [10, 20];
+
+        PdfDocument pdf = PlanPrinter.Render(document);
+
+        Assert.Equal("Second", Assert.Single(pdf.Pages).OutlineTitle);
     }
 
     private static string Content(PdfDocument pdf)

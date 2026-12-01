@@ -4205,7 +4205,7 @@ internal static partial class GRepParserV2
     /// the serialized GInfo model/suppression bits, just as the BRep path does for Geometry/Face
     /// nodes.
     /// </summary>
-    private static int AppendPolyMeshes(GRepData target, Cur c)
+    internal static int AppendPolyMeshes(GRepData target, Cur c)
     {
         const uint modelGeometryFlag = 0x00004000;
         int firstAddedFace = target.Faces.Count;
@@ -4228,6 +4228,7 @@ internal static partial class GRepParserV2
             int meshFaceStart = target.Faces.Count;
             int? meshMaterial = c.QueueInts.GetValueOrDefault(mesh.OwnerQueueIndex)?.GetValueOrDefault("m_materialID") is > 0 and int materialId
                 ? materialId : null;
+            int meshStyle = c.ObjectGInfo.TryGetValue(owner.V, out var meshInfo) ? meshInfo.Category : -1;
             var edgeUse = new Dictionary<(int A, int B), int>();
             foreach (var (a, b, d) in mesh.Triangles)
             {
@@ -4245,6 +4246,7 @@ internal static partial class GRepParserV2
                     XVector = normal,
                     RenderStyleId = meshMaterial,
                     PolygonMesh = true,
+                    PolyMeshStyle = meshStyle,
                 });
                 AddEdge(a, b);
                 AddEdge(b, d);

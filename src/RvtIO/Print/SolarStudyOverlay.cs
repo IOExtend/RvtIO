@@ -96,7 +96,7 @@ internal sealed class SolarStudyOverlay
             (float)(v[0] * location[0] + v[1] * location[3]),
             (float)(v[0] * location[1] + v[1] * location[4]), (float)v[2]);
         bool visible = study.AnnotationId > 0
-            && raw.ViewHiddenElements?.GetValueOrDefault(view.Id)?.Contains(study.AnnotationId) != true;
+            && ViewPhaseVisibility.HiddenInView(raw, view.Id)?.Contains(study.AnnotationId) != true;
         if (!visible && study.ShadowIntensity <= 0 && study.SunlightIntensity == null) return null;
         return new(center, radius, modelRadius, elevation, ToShared(camera.Right), ToShared(camera.Up), ToShared(camera.Look),
             study, raw, location, visible);

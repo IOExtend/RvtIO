@@ -182,6 +182,9 @@ namespace RvtIO.Model
         /// <summary>Triangle supplied directly by a serialized polygon mesh.</summary>
         internal bool PolygonMesh { get; set; }
 
+        /// <summary>The graphics style (GStyleElem id) of the polygon mesh node of a mesh face; -1 for none.</summary>
+        internal int PolyMeshStyle { get; set; } = -1;
+
         /// <summary>The face lies on a plane surface of the file (GRepFace.PlaneSurface); kept through placing and copying of
         /// the geometry.</summary>
         internal bool PlaneSurface { get; set; }

@@ -70,6 +70,26 @@ public class DeferredTailGraphicsFieldTests
     }
 
     [Fact]
+    public void SectionView_ReadsTheDesignOptionsItShows()
+    {
+        byte[] payload = Concat(
+            new byte[17 * sizeof(int) + 3], // Element fields.
+            // m_pADoc, m_oAdHocOverrides, m_dependentViewIds, m_oDesignOptionViewSettings (queued), one more pointer.
+            Words(0, 0, 0, 43), Tag(1083), Words(0),
+            Words(1, 71), new byte[3 * sizeof(int)], // DBView through hidden elements.
+            Words(1, 44), Tag(2190), // m_oaDrawFilters.
+            new byte[13 * sizeof(int) + 13 * sizeof(double) + 15 * sizeof(int) + 4],
+            Words(0, 0), // DBViewSection fields.
+            Words(1, 50, 52), // m_mOverridingOptions2, queued before the draw filter.
+            new byte[5], Words(0, 1, -2003400));
+
+        var view = ReadBlock(1016, payload)!;
+
+        Assert.Equal((50, 52), Assert.Single(view.ViewDesignOptions!));
+        Assert.Equal(-2003400, Assert.Single(view.ViewHiddenCategories!));
+    }
+
+    [Fact]
     public void AlternateHostGeomRefIsThirtyThreeInlineBytes()
     {
         // PointOnSketchData: m_hostTrfCreator (queues the cell), inline GeomRef, offset, uv[2], sketch plane.

@@ -31,7 +31,7 @@ public static class ViewPrinter
         {
             if (plans.TryGetValue(viewId, out var plan))
             {
-                PlanPrinter.AddPlanPage(pdf, document, plan.LevelId, plan.Scale, plan.Name, options);
+                PlanPrinter.AddPlanPage(pdf, document, plan.LevelId, plan.Scale, plan.Name, options, plan.ViewId);
                 continue;
             }
             if (elevations.TryGetValue(viewId, out var elevation))

@@ -426,6 +426,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? NativeHeaderDesignOptionId { get; set; }
 
+        /// <summary>PhaseFilterElem.m_phaseStatusPresentation: how a phase filter presents each element status
+        /// (Revit's ElementOnPhaseStatus order; 0 = not displayed). Null for another element.</summary>
+        [JsonIgnore]
+        internal int[]? SerializedPhaseStatusPresentation { get; set; }
+
         /// <summary>DesignOptionSet.m_mainDesignOption of a design option set (class 1080): the primary option; null when not decoded.</summary>
         [JsonIgnore]
         internal int? NativePrimaryDesignOptionId { get; set; }

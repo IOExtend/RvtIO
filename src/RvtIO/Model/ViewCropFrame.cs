@@ -26,7 +26,15 @@ public sealed record ViewCropFrame(
     double Y0,
     double X1,
     double Y1,
-    bool Active);
+    bool Active)
+{
+    /// <summary>The distance along <see cref="Look"/> from the origin, in feet, past which the view draws no model
+    /// geometry; null when the view is not clipped there.</summary>
+    internal double? FarClip { get; init; }
+
+    /// <summary>True when the view closes a face cut by <see cref="FarClip"/> with a line.</summary>
+    internal bool FarClipLine { get; init; }
+}
 
 internal sealed record ViewModelBounds(double[] Origin, double[][] Axes, double[] Offsets, bool[] Active);
 

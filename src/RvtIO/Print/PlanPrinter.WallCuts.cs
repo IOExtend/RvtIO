@@ -1,3 +1,4 @@
+using RvtIO.Model;
 using RvtIO.BuiltIns;
 using RvtIO.Pdf;
 
@@ -9,7 +10,7 @@ public static partial class PlanPrinter
         RvtDocument document, int viewId, double cutHeight, double? bottom)
     {
         var result = new List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>();
-        var hiddenElements = document.RawData.ViewHiddenElements?.GetValueOrDefault(viewId);
+        var hiddenElements = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
         double[] origin = [0, 0, cutHeight * FeetToMillimetres];
         double[] horizontal = [1, 0, 0], vertical = [0, 1, 0], direction = [0, 0, 1];

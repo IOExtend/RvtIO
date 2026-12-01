@@ -8,12 +8,13 @@ public static partial class ElevationPrinter
 {
     private static IEnumerable<(GeoFace Face, bool Tube)> SectionFaces(RvtDocument document, Element element,
         GeometryData geometry, bool renderTubes, double[] horizontal, double[] vertical, double[] view, double[] origin,
-        bool renderRoundShafts, double maxElevationTubeDiameter, List<CollectedEdge> elevationTubeEdges)
+        bool renderRoundShafts, double maxElevationTubeDiameter, List<CollectedEdge> elevationTubeEdges,
+        double? farDepth)
     {
         var replaced = new HashSet<GeoFace>();
         if (renderRoundShafts)
             foreach (var (shaft, facets) in ProjectRoundShafts(document, geometry, horizontal, vertical, view, origin,
-                element.CategoryId == (int)BuiltInCategory.OST_StructuralColumns))
+                element.CategoryId == (int)BuiltInCategory.OST_StructuralColumns, farDepth))
             {
                 replaced.UnionWith(facets);
                 yield return (shaft, true);
@@ -102,7 +103,8 @@ public static partial class ElevationPrinter
     }
 
     private static IEnumerable<(GeoFace Shaft, GeoFace[] Facets)> ProjectRoundShafts(RvtDocument document,
-        GeometryData geometry, double[] horizontal, double[] vertical, double[] view, double[] origin, bool column)
+        GeometryData geometry, double[] horizontal, double[] vertical, double[] view, double[] origin, bool column,
+        double? farDepth)
     {
         if (Math.Abs(vertical[2] - 1) > 1e-9 || origin.Length != 3
             || geometry.Instances is not [{ Transform: { Length: 12 } transform } instance]
@@ -138,12 +140,24 @@ public static partial class ElevationPrinter
                 || Math.Abs(facet.OuterVertices!.Max(p => p[2]) - top) > 1e-6)
                 || !HasTangent(-1, bottom) || !HasTangent(1, bottom)
                 || !HasTangent(-1, top) || !HasTangent(1, top))) continue;
+            // A far plane in front of the axis leaves the chord it cuts from the circle, standing on that plane.
+            double[] middle = centre;
+            double halfWidth = radius;
+            if (farDepth is double bound
+                && Project(centre, view, 1) - bound / FeetToMillimetres is > 0 and double beyond && beyond < radius)
+            {
+                halfWidth = Math.Sqrt(radius * radius - beyond * beyond);
+                // Just inside the plane, so that rounding cannot clip the whole outline away.
+                double back = beyond + 1e-9;
+                middle = [centre[0] - view[0] * back, centre[1] - view[1] * back, centre[2] - view[2] * back];
+            }
             // shortcut: the silhouette uses tangent depth, replace it when cylindrical depth tests are supported.
             double[] Edge(double offset, double height) =>
-                [centre[0] + horizontal[0] * offset, centre[1] + horizontal[1] * offset, height];
+                [middle[0] + horizontal[0] * offset, middle[1] + horizontal[1] * offset, height];
             yield return (new GeoFace
             {
-                OuterVertices = [Edge(-radius, bottom), Edge(radius, bottom), Edge(radius, top), Edge(-radius, top)],
+                OuterVertices = [Edge(-halfWidth, bottom), Edge(halfWidth, bottom), Edge(halfWidth, top),
+                    Edge(-halfWidth, top)],
                 Normal = [-view[0], -view[1], -view[2]], PlaneSurface = true, RenderStyleId = material,
             }, facets);
 

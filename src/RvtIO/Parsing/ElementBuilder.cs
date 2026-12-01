@@ -495,6 +495,7 @@ internal static partial class ElementBuilder
                     ? new ModelFacePattern(pattern.PatternId, Map(pattern.Origin), MapAxis(pattern.U), MapAxis(pattern.V))
                     : null,
                 PolygonMesh = f.PolygonMesh,
+                PolyMeshStyle = f.PolyMeshStyle,
                 NestedRenderStyleId = f.NestedRenderStyleId ?? f.RenderStyleId,
                 GeometryNode = f.GeometryNode,
                 NodeOrder = f.NodeOrder,
@@ -660,6 +661,7 @@ internal static partial class ElementBuilder
                 ExcludedFromTopPlan = face.ExcludedFromTopPlan,
                 ModelPattern = face.ModelPattern,
                 PolygonMesh = face.PolygonMesh,
+                PolyMeshStyle = face.PolyMeshStyle,
                 NestedRenderStyleId = face.NestedRenderStyleId ?? face.RenderStyleId,
                 GeometryNode = face.GeometryNode,
                 NodeOrder = face.NodeOrder,
@@ -841,6 +843,7 @@ internal static partial class ElementBuilder
                     PlaneSurface = fp.PlaneSurface,
                     ExcludedFromTopPlan = fp.ExcludedFromTopPlan,
                     PolygonMesh = fp.PolygonMesh,
+                    PolyMeshStyle = fp.PolyMeshStyle,
                     PlaneXAxis = fp.PlaneX,
                     PlaneYAxis = fp.PlaneY,
                     SourceFace = fp.SourceFace,
@@ -3018,10 +3021,20 @@ internal static partial class ElementBuilder
             double x1 = crop.BoundActive[0] ? crop.Offsets[0] : 10000;
             double y1 = crop.BoundActive[2] ? crop.Offsets[2] : 10000;
             bool active = x0 > -10000 && y0 > -10000 && x1 < 10000 && y1 < 10000;
+            // Far clipping, checked against Revit on elevation, section and detail views only: 0 is none, 1 clips
+            // with a line, 2 without one, and -1 leaves it to the far side of the box, which then clips without a line.
+            int farClipping = view.RootClassName == "DBViewSection"
+                && state.NativeParams.TryGetValue((uint)view.Id, out var viewFields)
+                ? viewFields.Fields.GetValueOrDefault("108:m_backClipping") : 0;
+            if (farClipping == -1) farClipping = crop.BoundActive[4] ? 2 : 0;
             view.ViewCrop = new ViewCropFrame(
                 crop.Origin[0], crop.Origin[1], crop.Origin[2],
                 crop.Basis[0], crop.Basis[1], crop.Basis[2],
-                x0, y0, x1, y1, active);
+                x0, y0, x1, y1, active)
+            {
+                FarClip = farClipping is 1 or 2 ? crop.Offsets[4] : null,
+                FarClipLine = farClipping == 1,
+            };
             if (view.RootClassName == "DBView3d"
                 && state.NativeParams.TryGetValue(viewerId, out var camera)
                 && camera.Fields.GetValueOrDefault("621:m_projMethodType") == 1
@@ -3319,6 +3332,7 @@ internal static partial class ElementBuilder
             e.DetailBreak = np.DetailBreak;
             e.SitePropertyCurve = np.SitePropertyCurve;
             e.SitePropertyArcCenter = np.SitePropertyArcCenter;
+            e.SerializedPhaseStatusPresentation = np.PhaseStatusPresentation;
             if (np.DoubleFields.TryGetValue("2202:m_widthInFeet", out double imageWidth)
                 && np.DoubleFields.TryGetValue("2202:m_heightInFeet", out double imageHeight)
                 && imageWidth is > 0 and < 100 && imageHeight is > 0 and < 100)
@@ -6049,6 +6063,8 @@ internal static partial class ElementBuilder
             rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);
             rvtInfo.SiteContourLabels = BuildSiteContourLabels(state);
+            rvtInfo.ViewDesignOptionOverrides = state.NativeParams.Where(entry => entry.Value.ViewDesignOptions is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<(int, int)>)entry.Value.ViewDesignOptions!);
             rvtInfo.ViewHiddenElements = state.NativeParams.Where(entry => entry.Value.ViewHiddenElements != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
             rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
@@ -7085,6 +7101,7 @@ internal static partial class ElementBuilder
                 ExcludedFromTopPlan = face.ExcludedFromTopPlan,
                 ModelPattern = face.ModelPattern,
                 PolygonMesh = face.PolygonMesh,
+                PolyMeshStyle = face.PolyMeshStyle,
                 PlaneXAxis = face.PlaneXAxis,
                 PlaneYAxis = face.PlaneYAxis,
                 SourceFace = face.SourceFace,

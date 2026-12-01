@@ -72,7 +72,8 @@ public static partial class SitePrinter
     /// </summary>
     internal static SiteContent? Collect(RvtDocument document, int? viewId = null)
     {
-        var hidden = viewId is int view ? document.RawData.ViewHiddenElements?.GetValueOrDefault(view) : null;
+        var hidden = viewId is int view ? ViewPhaseVisibility.HiddenInView(document.RawData, view)
+            : ViewPhaseVisibility.LeftOut(document.RawData, null);
         var hiddenCategories = viewId is int categoryView
             ? document.RawData.ViewHiddenCategories?.GetValueOrDefault(categoryView) : null;
         var contours = new List<(double X1, double Y1, double X2, double Y2, double Z)>();

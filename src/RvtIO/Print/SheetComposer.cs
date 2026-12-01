@@ -264,7 +264,7 @@ public static partial class SheetComposer
             else if (placed && view?.RootClassName == "DBView3d" && !IsAnalysisView(view))
             {
                 // A 3D view without a rendered study prints as isometric massing.
-                var model = ElevationPrinter.Collect(document, "iso");
+                var model = ElevationPrinter.Collect(document, "iso", phaseViewId: view.Id);
                 if (model != null)
                 {
                     double drawScale = scale;
@@ -397,13 +397,13 @@ public static partial class SheetComposer
                         int bestCount = 0;
                         foreach (var level in PlanPrinter.Levels(document))
                         {
-                            var content = PlanPrinter.CollectLevel(document, level.LevelId);
+                            var content = PlanPrinter.CollectLevel(document, level.LevelId, phaseViewId: viewId);
                             if (content == null || content.Walls.Count <= bestCount) continue;
                             bestLevel = level.LevelId;
                             bestCount = content.Walls.Count;
                         }
                         if (bestLevel is int levelId)
-                            sitePlan = PlanPrinter.CollectLevel(document, levelId);
+                            sitePlan = PlanPrinter.CollectLevel(document, levelId, phaseViewId: viewId);
                     }
                     if (sitePlan != null && view?.ViewCrop is not { Active: true })
                         site = KeepSiteNearBuilding(site, sitePlan);

@@ -17,9 +17,17 @@ public static partial class PlanPrinter
             || document.RawData.PlanRoomTagStyles is not { Count: > 0 } styles) return false;
 
         double pen = PlanAnnotationWidth(document, (int)BuiltInCategory.OST_RoomTags, 0.1);
+        var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, view);
         bool drawn = false;
         foreach (var tag in tags)
         {
+            // A tag goes with a room the view's phase leaves out and, as with a hidden opening, still stands for the
+            // view's own tags.
+            if (leftOut.Contains(tag.RoomId))
+            {
+                drawn = true;
+                continue;
+            }
             if (document.GetElement(tag.RoomId) is not { CategoryId: (int)BuiltInCategory.OST_Rooms } room
                 || !styles.TryGetValue(tag.SymbolId, out var style)) continue;
             double x = toX(tag.X * FeetToMillimetres), y = toY(tag.Y * FeetToMillimetres);
