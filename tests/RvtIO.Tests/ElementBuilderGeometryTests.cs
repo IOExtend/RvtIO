@@ -278,6 +278,52 @@ public class ElementBuilderGeometryTests
         Assert.Equal(4, cache.Count);
     }
 
+    // Block 2 has a measured node of its own and places symbol 1, which has one too; element 3 places symbol 2. The elements of a
+    // file are built in parallel, so element 3 can be built before or after element 2.
+    [Fact]
+    public void BuildingElements_LeavesTheNodeListsOfTheirBlocksAsDecoded()
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var state = new ParsingState { SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance) };
+        state.GrepBlocks[1] = MeasuredTriangleAt(0, volume: 3);
+        var block = MeasuredTriangleAt(10, volume: 7);
+        block.Instances = [new GRepInstance { SymbolElemId = 1, Transform = identity }];
+        state.GrepBlocks[2] = block;
+        state.GrepBlocks[3] = new GRepData { Instances = [new GRepInstance { SymbolElemId = 2, Transform = identity }] };
+
+        (List<(int, double)> Measures, List<int> Nodes) Build(uint id)
+        {
+            var info = new RevitFileInfo();
+            ElementBuilder.BuildBlockOnlyElement(id, state, info);
+            var geometry = Assert.Single(info.Elements).Geometry!;
+            return (geometry.NodeMeasures!.Select(measure => (measure.Node, measure.Volume)).ToList(),
+                geometry.MeshNodes!.Select(node => node.Node).ToList());
+        }
+
+        var placingBefore = Build(3);
+        var first = Build(2);
+        var second = Build(2);
+        var placingAfter = Build(3);
+
+        Assert.Equal([(1, 7d), (2, 3d)], first.Measures);
+        Assert.Equal([1, 2], first.Nodes);
+        Assert.Equal(first.Measures, second.Measures);
+        Assert.Equal(first.Nodes, second.Nodes);
+        Assert.Equal(placingBefore.Measures, placingAfter.Measures);
+        Assert.Equal(placingBefore.Nodes, placingAfter.Nodes);
+        Assert.Equal(7, Assert.Single(block.NodeMeasures!).Volume);
+        Assert.Equal(1, Assert.Single(block.MeshNodes!).Node);
+    }
+
+    private static GRepData MeasuredTriangleAt(double x, double volume)
+    {
+        var block = TriangleAt(x);
+        block.Faces[0] = block.Faces[0] with { GeometryNode = 1 };
+        block.NodeMeasures = [new MeshNodeMeasure(1, 1, volume)];
+        block.MeshNodes = [new GeometryNode(1, 0, [], 1)];
+        return block;
+    }
+
     private static GRepData TriangleAt(double x) => new()
     {
         Faces = [new GRepFace
