@@ -184,6 +184,15 @@ API between minor releases.
   from. An element that placed that definition, or a later build from the block, could hold the same data twice, and which
   elements did could differ between two reads of one file. The IFC export uses this data for triangle-set bodies and for
   some base quantities.
+- A graphic style (`GStyleElem`) no longer gets a name from bytes that only look like one, from a string stored near its
+  id or from a linked type, and no `FamilyName` through such a link. The class stores no name and has no type, so its
+  `FamilyName` is now `null`, and so is its `Name` unless the element name table of the file holds one. String built-in
+  parameters are no longer read from byte runs that only look like a block header, with no closing copy of the block
+  size. Such a run could attach the text behind it to an element that does not store it. Values that were copied from
+  those names change with them: an element that took its name or type name through a link to a graphic style now has its
+  own name or none, an IFC `Structural Material` that pointed at a graphic style is written as the element id instead of
+  that name, and the fill pattern guess of a wall, which accepts a named element, no longer accepts a graphic style and
+  takes the next candidate or none.
 
 ## [0.6.3] - 2026-11-20
 

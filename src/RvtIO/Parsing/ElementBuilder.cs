@@ -1383,6 +1383,8 @@ internal static partial class ElementBuilder
     {
         if (state.ElementNameTable.TryGetValue(eid, out var tableName))
             return tableName;
+        // the class stores no name, so only the name table can have one for it
+        if (state.IsGraphicStyle(eid)) return null;
         if (state.NativeElementNames.TryGetValue(eid, out var nativeName))
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
@@ -5850,7 +5852,7 @@ internal static partial class ElementBuilder
     {
         foreach (Element element in elements)
         {
-            if (element.TypeId <= 0) continue;
+            if (element.TypeId <= 0 || state.IsGraphicStyle((uint)element.Id)) continue;
             if (TryResolveFamilyNameViaTable((uint)element.TypeId, state, out var famName)
                 && !string.IsNullOrWhiteSpace(famName))
                 element.FamilyName = famName;
@@ -6302,6 +6304,7 @@ internal static partial class ElementBuilder
             // Materials are document definitions, not family instances. Their TypeId is an internal
             // material/asset link and must not replace the authored name.
             if (e.CategoryId is -2000700 or -2000220) continue;
+            if (state?.IsGraphicStyle((uint)e.Id) == true) continue; // it has no type
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
                 // Instances always use type name; only keep existing name if no type available
@@ -6379,6 +6382,7 @@ internal static partial class ElementBuilder
         int realHasTypeParam = 0, realNoNameEntryHasTypeParam = 0;
         foreach (var e in rvtInfo.Elements)
         {
+            if (state.IsGraphicStyle((uint)e.Id)) continue; // no type, so no family
             bool isReal = !e.IsDiscovered && !e.IsBlockOnly;
             if (isReal) realTotal++;
             // Symbol id: the element's own id if IT has a name entry with a parent, otherwise its
@@ -6542,7 +6546,7 @@ internal static partial class ElementBuilder
         // reports its TYPE's name. Apply where the type name is table-backed.
         foreach (var e in rvtInfo.Elements)
         {
-            if (e.CategoryId == -2000220) continue;
+            if (e.CategoryId == -2000220 || state.IsGraphicStyle((uint)e.Id)) continue;
             if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             var tp = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id

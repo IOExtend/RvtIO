@@ -7,6 +7,9 @@ internal class JsonReadFacts
 {
     /// <summary>First block class ID (low 16 bits) seen per element in the continuous walk.</summary>
     public Dictionary<uint, ushort> ElemClassIdx { get; } = new();
+    /// <summary>The element is a GStyleElem (class 2050). Its schema chain stores no name and no type, so a name found in its
+    /// blocks, near its id or behind a type link belongs to something else.</summary>
+    internal bool IsGraphicStyle(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 2050;
     /// <summary>The file's own schema, or null for the shipped 2022 layout.</summary>
     public FileSchema? WideSchema { get; set; }
     /// <summary>The element's own name from its root in the file's schema.</summary>

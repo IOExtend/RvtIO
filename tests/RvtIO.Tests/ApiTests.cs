@@ -1025,7 +1025,7 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
         foreach (int id in new[] { 263584, 263597, 263610, 263623, 263733, 263865 })
             Assert.Equal(1757, _doc.GetElement(id)!.TypeId);
         Assert.Equal(100907, _doc.GetElement(290112)!.TypeId);
-        Assert.Equal(16, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Фундамент")));
+        Assert.Equal(12, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Фундамент")));
         Assert.Equal([6844], Enumerable.Range(6840, 11).Where(id => _doc.GetElement(id) != null));
 
         var e6844 = _doc.GetElement(6844);
@@ -1094,9 +1094,10 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     [SkippableFact]
     public void SearchBetonString()
     {
-        // both counts include id 172544, a load case by its header that Revit does not return as an element
-        Assert.Equal(46, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
-        Assert.Equal(55,_doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
+        // both counts include id 172544, a load case by its header that Revit does not return as an element; a graphic
+        // style has no name of its own here and is in neither
+        Assert.Equal(42, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
+        Assert.Equal(49,_doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
         var material = _doc.GetElement(100935)!;
         Assert.Equal("OST_Materials", material.Category);
         Assert.Equal("Бетон", material.Name);
