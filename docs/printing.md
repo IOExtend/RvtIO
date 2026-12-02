@@ -400,6 +400,9 @@ resolved connector direction supplies the second diagonal. Duct fittings use the
 strokes and projection styles, clipped to the view planes. Verified connections to right-angle elbows
 and horizontal taps set axis endpoints from the saved fitting annotation size. Vertical taps with a
 rectangular branch draw from the host axis using the saved branch width and fitting length.
+Flexible ducts in these views use the Hermite spline of their saved drive curve, with the
+Flex Ducts projection pen. The spline follows the near and far planes of the view and its
+projected strokes remain visible through the halftone architectural context.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the

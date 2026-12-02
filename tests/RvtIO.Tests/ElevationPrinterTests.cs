@@ -4857,6 +4857,46 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_PrintsTheSavedFlexDuctSplineWithinTheDepthRange(bool hidden)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int category = (int)BuiltInCategory.OST_FlexDuctCurves;
+        var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
+        var duct = QuadWall(601, [[8, -3, 1], [8, 3, 1], [8, 3, 3], [8, -3, 3]], [1, 0, 0], category);
+        var native = new TfBlockDeserializer.NativeParams();
+        native.DoubleFields["87:m_pCrv.nodes"] = 2;
+        double[][] nodes = [[0, 11, 0, 1, -1, 1, 2], [7, 4, 7, 5, -1, 1, 0]];
+        for (int i = 0; i < nodes.Length; i++)
+            for (int k = 0; k < nodes[i].Length; k++)
+                native.DoubleFields[$"87:m_pCrv.node{i}@{k}"] = nodes[i][k];
+        ElementBuilder.ApplyFlexCurveGeometry(native, 3177, (_, _, _, _) => { }, duct);
+        var document = Document(view, wall, duct);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        if (hidden) document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [duct.Id] };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        Assert.Single(content.Faces);
+        var edges = content.Edges.Where(edge => edge.CategoryId == category).ToArray();
+        if (hidden)
+        {
+            Assert.Empty(edges);
+            return;
+        }
+
+        Assert.Equal(FeetToMillimetres, edges.Min(edge => Math.Min(edge.X1, edge.X2)), 7);
+        Assert.Equal(6 * FeetToMillimetres, edges.Max(edge => Math.Max(edge.X1, edge.X2)), 7);
+        Assert.Contains(edges, edge => Math.Abs(edge.X1 - 3.5 * FeetToMillimetres) < 1e-7
+            && Math.Abs(edge.Y1 - 4.75 * FeetToMillimetres) < 1e-7);
+    }
+
+    [Theory]
     [InlineData(true, true, -0.75)]
     [InlineData(false, true, -0.75)]
     [InlineData(true, false, 0.0)]

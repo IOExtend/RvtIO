@@ -2504,27 +2504,38 @@ internal static partial class ElementBuilder
 
     /// <summary>Flexible duct (3177) and flexible pipe (3180): Length is the arc length of the drive spline.</summary>
     internal static void ApplyFlexCurveGeometry(TfBlockDeserializer.NativeParams np, ushort curveClass,
-        Action<int, StorageType, object, bool> apply)
+        Action<int, StorageType, object, bool> apply, Element? element = null)
     {
-        if (curveClass is 3177 or 3180 && FlexCurveLength(np) is double length)
-            apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
+        if (curveClass is not (3177 or 3180) || ReadFlexCurveNodes(np) is not { } nodes) return;
+        if (curveClass == 3177 && element != null) element.FlexDuctAxisNodes = nodes;
+        apply(-1004005, StorageType.Double, FlexCurveLength(nodes), true); // CURVE_ELEM_LENGTH
     }
 
     /// <summary>
     /// Length (feet) of a flexible duct or pipe curve: the arc length of its drive curve, a piecewise cubic
     /// Hermite spline through the stored nodes.
     /// </summary>
-    internal static double? FlexCurveLength(TfBlockDeserializer.NativeParams np)
+    internal static double? FlexCurveLength(TfBlockDeserializer.NativeParams np) =>
+        ReadFlexCurveNodes(np) is { } nodes ? FlexCurveLength(nodes) : null;
+
+    private static double[][]? ReadFlexCurveNodes(TfBlockDeserializer.NativeParams np)
     {
         var d = np.DoubleFields;
-        if (!d.TryGetValue("87:m_pCrv.nodes", out double count) || count < 2 || count > 10_000) return null;
+        if (!d.TryGetValue("87:m_pCrv.nodes", out double count) || count < 2 || count > 10_000
+            || count != (int)count) return null;
         var nodes = new double[(int)count][];
         for (int i = 0; i < nodes.Length; i++)
         {
             nodes[i] = new double[7];
             for (int k = 0; k < 7; k++)
                 if (!d.TryGetValue($"87:m_pCrv.node{i}@{k}", out nodes[i][k]) || !double.IsFinite(nodes[i][k])) return null;
+            if (i > 0 && nodes[i][0] <= nodes[i - 1][0]) return null;
         }
+        return nodes;
+    }
+
+    private static double FlexCurveLength(double[][] nodes)
+    {
         // 16-point Gauss-Legendre on [-1, 1].
         double[] abscissas = [0.0950125098376374, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
             0.7554044083550030, 0.8656312023878318, 0.9445750230732326, 0.9894009349916499];
@@ -2535,7 +2546,6 @@ internal static partial class ElementBuilder
         {
             double[] a = nodes[segment], b = nodes[segment + 1];
             double span = b[0] - a[0];
-            if (!(span > 0)) return null;
             double Speed(double t)
             {
                 double h00 = 6 * t * t - 6 * t, h10 = 3 * t * t - 4 * t + 1, h01 = -h00, h11 = 3 * t * t - 2 * t;
@@ -4060,7 +4070,7 @@ internal static partial class ElementBuilder
             if (recordClass is 3148 or 3210 or 3134 or 598)
                 ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass is 3177 or 3180)
-                ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force));
+                ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             if (doubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
                 e.CurveDriverRotation = curveDriverRotation;
             if (np.Fields.TryGetValue("1708:m_refLevelId", out int curveDriverLevel))

@@ -222,6 +222,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print saved straight duct axes, rectangular Rise or Drop sections and Coarse duct fitting strokes on bounded
   Coarse electrical elevations. Use the saved fitting annotation size at connected duct elbows and
   horizontal taps, and draw supported vertical taps from the host axis.
+  Print flexible duct axes from their saved spline nodes in the same views.
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit

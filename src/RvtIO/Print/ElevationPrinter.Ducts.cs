@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
 
 namespace RvtIO.Print;
@@ -14,6 +15,7 @@ public static partial class ElevationPrinter
     {
         const int ducts = (int)BuiltInCategory.OST_DuctCurves;
         const int fittings = (int)BuiltInCategory.OST_DuctFitting;
+        const int flexDucts = (int)BuiltInCategory.OST_FlexDuctCurves;
         const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
         const int drop = (int)BuiltInCategory.OST_DuctCurvesDrop;
         const double tolerance = 1e-7;
@@ -22,9 +24,31 @@ public static partial class ElevationPrinter
         var edges = new List<CollectedEdge>();
         var replaced = new HashSet<int>();
         var caps = new Dictionary<int, GeometryData>();
+        var h = Pt3.From(horizontal);
+        var v = Pt3.From(vertical);
+        var d = Pt3.From(look);
+        double curveTolerance = 0.01 * Math.Max(scale, 1);
         foreach (var element in document.Elements)
         {
             if (!Visible(element)) continue;
+
+            if (element is { CategoryId: flexDucts, FlexDuctAxisNodes: { } nodes })
+            {
+                for (int i = 1; i < nodes.Length; i++)
+                {
+                    var startNode = nodes[i - 1];
+                    var endNode = nodes[i];
+                    double thirdSpan = (endNode[0] - startNode[0]) / 3;
+                    var a = ProjectNode(startNode, 1);
+                    var b = a + ProjectNode(startNode, 4) * thirdSpan;
+                    var e = ProjectNode(endNode, 1);
+                    var c = e - ProjectNode(endNode, 4) * thirdSpan;
+                    if (a.IsFinite && b.IsFinite && c.IsFinite && e.IsFinite)
+                        FlexAxis(a, b, c, e, 0);
+                }
+                replaced.Add(element.Id);
+                continue;
+            }
 
             if (element is { CategoryId: fittings, MechanicalPlanStrokes: { Count: > 0 } strokes })
             {
@@ -125,13 +149,42 @@ public static partial class ElevationPrinter
         }
         return new(edges, replaced, caps);
 
-        bool Visible(Element element) => element.CategoryId is ducts or fittings
+        bool Visible(Element element) => element.CategoryId is ducts or fittings or flexDucts
             && !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
             && hiddenElements?.Contains(element.Id) != true
             && hiddenCategories?.Contains(element.CategoryId.Value) != true;
 
         (double X, double Y, double Depth) OnView(double[] point) =>
             (Project(point, horizontal), Project(point, vertical), Project(point, look));
+
+        Pt3 ProjectNode(double[] node, int offset)
+        {
+            var point = new Pt3(node[offset], node[offset + 1], node[offset + 2]);
+            return new(point.Dot(h) * FeetToMillimetres, point.Dot(v) * FeetToMillimetres,
+                point.Dot(d) * FeetToMillimetres);
+        }
+
+        void FlexAxis(Pt3 a, Pt3 b, Pt3 c, Pt3 end, int depth)
+        {
+            if (Math.Min(Math.Min(a.Z, b.Z), Math.Min(c.Z, end.Z)) > far
+                || Math.Max(Math.Max(a.Z, b.Z), Math.Max(c.Z, end.Z)) < near) return;
+            // Compare the control points to the chord's cubic controls to bound the error in all three axes.
+            var third = (end - a) / 3;
+            if (depth == 12 || Math.Max((b - a - third).Norm, (c - end + third).Norm) <= curveTolerance)
+            {
+                Edge((a.X, a.Y, a.Z), (end.X, end.Y, end.Z), flexDucts);
+                return;
+            }
+
+            var ab = (a + b) * 0.5;
+            var bc = (b + c) * 0.5;
+            var ce = (c + end) * 0.5;
+            var left = (ab + bc) * 0.5;
+            var right = (bc + ce) * 0.5;
+            var middle = (left + right) * 0.5;
+            FlexAxis(a, ab, left, middle, depth + 1);
+            FlexAxis(middle, right, ce, end, depth + 1);
+        }
 
         void Edge((double X, double Y, double Depth) a, (double X, double Y, double Depth) b, int category,
             int style = 0)

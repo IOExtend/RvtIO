@@ -442,6 +442,8 @@ namespace RvtIO.Model
         internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols { get; set; }
         internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
         internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
+        /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>
+        internal double[][]? FlexDuctAxisNodes { get; set; }
         internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap { get; set; }
         internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow { get; set; }
         internal RvtIO.Internal.PlacedPipeFitting? PipeFitting { get; set; }
