@@ -286,17 +286,21 @@ public class PdfWriterTests
         Assert.Contains("h 11.3386 5.6693 m 11.3386 22.6772 l 17.0079 22.6772 l 17.0079 5.6693 l h W n", page.Content);
     }
 
-    [Fact]
-    public void ClippedParallelLines_UsesATileForDensePatterns()
+    [Theory]
+    [InlineData(false, "0 g")]
+    [InlineData(true, "0.25 0.5 0.75 rg")]
+    public void ClippedParallelLines_UsesATileForDensePatterns(bool colored, string ink)
     {
         var document = new PdfDocument();
         var page = document.AddPage(PdfPageSize.A4);
         List<(double X, double Y)> face = [(0, 0), (80, 0), (80, 10), (0, 10)];
+        PdfColor? color = colored ? new PdfColor(0.25, 0.5, 0.75) : null;
 
-        page.FillWithClippedParallelLines([face], 0.01, Math.PI / 2, 0, 0, 0.002);
+        page.FillWithClippedParallelLines([face], 0.01, Math.PI / 2, 0, 0, 0.002, color);
 
         Assert.Single(document.LinePatterns);
         Assert.Contains("q /Pattern cs /P0 scn", page.Content);
+        Assert.Contains($"stream\n{ink} ", Write(document));
     }
 
     [Fact]

@@ -387,6 +387,9 @@ In these views, straight pipes parallel to the projection plane print from their
 the halftone architectural context. Facing elbows use the saved family strokes. Verified reciprocal
 end connections to tees, straight transitions and edge-on elbows place the supported drop marks and
 shorten the adjoining axes using the saved pipe fitting annotation size.
+With surface patterns enabled in these elevations, front-facing wall faces print their saved continuous
+model patterns in halftone. The pattern uses its authored position in model space and leaves the
+decoded face openings clear.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the

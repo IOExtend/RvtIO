@@ -142,7 +142,10 @@ public readonly record struct PdfColor(double R, double G, double B)
 }
 
 internal sealed record PdfLinePattern(double Spacing, double Angle, double X, double Y, double Width,
-    double Shift = 0, double[]? Segments = null);
+    double Shift = 0, double[]? Segments = null)
+{
+    internal PdfColor? Color { get; init; }
+}
 
 /// <summary>Horizontal placement of a text anchor.</summary>
 public enum PdfTextAlignment
@@ -429,7 +432,7 @@ public sealed class PdfPage
         => FillWithLinePattern(rings, new PdfLinePattern(spacing, angle, anchorX, anchorY, width));
 
     internal void FillWithClippedParallelLines(IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings,
-        double spacing, double angle, double anchorX, double anchorY, double width)
+        double spacing, double angle, double anchorX, double anchorY, double width, PdfColor? color = null)
     {
         if (rings.Count == 0 || rings[0].Count < 3 || !(spacing > width && width > 0)
             || !double.IsFinite(spacing) || !double.IsFinite(angle)
@@ -458,12 +461,15 @@ public sealed class PdfPage
         // Keep tiling for very dense patterns to bound the size of the filled path.
         if (count > 4096)
         {
-            FillWithParallelLines(rings, spacing, angle, anchorX, anchorY, width);
+            FillWithLinePattern(rings, new PdfLinePattern(spacing, angle, anchorX, anchorY, width) { Color = color });
             return;
         }
 
         BeginPolygonClip(rings, evenOdd: false);
-        FillPolygonUnion(Strips((int)count), 0);
+        if (color is { } ink) FillColor(ink);
+        else Fill(0);
+        AppendFillRings(Strips((int)count));
+        _content.Append("f\n");
         EndClip();
 
         IEnumerable<IReadOnlyList<(double X, double Y)>> Strips(int stripCount)

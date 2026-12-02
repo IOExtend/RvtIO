@@ -4833,6 +4833,57 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public void DrawContent_UsesSavedWallPatternPlacementAndOpeningsInShadedElectricalElevation(
+        bool showPatterns, bool materialMatches, bool printsPattern)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        var wall = QuadWall(600, [[9, -5, 0], [9, -1, 0], [9, -1, 4], [9, -5, 4]], [1, 0, 0]);
+        var face = wall.Geometry!.Faces[0];
+        face.PlaneSurface = true;
+        face.RenderStyleId = 700;
+        face.ModelPattern = new(800, [9, -2, 0.75], [0, 1, 0], [0, 0, 1], Color: 255);
+        face.InnerVertices = [[[9, -4, 1], [9, -4, 3], [9, -2, 3], [9, -2, 1]]];
+
+        var document = Document(view, wall);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        if (showPatterns) document.RawData.ShadedElevationsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
+        {
+            [700] = (-1, materialMatches ? 800 : 801, 255),
+        };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+        {
+            [800] = ("Boards", [new(0, 0, 0, 0, 0.5, [], Target: 1)]),
+        };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, document: document);
+
+        Assert.Equal(printsPattern, page.Content.Contains("1 0.6667 0.6667 rg\n", StringComparison.Ordinal));
+        if (printsPattern)
+        {
+            var hatch = Assert.Single(content.ModelHatches!).Value;
+            Assert.Single(hatch.Holes);
+            var grid = Assert.Single(hatch.Grids);
+            Assert.Equal(FeetToMillimetres / 2, grid.Spacing, 6);
+            Assert.Equal(0.75 * FeetToMillimetres, grid.Y, 6);
+        }
+        else
+        {
+            Assert.Null(content.ModelHatches);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false, false, false, false, true)]
     [InlineData(true, false, false, false, false, true)]
     [InlineData(false, false, false, false, true, true)]

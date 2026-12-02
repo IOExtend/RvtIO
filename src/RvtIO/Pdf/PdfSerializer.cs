@@ -202,7 +202,11 @@ internal static class PdfSerializer
         double span = pages.Select(p => p.Size.InPoints.Width + p.Size.InPoints.Height).DefaultIfEmpty().Max();
         for (int k = 0; k < document.LinePatterns.Count; k++)
         {
-            var (spacing, angle, x, y, width, shift, segments) = document.LinePatterns[k];
+            var pattern = document.LinePatterns[k];
+            var (spacing, angle, x, y, width, shift, segments) = pattern;
+            string color = pattern.Color is { } rgb
+                ? $"{Number(Math.Clamp(rgb.R, 0, 1))} {Number(Math.Clamp(rgb.G, 0, 1))} {Number(Math.Clamp(rgb.B, 0, 1))} rg"
+                : "0 g";
             double step = spacing * pointsPerMillimetre;
             double inkWidth = width * pointsPerMillimetre;
             double sin = Math.Sin(angle), cos = Math.Cos(angle);
@@ -214,7 +218,7 @@ internal static class PdfSerializer
                 static string Exact(double value) => value.ToString("0.#########", CultureInfo.InvariantCulture);
                 string dashedMatrix = $"{Exact(cos)} {Exact(sin)} {Exact(-sin + cos * skew)} {Exact(cos + sin * skew)} " +
                     $"{Exact(x * pointsPerMillimetre)} {Exact(y * pointsPerMillimetre)}";
-                var tile = new StringBuilder("0 g\n");
+                var tile = new StringBuilder(color).Append('\n');
                 double start = 0;
                 for (int i = 0; i < segments.Length; i++)
                 {
@@ -241,7 +245,7 @@ internal static class PdfSerializer
             string matrix = $"{Number(sin)} {Number(-cos)} {Number(cos)} {Number(sin)} " +
                 $"{Number(sin * normalOffset)} {Number(-cos * normalOffset)}";
             // One tile spans the page along the line, so the print has no seams between line ends.
-            string ink = $"0 g {Number((step - inkWidth) / 2)} {Number(-span)} {Number(inkWidth)} {Number(2 * span)} re f\n";
+            string ink = $"{color} {Number((step - inkWidth) / 2)} {Number(-span)} {Number(inkWidth)} {Number(2 * span)} re f\n";
             BeginObject(PatternId(k));
             Raw($"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 {Number(-span)} {Number(step)} {Number(span)}] " +
                 $"/XStep {Number(step)} /YStep {Number(2 * span)} /Matrix [{matrix}] /Resources << >> /Length {ink.Length} >>\nstream\n");

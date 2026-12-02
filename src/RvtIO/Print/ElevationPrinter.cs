@@ -147,7 +147,7 @@ public static partial class ElevationPrinter
         List<(double X, double Y)> Outer, List<List<(double X, double Y)>> Holes);
 
     internal sealed record ModelHatch(IReadOnlyList<FillHatch.ModelGrid> Grids,
-        IReadOnlyList<List<(double X, double Y)>> Holes);
+        IReadOnlyList<List<(double X, double Y)>> Holes, PdfColor? Color = null);
 
     internal sealed record TerrainHatch(double AnchorX, double AnchorY, double BaseY,
         IReadOnlyList<CollectedEdge> Profile, IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid> Grids,
@@ -478,6 +478,8 @@ public static partial class ElevationPrinter
             && planeView is { ViewCrop.Active: true }
             && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8
             && document.RawData.ShadedElevationsWithEdges?.Contains(planeView.Id) == true;
+        bool shadedWallPatterns = shadedElectricalElevation && planeView != null
+            && document.RawData.ShadedElevationsWithSurfacePatterns?.Contains(planeView.Id) == true;
         var electricalPipes = shadedElectricalElevation && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
@@ -1240,17 +1242,24 @@ public static partial class ElevationPrinter
                     coversBacking: regularFineSection && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels);
                 if (screenPane && face.PlaneSurface && Math.Abs(facing - 1) < 1e-9 && glazing?.IsPane(points) == true)
                     screenPaneOwners!.Add(element.Id);
-                if (showSurfacePatterns && (isRoof || glazedFace) && window == null && planeOrigin.Length == 3
+                PdfColor? wallPatternInk = shadedWallPatterns && outline && categoryId == (int)BuiltInCategory.OST_Walls
+                    && face.PlaneSurface && Project(face.Normal, D, 1) < -1 + 1e-9
+                    && face.ModelPattern is { } placement
+                    && document.RawData.MaterialPatterns?.GetValueOrDefault(face.RenderStyleId ?? -1).SurfacePatternId
+                        == placement.PatternId
+                    ? EngineeringHalftone(placement.Color) : null;
+                if ((wallPatternInk != null || showSurfacePatterns && (isRoof || glazedFace) && window == null)
+                    && planeOrigin.Length == 3
                     && (face.InnerLoops is not { Count: > 0 } || face.InnerVertices is { Count: > 0 })
                     && face.InnerVertices?.All(hole => hole.Count >= 3
                         && hole.All(point => point.Length == 3 && point.All(double.IsFinite))) != false)
                 {
                     (double X, double Y) InView(double[] p) => (Project(p, H), Project(p, V));
-                    IReadOnlyList<FillHatch.ModelGrid>? hatchGrids = isRoof
+                    IReadOnlyList<FillHatch.ModelGrid>? hatchGrids = isRoof || wallPatternInk != null
                         ? FillHatch.ProjectModelGrid(document, face, InView) is { } modelGrid ? [modelGrid] : null
                         : FillHatch.ProjectDashedModelGrids(document, face, InView);
                     if (hatchGrids != null)
-                        modelHatches.Add(points, new ModelHatch(hatchGrids, ProjectOpenings(face).ToList()));
+                        modelHatches.Add(points, new ModelHatch(hatchGrids, ProjectOpenings(face).ToList(), wallPatternInk));
                 }
                 bool hasPaintOpenings = face.PlaneSurface && face.InnerVertices is { Count: > 0 }
                     && (categoryId == (int)BuiltInCategory.OST_Walls || !cut && isInsert);
@@ -2366,7 +2375,7 @@ public static partial class ElevationPrinter
         List<(double X, double Y)> ProjectRing(List<double[]> vertices)
         {
             var ring = vertices.Select(p => p.Select(value => value * FeetToMillimetres).ToArray()).ToList();
-            if (cut || drawTerrainCut) ring = ClipBehind(ring, planeOrigin, D);
+            if (cut || drawTerrainCut || shadedElectricalElevation) ring = ClipBehind(ring, planeOrigin, D);
             if (farClipDepth is double ringBound) ring = ClipToDepth(ring, D, ringBound).Ring;
             var points = ring.Select(p => (X: Project(p, H, 1), Y: Project(p, V, 1))).ToList();
             return cropWindow is { } crop ? ClipToWindow(points, crop.X0, crop.X1, crop.Y0, crop.Y1) : points;
@@ -4665,7 +4674,10 @@ public static partial class ElevationPrinter
                 var modelRings = FaceRings(polygon, modelHatch.Holes);
                 foreach (var modelGrid in modelHatch.Grids)
                 {
-                    if (modelGrid.Segments == null)
+                    if (modelHatch.Color is { } color && modelGrid.Segments == null)
+                        page.FillWithClippedParallelLines(modelRings, modelGrid.Spacing / scale, modelGrid.Angle,
+                            ToX(modelGrid.X), ToY(modelGrid.Y), 0.1, color);
+                    else if (modelGrid.Segments == null)
                         page.FillWithParallelLines(modelRings, modelGrid.Spacing / scale, modelGrid.Angle, ToX(modelGrid.X), ToY(modelGrid.Y), 0.1);
                     else
                         page.FillWithLinePattern(modelRings, new PdfLinePattern(modelGrid.Spacing / scale, modelGrid.Angle,

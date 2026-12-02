@@ -279,6 +279,7 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
         internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
         internal IReadOnlySet<int>? ShadedElevationsWithEdges { get; set; }
+        internal IReadOnlySet<int>? ShadedElevationsWithSurfacePatterns { get; set; }
         internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
         internal double? PipeFittingAnnotationSize { get; set; }
         internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
