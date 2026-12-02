@@ -1424,6 +1424,41 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(8, 2, 500, false, true)]
+    [InlineData(1, 2, 500, false, false)]
+    [InlineData(8, 3, 500, false, false)]
+    [InlineData(8, 2, 501, false, false)]
+    [InlineData(8, 2, 500, true, false)]
+    public void CollectLevel_PrintsTheSavedLightingSymbolInItsElectricalPlan(
+        int discipline, int detail, int familyLevel, bool hidden, bool printed)
+    {
+        const int viewId = 700, fixtureId = 800, levelId = 500;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var fixture = new Element
+        {
+            Id = fixtureId,
+            NativeRootClassName = "FamilyInstance",
+            CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
+            PlacedPlanFixtureGraphics = new PlanFixtureGraphics([], [],
+                new PlanFixtureProjection([new StyledModelLine([1, 1, 9], [2, 2, 9], 55)], [])),
+        };
+        Add(fixture, BuiltInParameter.FAMILY_LEVEL_PARAM, StorageType.ElementId, familyLevel);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(levelId, "Main", 0), Wall(600, levelId, 0, 0, 10, 0), view, fixture },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = hidden ? [fixtureId] : [] },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        if (printed)
+            Assert.Equal((304.8, 304.8, 609.6, 609.6, 55), Assert.Single(content.FixtureLines!));
+        else
+            Assert.Null(content.FixtureLines);
+    }
+
+    [Theory]
     [InlineData(2, 2.0, 1.5, false, true)]
     [InlineData(2, 3.5, 1.5, false, false)]
     [InlineData(2, 2.0, 2.5, false, false)]

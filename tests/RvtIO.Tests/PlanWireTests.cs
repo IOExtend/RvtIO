@@ -103,6 +103,17 @@ public class PlanWireTests
             Assert.Contains("-86.4 0 m 259.2 0 l", page.Content);
     }
 
+    [Fact]
+    public void CropDiscardsWireSegmentsOutsideAndKeepsSeparateRuns()
+    {
+        (double, double)[] wire = [(-1, 1), (1, 1), (3, 1), (3, 2), (1, 2), (-1, 2)];
+        var runs = PlanPrinter.WirePathsInCrop(wire, (0, 0, 2, 3)).ToArray();
+
+        Assert.Equal(2, runs.Length);
+        Assert.Equal(new (double, double)[] { (0, 1), (1, 1), (2, 1) }, runs[0]);
+        Assert.Equal(new (double, double)[] { (2, 2), (1, 2), (0, 2) }, runs[1]);
+    }
+
     private static PlanPrinter.PlanContent EmptyContent() =>
         new([], [], [], [], [], [], [], [], [], [], [], 0, 0, 304.8, 304.8);
 }

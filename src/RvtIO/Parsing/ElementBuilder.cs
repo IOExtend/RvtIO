@@ -299,11 +299,15 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
         {
             bool siteEquipment = element.CategoryId is (int)BuiltIns.BuiltInCategory.OST_ElectricalEquipment or (int)BuiltIns.BuiltInCategory.OST_Site;
-            if (!siteEquipment && element.CategoryId is not ((int)BuiltIns.BuiltInCategory.OST_PlumbingFixtures or (int)BuiltIns.BuiltInCategory.OST_Furniture)
+            bool lighting = element.CategoryId == (int)BuiltIns.BuiltInCategory.OST_LightingFixtures;
+            if (!siteEquipment && !lighting && element.CategoryId is not ((int)BuiltIns.BuiltInCategory.OST_PlumbingFixtures
+                or (int)BuiltIns.BuiltInCategory.OST_Furniture)
                 || element.ValidatedOriginalFamilySymbolId is not int symbolId
                 || state.GrepBlocks.GetValueOrDefault((uint)element.Id)?.Instances is not [var placement]
                 || placement.SymbolElemId != symbolId
-                || !IsRigidPlacement(placement.Transform) || Math.Abs(placement.Transform[8] - 1) > 1e-9
+                || !IsRigidPlacement(placement.Transform)
+                // A ceiling-hosted light can place the horizontal family symbol with local Z facing down.
+                || Math.Abs((lighting ? Math.Abs(placement.Transform[8]) : placement.Transform[8]) - 1) > 1e-9
                 || !state.PlanFixtureGraphicsBySymbol.TryGetValue((uint)symbolId, out var source)
                 || element.Geometry is { Faces.Count: > 0 } && source.MediumProjection == null && (!siteEquipment || source.CoarseProjection == null))
                 continue;

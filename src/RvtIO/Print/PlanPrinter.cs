@@ -838,9 +838,9 @@ public static partial class PlanPrinter
         List<(double X1, double Y1, double X2, double Y2, bool Cut)>? genericModelLines = null;
         List<(double X, double Y, double Radius)>? detailCircles = null;
         bool opaqueFurniture = viewId is int fixtureView && document.RawData.OpaquePlanViews?.Contains(fixtureView) == true;
-        int? planDetail = viewId is int detailView
-            ? document.GetElement(detailView)?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?
-            : null;
+        var planViewElement = viewId is int detailView ? document.GetElement(detailView) : null;
+        int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
+        bool electricalPlan = IsElectrical(planViewElement);
         var savedStairs = new HashSet<int>();
         var savedTopRails = new HashSet<int>();
         var stairTopRails = opaqueFurniture && planRange != null
@@ -870,6 +870,16 @@ public static partial class PlanPrinter
                 CollectSectionedGenericModel(modelGeometry, modelRange.Bottom, modelRange.Cut,
                     furnitureFill, ref genericModelLines);
                 continue;
+            }
+
+            if (electricalPlan && planDetail == 2
+                && element is { CategoryId: (int)BuiltInCategory.OST_LightingFixtures, RootClassName: "FamilyInstance",
+                    PlacedPlanFixtureGraphics.MediumProjection: { } light }
+                && element.LookupParameter(BuiltInParameter.FAMILY_LEVEL_PARAM)?.Value is int hostLevel && hostLevel == levelId)
+            {
+                foreach (var line in light.Lines)
+                    (fixtureLines ??= []).Add((line.Start[0] * FeetToMillimetres, line.Start[1] * FeetToMillimetres,
+                        line.End[0] * FeetToMillimetres, line.End[1] * FeetToMillimetres, line.StyleId));
             }
 
             // Generic families entirely below the cut draw their projection in the visible portion of the plan.

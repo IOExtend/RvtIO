@@ -64,6 +64,22 @@ public class PlanFixtureGraphicsTests
     }
 
     [Fact]
+    public void MediumLightingGraphics_FollowTheDownwardCeilingPlacement()
+    {
+        var (fixture, state) = Fixture(category: (int)BuiltInCategory.OST_LightingFixtures,
+            transform: [1, 0, 0, 0, -1, 0, 0, 0, -1, 10, 20, 30]);
+
+        Apply(fixture, state);
+
+        var projection = fixture.PlacedPlanFixtureGraphics?.MediumProjection;
+        Assert.NotNull(projection);
+        var line = Assert.Single(projection.Lines);
+        Assert.Equal(new double[] { 10, 20, 30 }, line.Start);
+        Assert.Equal(new double[] { 10, 18, 30 }, line.End);
+        Assert.Equal(8, line.StyleId);
+    }
+
+    [Fact]
     public void CoarseProjection_IsPlacedForSiteEquipmentOnly()
     {
         var (furniture, furnitureState) = Fixture();

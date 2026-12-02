@@ -122,13 +122,16 @@ opaque background follows the text laid out on the page.
 
 Sheet plans print two- and three-vertex arc wires in their owning view. The middle vertex controls a
 quadratic spline. The stored circular flag sets its rational weight using the projected starting
-tangent and chord. The electrical discipline suppresses generated room fills, tags and legends.
-Decoded room schemes, authored tags and placed legends remain available.
+tangent and chord. Only the portions of the spline inside the saved model crop are written to the PDF.
+The electrical discipline suppresses generated room fills, tags and legends.
+Decoded room schemes, authored tags and placed legends remain available. Medium-detail electrical plans
+print the saved plan linework of lighting fixtures associated with the plan's level, including fixtures
+whose horizontal symbol faces downward in a ceiling placement.
 
 Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
 the saved annotation crop before fitting the dashes. Connected wire-end adjustments, home-run
-decorations, lighting symbols and tags still need display support.
+decorations, lighting tags and families without a decoded symbol still need display support.
 
 ## Graphical column schedules
 

@@ -7,8 +7,11 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    internal static bool IsElectrical(Element? view) =>
+        view?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8;
+
     internal static void DrawWires(PdfPage page, RvtDocument document, int viewId, PlanContent content,
-        double scale, double originX, double originY)
+        double scale, double originX, double originY, (double X0, double Y0, double X1, double Y1)? clip = null)
     {
         const int category = (int)BuiltInCategory.OST_Wire;
         if (document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId)?.Contains(category) == true)
@@ -27,9 +30,41 @@ public static partial class PlanPrinter
                 continue;
 
             var points = wire.Points.Select(Paper).ToArray();
-            page.DrawPolyline(points.Length == 3 ? WireSpline(points[0], points[1], points[2], wire.Circular) : points,
-                width, false, null, color);
+            var path = points.Length == 3 ? WireSpline(points[0], points[1], points[2], wire.Circular) : points;
+            if (clip is { } bounds)
+            {
+                foreach (var visible in WirePathsInCrop(path, bounds))
+                    page.DrawPolyline(visible, width, false, null, color);
+            }
+            else
+                page.DrawPolyline(path, width, false, null, color);
         }
+    }
+
+    internal static IEnumerable<IReadOnlyList<Point>> WirePathsInCrop(IReadOnlyList<Point> path,
+        (double X0, double Y0, double X1, double Y1) clip)
+    {
+        var visible = new List<Point>();
+        for (int i = 1; i < path.Count; i++)
+        {
+            var a = path[i - 1];
+            var b = path[i];
+            if (visible.Count > 0 && !Inside(a))
+            {
+                yield return visible;
+                visible = [];
+            }
+            if (!ElevationPrinter.ClipSegment(a.X, a.Y, b.X, b.Y, clip.X0, clip.Y0, clip.X1, clip.Y1,
+                out double x0, out double y0, out double x1, out double y1)) continue;
+
+            if (visible.Count == 0)
+                visible.Add((x0, y0));
+            visible.Add((x1, y1));
+        }
+        if (visible.Count > 0)
+            yield return visible;
+
+        bool Inside(Point p) => p.X >= clip.X0 && p.Y >= clip.Y0 && p.X <= clip.X1 && p.Y <= clip.Y1;
     }
 
     internal static IReadOnlyList<Point> WireSpline(Point a, Point b, Point c, bool circular)

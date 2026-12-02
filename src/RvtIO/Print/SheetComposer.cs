@@ -380,14 +380,15 @@ public static partial class SheetComposer
                         ? PlanPrinter.CollectPlanDimensions(document, viewId, planCrop) : [];
                     var sectionMarks = ElevationPrinter.SectionMarks(document, viewId, viewScale);
                     // Electrical views do not get synthetic architectural room fills, tags or legends.
-                    bool drawFallbackRoomGraphics = view?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is not 8;
+                    bool drawFallbackRoomGraphics = !PlanPrinter.IsElectrical(view);
                     PlanPrinter.DrawContent(page2, content, drawScale, drawOriginX, drawOriginY, 0.9,
                         sectionMarks.Where(mark => !mark.UsesPlanExtent).ToArray(), document,
                         (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
                         clipRect: cropped && planCrop != null ? CropContentRect(planCrop) : null,
                         drawGrids: planGrids == null, drawFallbackDimensions: planDimensions.Count == 0, planViewId: viewId,
                         drawFallbackRoomGraphics: drawFallbackRoomGraphics);
-                    PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY);
+                    PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY,
+                        cropped ? (frameX, frameY, frameX + frameWidth, frameY + frameHeight) : null);
                     PlanPrinter.DrawStairPaths(page2, document, viewId, plan.LevelId, content, drawScale, drawOriginX, drawOriginY);
                     page2.EndClip();
                     if (view != null)
