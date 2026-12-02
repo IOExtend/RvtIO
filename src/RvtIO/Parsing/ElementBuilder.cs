@@ -1385,10 +1385,15 @@ internal static partial class ElementBuilder
             return tableName;
         // the class stores no name, so only the name table can have one for it
         if (state.IsGraphicStyle(eid)) return null;
+        // a category element has the name its Category stores
+        if (state.CategoryNames.TryGetValue(eid, out var category) && category is { BlockCount: 1, Name: not null })
+            return category.Name.Length > 0 ? category.Name : null;
         if (state.NativeElementNames.TryGetValue(eid, out var nativeName))
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
             return wideName;
+        // what is left is a string found near the id of a category element: that of another element
+        if (state.IsCategoryElement(eid)) return null;
         string? foundName = null;
         if (state.ElemStrings.TryGetValue(eid, out var blkStrs))
             foundName = blkStrs.FirstOrDefault(StringScanner.IsValidElementName);
@@ -1577,8 +1582,21 @@ internal static partial class ElementBuilder
     /// Resolve ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM / SYMBOL_ID_PARAM to the real type
     /// element id for instances whose binary body didn't carry it.
     /// </summary>
-    internal static void ResolveTypeParams(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId)
+    internal static void ResolveTypeParams(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId, ParsingState? state = null)
     {
+        // A graphic style and a category element are no type: a guess that lands on one makes none. The type parameters then follow
+        // the type id of the element where that names a type of its category and the guess is of another one, as the later fix of
+        // the type parameters (EnrichTypeLevelBips) makes them follow it; otherwise the element has none.
+        bool NoType(int id) => state?.StoresNoType((uint)id) == true;
+        int TypeOfGuess(Element e, int guess)
+        {
+            if (!NoType(guess)) return guess;
+            if (e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfId) && typeOfId.CategoryId == e.CategoryId
+                && byId.TryGetValue(guess, out var landedOn) && landedOn.CategoryId != e.CategoryId) return e.TypeId;
+            e.TypeGuessOnNoType = guess;
+            return -1;
+        }
+
         // Weak (automatic) dimensions reference their dim style FIRST - a small built-in element id
         // (e.g. 277), below the >1000 cutoff of the voting heuristic underneath.
         foreach (var e in info.Elements)
@@ -1586,6 +1604,8 @@ internal static partial class ElementBuilder
             if (e.CategoryId != -2000261 || e.References is not { Count: > 0 }) continue;
             int t = e.References[0];
             if (t <= 0 || TypeParamOf(e) > 0) continue;
+            t = TypeOfGuess(e, t);
+            if (t <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", t);
             AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", t);
             AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", t);
@@ -1604,8 +1624,9 @@ internal static partial class ElementBuilder
         {
             int t = TypeParamOf(e);
             if (t > 0) seed.Add(t);
+            if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
             if (e.References is not { Count: > 0 }) continue;
-            if (t <= 0) unresolved.Add(e);
+            if (t <= 0 && e.TypeGuessOnNoType == 0 && !NoType(e.Id)) unresolved.Add(e); // a style or a category element has no type
             if (e.CategoryId is not int c) continue;
             seenRefs.Clear();
             foreach (var r in e.References)
@@ -1652,6 +1673,8 @@ internal static partial class ElementBuilder
             }
 
             if (chosen < 0) continue;
+            chosen = TypeOfGuess(e, chosen);
+            if (chosen <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", chosen);
             AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", chosen);
             AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", chosen);
@@ -5852,7 +5875,7 @@ internal static partial class ElementBuilder
     {
         foreach (Element element in elements)
         {
-            if (element.TypeId <= 0 || state.IsGraphicStyle((uint)element.Id)) continue;
+            if (element.TypeId <= 0 || state.StoresNoType((uint)element.Id)) continue;
             if (TryResolveFamilyNameViaTable((uint)element.TypeId, state, out var famName)
                 && !string.IsNullOrWhiteSpace(famName))
                 element.FamilyName = famName;
@@ -6058,6 +6081,8 @@ internal static partial class ElementBuilder
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Name!);
 
         var elemByIdLookup = rvtInfo.Elements.ToDictionary(e => e.Id);
+        // A graphic style and a category element are no type: a guess that lands on one makes none.
+        bool NoType(int id) => state?.StoresNoType((uint)id) == true;
 
         // Inherit category from type element or references Phase 1: TypeId and ELEM_TYPE_PARAM
         // (safe, direct type->instance)
@@ -6245,6 +6270,9 @@ internal static partial class ElementBuilder
         ReadOnlySpan<int> typeParamIds = [-1002050, -1002000, -1002052];
         foreach (var e in rvtInfo.Elements)
         {
+            // The file stores no type for a graphic style or a category element: what its references would give is a guess about
+            // something that has no type.
+            if (NoType(e.Id)) continue;
             // Trust current TypeId only if it resolves to an element of the SAME category.
             // Otherwise it's likely a Tf-class index or a leaked phase/sentinel value.
             bool currentValid = e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var curType)
@@ -6275,7 +6303,16 @@ internal static partial class ElementBuilder
                     }
                 }
             }
-            if (resolved.HasValue) e.TypeId = resolved.Value;
+            if (!resolved.HasValue) continue;
+            if (!NoType(resolved.Value)) { e.TypeId = resolved.Value; continue; }
+            // A graphic style or a category element is no type: the element keeps no type id. The parameters that hold no element
+            // would have taken it as their value below, which makes it a known type to the vote of the type parameters.
+            e.TypeIdOnNoType = resolved.Value;
+            foreach (int paramId in typeParamIds)
+            {
+                var p = FindParameterById(e.Parameters, paramId);
+                if (p != null && !(p.Value is int v && v > 0 && elemByIdLookup.ContainsKey(v))) e.TypeGuessOnNoType = resolved.Value;
+            }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when
         // the resolved TypeId differs from the stored garbage (e.g. 528 Tf-class index)
@@ -6304,7 +6341,7 @@ internal static partial class ElementBuilder
             // Materials are document definitions, not family instances. Their TypeId is an internal
             // material/asset link and must not replace the authored name.
             if (e.CategoryId is -2000700 or -2000220) continue;
-            if (state?.IsGraphicStyle((uint)e.Id) == true) continue; // it has no type
+            if (state?.StoresNoType((uint)e.Id) == true) continue; // it has no type
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
                 // Instances always use type name; only keep existing name if no type available
@@ -6382,7 +6419,7 @@ internal static partial class ElementBuilder
         int realHasTypeParam = 0, realNoNameEntryHasTypeParam = 0;
         foreach (var e in rvtInfo.Elements)
         {
-            if (state.IsGraphicStyle((uint)e.Id)) continue; // no type, so no family
+            if (state.StoresNoType((uint)e.Id)) continue; // no type, so no family
             bool isReal = !e.IsDiscovered && !e.IsBlockOnly;
             if (isReal) realTotal++;
             // Symbol id: the element's own id if IT has a name entry with a parent, otherwise its
@@ -6546,7 +6583,7 @@ internal static partial class ElementBuilder
         // reports its TYPE's name. Apply where the type name is table-backed.
         foreach (var e in rvtInfo.Elements)
         {
-            if (e.CategoryId == -2000220 || state.IsGraphicStyle((uint)e.Id)) continue;
+            if (e.CategoryId == -2000220 || state.StoresNoType((uint)e.Id)) continue;
             if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             var tp = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id
@@ -6707,7 +6744,7 @@ internal static partial class ElementBuilder
             }
         }
 
-        ResolveTypeParams(rvtInfo, elemByIdLookup);
+        ResolveTypeParams(rvtInfo, elemByIdLookup, state);
         ApplyDetailLines(rvtInfo, state);
         ApplyBlockSignatureCategories(rvtInfo, state);
         // Native (schema-deserialized) params land BEFORE the default-emitting passes so
@@ -8205,7 +8242,10 @@ internal static partial class ElementBuilder
             if (rid == ownerId || rid <= 0) return;
             switch (category)
             {
-                case -2000700: scan.MaterialId ??= rid; break; // OST_Materials
+                case -2000700: // OST_Materials: an element has this category by inheritance from what it refers to, but is a material
+                    // only when the file stores it as one (MaterialElem, class 2486)
+                    if (state.ElemClassIdx.GetValueOrDefault((uint)rid) == 2486) scan.MaterialId ??= rid;
+                    break;
                 case -2009014: scan.CoverTypeId ??= rid; break; // OST_CoverType
                 case -2000081: scan.FillPatternId ??= rid; break; // OST_FillPatterns
                 case -2000240: // OST_Levels - first is base, second is top
@@ -8217,9 +8257,11 @@ internal static partial class ElementBuilder
             if (scan.CoverTypeId == null && refElem.Category == "OST_CoverType") scan.CoverTypeId = rid;
             if (scan.FillPatternId == null && refElem.Category == "OST_FillPatterns") scan.FillPatternId = rid;
             // Fill pattern often has no category in our output but its name is the pattern name
-            // (for example concrete or hatch names) - accept refs in the right ID range as candidates.
+            // (for example concrete or hatch names) - accept refs in the right ID range as candidates,
+            // when the file stores them as fill pattern elements (class 1851).
             if (scan.FillPatternId == null && refElem.Category == null && rid > 100 && rid < 10000
-                && !string.IsNullOrEmpty(refElem.Name) && isWall)
+                && !string.IsNullOrEmpty(refElem.Name) && isWall
+                && state.ElemClassIdx.GetValueOrDefault((uint)rid) == 1851)
                 scan.FillPatternId = rid;
         }
         RefScan ScanRefs(Element e, List<int>? typeRefs, bool isWall)
@@ -8303,6 +8345,19 @@ internal static partial class ElementBuilder
                     if (iv <= 0 || !elemById.TryGetValue(iv, out var currentType)
                         || (currentType.CategoryId != e.CategoryId && type.CategoryId == e.CategoryId))
                         p.Value = e.TypeId;
+                }
+            }
+            else if (e.TypeIdOnNoType > 0 && elemById.TryGetValue(e.TypeIdOnNoType, out var noType) && noType.CategoryId == e.CategoryId)
+            {
+                // The type id named a graphic style or a category element that has the category of the element, which replaced a
+                // voted type of another category. There is no such type: the voted one goes, and no other takes its place.
+                foreach (int pid in (ReadOnlySpan<int>)[-1002050, -1002000, -1002052, -1002051])
+                {
+                    if (!parametersById.TryGetValue(pid, out var p) || p.FromNativeFields || p.Value is not int iv
+                        || !elemById.TryGetValue(iv, out var currentType) || currentType.CategoryId == e.CategoryId) continue;
+                    e.Parameters.Remove(p);
+                    parametersById.Remove(pid);
+                    e.TypeGuessOnNoType = e.TypeIdOnNoType;
                 }
             }
 

@@ -78,7 +78,7 @@ internal static class ValidatedElementNames
     /// its own name and nothing else; only an occurrence with no name of its own reports the name of its type, as the
     /// Revit API does. A type element (it owns a Symbol-subclass root, <see cref="JsonReadFacts.SystemTypeRoots"/>) has no
     /// type: the link it carries points at another symbol, so without a validated name of its own it has none. A graphic
-    /// style has no type either.
+    /// style and a category element have no type either.
     /// Two different names in the result would contradict each other.</summary>
     internal static IEnumerable<Validation> Candidates(
         Element element, IReadOnlyDictionary<int, Element> byId, IReadOnlyDictionary<int, int> counts, JsonReadFacts state)
@@ -91,7 +91,7 @@ internal static class ValidatedElementNames
             yield return validation;
         }
         if (named || element.Id == 0 || state.SystemTypeRoots.ContainsKey((uint)element.Id)
-            || state.IsGraphicStyle((uint)element.Id)) yield break;
+            || state.StoresNoType((uint)element.Id)) yield break;
         foreach (Validation validation in TypeNames(element, byId, counts, state))
             yield return validation;
     }

@@ -193,6 +193,41 @@ API between minor releases.
   own name or none, an IFC `Structural Material` that pointed at a graphic style is written as the element id instead of
   that name, and the fill pattern guess of a wall, which accepts a named element, no longer accepts a graphic style and
   takes the next candidate or none.
+- A category element (`CategoryElem`) takes its `Name` from the name its category stores, and has none when the file
+  stores an empty name, a repeated block or no name that could be read, unless the element name table, a name the file
+  stores for the element itself or the schema walk of the file holds one. Before, a string found in its blocks or near
+  its id, which is nearly always the name of a neighbouring element, or the name of a type it was linked to, became its
+  name. Like a graphic style it has no type, so it takes no type name and no `FamilyName` through a link.
+- A guess of the type of an element that names a graphic style or a category element makes no type. Neither stores a
+  type, so an element that took one as its type took the name, the family and the values behind it from something that is
+  no type. This covers the type id taken from the references or from a type parameter, the type parameters
+  (`ELEM_TYPE_PARAM`, `SYMBOL_ID_PARAM`, `ELEM_FAMILY_AND_TYPE_PARAM`) voted from the references of an element, the dim
+  style of a weak dimension and the type that `RvtDocument` takes from the references of an element that has none. Such
+  an element now has no type id and no such type parameter instead (its `TypeId` is -1), and
+  `FilteredElementCollector.WhereElementIsElementType` and `TypeElementIds` no longer count a graphic style or a category
+  element that only a guess named as a type. The other guesses are unchanged, and where the guess was of another category
+  than the element, the type parameters follow the type id of the element. What the file stores in the block of an
+  element stays as it was read.
+- The structural material (`STRUCTURAL_MATERIAL_PARAM`, the IFC `Structural Material`) is taken only from a material
+  element (`MaterialElem`) instead of any element that carries the category of materials, which an element also gets from
+  the elements it refers to. An IFC `Structural Material` that named a graphic style, a category element or another
+  element that is no material now names the material or is left out, and the values derived from the material (thermal and
+  analytical properties) change with it. The fill pattern guess of a wall accepts only a fill pattern element
+  (`FillPatternElem`) instead of any named element in the id range, so it no longer names a dimension style or a
+  parameter element.
+- A graphic style (`GStyleElem`) and a category element (`CategoryElem`) get no type from a guess. The file stores no
+  type for either, and the references they hold were taken for one: the lowest-id element of the same category among
+  them, or the voted one. They now have `TypeId` -1 and none of `ELEM_TYPE_PARAM`, `SYMBOL_ID_PARAM` and
+  `ELEM_FAMILY_AND_TYPE_PARAM` unless the file stores one; `ELEM_FAMILY_PARAM`, where the file stores a family, stays.
+  What they took through that type goes with it: `CLEAR_COVER_*`, `FAMILY_LEVEL_PARAM`, `STRUCTURAL_MATERIAL_PARAM`, the
+  fill pattern, and the user and shared parameters of the elements of that type, which they were given as if they were
+  one of them. An element that only such a guess named as its type is no longer in `TypeElementIds` or
+  `FilteredElementCollector.WhereElementIsElementType`. An element whose own type guess took such a known type as
+  evidence may now get another type or none, since the evidence was no type.
+- A material (`MaterialElem`) keeps the name the reader gave it. `RvtDocument` replaced it with the name of the element
+  its `ELEM_TYPE_PARAM` names, which for a material is a guess, unless a graphic style happened to name the material as
+  its type. The name pass of the reader already left materials alone; an element that only carries the category of
+  materials, which it gets from what it refers to, is still named by its type.
 
 ## [0.6.3] - 2026-11-20
 

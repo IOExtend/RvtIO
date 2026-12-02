@@ -10,6 +10,11 @@ internal class JsonReadFacts
     /// <summary>The element is a GStyleElem (class 2050). Its schema chain stores no name and no type, so a name found in its
     /// blocks, near its id or behind a type link belongs to something else.</summary>
     internal bool IsGraphicStyle(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 2050;
+    /// <summary>The element is a GStyleElem or a CategoryElem (class 632). Neither stores a type, so a type link on it is a
+    /// guess and a name or family behind it is not its own.</summary>
+    internal bool StoresNoType(uint eid) => IsGraphicStyle(eid) || IsCategoryElement(eid);
+    /// <summary>The element is a CategoryElem (class 632). Its name is the one its Category stores.</summary>
+    internal bool IsCategoryElement(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 632;
     /// <summary>The file's own schema, or null for the shipped 2022 layout.</summary>
     public FileSchema? WideSchema { get; set; }
     /// <summary>The element's own name from its root in the file's schema.</summary>
