@@ -44,6 +44,51 @@ public sealed class DatumExtentTests
     }
 
     [Theory]
+    [InlineData(-1, 0, true)]
+    [InlineData(-1, 1, false)]
+    [InlineData(0, 0, false)]
+    public void ExtractViewDatumExtents_KeepsOnlyAConfirmedEmptyPlanMap(double normalZ, int entryCount, bool emptyPlan)
+    {
+        const int owner = 100, view = 200;
+        const ushort extentClass = 1471;
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        buffer.Position = 0x2e;
+        writer.Write(1);
+        writer.Write(owner);
+        foreach (int id in new[] { -1, -1, -1, view, -1, -1, -1 }) writer.Write(id);
+        writer.Write(new byte[3]);
+        writer.Write(normalZ == -1 ? 0.0 : 1.0);
+        writer.Write(0.0);
+        writer.Write(normalZ);
+        writer.Write(view);
+        writer.Write(entryCount);
+        if (entryCount == 1)
+        {
+            writer.Write(300);
+            writer.Write(0); // Absent deferred record, in a nonempty list.
+        }
+        uint size = (uint)buffer.Position - 12;
+        writer.Write(size);
+        buffer.Position = 0;
+        writer.Write(owner);
+        writer.Write(0);
+        writer.Write(size);
+        writer.Write(extentClass);
+
+        var result = TfBlockDeserializer.ExtractViewDatumExtents(buffer.ToArray(), 0, size, extentClass);
+
+        if (emptyPlan)
+        {
+            Assert.NotNull(result);
+            Assert.True(result.EmptyPlanMap);
+            Assert.Equal(view, result.ViewId);
+            Assert.Empty(result.Datums);
+        }
+        else Assert.Null(result);
+    }
+
+    [Theory]
     [InlineData(3, false, -1, true)]
     [InlineData(3, true, -1, false)]
     [InlineData(3, false, 3, false)]

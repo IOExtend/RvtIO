@@ -321,7 +321,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Opaque fine sections tone projected single-layer exterior structural walls above their saved base level.
   Below that level, ambient occlusion also samples more distant geometry within the section's crop and depth.
 - Glazed curtain panels in opaque fine sections cover surfaces behind them and use the saved ambient intensity.
-- Cropped plan grid ends use the paper-space crop margin when annotation cropping is off.
+- Draw straight grid lines and their type's bubbles from the model extents when the plan stores an empty datum map.
+  A rectangular model crop uses a fixed paper-space margin for these endpoints.
 - Solar studies shade the exposed side of the solar band that faces away from the saved active sun.
 - Shaded 3D views honor saved model category visibility and clip ground-plane shadows at the section box.
 - Hidden-line site views print visible roof glazing inside the saved skylight openings.

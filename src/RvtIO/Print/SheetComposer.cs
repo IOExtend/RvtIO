@@ -380,8 +380,8 @@ public static partial class SheetComposer
                         drawOriginY = frameY;
                         ClipFrame(frameX, frameY, frameWidth, frameHeight);
                     }
-                    var planGrids = cropped && view != null && planCrop != null
-                        ? PlanPrinter.CollectPlanGrids(document, view, planCrop, drawScale) : null;
+                    var planGrids = view?.ViewCrop is { } datumCrop && datumCrop.Active == cropped
+                        ? PlanPrinter.CollectPlanGrids(document, view, datumCrop, drawScale) : null;
                     var planDimensions = cropped && planCrop != null
                         ? PlanPrinter.CollectPlanDimensions(document, viewId, planCrop) : [];
                     var sectionMarks = ElevationPrinter.SectionMarks(document, viewId, viewScale);

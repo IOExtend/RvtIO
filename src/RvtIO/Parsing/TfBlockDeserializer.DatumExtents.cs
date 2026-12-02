@@ -6,7 +6,7 @@ internal static partial class TfBlockDeserializer
     internal sealed record DatumExtent(double FreeEnd, double BubbleEnd, byte Overrides, DatumLeader? BubbleLeader,
         double? FreeEnd3d = null, double? BubbleEnd3d = null, DatumLeader? FreeEndLeader = null);
     internal sealed record ViewDatumExtents(int ViewId, double[] Normal, Dictionary<int, DatumExtent> Datums,
-        IReadOnlyDictionary<int, SectionTraceExtent>? Sections = null);
+        IReadOnlyDictionary<int, SectionTraceExtent>? Sections = null, bool EmptyPlanMap = false);
     internal sealed record SectionTraceExtent(double Start, double End, int SegmentCount);
     internal sealed record DatumHead(int SymbolId, int GridBubblePosition, double? EndSegmentLength = null,
         bool? BubbleAtEnd1 = null, bool? BubbleAtEnd2 = null, int LevelLineCategory = 0);
@@ -81,6 +81,7 @@ internal static partial class TfBlockDeserializer
         var records = new Dictionary<int, DatumExtent>();
         double[]? normal = null;
         int viewId = -1, owner = -1;
+        bool emptyMap = false;
         try
         {
             foreach (var field in fields)
@@ -93,6 +94,7 @@ internal static partial class TfBlockDeserializer
                 {
                     uint count = ReadU32(cursor);
                     if (count > 10_000) return null;
+                    emptyMap = count == 0;
                     for (int i = 0; i < count; i++)
                     {
                         int datumId = ReadI32(cursor);
@@ -106,8 +108,10 @@ internal static partial class TfBlockDeserializer
                 else ReadField(cursor, field, queue, 0, null);
             }
             if (owner <= 0 || (uint)owner != BitConverter.ToUInt32(data, start)
-                || viewId <= 0 || normal == null || !normal.All(double.IsFinite)
-                || (datumIndices.Count == 0 && sectionIndices.Count == 0)) return null;
+                || viewId <= 0 || normal == null || !normal.All(double.IsFinite)) return null;
+            if (emptyMap && normal is [0, 0, -1] && queue.Count == 0 && cursor.Pos == end)
+                return new ViewDatumExtents(viewId, normal, records, sections, EmptyPlanMap: true);
+            if (datumIndices.Count == 0 && sectionIndices.Count == 0) return null;
 
             for (int i = 0; i < queue.Count; i++)
             {

@@ -846,8 +846,11 @@ title block spans (a composed sheet keeps that paper whatever `--paper` says; th
 view at the offset the file stores for it (the viewport record also stores the reciprocal of the view scale, used when
 the view's own scale parameter is missing), each view is titled as Revit titles it: the circled viewport number, the view name, its scale and the extension line under the title, drawn from the viewport record's own label origin and length (m_labelOrigin, m_labelLength) in the annotation pen, and the sheet's own text notes
 use the saved note frame for supported horizontal notes. The top of the frame and the font ascent give the
-first baseline. The stored frame height determines the spacing of multiple lines. In rectangular model-cropped
-plans with annotation cropping off, the grid envelope is clipped at the model crop plus a fixed paper-space margin.
+first baseline. The stored frame height determines the spacing of multiple lines. When a plan stores an empty
+datum extent map, its straight grids use the shared model endpoints and the grid type's bubble visibility.
+A rectangular model crop limits those endpoints with a fixed paper-space margin independent of the
+annotation crop. For supported grids with saved per-view bubble settings and annotation cropping off,
+the same margin limits the grid envelope.
 
 An uncropped plan with the model XY axes uses the saved view origin, viewport offset and scale to place its
 geometry. Disabling the crop leaves this transform in place. This keeps a datum or model feature at the same sheet

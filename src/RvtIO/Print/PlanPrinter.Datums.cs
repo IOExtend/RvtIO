@@ -15,13 +15,15 @@ public static partial class PlanPrinter
     internal static List<PlanGrid>? CollectPlanGrids(RvtDocument document, Element view, ViewCropFrame crop, double scale)
     {
         var extents = document.RawData.DatumExtents?.GetValueOrDefault(view.Id);
-        bool defaultMechanicalExtents = extents == null && IsCoarseMechanical(view);
-        if (!crop.Right.SequenceEqual(new double[] { 1, 0, 0 }) || !crop.Up.SequenceEqual(new double[] { 0, 1, 0 })
+        bool defaultMechanicalExtents = crop.Active && extents == null && IsCoarseMechanical(view);
+        bool emptyPlanMap = extents is { EmptyPlanMap: true };
+        if (crop.Right is not [1, 0, 0] || crop.Up is not [0, 1, 0]
+            || !crop.Active && !emptyPlanMap
             || !defaultMechanicalExtents && extents is not { Normal: [0, 0, -1] })
             return null;
         var box = SheetComposer.CropContentRect(crop);
-        var hidden = defaultMechanicalExtents ? ViewPhaseVisibility.HiddenInView(document.RawData, view.Id) : null;
-        if (defaultMechanicalExtents && document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id)
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
+        if (document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id)
                 ?.Contains((int)BuiltInCategory.OST_Grids) == true)
             return [];
         var grids = new List<PlanGrid>();
@@ -32,7 +34,7 @@ public static partial class PlanPrinter
                 continue;
             double x0 = line.StartPoint[0] * FeetToMillimetres, y0 = line.StartPoint[1] * FeetToMillimetres;
             double x1 = line.EndPoint[0] * FeetToMillimetres, y1 = line.EndPoint[1] * FeetToMillimetres;
-            if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
+            if (crop.Active && !ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
                     out _, out _, out _, out _)) continue;
             var extent = extents?.Datums.GetValueOrDefault(element.Id);
             byte flags = extent?.Overrides ?? 0;
@@ -43,11 +45,15 @@ public static partial class PlanPrinter
                 || ElevationPrinter.CircleHeadRadius(document, head.SymbolId, "M_Grid Head - Circle") is not double radius)
                 return null;
 
-            // Revit applies a fixed paper-space margin in a cropped plan with annotation cropping off.
-            double margin = (view.ViewAnnotationCropActive == false || defaultMechanicalExtents ? ElevationPrinter.ModelCropDatumMarginFeetOnPaper
-                : head.EndSegmentLength.Value) * FeetToMillimetres * scale;
-            if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0 - margin, box.Y0 - margin,
-                    box.X1 + margin, box.Y1 + margin, out x0, out y0, out x1, out y1)) continue;
+            // For model extents, Revit's fixed paper margin is independent of the annotation crop.
+            if (crop.Active)
+            {
+                double margin = (emptyPlanMap || view.ViewAnnotationCropActive == false || defaultMechanicalExtents
+                    ? ElevationPrinter.ModelCropDatumMarginFeetOnPaper : head.EndSegmentLength.Value)
+                    * FeetToMillimetres * scale;
+                if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0 - margin, box.Y0 - margin,
+                        box.X1 + margin, box.Y1 + margin, out x0, out y0, out x1, out y1)) continue;
+            }
             grids.Add(new PlanGrid(element.TypeId, element.Name ?? "", radius, (x0, y0), (x1, y1),
                 BubbleVisible((flags >> 2) & 3, startBubble), BubbleVisible(flags & 3, endBubble),
                 extent?.BubbleLeader, extent?.FreeEndLeader));

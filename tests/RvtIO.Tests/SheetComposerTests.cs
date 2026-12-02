@@ -1345,16 +1345,19 @@ public class SheetComposerTests
     }
 
     [Theory]
-    [InlineData(50, 0.04, false, 4.19921875)]
-    [InlineData(75, 0.145, false, 6.298828125)]
-    [InlineData(125, 0.04, false, 10)]
-    [InlineData(50, 0.04, true, 2)]
+    [InlineData(50, 0.04, false, 4.19921875, false, true)]
+    [InlineData(75, 0.145, false, 6.298828125, false, true)]
+    [InlineData(125, 0.04, false, 10, false, true)]
+    [InlineData(50, 0.04, true, 2, false, true)]
+    [InlineData(50, 0.04, true, 4.19921875, true, true)]
+    [InlineData(75, 0.145, true, 6.298828125, true, true)]
+    [InlineData(50, 0.04, false, 10, true, false)]
     public void PlanGridEndsRespectTheModelCropAndScale(int scale, double endSegmentFeet,
-        bool annotationCrop, double addedFeet)
+        bool annotationCrop, double addedFeet, bool emptyPlanMap, bool modelCrop)
     {
         var view = View(300, "Plan", 0);
         view.ViewAnnotationCropActive = annotationCrop;
-        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -5, -5, 5, 5, true);
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -5, -5, 5, 5, modelCrop);
         var grid = new Element
         {
             Id = 400, CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 401,
@@ -1369,7 +1372,7 @@ public class SheetComposerTests
             Elements = [view, grid, symbol],
             DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
             {
-                [view.Id] = new(view.Id, [0, 0, -1], new()),
+                [view.Id] = new(view.Id, [0, 0, -1], new(), EmptyPlanMap: emptyPlanMap),
             },
             DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
             {
