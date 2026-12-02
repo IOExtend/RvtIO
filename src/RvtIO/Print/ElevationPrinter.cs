@@ -132,7 +132,7 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<List<(double X, double Y)>, (double BaseY, double Light)>? ExteriorWallTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
-        bool EngineeringHiddenLine = false);
+        bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -474,6 +474,8 @@ public static partial class ElevationPrinter
             : ViewPhaseVisibility.HiddenInView(document.RawData, planeView.Id);
         var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
+        bool engineeringHiddenLine = engineeringSection && planeView != null
+            && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
         foreach (var element in document.Elements)
         {
             if (hiddenElements?.Contains(element.Id) == true
@@ -1461,13 +1463,22 @@ public static partial class ElevationPrinter
                 minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
                 minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
             }
+        var zoneBoundaries = engineeringHiddenLine && sectionCrop is { } zoneCrop && planeView != null
+            ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneCrop, viewportScale ?? viewScale,
+                hiddenElements, hiddenCategories)
+            : null;
         if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubeEdges.Count == 0)
         {
-            if (towardViewer == null || siteSilhouettes is not { Count: > 0 }) return null;
-            foreach (var (x, y) in siteSilhouettes.SelectMany(ring => ring))
+            if (zoneBoundaries != null && sectionCrop is { } bounds)
+                (minX, minY, maxX, maxY) = bounds;
+            else
             {
-                minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-                minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                if (towardViewer == null || siteSilhouettes is not { Count: > 0 }) return null;
+                foreach (var (x, y) in siteSilhouettes.SelectMany(ring => ring))
+                {
+                    minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                    minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                }
             }
         }
         if (elevationTubeEdges.Count > 0)
@@ -2291,8 +2302,7 @@ public static partial class ElevationPrinter
                 ? CollectSectionRebar(document, H, V, D, viewPlaneDepth, farClipDepth,
                     SheetComposer.CropContentRect(barCrop), hiddenElements, hiddenCategories)
                 : null,
-            EngineeringHiddenLine: engineeringSection && planeView != null
-                && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true);
+            EngineeringHiddenLine: engineeringHiddenLine, ZoneBoundaries: zoneBoundaries);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -2326,11 +2336,6 @@ public static partial class ElevationPrinter
             && document.GetElement(material)?.SerializedMaterialTransparency is > 0
             && document.RawData.MaterialPatterns?.TryGetValue(material, out var pattern) == true
             && pattern.SurfacePatternColor == 0 && pattern.SurfacePatternId == face.ModelPattern?.PatternId;
-
-        static bool IsProjectedRectangle(List<(double X, double Y)> points) =>
-            points.Count == 4 && Math.Abs(PlanPrinter.SignedArea(points)) > 1e-6
-            && points.Zip(points.Skip(1).Append(points[0])).All(edge =>
-                Math.Abs(edge.First.X - edge.Second.X) < 1e-6 || Math.Abs(edge.First.Y - edge.Second.Y) < 1e-6);
 
         static bool RectanglesOverlap(List<(double X, double Y)> a, List<(double X, double Y)> b) =>
             Math.Min(a.Max(point => point.X), b.Max(point => point.X))
@@ -2381,6 +2386,11 @@ public static partial class ElevationPrinter
             }
         }
     }
+
+    private static bool IsProjectedRectangle(List<(double X, double Y)> points) =>
+        points.Count == 4 && Math.Abs(PlanPrinter.SignedArea(points)) > 1e-6
+        && points.Zip(points.Skip(1).Append(points[0])).All(edge =>
+            Math.Abs(edge.First.X - edge.Second.X) < 1e-6 || Math.Abs(edge.First.Y - edge.Second.Y) < 1e-6);
 
     private static bool ClipLevelToSection(GridPlaneData plane, double[] sectionOrigin, double[] horizontal,
         double left, double right, out double start, out double end)
@@ -4908,6 +4918,11 @@ public static partial class ElevationPrinter
             }
             else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
         }
+        if (content.ZoneBoundaries is { } zoneBoundaries)
+            foreach (var (x0, x1, y) in zoneBoundaries.Lines)
+                if (ClipSegment(x0, y, x1, y, clipX0, clipY0, clipX1, clipY1,
+                    out double ax, out double ay, out double bx, out double by))
+                    page.DrawLine(ToX(ax), ToY(ay), ToX(bx), ToY(by), zoneBoundaries.Pen, zoneBoundaries.Color, roundCaps: true);
         if (content.Reinforcement is { Count: > 0 } reinforcement)
             DrawSectionRebar(page, document, reinforcement, scale, ToX, ToY, (clipX0, clipY0, clipX1, clipY1));
         if (content.Insulation != null)

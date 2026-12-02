@@ -4752,6 +4752,94 @@ public class ElevationPrinterTests
         Assert.Matches(@"(?m)^1\.25 w\n0 G\n[0-9.]+ [0-9.]+ m ", page.Content);
     }
 
+    [Theory]
+    [InlineData(false, false, false, false, false, true)]
+    [InlineData(true, false, false, false, false, true)]
+    [InlineData(false, false, false, false, true, true)]
+    [InlineData(false, true, false, false, false, false)]
+    [InlineData(false, false, true, false, false, false)]
+    [InlineData(false, false, false, true, false, false)]
+    public void DrawContent_PrintsVisibleZoneAtSlabCentersAndFreeLimits(bool freeTop, bool hidden,
+        bool otherPhase, bool sideVisible, bool hideSlabs, bool visible)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 50);
+        var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 12, true);
+        view.ViewCrop = crop;
+
+        var zone = new Element { Id = 600, CategoryId = (int)BuiltInCategory.OST_HVAC_Zones, SerializedZoneIsDefault = false };
+        Add(zone, BuiltInParameter.ZONE_PHASE_ID, StorageType.ElementId, otherPhase ? 51 : 50);
+        var space = new Element
+        {
+            Id = 601, CategoryId = (int)BuiltInCategory.OST_MEPSpaces, SerializedSpaceZoneId = zone.Id,
+            SerializedSpaceBoundary = Box(1, 9, sideVisible ? 2 : 4),
+        };
+        var upperLevel = ProjectLevel(602, "Upper limit", 9);
+        Add(space, BuiltInParameter.ROOM_UPPER_LEVEL, StorageType.ElementId, upperLevel.Id);
+        Add(space, BuiltInParameter.ROOM_UPPER_OFFSET, StorageType.Double, 0d);
+        var below = Slab(610, 0, 1);
+        var document = freeTop
+            ? Document(view, zone, space, upperLevel, below)
+            : Document(view, zone, space, upperLevel, below, Slab(611, 9, 11));
+        const int boundary = (int)BuiltInCategory.OST_HVAC_Zones_Boundary;
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [700] = (boundary, -1, 1, 1, 0, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [2.5 / 864d] }, []);
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [boundary] };
+        if (hideSlabs) document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [610, 611] };
+
+        var window = SheetComposer.CropContentRect(crop);
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
+            cropWindow: window, viewportScale: 50)!;
+        if (!visible)
+        {
+            Assert.Null(content.ZoneBoundaries);
+            return;
+        }
+
+        var lines = Assert.IsType<ElevationPrinter.ZoneSectionLines>(content.ZoneBoundaries);
+        Assert.Collection(lines.Lines,
+            line => Assert.Equal((window.X0, window.X1, 0.5 * FeetToMillimetres), line),
+            line => Assert.Equal((window.X0, window.X1, (freeTop ? 9 : 10) * FeetToMillimetres), line));
+        var pdf = new PdfDocument();
+        var page = pdf.AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, 0.82, document, window, unshadedHiddenLine: true);
+        Assert.Equal(2, CountOccurrences(page.Content, "1 J\n2.5 w\n0 G\n0 0 0 RG"));
+
+        static Element Slab(int id, double bottom, double top)
+        {
+            var slab = new Element
+            {
+                Id = id, CategoryId = (int)BuiltInCategory.OST_Floors,
+                BoundingBox = [8, -5, bottom, 12, 5, top], Geometry = Box(bottom, top, 5),
+            };
+            Add(slab, BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, StorageType.Integer, 1);
+            return slab;
+        }
+
+        static GeometryData Box(double bottom, double top, double halfWidth)
+        {
+            double a = -halfWidth, b = halfWidth;
+            return new GeometryData { Faces =
+            [
+                Face([[8, a,bottom],[12, a,bottom],[12, b,bottom],[8, b,bottom]], [0, 0,-1]),
+                Face([[8, a,top],[8, b,top],[12, b,top],[12, a,top]], [0, 0,1]),
+                Face([[8, a,bottom],[8, a,top],[12, a,top],[12, a,bottom]], [0, -1, 0]),
+                Face([[8, b,bottom],[12, b,bottom],[12, b,top],[8, b,top]], [0, 1,0]),
+                Face([[8, a,bottom],[8, b,bottom],[8, b,top],[8, a,top]], [-1, 0,0]),
+                Face([[12, a,bottom],[12, a,top],[12, b,top],[12, b,bottom]], [1, 0,0]),
+            ] };
+        }
+
+        static GeoFace Face(List<double[]> vertices, double[] normal) =>
+            new() { OuterVertices = vertices, Normal = normal, PlaneSurface = true };
+    }
+
     [Fact]
     public void Collect_CroppedSectionUsesModelLevelIntersectionsAndTypeStyle()
     {

@@ -190,6 +190,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Print supported pipe elbows at their saved annotation size and restore grid heads in cropped mechanical sections.
   Use saved level extents and line styles in cropped sections and restore electrical section grids.
   Apply the engineering discipline's default halftone to background contours in Hidden Line sections.
+  Print visible HVAC zone boundaries from saved space sections and the adjacent slab mid-planes.
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
