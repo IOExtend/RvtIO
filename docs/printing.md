@@ -700,6 +700,10 @@ holds `-1, -1, 16777216, 16777216, -1` ahead of it. The shape is not proof: the 
 of another shape is missed. Of the 2022 samples tried, only the two plan views "Level 1" and "Level 2" of rst_basic
 use the pairs.
 
+When a floor of the plan's level has no decoded sketch, a single saved horizontal top face between the bottom
+clip and the cut plane supplies its projection. The floor projection pen inks its perimeter and the edges of its
+openings. Multiple upward faces in the band require a separate outline calculation.
+
 ## Composing a sheet
 
 `rvtio print project.rvt sheets.pdf --sheet A102` composes a sheet the way Revit prints it: the page is the size the
@@ -709,6 +713,10 @@ the view's own scale parameter is missing), each view is titled as Revit titles 
 use the saved note frame for supported horizontal notes. The top of the frame and the font ascent give the
 first baseline. The stored frame height determines the spacing of multiple lines. In rectangular model-cropped
 plans with annotation cropping off, the grid envelope is clipped at the model crop plus a fixed paper-space margin.
+
+An uncropped plan with the model XY axes uses the saved view origin, viewport offset and scale to place its
+geometry. Disabling the crop leaves this transform in place. This keeps a datum or model feature at the same sheet
+coordinates when the geometry included in the print changes.
 
 Measured on the Revit sample project (rac_basic_sample_project.rvt, six sheets A001 and A101 to A105): all six pages are
 841 x 594 mm (A1, the size of the "A1 metric" title block), and sheet A102 draws "Level 1" at (180, 453) mm and
@@ -1572,9 +1580,11 @@ residual is not missing geometry in most places:
   widen the extent and the grids. Of the 33 sample pages only S101 changes, and byte for byte the others stay as
   they were. S101 against the native export, recall / precision: 14.3 / 95.0 -> 20.8 / 93.5 at ink 140, 22.9 / 95.9
   -> 43.4 / 81.6 at 180, 24.7 / 96.8 -> 50.8 / 87.4 at 220; the mean of the 32 scored sheets 60.5 / 83.4 -> 60.7 / 83.3
-  at 140. Still missing on S101: the three floors of Level 1 (geometry, no sketch loops), the foundations, the
-  framing of the main house on Level 1, the dimension chains, the beam and column graphics, and the north arrow
-  of the Level 2 plan; Level 1 draws only the framing of the deck.
+  at 140. The follow-up placed the uncropped Level 1 plan from its saved view origin, then projected the three
+  slabs from their horizontal top faces. S101 moved from 20.8 / 93.5 to 22.2 / 96.3 at ink 140 and from 50.8 / 87.5
+  to 58.2 / 95.1 at ink 220. The school floor-plan sheet moved from 34.4 / 40.9 to 76.0 / 88.6 at ink 140 with
+  the same placement rule. The 32-sheet mean at ink 140 moved from 60.8 / 83.4 to 62.4 / 85.4. S101 still needs
+  the slab reinforcement, foundations, dimension chains, beam and column graphics, and Level 2 north arrow.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are

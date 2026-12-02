@@ -88,6 +88,7 @@ public static partial class PlanPrinter
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
+        internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -160,7 +161,8 @@ public static partial class PlanPrinter
         }
         foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
         foreach (var column in columns) Grow(column.Item1, column.Item2);
-        foreach (var polygon in floorLoops.Concat(openingLoops))
+        var projectedFloorOutlines = content.ProjectedFloorOutlines?.Select(MapPolygon).ToList();
+        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
         foreach (var room in rooms)
             foreach (var point in room.polygon) Grow(point.X, point.Y);
@@ -171,6 +173,7 @@ public static partial class PlanPrinter
             roomPatterns, stairLines, railLines, furnitureLines, content.RoomColors,
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
+            ProjectedFloorOutlines = projectedFloorOutlines,
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
@@ -658,10 +661,25 @@ public static partial class PlanPrinter
         // The floors of the level are drawn as their sketch loops, light under the walls, and every door or window cut
         // loop as its frame polygon, so an opening reads as a break in the wall with a jamb on each side.
         var floorLoops = new List<List<(double X, double Y)>>();
+        List<List<(double X, double Y)>>? projectedFloorOutlines = null;
         foreach (var element in document.Elements)
         {
             if (element.CategoryId != (int)BuiltInCategory.OST_Floors || IsHidden(element)) continue;
-            if (LevelOf(element) != levelId || element.SketchLoops is not { Count: > 0 } loops) continue;
+            if (LevelOf(element) != levelId) continue;
+            if (element.SketchLoops is not { Count: > 0 } loops)
+            {
+                // A single horizontal top face supplies the boundary when the sketch was not decoded.
+                if (planRange is { } range && element.Geometry is { Faces.Count: > 0 } geometry
+                    && geometry.Faces.Where(face => face is { PlaneSurface: true, ExcludedFromTopPlan: false,
+                            Normal: [_, _, >= 0.99999999], OuterVertices.Count: >= 3 }
+                        && face.OuterVertices.All(point => point[2] >= range.Bottom && point[2] <= range.Cut))
+                        .Take(2).ToArray() is [var top])
+                {
+                    AddOutline(top.OuterVertices!);
+                    foreach (var hole in top.InnerVertices ?? []) AddOutline(hole);
+                }
+                continue;
+            }
             foreach (var loop in loops)
             {
                 var points = new List<(double X, double Y)>(loop.Count);
@@ -669,6 +687,14 @@ public static partial class PlanPrinter
                     points.Add((vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres));
                 if (points.Count >= 3) floorLoops.Add(points);
             }
+        }
+
+        void AddOutline(List<double[]> loop)
+        {
+            if (loop.Count < 3) return;
+            var outline = loop.Select(InPlan).ToList();
+            foreach (var point in outline) Grow(point.X, point.Y);
+            (projectedFloorOutlines ??= []).Add(outline);
         }
         // Rooms: the floor face of a room's boundary is its footprint; it is filled light and labelled with its name
         // and area (m²), as a plan prints its rooms.
@@ -967,7 +993,7 @@ public static partial class PlanPrinter
             }
         }
 
-        if (walls.Count == 0 && columns.Count == 0 && !framingDrawn) return null;
+        if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -997,6 +1023,7 @@ public static partial class PlanPrinter
         return new PlanContent(walls, columns, grids, gaps, windowGaps, doorGaps, floorLoops, openingLoops, rooms,
             furniture, tags, minX, minY, maxX, maxY, roomPatterns, stairLines, railLines, furnitureLines, colors, furnitureFill)
         {
+            ProjectedFloorOutlines = projectedFloorOutlines,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             DetailCircles = detailCircles,
@@ -1233,6 +1260,15 @@ public static partial class PlanPrinter
 
         foreach (var floor in content.FloorLoops)
             canvas.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
+
+        if (content.ProjectedFloorOutlines is { } floorOutlines)
+        {
+            double width = document != null
+                && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Floors, false, scaleDenominator, out double pen)
+                ? pen : 0.1;
+            foreach (var outline in floorOutlines)
+                DrawClippedOutline(canvas, outline, ToX, ToY, width, (PdfColor?)null, clipRect);
+        }
 
         foreach (var room in content.Rooms)
             canvas.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,

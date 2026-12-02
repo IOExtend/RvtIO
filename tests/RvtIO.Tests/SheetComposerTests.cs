@@ -199,6 +199,22 @@ public class SheetComposerTests
     }
 
     [Fact]
+    public void Render_PlacesAnUncroppedPlanAtItsStoredOriginAndScale()
+    {
+        var view = View(400, "Level 1", 500);
+        view.ViewCrop = new(3000 / FeetToMillimetres, 2000 / FeetToMillimetres, 0,
+            [1, 0, 0], [0, 1, 0], [0, 0, -1], -10000, -10000, 10000, 10000, false);
+        var document = Document(Sheet(100, "A101", "Plans"), TitleBlockType(300), TitleBlock(301, 100, 300),
+            view, Level(500, "Level 1"), Wall(600, 500, 3000, 2000, 7000, 2000),
+            Viewport(700, 100, 400, 300, 300));
+
+        string content = Assert.Single(SheetComposer.Render(document, 100).Pages).Content;
+
+        // The wall's top edge runs from (300, 301) to (340, 301) mm on the sheet.
+        Assert.Contains("850.3937 853.2283 m 963.7795 853.2283 l", content);
+    }
+
+    [Fact]
     public void Render_RejectsAnElementThatIsNotANumberedSheet()
     {
         var document = Document(TitleBlockType(300));

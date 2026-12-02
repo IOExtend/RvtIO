@@ -180,6 +180,10 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Uncropped plans with a saved model-XY frame keep their viewport origin and scale when the printed geometry
+  changes. Plans also project a floor's saved horizontal face and openings when its sketch is unavailable. See
+  [printing](docs/printing.md) for the five-model comparison.
+- Title-block PNG decoding returns RGB samples to the sheet composer, keeping Native Core independent of PDF types.
 - Elevations and sections draw the round parts of piles and columns from the patches of their own cylinders. The reader
   now decodes those patches (and no longer places the family's symbol for them), and the print skipped every curved
   patch, so the piles vanished from rst_basic sheet S206 and from rst_advanced sheet S-1.0. The patches of a pile or a

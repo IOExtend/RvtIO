@@ -750,6 +750,48 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void CollectLevel_ProjectsFloorFaceAndOpeningWhenTheSketchIsMissing()
+    {
+        const int level = 500, view = 700;
+        var floor = Floor(800, 0);
+        var outOfRange = Floor(801, -2);
+        var hidden = Floor(802, 0);
+        var withSketch = Floor(803, 0);
+        withSketch.SketchLoops = [[[12, 0, 0], [15, 0, 0], [15, 4, 0], [12, 4, 0]]];
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), floor, outOfRange, hidden, withSketch },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, -1], [level, level, level]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [hidden.Id] },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Single(content.FloorLoops);
+        const double threeFeet = 3 * 304.8;
+        Assert.Collection(content.ProjectedFloorOutlines!,
+            outer => Assert.Equal(new[] { (0d, 0d), (3048d, 0d), (3048d, 3048d), (0d, 3048d) }, outer),
+            hole => Assert.Equal(new[] { (609.6, 609.6), (609.6, threeFeet),
+                (threeFeet, threeFeet), (threeFeet, 609.6) }, hole));
+
+        static Element Floor(int id, double z)
+        {
+            var floor = new Element
+            {
+                Id = id, CategoryId = (int)BuiltInCategory.OST_Floors,
+                Geometry = new() { Faces = [new GeoFace
+                    {
+                        PlaneSurface = true, Normal = [0, 0, 1],
+                        OuterVertices = [[0, 0, z], [10, 0, z], [10, 10, z], [0, 10, z]],
+                        InnerVertices = [[[2, 2, z], [2, 3, z], [3, 3, z], [3, 2, z]]],
+                    }] },
+            };
+            Add(floor, BuiltInParameter.LEVEL_PARAM, StorageType.ElementId, level);
+            return floor;
+        }
+    }
+
+    [Fact]
     public void CollectLevel_DrawsAFramingMemberWithinThePlanRange()
     {
         // A beam has no level parameter, so only the view range says whether a plan shows it.

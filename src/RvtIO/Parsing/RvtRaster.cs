@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using OpenMcdf;
 using RvtIO.Internal;
-using RvtIO.Pdf;
 
 namespace RvtIO.Parsing;
 
@@ -65,14 +64,13 @@ internal static class RvtRaster
         return header.Width > 0 && header.Height > 0 ? (jpeg, header) : null;
     }
 
-    internal static PdfRasterImage? FindImagePng(string path, int elementId)
+    internal static (int Width, int Height, byte[] Rgb)? FindImagePng(string path, int elementId)
     {
         var block = FindBlock(path, elementId, 0x0890);
         if (block == null) return null;
         var payload = block.AsSpan(16);
         int start = payload.IndexOf(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
-        if (start < 0 || DecodePng(payload[start..].ToArray()) is not var (width, height, rgb)) return null;
-        return new PdfRasterImage(width, height, rgb);
+        return start < 0 ? null : DecodePng(payload[start..].ToArray());
     }
 
     internal static IReadOnlyList<GRepParserV2.SheetImagePlacement> FindSheetImagePlacements(string path, int symbolId)

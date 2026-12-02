@@ -323,29 +323,39 @@ public static partial class SheetComposer
                 if (content != null)
                 {
                     double drawScale = viewScale;
-                    frameWidth = (content.MaxX - content.MinX) / drawScale;
-                    frameHeight = (content.MaxY - content.MinY) / drawScale;
-                    FitFrame(ref frameWidth, ref frameHeight, ref drawScale);
-                    frameX = centerX - frameWidth / 2;
-                    frameY = centerY - frameHeight / 2;
-                    ClampFrame(ref frameX, ref frameY, frameWidth, frameHeight);
-                    double drawOriginX = frameX, drawOriginY = frameY;
+                    double drawOriginX = 0, drawOriginY = 0;
                     // A viewport whose view decoded a crop frame draws the crop at the view's own scale, placed by
                     // the viewport offset the way Revit places it (sheet = offset + view / scale): the frame is the
                     // crop rectangle, the content origin is shifted so the crop lands on it, and the content is
-                    // clipped to it. Nothing is reduced to fit: the scale stays true. Views without a crop keep the
-                    // whole-model frame above.
+                    // clipped to it. Nothing is reduced to fit: the scale stays true.
                     RvtIO.Model.ViewCropFrame? planCrop = view?.ViewCrop is { Active: true } crop ? crop : null;
                     bool cropped = planCrop != null
                         && TryCropFrame(centerX, centerY, viewScale, planCrop, content.MinX, content.MinY,
                             out frameX, out frameY, out frameWidth, out frameHeight, out drawOriginX, out drawOriginY);
                     if (cropped)
                     {
-                        drawScale = viewScale;
                         page2.BeginClip(frameX, frameY, Math.Max(0, frameWidth), Math.Max(0, frameHeight));
                     }
                     else
                     {
+                        frameWidth = (content.MaxX - content.MinX) / drawScale;
+                        frameHeight = (content.MaxY - content.MinY) / drawScale;
+                        if (view?.ViewCrop is { Active: false, Right: [1, 0, 0], Up: [0, 1, 0] } uncropped
+                            && double.IsFinite(uncropped.OriginX) && double.IsFinite(uncropped.OriginY))
+                        {
+                            // Turning off the crop does not change the view origin or the viewport transform.
+                            frameX = centerX + (content.MinX - uncropped.OriginX * FeetToMillimetres) / drawScale;
+                            frameY = centerY + (content.MinY - uncropped.OriginY * FeetToMillimetres) / drawScale;
+                        }
+                        else
+                        {
+                            FitFrame(ref frameWidth, ref frameHeight, ref drawScale);
+                            frameX = centerX - frameWidth / 2;
+                            frameY = centerY - frameHeight / 2;
+                            ClampFrame(ref frameX, ref frameY, frameWidth, frameHeight);
+                        }
+                        drawOriginX = frameX;
+                        drawOriginY = frameY;
                         ClipFrame(frameX, frameY, frameWidth, frameHeight);
                     }
                     var planGrids = cropped && view != null && planCrop != null
@@ -1425,7 +1435,8 @@ public static partial class SheetComposer
                 if (symbol?.ImagePaperSize is not { } size || symbol.ImageHolderId is not int holder
                     || RvtRaster.FindImagePng(key.Path, holder) is not { } image) continue;
                 double width = size.Width * placement.ScaleX, height = size.Height * placement.ScaleY;
-                images.Add((image, placement.X - width / 2, placement.Y - height / 2, width, height));
+                images.Add((new PdfRasterImage(image.Width, image.Height, image.Rgb),
+                    placement.X - width / 2, placement.Y - height / 2, width, height));
             }
             return images;
         });
