@@ -85,22 +85,32 @@ public partial class RvtFileReader
             {
                 double? offset = null;
                 double[]? elbow = null;
-                // shortcut: horizontal attachments need the target's reference in its local frame.
-                if (orientation == 1 && fields.GetValueOrDefault("527:m_leader", -1) == 1
+                double[]? boxAttachment = null;
+                int relativeMode = fields.GetValueOrDefault("527:m_tagRelOffsetCondition", -1);
+                if (fields.GetValueOrDefault("527:m_leader", -1) == 1
                     && fields.GetValueOrDefault("527:m_leaderEndCondition", -1) == 0
-                    && fields.GetValueOrDefault("527:m_tagRelOffsetCondition", -1) == 2
                     && fields.GetValueOrDefault("527:m_isRelPosValid", -1) == 1
                     && fields.GetValueOrDefault("3936:m_needReconcile", -1) == 0)
                 {
-                    if (fields.GetValueOrDefault("3936:m_isStraightLeader", -1) == 1
-                        && Point3("3934:m_relHeadLocation") is { } relative)
-                        offset = relative[1];
-                    else if (fields.GetValueOrDefault("3936:m_isStraightLeader", -1) == 0)
+                    int straight = fields.GetValueOrDefault("3936:m_isStraightLeader", -1);
+                    if (relativeMode == 2)
+                    {
+                        if (straight == 1 && orientation == 1 && Point3("3934:m_relHeadLocation") is { } relative)
+                            offset = relative[1];
+                        else if (straight == 0)
+                            elbow = Point3("3936:m_elbowOffset");
+                    }
+                    else if (relativeMode == 1 && orientation == 0 && straight == 0
+                        && Point3("3934:m_relHeadLocation") is { } fromBox)
+                    {
+                        boxAttachment = [structuralHead[0] - fromBox[0], structuralHead[1] - fromBox[1],
+                            structuralHead[2] - fromBox[2]];
                         elbow = Point3("3936:m_elbowOffset");
+                    }
                 }
                 if (!structuralTags.TryGetValue(view, out var list)) structuralTags.Add(view, list = []);
                 list.Add(new((int)id, structuralTarget, structuralSymbol, structuralCategory, structuralHead,
-                    orientation == 1, offset, elbow));
+                    orientation == 1, offset, elbow, boxAttachment));
                 structuralSymbols.Add(structuralSymbol);
             }
             if (info.GraphicalColumnSchedules?.ContainsKey(view) == true)

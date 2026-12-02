@@ -1,5 +1,6 @@
 using System.Text;
 using RvtIO.BuiltIns;
+using RvtIO.Geometry;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Pdf;
@@ -63,10 +64,13 @@ public static partial class ElevationPrinter
 
             if (tag.StraightVerticalOffset is double along)
                 DrawLeader((center.X, head.Y - along * FeetToMillimetres / scale), null, textWidth);
-            else if (tag.ElbowOffset is { } offset && target.Geometry?.Faces is { Count: > 0 } faces)
+            else if (tag.ElbowOffset is { } offset)
             {
                 var bend = OnSheet([tag.Head[0] + offset[0], tag.Head[1] + offset[1], tag.Head[2] + offset[2]]);
-                if (ClosestTagOutlinePoint(faces, OnSheet, bend) is { } end)
+                var attachment = tag.BoxAttachment is { } boxCenter
+                    ? BoxTagLeaderEnd(target.BoundingBox, boxCenter, bend, crop, OnSheet, scale)
+                    : target.Geometry?.Faces is { Count: > 0 } faces ? ClosestTagOutlinePoint(faces, OnSheet, bend) : null;
+                if (attachment is { } end)
                     DrawLeader(end, bend, textWidth);
             }
             for (int i = 0; i < lines.Count; i++)
@@ -82,10 +86,12 @@ public static partial class ElevationPrinter
             void DrawLeader(Point end, Point? bend, double textWidth)
             {
                 Point turn = bend ?? end;
-                double offset = Math.CopySign(textWidth / 2 + style.LeaderGap * FeetToMillimetres, turn.Y - center.Y);
-                if (Math.Abs(turn.Y - center.Y) <= Math.Abs(offset)) return;
+                double along = tag.Vertical ? turn.Y - center.Y : turn.X - center.X;
+                double offset = Math.CopySign(textWidth / 2 + style.LeaderGap * FeetToMillimetres, along);
+                if (Math.Abs(along) <= Math.Abs(offset)) return;
+                Point start = InSymbol(offset, 0, center);
                 double pen = PlanPrinter.PlanAnnotationWidth(document, tag.CategoryId, 0.1);
-                page.DrawLine(center.X, center.Y + offset, turn.X, turn.Y, pen);
+                page.DrawLine(start.X, start.Y, turn.X, turn.Y, pen);
                 if (bend.HasValue) page.DrawLine(turn.X, turn.Y, end.X, end.Y, pen);
                 double dx = turn.X - end.X, dy = turn.Y - end.Y;
                 if (!bend.HasValue) dy = center.Y - end.Y;
@@ -99,6 +105,26 @@ public static partial class ElevationPrinter
             }
         }
         if (clipped == true) page.EndClip();
+    }
+
+    private static Point? BoxTagLeaderEnd(double[]? bounds, double[] boxCenter, Point bend,
+        ViewCropFrame crop, Func<double[], Point> project, double scale)
+    {
+        if (bounds is not { Length: 6 } || !GeometryValidation.BoundsAreValid(bounds)) return null;
+        double[] halfSize = [(bounds[3] - bounds[0]) / 2, (bounds[4] - bounds[1]) / 2, (bounds[5] - bounds[2]) / 2];
+        // This mode stores the head relative to the center of the target's bounding box.
+        for (int i = 0; i < 3; i++)
+            if (Math.Abs(boxCenter[i] - (bounds[i] + halfSize[i])) > 1e-5) return null;
+
+        Point center = project(boxCenter);
+        double dx = bend.X - center.X, dy = bend.Y - center.Y;
+        return Math.Abs(dx) > Math.Abs(dy)
+            ? (center.X + Math.CopySign(HalfExtent(crop.Right), dx), center.Y)
+            : (center.X, center.Y + Math.CopySign(HalfExtent(crop.Up), dy));
+
+        double HalfExtent(double[] axis) =>
+            (halfSize[0] * Math.Abs(axis[0]) + halfSize[1] * Math.Abs(axis[1]) + halfSize[2] * Math.Abs(axis[2]))
+            * FeetToMillimetres / scale;
     }
 
     internal static string? StructuralTagText(TfBlockDeserializer.TitleBlockLabel label, Element target, Element? type)

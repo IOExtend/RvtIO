@@ -38,6 +38,59 @@ public class ElevationPrinterTests
         Assert.Null(ElevationPrinter.StructuralTagText(label, target, null));
     }
 
+    [SkippableTheory]
+    [InlineData(10, 13, 30, 14, true)]
+    [InlineData(55, 15, 50, 14, true)]
+    [InlineData(42, 30, 40, 22, true)]
+    [InlineData(39, 1, 40, 6, true)]
+    [InlineData(42, 30, 40, 22, false)]
+    public void DrawStructuralSectionTags_AttachesHorizontalLeaderToTheSavedBox(
+        double elbowX, double elbowY, double endX, double endY, bool matchingCenter)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        const int viewId = 10, targetId = 20, typeId = 21, symbolId = 30;
+        const int tagCategory = (int)BuiltInCategory.OST_StructuralFramingTags;
+        var view = ElevationView(viewId, "Section", 100);
+        view.ViewAnnotationCropActive = false;
+        var target = new Element
+        {
+            Id = targetId, TypeId = typeId, CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            BoundingBox = [2, 30, 6, 10, 50, 22],
+        };
+        var type = new Element { Id = typeId };
+        Add(type, BuiltInParameter.ALL_MODEL_TYPE_NAME, StorageType.String, "Beam");
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.05, 1, 0x2481,
+            (int)BuiltInParameter.ALL_MODEL_TYPE_NAME, "", "");
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, target, type],
+            StructuralSectionTags = new Dictionary<int, List<RevitFileInfo.StructuralSectionTag>>
+            {
+                [viewId] = [new(40, targetId, symbolId, tagCategory, [6, 80, elbowY], false, null,
+                    [0, elbowX - 80, 0], [6, matchingCenter ? 40 : 41, 14])],
+            },
+            StructuralSectionTagStyles = new Dictionary<int, RevitFileInfo.StructuralSectionTagStyle>
+                { [symbolId] = new(label, 8, false, 0, 0, 0) },
+        });
+        var crop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], 0, 0, 100, 100, true);
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+        ElevationPrinter.DrawStructuralSectionTags(page, document, view, crop, FeetToMillimetres, 0, 0, 0, 0);
+
+        var expected = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+        if (matchingCenter)
+        {
+            double halfWidth = page.MeasureText("Beam", 8 * 25.4 / 72) / 2;
+            expected.DrawLine(80 - halfWidth, elbowY, elbowX, elbowY, 0.1);
+            expected.DrawLine(elbowX, elbowY, endX, endY, 0.1);
+            Assert.StartsWith(expected.Content, page.Content);
+        }
+        else
+        {
+            Assert.Contains("BT /F2", page.Content);
+            Assert.DoesNotContain(" l S\n", page.Content);
+        }
+    }
+
     [Theory]
     [InlineData("South", "south")]
     [InlineData("North Elevation", "north")]

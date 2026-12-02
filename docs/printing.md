@@ -383,8 +383,11 @@ the text size and alignment. Type-dependent tag outlines still need display supp
 Structural section viewports print supported centered framing, column and foundation labels.
 The label uses the saved type and family parameters, prefix, suffix, spacing, wrapping and orientation.
 Straight vertical leaders use the saved attachment offset. Elbowed vertical leaders use their stored elbow
-and the projected boundary of the target. The annotation crop omits labels that cross its boundary.
-Horizontal attachment leaders and type-dependent family outlines require separate support.
+and the projected boundary of the target. Elbowed horizontal leaders also use their stored elbow. When
+the saved head offset identifies the center of the target bounds, the leader attaches to the bounds
+face selected by the dominant view direction from that center to the elbow. The annotation crop omits
+labels that cross its boundary. Straight horizontal leaders and type-dependent family outlines require
+separate support.
 
 Bounded Coarse electrical elevations with the saved Shading with Edges display clip their model faces
 at the view plane and far bound. Architectural context uses white fills and halftone strokes while

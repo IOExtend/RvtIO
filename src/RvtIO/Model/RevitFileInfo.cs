@@ -228,7 +228,7 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, List<StructuralSectionTag>>? StructuralSectionTags { get; set; }
         internal IReadOnlyDictionary<int, StructuralSectionTagStyle>? StructuralSectionTagStyles { get; set; }
         internal sealed record StructuralSectionTag(int TagId, int TargetId, int SymbolId, int CategoryId, double[] Head,
-            bool Vertical, double? StraightVerticalOffset, double[]? ElbowOffset);
+            bool Vertical, double? StraightVerticalOffset, double[]? ElbowOffset, double[]? BoxAttachment);
         internal sealed record StructuralSectionTagStyle(Parsing.TfBlockDeserializer.TitleBlockLabel Label,
             double FontPoints, bool RegularArial, double LeaderGap, double ArrowSize, double ArrowAngle);
         internal IReadOnlyDictionary<int, List<SitePlantingTag>>? SitePlantingTags { get; set; }
