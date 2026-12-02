@@ -379,6 +379,13 @@ Cropped elevation and section viewports print horizontal, leaderless electrical 
 with a single Panel Name label. The saved three-dimensional head is projected on the view axes
 and clipped to the annotation crop. The panel supplies the name and the tag family supplies
 the text size and alignment. Type-dependent tag outlines still need display support.
+
+Structural section viewports print supported centered framing, column and foundation labels.
+The label uses the saved type and family parameters, prefix, suffix, spacing, wrapping and orientation.
+Straight vertical leaders use the saved attachment offset. Elbowed vertical leaders use their stored elbow
+and the projected boundary of the target. The annotation crop omits labels that cross its boundary.
+Horizontal attachment leaders and type-dependent family outlines require separate support.
+
 Bounded Coarse electrical elevations with the saved Shading with Edges display clip their model faces
 at the view plane and far bound. Architectural context uses white fills and halftone strokes while
 retaining its occlusion. Model edges use the weights and colors of their Object Styles.

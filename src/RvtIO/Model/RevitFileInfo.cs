@@ -225,6 +225,12 @@ namespace RvtIO.Model
         internal sealed record PlanLightingTag(int ElementId, int SymbolId, double X, double Y);
         internal IReadOnlyDictionary<int, List<ElectricalEquipmentTag>>? ElectricalEquipmentTags { get; set; }
         internal sealed record ElectricalEquipmentTag(int ElementId, int SymbolId, double X, double Y, double Z);
+        internal IReadOnlyDictionary<int, List<StructuralSectionTag>>? StructuralSectionTags { get; set; }
+        internal IReadOnlyDictionary<int, StructuralSectionTagStyle>? StructuralSectionTagStyles { get; set; }
+        internal sealed record StructuralSectionTag(int TagId, int TargetId, int SymbolId, int CategoryId, double[] Head,
+            bool Vertical, double? StraightVerticalOffset, double[]? ElbowOffset);
+        internal sealed record StructuralSectionTagStyle(Parsing.TfBlockDeserializer.TitleBlockLabel Label,
+            double FontPoints, bool RegularArial, double LeaderGap, double ArrowSize, double ArrowAngle);
         internal IReadOnlyDictionary<int, List<SitePlantingTag>>? SitePlantingTags { get; set; }
         internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? SitePropertyTags { get; set; }
         internal IReadOnlyDictionary<int, IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>?

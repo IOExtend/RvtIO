@@ -4542,9 +4542,13 @@ internal static partial class TfBlockDeserializer
     /// direction and the parameter it prints (a BuiltInParameter id) with its prefix, suffix and sample text.</summary>
     internal sealed record TitleBlockLabel(double Ox, double Oy, double Oz, double Hx, double Hy, double Bx, double By,
         double Height, double Width, int AttrId, int Flags, int ParamId, string Prefix, string Suffix,
-        UnitFormatOption? SingleParameterFormat = null, bool Wrap = false);
+        UnitFormatOption? SingleParameterFormat = null, bool Wrap = false)
+    {
+        internal IReadOnlyList<TagLabelParameter>? Parameters { get; init; }
+    }
 
-    private sealed record TagLabelParameter(int ParamId, string Prefix, string Suffix, UnitFormatOption? Format);
+    internal sealed record TagLabelParameter(int ParamId, string Prefix, string Suffix, UnitFormatOption? Format,
+        int LeadingSpaces, bool LeadingLineBreak, bool SecondarySource);
 
     /// <summary>A schedule instance placed on a sheet: the DBViewSchedule it shows and its top-left origin in
     /// sheet feet.</summary>
@@ -5858,7 +5862,8 @@ internal static partial class TfBlockDeserializer
                 if (paramId == 0) continue;
                 labels.Add(new TitleBlockLabel(raw.Ox, raw.Oy, raw.Oz, raw.Hx, raw.Hy, raw.Bx, raw.By,
                     raw.Height, raw.Width, raw.AttrId, raw.Flags, paramId, prefix, suffix,
-                    raw.Params.Count == 1 ? raw.Params[0].Format : null, raw.Wrap));
+                    raw.Params.Count == 1 ? raw.Params[0].Format : null, raw.Wrap)
+                    { Parameters = raw.Params.Count > 1 ? raw.Params : null });
             }
             failure = $"ok glines={geoms.Count} kept={lines.Count} texts={texts.Count} labels={labels.Count} queue={queue.Count}";
             return true;
@@ -6113,9 +6118,10 @@ internal static partial class TfBlockDeserializer
         failure = "ok";
         var paramFields = SerializationFields(3929);
         if (paramFields == null) { failure = "no-schema-3929"; return false; }
-        int paramId = 0;
+        int paramId = 0, leadingSpaces = 0;
         string prefix = "", suffix = "";
         int formatStart = -1, formatEnd = -1;
+        bool leadingLineBreak = false, secondarySource = false;
         bool idRead = false, preRead = false, samRead = false, sufRead = false;
         foreach (var field in paramFields)
         {
@@ -6142,6 +6148,18 @@ internal static partial class TfBlockDeserializer
                 ReadField(cur, field, queue, 1, null);
                 formatEnd = cur.Pos;
             }
+            else if (field is { Declaring: 3929, Name: "m_leadingSpaces", Type: 4, Mods: 0 })
+                leadingSpaces = ReadI32(cur);
+            else if (field is { Declaring: 3929, Name: "m_bLeadingLineBreak", Type: 1, Mods: 0 })
+            {
+                if (!cur.Take(1)) throw Fail;
+                leadingLineBreak = cur.D[cur.Pos - 1] == 1;
+            }
+            else if (field is { Declaring: 3929, Name: "m_bIsParamFromSecondarySource", Type: 1, Mods: 0 })
+            {
+                if (!cur.Take(1)) throw Fail;
+                secondarySource = cur.D[cur.Pos - 1] == 1;
+            }
             else ReadField(cur, field, queue, 1, null);
         }
         if (!idRead || !preRead || !samRead || !sufRead) { failure = "missing-param"; return false; }
@@ -6153,7 +6171,7 @@ internal static partial class TfBlockDeserializer
             format = ReadUnitFormatOption(cur.D, ref formatStart, formatEnd, "");
             if (formatStart != formatEnd) format = null;
         }
-        param = new(paramId, prefix, suffix, format);
+        param = new(paramId, prefix, suffix, format, leadingSpaces, leadingLineBreak, secondarySource);
         return true;
     }
 
@@ -7991,11 +8009,10 @@ internal static partial class TfBlockDeserializer
                 if (capture != null) capture.SiteContours = contours;
                 return true;
             }
-            case (3936, "m_elbowOffset" or "m_endOffset") when c.RootClassId == 527
+            case (3936, "m_elbowOffset" or "m_endOffset") or (3934, "m_relHeadLocation") when c.RootClassId == 527
                 && f is { Type: 14, Mods: 0, Ref: 171 } && capture != null:
-                capture.DoubleFields[$"3936:{f.Name}@0"] = ReadF64(c);
-                capture.DoubleFields[$"3936:{f.Name}@1"] = ReadF64(c);
-                ReadF64(c);
+                for (int axis = 0; axis < 3; axis++)
+                    capture.DoubleFields[$"{f.Declaring}:{f.Name}@{axis}"] = ReadF64(c);
                 return true;
             case (3935, "m_taggedId") when c.RootClassId == 527 && f is { Type: 14, Mods: 0, Ref: 180 }
                 && capture != null:

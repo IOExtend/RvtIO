@@ -21,6 +21,12 @@ public partial class RvtFileReader
         var equipmentSymbols = new HashSet<int>();
         var equipmentTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipmentTags)
             .Select(e => e.Id).ToHashSet();
+        var structuralTags = new Dictionary<int, List<RevitFileInfo.StructuralSectionTag>>();
+        var structuralSymbols = new HashSet<int>();
+        var structuralTagCategories = info.Elements.Where(e => e.CategoryId is
+            (int)BuiltInCategory.OST_StructuralColumnTags or (int)BuiltInCategory.OST_StructuralFramingTags
+            or (int)BuiltInCategory.OST_StructuralFoundationTags).ToDictionary(e => e.Id, e => e.CategoryId!.Value);
+        var sections = info.Elements.Where(e => e.RootClassName == "DBViewSection").Select(e => e.Id).ToHashSet();
         var plantingTags = new Dictionary<int, List<RevitFileInfo.SitePlantingTag>>();
         var plantingSymbols = new HashSet<int>();
         var propertyTags = new Dictionary<int, List<RevitFileInfo.PlanOpeningTag>>();
@@ -68,6 +74,35 @@ public partial class RvtFileReader
                 || ViewPhaseVisibility.Hides(info, view, (int)id)) continue;
 
             int orientation = fields.GetValueOrDefault("3934:m_orientation", -1);
+            if (structuralTagCategories.TryGetValue((int)id, out int structuralCategory)
+                && sections.Contains(view) && orientation is 0 or 1
+                && fields.GetValueOrDefault("3934:m_isSpatialElementTag", -1) == 0
+                && fields.GetValueOrDefault("527:singleTaggedElement") == 1
+                && fields.GetValueOrDefault("3935:linkedElementId") == -1
+                && fields.GetValueOrDefault("3935:elementOrLinkId") is > 0 and int structuralTarget
+                && fields.GetValueOrDefault("527:m_symbolId") is > 0 and int structuralSymbol
+                && Point3("3934:m_headLocation") is { } structuralHead)
+            {
+                double? offset = null;
+                double[]? elbow = null;
+                // shortcut: horizontal attachments need the target's reference in its local frame.
+                if (orientation == 1 && fields.GetValueOrDefault("527:m_leader", -1) == 1
+                    && fields.GetValueOrDefault("527:m_leaderEndCondition", -1) == 0
+                    && fields.GetValueOrDefault("527:m_tagRelOffsetCondition", -1) == 2
+                    && fields.GetValueOrDefault("527:m_isRelPosValid", -1) == 1
+                    && fields.GetValueOrDefault("3936:m_needReconcile", -1) == 0)
+                {
+                    if (fields.GetValueOrDefault("3936:m_isStraightLeader", -1) == 1
+                        && Point3("3934:m_relHeadLocation") is { } relative)
+                        offset = relative[1];
+                    else if (fields.GetValueOrDefault("3936:m_isStraightLeader", -1) == 0)
+                        elbow = Point3("3936:m_elbowOffset");
+                }
+                if (!structuralTags.TryGetValue(view, out var list)) structuralTags.Add(view, list = []);
+                list.Add(new((int)id, structuralTarget, structuralSymbol, structuralCategory, structuralHead,
+                    orientation == 1, offset, elbow));
+                structuralSymbols.Add(structuralSymbol);
+            }
             if (info.GraphicalColumnSchedules?.ContainsKey(view) == true)
             {
                 double z = values.GetValueOrDefault("3934:m_headLocation@2", double.NaN);
@@ -155,6 +190,10 @@ public partial class RvtFileReader
                 double y = values.GetValueOrDefault(key + "@1", double.NaN);
                 return Math.Abs(x) < 1_000_000 && Math.Abs(y) < 1_000_000 ? (x, y) : null;
             }
+
+            double[]? Point3(string key) => Point(key) is { } p
+                && values.GetValueOrDefault(key + "@2", double.NaN) is > -1_000_000 and < 1_000_000 and var z
+                ? [p.X, p.Y, z] : null;
         }
         info.ViewportTitles = viewportTitles;
         var outlineInstances = info.Elements.Where(element => element.OwnerViewId is > 0 && !element.IsDiscovered
@@ -165,11 +204,11 @@ public partial class RvtFileReader
             .ToList();
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
             && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0
-            && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0)
+            && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0 && structuralSymbols.Count == 0)
             return;
 
         var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
-            .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols);
+            .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols).Union(structuralSymbols);
         var contentKeys = new Dictionary<int, string>();
         foreach (int symbol in annotationSymbols)
         {
@@ -187,6 +226,7 @@ public partial class RvtFileReader
         var titleStyles = new Dictionary<int, RevitFileInfo.ViewportTitleStyle>();
         var propertyStyles = new Dictionary<int, IReadOnlyList<(TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>();
         var columnStyles = new Dictionary<int, (TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>();
+        var structuralStyles = new Dictionary<int, RevitFileInfo.StructuralSectionTagStyle>();
         foreach (int symbol in annotationSymbols)
         {
             if (!state.TitleBlockLabels.TryGetValue((uint)symbol, out var symbolLabels)
@@ -199,6 +239,15 @@ public partial class RvtFileReader
                     return (Label: label, text.FontPoints, text.Wrap);
                 })
                 .ToList();
+            if (structuralSymbols.Contains(symbol))
+            {
+                if (graphics is { HasFill: false } && labels.Count == 1
+                    && styled is [{ FontPoints: > 0 } entry]
+                    && (entry.Label.Flags & 0xf80) == 0x480
+                    && entry.Label.Height is > 0 and < 1 && entry.Label.Width is > 0 and < 1
+                    && ReadStructuralTagStyle(state, symbol, entry.Label, entry.FontPoints) is { } structural)
+                    structuralStyles.Add(symbol, structural);
+            }
             if (columnSymbols.Contains(symbol))
             {
                 if (graphics is { UnresolvedCurves: false, HasFill: false, Lines.Count: 0, Arcs.Count: 0 }
@@ -249,7 +298,7 @@ public partial class RvtFileReader
                     propertyStyles[symbol] = styled.Select(entry => (entry.Label, entry.FontPoints)).ToList();
                 continue;
             }
-            if (styled.Count == 0) continue;
+            if (styled.Count == 0 || structuralSymbols.Contains(symbol) && !symbols.Contains(symbol)) continue;
             // A cached planar symbol bound confirms that the family's four lines are enabled on this type.
             var lines = graphics is { Lines.Count: 4 } && elements.GetValueOrDefault(symbol)?.BoundingBox is { Length: 6 } box
                 && FrameMatchesBounds(graphics.Lines, box) ? graphics.Lines : [];
@@ -258,6 +307,8 @@ public partial class RvtFileReader
         info.PlanRoomTags = tags;
         info.GraphicalColumnTags = columnTags;
         info.GraphicalColumnTagStyles = columnStyles;
+        info.StructuralSectionTags = structuralTags;
+        info.StructuralSectionTagStyles = structuralStyles;
         info.PlanRoomTagStyles = styles;
         info.PlanOpeningTags = openings;
         info.PlanLightingTags = lightingTags;
@@ -286,6 +337,32 @@ public partial class RvtFileReader
             list.Add(new(computed.Transform, graphics.Lines, graphics.Arcs));
         }
         info.PlanOutlineAnnotations = outlines;
+    }
+
+    private static RevitFileInfo.StructuralSectionTagStyle? ReadStructuralTagStyle(ParsingState state, int id,
+        TfBlockDeserializer.TitleBlockLabel label, double points)
+    {
+        if (!state.NativeParams.TryGetValue((uint)label.AttrId, out var attributes)
+            || attributes.Fields.GetValueOrDefault("625:m_bBold") != 0
+            || attributes.Fields.GetValueOrDefault("625:m_bItalic") != 0
+            || attributes.Fields.GetValueOrDefault("625:m_bUnderline") != 0
+            || attributes.Fields.GetValueOrDefault("625:m_background", -1) != 1) return null;
+        int fontId = attributes.Fields.GetValueOrDefault("625:m_fontId");
+        bool arial = fontId > 0 && state.NativeParams.TryGetValue((uint)fontId, out var font)
+            && string.Equals(font.StringFields.GetValueOrDefault("1923:m_name"), "Arial", StringComparison.OrdinalIgnoreCase);
+        double gap = attributes.DoubleFields.GetValueOrDefault("3931:m_leaderOffsetSheet");
+        int arrow = state.NativeParams.GetValueOrDefault((uint)id)?.ElementIds
+            .FirstOrDefault(p => p.ParamId == (int)BuiltInParameter.LEADER_ARROWHEAD).Value ?? -1;
+        double size = 0, angle = 0;
+        if (arrow > 0 && state.NativeParams.GetValueOrDefault((uint)arrow) is { } tick
+            && tick.Fields.GetValueOrDefault("2295:m_tickType") == 8
+            && tick.Fields.GetValueOrDefault("2295:m_arrowFilled") == 1)
+        {
+            size = tick.Doubles.FirstOrDefault(p => p.ParamId == (int)BuiltInParameter.ARROW_SIZE).Value;
+            angle = tick.Doubles.FirstOrDefault(p => p.ParamId == (int)BuiltInParameter.LEADER_ARROW_WIDTH).Value;
+        }
+        return new(label, points, arial, gap is >= 0 and < 1 ? gap : 0,
+            size is > 0 and < 1 ? size : 0, angle is > 0 and < Math.PI ? angle : 0);
     }
 
     private sealed class TagFamilyGraphics

@@ -18,6 +18,27 @@ public class ElevationPrinterTests
         element.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
 
     [Theory]
+    [InlineData(false, "Member Beam (Family)")]
+    [InlineData(true, "Member\n Beam (Family)")]
+    public void StructuralTagText_UsesTheSavedParameterOrderAndSeparators(bool lineBreak, string expected)
+    {
+        var target = new Element { FamilyName = "Beam" };
+        var type = new Element();
+        Add(type, BuiltInParameter.ALL_MODEL_TYPE_NAME, StorageType.String, "Member");
+        int typeName = (int)BuiltInParameter.ALL_MODEL_TYPE_NAME;
+        int familyName = (int)BuiltInParameter.ALL_MODEL_FAMILY_NAME;
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.05, 1, 0x2481,
+            typeName, "", "")
+        {
+            Parameters = [new(typeName, "", "", null, 1, false, false),
+                new(familyName, "", " (Family)", null, 1, lineBreak, false)],
+        };
+
+        Assert.Equal(expected, ElevationPrinter.StructuralTagText(label, target, type));
+        Assert.Null(ElevationPrinter.StructuralTagText(label, target, null));
+    }
+
+    [Theory]
     [InlineData("South", "south")]
     [InlineData("North Elevation", "north")]
     [InlineData("East", "east")]

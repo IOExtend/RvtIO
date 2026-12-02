@@ -18,8 +18,11 @@ internal static class WindowsArialLayout
     internal static double SnapWidth(double width) => Math.Round(width / MillimetresPerPixel) * MillimetresPerPixel;
 
     internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent)
+        => TryMeasureAtSize(text, sizeMm, out width, out ascent, out _);
+
+    internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent, out double height)
     {
-        width = ascent = 0;
+        width = ascent = height = 0;
         double pixels = Math.Round(sizeMm / MillimetresPerPixel);
         if (!OperatingSystem.IsWindows() || !(pixels is > 0 and <= int.MaxValue)) return false;
         nint dc = CreateCompatibleDC(0);
@@ -38,6 +41,7 @@ internal static class WindowsArialLayout
                 return false;
             width = size.Width * MillimetresPerPixel;
             ascent = metrics.Ascent * MillimetresPerPixel;
+            height = metrics.Height * MillimetresPerPixel;
             return width > 0 && ascent > 0;
         }
         finally
@@ -58,6 +62,8 @@ internal static class WindowsArialLayout
     [StructLayout(LayoutKind.Explicit, Size = 60)]
     private struct TextMetrics
     {
+        [FieldOffset(0)]
+        public int Height;
         [FieldOffset(4)]
         public int Ascent;
     }
