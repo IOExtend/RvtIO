@@ -11,6 +11,7 @@ internal interface IPlanCanvas
 {
     bool CanDrawText { get; }
     void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres = 0.25, double gray = 0);
+    void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres, PdfColor color);
     void DrawArc(double centerX, double centerY, double radius, double startDegrees, double endDegrees,
         double widthMillimetres = 0.25, double gray = 0);
     void DrawRectangle(double x, double y, double width, double height, double widthMillimetres = 0.25,
@@ -33,6 +34,9 @@ internal sealed class PdfPlanCanvas(PdfPage page) : IPlanCanvas
 
     public void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres = 0.25, double gray = 0) =>
         page.DrawLine(x1, y1, x2, y2, widthMillimetres, gray);
+
+    public void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres, PdfColor color) =>
+        page.DrawLine(x1, y1, x2, y2, widthMillimetres, color);
 
     public void DrawArc(double centerX, double centerY, double radius, double startDegrees, double endDegrees,
         double widthMillimetres = 0.25, double gray = 0) =>
@@ -147,7 +151,10 @@ internal sealed class SvgPlanCanvas : IPlanCanvas, IDisposable
         _xml.WriteEndElement();
     }
 
-    public void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres = 0.25, double gray = 0)
+    public void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres = 0.25, double gray = 0) =>
+        DrawLine(x1, y1, x2, y2, widthMillimetres, new PdfColor(gray, gray, gray));
+
+    public void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres, PdfColor color)
     {
         if (widthMillimetres < 0) return;
         _xml.WriteStartElement("line", SvgNs);
@@ -155,7 +162,7 @@ internal sealed class SvgPlanCanvas : IPlanCanvas, IDisposable
         _xml.WriteAttributeString("y1", Num(SvgY(y1)));
         _xml.WriteAttributeString("x2", Num(SvgX(x2)));
         _xml.WriteAttributeString("y2", Num(SvgY(y2)));
-        _xml.WriteAttributeString("stroke", GrayHex(gray));
+        _xml.WriteAttributeString("stroke", ColorHex(color));
         _xml.WriteAttributeString("stroke-width", Num(widthMillimetres));
         _xml.WriteAttributeString("stroke-linecap", "butt");
         _xml.WriteEndElement();

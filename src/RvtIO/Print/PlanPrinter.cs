@@ -1211,9 +1211,10 @@ public static partial class PlanPrinter
     /// filled and stroked at once, as before.</summary>
     private static void DrawClippedOutline(IPlanCanvas canvas, List<(double X, double Y)> polygon,
         Func<double, double> toX, Func<double, double> toY,
-        double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect, bool closed = true)
+        double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect,
+        bool closed = true, PdfColor? ink = null)
     {
-        if (clipRect is not { } clip)
+        if (clipRect == null && ink == null)
         {
             canvas.DrawPolyline(polygon.Select(point => (toX(point.X), toY(point.Y))).ToList(),
                 widthMillimetres, closed, fill);
@@ -1221,18 +1222,21 @@ public static partial class PlanPrinter
         }
         if (closed)
         {
-            var clipped = ElevationPrinter.ClipToWindow(polygon, clip.X0, clip.X1, clip.Y0, clip.Y1);
+            var clipped = clipRect is { } clip
+                ? ElevationPrinter.ClipToWindow(polygon, clip.X0, clip.X1, clip.Y0, clip.Y1) : polygon;
             if (clipped.Count >= 3)
                 canvas.DrawPolyline(clipped.Select(point => (toX(point.X), toY(point.Y))).ToList(), 0, true, fill);
         }
         int segments = closed ? polygon.Count : polygon.Count - 1;
         for (int i = 0; i < segments; i++)
         {
-            var a = polygon[i];
-            var b = polygon[(i + 1) % polygon.Count];
-            if (ElevationPrinter.ClipSegment(a.X, a.Y, b.X, b.Y, clip.X0, clip.Y0, clip.X1, clip.Y1,
-                out double cx0, out double cy0, out double cx1, out double cy1))
-                canvas.DrawLine(toX(cx0), toY(cy0), toX(cx1), toY(cy1), widthMillimetres);
+            var (x0, y0) = polygon[i];
+            var (x1, y1) = polygon[(i + 1) % polygon.Count];
+            if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+            if (ink is PdfColor color)
+                canvas.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), widthMillimetres, color);
+            else canvas.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), widthMillimetres);
         }
     }
 
@@ -1377,8 +1381,13 @@ public static partial class PlanPrinter
 
         var wallById = new Dictionary<int, (int Id, double X1, double Y1, double X2, double Y2, double Width)>();
         foreach (var wall in content.Walls) wallById[wall.Id] = wall;
-        double wallShade = planViewId is int viewId && document?.RawData.UnshadedHiddenLineViews?.Contains(viewId) == true
-            ? 1 : 0.72;
+        bool hiddenLine = planViewId is int viewId && document?.RawData.UnshadedHiddenLineViews?.Contains(viewId) == true;
+        var planView = planViewId is int id ? document?.GetElement(id) : null;
+        bool engineeringHiddenLine = hiddenLine && planView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
+        const int wallsCategory = (int)BuiltInCategory.OST_Walls;
+        PdfColor? cutWallInk = ContextInk(wallsCategory, true);
+        PdfColor? projectedWallInk = ContextInk(wallsCategory, false);
+        double wallShade = hiddenLine ? 1 : 0.72;
         var wallFill = new PdfColor(wallShade, wallShade, wallShade);
         var wallCuts = wallShade == 1 && document != null && planViewId is int cutView
             ? CollectWallCuts(document, cutView, content) : [];
@@ -1391,7 +1400,7 @@ public static partial class PlanPrinter
             if (wallCuts.ContainsKey(wall.Id)) continue;
             if (content.ProjectedWallTops?.TryGetValue(wall.Id, out var top) == true)
             {
-                DrawClippedOutline(canvas, top, ToX, ToY, wallProjectionLine, wallFill, clipRect);
+                DrawClippedOutline(canvas, top, ToX, ToY, wallProjectionLine, wallFill, clipRect, ink: projectedWallInk);
                 continue;
             }
             double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
@@ -1408,10 +1417,10 @@ public static partial class PlanPrinter
                 [
                     (ax + nx, ay + ny), (bx + nx, by + ny),
                     (bx - nx, by - ny), (ax - nx, ay - ny),
-                ], ToX, ToY, wallLine, wallFill, clipRect);
+                ], ToX, ToY, wallLine, wallFill, clipRect, ink: cutWallInk);
             }
         }
-        if (page != null) DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect);
+        if (page != null) DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect, cutWallInk);
         if (content.WireframeWalls is { Count: > 0 } wireframeWalls)
             DrawWireframeWalls(canvas, document, wireframeWalls, scaleDenominator, ToX, ToY, clipRect);
         if (content.Foundations is { Count: > 0 } foundations)
@@ -1443,8 +1452,9 @@ public static partial class PlanPrinter
             {
                 double width = PenWidths.TryGetWidth(document, style.Key.CategoryId, style.Key.IsCut,
                     scaleDenominator, out double savedWidth) ? savedWidth : wallLine;
+                var ink = ContextInk(style.Key.CategoryId, style.Key.IsCut);
                 foreach (var profile in style)
-                    DrawClippedOutline(canvas, profile.Ring, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect);
+                    DrawClippedOutline(canvas, profile.Ring, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect, ink: ink);
             }
         }
 
@@ -1489,18 +1499,7 @@ public static partial class PlanPrinter
 
         // A stair of the level, as the tread courses its horizontal faces outline in plan; both plans of a flight
         // draw it (base level going up, top level arriving), as the reference does.
-        foreach (var line in content.StairLines ?? [])
-        {
-            if (clipRect is { } stairClip)
-            {
-                if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
-                    stairClip.X0, stairClip.Y0, stairClip.X1, stairClip.Y1,
-                    out double sx0, out double sy0, out double sx1, out double sy1)) continue;
-                canvas.DrawLine(ToX(sx0), ToY(sy0), ToX(sx1), ToY(sy1), furnitureLine, 0.35);
-            }
-            else
-                canvas.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.35);
-        }
+        DrawContextLines(content.StairLines, (int)BuiltInCategory.OST_Stairs, 0.35);
         foreach (var line in content.FurnitureLines ?? [])
         {
             if (clipRect is { } silhouetteClip)
@@ -1519,12 +1518,14 @@ public static partial class PlanPrinter
             {
                 double width = document != null && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_GenericModel,
                     group.Key, scaleDenominator, out double savedWidth) ? savedWidth : furnitureLine;
+                var ink = ContextInk((int)BuiltInCategory.OST_GenericModel, group.Key);
                 foreach (var line in group)
                 {
                     var (x0, y0, x1, y1, _) = line;
                     if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
                         clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
-                    canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
+                    if (ink is PdfColor color) canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width, color);
+                    else canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
                 }
             }
         }
@@ -1543,18 +1544,7 @@ public static partial class PlanPrinter
             if (clipRect != null) page?.EndClip();
         }
 
-        foreach (var line in content.RailLines ?? [])
-        {
-            if (clipRect is { } railClip)
-            {
-                if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
-                    railClip.X0, railClip.Y0, railClip.X1, railClip.Y1,
-                    out double rx0, out double ry0, out double rx1, out double ry1)) continue;
-                canvas.DrawLine(ToX(rx0), ToY(ry0), ToX(rx1), ToY(ry1), furnitureLine, 0.3);
-            }
-            else
-                canvas.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.3);
-        }
+        DrawContextLines(content.RailLines, (int)BuiltInCategory.OST_StairsRailing, 0.3);
 
         // A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the
         // wall and on the side of the building the door opens into.
@@ -1631,6 +1621,31 @@ public static partial class PlanPrinter
 
         if (sectionMarks is { Count: > 0 })
             DrawSectionMarks(canvas, content, scale, originX, originY, sectionMarks, frame, document, planViewId);
+
+        void DrawContextLines(List<(double X1, double Y1, double X2, double Y2)>? lines, int category,
+            double defaultGray)
+        {
+            if (lines is not { Count: > 0 }) return;
+            var ink = ContextInk(category, false);
+            double pen = engineeringHiddenLine && document != null
+                && PenWidths.TryGetWidth(document, category, false, scaleDenominator, out double width) ? width : furnitureLine;
+            foreach (var (ax, ay, bx, by) in lines)
+            {
+                double x0 = ax, y0 = ay, x1 = bx, y1 = by;
+                if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                    clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+                if (ink is PdfColor color) canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), pen, color);
+                else canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), pen, defaultGray);
+            }
+        }
+
+        PdfColor? ContextInk(int category, bool cut)
+        {
+            if (!engineeringHiddenLine || document == null) return null;
+            if (!PenWidths.TryGetStyle(document, category, cut, out _, out int rgb) && cut)
+                PenWidths.TryGetStyle(document, category, false, out _, out rgb);
+            return ElevationPrinter.EngineeringHalftone(rgb);
+        }
     }
 
     /// <summary>Draws the plan of a level as one page of the document.</summary>

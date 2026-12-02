@@ -4910,11 +4910,7 @@ public static partial class ElevationPrinter
                     && document.RawData.PenWidthTable is { } pens
                     && PenWidths.TryPenWidth(pens, pen, penScale, out double savedWidth))
                     width = savedWidth;
-                // The engineering graphics override uses Revit's default PDF halftone.
-                // Blend the original stroke with white.
-                var color = new PdfColor(ContextChannel(rgb & 255), ContextChannel((rgb >> 8) & 255),
-                    ContextChannel((rgb >> 16) & 255));
-                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, color);
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, EngineeringHalftone(rgb));
             }
             else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
         }
@@ -4947,13 +4943,19 @@ public static partial class ElevationPrinter
                     page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), 0.35);
             }
 
-        static double ContextChannel(int channel) => (2 + channel / 255d) / 3;
-
         double CutPen(CollectedEdge edge) => document != null
             && PenWidths.TryGetWidth(document, edge.CategoryId, true, penScale, out double width) ? width : faceLine;
 
         IEnumerable<CollectedEdge> Unmasked(List<CollectedEdge> edges) =>
             masks == null ? edges : VisibleTerrainEdges(edges, masks, []);
+    }
+
+    internal static PdfColor EngineeringHalftone(int rgb)
+    {
+        // The default Revit PDF halftone retains one third of the model stroke color.
+        return new(Fade(rgb & 255), Fade((rgb >> 8) & 255), Fade((rgb >> 16) & 255));
+
+        static double Fade(int channel) => (2 + channel / 255d) / 3;
     }
 
     private static void DrawFallbackDatums(PdfPage page, ElevationContent content, double scale, double originX,

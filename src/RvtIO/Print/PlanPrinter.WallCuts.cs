@@ -126,7 +126,7 @@ public static partial class PlanPrinter
 
     private static void DrawWallCuts(PdfPage page, Dictionary<int, (int TypeId, List<List<(double X, double Y)>> Rings)> cuts,
         Func<double, double> toX, Func<double, double> toY, double width,
-        (double X0, double Y0, double X1, double Y1)? clip)
+        (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink)
     {
         foreach (var ring in cuts.Values.SelectMany(cut => cut.Rings))
         {
@@ -144,7 +144,8 @@ public static partial class PlanPrinter
                 double x0 = edge.X1, y0 = edge.Y1, x1 = edge.X2, y1 = edge.Y2;
                 if (clip is { } frame && !ElevationPrinter.ClipSegment(x0, y0, x1, y1, frame.X0, frame.Y0,
                     frame.X1, frame.Y1, out x0, out y0, out x1, out y1)) continue;
-                page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), width);
+                if (ink is PdfColor color) page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), width, color);
+                else page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), width);
             }
         }
     }

@@ -132,6 +132,10 @@ Hidden Line mechanical and electrical sections print the supported architectural
 outlines in the default Revit PDF halftone. Walls, floors, structural columns and curtain system
 panels and mullions keep their category pens and use the original stroke color blended with white.
 
+The same halftone applies to wall outlines, curtain profiles, stairs, railings and generic model
+strokes in Hidden Line mechanical and electrical plans. Lighting fixture and wiring glyphs retain
+their saved strokes.
+
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space
 body. A bounding floor supplies its mid-plane, and a free boundary follows the authored space limit.

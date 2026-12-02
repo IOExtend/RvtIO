@@ -58,6 +58,48 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(4, true, true)]
+    [InlineData(8, true, true)]
+    [InlineData(8, false, false)]
+    [InlineData(1, true, false)]
+    public void DrawContent_FadesEngineeringPlanContextAndKeepsFixturesBlack(int discipline, bool hiddenLine, bool faded)
+    {
+        const int viewId = 30;
+        const int walls = (int)BuiltInCategory.OST_Walls;
+        const int mullions = (int)BuiltInCategory.OST_CurtainWallMullions;
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE, "Discipline",
+            StorageType.Integer, discipline));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            UnshadedHiddenLineViews = hiddenLine ? new HashSet<int> { viewId } : null,
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [80] = (walls, -1, 2, 1, 255, -3000010),
+                [81] = (walls, -1, 1, 1, 0xff0000, -3000010),
+                [82] = (mullions, -1, 1, 1, 0, -3000010),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [1.2 / 864] }, []),
+        });
+        var content = new PlanPrinter.PlanContent([(1, 0, 0, 4000, 0, 200), (2, 0, 1000, 4000, 1000, 200)],
+            [], [], [], [], [], [], [], [], [], [], 0, 0, 4000, 3000)
+        {
+            ProjectedWallTops = new() { [2] = [(0, 900), (4000, 900), (4000, 1100), (0, 1100)] },
+            CurtainProfiles = [(mullions, false, [(0, 2000), (4000, 2000), (4000, 2100), (0, 2100)])],
+            FixtureLines = [(0, 3000, 4000, 3000, 0)],
+        };
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            clipRect: (500, -200, 3500, 3050), drawFallbackDimensions: false);
+
+        Assert.Equal(faded, page.Content.Contains("1.2 w\n0 G\n1 0.6667 0.6667 RG", StringComparison.Ordinal));
+        Assert.Equal(faded, page.Content.Contains("1.2 w\n0 G\n0.6667 0.6667 1 RG", StringComparison.Ordinal));
+        Assert.Equal(faded, page.Content.Contains("1.2 w\n0 G\n0.6667 0.6667 0.6667 RG", StringComparison.Ordinal));
+        Assert.Contains("0 0 0 RG\n", page.Content);
+    }
+
+    [Theory]
     [InlineData(40, false)]
     [InlineData(41, true)]
     public void DrawContent_UsesTheNativeMitreAndKeepsWallTypeBoundaries(int northWallType, bool visibleSeam)
