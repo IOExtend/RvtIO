@@ -212,13 +212,17 @@ public partial class RvtFileReader
             && state.TitleBlockTexts.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Texts.Count: 0 }
             && state.TitleBlockLabels.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Labels.Count: 0 })
             .ToList();
+        var calloutHeads = info.Elements.Where(element => element.CategoryId == (int)BuiltInCategory.OST_CalloutHeads
+            && element.RootClassIs("FamilySymbol")).ToDictionary(element => element.Id);
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
             && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0
-            && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0 && structuralSymbols.Count == 0)
+            && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0 && structuralSymbols.Count == 0
+            && calloutHeads.Count == 0)
             return;
 
         var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
-            .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols).Union(structuralSymbols);
+            .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols)
+            .Union(structuralSymbols).Union(calloutHeads.Keys);
         var contentKeys = new Dictionary<int, string>();
         foreach (int symbol in annotationSymbols)
         {
@@ -237,11 +241,20 @@ public partial class RvtFileReader
         var propertyStyles = new Dictionary<int, IReadOnlyList<(TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>();
         var columnStyles = new Dictionary<int, (TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>();
         var structuralStyles = new Dictionary<int, RevitFileInfo.StructuralSectionTagStyle>();
+        var circularCalloutHeads = new HashSet<int>();
         foreach (int symbol in annotationSymbols)
         {
             if (!state.TitleBlockLabels.TryGetValue((uint)symbol, out var symbolLabels)
                 || symbolLabels is not { BlockCount: 1, Labels: { Count: > 0 } labels }) continue;
             var graphics = contentKeys.TryGetValue(symbol, out var key) ? source.GetValueOrDefault(key) : null;
+            if (calloutHeads.TryGetValue(symbol, out var head))
+            {
+                if (graphics != null && IsCircularCalloutHead(graphics, head.BoundingBox)
+                    && labels.Count(label => label.ParamId == (int)BuiltInParameter.VIEWER_DETAIL_NUMBER) == 1
+                    && labels.Count(label => label.ParamId == (int)BuiltInParameter.VIEWER_SHEET_NUMBER) == 1)
+                    circularCalloutHeads.Add(symbol);
+                continue;
+            }
             var styled = labels.Where(label => label.Bx == 1 && label.By == 0 && label.Hx == 0 && label.Hy == 1)
                 .Select(label =>
                 {
@@ -328,6 +341,7 @@ public partial class RvtFileReader
         info.SitePropertyTagStyles = propertyStyles;
         info.PlanOpeningTagStyles = openingStyles;
         info.ViewportTitleStyles = titleStyles;
+        info.CircularCalloutHeads = circularCalloutHeads;
 
         var outlines = new Dictionary<int, List<RevitFileInfo.PlanOutlineAnnotation>>();
         foreach (var element in outlineInstances)
@@ -382,6 +396,21 @@ public partial class RvtFileReader
         internal List<TfBlockDeserializer.FamilyAnnotationArc> Arcs { get; } = new();
         internal bool UnresolvedCurves { get; set; }
         internal bool HasFill { get; set; }
+    }
+
+    private static bool IsCircularCalloutHead(TagFamilyGraphics graphics, double[]? box)
+    {
+        if (graphics.HasFill || graphics.UnresolvedCurves || box is not { Length: 6 }) return false;
+        double radius = box[3];
+        if (!(radius > 0 && Math.Abs(box[0] + radius) < 1e-8
+            && Math.Abs(box[1] + radius) < 1e-8 && Math.Abs(box[4] - radius) < 1e-8)
+            || graphics.Arcs.Any(arc => Math.Abs(arc.X) > 1e-8 || Math.Abs(arc.Y) > 1e-8
+                || Math.Abs(arc.Radius - radius) > 1e-8))
+            return false;
+        return graphics.Arcs is [var circle] && Math.Abs(Math.Abs(circle.End - circle.Start) - 360) < 1e-6
+            || graphics.Arcs.Count == 2 && graphics.Arcs.All(arc => Math.Abs(Math.Abs(arc.End - arc.Start) - 180) < 1e-6)
+                && Math.Abs(Math.Cos((graphics.Arcs[0].Start + graphics.Arcs[0].End
+                    - graphics.Arcs[1].Start - graphics.Arcs[1].End) * (Math.PI / 360)) + 1) < 1e-8;
     }
 
     private static Dictionary<string, TagFamilyGraphics> ReadTagFamilyGraphics(

@@ -520,10 +520,12 @@ default datum ends are clipped using its stored paper offsets around the model c
 heads and top grid bubbles use their saved family sizes at the resulting endpoints.
 Other heads and views without usable records use the existing fallback.
 
-A cropped construction detail can show a child callout on the same sheet. Its child crop supplies the rounded
+A cropped section or detail can show a child callout placed on another sheet. The child crop supplies the rounded
 boundary with round-ended dashes. The saved parent-view head point places the straight leader and tag.
-The viewport supplies the detail number. In the roof connection, the view-owned batt insulation supplies its
-axis and width, and the computed break-line symbols supply the stretched break path and masking side. The mask clips the covered model
+Supported circular heads use the saved family label placement. The target viewport and its owning sheet supply the
+detail and sheet numbers. Callouts draw in saved viewer ID order. In the roof connection, the view-owned batt
+insulation supplies its axis and width, and the computed break-line symbols supply the stretched break path and masking side.
+The mask clips the covered model
 and insulation strokes before they reach the PDF. Perpendicular wall cuts and horizontal floor and ceiling cuts use
 stored drafting patterns in the matching material bands when both sides and the exact layer stack are available.
 In opaque cropped details those bands also place the layer boundaries, including layers without a cut pattern.

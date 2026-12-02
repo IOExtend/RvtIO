@@ -1679,7 +1679,7 @@ public class ElevationPrinterTests
         Assert.Equal(parent.Id, view.SectionCallout?.ParentId);
         var a105 = Assert.Single(SheetComposer.Sheets(document), sheet => sheet.Number == "A105");
         var pdfPage = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
-        DetailAnnotations.DrawCallouts(pdfPage, document, document.GetElement(a105.SheetId)!,
+        DetailAnnotations.DrawCallouts(pdfPage, document,
             parent, parent.ViewCrop!, 50, 150, 350);
         Assert.Contains("q 1 J 1 j", pdfPage.Content);
         Assert.Contains("(4) Tj", pdfPage.Content);

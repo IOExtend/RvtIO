@@ -212,6 +212,7 @@ namespace RvtIO.Model
 
         internal IReadOnlyDictionary<int, ViewportTitle>? ViewportTitles { get; set; }
         internal IReadOnlyDictionary<int, ViewportTitleStyle>? ViewportTitleStyles { get; set; }
+        internal IReadOnlySet<int>? CircularCalloutHeads { get; set; }
         internal sealed record ViewportTitle(int SymbolId, bool ShowLabel, bool ShowExtensionLine, string? CustomScale);
         internal sealed record ViewportTitleStyle(
             IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints, bool Wrap)> Labels,

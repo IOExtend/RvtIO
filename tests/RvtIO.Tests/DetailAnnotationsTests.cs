@@ -50,11 +50,65 @@ public sealed class DetailAnnotationsTests
         var page = new PdfDocument().AddPage(PdfPageSize.A3);
 
         // The standard PDF font holds printable ASCII only: text outside it is left out instead of throwing.
-        DetailAnnotations.DrawCallouts(page, document, sheet, parent, parentCrop, 50, 150, 350);
+        DetailAnnotations.DrawCallouts(page, document, parent, parentCrop, 50, 150, 350);
 
         Assert.Contains("q 1 J 1 j", page.Content);
         Assert.Equal(detailDrawn, page.Content.Contains($"({detailNumber}) Tj", StringComparison.Ordinal));
         Assert.Equal(sheetDrawn, page.Content.Contains($"({sheetNumber}) Tj", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DrawCallouts_UsesTheOwningSheetAndTheModelCalloutOrder(bool hideLater)
+    {
+        const int parentId = 20, typeId = 31, tagId = 32, headId = 33;
+        var parentCrop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 100, 100, true);
+        var parent = new Element { Id = parentId, ViewCrop = parentCrop };
+        var childCrop = parentCrop with { X0 = 10, Y0 = 10, X1 = 20, Y1 = 20 };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                parent,
+                new Element { Id = 10, Parameters = { Param(BuiltInParameter.SHEET_NUMBER, "S201", StorageType.String) } },
+                new Element { Id = 11, Parameters = { Param(BuiltInParameter.SHEET_NUMBER, "S001", StorageType.String) } },
+                Child(30, 100), Child(34, 101),
+                new Element { Id = typeId, Parameters = { Param(BuiltInParameter.CALLOUT_TAG, tagId, StorageType.ElementId) } },
+                new Element
+                {
+                    Id = tagId, Parameters =
+                    {
+                        Param(BuiltInParameter.CALLOUT_CORNER_SHEET_RADIUS, 0.01, StorageType.Double),
+                        Param(BuiltInParameter.CALLOUT_ATTR_HEAD_TAG, headId, StorageType.ElementId),
+                    },
+                },
+                new Element { Id = headId, FamilyName = "Renamed head", BoundingBox = [-0.01, -0.01, 0, 0.01, 0.01, 0] },
+                Placement(40, 34, 11), Placement(41, 30, 10),
+            },
+            CircularCalloutHeads = new HashSet<int> { headId },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [parentId] = hideLater ? [101] : [] },
+        });
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        DetailAnnotations.DrawCallouts(page, document, parent, parentCrop, 50, 150, 350);
+
+        int first = page.Content.IndexOf("(S201) Tj", StringComparison.Ordinal);
+        int later = page.Content.IndexOf("(S001) Tj", StringComparison.Ordinal);
+        Assert.True(first >= 0);
+        Assert.True(hideLater ? later == -1 : later > first);
+
+        Element Child(int id, int viewer) => new()
+        {
+            Id = id, TypeId = typeId, ViewCrop = childCrop, SectionViewerId = viewer,
+            SectionCallout = (parentId, [30, 30, 0]),
+        };
+
+        static Element Placement(int id, int child, int sheet) => new()
+        {
+            Id = id, ViewportViewId = child, SerializedOwnerDbViewId = sheet,
+            Parameters = { Param(BuiltInParameter.VIEWPORT_DETAIL_NUMBER, "3", StorageType.String) },
+        };
     }
 
     private static Parameter Param(BuiltInParameter id, object value, StorageType storage) =>

@@ -206,9 +206,13 @@ internal static class DetailAnnotations
         }
     }
 
-    internal static void DrawCallouts(PdfPage page, RvtDocument document, Element sheet, Element parent,
+    internal static void DrawCallouts(PdfPage page, RvtDocument document, Element parent,
         ViewCropFrame parentCrop, double scale, double originX, double originY)
     {
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, parent.Id);
+        var categories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(parent.Id);
+        if (categories?.Contains((int)BuiltInCategory.OST_Callouts) == true
+            || categories?.Contains((int)BuiltInCategory.OST_Viewers) == true) return;
         var (x0, y0, x1, y1) = SheetComposer.CropContentRect(parentCrop);
         var annotationCrop = parent.ViewAnnotationCrop;
         double boundaryPen = Pen(BuiltInCategory.OST_CalloutBoundary, 0.7);
@@ -216,19 +220,29 @@ internal static class DetailAnnotations
         double headPen = Pen(BuiltInCategory.OST_CalloutHeads, 0.1);
         LinePatterns.TryGetDashes(document, (int)BuiltInCategory.OST_CalloutBoundary, out var points);
         double[] pattern = points.Select(value => value * PointsToMillimetres).ToArray();
-        string number = sheet.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value as string ?? "";
+        var placements = new List<(Element Viewport, Element Child, string SheetNumber)>();
         foreach (var viewport in document.Elements)
         {
-            if (viewport.OwnerViewId != sheet.Id || viewport.ViewportViewId is not int viewId
-                || document.GetElement(viewId) is not { SectionCallout: { } callout, ViewCrop: { Active: true } crop } child
-                || callout.ParentId != parent.Id || !SameAxis(crop.Right, parentCrop.Right) || !SameAxis(crop.Up, parentCrop.Up))
-                continue;
+            if (viewport.ViewportViewId is int viewId && viewport.OwnerViewId is > 0 and int sheetId
+                && document.GetElement(viewId) is { SectionCallout.ParentId: var parentId, ViewCrop.Active: true } child
+                && parentId == parent.Id && hidden?.Contains(viewId) != true
+                && (child.SectionViewerId is not int viewerId || hidden?.Contains(viewerId) != true)
+                && document.GetElement(sheetId)?.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is string sheetNumber)
+                placements.Add((viewport, child, sheetNumber));
+        }
+        // The graphics belong to the model callouts. A later callout can cover an earlier one.
+        foreach (var (viewport, child, number) in placements.OrderBy(entry => entry.Child.SectionViewerId ?? entry.Child.Id))
+        {
+            var callout = child.SectionCallout!.Value;
+            var crop = child.ViewCrop!;
+            if (!SameAxis(crop.Right, parentCrop.Right) || !SameAxis(crop.Up, parentCrop.Up)) continue;
             if (document.GetElement(child.TypeId)?.LookupParameter(BuiltInParameter.CALLOUT_TAG)?.Value is not int tagId
                 || document.GetElement(tagId) is not { } tag
                 || tag.LookupParameter(BuiltInParameter.CALLOUT_CORNER_SHEET_RADIUS)?.Value is not double cornerFeet
                 || cornerFeet is <= 0 or > 1
                 || tag.LookupParameter(BuiltInParameter.CALLOUT_ATTR_HEAD_TAG)?.Value is not int headId
-                || document.GetElement(headId) is not { FamilyName: "M_Callout Head", BoundingBox: { Length: 6 } box })
+                || document.GetElement(headId) is not { BoundingBox: { Length: 6 } box } head
+                || head.FamilyName != "M_Callout Head" && document.RawData.CircularCalloutHeads?.Contains(headId) != true)
                 continue;
             double headRadius = (box[3] - box[0]) * FeetToMillimetres / 2;
             if (!(headRadius is > 0 and <= 100) || Math.Abs(box[3] - box[0] - box[4] + box[1]) > 1e-6)
@@ -264,13 +278,29 @@ internal static class DetailAnnotations
             page.DrawPolyline(Circle(cx, cy, headRadius, 0, 360, 24), headPen, true, 1);
             page.DrawLine(cx - headRadius, cy, cx + headRadius, cy, headPen);
             string detail = viewport.LookupParameter(BuiltInParameter.VIEWPORT_DETAIL_NUMBER)?.Value as string ?? "";
-            if (page.Owner.Font != null || detail.All(c => c is >= ' ' and <= '~'))
-                page.DrawText(detail, cx, cy + 1, 12 * PointsToMillimetres, PdfTextAlignment.Center);
-            if (page.Owner.Font != null || number.All(c => c is >= ' ' and <= '~'))
-                page.DrawText(number, cx, cy - 4, 8 * PointsToMillimetres, PdfTextAlignment.Center);
+            DrawLabel(BuiltInParameter.VIEWER_DETAIL_NUMBER, detail, cy + 1, 12);
+            DrawLabel(BuiltInParameter.VIEWER_SHEET_NUMBER, number, cy - 4, 8);
 
             void Arc(double x, double y, int angle) =>
                 page.DrawPolyline(Circle(x, y, r, angle, 90, 5), boundaryPen);
+
+            void DrawLabel(BuiltInParameter parameter, string value, double fallbackY, double fallbackPoints)
+            {
+                if (page.Owner.Font is { } font
+                    && document.RawData.TitleBlockLabels?.GetValueOrDefault(headId)?.FirstOrDefault(l => l.ParamId == (int)parameter)
+                        is { Bx: 1, By: 0, Hx: 0, Hy: 1, Height: > 0 and < 1 } label)
+                {
+                    double height = label.Height * FeetToMillimetres;
+                    double cap = document.RawData.TitleBlockCapHeightsFeet?.GetValueOrDefault(label.AttrId) ?? 0;
+                    bool opaque = document.RawData.OpaqueSymbolLabelStyles?.Contains(label.AttrId) == true;
+                    bool arial = document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true;
+                    SheetComposer.DrawTitleBlockText(page, [label.Prefix + value + label.Suffix],
+                        cx + label.Ox * FeetToMillimetres, cy + label.Oy * FeetToMillimetres,
+                        SheetComposer.SymbolLabelTextSize(font, height, cap), height, label.Flags, 1, 0, 0, 1, opaque, arial);
+                }
+                else if (page.Owner.Font != null || value.All(c => c is >= ' ' and <= '~'))
+                    page.DrawText(value, cx, fallbackY, fallbackPoints * PointsToMillimetres, PdfTextAlignment.Center);
+            }
         }
 
         double Pen(BuiltInCategory category, double fallback) =>
