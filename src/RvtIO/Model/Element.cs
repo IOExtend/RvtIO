@@ -571,6 +571,8 @@ namespace RvtIO.Model
         /// <summary>The bars of a reinforcement element (Rebar, RebarInSystem), null for every other element.</summary>
         [JsonIgnore]
         internal Parsing.RebarBars? RebarBars { get; set; }
+        internal Parsing.PlanWire? PlanWire { get; set; }
+        internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline { get; set; }
 
         [JsonIgnore]
         internal Parsing.AreaSketchPlane? AreaReinforcementPlane { get; set; }

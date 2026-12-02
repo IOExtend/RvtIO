@@ -408,11 +408,12 @@ public sealed class PdfPage
         EndClip();
     }
 
-    internal void DrawRoundDashedPolyline(IReadOnlyList<(double X, double Y)> points, double width, double[] dashes)
+    internal void DrawRoundDashedPolyline(IReadOnlyList<(double X, double Y)> points, double width, double[] dashes,
+        PdfColor? color = null)
     {
         _content.Append("q 1 J 1 j\n");
         SetDashPoints(dashes);
-        DrawPolyline(points, width);
+        DrawPolyline(points, width, false, null, color);
         _content.Append("Q\n");
     }
 

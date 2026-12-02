@@ -379,13 +379,19 @@ public static partial class SheetComposer
                     var planDimensions = cropped && planCrop != null
                         ? PlanPrinter.CollectPlanDimensions(document, viewId, planCrop) : [];
                     var sectionMarks = ElevationPrinter.SectionMarks(document, viewId, viewScale);
+                    // Electrical views do not get synthetic architectural room fills, tags or legends.
+                    bool drawFallbackRoomGraphics = view?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is not 8;
                     PlanPrinter.DrawContent(page2, content, drawScale, drawOriginX, drawOriginY, 0.9,
                         sectionMarks.Where(mark => !mark.UsesPlanExtent).ToArray(), document,
                         (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
                         clipRect: cropped && planCrop != null ? CropContentRect(planCrop) : null,
-                        drawGrids: planGrids == null, drawFallbackDimensions: planDimensions.Count == 0, planViewId: viewId);
+                        drawGrids: planGrids == null, drawFallbackDimensions: planDimensions.Count == 0, planViewId: viewId,
+                        drawFallbackRoomGraphics: drawFallbackRoomGraphics);
+                    PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY);
                     PlanPrinter.DrawStairPaths(page2, document, viewId, plan.LevelId, content, drawScale, drawOriginX, drawOriginY);
                     page2.EndClip();
+                    if (view != null)
+                        PlanPrinter.DrawMatchlines(page2, document, view, content, drawScale, drawOriginX, drawOriginY, cropped);
                     PlanPrinter.DrawSectionMarks(new PdfPlanCanvas(page2), content, drawScale, drawOriginX, drawOriginY,
                         sectionMarks.Where(mark => mark.UsesPlanExtent).ToArray(), null, document, viewId);
                     CircularAnnotations.DrawViewport(page2, document, view, CircularAnnotations.Project(document, viewId),
@@ -409,7 +415,7 @@ public static partial class SheetComposer
                             var swatch = document.GetElement(legend.TypeId)?.ColorLegendSwatch;
                             DrawRoomLegend(page2, names, x, y, swatch, content.RoomColors);
                         }
-                        else
+                        else if (drawFallbackRoomGraphics)
                         {
                             DrawRoomLegend(page2, names, Math.Max(frameX, 8), frameY - 16, null, content.RoomColors);
                         }

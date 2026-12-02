@@ -180,6 +180,10 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
+  line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
+  generated architectural room graphics.
+
 - Print saved legend lines and supported notes in their sheet viewports. Print sheet-owned lines and supported centered headings.
 - Print itemized structural column tables with supported built-in fields, including level names and formatted lengths.
 - Placed graphical column schedules print their grid, levels, column outlines, location marks and supported type tags.

@@ -1271,9 +1271,9 @@ public static partial class PlanPrinter
         RvtDocument? document = null,
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
-        bool drawFallbackDimensions = true, int? planViewId = null) =>
+        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true) =>
         DrawContent(new PdfPlanCanvas(page), content, scale, originX, originY, floorFill, sectionMarks, document, frame,
-            clipRect, drawGrids, drawFallbackDimensions, planViewId);
+            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics);
 
     /// <summary>Draws a plan on a canvas. Dashes, clipping to <paramref name="clipRect"/>, hatches, filled furniture and
     /// the tags and symbols that need the PDF writer are drawn on a PDF canvas only; an SVG canvas gets the plain
@@ -1284,7 +1284,7 @@ public static partial class PlanPrinter
         RvtDocument? document = null,
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
-        bool drawFallbackDimensions = true, int? planViewId = null)
+        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true)
     {
         PdfPage? page = (canvas as PdfPlanCanvas)?.Page;
         double ToX(double x) => (x - content.MinX) / scale + originX;
@@ -1316,14 +1316,15 @@ public static partial class PlanPrinter
                 DrawClippedOutline(canvas, outline, ToX, ToY, width, (PdfColor?)null, clipRect);
         }
 
-        foreach (var room in content.Rooms)
-            canvas.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
-                RoomFill(room.Name, content.RoomColors));
+        if (drawFallbackRoomGraphics || content.RoomColors != null)
+            foreach (var room in content.Rooms)
+                canvas.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
+                    RoomFill(room.Name, content.RoomColors));
 
         // A room's floor material may name a surface pattern (the sunken living room's carpet names "Sand"):
         // the reference prints that hatch inside the room's colour fill, and both the material and the pattern
         // are the file's own records.
-        if (page != null)
+        if (page != null && (drawFallbackRoomGraphics || content.RoomColors != null))
             foreach (var pattern in content.RoomPatterns ?? [])
                 FillHatch.Draw(page, pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(),
                     pattern.Grids, ToX(0), ToY(0), 0.1);
@@ -1441,7 +1442,8 @@ public static partial class PlanPrinter
         }
 
         // A level-only print has no owning view and keeps the footprint-based room labels.
-        if (canvas.CanDrawText && !(page != null && DrawPlanRoomTags(page, document, planViewId, ToX, ToY)))
+        if (canvas.CanDrawText && !(page != null && DrawPlanRoomTags(page, document, planViewId, ToX, ToY))
+            && drawFallbackRoomGraphics)
         {
             foreach (var room in content.Rooms)
             {

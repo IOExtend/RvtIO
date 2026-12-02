@@ -1466,6 +1466,8 @@ internal static partial class ElementBuilder
         elem.NativeHeaderDesignOptionId = state.HeaderDesignOptions.GetValueOrDefault(elemId);
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
+        elem.PlanWire = state.PlanWires?.GetValueOrDefault(elemId);
+        elem.Matchline = state.Matchlines?.GetValueOrDefault(elemId);
         elem.AreaReinforcementPlane = state.AreaReinforcementPlanes.GetValueOrDefault(elemId);
         elem.JoistSystem = state.JoistSystems.GetValueOrDefault(elemId);
         if (elem.NativeRootClassName is { } rootName) elem.NativeRootClassChain = state.WideSchema?.ChainOf(rootName);

@@ -69,7 +69,8 @@ internal sealed record AreaSketchPlane(double[] Origin, double[] XAxis, double[]
 internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dictionary<uint, JoistSystemData> Joists,
     Dictionary<uint, AreaSketchPlane> AreaPlanes, Dictionary<uint, bool> WireframePlans,
     Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay,
-    Dictionary<int, GraphicalColumnSchedule> ColumnSchedules, Dictionary<int, GraphicalColumnPlacement> ColumnPlacements);
+    Dictionary<int, GraphicalColumnSchedule> ColumnSchedules, Dictionary<int, GraphicalColumnPlacement> ColumnPlacements,
+    Dictionary<uint, PlanWire> PlanWires, Dictionary<uint, IReadOnlyList<MatchlineSegment>> Matchlines);
 
 /// <summary>
 /// Centre lines of the reinforcement of a Revit file, read with the schema-driven field walk (<see cref="WideBlockWalker"/>, classes and
@@ -116,6 +117,8 @@ internal static partial class RebarReader
             "DBView" => field.Name == "m_pViewDisplayMgr",
             "ViewDisplayModel" => field.Name is "m_surfaces" or "m_bShowSurfacePatterns" or "m_edges" or "m_transparency",
             "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane",
+            "Matchline" => field.Name is "m_sketchId" or "m_bottomLevelId" or "m_topLevelId"
+                or "m_bottomOffset" or "m_topOffset",
             "Plane" => field.Name is "m_origin" or "m_xVec" or "m_yVec",
             "RebarInSystem" => field.Name == "m_systemId",
             "RebarContainer" => field.Name is "m_rebarContainerTypeId" or "m_hostId",
@@ -132,7 +135,8 @@ internal static partial class RebarReader
             _ => false,
         };
         if (!wanted || field.Type == 9)
-            return ViewTransparencyReader.Key(declaring, field) ?? GraphicalColumnScheduleReader.Key(declaring, field);
+            return ViewTransparencyReader.Key(declaring, field) ?? GraphicalColumnScheduleReader.Key(declaring, field)
+                ?? PlanWireReader.Key(declaring, field);
         string key = name + "." + field.Name;
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
             or "m_showSolidViewIds" or "m_detailViewIds"
@@ -159,7 +163,9 @@ internal static partial class RebarReader
         var columnSchedules = new Dictionary<int, GraphicalColumnSchedule>();
         var columnPlacements = new Dictionary<int, GraphicalColumnPlacement>();
         var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans, threeDimensionalDisplay,
-            columnSchedules, columnPlacements);
+            columnSchedules, columnPlacements, new(), new());
+        var wire = schema.ByName("RbsWireCurve")?.Id;
+        var matchline = schema.ByName("Matchline")?.Id;
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
         var inSystem = schema.ByName("RebarInSystem")?.Id;
@@ -191,10 +197,23 @@ internal static partial class RebarReader
         var containerNames = new Dictionary<int, string>();
         var held = new Dictionary<(uint System, int Layer, int Index), PendingBar>();
         var areaSketches = new Dictionary<uint, uint>();
+        var matchlineSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
         {
+            if (cls == wire)
+            {
+                if (PlanWireReader.Read(walker.Run(data, offset, size, cls)) is { } path)
+                    reinforcement.PlanWires.TryAdd(id, path);
+                return;
+            }
+            if (cls == matchline)
+            {
+                if (ReadMatchlineSketch(walker.Run(data, offset, size, cls)) is uint sketchId)
+                    matchlineSketches.TryAdd(id, sketchId);
+                return;
+            }
             if (cls == graphicalView)
             {
                 if (GraphicalColumnScheduleReader.ReadView(walker.Run(data, offset, size, cls)) is { } schedule)
@@ -304,14 +323,18 @@ internal static partial class RebarReader
             }
             else if (ReadMember(walker, walk, byQueue) is { } member) members.TryAdd(id, member);
         }, framed, ids);
-        if (areaSketches.Count > 0)
+        if (areaSketches.Count > 0 || matchlineSketches.Count > 0)
         {
             const string curvesKey = WideBlockWalker.AllItemsKeyPrefix + "Sketch.m_absorbedCurves";
             var planes = new Dictionary<uint, AreaSketchPlane>();
-            WideElementRecords.BuildIndex(streams, schema, areaSketches.Values.ToHashSet(), (id, data, offset, size, cls) =>
+            var matchlineProfiles = new Dictionary<uint, IReadOnlyList<MatchlineSegment>>();
+            var matchlineIds = matchlineSketches.Values.ToHashSet();
+            WideElementRecords.BuildIndex(streams, schema, areaSketches.Values.Concat(matchlineIds).ToHashSet(), (id, data, offset, size, cls) =>
             {
                 if (!walker.IsA(cls, "Sketch")) return;
                 var walk = walker.Run(data, offset, size, cls);
+                if (matchlineIds.Contains(id) && ReadMatchlineProfile(walker, walk, curvesKey) is { } profile)
+                    matchlineProfiles.TryAdd(id, profile);
                 // A sketch with a single direction line takes its reinforcement boundary from the host face.
                 if (!walk.RootRead || walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key == curvesKey + "#").Integer != 1
                     || walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key == curvesKey + "@0") is not
@@ -332,6 +355,8 @@ internal static partial class RebarReader
             }, framed, ids);
             foreach (var (id, sketch) in areaSketches)
                 if (planes.TryGetValue(sketch, out var plane)) areaPlanes.Add(id, plane);
+            foreach (var (id, sketch) in matchlineSketches)
+                if (matchlineProfiles.TryGetValue(sketch, out var profile)) reinforcement.Matchlines.Add(id, profile);
         }
         RebarBars? Solve(PendingBar bar) =>
             diameters.TryGetValue(bar.BarTypeId, out var barDiameters) && barKinds.TryGetValue(bar.BarTypeId, out var kind)

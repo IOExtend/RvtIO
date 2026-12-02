@@ -118,6 +118,18 @@ their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves 
 and annotation pens. Supported centered sheet notes use their saved alignment and bold style, and their
 opaque background follows the text laid out on the page.
 
+## Electrical plans and matchlines
+
+Sheet plans print two- and three-vertex arc wires in their owning view. The middle vertex controls a
+quadratic spline. The stored circular flag sets its rational weight using the projected starting
+tangent and chord. The electrical discipline suppresses generated room fills, tags and legends.
+Decoded room schemes, authored tags and placed legends remain available.
+
+Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
+pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
+the saved annotation crop before fitting the dashes. Connected wire-end adjustments, home-run
+decorations, lighting symbols and tags still need display support.
+
 ## Graphical column schedules
 
 An unrotated graphical column schedule on a sheet uses the saved viewport offset, level elevations, grid
