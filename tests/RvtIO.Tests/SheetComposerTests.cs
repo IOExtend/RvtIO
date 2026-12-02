@@ -1,5 +1,6 @@
 using System.Globalization;
 using RvtIO.BuiltIns;
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Pdf;
@@ -107,6 +108,41 @@ public class SheetComposerTests
             Add(e, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, 70);
             return e;
         }
+    }
+
+    [Fact]
+    public void Render_DraftingImportUsesInstanceTransformAndHidesItsDisabledLayer()
+    {
+        var sheet = Sheet(100, "A001", "Details");
+        var view = View(30, "Drafting", 0);
+        view.NativeRootClassName = "DBViewAnonDrafting";
+        view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 10, 10, true);
+        var viewport = Viewport(31, sheet.Id, view.Id, 100, 120);
+        var import = new Element
+        {
+            Id = 32, SerializedOwnerDbViewId = view.Id, NativeRootClassName = "ImportInstance",
+            Geometry = new() { Instances = [new() { SymbolId = 33, Transform = [0, -1, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0] }] },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view, viewport, import],
+            ImportedCadGraphics = new Dictionary<int, IReadOnlyList<ImportedCadGraphic>>
+            {
+                [33] = [new ImportedCadGraphic.Path(70, [[0, 0, 0], [1, 0, 0]], false),
+                    new ImportedCadGraphic.Path(71, [[0, 0, 0], [2, 0, 0]], false)],
+            },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = (80, 33, 3, 1, 255, -3000010), [71] = (81, 33, 3, 1, 255, -3000010),
+            },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [81] },
+        });
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+        Assert.Contains("283.4646 340.1575 86.4 86.4 re W n", page.Content);
+        Assert.Contains("1 0 0 RG", page.Content);
+        Assert.Contains("300.7446 366.0775 m 300.7446 374.7175 l S", page.Content);
+        Assert.DoesNotContain("300.7446 383.3575 l S", page.Content);
     }
 
     [Fact]

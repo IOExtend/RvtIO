@@ -3450,6 +3450,7 @@ public partial class RvtFileReader
                 (index, geometry) =>
                 {
                     var job = jobs[index];
+                    BlockParser.ReadImportedCadSymbol(state, job.Eid, job.Segment, job.Start, job.Size);
                     if (planFixtures[index] is { } graphics)
                         state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
                     if (geometry == null) unreadable?.Add(new(job.Segment, job.Start, job.Size));
@@ -3482,6 +3483,8 @@ public partial class RvtFileReader
         int stored = 0;
         for (int index = 0; index < jobs.Count; index++)
         {
+            var candidate = jobs[index];
+            BlockParser.ReadImportedCadSymbol(state, candidate.Eid, candidate.Segment, candidate.Start, candidate.Size);
             if (planFixtures[index] is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(jobs[index].Eid, graphics);
             if (failed[index])

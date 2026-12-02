@@ -365,12 +365,19 @@ public sealed class PdfPage
     /// <param name="fillColor">The fill colour; null leaves the path unfilled.</param>
     public void DrawPolyline(IReadOnlyList<(double X, double Y)> points, double widthMillimetres, bool closed,
         PdfColor? fillColor)
+        => DrawPolyline(points, widthMillimetres, closed, fillColor, null);
+
+    internal void DrawPolyline(IReadOnlyList<(double X, double Y)> points, double widthMillimetres, bool closed,
+        PdfColor? fillColor, PdfColor? strokeColor)
     {
         ArgumentNullException.ThrowIfNull(points);
         if (points.Count < 2) return;
         bool stroke = widthMillimetres > 0;
         if (!stroke && fillColor == null) return;
         if (stroke) Stroke(widthMillimetres, 0);
+        if (stroke && strokeColor is { } ink)
+            _content.Append(Number(ink.R)).Append(' ').Append(Number(ink.G)).Append(' ')
+                .Append(Number(ink.B)).Append(" RG\n");
         if (fillColor is PdfColor fill) FillColor(fill);
         for (int i = 0; i < points.Count; i++)
         {
@@ -720,11 +727,16 @@ public sealed class PdfPage
     /// <param name="gray">Ink from 0 (black) to 1 (white).</param>
     public void DrawTextRotated(string text, double x, double y, double heightMillimetres, double degrees,
         PdfTextAlignment alignment = PdfTextAlignment.Left, double gray = 0)
+        => DrawTextRotated(text, x, y, heightMillimetres, degrees, alignment, gray, null);
+
+    internal void DrawTextRotated(string text, double x, double y, double heightMillimetres, double degrees,
+        PdfTextAlignment alignment, double gray, PdfColor? ink)
     {
         if (string.IsNullOrEmpty(text)) return;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(heightMillimetres);
         double fontPoints = heightMillimetres * 72.0 / 25.4;
-        Fill(gray);
+        if (ink is { } color) FillColor(color);
+        else Fill(gray);
         double angle = degrees * Math.PI / 180;
         double cos = Math.Cos(angle), sin = Math.Sin(angle);
         string encoded;

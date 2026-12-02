@@ -88,6 +88,7 @@ namespace RvtIO.Model
         /// color 0xBBGGRR, line pattern id), for the styles whose block decoded exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, (int CategoryId, int OwnerId, int GStyleType, int PenNumber, int Color, int LinePatternId)>? GraphicsStylePens { get; set; }
+        internal IReadOnlyDictionary<int, IReadOnlyList<Internal.ImportedCadGraphic>>? ImportedCadGraphics { get; set; }
 
         /// <summary>The document's Line Weights table (the lowest-id PenWidthTableElem whose block decoded exactly
         /// once): model rows by inverted scale and the annotation pens, all widths in feet. Null when no table decoded.</summary>

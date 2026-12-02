@@ -98,10 +98,22 @@ internal static class BlockParser
         }
         else
         {
+            ReadImportedCadSymbol(state, job.Eid, job.Chunk, job.Start, job.Size);
             if (planFixtures is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
             ApplyGRepBlock(state, job.Eid, geometry);
         }
+    }
+
+    internal static void ReadImportedCadSymbol(ParsingState state, uint owner, byte[] bytes, int start, uint size)
+    {
+        string? root = state.NativeRootClassNames.GetValueOrDefault(owner)
+            ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(owner));
+        if (root is "MasterImportSymbol" or "SlaveImportSymbol"
+            && BitConverter.ToUInt16(bytes, start + 12) == 2007
+            && !state.ImportedCadGraphics.ContainsKey((int)owner)
+            && GRepParserV2.ReadImportedCadGraphics(bytes, start, size) is { } graphics)
+            state.ImportedCadGraphics.Add((int)owner, graphics);
     }
 
     /// <summary>Decodes <paramref name="count"/> blocks and applies each result on the calling thread in index order.

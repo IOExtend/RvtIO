@@ -32,10 +32,14 @@ public static partial class SheetComposer
 
         foreach (var element in document.Elements)
         {
-            if (element.OwnerViewId != view.Id || element.CategoryId != lineCategory
-                || element.RootClassName != "CurveElem" || hiddenElements?.Contains(element.Id) == true
-                || hiddenCategories?.Contains(lineCategory) == true)
+            if (element.OwnerViewId != view.Id || hiddenElements?.Contains(element.Id) == true
+                || element.CategoryId is int category && hiddenCategories?.Contains(category) == true) continue;
+            if (element.RootClassName == "ImportInstance")
+            {
+                DrawDraftingImport(page, document, element, scale, Project, BeginCurve, Include, hiddenCategories);
                 continue;
+            }
+            if (element.CategoryId != lineCategory || element.RootClassName != "CurveElem") continue;
             var curve = element.Location ?? element.NativeModelArc;
             if (curve == null) continue;
 

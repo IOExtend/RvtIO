@@ -55,6 +55,7 @@ internal static partial class GRepParserV2
         public bool IncludeNonVisible;
         public bool SawDetailCondition; // a node was judged below a detail-level condition
         public List<SheetImagePlacement>? SheetImages;
+        public Dictionary<int, ImportedCadGraphic>? ImportedCad;
         public Dictionary<int, ModelFilter>? ModelFilters;
         public bool? HasRootMappedSource;
         public int BlockStart, BlockEnd; // this block's payload bounds (plane scan)
@@ -958,7 +959,8 @@ internal static partial class GRepParserV2
     private static GRepData? ParseCore(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool includeNonVisible = false,
         bool requireCompleteWalk = false, bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,
         BodyMeasure bodyMeasure = BodyMeasure.None, bool includeDetailLevels = false, bool requireCylinderEdgeBounds = false,
-        List<SheetImagePlacement>? sheetImages = null, Action<PlanFixtureGraphics>? collectPlanFixtures = null)
+        List<SheetImagePlacement>? sheetImages = null, Action<PlanFixtureGraphics>? collectPlanFixtures = null,
+        Action<IReadOnlyList<ImportedCadGraphic>>? collectImportedCad = null)
     {
         int payloadStart = blockStart + 14;
         int payloadEnd = (int)Math.Min((long)blockStart + 16 + dataSize, d.Length);
@@ -982,6 +984,7 @@ internal static partial class GRepParserV2
             CurrentObjectHandle = elementId,
             CurrentObjectClass = classId,
             SheetImages = sheetImages,
+            ImportedCad = collectImportedCad == null ? null : new(),
         };
         if (targeted)
         {
@@ -1002,6 +1005,7 @@ internal static partial class GRepParserV2
                 try
                 {
                     WalkQueueItem(c, qi);
+                    CaptureImportedCadCurve(c, qi, itemStart);
                     if (resyncs == 0 && c.Queue[qi].Cls == 2014)
                         CaptureFacePattern(c, qi, itemStart);
                 }
@@ -1035,6 +1039,12 @@ internal static partial class GRepParserV2
         if (sheetImages != null && c.Pos != c.End) sheetImages.Clear();
 
         if (requireCompleteWalk && c.Pos != c.End) return null;
+        if (collectImportedCad != null)
+        {
+            if (c.ImportedCad is { Count: > 0 } && OrderedImportedCadGraphics(c) is { Count: > 0 } graphics)
+                collectImportedCad(graphics);
+            return null;
+        }
 
         // Grammar-first harvest of a large unwalked tail: post-gap objects belong to queue entries
         // whose parents were never walked (never enqueued) - the queue can't reach them, but the
@@ -1555,7 +1565,11 @@ internal static partial class GRepParserV2
                 }
                 if (MeshDiagPath != null && FacetedTopologyClasses.Contains(cls))
                     c.FtWalked[cls] = c.FtWalked.GetValueOrDefault(cls) + 1;
-                if (cls == 1589) // Face -> walk schema, record handle + surface class
+                if (c.ImportedCad != null && cls == 2037)
+                    ReadImportedCadPolyline(c);
+                else if (c.ImportedCad != null && cls == 2056)
+                    ReadImportedCadText(c);
+                else if (cls == 1589) // Face -> walk schema, record handle + surface class
                 {
                     int qBefore = c.Queue.Count;
                     foreach (var sf in qf)
@@ -3050,6 +3064,7 @@ internal static partial class GRepParserV2
         c.Queue.Add((cls, handle));
         c.QueueLinks.Add((c.CurrentQueueIndex, field));
         if (c.CurrentQueueIndex >= 0 && (c.Debug || field == "m_oConditions"
+            || c.ImportedCad != null && field == "m_subNodes"
             || c.RootClass == 2007 && !c.IncludeNonVisible && field == "m_subNodes"
                 && c.CurrentObjectClass == 2015 && c.QueueLinks[c.CurrentQueueIndex] == (-1, "m_subNodes")))
         {

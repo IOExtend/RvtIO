@@ -1,0 +1,143 @@
+using RvtIO.Internal;
+using RvtIO.Model;
+
+namespace RvtIO.Parsing;
+
+internal static partial class GRepParserV2
+{
+    internal static IReadOnlyList<ImportedCadGraphic>? ReadImportedCadGraphics(byte[] bytes, int start, uint size)
+    {
+        IReadOnlyList<ImportedCadGraphic>? result = null;
+        ParseCore(bytes, start, size, nativeWallBody: false, requireCompleteWalk: true,
+            collectImportedCad: items => result = items);
+        return result;
+    }
+
+    private static void ReadImportedCadPolyline(Cur c)
+    {
+        int style = ReadCadStyle(c, out bool visible);
+        int count = c.U32();
+        if (count < -1 || count > (c.End - c.Pos - 49) / 24) throw Stop;
+        var points = new double[Math.Max(count, 0)][];
+        for (int i = 0; i < points.Length; i++) points[i] = ReadCadVector(c);
+        c.Take(48); // m_bbox
+        bool filled = ReadCadBoolean(c);
+        if (visible && points.Length >= (filled ? 3 : 2) && points.All(ValidCadVector))
+            c.ImportedCad!.Add(c.CurrentQueueIndex, new ImportedCadGraphic.Path(style, points, filled));
+    }
+
+    private static void ReadImportedCadText(Cur c)
+    {
+        int style = ReadCadStyle(c, out bool visible);
+        int count = c.U32();
+        if (count < -1 || count > 10_000 || count > (c.End - c.Pos) / 24) throw Stop;
+        string? singleText = null;
+        for (int i = 0; i < count; i++)
+        {
+            string text = ReadCadString(c);
+            ReadString(c); // UniformTextFragment.m_trimmedText
+            c.Take(16); // sheet extent, tab stop and flags
+            if (count == 1) singleText = text;
+        }
+        var baseline = ReadCadVector(c);
+        var up = ReadCadVector(c);
+        var point = ReadCadVector(c);
+        double height = c.F64();
+        c.Take(64); // width, descent, multiline metrics, height minus ascender, line widths and tab size
+        double widthScale = c.F64();
+        int alignment = c.U32();
+        c.U32(); // font id
+        int flags = c.U32();
+        int background = c.U32();
+        int fixedScreenSize = c.U32();
+        bool bold = ReadCadBoolean(c);
+        bool italic = ReadCadBoolean(c);
+        bool underline = ReadCadBoolean(c);
+        if (visible && singleText is { Length: > 0 } && !singleText.Contains('\n')
+            && ValidCadVector(baseline) && ValidCadVector(up) && ValidCadVector(point)
+            && height is > 0 and < 1000
+            && widthScale == 1 && flags == 1 && background == 1 && fixedScreenSize == 0 && !bold && !italic && !underline)
+            c.ImportedCad!.Add(c.CurrentQueueIndex,
+                new ImportedCadGraphic.Text(style, singleText, point, baseline, up, height, alignment));
+    }
+
+    private static void CaptureImportedCadCurve(Cur c, int qi, int start)
+    {
+        if (c.ImportedCad == null || c.QueueLinks[qi].Field != "m_subNodes"
+            || c.Queue[qi] is not (1736 or 1974, var handle)
+            || !c.Curves.TryGetValue((uint)handle, out var curve)
+            || IsHiddenInstanceVariant(BitConverter.ToUInt32(c.D, start + 12))) return;
+        int style = BitConverter.ToInt32(c.D, start + 8);
+        if (!double.IsFinite(curve.T0) || !double.IsFinite(curve.T1)) return;
+        if (c.Queue[qi].Cls == 1736)
+        {
+            double[] a = new double[3], b = new double[3];
+            for (int axis = 0; axis < 3; axis++)
+            {
+                a[axis] = curve.C[axis] + curve.T0 * curve.X[axis];
+                b[axis] = curve.C[axis] + curve.T1 * curve.X[axis];
+            }
+            if (ValidCadVector(a) && ValidCadVector(b))
+                c.ImportedCad.Add(qi, new ImportedCadGraphic.Path(style, [a, b], false));
+        }
+        else if (ValidCadVector(curve.C) && ValidCadVector(curve.X) && ValidCadVector(curve.Y)
+            && curve.R > 0 && Math.Abs(curve.T1 - curve.T0) <= 2 * Math.PI + 1e-8)
+        {
+            c.ImportedCad.Add(qi, new ImportedCadGraphic.Arc(style, new LocationCurve
+            {
+                CurveType = "Arc", ArcCenter = curve.C, ArcRadius = curve.R,
+                ArcStartParameter = curve.T0, ArcEndParameter = curve.T1,
+                ArcXDirection = curve.X, ArcYDirection = curve.Y
+            }, c.D[start + 112] != 0));
+        }
+    }
+
+    private static IReadOnlyList<ImportedCadGraphic> OrderedImportedCadGraphics(Cur c)
+    {
+        var graphics = c.ImportedCad!;
+        var result = new List<ImportedCadGraphic>(graphics.Count);
+        var pending = new Stack<int>();
+        for (int i = c.QueueLinks.Count - 1; i >= 0; i--)
+            if (c.QueueLinks[i] == (-1, "m_subNodes")) pending.Push(i);
+        while (pending.TryPop(out int index))
+        {
+            if (graphics.TryGetValue(index, out var graphic))
+            {
+                result.Add(graphic);
+                continue;
+            }
+            var (cls, handle) = c.Queue[index];
+            if (cls is not (2009 or 2015) || !c.QueueChildren.TryGetValue(index, out var children)
+                || c.ObjectGInfo.TryGetValue(handle, out var info) && IsHiddenInstanceVariant(info.Flags)
+                || children.Any(child => c.QueueLinks[child].Field == "m_oConditions")) continue;
+            for (int i = children.Count - 1; i >= 0; i--)
+                if (c.QueueLinks[children[i]].Field == "m_subNodes") pending.Push(children[i]);
+        }
+        return result;
+    }
+
+    private static int ReadCadStyle(Cur c, out bool visible)
+    {
+        c.Take(8); // GInfo tag and control
+        int style = c.U32();
+        visible = !IsHiddenInstanceVariant((uint)c.U32());
+        return style;
+    }
+
+    private static bool ReadCadBoolean(Cur c)
+    {
+        if (!c.CanRead(1) || c.D[c.Pos] > 1) throw Stop;
+        return c.D[c.Pos++] != 0;
+    }
+
+    private static string ReadCadString(Cur c)
+    {
+        int start = c.Pos + 4;
+        ReadString(c);
+        return System.Text.Encoding.Unicode.GetString(c.D, start, c.Pos - start);
+    }
+
+    private static double[] ReadCadVector(Cur c) => [c.F64(), c.F64(), c.F64()];
+
+    private static bool ValidCadVector(double[] vector) => vector.All(double.IsFinite);
+}

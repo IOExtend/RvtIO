@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print supported embedded CAD detail curves, filled polylines and labels in drafting viewports.
 - Drafting viewports on sheets print their stored detail lines, circular arcs and supported notes at the saved
   position and scale.
 - Shaded orthographic sheet views apply the saved element and category surface transparency. Standalone

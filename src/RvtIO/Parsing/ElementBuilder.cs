@@ -6279,6 +6279,7 @@ internal static partial class ElementBuilder
         rvtInfo.GraphicsStyles = state?.GraphicsStyles
             .Where(pair => pair.Value is { BlockCount: 1, MaterialId: not null })
             .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.MaterialId!.Value, pair.Value.CategoryId));
+        rvtInfo.ImportedCadGraphics = state?.ImportedCadGraphics;
         rvtInfo.GraphicsStylePens = state?.GraphicsStylePens
             .Where(pair => pair.Value is { BlockCount: 1, CategoryId: not null, OwnerId: not null, GStyleType: not null, PenNumber: not null, Color: not null, LinePatternId: not null })
             .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.CategoryId!.Value, pair.Value.OwnerId!.Value,
