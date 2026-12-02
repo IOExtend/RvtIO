@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using RvtIO.Model;
 using RvtIO.Pdf;
 
@@ -24,6 +25,11 @@ public static partial class PlanPrinter
         Func<double, double> toX, Func<double, double> toY)
     {
         if (page.Owner.Font is not { } font) return false;
+        if (note.DraftingAnchor is { } anchor)
+        {
+            DrawHorizontalDraftingNote(page, document, note, anchor, font, toX, toY);
+            return true;
+        }
         (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
         double width = note.WidthFeet * FeetToMillimetres, height = note.HeightFeet * FeetToMillimetres;
         double padding = note.PaddingFeet * FeetToMillimetres;
@@ -65,6 +71,70 @@ public static partial class PlanPrinter
             if (note.Underlined) page.DrawTextUnderline(lines[i], x, lineY, size, alignment, note.Bold);
         }
         return true;
+    }
+
+    private static void DrawHorizontalDraftingNote(PdfPage page, RvtDocument document,
+        RevitFileInfo.PlanNote note, RevitFileInfo.DraftingNoteAnchor anchor, PdfTrueTypeFont font,
+        Func<double, double> toX, Func<double, double> toY)
+    {
+        double size = note.FontPoints * 25.4 / 72;
+        double width = note.WidthFeet * FeetToMillimetres;
+        double height = note.HeightFeet * FeetToMillimetres;
+        double ascent = size * font.Ascent / font.UnitsPerEm;
+        bool arial = false;
+        if (anchor.RegularArial && WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent))
+        {
+            arial = true;
+            ascent = arialAscent;
+            width = WindowsArialLayout.SnapWidth(width);
+        }
+
+        double pen = PenWidths.TryAnnotationWidth(document, anchor.PenNumber, out double savedPen)
+            ? savedPen : PlanAnnotationWidth(document, note.CategoryId, 0.1);
+        foreach (var leader in note.Leaders)
+            DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
+                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, pen);
+
+        double x = toX(note.X), top = toY(note.Y) + height * (anchor.Bottom ? 1 : 0.5);
+        var lines = note.Wrap ? WrapDraftingNoteText(note.Text, width, Measure) : note.Text.Split('\n');
+        double pitch = height / lines.Count;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            string line = lines[i];
+            double lineWidth = Measure(line);
+            double left = anchor.RightAligned ? x - lineWidth : x;
+            double lineTop = top - i * pitch;
+            if (note.Opaque && lineWidth > 0)
+                page.DrawRectangle(left, lineTop - pitch, lineWidth, pitch, 0, 1);
+            page.DrawText(line, left, lineTop - ascent, size);
+            if (note.Underlined)
+                page.DrawTextUnderline(line, left, lineTop - ascent, size, PdfTextAlignment.Left);
+        }
+
+        (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
+        double Measure(string text) => arial && WindowsArialLayout.TryMeasureAtSize(text, size, out double measured, out _)
+            ? measured : page.MeasureText(text, size);
+    }
+
+    internal static IReadOnlyList<string> WrapDraftingNoteText(string text, double width, Func<string, double> measure)
+    {
+        var lines = new List<string>();
+        foreach (string paragraph in text.Split('\n'))
+        {
+            int start = 0, end = 0;
+            foreach (Match word in Regex.Matches(paragraph, @"[^ \t]+"))
+            {
+                int next = word.Index + word.Length;
+                if (end > start && measure(paragraph[start..next]) > width)
+                {
+                    lines.Add(paragraph[start..end]);
+                    start = word.Index;
+                }
+                end = next;
+            }
+            lines.Add(paragraph[start..end]);
+        }
+        return lines;
     }
 
     internal static IReadOnlyList<string> WrapPlanNoteText(PdfPage page, string text, double size, double width, bool wrap,

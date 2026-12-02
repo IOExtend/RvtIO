@@ -105,7 +105,10 @@ view printed on its own is drawn as the isometric massing of the model, as a 3D 
 
 On a sheet, a drafting viewport prints its owned straight detail lines and circular arcs using the stored
 view origin, scale and crop. Line styles supply the model pen weight, color and pattern. The sheet also prints
-the supported text notes and circular family annotations at their saved locations. An embedded CAD import
+the supported text notes and circular family annotations at their saved locations. Horizontal notes with
+bottom-left, middle-left or middle-right anchors retain their saved frames, wrapping, opaque backgrounds,
+uniform underlining and decoded leaders. On Windows, regular Arial notes use the 384 dpi layout metrics
+for their baselines, line widths and wrapping. An embedded CAD import
 prints the supported lines, circular arcs, polylines and single-fragment labels from its saved symbol, with the
 import instance's transform and layer styles. Filled polylines use the saved color. CAD hatches, nested imports
 and general dimension objects still require separate rendering support.

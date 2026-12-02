@@ -291,9 +291,11 @@ namespace RvtIO.Model
             bool Centered = false, bool Bold = false, bool Underlined = false)
         {
             internal SpatialNoteLayout? SpatialLayout { get; init; }
+            internal DraftingNoteAnchor? DraftingAnchor { get; init; }
         }
 
         internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned);
+        internal sealed record DraftingNoteAnchor(bool Bottom, bool RightAligned, bool RegularArial, int PenNumber);
         /// <summary>CategoryElem id -> its name, for the category elements whose block decoded exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, string>? CategoryNames { get; set; }

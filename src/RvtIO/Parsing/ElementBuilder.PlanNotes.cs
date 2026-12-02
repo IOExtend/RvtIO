@@ -27,6 +27,7 @@ internal static partial class ElementBuilder
             string? viewClass = state.NativeRootClassNames.GetValueOrDefault((uint)view)
                 ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault((uint)view));
             RevitFileInfo.SpatialNoteLayout? spatialLayout = null;
+            RevitFileInfo.DraftingNoteAnchor? draftingAnchor = null;
             bool horizontal = (bx, by, ux, uy) == (1d, 0d, 0d, 1d);
             (double Angle, bool Centered, bool Bottom)? draftingLayout = null;
             bool centered = false, bold = false;
@@ -51,6 +52,18 @@ internal static partial class ElementBuilder
                 {
                     centered = true;
                     bold = style.Fields.GetValueOrDefault("625:m_bBold") == 1;
+                }
+                else if (viewClass == "DBViewAnonDrafting" && horizontal && flags is 0x840 or 0x440 or 0x502)
+                {
+                    if (style.Fields.GetValueOrDefault("625:m_bBold") != 0
+                        || style.Fields.GetValueOrDefault("625:m_bItalic") != 0
+                        || style.Fields.GetValueOrDefault("3931:m_textBoxVisibility") != 0) continue;
+                    int fontId = style.Fields.GetValueOrDefault("625:m_fontId");
+                    bool arial = fontId > 0 && state.NativeParams.TryGetValue((uint)fontId, out var font)
+                        && string.Equals(font.StringFields.GetValueOrDefault("1923:m_name"), "Arial",
+                            StringComparison.OrdinalIgnoreCase);
+                    int pen = style.Ints.FirstOrDefault(p => p.ParamId == (int)BuiltInParameter.LINE_PEN).Value;
+                    draftingAnchor = new(flags == 0x840, flags == 0x502, arial, pen);
                 }
                 else if (viewClass is not ("DBViewAnonDrafting" or "DBViewLegend")
                     || fields.GetValueOrDefault("3928:m_bNoWrapping") != 1 || note.PlanNoteLeaders is { Count: > 0 }
@@ -109,7 +122,7 @@ internal static partial class ElementBuilder
                 style.Fields.GetValueOrDefault("625:m_background", -1) == 0, padding, category,
                 fields.GetValueOrDefault("3971:m_bArcLeaders") == 1, note.PlanNoteLeaders ?? [],
                 arrowSize, arrowAngle, (int)id, draftingLayout, centered, bold, note.PlanNoteUnderlined)
-                { SpatialLayout = spatialLayout });
+                { SpatialLayout = spatialLayout, DraftingAnchor = draftingAnchor });
 
             double[]? StoredVector(string name)
             {

@@ -1967,6 +1967,13 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void WrapDraftingNoteText_PreservesSpacesWithinAnAuthoredLine()
+    {
+        Assert.Equal(["aa  bb", "cc", "", "next"],
+            PlanPrinter.WrapDraftingNoteText("aa  bb cc\n\nnext", 6, text => text.Length));
+    }
+
+    [Fact]
     public void DrawContent_ClipsWallsToTheCropRect()
     {
         // A wall outside the crop rectangle draws nothing (the scorer counts vectors, not the

@@ -10,12 +10,21 @@ internal static class WindowsArialLayout
     internal static bool TryMeasure(string text, double sizeMm, out double width, out double ascent)
     {
         width = ascent = 0;
-        // shortcut: the verified 12 pt Arial layout uses a 64-pixel em, extend when other sizes are verified.
-        if (!OperatingSystem.IsWindows() || Math.Abs(sizeMm - 64 * MillimetresPerPixel) > 1e-6)
-            return false;
+        // The title block path only uses this layout at the verified 12 pt size.
+        return Math.Abs(sizeMm - 64 * MillimetresPerPixel) <= 1e-6
+            && TryMeasureAtSize(text, sizeMm, out width, out ascent);
+    }
+
+    internal static double SnapWidth(double width) => Math.Round(width / MillimetresPerPixel) * MillimetresPerPixel;
+
+    internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent)
+    {
+        width = ascent = 0;
+        double pixels = Math.Round(sizeMm / MillimetresPerPixel);
+        if (!OperatingSystem.IsWindows() || !(pixels is > 0 and <= int.MaxValue)) return false;
         nint dc = CreateCompatibleDC(0);
         if (dc == 0) return false;
-        nint font = CreateFontW(-64, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial");
+        nint font = CreateFontW(-(int)pixels, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial");
         nint previous = 0;
         try
         {

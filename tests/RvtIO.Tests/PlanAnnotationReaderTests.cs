@@ -322,6 +322,28 @@ public class PlanAnnotationReaderTests
     }
 
     [Theory]
+    [InlineData(0x840, true, false)]
+    [InlineData(0x440, false, false)]
+    [InlineData(0x502, false, true)]
+    public void Note_DraftingUsesHorizontalAnchorWithOpaqueTextAndLeaders(int flags, bool bottom, bool right)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = "DBViewAnonDrafting";
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, NoteStyle, "625:m_background", 0);
+        Item(state, Note).PlanNoteText = ("Two\nlines", 12);
+        Item(state, Note).PlanNoteLeaders = [new([1, 2, 0], [2, 2, 0], [3, 2, 0])];
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+
+        Assert.Equal(("Two\nlines", new RevitFileInfo.DraftingNoteAnchor(bottom, right, false, 0)),
+            (note.Text, note.DraftingAnchor));
+        Assert.True(note.Opaque);
+        Assert.True(note.Wrap);
+        Assert.Single(note.Leaders);
+    }
+
+    [Theory]
     [InlineData(0x240, false, false)]
     [InlineData(0x840, false, true)]
     [InlineData(0x881, true, true)]
