@@ -8274,6 +8274,17 @@ internal static partial class TfBlockDeserializer
             case (2080, "m_locationLineOffsetData") when f.Type == 14 && f.Mods == 0 && f.Ref == null && f.Cnt == null:
                 if (!HasLocationLineOffsetDataSchema() || !c.Take(86)) throw Fail;
                 return true;
+            // A RetouchTable owns an inline map of RetouchTableKey to RetouchTableRec. The recovered
+            // schema omits the item class and the references for the two halves of the pair.
+            case (3435, "m_lineworkMap4") when c.TailWalk && f is { Type: 14, Mods: 80, Ref: null, Cnt: null }:
+                ReadDeclaredField(c, f with { Ref = 3436 }, queue, depth, null);
+                return true;
+            case (3436, "first") when c.TailWalk && f is { Type: 14, Mods: 0, Ref: null, Cnt: null }:
+                ReadInlineStruct(c, 3437, queue, depth);
+                return true;
+            case (3436, "second") when c.TailWalk && f is { Type: 14, Mods: 0, Ref: null, Cnt: null }:
+                ReadInlineStruct(c, 3438, queue, depth);
+                return true;
             // Pick.m_elemPicks stores ElemPick items inline (the schema omits the item reference); ElemPick's
             // m_elemId and m_foreignRef are bare signed ElementIds like GeomRef.m_foreignElemIdRef.
             case (264, "m_elemPicks") when f.Type == 14 && f.Mods == 80 && f.Ref == null && f.Cnt == null:

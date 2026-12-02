@@ -3,8 +3,7 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>The view range of a plan view sits in the deferred tail of the view's block, after a class the
-/// structured walk cannot decode, so it is found by scanning for five doubles and five level ids.</summary>
+/// <summary>Tests the view range's position in the deferred queue and the fallback scan for its two arrays.</summary>
 public class PlanViewRangeScanTests
 {
     private static readonly double[] Offsets = { 0.9843, 1.9685, -3.937, -5.9055, 0 };
@@ -91,6 +90,82 @@ public class PlanViewRangeScanTests
         byte[] block = Block(Offsets, new[] { 245423, 245423, 311, 311, -1 });
 
         Assert.False(TfBlockDeserializer.TryScanPlanViewRange(block, 0, Size(block) + 64, out _, out _));
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public void StructuredViewWalkReadsTheRangeAfterLineworkOverrides(int rowCount, bool expected)
+    {
+        const ushort viewClass = 1005;
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(401);
+        writer.Write(0);
+        writer.Write(0);
+        writer.Write(viewClass);
+        foreach (var field in TfBlockDeserializer.SerializationFields(viewClass)!)
+        {
+            if (field is { Declaring: 108, Name: "m_pRetouchTable" }) Pointer(3435);
+            else if (field is { Declaring: viewClass, Name: "m_pPlanViewRange2" }) Pointer(2974);
+            else if (field is { Declaring: 37, Name: "m_id" }) writer.Write(401);
+            else
+            {
+                int bytes = field.Mods is 80 or 81 or 96 ? 4 : (field.Cnt ?? 1) * (field.Type switch
+                {
+                    1 or 2 or 3 => 1,
+                    7 or 10 or 13 => 8,
+                    9 => 16,
+                    _ => 4,
+                });
+                writer.Write(new byte[bytes]);
+            }
+        }
+        writer.Write(rowCount);
+        if (rowCount > 0)
+        {
+            writer.Write(1u);  // Pick: one ElemPick with one geometry tag.
+            writer.Write(1u);
+            writer.Write(14);
+            writer.Write(400);
+            writer.Write(1);
+            writer.Write(-1);
+            Pointer(970);
+            writer.Write(-1);  // Pick owner.
+            writer.Write(0);   // RetouchTableKey part.
+            writer.Write(74);  // RetouchTableRec style.
+            writer.Write(0u);  // Empty nested table.
+        }
+        writer.Write(73);
+        writer.Write(75);
+        writer.Write(true);
+        int[] levels = [501, 501, 501, -1, -1];
+        foreach (double offset in Offsets) writer.Write(offset);
+        foreach (int id in levels) writer.Write(id);
+        if (rowCount > 0) writer.Write(-1); // Deferred LinearSubPick.
+        writer.Write(0);
+        byte[] block = stream.ToArray();
+        uint size = (uint)block.Length - 16;
+        byte[] header = BitConverter.GetBytes(size);
+        header.CopyTo(block, 8);
+        header.CopyTo(block, block.Length - 4);
+
+        var result = TfBlockDeserializer.ExtractParams(block, 0, size, viewClass);
+        Assert.NotNull(result);
+        if (expected)
+        {
+            Assert.Equal(Offsets, result.PlanViewRangeOffsets!);
+            Assert.Equal(levels, result.PlanViewRangeLevelIds!);
+        }
+        else Assert.Null(result.PlanViewRangeOffsets);
+
+        void Pointer(ushort tag)
+        {
+            writer.Write(uint.MaxValue);
+            writer.Write(tag);
+        }
     }
 
     private static uint Size(byte[] block) => BitConverter.ToUInt32(block, 8);

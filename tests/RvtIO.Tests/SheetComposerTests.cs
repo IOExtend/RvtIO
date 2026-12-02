@@ -275,6 +275,54 @@ public class SheetComposerTests
         }
     }
 
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, false)]
+    public void Render_ArchitecturalHiddenLineFloorPrintsSolidAndDashedSurfaceGrids(
+        bool showPatterns, bool hideFloor, bool hideSurfaceCategory, bool printed)
+    {
+        var sheet = Sheet(100, "A101", "Architecture");
+        var level = Level(20, "Level 1");
+        var view = View(30, "Level 1", level.Id);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 10, 10, true);
+        var floor = new Element { Id = 40, CategoryId = (int)BuiltInCategory.OST_Floors, Geometry = new() };
+        floor.Geometry.Faces.Add(new GeoFace
+        {
+            PlaneSurface = true, Normal = [0, 0, 1], ModelPattern = new(55, [0.25, 0.75, 0], [1, 0, 0], [0, 1, 0], 0xFF),
+            OuterVertices = [[1, 1, 0], [9, 1, 0], [9, 9, 0], [1, 9, 0]],
+        });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, level, view, Viewport(31, sheet.Id, view.Id, 100, 120),
+                Wall(32, level.Id, 0, 0, 5000, 0), floor, TitleBlock(51, sheet.Id, 50), TitleBlockType(50)],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view.Id] = ([4, 10, 0], [level.Id, level.Id, level.Id]) },
+            UnshadedHiddenLineViews = new HashSet<int> { view.Id },
+            OpaqueViewsWithSurfacePatterns = showPatterns ? new HashSet<int> { view.Id } : null,
+            ViewHiddenElements = hideFloor ? new Dictionary<int, HashSet<int>> { [view.Id] = [floor.Id] } : null,
+            ViewHiddenCategories = hideSurfaceCategory
+                ? new Dictionary<int, HashSet<int>> { [view.Id] = [(int)BuiltInCategory.OST_FloorsSurfacePattern] } : null,
+            HalftoneUnderlay = (50, -1),
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [55] = ("Model pattern", [new(0, 0, 0, 0, 2, [], 1, 0),
+                    new(Math.PI / 2, 0, 0, 0.5, 2, [0.25, 0.75], 1, 0)]),
+            },
+        });
+
+        string pdf = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+        var strokes = System.Text.RegularExpressions.Regex.Matches(pdf,
+            @"1 0 0 RG\n([\d.-]+) ([\d.-]+) m ([\d.-]+) ([\d.-]+) l S");
+        if (!printed) Assert.Empty(strokes);
+        else
+        {
+            Assert.Contains(strokes, stroke => stroke.Groups[2].Value == stroke.Groups[4].Value);
+            Assert.Contains(strokes, stroke => stroke.Groups[1].Value == stroke.Groups[3].Value);
+        }
+    }
+
     [Fact]
     public void Render_SheetOwnedLinesUsePaperCoordinatesAndAnnotationPens()
     {

@@ -184,6 +184,12 @@ symbol starting at the host duct's saved connector position. Shaded plans draw s
 floor patterns at their saved position and spacing, clip them to the face and its openings, and apply
 the saved halftone brightness.
 
+Architectural Hidden Line plans with surface patterns enabled print continuous and dashed
+model grids from the saved placement on visible horizontal floor faces in the view range.
+The face boundary and its openings clip the strokes, and the saved surface colour applies.
+The view's linework override table is read in queue order so the view flags and range that
+follow it remain aligned.
+
 Horizontal quarter-turn pipe elbows use their saved arc and marks. When single-line fitting annotation
 scaling is enabled, reciprocal connections let the printer place the arc and adjacent pipe ends at
 the saved paper size. Fine mechanical sections use the crop margin for model-extent grids that

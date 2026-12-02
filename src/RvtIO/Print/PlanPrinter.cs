@@ -1362,11 +1362,16 @@ public static partial class PlanPrinter
             canvas.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
 
         if (page != null && document != null && planViewId is int surfaceView && planLevelId is int surfaceLevel
-            && clipRect is { } surfaceClip
-            && document.RawData.ShadedPlansWithSurfacePatterns?.Contains(surfaceView) == true
-            && document.GetElement(surfaceView) is { ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } } savedView
-            && IsCoarseMechanical(savedView))
-            DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY, surfaceClip);
+            && document.GetElement(surfaceView) is { ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } } savedView)
+        {
+            bool underlay = clipRect != null && document.RawData.ShadedPlansWithSurfacePatterns?.Contains(surfaceView) == true
+                && IsCoarseMechanical(savedView);
+            bool architectural = document.RawData.UnshadedHiddenLineViews?.Contains(surfaceView) == true
+                && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(surfaceView) == true
+                && savedView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1;
+            if (underlay || architectural)
+                DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY, clipRect, underlay);
+        }
 
         if (content.ProjectedFloorOutlines is { } floorOutlines)
         {

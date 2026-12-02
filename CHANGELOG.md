@@ -186,6 +186,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 - Print straight duct and pipe axes, saved fitting lines, equipment and grid heads in supported cropped Coarse mechanical plans.
   Restore rectangular duct tap symbols from their connector positions and continuous shaded floor patterns from their face placements.
+  Read plan display and range settings after linework overrides and print saved floor surface patterns in architectural Hidden Line plans.
   Size saved sheets of unplaced detail groups from their RVT bounds and print their model line weights.
   Print supported pipe elbows at their saved annotation size and restore grid heads in cropped mechanical sections.
   Use saved level extents and line styles in cropped sections and restore electrical section grids.
