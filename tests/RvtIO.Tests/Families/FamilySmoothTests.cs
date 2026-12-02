@@ -1,3 +1,4 @@
+using System.Globalization;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Scene;
@@ -146,6 +147,20 @@ public class FamilySmoothTests
         return total / Math.Pow(Millimetre, 3);
     }
 
+    // The box of what is shown of an element, in mm.
+    private static (double[] Min, double[] Max) BoxOf(ElementMesh element)
+    {
+        double[] min = [double.MaxValue, double.MaxValue, double.MaxValue], max = [double.MinValue, double.MinValue, double.MinValue];
+        foreach (var mesh in element.Meshes)
+            for (int i = 0; i < mesh.Positions.Length; i++)
+            {
+                double value = mesh.Positions[i] / Millimetre;
+                min[i % 3] = Math.Min(min[i % 3], value);
+                max[i % 3] = Math.Max(max[i % 3], value);
+            }
+        return (min, max);
+    }
+
     private static readonly Lazy<RvtDocument> Valve = new(() =>
         RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true }));
 
@@ -214,18 +229,7 @@ public class FamilySmoothTests
         var computed = ElementMeshes.ComputeFamilyType(document, index, smooth: true);
 
         Assert.Null(computed.Refusal);
-        (double[] Min, double[] Max) Box(int id)
-        {
-            double[] min = [double.MaxValue, double.MaxValue, double.MaxValue], max = [double.MinValue, double.MinValue, double.MinValue];
-            foreach (var mesh in Assert.Single(computed.Elements!, element => element.ElementId == id).Meshes)
-                for (int i = 0; i < mesh.Positions.Length; i++)
-                {
-                    double value = mesh.Positions[i] / Millimetre;
-                    min[i % 3] = Math.Min(min[i % 3], value);
-                    max[i % 3] = Math.Max(max[i % 3], value);
-                }
-            return (min, max);
-        }
+        (double[] Min, double[] Max) Box(int id) => BoxOf(Assert.Single(computed.Elements!, element => element.ElementId == id));
         var (bodyMin, bodyMax) = Box(10164308);
         Assert.Equal(0, bodyMin[2], 1e-3);
         Assert.Equal(bodyTop, bodyMax[2], 1e-3);
@@ -242,6 +246,69 @@ public class FamilySmoothTests
             Assert.Equal(-Math.Max(ringY, ringZ), ringMin[axis], 1e-3);
             Assert.Equal(Math.Max(ringY, ringZ), ringMax[axis], 1e-3);
         }
+    }
+
+    // The same, read from the file Revit's answer was kept in, families/aquafix-valve.oracle.tsv of the fixture folder: for each of the
+    // 14 types a line "geometry TAB type TAB element id TAB faces TAB volume TAB box" of the body, the ring and the four flanges. The
+    // volumes drawn are held to 1e-3 for the body and 1e-4 for the ring and the flanges; the boxes as in the two tests above and in
+    // AquaFixFlangeTests: the ends of a flange to 1e-3 mm, its half-width along y and z not below Revit's and at most 1 % above it.
+    [SkippableFact]
+    public void WhatIsShownOfTheValveMatchesTheOracleFileInEveryType()
+    {
+        var names = new Dictionary<int, string>();
+        var oracle = new Dictionary<(string Type, int Id), (double Volume, double[] Min, double[] Max)>();
+        foreach (string line in File.ReadAllLines(TestFiles.FindRelative("families/aquafix-valve.oracle.tsv")))
+        {
+            string[] cells = line.Split('	');
+            if (cells[0] == "type") names[int.Parse(cells[1], CultureInfo.InvariantCulture)] = cells[2];
+            else if (cells[0] == "geometry")
+            {
+                var fields = cells.Skip(3).Select(cell => cell.Split('=', 2)).ToDictionary(pair => pair[0], pair => pair[1]);
+                var box = fields["box"].Split(';').Select(corner => corner.Split(',')
+                    .Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+                oracle[(names[int.Parse(cells[1], CultureInfo.InvariantCulture)], int.Parse(cells[2], CultureInfo.InvariantCulture))] =
+                    (double.Parse(fields["volume"], CultureInfo.InvariantCulture), box[0], box[1]);
+            }
+        }
+        Assert.Equal(14, names.Count);
+
+        var document = Valve.Value;
+        var types = document.FamilyTypes!.Types.ToList();
+        int compared = 0;
+        foreach (string type in names.Values)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, types.FindIndex(candidate => candidate.Name == type), smooth: true);
+            Assert.Null(computed.Refusal);
+            foreach (int id in new[] { 10164308, 10164267, 10164284, 10164292, 10164298, 10164299 })
+            {
+                var element = Assert.Single(computed.Elements!, candidate => candidate.ElementId == id);
+                var (volume, revitMin, revitMax) = oracle[(type, id)];
+                var (min, max) = BoxOf(element);
+                string where = $"{type} {id}";
+                double tolerance = id == 10164308 ? 1e-3 : 1e-4;
+                Assert.True(Math.Abs(DrawnVolume(element) - volume) <= volume * tolerance, $"{where}: volume {DrawnVolume(element)} against Revit's {volume}");
+                if (id == 10164308 || id == 10164267)
+                {
+                    // The body stands on z = 0 and the ring lies along x; across them the shape is the exact circle, as large as the larger
+                    // of Revit's two half-widths.
+                    int along = id == 10164267 ? 0 : 2;
+                    int[] across = id == 10164267 ? [1, 2] : [0, 1];
+                    Assert.True(Math.Abs(min[along] - revitMin[along]) <= 1e-3 && Math.Abs(max[along] - revitMax[along]) <= 1e-3, $"{where}: length");
+                    double radius = across.Max(axis => revitMax[axis]);
+                    foreach (int axis in across)
+                        Assert.True(Math.Abs(max[axis] - radius) <= 1e-3 && Math.Abs(min[axis] + radius) <= 1e-3, $"{where}: half-width along {axis}");
+                }
+                else
+                {
+                    Assert.True(Math.Abs(min[0] - revitMin[0]) <= 1e-3 && Math.Abs(max[0] - revitMax[0]) <= 1e-3, $"{where}: ends");
+                    foreach (int axis in new[] { 1, 2 })
+                        Assert.True(max[axis] >= revitMax[axis] - 1e-3 && max[axis] <= revitMax[axis] * 1.01
+                            && -min[axis] >= -revitMin[axis] - 1e-3 && -min[axis] <= -revitMin[axis] * 1.01, $"{where}: half-width along {axis}");
+                }
+                compared++;
+            }
+        }
+        Assert.Equal(14 * 6, compared);
     }
 
     // The saved type is the shape the file stores, and is shown as the others are: with the circles cut into 720 facets, so
