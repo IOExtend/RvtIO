@@ -248,12 +248,9 @@ public class FamilySmoothTests
         }
     }
 
-    // The same, read from the file Revit's answer was kept in, families/aquafix-valve.oracle.tsv of the fixture folder: for each of the
-    // 14 types a line "geometry TAB type TAB element id TAB faces TAB volume TAB box" of the body, the ring and the four flanges. The
-    // volumes drawn are held to 1e-3 for the body and 1e-4 for the ring and the flanges; the boxes as in the two tests above and in
-    // AquaFixFlangeTests: the ends of a flange to 1e-3 mm, its half-width along y and z not below Revit's and at most 1 % above it.
-    [SkippableFact]
-    public void WhatIsShownOfTheValveMatchesTheOracleFileInEveryType()
+    // The file Revit's answer was kept in, families/aquafix-valve.oracle.tsv of the fixture folder: the name of each type by its number,
+    // and for each type and element the line "geometry TAB type TAB element id TAB faces TAB volume TAB box".
+    private static (Dictionary<int, string> Names, Dictionary<(string Type, int Id), (double Volume, double[] Min, double[] Max)> Oracle) ReadOracle()
     {
         var names = new Dictionary<int, string>();
         var oracle = new Dictionary<(string Type, int Id), (double Volume, double[] Min, double[] Max)>();
@@ -270,6 +267,17 @@ public class FamilySmoothTests
                     (double.Parse(fields["volume"], CultureInfo.InvariantCulture), box[0], box[1]);
             }
         }
+        return (names, oracle);
+    }
+
+    // The same, read from the file Revit's answer was kept in, families/aquafix-valve.oracle.tsv of the fixture folder: for each of the
+    // 14 types a line "geometry TAB type TAB element id TAB faces TAB volume TAB box" of the body, the ring and the four flanges. The
+    // volumes drawn are held to 1e-3 for the body and 1e-4 for the ring and the flanges; the boxes as in the two tests above and in
+    // AquaFixFlangeTests: the ends of a flange to 1e-3 mm, its half-width along y and z not below Revit's and at most 1 % above it.
+    [SkippableFact]
+    public void WhatIsShownOfTheValveMatchesTheOracleFileInEveryType()
+    {
+        var (names, oracle) = ReadOracle();
         Assert.Equal(14, names.Count);
 
         var document = Valve.Value;
@@ -311,6 +319,31 @@ public class FamilySmoothTests
         Assert.Equal(14 * 6, compared);
     }
 
+    // Revit 2022 gives the faces of the combination of the valve (10164354: the stem, the collar and the bar of the handwheel) as
+    // exact cylinders and planes, not as facets: its box is that of its own cut of the circle (the half-width of Ду=50 along y is
+    // 99.466, the 18-gon of 101 along x), as for the body. What is shown of it is the circle cut into 720 facets, as the body is, with
+    // corners on both axes: the larger of Revit's two half-widths on each, and Revit's height.
+    [SkippableFact]
+    public void TheCombinationOfTheValveIsShownAsRoundAsTheBodyInEveryType()
+    {
+        var (names, oracle) = ReadOracle();
+        var document = Valve.Value;
+        var types = document.FamilyTypes!.Types.ToList();
+        foreach (string type in names.Values)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, types.FindIndex(candidate => candidate.Name == type), smooth: true);
+            Assert.Null(computed.Refusal);
+            var combination = Assert.Single(computed.Elements!, candidate => candidate.ElementId == 10164354);
+            var (_, revitMin, revitMax) = oracle[(type, 10164354)];
+            var (min, max) = BoxOf(combination);
+            double radius = Math.Max(revitMax[0], revitMax[1]);
+            Assert.True(Math.Abs(min[2] - revitMin[2]) <= 1e-3 && Math.Abs(max[2] - revitMax[2]) <= 1e-3, $"{type}: height");
+            foreach (int axis in new[] { 0, 1 })
+                Assert.True(Math.Abs(max[axis] - radius) <= 1e-3 && Math.Abs(min[axis] + radius) <= 1e-3,
+                    $"{type}: half-width along {axis} is {max[axis]}, the circle's is {radius}");
+        }
+    }
+
     // The saved type is the shape the file stores, and is shown as the others are: with the circles cut into 720 facets, so
     // that nothing changes in the look of a circle when the type changes.
     [SkippableFact]
@@ -321,7 +354,7 @@ public class FamilySmoothTests
         var smooth = ElementMeshes.ComputeFamilyType(document, document.FamilyTypes!.CurrentIndex, smooth: true).Elements!;
 
         var geometries = result.Document.Geometries.ToDictionary(geometry => geometry.Id);
-        foreach (int id in new[] { 10164267, 10164308, 10164284, 10164292, 10164298, 10164299 })
+        foreach (int id in new[] { 10164267, 10164308, 10164354, 10164284, 10164292, 10164298, 10164299 })
         {
             int shown = result.Document.Instances.Where(instance => instance.ElementId == id)
                 .Sum(instance => geometries[instance.GeometryId].Vertices.Count());

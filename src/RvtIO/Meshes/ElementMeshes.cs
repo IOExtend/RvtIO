@@ -223,7 +223,8 @@ public static class ElementMeshes
     /// <summary>The shape of a family file in the type <paramref name="typeIndex"/>, as <see cref="ComputeFamilyType(RvtDocument, int)"/>.
     /// With <paramref name="smooth"/> the circles of the forms and of the loaded families are cut into facets of
     /// <see cref="SmoothFacets"/> facets, as a viewer shows them, where the file stores them as a few flat faces and the type is
-    /// compared with those faces. The members of a combination keep the facets of the file: Revit cuts the combination so.</summary>
+    /// compared with those faces. The members of a combination are cut so too: Revit's combination of the valve is exact cylinders and
+    /// planes, and its box is that of Revit's own coarse cut of them.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
     public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex, bool smooth)
@@ -303,14 +304,14 @@ public static class ElementMeshes
                     {
                         keys.Add(key);
                         return material(extrusion, key);
-                    }, combination == null ? facetsPerTurn : 0)
+                    }, facetsPerTurn)
                     : FamilyRevolutionBuilder.Faces(turned[part], positions, key =>
                     {
                         keys.Add(key);
                         return turned[part].MaterialParameterId is long finish ? values.TryGetValue(finish, out double chosen) ? (int)chosen : 0
                             // No material is stored as nothing or as an id that is not one.
                             : prepared.Faces!.TryGetValue((part, key), out var held) ? Math.Max(held.RenderStyleId ?? 0, 0) : 0;
-                    }, combination == null ? facetsPerTurn : 0);
+                    }, facetsPerTurn);
                 foreach (var (face, key) in own.Zip(keys))
                 {
                     if (!prepared.Faces!.TryGetValue((part, key), out var stored)) return Refused("degenerate-geometry", part);
