@@ -493,6 +493,9 @@ public static partial class ElevationPrinter
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
+        var electricalDucts = shadedElectricalElevation && farClipDepth is double ductFar
+            ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, hiddenElements, hiddenCategories)
+            : null;
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
@@ -519,7 +522,8 @@ public static partial class ElevationPrinter
                     or (int)BuiltInCategory.OST_StructuralFoundation or (int)BuiltInCategory.OST_SpecialityEquipment)
                 && !PlacedSiteElement(element)) continue;
             if (element.CategoryId == (int)BuiltInCategory.OST_Viewports
-                || electricalPipes?.ReplacedBodies.Contains(element.Id) == true) continue;
+                || electricalPipes?.ReplacedBodies.Contains(element.Id) == true
+                || electricalDucts?.ReplacedBodies.Contains(element.Id) == true) continue;
             if (element.IsDiscovered && element.CategoryId is (int)BuiltInCategory.OST_Materials
                 or (int)BuiltInCategory.OST_Constraints or (int)BuiltInCategory.OST_CLines
                 or (int)BuiltInCategory.OST_LightingFixtureSource) continue;
@@ -697,7 +701,8 @@ public static partial class ElevationPrinter
                 }
                 continue;
             }
-            if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
+            var ductCap = electricalDucts?.Caps.GetValueOrDefault(element.Id);
+            if ((ductCap ?? element.Geometry) is not { Faces.Count: > 0 } geometry) continue;
             List<List<(double X, double Y)>>? curtainOpenings = null;
             if (element.CategoryId == (int)BuiltInCategory.OST_Walls
                 && element.SerializedCurtainPanelOrder is { Length: > 0 } panelOrder
@@ -1122,7 +1127,7 @@ public static partial class ElevationPrinter
                     && surfacePattern.Grids.Count > 0
                     && surfacePattern.Grids.All(grid => grid is { Target: 0, Orientation: 0, Segments.Length: > 0 }))
                     dashedSurfacePatterns.Add(points, surfacePattern.Grids);
-                bool outline = facing > 0.5 || fineFace || dashedSurfacePatterns.ContainsKey(points);
+                bool outline = ductCap == null && (facing > 0.5 || fineFace || dashedSurfacePatterns.ContainsKey(points));
                 if (roundShaft) roundShaftFaces.Add(faces.Count);
                 faces.Add((points, depth, outline));
                 bool projectedSlabSide = shadeStructuralSlab && face.PlaneSurface && facing > 0.5
@@ -1511,7 +1516,8 @@ public static partial class ElevationPrinter
             : null;
         if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubeEdges.Count == 0)
         {
-            if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0) && zoneCrop is { } bounds)
+            if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0)
+                && zoneCrop is { } bounds)
                 (minX, minY, maxX, maxY) = bounds;
             else
             {
@@ -2234,6 +2240,9 @@ public static partial class ElevationPrinter
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true));
+        if (electricalDucts?.Edges is { Count: > 0 } ductEdges)
+            edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
+                ignoreArchitecturalContext: true));
         // Keep regular section layer edges out of the selection of coincident model edges.
         if (roofLayerEdges != null) edges.AddRange(roofLayerEdges);
         if (clippedCalloutWalls.Count > 0)
@@ -2322,11 +2331,12 @@ public static partial class ElevationPrinter
             if (edges[i].IsCut && PenWidths.NeverCuts(document, edges[i].CategoryId))
                 edges[i] = edges[i] with { IsCut = false };
         // Visibility uses face indices in collection order. Reorder the fills only for painting.
-        // Stable at each depth. Shaded electrical views paint mechanical equipment over muted model context.
+        // Stable at each depth. Shaded electrical views paint equipment and duct caps over muted context.
         var painted = shadedElectricalElevation
             ? faces.Select((face, index) => (Face: face,
-                    Mechanical: faceOccluders[index].CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment))
-                .OrderBy(item => item.Mechanical).ThenByDescending(item => item.Face.Depth)
+                    Foreground: faceOccluders[index].CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment
+                        || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
+                .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
             : faces.OrderByDescending(face => face.Depth).ToList();
         return new ElevationContent(painted, distinctLevels, grids, context, edges, minX, minY, maxX, maxY,

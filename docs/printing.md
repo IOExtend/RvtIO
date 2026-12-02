@@ -393,6 +393,11 @@ decoded face openings clear.
 When the view saves ambient light at 30 and sunlight at zero, front-facing equipment and duct faces
 without a face or category material use the neutral shade from Revit's default service display.
 The mechanical equipment bodies and projection edges remain visible through the halftone architectural context.
+Straight ducts parallel to the view plane print their saved axes. End-on rectangular ducts use the
+decoded face at the near end or at the view plane when the duct crosses it. The corresponding Rise
+or Drop style inks the rectangle and its diagonal marks. For the supported default symbols, a
+resolved connector direction supplies the second diagonal. Duct fittings use their saved Coarse
+strokes and projection styles, clipped to the view planes.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the

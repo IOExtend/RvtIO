@@ -4832,6 +4832,102 @@ public class ElevationPrinterTests
         Assert.Equal(electricalDisplay, page.Content.Contains("2 w\n0 G\n1 0 0 RG", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Collect_PrintsTheSavedCoarseDuctAxisThroughTheArchitecturalContext()
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int category = (int)BuiltInCategory.OST_DuctCurves;
+        var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
+        var duct = QuadWall(601, [[8, -3, 1], [8, 3, 1], [8, 3, 3], [8, -3, 3]], [1, 0, 0], category);
+        duct.MechanicalPlanStrokes = [new([8, -2, 2], [8, 2, 2], -1)];
+        var document = Document(view, wall, duct);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        Assert.Single(content.Faces);
+        var axis = Assert.Single(content.Edges.Where(edge => edge.CategoryId == category));
+        Assert.Equal(4 * FeetToMillimetres, Math.Abs(axis.X2 - axis.X1), 7);
+        Assert.Equal(2 * FeetToMillimetres, axis.Y1, 7);
+        Assert.Equal(axis.Y1, axis.Y2);
+    }
+
+    [Fact]
+    public void Collect_ClipsSavedCoarseDuctFittingStrokesToTheViewPlanes()
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int category = (int)BuiltInCategory.OST_DuctFitting;
+        var fitting = QuadWall(601, [[8, -3, 1], [8, 3, 1], [8, 3, 3], [8, -3, 3]], [1, 0, 0], category);
+        fitting.MechanicalPlanStrokes = [new([11, -2, 2], [8, 1, 2], 70)];
+        var document = Document(view, fitting);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (category, -1, 1, 2, 0, -3000010),
+        };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        Assert.Empty(content.Faces);
+        var stroke = Assert.Single(content.Edges);
+        Assert.Equal(category, stroke.CategoryId);
+        Assert.Equal(70, stroke.ViewLineStyleId);
+        Assert.Equal(2 * FeetToMillimetres, Math.Abs(stroke.X2 - stroke.X1), 7);
+        Assert.Equal(-10 * FeetToMillimetres, stroke.NearDepth!.Value, 7);
+        Assert.Equal(-9 * FeetToMillimetres, stroke.MidDepth, 7);
+    }
+
+    [Theory]
+    [InlineData(false, 0, false, 5)]
+    [InlineData(false, 1, false, 6)]
+    [InlineData(true, 1, false, 6)]
+    [InlineData(true, 1, true, 0)]
+    public void Collect_PrintsTheSavedDuctCapAndItsRiseOrDropStrokes(
+        bool crossesPlane, int flowDirection, bool hidden, int strokeCount)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int ducts = (int)BuiltInCategory.OST_DuctCurves;
+        int symbol = crossesPlane ? (int)BuiltInCategory.OST_DuctCurvesRiseDrop : (int)BuiltInCategory.OST_DuctCurvesDrop;
+        double x = crossesPlane ? 11 : 9;
+        var duct = QuadWall(601, [[x, -1, 1], [x, 1, 1], [x, 1, 3], [x, -1, 3]], [1, 0, 0], ducts);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([x, 0, 2], [8, 0, 2], -1)];
+        duct.SerializedConnectorGraph = [(0, flowDirection, []), (1, flowDirection == 0 ? 0 : 2, [])];
+        var document = Document(view, duct);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [symbol] };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view);
+
+        if (hidden)
+        {
+            Assert.Null(content);
+            return;
+        }
+
+        Assert.NotNull(content);
+        double depth = -Math.Min(x, 10) * FeetToMillimetres;
+        Assert.Equal(depth, Assert.Single(content.Faces).Depth, 6);
+        Assert.Equal(strokeCount, content.Edges.Count);
+        Assert.All(content.Edges, edge =>
+        {
+            Assert.Equal(symbol, edge.CategoryId);
+            Assert.Equal(depth, edge.MidDepth, 6);
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

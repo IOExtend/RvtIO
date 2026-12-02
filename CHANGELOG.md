@@ -219,6 +219,9 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print the ambient-only shade of unassigned equipment and duct faces in bounded Coarse electrical elevations.
   In these views mechanical equipment remains visible through the halftone architectural context.
 
+- Print saved straight duct axes, rectangular Rise or Drop sections and Coarse duct fitting strokes on bounded
+  Coarse electrical elevations.
+
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
   generated architectural room graphics. Medium-detail electrical plans use the saved range to select
