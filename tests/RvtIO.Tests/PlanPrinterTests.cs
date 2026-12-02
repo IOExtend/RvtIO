@@ -109,9 +109,9 @@ public class PlanPrinterTests
         var branch = Wall(22, 10, 5, 1, 5, 4, 2);
         eastWall.TypeId = branch.TypeId = 40;
         northWall.TypeId = northWallType;
-        eastWall.Geometry = Extrude([(0, 0), (10, 0), (10, 1), (1, 1)]);
-        northWall.Geometry = Extrude([(0, 0), (1, 1), (1, 10), (0, 10)]);
-        branch.Geometry = Extrude([(4, 1), (6, 1), (6, 4), (4, 4)]);
+        eastWall.Geometry = ExtrudePlanRing([(0, 0), (10, 0), (10, 1), (1, 1)]);
+        northWall.Geometry = ExtrudePlanRing([(0, 0), (1, 1), (1, 10), (0, 10)]);
+        branch.Geometry = ExtrudePlanRing([(4, 1), (6, 1), (6, 4), (4, 4)]);
         var info = new RevitFileInfo
         {
             Elements = { Level(10, "Level 1", 0), eastWall, northWall, branch },
@@ -134,27 +134,81 @@ public class PlanPrinterTests
         string Point(double x, double y) => FormattableString.Invariant(
             $"{(20 + (x * 304.8 - content.MinX) / 100) * 72 / 25.4:0.####} {(20 + (y * 304.8 - content.MinY) / 100) * 72 / 25.4:0.####}");
 
-        static GeometryData Extrude((double X, double Y)[] ring)
+    }
+
+    [Theory]
+    [InlineData(8, 2, true, false, true, true)]
+    [InlineData(4, 2, true, false, true, true)]
+    [InlineData(1, 2, true, false, true, false)]
+    [InlineData(8, 1, true, false, true, false)]
+    [InlineData(8, 2, false, false, true, false)]
+    [InlineData(8, 2, true, true, true, false)]
+    [InlineData(8, 2, true, false, false, false)]
+    public void DrawContent_ClipsTheSavedWallMaterialPatternInMediumEngineeringPlans(
+        int discipline, int detail, bool hiddenLine, bool hidePattern, bool oneLayer, bool drawsPattern)
+    {
+        const int levelId = 10, viewId = 30, typeId = 40, materialId = 50, patternId = 60;
+        var wall = Wall(20, levelId, 0, 0.5, 10, 0.5, 1);
+        wall.TypeId = typeId;
+        wall.Geometry = ExtrudePlanRing([(0, 0), (10, 0), (10, 1), (0, 1)]);
+        var layer = new RawCompoundStructureLayer(BitConverter.DoubleToInt64Bits(1), 1, 0, materialId, -1, 0, 0);
+        var type = new Element { Id = typeId, SerializedHostTypeLayers = oneLayer ? [layer] : [layer, layer] };
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE, "Discipline", StorageType.Integer, discipline));
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail Level", StorageType.Integer, detail));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            var faces = new List<GeoFace>
+            Elements = [Level(levelId, "Level 1", 0), wall, view, type],
+            UnshadedHiddenLineViews = hiddenLine ? new HashSet<int> { viewId } : null,
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4], [levelId]) },
+            ViewHiddenCategories = hidePattern
+                ? new Dictionary<int, HashSet<int>> { [viewId] = [(int)BuiltInCategory.OST_WallsCutPattern] } : null,
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [materialId] = (patternId, -1, null) },
+            MaterialCutPatternColors = new Dictionary<int, int> { [materialId] = 0xff0000 },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
             {
-                new() { Normal = [0, 0, 1], OuterVertices = ring.Select(p => new[] { p.X, p.Y, 8.0 }).ToList() },
-                new() { Normal = [0, 0, -1], OuterVertices = Enumerable.Reverse(ring).Select(p => new[] { p.X, p.Y, 0.0 }).ToList() },
-            };
-            for (int i = 0; i < ring.Length; i++)
-            {
-                var a = ring[i];
-                var b = ring[(i + 1) % ring.Length];
-                double dx = b.X - a.X, dy = b.Y - a.Y;
-                double length = Math.Sqrt(dx * dx + dy * dy);
-                faces.Add(new GeoFace
-                {
-                    Normal = [dy / length, -dx / length, 0],
-                    OuterVertices = [[a.X, a.Y, 0], [b.X, b.Y, 0], [b.X, b.Y, 8], [a.X, a.Y, 8]],
-                });
-            }
-            return new GeometryData { Faces = faces };
+                [patternId] = ("Cut", [new(0, 0, 0, 0, 1.0 / 304.8, [], Target: 0, Orientation: 0)]),
+            },
+        });
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            clipRect: (2 * 304.8, 0.1 * 304.8, 8 * 304.8, 0.9 * 304.8), drawFallbackDimensions: false);
+
+        const string color = "0.6667 0.6667 1 RG\n";
+        Assert.Equal(drawsPattern ? 2 : 0, page.Content.Split(color, StringSplitOptions.None).Length - 1);
+        if (drawsPattern)
+        {
+            double x0 = 20 + (2 * 304.8 - content.MinX) / 100;
+            double x1 = 20 + (8 * 304.8 - content.MinX) / 100;
+            double y0 = 20 - content.MinY / 100;
+            string Stroke(double y) => FormattableString.Invariant(
+                $"{x0 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} m {x1 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} l S");
+            Assert.Contains(color + Stroke(y0 + 1), page.Content);
+            Assert.Contains(color + Stroke(y0 + 2), page.Content);
         }
+    }
+
+    private static GeometryData ExtrudePlanRing((double X, double Y)[] ring)
+    {
+        var faces = new List<GeoFace>
+        {
+            new() { Normal = [0, 0, 1], OuterVertices = ring.Select(p => new[] { p.X, p.Y, 8.0 }).ToList() },
+            new() { Normal = [0, 0, -1], OuterVertices = Enumerable.Reverse(ring).Select(p => new[] { p.X, p.Y, 0.0 }).ToList() },
+        };
+        for (int i = 0; i < ring.Length; i++)
+        {
+            var a = ring[i];
+            var b = ring[(i + 1) % ring.Length];
+            double dx = b.X - a.X, dy = b.Y - a.Y;
+            double length = Math.Sqrt(dx * dx + dy * dy);
+            faces.Add(new GeoFace
+            {
+                Normal = [dy / length, -dx / length, 0],
+                OuterVertices = [[a.X, a.Y, 0], [b.X, b.Y, 0], [b.X, b.Y, 8], [a.X, a.Y, 8]],
+            });
+        }
+        return new GeometryData { Faces = faces };
     }
 
     [Theory]

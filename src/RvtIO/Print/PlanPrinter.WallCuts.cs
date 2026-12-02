@@ -124,9 +124,10 @@ public static partial class PlanPrinter
         return true;
     }
 
-    private static void DrawWallCuts(PdfPage page, Dictionary<int, (int TypeId, List<List<(double X, double Y)>> Rings)> cuts,
+    private static void DrawWallCuts(PdfPage page, RvtDocument document,
+        Dictionary<int, (int TypeId, List<List<(double X, double Y)>> Rings)> cuts,
         Func<double, double> toX, Func<double, double> toY, double width,
-        (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink)
+        (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink, bool drawCutPatterns)
     {
         foreach (var ring in cuts.Values.SelectMany(cut => cut.Rings))
         {
@@ -138,6 +139,11 @@ public static partial class PlanPrinter
         foreach (var sameType in cuts.Values.GroupBy(cut => cut.TypeId))
         {
             var rings = sameType.SelectMany(cut => cut.Rings).ToList();
+            if (drawCutPatterns
+                && document.GetElement(sameType.Key)?.SerializedHostTypeLayers is [{ RawMaterialId: > 0 } layer]
+                && document.RawData.MaterialPatterns?.GetValueOrDefault(layer.RawMaterialId) is { CutPatternId: > 0 } material
+                && document.RawData.MaterialCutPatternColors?.TryGetValue(layer.RawMaterialId, out int rgb) == true)
+                DrawPlanDraftingHatch(page, document, material.CutPatternId, rgb, rings, toX, toY, clip, halftone: true);
             foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, (int)BuiltInCategory.OST_Walls,
                 coverOppositeEdges: true))
             {

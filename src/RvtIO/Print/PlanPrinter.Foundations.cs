@@ -103,7 +103,7 @@ public static partial class PlanPrinter
 
     private static void DrawPlanDraftingHatch(PdfPage page, RvtDocument document, int patternId, int rgb,
         IEnumerable<List<(double X, double Y)>> rings, Func<double, double> toX, Func<double, double> toY,
-        (double X0, double Y0, double X1, double Y1)? clip)
+        (double X0, double Y0, double X1, double Y1)? clip, bool halftone = false)
     {
         if (rgb is < 0 or > 0xffffff
             || document.RawData.FillPatterns?.GetValueOrDefault(patternId) is not { Grids.Count: > 0 } pattern
@@ -115,7 +115,8 @@ public static partial class PlanPrinter
         var polygons = rings.Select(ring => clip is { } box
                 ? ElevationPrinter.ClipToWindow(ring, box.X0, box.X1, box.Y0, box.Y1) : ring)
             .Select(ring => ring.Select(p => (toX(p.X), toY(p.Y))).ToList()).ToList();
-        var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
+        var color = halftone ? ElevationPrinter.EngineeringHalftone(rgb)
+            : new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
         double width = PenWidths.TryAnnotationWidth(document, 1, out double pen) ? pen : 0.1;
         foreach (var stroke in FillHatch.Strokes(polygons, pattern.Grids, toX(0), toY(0), continuousLines: true))
             page.DrawLine(stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, width, color);

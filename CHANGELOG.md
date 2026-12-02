@@ -191,6 +191,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Use saved level extents and line styles in cropped sections and restore electrical section grids.
   Apply the engineering discipline's default halftone to background contours in Hidden Line sections.
   Apply the same halftone to supported model context strokes in Hidden Line engineering plans.
+  Print saved material cut patterns in closed single-layer wall profiles in Medium-detail engineering plans.
   Print visible HVAC zone boundaries from saved space sections and the adjacent slab mid-planes.
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,

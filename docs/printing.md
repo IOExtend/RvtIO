@@ -134,7 +134,10 @@ panels and mullions keep their category pens and use the original stroke color b
 
 The same halftone applies to wall outlines, curtain profiles, stairs, railings and generic model
 strokes in Hidden Line mechanical and electrical plans. Lighting fixture and wiring glyphs retain
-their saved strokes.
+their saved strokes. Medium-detail plans print the saved front cut pattern of a wall type with a single
+material layer when the wall section closes and cut patterns are visible. The model origin anchors the
+drafting grid. The wall profile and viewport crop bound the continuous and dashed strokes, which use the
+material color in engineering halftone.
 
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space

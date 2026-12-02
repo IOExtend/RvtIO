@@ -1422,7 +1422,14 @@ public static partial class PlanPrinter
                 ], ToX, ToY, wallLine, wallFill, clipRect, ink: cutWallInk);
             }
         }
-        if (page != null) DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect, cutWallInk);
+        if (page != null && document != null && planViewId is int wallView && wallCuts.Count > 0)
+        {
+            bool drawCutPatterns = engineeringHiddenLine
+                && planView?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2
+                && document.RawData.ViewHiddenCategories?.GetValueOrDefault(wallView)
+                    ?.Contains((int)BuiltInCategory.OST_WallsCutPattern) != true;
+            DrawWallCuts(page, document, wallCuts, ToX, ToY, wallLine, clipRect, cutWallInk, drawCutPatterns);
+        }
         if (content.WireframeWalls is { Count: > 0 } wireframeWalls)
             DrawWireframeWalls(canvas, document, wireframeWalls, scaleDenominator, ToX, ToY, clipRect);
         if (content.Foundations is { Count: > 0 } foundations)
