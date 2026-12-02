@@ -16,6 +16,14 @@ API between minor releases.
 - A plan on a sheet leaves out the walls, columns, floors and rooms that its view hides, by element or by category.
   Before, only doors, windows, stairs and railings followed the view's hiding, so a wall that the view hid still
   printed. No page of the 33 sample sheets changes.
+- A plan on a sheet reads the view range of a view that stores its level ids in two pairs (the cut plane and the top
+  clip from one level, the bottom clip and the view depth from another), and draws the structural framing that the
+  range shows, widening its extent and its grids to the beams; a plan with beams and no wall or column prints, both
+  members of an X brace and a long diagonal member are drawn, and a bottom clip stored against another level is read
+  from that level (railings too). Before, the two plan views of the rst_basic framing
+  sheet S101 had no range, so their beams were never drawn and their grids stopped at the columns. S101 recall at ink
+  180 rises from 23 % to 43 % (precision 96 % -> 82 %); the other 32 sample pages do not change. See
+  [printing](docs/printing.md), also for the limits.
 - The isometric stand-in for a 3D view now looks down on the model from above its south west corner, as intended.
   Its up vector was wrong, so the sheet showed the model from below while its lines were ordered by depth from above.
   Many lines are still missing from the stand-in.

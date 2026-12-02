@@ -662,7 +662,23 @@ A plan also draws the elements below its level that its view range shows. `PlanV
 view's block (not an element record): five offsets in feet (cut plane, top clip, bottom clip, view depth and a
 reserved value) and the five level ids they are measured from. The printer takes the band between the bottom and top
 clips and inks the railing top rails whose geometry stands inside it, which is how the observation deck's rail — on
-the roof below Level 2 — reaches the Level 2 plan as the double line along the deck edge.
+the roof below Level 2 — reaches the Level 2 plan as the double line along the deck edge. Each plane of the band is
+measured from its own level, so a bottom clip stored against Level 1 on a Level 2 plan is read from Level 1. The same
+band takes the structural framing on a sheet: a beam names no level, so a plan with no view range draws none (a level
+stored on the beam is not used), and one with a range draws the outline of every beam that stands between its bottom
+clip and its cut plane, on a grid of at least 5 mm that coarsens for a long diagonal member. Mirrored members of an
+X brace both print (their outlines differ although their boxes do not). Those outlines also widen the extent of the
+plan, and with it the grid lines the plan keeps, and a plan with beams but no wall or column prints. A view printed
+on its own does not read its range, so it draws no beams. The beams of rst_basic add about 2 MB to its PDF (5.2 MB
+for the 8 sheets, 3.1 MB before): each outline is one segment per 5 mm cell edge, not merged.
+
+The record sits behind a class of the view's block that is not decoded, so it is found by its shape: five finite
+doubles, then five level ids, of which three or more are equal. Some views store the ids as two pairs (the cut plane
+and the top clip from one level, the bottom clip and the view depth from another, the reserved one -1); that shape
+is taken only when the first finds nothing, and only with two real levels, because a flag block of the same view
+holds `-1, -1, 16777216, 16777216, -1` ahead of it. The shape is not proof: the record is not decoded, and a record
+of another shape is missed. Of the 2022 samples tried, only the two plan views "Level 1" and "Level 2" of rst_basic
+use the pairs.
 
 ## Composing a sheet
 
@@ -1493,7 +1509,8 @@ residual is not missing geometry in most places:
   first, otherwise the 1189x841 sheets score wrong.
 
 - The other samples are far behind rac_basic with the committed build as well. The framing plans of rst_basic S101
-  print almost empty (recall 14 %). Most of the wall section sheet S202 (reinforcement, the wall detail with its
+  printed almost empty with it (recall 14 %; 21 % at ink 140 and 43 % at 180 once their view range is read and
+  framing is drawn, see the entry on S101 below). Most of the wall section sheet S202 (reinforcement, the wall detail with its
   table, the 3D view) is missing. rme_advanced M601 prints geometry below the view's crop, and E301 prints in black
   what Revit draws in halftone. For the 2021, 2023 and 2024 samples tried, `--list-sheets` reports 0 views on every
   sheet (the committed build says the same for the 2024 rac_basic, whose 2022 file lists 3 to 7 views a sheet).
@@ -1521,6 +1538,22 @@ residual is not missing geometry in most places:
   Revit shows only the walls or the footing.
   The multi-sample scorer is a script outside the repository; the native exports were made with the Revit 2022 API on
   2026-11-29.
+
+- The framing plans of rst_basic S101 (looked into and changed 2026-12-02). The plan viewports "Level 1" and
+  "Level 2" (views 1064656 and 245443) collected one and eight structural columns, no floor sketch, no framing and no
+  foundation, and their grids were cut to the extent of those columns, so Level 2 showed grids 2 to 5 and A to C
+  where Revit shows all of them. The file holds 472 structural framing records, about 240 of them near the Level 2
+  elevation, with geometry in world coordinates, but a framing record names no level (LEVEL_PARAM, reference level
+  and the other level parameters are all -1), so a plan can only take it by the view range. The range of these two
+  views was in the file all along, as five doubles `0.984 1.969 -3.937 -5.906 0` and the ids `245423, 245423, 311,
+  311, -1` (Level 2) and `311, 311, 515270, 515270, -1` (Level 1), but with the ids in pairs, which the scan for
+  three equal ids rejected. With the pair shape read, the plan takes the framing by its range, and its outlines
+  widen the extent and the grids. Of the 33 sample pages only S101 changes, and byte for byte the others stay as
+  they were. S101 against the native export, recall / precision: 14.3 / 95.0 -> 20.8 / 93.5 at ink 140, 22.9 / 95.9
+  -> 43.4 / 81.6 at 180, 24.7 / 96.8 -> 50.8 / 87.4 at 220; the mean of the 32 scored sheets 60.5 / 83.4 -> 60.7 / 83.3
+  at 140. Still missing on S101: the three floors of Level 1 (geometry, no sketch loops), the foundations, the
+  framing of the main house on Level 1, the dimension chains, the beam and column graphics, and the north arrow
+  of the Level 2 plan; Level 1 draws only the framing of the deck.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are

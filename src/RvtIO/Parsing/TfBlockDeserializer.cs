@@ -4001,7 +4001,11 @@ internal static partial class TfBlockDeserializer
     /// <summary>Scans a view's block for its PlanViewRange2 record when the generic deferred walk stops at a
     /// class it cannot decode (the view's display settings). The record is five doubles (feet) followed by five
     /// level ids; the ids are validated as -1 or plausible element ids with at least three equal, and every
-    /// offset as finite and bounded, so a random byte pattern does not pass.</summary>
+    /// offset as finite and bounded, so a random byte pattern does not pass. A view whose cut and top planes are
+    /// measured from one level and its bottom and depth from another stores two pairs of equal ids
+    /// ([a, a, b, b, -1], both levels real); that shape matches far more byte patterns, so it is accepted only
+    /// when no record of the first shape is in the block. shortcut: the record is found by its shape, not by
+    /// decoding the display-settings class that precedes it; decode that class to replace both passes.</summary>
     internal static bool TryScanPlanViewRange(
         byte[] d, int blockStart, uint dataSize, out double[] offsets, out int[] levelIds)
     {
@@ -4010,34 +4014,40 @@ internal static partial class TfBlockDeserializer
         if (blockStart < 0 || dataSize > int.MaxValue || (long)blockStart + 16 + dataSize > d.Length) return false;
         int start = blockStart + 14;
         int end = blockStart + 16 + (int)dataSize - 4;
-        for (int pos = start + 40; pos + 20 <= end; pos++)
+        for (int pass = 0; pass < 2; pass++)
         {
-            var ids = new int[5];
-            int equalRun = 1, bestRun = 1;
-            bool valid = true;
-            for (int i = 0; i < 5; i++)
+            for (int pos = start + 40; pos + 20 <= end; pos++)
             {
-                int id = BitConverter.ToInt32(d, pos + i * 4);
-                if (id != -1 && (id <= 0 || id > 100_000_000)) { valid = false; break; }
-                ids[i] = id;
-                if (i > 0)
+                var ids = new int[5];
+                int equalRun = 1, bestRun = 1;
+                bool valid = true;
+                for (int i = 0; i < 5; i++)
                 {
-                    equalRun = id == ids[i - 1] ? equalRun + 1 : 1;
-                    if (equalRun > bestRun) bestRun = equalRun;
+                    int id = BitConverter.ToInt32(d, pos + i * 4);
+                    if (id != -1 && (id <= 0 || id > 100_000_000)) { valid = false; break; }
+                    ids[i] = id;
+                    if (i > 0)
+                    {
+                        equalRun = id == ids[i - 1] ? equalRun + 1 : 1;
+                        if (equalRun > bestRun) bestRun = equalRun;
+                    }
                 }
+                if (!valid) continue;
+                bool shape = pass == 0 ? bestRun >= 3
+                    : ids[0] > 0 && ids[0] == ids[1] && ids[2] > 0 && ids[2] == ids[3] && ids[4] == -1;
+                if (!shape) continue;
+                var readOffsets = new double[5];
+                for (int i = 0; i < 5; i++)
+                {
+                    double value = BitConverter.ToDouble(d, pos - 40 + i * 8);
+                    if (double.IsNaN(value) || double.IsInfinity(value) || Math.Abs(value) > 1000) { valid = false; break; }
+                    readOffsets[i] = value;
+                }
+                if (!valid) continue;
+                offsets = readOffsets;
+                levelIds = ids;
+                return true;
             }
-            if (!valid || bestRun < 3) continue;
-            var readOffsets = new double[5];
-            for (int i = 0; i < 5; i++)
-            {
-                double value = BitConverter.ToDouble(d, pos - 40 + i * 8);
-                if (double.IsNaN(value) || double.IsInfinity(value) || Math.Abs(value) > 1000) { valid = false; break; }
-                readOffsets[i] = value;
-            }
-            if (!valid) continue;
-            offsets = readOffsets;
-            levelIds = ids;
-            return true;
         }
         return false;
     }

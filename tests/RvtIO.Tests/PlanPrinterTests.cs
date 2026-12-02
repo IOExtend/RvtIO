@@ -750,6 +750,186 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void CollectLevel_DrawsAFramingMemberWithinThePlanRange()
+    {
+        // A beam has no level parameter, so only the view range says whether a plan shows it.
+        const int level = 500, view = 700;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0),
+                Beam(800, 2, 3, 1), Beam(801, 5, 6, 3), Beam(802, -3, -2, 6),
+            },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var lines = PlanPrinter.CollectLevel(document, level, view)!.FurnitureLines!;
+
+        Assert.NotEmpty(lines);
+        Assert.All(lines, line => Assert.InRange(Math.Min(line.Y1, line.Y2) / 304.8, 0.99, 1.51));
+        Assert.Empty(PlanPrinter.CollectLevel(document, level)!.FurnitureLines!);
+
+        static Element Beam(int id, double low, double high, double y) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            BoundingBox = [1, y, low, 7, y + 0.5, high],
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new GeoFace { OuterVertices = [[1, y, high], [7, y, high], [7, y + 0.5, high], [1, y + 0.5, high]] },
+                    new GeoFace { OuterVertices = [[1, y, low], [7, y, low], [7, y + 0.5, low], [1, y + 0.5, low]] },
+                ],
+            },
+        };
+    }
+
+    [Fact]
+    public void CollectLevel_GrowsTheExtentAndTheGridsToTheFramingItDraws()
+    {
+        // A framing plan is mostly beams: its page and the grid lines it keeps follow them, not the few columns.
+        const int level = 500, view = 700;
+        var beam = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            BoundingBox = [20, -1, 2, 30, 1, 3],
+            Geometry = new GeometryData
+            {
+                Faces = [new GeoFace { OuterVertices = [[20, -1, 3], [30, -1, 3], [30, 1, 3], [20, 1, 3]] }],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), beam, Grid(900, 29, -5, 29, 5) },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var withView = PlanPrinter.CollectLevel(document, level, view)!;
+        var without = PlanPrinter.CollectLevel(document, level)!;
+
+        Assert.True(withView.MaxX >= 30 * 304.8, $"extent ends at {withView.MaxX}");
+        Assert.Single(withView.Grids);
+        Assert.Empty(without.Grids);
+        Assert.True(without.MaxX < 30 * 304.8);
+    }
+
+    [Fact]
+    public void CollectLevel_DrawsBothMembersOfAnXBrace()
+    {
+        // Mirrored diagonals share one bounding box; only their outlines tell them apart.
+        const int level = 500, view = 700;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0),
+                Member(800, 2, 3, [0, 0], [0.5, 0], [10.5, 10], [10, 10]),
+                Member(801, 2, 3, [10.5, 0], [10, 0], [0, 10], [0.5, 10]),
+            },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var lines = PlanPrinter.CollectLevel(document, level, view)!.FurnitureLines!;
+
+        Assert.Contains(lines, line => Math.Max(line.Y1, line.Y2) < 300 && Math.Min(line.X1, line.X2) < 400);
+        Assert.Contains(lines, line => Math.Max(line.Y1, line.Y2) < 300 && Math.Min(line.X1, line.X2) > 2900);
+    }
+
+    [Fact]
+    public void CollectLevel_DrawsALongDiagonalMember()
+    {
+        // A 6 m diagonal has a bounding box of 36 m2, far past the area the 5 mm silhouette grid covers.
+        const int level = 500, view = 700;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0),
+                Member(800, 2, 3, [0, 0], [0.5, 0], [20.5, 20], [20, 20]),
+            },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.NotEmpty(content.FurnitureLines!);
+        Assert.True(content.MaxX >= 20 * 304.8, $"extent ends at {content.MaxX}");
+    }
+
+    [Fact]
+    public void CollectLevel_DrawsAFramingPlanWithNoWallOrColumn()
+    {
+        const int level = 500, view = 700;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Roof", 0), Member(800, 2, 3, [1, 1], [7, 1], [7, 1.5], [1, 1.5]) },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view);
+
+        Assert.NotNull(content);
+        Assert.NotEmpty(content!.FurnitureLines!);
+        Assert.InRange(content.MinX, double.MinValue, 1 * 304.8);
+        Assert.InRange(content.MaxX, 7 * 304.8, double.MaxValue);
+        Assert.Null(PlanPrinter.CollectLevel(document, level));
+    }
+
+    [Fact]
+    public void CollectLevel_DrawsNoFramingWithoutAViewRange()
+    {
+        // Only the view range is checked against the beam's height; a level on the beam alone is not.
+        const int level = 500;
+        var beam = Member(800, 2, 3, [1, 1], [7, 1], [7, 1.5], [1, 1.5]);
+        Add(beam, BuiltInParameter.LEVEL_PARAM, StorageType.ElementId, level);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), beam },
+        });
+
+        Assert.Empty(PlanPrinter.CollectLevel(document, level)!.FurnitureLines!);
+    }
+
+    [Fact]
+    public void CollectLevel_MeasuresEachPlaneOfTheViewRangeFromItsOwnLevel()
+    {
+        // Level 500 is at 10 ft, level 400 at 0: the bottom clip is 3.937 ft below level 400 (-3.937), not below 500.
+        const int upper = 500, lower = 400, view = 700;
+        var rail = new Element
+        {
+            Id = 810, CategoryId = (int)BuiltInCategory.OST_RailingTopRail,
+            Geometry = new GeometryData
+            {
+                Faces = [new GeoFace { Normal = [0, 0, 1], OuterVertices = [[3, 0, 3], [5, 0, 3], [5, 0.5, 3], [3, 0.5, 3]] }],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(lower, "Level 1", 0), Level(upper, "Level 2", 10), Wall(600, upper, 0, 0, 10, 0), rail },
+            PlanViewRanges = new Dictionary<int, (double[], int[])>
+                { [view] = ([0.984, 1.969, -3.937, -5.906, 0], [upper, upper, lower, lower, -1]) },
+        });
+
+        Assert.NotEmpty(PlanPrinter.CollectLevel(document, upper, view)!.RailLines!);
+    }
+
+    private static Element Member(int id, double low, double high, params double[][] ring)
+    {
+        var top = ring.Select(point => new[] { point[0], point[1], high }).ToList();
+        var bottom = ring.Select(point => new[] { point[0], point[1], low }).ToList();
+        return new Element
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            BoundingBox = [ring.Min(p => p[0]), ring.Min(p => p[1]), low, ring.Max(p => p[0]), ring.Max(p => p[1]), high],
+            Geometry = new GeometryData
+            {
+                Faces = [new GeoFace { OuterVertices = top }, new GeoFace { OuterVertices = bottom }],
+            },
+        };
+    }
+
+    [Fact]
     public void CollectLevel_SamplesTheSavedFixtureArcAndClipsItsCoveredLength()
     {
         const int level = 500, view = 700;

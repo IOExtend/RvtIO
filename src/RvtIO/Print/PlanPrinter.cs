@@ -395,7 +395,7 @@ public static partial class PlanPrinter
 
         // shortcut: a plan whose view hides every wall and column has no extent to frame, so its viewport stays empty
         // although its floors, rooms and doors are visible; draw those with their own bounds if such a view turns up.
-        if (walls.Count == 0 && columns.Count == 0) return null;
+        if (walls.Count == 0 && columns.Count == 0 && planRange == null) return null;
 
         // Openings: the cut loop of a hosted door or window, transformed to the model, gives the stretch of its wall to
         // leave out.
@@ -600,24 +600,12 @@ public static partial class PlanPrinter
             if (points.Count >= 3) openingLoops.Add(points);
         }
 
-        var grids = new List<(double X1, double Y1, double X2, double Y2, string Name)>();
-        double gridMargin = Math.Max((maxX - minX + maxY - minY) * 0.06, 1000);
-        foreach (var element in document.Elements)
-        {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Grids) continue;
-            if (element.Location is not { CurveType: "Line" } line) continue;
-            double gx1 = line.StartPoint[0] * FeetToMillimetres, gy1 = line.StartPoint[1] * FeetToMillimetres;
-            double gx2 = line.EndPoint[0] * FeetToMillimetres, gy2 = line.EndPoint[1] * FeetToMillimetres;
-            if (ClipToBox(ref gx1, ref gy1, ref gx2, ref gy2,
-                    minX - gridMargin, minY - gridMargin, maxX + gridMargin, maxY + gridMargin))
-                grids.Add((gx1, gy1, gx2, gy2, element.Name ?? ""));
-        }
-
         // The furniture, casework and plumbing of the level, as the silhouette of the model seen from above: the
         // outline of the union of every face's projection, which keeps the non-convex plan shape (a chair back, the
         // gap between legs) that a single horizontal face misses. Stairs and railings keep their horizontal faces.
         var furniture = new List<List<(double X, double Y)>>();
         var furnitureKeys = new HashSet<string>(StringComparer.Ordinal);
+        bool framingDrawn = false;
         var furnitureLines = new List<(double X1, double Y1, double X2, double Y2)>();
         var furnitureFill = new List<List<(double X, double Y)>>();
         List<(double X1, double Y1, double X2, double Y2, int StyleId)>? fixtureLines = null;
@@ -662,6 +650,9 @@ public static partial class PlanPrinter
             bool projectedFamily = element.CategoryId is (int)BuiltInCategory.OST_Furniture or (int)BuiltInCategory.OST_Casework
                 or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_SpecialityEquipment
                 or (int)BuiltInCategory.OST_FurnitureSystems
+                // shortcut: a beam is taken only by the view range's heights; a level on the beam alone is not a
+                // verified rule, so a plan without a range draws none.
+                || element is { CategoryId: (int)BuiltInCategory.OST_StructuralFraming } && planRange != null
                 || element is { CategoryId: (int)BuiltInCategory.OST_GenericModel, RootClassName: "FamilyInstance",
                     BoundingBox: { Length: 6 } box } && planRange is { } range
                     && double.IsFinite(box[5]) && box[5] < range.Cut;
@@ -725,15 +716,30 @@ public static partial class PlanPrinter
                     && element.BoundingBox is { Length: 6 } fixtureBounds
                     && fixtureBounds[2] >= fixtureRange.Bottom && fixtureBounds[5] <= fixtureRange.Cut
                     && element.CategoryId is ((int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_GenericModel);
-                var outline = (containedFixture ? FixtureProfiles(geometry) : null) ?? SilhouetteLines(faces, 5.0);
+                bool framingMember = element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming;
+                // A long diagonal member spans more than the 5 mm grid covers (about 10 m2): its cell grows with it.
+                double cell = framingMember
+                    ? Math.Max(5.0, Math.Sqrt((faces.Max(f => f.MaxX) - faces.Min(f => f.MinX))
+                        * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
+                    : 5.0;
+                var outline = (containedFixture ? FixtureProfiles(geometry) : null) ?? SilhouetteLines(faces, cell);
                 if (outline.Count == 0) continue;
                 double sMinX = outline.Min(s => Math.Min(s.X1, s.X2));
                 double sMaxX = outline.Max(s => Math.Max(s.X1, s.X2));
                 double sMinY = outline.Min(s => Math.Min(s.Y1, s.Y2));
                 double sMaxY = outline.Max(s => Math.Max(s.Y1, s.Y2));
-                string silhouetteKey = $"{sMinX:0}:{sMinY:0}:{sMaxX:0}:{sMaxY:0}";
+                // Mirrored members share a bounding box, so a beam's key also holds a sum over its outline.
+                string silhouetteKey = $"{sMinX:0}:{sMinY:0}:{sMaxX:0}:{sMaxY:0}"
+                    + (framingMember ? $":{outline.Sum(s => s.X1 * s.Y1 + s.X2 * s.Y2 * 2):0}" : "");
                 if (!furnitureKeys.Add(silhouetteKey)) continue;
                 furnitureLines.AddRange(outline);
+                // A framing plan is mostly beams: they set its page and the extent its grids are clipped to.
+                if (framingMember)
+                {
+                    Grow(sMinX, sMinY);
+                    Grow(sMaxX, sMaxY);
+                    framingDrawn = true;
+                }
                 // A fitting's top face often carries its basin as an inner loop (the bathtub rim): the silhouette
                 // keeps only the outer boundary, so the loops ink on their own.
                 foreach (var face in faces)
@@ -780,6 +786,23 @@ public static partial class PlanPrinter
                 if (!furnitureKeys.Add(key)) continue;
                 furniture.Add(polygon);
             }
+        }
+
+        if (walls.Count == 0 && columns.Count == 0 && !framingDrawn) return null;
+
+        // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
+        // that grows it.
+        var grids = new List<(double X1, double Y1, double X2, double Y2, string Name)>();
+        double gridMargin = Math.Max((maxX - minX + maxY - minY) * 0.06, 1000);
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId != (int)BuiltInCategory.OST_Grids) continue;
+            if (element.Location is not { CurveType: "Line" } line) continue;
+            double gx1 = line.StartPoint[0] * FeetToMillimetres, gy1 = line.StartPoint[1] * FeetToMillimetres;
+            double gx2 = line.EndPoint[0] * FeetToMillimetres, gy2 = line.EndPoint[1] * FeetToMillimetres;
+            if (ClipToBox(ref gx1, ref gy1, ref gx2, ref gy2,
+                    minX - gridMargin, minY - gridMargin, maxX + gridMargin, maxY + gridMargin))
+                grids.Add((gx1, gy1, gx2, gy2, element.Name ?? ""));
         }
 
         // Room for the dimension chains and the grid bubbles around the building: the crop of a printed plan holds
@@ -867,6 +890,8 @@ public static partial class PlanPrinter
         {
             bottom = levelElevation + rangeOffsets![2];
             top = levelElevation + rangeOffsets[1];
+            // Each plane is measured from its own level; the plan's level only when they are all one.
+            if (GetPlanRange(document, levelId, viewId) is { } planes) (bottom, top) = (planes.Bottom, planes.Top);
         }
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var element in document.Elements)
