@@ -679,7 +679,7 @@ internal static partial class ElementBuilder
                 PlaneSurface = f.PlaneSurface,
                 ExcludedFromTopPlan = preservesVertical && f.ExcludedFromTopPlan,
                 ModelPattern = f.ModelPattern is { } pattern
-                    ? new ModelFacePattern(pattern.PatternId, Map(pattern.Origin), MapAxis(pattern.U), MapAxis(pattern.V))
+                    ? pattern with { Origin = Map(pattern.Origin), U = MapAxis(pattern.U), V = MapAxis(pattern.V) }
                     : null,
                 PolygonMesh = f.PolygonMesh,
                 PolyMeshStyle = f.PolyMeshStyle,
@@ -6413,6 +6413,20 @@ internal static partial class ElementBuilder
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
             rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
+            rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1
+                    && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
+                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
+                .Select(entry => (int)entry.Key).ToHashSet();
+            var halftoneSettings = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
+                    && entry.Value.Fields.ContainsKey("2140:m_halftoneBrightness"))
+                .Select(entry => entry.Value.Fields).Take(2).ToArray();
+            if (halftoneSettings is [var settings] && settings.GetValueOrDefault("2140:m_bApplyHalftone") == 1
+                && settings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
+                rvtInfo.HalftoneUnderlay = (brightness, settings.GetValueOrDefault("2140:m_penNumber", -1));
             var opaqueViews = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
                     && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 2

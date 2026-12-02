@@ -25,4 +25,83 @@ internal static partial class ElementBuilder
             }).ToArray();
         }
     }
+
+    internal static void ApplyMechanicalDuctTaps(IReadOnlyList<Element> elements, ParsingState state,
+        IReadOnlyDictionary<int, Element> elementsById)
+    {
+        const int duct = (int)BuiltInCategory.OST_DuctCurves;
+        const double tolerance = 1e-7;
+        foreach (var fitting in elements)
+        {
+            if (fitting.CategoryId != (int)BuiltInCategory.OST_DuctFitting
+                || fitting.MechanicalPlanStrokes is not [var stroke]
+                || fitting.SerializedConnectorGraph is not [var first, var second]
+                || first.Refs is not [var a] || second.Refs is not [var b]) continue;
+            if (a.Type == 1 && b.Type == 2) (first, second, a, b) = (second, first, b, a);
+            if (a.Type != 2 || b.Type != 1 || a.Id == b.Id
+                || !elementsById.TryGetValue(a.Id, out var host) || host.CategoryId != duct
+                || !elementsById.TryGetValue(b.Id, out var branch) || branch.CategoryId != duct
+                || branch.LookupParameter(BuiltInParameter.RBS_CURVE_WIDTH_PARAM)?.Value is not double width
+                || !(width > 0 && double.IsFinite(width))
+                || DuctPosition(host, a.Index, fitting.Id, first.Index) is not { Parameter: > 0 and < 1 } main
+                || DuctPosition(branch, b.Index, fitting.Id, second.Index) is not { Parameter: 0 or 1 } side)
+                continue;
+
+            var outerEnd = stroke.End;
+            var innerEnd = stroke.Start;
+            if (SamePoint(outerEnd, side.Point) == SamePoint(innerEnd, side.Point)) continue;
+            if (SamePoint(innerEnd, side.Point)) (outerEnd, innerEnd) = (innerEnd, outerEnd);
+            double dx = outerEnd[0] - innerEnd[0], dy = outerEnd[1] - innerEnd[1];
+            double depth = double.Hypot(dx, dy);
+            if (depth <= tolerance || Math.Abs(outerEnd[2] - innerEnd[2]) > tolerance
+                || Math.Abs(main.Point[2] - innerEnd[2]) > tolerance) continue;
+            double ux = dx / depth, uy = dy / depth;
+            double alongX = innerEnd[0] - main.Point[0], alongY = innerEnd[1] - main.Point[1];
+            var (mainAxis, sideAxis) = (host.MechanicalPlanStrokes![0], branch.MechanicalPlanStrokes![0]);
+            if (alongX * ux + alongY * uy <= tolerance || Math.Abs(alongX * uy - alongY * ux) > tolerance
+                || Math.Abs((mainAxis.End[0] - mainAxis.Start[0]) * ux + (mainAxis.End[1] - mainAxis.Start[1]) * uy) > tolerance
+                || Math.Abs((sideAxis.End[0] - sideAxis.Start[0]) * uy - (sideAxis.End[1] - sideAxis.Start[1]) * ux) > tolerance)
+                continue;
+
+            // In Coarse detail the three-sided tap symbol starts at the host's axis. Its depth is the
+            // physical fitting's axial extent, and its width is the branch's saved rectangular width.
+            double[] left = At(0, width / 2), right = At(0, -width / 2);
+            double[] endLeft = At(depth, width / 2), endRight = At(depth, -width / 2);
+            fitting.MechanicalPlanTap = new(host.Id, branch.Id,
+                [new(left, endLeft, stroke.StyleId), new(endLeft, endRight, stroke.StyleId),
+                 new(endRight, right, stroke.StyleId), new(At(depth, 0), outerEnd, stroke.StyleId)]);
+
+            double[] At(double u, double v) =>
+                [main.Point[0] + u * ux - v * uy, main.Point[1] + u * uy + v * ux, main.Point[2]];
+        }
+
+        (double Parameter, double[] Point)? DuctPosition(Element element, int index, int fitting, int fittingIndex)
+        {
+            if (element.MechanicalPlanStrokes is not [var axis]
+                || element.SerializedConnectorGraph is not { } graph
+                || !state.NativeParams.TryGetValue((uint)element.Id, out var native)) return null;
+            int slot = -1;
+            for (int i = 0; i < graph.Count; i++)
+            {
+                if (graph[i].Index != index) continue;
+                if (slot >= 0 || !graph[i].Refs.Contains((fitting, fittingIndex, 1))) return null;
+                slot = i;
+            }
+            if (slot < 0) return null;
+            var numbers = native.DoubleFields;
+            if (!numbers.TryGetValue($"771#{slot}:m_paramOnCurve", out double parameter))
+            {
+                // The 32-bit walk stores one segment position per connector in deferred order.
+                if (!numbers.TryGetValue($"3558#{slot}:m_paramOnCurve", out parameter)
+                    || numbers.ContainsKey($"3558#{graph.Count}:m_paramOnCurve")
+                    || !numbers.ContainsKey($"3558#{graph.Count - 1}:m_paramOnCurve")) return null;
+            }
+            if (!(parameter >= 0 && parameter <= 1)) return null;
+            return (parameter, Enumerable.Range(0, 3)
+                .Select(i => axis.Start[i] + parameter * (axis.End[i] - axis.Start[i])).ToArray());
+        }
+
+        static bool SamePoint(double[] a, double[] b) =>
+            Math.Abs(a[0] - b[0]) <= tolerance && Math.Abs(a[1] - b[1]) <= tolerance && Math.Abs(a[2] - b[2]) <= tolerance;
+    }
 }

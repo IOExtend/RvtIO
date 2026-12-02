@@ -24,9 +24,10 @@ public static partial class PlanPrinter
         double Y(double y) => (y - content.MinY) / scale + originY;
         (double X, double Y) OnPaper((double X, double Y) point) => (X(point.X), Y(point.Y));
 
-        var elements = document.Elements.Where(e => e.OwnerViewId is not > 0 && e.NativeIsSymbol != true
+        bool Visible(Element e) => e.OwnerViewId is not > 0 && e.NativeIsSymbol != true
             && !e.IsDiscovered && !e.RootClassIs("FamilySymbol") && hidden?.Contains(e.Id) != true
-            && e.CategoryId is int category && hiddenCategories?.Contains(category) != true
+            && e.CategoryId is int category && hiddenCategories?.Contains(category) != true;
+        var elements = document.Elements.Where(e => Visible(e) && e.CategoryId is int category
             && (e.MechanicalPlanStrokes is { Count: > 0 }
                 || category is (int)BuiltInCategory.OST_MechanicalEquipment or (int)BuiltInCategory.OST_DuctTerminal)
             && e.BoundingBox is { Length: 6 } bounds && bounds[5] >= range.Bottom && bounds[2] <= range.Top
@@ -38,6 +39,10 @@ public static partial class PlanPrinter
             int category = element.CategoryId!.Value;
             if (element.MechanicalPlanStrokes is { } strokes)
             {
+                if (element.MechanicalPlanTap is { } tap
+                    && document.GetElement(tap.HostId) is { } host && Visible(host)
+                    && document.GetElement(tap.BranchId) is { } branch && Visible(branch))
+                    strokes = tap.Strokes;
                 foreach (var group in strokes.GroupBy(stroke => stroke.StyleId))
                 {
                     var (width, color) = Pen(category, group.Key);

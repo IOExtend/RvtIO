@@ -431,6 +431,7 @@ internal static partial class TfBlockDeserializer
         "2251:m_elevationSymbolId", "2251:m_shape", "2251:m_ahAngleDouble", "2251:m_ahFilled",
         "1763:first", "1724:m_masterSymId",
         "4108:m_surfaces", "4108:m_transparency", "4108:m_edges", "4108:m_bShowSurfacePatterns",
+        "2140:m_halftoneBrightness", "2140:m_bApplyHalftone", "2140:m_penNumber",
         "4107:m_hlr", "4107:m_lighting",
         "4103:m_type", "4103:m_backgroundColor", "4103:m_skyColor", "4103:m_groundColor",
         "4110:m_ambientShadows", "4110:m_castShadows", "4106:m_ambientLightIntensity",

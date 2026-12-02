@@ -263,6 +263,8 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, double>? ViewAmbientFractions { get; set; }
         internal IReadOnlySet<int>? UnshadedHiddenLineViews { get; set; }
         internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
+        internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
+        internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
         internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
             double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
             int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,

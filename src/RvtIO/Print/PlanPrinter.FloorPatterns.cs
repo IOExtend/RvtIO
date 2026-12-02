@@ -1,0 +1,69 @@
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+
+namespace RvtIO.Print;
+
+public static partial class PlanPrinter
+{
+    private static void DrawPlanFloorPatterns(PdfPage page, RvtDocument document, int viewId, int levelId,
+        double scale, Func<double, double> toX, Func<double, double> toY,
+        (double X0, double Y0, double X1, double Y1) clip)
+    {
+        const int floors = (int)BuiltInCategory.OST_Floors;
+        const int surface = (int)BuiltInCategory.OST_FloorsSurfacePattern;
+        var categories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
+        if (categories?.Contains(floors) == true || categories?.Contains(surface) == true
+            || GetPlanRange(document, levelId, viewId) is not { } range) return;
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
+        double fade = (document.RawData.HalftoneUnderlay?.Brightness ?? 0) / 100d;
+        PenWidths.TryGetPenNumber(document, surface, false, out int projectionPen);
+        int patternPen = document.RawData.HalftoneUnderlay?.PenNumber is > 0 and int overridePen
+            ? overridePen : projectionPen;
+        double pen = PenWidths.TryAnnotationWidth(document, patternPen, out double saved) ? saved : 0.1;
+        var paper = new[] { (toX(clip.X0), toY(clip.Y0)), (toX(clip.X1), toY(clip.Y0)),
+            (toX(clip.X1), toY(clip.Y1)), (toX(clip.X0), toY(clip.Y1)) };
+        double factor = FeetToMillimetres / scale;
+        (double X, double Y) Point(double[] point) => (toX(point[0] * FeetToMillimetres), toY(point[1] * FeetToMillimetres));
+        (double X, double Y) Vector(double[] point) => (point[0] * factor, point[1] * factor);
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId != floors || hidden?.Contains(element.Id) == true
+                || element.Geometry is not { Faces.Count: > 0 } geometry) continue;
+            foreach (var face in geometry.Faces)
+            {
+                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, >= 0.99999999],
+                        ModelPattern: { } placement, OuterVertices: { Count: >= 3 } boundary }
+                    || boundary[0][2] < range.Bottom || boundary[0][2] > range.Cut
+                    || document.RawData.FillPatterns?.TryGetValue(placement.PatternId, out var pattern) != true
+                    || pattern.Grids.Count == 0 || !pattern.Grids.All(grid =>
+                        grid is { Target: 1, Orientation: 0, Segments.Length: 0 })) continue;
+
+                var outer = ElevationPrinter.ClipToWindow(boundary.Select(InPlan).ToList(),
+                    clip.X0, clip.X1, clip.Y0, clip.Y1);
+                if (outer.Count < 3) continue;
+                var outline = new List<IReadOnlyList<(double X, double Y)>>
+                    { outer.Select(p => (toX(p.X), toY(p.Y))).ToArray() };
+                outline.AddRange((face.InnerVertices ?? []).Select(hole => hole.Select(Point).ToArray()));
+                int rgb = placement.Color;
+                var color = new PdfColor(Channel(rgb & 255), Channel((rgb >> 8) & 255), Channel((rgb >> 16) & 255));
+                var origin = Point(placement.Origin);
+                var u = Vector(placement.U);
+                var v = Vector(placement.V);
+                page.BeginPolygonClip(outline);
+                foreach (var grid in pattern.Grids)
+                {
+                    if (FillHatch.ProjectGrid(grid, origin, u, v) is not { } projection) continue;
+                    var paperGrid = new TfBlockDeserializer.PatternGrid(projection.Angle, 0, 0, 0,
+                        projection.Spacing / FeetToMillimetres, []);
+                    foreach (var line in FillHatch.Strokes([paper], [paperGrid], projection.X, projection.Y, continuousLines: true))
+                        page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, pen, color);
+                }
+                page.EndClip();
+            }
+        }
+
+        double Channel(int value) => fade + (1 - fade) * value / 255d;
+    }
+}

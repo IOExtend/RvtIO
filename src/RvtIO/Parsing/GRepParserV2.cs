@@ -68,7 +68,7 @@ internal static partial class GRepParserV2
         public int FaceCount; // faces seen (schema-walked)
         public List<uint> FaceOrder = new(); // face handle (queue v) in processing order
         public Dictionary<uint, int> FaceRenderStyle = new(); // GFace.m_renderStyleId (the face material) by face handle
-        public Dictionary<uint, (int Id, double U, double V, double Du, double Dv)>? FacePatternPlacers;
+        public Dictionary<uint, (int Id, double U, double V, double Du, double Dv, int Color)>? FacePatternPlacers;
         public Dictionary<uint, uint> FaceFlagsV9 = new(); // GFace.m_faceFlags_v9 by face handle
         public List<ushort> SurfClasses = new(); // surface classId per face, in queue order
         public List<EdgeRec> Edges = new();
@@ -1509,19 +1509,20 @@ internal static partial class GRepParserV2
 
         // GFilling: GInfo, face back-reference, FillPatternPlacer, FillPatternData pointer, id, color, flags.
         var data = c.D.AsSpan(start, 96);
+        uint color = BitConverter.ToUInt32(data[88..]);
         if (BitConverter.ToInt32(data[16..]) != face
             || BitConverter.ToUInt32(data[78..]) != uint.MaxValue || BitConverter.ToUInt16(data[82..]) != 1850
-            || BitConverter.ToUInt32(data[88..]) != 0 || BitConverter.ToInt32(data[92..]) != 9)
+            || color > 0xffffff || BitConverter.ToInt32(data[92..]) != 9)
             return;
         int id = BitConverter.ToInt32(data[84..]);
-        // shortcut: support black model placers with unit scales, extend when other layouts are verified.
+        // Unit scales and an orthonormal plane basis preserve the saved model spacing.
         if (id <= 0 || BitConverter.ToDouble(data[20..]) != 1 || BitConverter.ToDouble(data[60..]) != 1
             || BitConverter.ToDouble(data[68..]) != 1 || data[76] != 0 || data[77] != 0) return;
         double u = BitConverter.ToDouble(data[28..]), v = BitConverter.ToDouble(data[36..]);
         double du = BitConverter.ToDouble(data[44..]), dv = BitConverter.ToDouble(data[52..]);
         if (!IsFinite(u) || !IsFinite(v) || !IsFinite(du) || !IsFinite(dv)
             || Math.Abs(du * du + dv * dv - 1) > 1e-9) return;
-        (c.FacePatternPlacers ??= new())[(uint)face] = (id, u, v, du, dv);
+        (c.FacePatternPlacers ??= new())[(uint)face] = (id, u, v, du, dv, (int)color);
     }
 
     private static ModelFacePattern? PlacedFacePattern(Cur c, uint face)
@@ -1537,7 +1538,7 @@ internal static partial class GRepParserV2
             u[axis] = placer.Du * surface.X[axis] + placer.Dv * surface.Y[axis];
             v[axis] = -placer.Dv * surface.X[axis] + placer.Du * surface.Y[axis];
         }
-        return new ModelFacePattern(placer.Id, origin, u, v);
+        return new ModelFacePattern(placer.Id, origin, u, v, placer.Color);
     }
 
     private static void WalkQueueItem(Cur c, int qi)

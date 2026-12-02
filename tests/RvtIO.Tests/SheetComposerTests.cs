@@ -157,6 +157,48 @@ public class SheetComposerTests
         }
     }
 
+    [Theory]
+    [InlineData(true, 0, "0.502")]
+    [InlineData(true, 50, "0.751")]
+    [InlineData(false, 0, "0.502")]
+    public void Render_ShadedMechanicalFloorProjectsItsSavedModelGrids(bool showPatterns, int brightness, string color)
+    {
+        var sheet = Sheet(100, "M101", "Mechanical");
+        var level = Level(20, "Level 1");
+        var view = View(30, "Level 1", level.Id);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 10, 10, true);
+        var floor = new Element { Id = 40, CategoryId = (int)BuiltInCategory.OST_Floors, Geometry = new() };
+        floor.Geometry.Faces.Add(new GeoFace
+        {
+            PlaneSurface = true, Normal = [0, 0, 1], ModelPattern = new(55, [0.25, 0.75, 1], [1, 0, 0], [0, 1, 0], 0x808080),
+            OuterVertices = [[1, 1, 1], [9, 1, 1], [9, 9, 1], [1, 9, 1]],
+            InnerVertices = [[[3, 3, 1], [3, 5, 1], [5, 5, 1], [5, 3, 1]]],
+        });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, level, view, Viewport(31, sheet.Id, view.Id, 100, 120),
+                Wall(32, level.Id, 0, 0, 5000, 0), floor, TitleBlock(51, sheet.Id, 50), TitleBlockType(50)],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view.Id] = ([4, 10, 0], [level.Id, level.Id, level.Id]) },
+            ShadedPlansWithSurfacePatterns = showPatterns ? new HashSet<int> { view.Id } : null,
+            HalftoneUnderlay = (brightness, -1),
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [55] = ("Tile", [new(0, 0, 0, 0, 2, [], 1, 0), new(Math.PI / 2, 0, 0, 0, 2, [], 1, 0)]),
+            },
+        });
+
+        string pdf = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+        Assert.Equal(showPatterns, pdf.Contains($"{color} {color} {color} RG", StringComparison.Ordinal));
+        if (showPatterns)
+        {
+            Assert.Contains("W* n", pdf);
+            Assert.Contains("283.4646 346.6375 m 369.8646 346.6375 l S", pdf);
+            Assert.Contains("285.6246 340.1575", pdf);
+        }
+    }
+
     [Fact]
     public void Render_SheetOwnedLinesUsePaperCoordinatesAndAnnotationPens()
     {

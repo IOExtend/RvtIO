@@ -4,6 +4,7 @@ internal sealed record DoorPlanSymbol((double Lo, double Hi)? CutRange,
     IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves);
 
 internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId);
+internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<List<double[]>> Masks,
     PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null);
 
@@ -187,7 +188,7 @@ internal record GRepInstance
     public long NodeOrder { get; set; }
 }
 
-internal sealed record ModelFacePattern(int PatternId, double[] Origin, double[] U, double[] V);
+internal sealed record ModelFacePattern(int PatternId, double[] Origin, double[] U, double[] V, int Color = 0);
 
 internal sealed record ViewFacingLine(double[] Start, double[] End, double[] Axis, int StyleId,
     (int Comparison, int Level)? DetailCondition = null);

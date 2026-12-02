@@ -386,7 +386,7 @@ public static partial class SheetComposer
                         (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
                         clipRect: cropped && planCrop != null ? CropContentRect(planCrop) : null,
                         drawGrids: planGrids == null, drawFallbackDimensions: planDimensions.Count == 0, planViewId: viewId,
-                        drawFallbackRoomGraphics: drawFallbackRoomGraphics);
+                        drawFallbackRoomGraphics: drawFallbackRoomGraphics, planLevelId: plan.LevelId);
                     if (coarseMechanical && cropped && view != null && planCrop != null)
                         PlanPrinter.DrawMechanicalPlan(page2, document, view, planCrop, plan.LevelId, drawScale,
                             drawOriginX, drawOriginY, content);

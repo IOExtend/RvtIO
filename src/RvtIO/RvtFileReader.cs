@@ -1078,6 +1078,7 @@ public partial class RvtFileReader
         ElementBuilder.ApplyColumnLocationMarks(rvtInfo, state.OwnDocumentUnitOptions?.Value, state.ElemClassIdx);
         ElementBuilder.ApplyMepSystemParams(rvtInfo, state, systemFamilyNames);
         ElementBuilder.ApplyConnectorGraph(rvtInfo, state);
+        ElementBuilder.ApplyMechanicalDuctTaps(rvtInfo.Elements, state, elementsById);
         ElementBuilder.ApplyStairNameParameterScopes(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"System family names: locale={rvtInfo.Metadata.SavedLocale ?? "?"}, " +
             $"resources={(systemFamilyNames != null ? "loaded" : "unavailable")}, types={systemFamilyTypes}");

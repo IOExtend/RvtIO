@@ -95,7 +95,7 @@ internal sealed partial class WideNativeParams
         _walker = new WideBlockWalker(schema, KeyOf,
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
                 "CompoundStructureLayer", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
-                "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical"], ids: ids);
+                "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition"], ids: ids);
     }
 
     /// <summary>The class number of the Revit 2022 table for a class of the file, 0 when that class has none.</summary>
@@ -499,6 +499,9 @@ internal sealed partial class WideNativeParams
                 continue;
             }
             int r22 = R22Id(classId);
+            if (r22 == 3558 && ownerOfQueued.TryGetValue(queueIndex, out int segmentConnector)
+                && values.GetValueOrDefault("m_paramOnCurve") is double parameter && double.IsFinite(parameter))
+                np.DoubleFields[$"771#{segmentConnector}:m_paramOnCurve"] = parameter;
             if (r22 is not (3556 or 2380 or 2381 or 2382)) continue;
             int occurrence = occurrences.GetValueOrDefault(name);
             occurrences[name] = occurrence + 1;

@@ -185,6 +185,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Evaluate itemized schedule rows with supported built-in instance and type fields and saved text-prefix filters.
 
 - Print straight duct and pipe axes, saved fitting lines, equipment and grid heads in supported cropped Coarse mechanical plans.
+  Restore rectangular duct tap symbols from their connector positions and continuous shaded floor patterns from their face placements.
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit

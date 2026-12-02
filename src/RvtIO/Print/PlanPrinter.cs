@@ -1281,9 +1281,10 @@ public static partial class PlanPrinter
         RvtDocument? document = null,
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
-        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true) =>
+        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
+        int? planLevelId = null) =>
         DrawContent(new PdfPlanCanvas(page), content, scale, originX, originY, floorFill, sectionMarks, document, frame,
-            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics);
+            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics, planLevelId);
 
     /// <summary>Draws a plan on a canvas. Dashes, clipping to <paramref name="clipRect"/>, hatches, filled furniture and
     /// the tags and symbols that need the PDF writer are drawn on a PDF canvas only; an SVG canvas gets the plain
@@ -1294,7 +1295,8 @@ public static partial class PlanPrinter
         RvtDocument? document = null,
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
-        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true)
+        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
+        int? planLevelId = null)
     {
         PdfPage? page = (canvas as PdfPlanCanvas)?.Page;
         double ToX(double x) => (x - content.MinX) / scale + originX;
@@ -1316,6 +1318,13 @@ public static partial class PlanPrinter
 
         foreach (var floor in content.FloorLoops)
             canvas.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
+
+        if (page != null && document != null && planViewId is int surfaceView && planLevelId is int surfaceLevel
+            && clipRect is { } surfaceClip
+            && document.RawData.ShadedPlansWithSurfacePatterns?.Contains(surfaceView) == true
+            && document.GetElement(surfaceView) is { ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } } savedView
+            && IsCoarseMechanical(savedView))
+            DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY, surfaceClip);
 
         if (content.ProjectedFloorOutlines is { } floorOutlines)
         {
