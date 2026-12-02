@@ -79,4 +79,40 @@ public class FamilyFormulaTests
             Assert.Equal(["", "DN", "D", "k", "d4", "b", "Massa", "n", "d2", "f"], table.Columns);
         }
     }
+
+    // A file made to nest its formulas deeper than the limit must not use up the stack: the type is refused with the reason.
+    [SkippableFact]
+    public void FormulasNestedDeeperThanTheLimitAreRefused()
+    {
+        var (formulas, root) = Open(Din2633Owner, Din2633Block);
+        using (root)
+        {
+            var (values, refusal) = formulas.Evaluate(id => id == Din2633Radius ? 40 * FeetPerMillimetre : null, maxDepth: 2);
+
+            Assert.Null(values);
+            Assert.Equal("unsupported-construct", refusal!.Code);
+            Assert.Contains("nested deeper than 2", refusal.Detail);
+        }
+    }
+
+    // The columns of a size table are counted by the file: a count the record cannot hold, or a negative one, is not read, and no
+    // array is made from it.
+    [Theory]
+    [InlineData(-1, 10)]
+    [InlineData(11, 10)]
+    [InlineData(long.MaxValue, 5)]
+    [InlineData(1, 0)]
+    public void ACountTheRecordCannotHoldIsNotRead(long count, long available)
+    {
+        Assert.Throws<RvtWriteRefusedException>(() => FamilyFormulas.Count(count, available));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(3, 10)]
+    [InlineData(10, 10)]
+    public void ACountTheRecordCanHoldIsRead(long count, long available)
+    {
+        Assert.Equal((int)count, FamilyFormulas.Count(count, available));
+    }
 }

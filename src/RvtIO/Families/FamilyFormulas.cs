@@ -135,7 +135,9 @@ internal sealed class FamilyFormulas
                 }
                 rows.Add(row);
             }
-            long columnCount = Next(ColumnCount + "#").Integer;
+            // Every column holds at least its name and two units: a count the rest of the record cannot hold is not read, and no
+            // array is made from a number the file gives.
+            int columnCount = Count(Next(ColumnCount + "#").Integer, (items.Length - at) / 3);
             var columns = new string[columnCount];
             var factors = new double[columnCount];
             for (int c = 0; c < columnCount; c++)
@@ -157,6 +159,14 @@ internal sealed class FamilyFormulas
         static RvtWriteRefusedException Bad() => ParameterWriter.Unverified("A size table of the family could not be read exactly.");
     }
 
+    /// <summary>A count the file gives, when it is not negative and the record can hold that many items.</summary>
+    internal static int Count(long count, long available) =>
+        count >= 0 && count <= available ? (int)count : throw ParameterWriter.Unverified("A size table of the family could not be read exactly.");
+
+    /// <summary>How deep the expressions of a formula may nest, parameters that give a value to one another included: a file
+    /// made to nest deeper must not be able to use up the stack.</summary>
+    internal const int MaxDepth = 200;
+
     /// <summary>Why a formula does not reproduce the value the document stores for its parameter; null when every one does.</summary>
     internal string? CheckStored()
     {
@@ -169,10 +179,11 @@ internal sealed class FamilyFormulas
 
     /// <summary>The number of every numeric parameter for the inputs of a type: <paramref name="input"/> gives the value of a
     /// parameter no formula calculates (null: the stored one); the formulas are calculated from them. Or why it cannot be done.</summary>
-    internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input)
+    internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth)
     {
         var memo = new Dictionary<long, Val>();
         var active = new HashSet<long>();
+        int depth = 0;
         try
         {
             foreach (var row in _rows.Values.Where(row => row.Storage is StorageType.Double or StorageType.Integer or StorageType.ElementId))
@@ -199,6 +210,13 @@ internal sealed class FamilyFormulas
         }
 
         Val Visit(int slot)
+        {
+            if (++depth > maxDepth) throw Unsupported("formulas nested deeper than " + Text(maxDepth));
+            try { return Evaluated(slot); }
+            finally { depth--; }
+        }
+
+        Val Evaluated(int slot)
         {
             switch (_walker.Class(_walk.Queue[slot])?.Name)
             {
@@ -233,7 +251,8 @@ internal sealed class FamilyFormulas
         Val Call(int slot)
         {
             var function = (Function)Field(slot, "FunctionExpression.m_function").Integer;
-            int count = (int)Field(slot, Arguments + "#").Integer;
+            long given = Field(slot, Arguments + "#").Integer;
+            int count = given is >= 0 and <= 1024 ? (int)given : throw Unsupported("number of arguments " + Text(given));
             Val Argument(int index) => Visit(Child(slot, Arguments + "@" + index));
             if (function == Function.SizeLookup) return Lookup(count, Argument);
             if (function == Function.Pi && count == 0) return new(RevitPi);
