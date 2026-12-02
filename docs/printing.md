@@ -126,6 +126,12 @@ colors, supported face edges and visible solid category projection fills. In sav
 viewport crop, supported plain text notes and leaders use their stored positions, paper sizes and text axes.
 View-relative lighting and other 3D note styles still require support.
 
+On cropped mechanical sheet plans at Coarse detail, straight duct and pipe traces use their saved axes.
+Supported fittings use the linework saved on the placed symbol for that detail level. The view's range
+and crop bound these traces. Equipment and air terminals use their projected body outlines when their
+bodies fit inside the view range. The viewport uses the saved grid head when no per-view datum override
+is present. Connection-generated tap marks and ceiling patterns still require support.
+
 Itemized schedules can read the instance Mark, type Manufacturer and Model, and Family and Type. A saved
 Begins With condition uses a case-sensitive match. Rows use the final element and type data, and the full
 row count must agree with the saved table. A stored initial spacer separates the header and body grids.

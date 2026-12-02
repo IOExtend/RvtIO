@@ -14,21 +14,27 @@ public static partial class PlanPrinter
 
     internal static List<PlanGrid>? CollectPlanGrids(RvtDocument document, Element view, ViewCropFrame crop, double scale)
     {
+        var extents = document.RawData.DatumExtents?.GetValueOrDefault(view.Id);
+        bool defaultMechanicalExtents = extents == null && IsCoarseMechanical(view);
         if (!crop.Right.SequenceEqual(new double[] { 1, 0, 0 }) || !crop.Up.SequenceEqual(new double[] { 0, 1, 0 })
-            || document.RawData.DatumExtents?.GetValueOrDefault(view.Id) is not { Normal: [0, 0, -1] } extents)
+            || !defaultMechanicalExtents && extents is not { Normal: [0, 0, -1] })
             return null;
         var box = SheetComposer.CropContentRect(crop);
+        var hidden = defaultMechanicalExtents ? ViewPhaseVisibility.HiddenInView(document.RawData, view.Id) : null;
+        if (defaultMechanicalExtents && document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id)
+                ?.Contains((int)BuiltInCategory.OST_Grids) == true)
+            return [];
         var grids = new List<PlanGrid>();
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Grids
+            if (element.CategoryId != (int)BuiltInCategory.OST_Grids || hidden?.Contains(element.Id) == true
                 || element.Location is not { CurveType: "Line", StartPoint.Length: >= 2, EndPoint.Length: >= 2 } line)
                 continue;
             double x0 = line.StartPoint[0] * FeetToMillimetres, y0 = line.StartPoint[1] * FeetToMillimetres;
             double x1 = line.EndPoint[0] * FeetToMillimetres, y1 = line.EndPoint[1] * FeetToMillimetres;
             if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
                     out _, out _, out _, out _)) continue;
-            var extent = extents.Datums.GetValueOrDefault(element.Id);
+            var extent = extents?.Datums.GetValueOrDefault(element.Id);
             byte flags = extent?.Overrides ?? 0;
             // shortcut: use the fallback plan drawing until per-view 2D endpoints are supported.
             if ((flags & 0xF0) != 0 || (flags & 3) == 3 || ((flags >> 2) & 3) == 3
@@ -39,7 +45,7 @@ public static partial class PlanPrinter
 
             // Revit applies a fixed paper-space margin in a cropped plan with annotation cropping off.
             const double modelCropDatumMarginFeetOnPaper = 43d / 512;
-            double margin = (view.ViewAnnotationCropActive == false ? modelCropDatumMarginFeetOnPaper
+            double margin = (view.ViewAnnotationCropActive == false || defaultMechanicalExtents ? modelCropDatumMarginFeetOnPaper
                 : head.EndSegmentLength.Value) * FeetToMillimetres * scale;
             if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0 - margin, box.Y0 - margin,
                     box.X1 + margin, box.Y1 + margin, out x0, out y0, out x1, out y1)) continue;

@@ -506,6 +506,24 @@ public partial class GRepPlanSymbolReaderTests
 
     // ---- ReadPlanFixtureGraphics ----
 
+    [Theory]
+    [InlineData(1, 3, false, true)]
+    [InlineData(2, 3, false, false)]
+    [InlineData(1, 0, false, false)]
+    [InlineData(1, 3, true, false)]
+    public void CoarseStrokesRequireACompleteCoarseDetailBranch(int level, int comparison, bool extraChild, bool expected)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, comparison, level);
+        frame.PlanCurve(filter, Line([0, 2, 3], [1, 0, 0]), style: 4);
+        if (extraChild) frame.Node(2092, filter, "m_subNodes");
+
+        var strokes = GRepParserV2.ReadCoarseStrokes(frame.Cur);
+        if (expected) AssertLine(Assert.Single(strokes!), [0, 2, 3], [2, 2, 3], 4);
+        else Assert.Null(strokes);
+    }
+
     /// <summary>One filter without conditions that holds two lines, in styles 4 and 5, from the given y; the flaw breaks a rule of the
     /// reader for it.</summary>
     private static void AddBranch(Frame frame, string flaw, double y)

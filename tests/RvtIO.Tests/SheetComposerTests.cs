@@ -113,6 +113,51 @@ public class SheetComposerTests
     }
 
     [Fact]
+    public void Render_CoarseMechanicalPlanUsesTheStoredRouteWithinItsCropAndRange()
+    {
+        var sheet = Sheet(100, "M101", "Mechanical");
+        var level = Level(20, "Level 1");
+        var view = View(30, "Level 1", level.Id);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 10, 10, true);
+        var route = Duct(40, 2, 8);
+        var hidden = Duct(41, 3, 8);
+        var overhead = Duct(42, 4, 11);
+        const int ductCategory = (int)BuiltInCategory.OST_DuctCurves;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, level, view, Viewport(31, sheet.Id, view.Id, 100, 120),
+                Wall(32, level.Id, 0, 0, 5000, 0), route, hidden, overhead,
+                TitleBlock(51, sheet.Id, 50), TitleBlockType(50)],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view.Id] = ([4, 10, 0], [level.Id, level.Id, level.Id]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [hidden.Id] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [70] = (ductCategory, -1, 1, 1, 255, -1) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [1d / 864] }, []),
+        });
+
+        string pdf = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+        Assert.Contains("1 0 0 RG\n283.4646 357.4375 m 369.8646 357.4375 l S", pdf);
+        Assert.DoesNotContain("1 0 0 RG\n283.4646 366.0775 m", pdf);
+        Assert.DoesNotContain("1 0 0 RG\n283.4646 374.7175 m", pdf);
+
+        static Element Duct(int id, double y, double z)
+        {
+            var duct = new Element { Id = id, CategoryId = ductCategory, BoundingBox = [-5, y, z, 15, y, z] };
+            var fields = new TfBlockDeserializer.NativeParams();
+            for (int i = 0; i < 3; i++)
+            {
+                fields.DoubleFields["87:m_pCrv.origin@" + i] = i == 0 ? -5 : i == 1 ? y : z;
+                fields.DoubleFields["87:m_pCrv.dirVec@" + i] = i == 0 ? 1 : 0;
+            }
+            fields.DoubleFields["87:m_pCrv.endParams@0"] = 0;
+            fields.DoubleFields["87:m_pCrv.endParams@1"] = 20;
+            ElementBuilder.ApplyMepCurveGeometry(fields, 3148, (_, _, _, _) => { }, duct);
+            return duct;
+        }
+    }
+
+    [Fact]
     public void Render_SheetOwnedLinesUsePaperCoordinatesAndAnnotationPens()
     {
         var sheet = Sheet(100, "M100", "Legends");

@@ -1,0 +1,94 @@
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Pdf;
+
+namespace RvtIO.Print;
+
+public static partial class PlanPrinter
+{
+    internal static bool IsCoarseMechanical(Element? view) =>
+        view?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4
+        && view.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 1;
+
+    internal static void DrawMechanicalPlan(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
+        int levelId, double scale, double originX, double originY, PlanContent content)
+    {
+        if (!IsCoarseMechanical(view) || crop is not { Right: [1, 0, 0], Up: [0, 1, 0] }
+            || GetPlanRange(document, levelId, view.Id) is not { } range)
+            return;
+
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
+        var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
+        var box = SheetComposer.CropContentRect(crop);
+        double X(double x) => (x - content.MinX) / scale + originX;
+        double Y(double y) => (y - content.MinY) / scale + originY;
+        (double X, double Y) OnPaper((double X, double Y) point) => (X(point.X), Y(point.Y));
+
+        var elements = document.Elements.Where(e => e.OwnerViewId is not > 0 && e.NativeIsSymbol != true
+            && !e.IsDiscovered && !e.RootClassIs("FamilySymbol") && hidden?.Contains(e.Id) != true
+            && e.CategoryId is int category && hiddenCategories?.Contains(category) != true
+            && (e.MechanicalPlanStrokes is { Count: > 0 }
+                || category is (int)BuiltInCategory.OST_MechanicalEquipment or (int)BuiltInCategory.OST_DuctTerminal)
+            && e.BoundingBox is { Length: 6 } bounds && bounds[5] >= range.Bottom && bounds[2] <= range.Top
+            && bounds[0] * FeetToMillimetres <= box.X1 && bounds[3] * FeetToMillimetres >= box.X0
+            && bounds[1] * FeetToMillimetres <= box.Y1 && bounds[4] * FeetToMillimetres >= box.Y0);
+
+        foreach (var element in elements.OrderBy(e => e.BoundingBox![5]))
+        {
+            int category = element.CategoryId!.Value;
+            if (element.MechanicalPlanStrokes is { } strokes)
+            {
+                foreach (var group in strokes.GroupBy(stroke => stroke.StyleId))
+                {
+                    var (width, color) = Pen(category, group.Key);
+                    foreach (var stroke in group)
+                    {
+                        var start = stroke.Start;
+                        var end = stroke.End;
+                        if (start[2] > end[2]) (start, end) = (end, start);
+                        if (end[2] < range.Bottom || start[2] > range.Top) continue;
+                        double dz = end[2] - start[2];
+                        double low = start[2] < range.Bottom ? (range.Bottom - start[2]) / dz : 0;
+                        double high = end[2] > range.Top ? (range.Top - start[2]) / dz : 1;
+                        double dx = end[0] - start[0], dy = end[1] - start[1];
+                        Draw((start[0] + dx * low) * FeetToMillimetres, (start[1] + dy * low) * FeetToMillimetres,
+                            (start[0] + dx * high) * FeetToMillimetres, (start[1] + dy * high) * FeetToMillimetres, width, color);
+                    }
+                }
+                continue;
+            }
+
+            if (element.Geometry is not { Faces.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false } geometry)
+                continue;
+            if (element.BoundingBox![2] < range.Bottom || element.BoundingBox[5] > range.Top) continue;
+            var rings = FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan))
+                .Select(face => face.Outer).ToList();
+            if (rings.Count == 0) continue;
+            // The projected body hides lower geometry even where it has no assigned material.
+            double fill = category == (int)BuiltInCategory.OST_MechanicalEquipment
+                && document.RawData.OpaquePlanViews?.Contains(view.Id) != true ? 192d / 255 : 1;
+            page.FillPolygonUnion(rings.Select(ring => ring.Select(OnPaper).ToArray()), fill);
+            var (pen, ink) = Pen(category, -1);
+            foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, category, coverOppositeEdges: true))
+                Draw(edge.X1, edge.Y1, edge.X2, edge.Y2, pen, ink);
+        }
+
+        void Draw(double x0, double y0, double x1, double y1, double width, PdfColor ink)
+        {
+            if (Math.Abs(x1 - x0) + Math.Abs(y1 - y0) > 1e-6
+                && ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
+                    out x0, out y0, out x1, out y1))
+                page.DrawLine(X(x0), Y(y0), X(x1), Y(y1), width, ink);
+        }
+
+        (double Width, PdfColor Color) Pen(int category, int styleId)
+        {
+            PenWidths.TryGetStyle(document, category, false, out int pen, out int rgb);
+            if (document.RawData.GraphicsStylePens?.GetValueOrDefault(styleId) is { GStyleType: 1 } style)
+                (pen, rgb) = (style.PenNumber, style.Color);
+            double width = document.RawData.PenWidthTable is { } table
+                && PenWidths.TryPenWidth(table, pen, (int)Math.Round(scale), out double saved) ? saved : 0.2;
+            return (width, new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d));
+        }
+    }
+}

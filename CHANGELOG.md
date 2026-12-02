@@ -184,6 +184,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Print supported 3D text notes and leaders from their saved positions and apply visible solid category fills.
   Evaluate itemized schedule rows with supported built-in instance and type fields and saved text-prefix filters.
 
+- Print straight duct and pipe axes, saved fitting lines, equipment and grid heads in supported cropped Coarse mechanical plans.
+
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
   generated architectural room graphics. Medium-detail electrical plans print the saved top symbols of

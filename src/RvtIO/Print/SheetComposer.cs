@@ -379,14 +379,17 @@ public static partial class SheetComposer
                     var planDimensions = cropped && planCrop != null
                         ? PlanPrinter.CollectPlanDimensions(document, viewId, planCrop) : [];
                     var sectionMarks = ElevationPrinter.SectionMarks(document, viewId, viewScale);
-                    // Electrical views do not get synthetic architectural room fills, tags or legends.
-                    bool drawFallbackRoomGraphics = !PlanPrinter.IsElectrical(view);
-                    PlanPrinter.DrawContent(page2, content, drawScale, drawOriginX, drawOriginY, 0.9,
+                    bool coarseMechanical = PlanPrinter.IsCoarseMechanical(view);
+                    bool drawFallbackRoomGraphics = !PlanPrinter.IsElectrical(view) && !coarseMechanical;
+                    PlanPrinter.DrawContent(page2, content, drawScale, drawOriginX, drawOriginY, coarseMechanical ? 1 : 0.9,
                         sectionMarks.Where(mark => !mark.UsesPlanExtent).ToArray(), document,
                         (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
                         clipRect: cropped && planCrop != null ? CropContentRect(planCrop) : null,
                         drawGrids: planGrids == null, drawFallbackDimensions: planDimensions.Count == 0, planViewId: viewId,
                         drawFallbackRoomGraphics: drawFallbackRoomGraphics);
+                    if (coarseMechanical && cropped && view != null && planCrop != null)
+                        PlanPrinter.DrawMechanicalPlan(page2, document, view, planCrop, plan.LevelId, drawScale,
+                            drawOriginX, drawOriginY, content);
                     PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY,
                         cropped ? (frameX, frameY, frameX + frameWidth, frameY + frameHeight) : null);
                     PlanPrinter.DrawStairPaths(page2, document, viewId, plan.LevelId, content, drawScale, drawOriginX, drawOriginY);

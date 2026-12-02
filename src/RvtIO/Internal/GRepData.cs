@@ -136,6 +136,7 @@ internal record GRepData
 
     /// <summary>Authored projection strokes with view filters, in the representation's own frame.</summary>
     public List<ViewFacingLine>? ViewFacingLines { get; set; }
+    public List<StyledModelLine>? CoarseStrokes { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }
 
     /// <summary>For a FamilySymbol complex cutter, the authored dummy-host closure plane

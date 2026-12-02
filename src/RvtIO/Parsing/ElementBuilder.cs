@@ -2417,7 +2417,7 @@ internal static partial class ElementBuilder
     /// parameter span, Area the surface.
     /// </summary>
     internal static void ApplyMepCurveGeometry(TfBlockDeserializer.NativeParams np, ushort curveClass,
-        Action<int, StorageType, object, bool> apply)
+        Action<int, StorageType, object, bool> apply, Element? element = null)
     {
         var d = np.DoubleFields;
         double[] origin = new double[3], direction = new double[3];
@@ -2431,6 +2431,13 @@ internal static partial class ElementBuilder
         double length = Math.Abs(endParam1 - endParam0) * directionLength;
         double horizontal = Math.Sqrt(direction[0] * direction[0] + direction[1] * direction[1]) / directionLength;
         double zStart = origin[2] + direction[2] * endParam0, zEnd = origin[2] + direction[2] * endParam1;
+        if (element != null && curveClass is 3148 or 3210 && double.IsFinite(length) && length > 0)
+        {
+            double[] start = [origin[0] + direction[0] * endParam0, origin[1] + direction[1] * endParam0, zStart];
+            double[] end = [origin[0] + direction[0] * endParam1, origin[1] + direction[1] * endParam1, zEnd];
+            if (start.All(double.IsFinite) && end.All(double.IsFinite))
+                element.MechanicalPlanStrokes = [new(start, end, -1)];
+        }
         apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
         if (!d.TryGetValue("602:m_dOffsetStart", out double offsetStart) || !d.TryGetValue("602:m_dOffsetEnd", out double offsetEnd)
             || !d.TryGetValue("602:m_dWidthOrDiameter", out double width)) return;
@@ -4029,7 +4036,7 @@ internal static partial class ElementBuilder
                 Apply(entry.ParamId, entry.Storage, tableValue, force: tableSet, fromTable: true, noRevitValue: !hasRevitValue);
             }
             if (recordClass is 3148 or 3210 or 3134 or 598)
-                ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force));
+                ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass is 3177 or 3180)
                 ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force));
             if (doubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
@@ -7157,6 +7164,7 @@ internal static partial class ElementBuilder
             ApplyValidatedOriginalFamilySymbols(rvtInfo.Elements, state, elemByIdLookup);
             ApplyOwnFamilyCutoutInputs(rvtInfo.Elements, state, elemByIdLookup);
             ApplyPlanFixtureGraphics(rvtInfo.Elements, state);
+            ApplyMechanicalPlanStrokes(rvtInfo.Elements, state);
             ApplySolidTrimmedAxis(rvtInfo.Elements);
             ApplyValidatedCeilingCanonicalTypes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySerializedStairData(

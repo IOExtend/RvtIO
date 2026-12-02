@@ -1163,7 +1163,11 @@ internal static partial class GRepParserV2
         if (built != null && c.Pos == c.End)
         {
             built.ViewFacingLines = ReadViewFacingLines(c);
-            if (resyncs == 0) built.DoorPlanSymbols = ReadDoorPlanSymbols(c);
+            if (resyncs == 0)
+            {
+                built.DoorPlanSymbols = ReadDoorPlanSymbols(c);
+                built.CoarseStrokes = ReadCoarseStrokes(c);
+            }
         }
         if (built != null && !includeNonVisible && t_detailLevel == 0
             && c.Queue.Any(node => (node.Cls == SolidClass || ShouldAttachSymbolGeometry(node.Cls))
