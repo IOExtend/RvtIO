@@ -110,6 +110,14 @@ prints the supported lines, circular arcs, polylines and single-fragment labels 
 import instance's transform and layer styles. Filled polylines use the saved color. CAD hatches, nested imports
 and general dimension objects still require separate rendering support.
 
+## Legends and sheet notes
+
+Placed legend views print their detail curves and supported text notes using the viewport offset, model scale
+and saved view axes. The horizontal notes preserve the top-left, bottom-left or bottom-center anchor,
+their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves use paper coordinates
+and annotation pens. Supported centered sheet notes use their saved alignment and bold style, and their
+opaque background follows the text laid out on the page.
+
 ## Graphical column schedules
 
 An unrotated graphical column schedule on a sheet uses the saved viewport offset, level elevations, grid

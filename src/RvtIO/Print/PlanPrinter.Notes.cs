@@ -27,24 +27,47 @@ public static partial class PlanPrinter
         double width = note.WidthFeet * FeetToMillimetres, height = note.HeightFeet * FeetToMillimetres;
         double padding = note.PaddingFeet * FeetToMillimetres;
         double x = toX(note.X), y = toY(note.Y);
+        double left = note.Centered ? x - width / 2 : x;
         double pen = PlanAnnotationWidth(document, note.CategoryId, 0.1);
         foreach (var leader in note.Leaders)
             DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
                 note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, pen);
-        if (note.Opaque)
-            page.DrawRectangle(x, y - height, width, height, 0, 1);
-        if (note.HasBorder)
-            page.DrawRectangle(x - padding, y - height - padding, width + 2 * padding, height + 2 * padding, pen);
+        if (note.Opaque && !note.Centered)
+            page.DrawRectangle(left, y - height, width, height, 0, 1);
 
         double size = note.FontPoints * 25.4 / 72;
-        var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap);
-        double baseline = y - size * font.Ascent / font.UnitsPerEm;
+        if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindBold();
+        var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap, note.Bold);
+        var textFont = (note.Bold ? page.Owner.BoldFont : null) ?? font;
+        double baseline = y - size * textFont.Ascent / textFont.UnitsPerEm;
+        var alignment = note.Centered ? PdfTextAlignment.Center : PdfTextAlignment.Left;
+        double linePitch = height / lines.Count;
+        if (note.Centered)
+        {
+            // A centered note's drawn background follows the laid-out text, even when its saved
+            // frame still has room for a wrapped line.
+            double fontPitch = size * (textFont.Ascent - textFont.Descent + Math.Max(0, textFont.LineGap)) / textFont.UnitsPerEm;
+            if (fontPitch > 0) linePitch = Math.Min(linePitch, fontPitch);
+            if (note.Opaque)
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    double lineWidth = page.MeasureText(lines[i], size, note.Bold);
+                    page.DrawRectangle(x - lineWidth / 2, y - (i + 1) * linePitch, lineWidth, linePitch, 0, 1);
+                }
+        }
+        if (note.HasBorder)
+            page.DrawRectangle(left - padding, y - height - padding, width + 2 * padding, height + 2 * padding, pen);
         for (int i = 0; i < lines.Count; i++)
-            page.DrawText(lines[i], x, baseline - i * height / lines.Count, size);
+        {
+            double lineY = baseline - i * linePitch;
+            page.DrawStyledText(lines[i], x, lineY, size, alignment, 0, note.Bold);
+            if (note.Underlined) page.DrawTextUnderline(lines[i], x, lineY, size, alignment, note.Bold);
+        }
         return true;
     }
 
-    internal static IReadOnlyList<string> WrapPlanNoteText(PdfPage page, string text, double size, double width, bool wrap)
+    internal static IReadOnlyList<string> WrapPlanNoteText(PdfPage page, string text, double size, double width, bool wrap,
+        bool useBold = false)
     {
         var paragraphs = text.Split('\n');
         if (!wrap) return paragraphs;
@@ -52,7 +75,7 @@ public static partial class PlanPrinter
         var lines = new List<string>();
         foreach (string paragraph in paragraphs)
         {
-            if (page.MeasureText(paragraph, size) <= width)
+            if (page.MeasureText(paragraph, size, useBold) <= width)
             {
                 lines.Add(paragraph);
                 continue;
@@ -63,7 +86,7 @@ public static partial class PlanPrinter
             {
                 // The space after a word counts toward the saved wrapping width.
                 string token = i == words.Length - 1 ? words[i] : words[i] + " ";
-                if (line.Length > 0 && page.MeasureText(line + token, size) > width)
+                if (line.Length > 0 && page.MeasureText(line + token, size, useBold) > width)
                 {
                     lines.Add(line.TrimEnd());
                     line = token;

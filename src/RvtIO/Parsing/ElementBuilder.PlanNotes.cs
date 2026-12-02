@@ -24,21 +24,48 @@ internal static partial class ElementBuilder
                 || view <= 0
                 || fields.GetValueOrDefault("3928:m_attrId") is not > 0
                 || !state.NativeParams.TryGetValue((uint)fields["3928:m_attrId"], out var style)) continue;
-            (double Angle, bool Centered)? draftingLayout = null;
-            if (flags != 8768 || (bx, by, ux, uy) != (1d, 0d, 0d, 1d))
+            bool horizontal = (bx, by, ux, uy) == (1d, 0d, 0d, 1d);
+            (double Angle, bool Centered, bool Bottom)? draftingLayout = null;
+            bool centered = false, bold = false;
+            if (flags != 0x2240 || !horizontal)
             {
-                // The unwrapped drafting formats anchor at top left (0x240) or at the centre (0x481).
-                if (flags is not (0x240 or 0x481) || !IsDraftingView((uint)view)
-                    || fields.GetValueOrDefault("3928:m_bNoWrapping") != 1 || text.Text.Contains('\n')
-                    || note.PlanNoteLeaders is { Count: > 0 }
-                    || style.Fields.GetValueOrDefault("625:m_background", -1) != 1
+                string? viewClass = state.NativeRootClassNames.GetValueOrDefault((uint)view)
+                    ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault((uint)view));
+                if (viewClass == "DBViewDrafting" && horizontal && flags == 0x2281
+                    && style.Fields.GetValueOrDefault("625:m_bItalic") == 0
+                    && style.Fields.GetValueOrDefault("625:m_bUnderline") == 0)
+                {
+                    centered = true;
+                    bold = style.Fields.GetValueOrDefault("625:m_bBold") == 1;
+                }
+                else if (viewClass is not ("DBViewAnonDrafting" or "DBViewLegend")
+                    || fields.GetValueOrDefault("3928:m_bNoWrapping") != 1 || note.PlanNoteLeaders is { Count: > 0 }
                     || style.Fields.GetValueOrDefault("3931:m_textBoxVisibility") != 0
                     || style.Fields.GetValueOrDefault("625:m_bBold") != 0
                     || style.Fields.GetValueOrDefault("625:m_bItalic") != 0
-                    || style.Fields.GetValueOrDefault("625:m_bUnderline") != 0
-                    || !(Math.Abs(bx * bx + by * by - 1) < 1e-8 && Math.Abs(ux + by) < 1e-8 && Math.Abs(uy - bx) < 1e-8))
+                    || style.Fields.GetValueOrDefault("625:m_bUnderline") != 0)
                     continue;
-                draftingLayout = (Math.Atan2(by, bx), flags == 0x481);
+                else
+                {
+                    int background = style.Fields.GetValueOrDefault("625:m_background", -1);
+                    if (viewClass == "DBViewLegend" && horizontal && background is 0 or 1 && flags is 0x240 or 0x840 or 0x881)
+                    {
+                        // The horizontal legend formats anchor at top left, bottom left or bottom centre.
+                        if (flags != 0x240)
+                        {
+                            if (text.Text.Contains('\n')) continue;
+                            draftingLayout = (0, flags == 0x881, true);
+                        }
+                    }
+                    else
+                    {
+                        // The unwrapped drafting formats anchor at top left or at the centre.
+                        if (flags is not (0x240 or 0x481) || background != 1 || text.Text.Contains('\n')
+                            || !(Math.Abs(bx * bx + by * by - 1) < 1e-8 && Math.Abs(ux + by) < 1e-8 && Math.Abs(uy - bx) < 1e-8))
+                            continue;
+                        draftingLayout = (Math.Atan2(by, bx), flags == 0x481, false);
+                    }
+                }
             }
             double x = numbers.GetValueOrDefault("3928:m_orig@0", double.NaN);
             double y = numbers.GetValueOrDefault("3928:m_orig@1", double.NaN);
@@ -67,12 +94,8 @@ internal static partial class ElementBuilder
                 style.Fields.GetValueOrDefault("3931:m_textBoxVisibility") == 1,
                 style.Fields.GetValueOrDefault("625:m_background", -1) == 0, padding, category,
                 fields.GetValueOrDefault("3971:m_bArcLeaders") == 1, note.PlanNoteLeaders ?? [],
-                arrowSize, arrowAngle, (int)id, draftingLayout));
+                arrowSize, arrowAngle, (int)id, draftingLayout, centered, bold, note.PlanNoteUnderlined));
         }
         return byView;
-
-        bool IsDraftingView(uint id) =>
-            (state.NativeRootClassNames.GetValueOrDefault(id)
-                ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(id))) == "DBViewAnonDrafting";
     }
 }

@@ -112,6 +112,7 @@ internal static partial class TfBlockDeserializer
         internal List<double>? DimensionValues { get; set; }
         internal (double[] Origin, double[] Direction)? DimensionLine { get; set; }
         internal (string Text, double? FontSizePoints)? PlanNoteText { get; set; }
+        internal bool PlanNoteUnderlined { get; set; }
         internal List<PlanNoteLeader>? PlanNoteLeaders { get; set; }
         internal HashSet<int>? ViewHiddenElements { get; set; }
         internal HashSet<int>? ViewHiddenCategories { get; set; }
@@ -1005,7 +1006,8 @@ internal static partial class TfBlockDeserializer
                         }
                         if (qi == noteRtf)
                         {
-                            res.PlanNoteText = ReadPlanNoteRtf(cur, qf);
+                            res.PlanNoteText = ReadPlanNoteRtf(cur, qf, out bool underlined);
+                            res.PlanNoteUnderlined = underlined;
                             continue;
                         }
                         if (qi >= noteLeaderStart && qi < noteLeaderEnd)

@@ -273,7 +273,7 @@ public static partial class SheetComposer
                     effectiveScale = (int)Math.Round(1 / schedule.Scale);
                 }
             }
-            else if (placed && view?.RootClassName == "DBViewAnonDrafting")
+            else if (placed && view?.RootClassName is "DBViewAnonDrafting" or "DBViewLegend")
             {
                 if (DrawDraftingViewport(page2, document, view, centerX, centerY, scale) is { } frame)
                     (frameX, frameY, frameWidth, frameHeight) = frame;
@@ -816,6 +816,7 @@ public static partial class SheetComposer
             }
         }
 
+        DrawPlanarContent(page2, document, sheet, SheetPlane, -originX, -originY, 1, sheetOwned: true);
         SheetPrinter.DrawSheetNotes(page2, document, sheet.Id, -originX, -originY);
 
         // The title block goes last, over the drawings. Decoded linework draws at its sheet position with its

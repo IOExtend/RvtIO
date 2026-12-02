@@ -703,10 +703,10 @@ public sealed class PdfPage
 
     /// <summary>The width of one line of text in millimetres, with the same font metrics
     /// <see cref="DrawText"/> paints with (the embedded font's advances, else half an em per character).</summary>
-    internal double MeasureText(string text, double heightMillimetres)
+    internal double MeasureText(string text, double heightMillimetres, bool useBold = false)
     {
         if (string.IsNullOrEmpty(text)) return 0;
-        if (_document.Font is { } font)
+        if (((useBold ? _document.BoldFont : null) ?? _document.Font) is { } font)
         {
             double width = 0;
             foreach (char character in text)
@@ -714,6 +714,19 @@ public sealed class PdfPage
             return width;
         }
         return text.Length * heightMillimetres * 0.5;
+    }
+
+    internal void DrawTextUnderline(string text, double x, double baseline, double size, PdfTextAlignment alignment,
+        bool useBold = false)
+    {
+        if (((useBold ? _document.BoldFont : null) ?? _document.Font) is not { UnderlineThickness: > 0 } font) return;
+        double width = MeasureText(text, size, useBold);
+        if (!(width > 0)) return;
+        double left = alignment == PdfTextAlignment.Center ? x - width / 2
+            : alignment == PdfTextAlignment.Right ? x - width : x;
+        double unit = size / font.UnitsPerEm;
+        double y = baseline + font.UnderlinePosition * unit;
+        DrawLine(left, y, left + width, y, font.UnderlineThickness * unit);
     }
 
     /// <summary>Draws one line of text rotated about its anchor. With <see cref="PdfDocument.Font"/> set the text uses

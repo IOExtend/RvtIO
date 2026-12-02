@@ -67,12 +67,14 @@ public class SheetComposerTests
         return level;
     }
 
-    [Fact]
-    public void Render_DraftingViewportUsesItsSavedOriginCropAndModelPens()
+    [Theory]
+    [InlineData("DBViewAnonDrafting")]
+    [InlineData("DBViewLegend")]
+    public void Render_DraftingViewportUsesItsSavedOriginCropAndModelPens(string viewClass)
     {
         var sheet = Sheet(100, "S203", "Details");
         var view = View(30, "Drafting", 0);
-        view.NativeRootClassName = "DBViewAnonDrafting";
+        view.NativeRootClassName = viewClass;
         view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, true);
         var viewport = Viewport(31, sheet.Id, view.Id, 100, 120);
         var line = Curve(40, view.Id, new LocationCurve { StartPoint = [2, 3, 0], EndPoint = [4, 4, 0] });
@@ -108,6 +110,45 @@ public class SheetComposerTests
             Add(e, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, 70);
             return e;
         }
+    }
+
+    [Fact]
+    public void Render_SheetOwnedLinesUsePaperCoordinatesAndAnnotationPens()
+    {
+        var sheet = Sheet(100, "M100", "Legends");
+        var line = new Element
+        {
+            Id = 40, SerializedOwnerDbViewId = sheet.Id, NativeRootClassName = "CurveElem",
+            CategoryId = (int)BuiltInCategory.OST_Lines,
+            Location = new() { StartPoint = [0.25, 0.5, 0], EndPoint = [0.75, 0.5, 0] },
+        };
+        Add(line, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, 70);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), line],
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [70] = (71, -1, 1, 1, 255, -3000010) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.5 / 864] }, [2 / 864.0]),
+        });
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+        Assert.Contains("2 w\n0 G\n1 0 0 RG\n216 432 m 648 432 l S", page.Content);
+    }
+
+    [SkippableFact]
+    public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(new(210, 297));
+        var note = new RevitFileInfo.PlanNote("Heading", 20, 0.25, 0.5, 0.4, 0.1,
+            false, false, true, 0, 71, false, [], 0, 0, 100, Centered: true);
+        Assert.True(PlanPrinter.DrawTextNote(page, RvtDocument.FromInfo(new RevitFileInfo()), note,
+            feet => feet * FeetToMillimetres, feet => feet * FeetToMillimetres));
+
+        string[] mask = Assert.Single(page.Content.Split('\n'), line => line.EndsWith(" re f", StringComparison.Ordinal))
+            .Split(' ');
+        Assert.Equal(page.MeasureText(note.Text, 20 * 25.4 / 72) * 72 / 25.4,
+            double.Parse(mask[2], CultureInfo.InvariantCulture), 3);
+        Assert.InRange(double.Parse(mask[3], CultureInfo.InvariantCulture), 20, 40);
     }
 
     [Fact]

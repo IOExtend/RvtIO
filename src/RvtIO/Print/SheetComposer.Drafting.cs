@@ -6,10 +6,19 @@ namespace RvtIO.Print;
 
 public static partial class SheetComposer
 {
+    private static readonly ViewCropFrame SheetPlane = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1],
+        0, 0, 0, 0, false);
+
     private static (double X, double Y, double Width, double Height)? DrawDraftingViewport(
         PdfPage page, RvtDocument document, Element view, double originX, double originY, int scale)
     {
         if (view.ViewCrop is not { } crop || scale <= 0 || !Orthonormal(crop.Right, crop.Up)) return null;
+        return DrawPlanarContent(page, document, view, crop, originX, originY, scale, sheetOwned: false);
+    }
+
+    private static (double X, double Y, double Width, double Height)? DrawPlanarContent(PdfPage page,
+        RvtDocument document, Element view, ViewCropFrame crop, double originX, double originY, int scale, bool sheetOwned)
+    {
         int lineCategory = (int)BuiltInCategory.OST_Lines;
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
         var hiddenElements = document.RawData.ViewHiddenElements?.GetValueOrDefault(view.Id);
@@ -47,8 +56,10 @@ public static partial class SheetComposer
             var style = styles?.GetValueOrDefault(styleId);
             if (style is { } stored && hiddenCategories?.Contains(stored.CategoryId) == true) continue;
             int penNumber = style is { PenNumber: > 0 } ? style.Value.PenNumber : 1;
-            double pen = document.RawData.PenWidthTable is { } table
-                && PenWidths.TryPenWidth(table, penNumber, scale, out double savedPen) ? savedPen : 0.1;
+            double savedPen = 0;
+            bool hasPen = sheetOwned ? PenWidths.TryAnnotationWidth(document, penNumber, out savedPen)
+                : document.RawData.PenWidthTable is { } table && PenWidths.TryPenWidth(table, penNumber, scale, out savedPen);
+            double pen = hasPen ? savedPen : 0.1;
             int rgb = style?.Color ?? 0;
             var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
 
@@ -96,7 +107,7 @@ public static partial class SheetComposer
             }
         }
 
-        if (page.Owner.Font is { } font && crop.Right is [1, 0, 0] && crop.Up is [0, 1, 0]
+        if (!sheetOwned && page.Owner.Font is { } font && crop.Right is [1, 0, 0] && crop.Up is [0, 1, 0]
             && document.RawData.PlanNotes?.GetValueOrDefault(view.Id) is { } notes)
         {
             double ToX(double x) => paperX + x * factor;
@@ -112,9 +123,18 @@ public static partial class SheetComposer
                 {
                     double size = note.FontPoints * 25.4 / 72;
                     double ascent = size * font.Ascent / font.UnitsPerEm;
-                    double shift = ascent - (layout.Centered ? note.HeightFeet * FeetToMillimetres / 2 : 0);
+                    double height = note.HeightFeet * FeetToMillimetres;
+                    double shift = layout.Bottom ? size * font.Descent / font.UnitsPerEm
+                        : ascent - (layout.Centered ? height / 2 : 0);
+                    if (layout.Bottom && note.Opaque)
+                    {
+                        double width = note.WidthFeet * FeetToMillimetres;
+                        page.DrawRectangle(x - (layout.Centered ? width / 2 : 0), y, width, height, 0, 1);
+                    }
+                    var alignment = layout.Centered ? PdfTextAlignment.Center : PdfTextAlignment.Left;
                     page.DrawTextRotated(note.Text, x + Math.Sin(layout.Angle) * shift, y - Math.Cos(layout.Angle) * shift,
-                        size, layout.Angle * 180 / Math.PI, layout.Centered ? PdfTextAlignment.Center : PdfTextAlignment.Left);
+                        size, layout.Angle * 180 / Math.PI, alignment);
+                    if (note.Underlined && layout.Angle == 0) page.DrawTextUnderline(note.Text, x, y - shift, size, alignment);
                 }
                 else
                     PlanPrinter.DrawTextNote(page, document, note, ToX, ToY);
@@ -123,11 +143,14 @@ public static partial class SheetComposer
         }
 
         if (clipping) page.EndClip();
-        var annotations = CircularAnnotations.Project(document, view.Id, crop.Right, crop.Up);
-        CircularAnnotations.DrawViewport(page, document, view, annotations, scale, paperX, paperY, 0, 0,
-            crop.Active ? crop : null);
-        foreach (var (x, y, annotationScale, style) in annotations)
-            Include(paperX + x / scale, paperY + y / scale, style.Outline.Radius * annotationScale * factor);
+        if (!sheetOwned)
+        {
+            var annotations = CircularAnnotations.Project(document, view.Id, crop.Right, crop.Up);
+            CircularAnnotations.DrawViewport(page, document, view, annotations, scale, paperX, paperY, 0, 0,
+                crop.Active ? crop : null);
+            foreach (var (x, y, annotationScale, style) in annotations)
+                Include(paperX + x / scale, paperY + y / scale, style.Outline.Radius * annotationScale * factor);
+        }
         if (!double.IsFinite(left)) return null;
         return crop.Active ? frame : (left, bottom, right - left, top - bottom);
 

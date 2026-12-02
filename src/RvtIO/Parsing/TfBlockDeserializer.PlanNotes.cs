@@ -5,14 +5,15 @@ internal static partial class TfBlockDeserializer
     internal sealed record PlanNoteLeader(double[] End, double[] Elbow, double[] Anchor);
 
     private static (string Text, double? FontSizePoints)? ReadPlanNoteRtf(Cursor cursor,
-        IReadOnlyList<TfField> fields)
+        IReadOnlyList<TfField> fields, out bool underlined)
     {
+        underlined = false;
         if (fields is not [{ Declaring: 3487, Name: "m_arrRtfStream", Type: 2, Mods: 80 }]) throw Fail;
         int count = ReadI32(cursor);
         if (count is -1 or 0) return null;
         int start = cursor.Pos;
         if (count is < 0 or > 1_048_576 || !cursor.Take(count)) throw Fail;
-        return RtfText.Parse(cursor.D, start, cursor.Pos);
+        return RtfText.Parse(cursor.D, start, cursor.Pos, out underlined);
     }
 
     private static PlanNoteLeader? ReadPlanNoteLeader(Cursor cursor, IReadOnlyList<TfField> fields,

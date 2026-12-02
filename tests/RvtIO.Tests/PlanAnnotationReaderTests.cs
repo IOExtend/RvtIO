@@ -293,7 +293,40 @@ public class PlanAnnotationReaderTests
         Assert.Empty(ElementBuilder.ReadPlanNotes(state));
         state.ElemClassIdx[View] = 993; // DBViewAnonDrafting in the Revit 2022 class table.
         var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
-        Assert.Equal((Math.PI / 2, centered), note.DraftingLayout);
+        Assert.Equal((Math.PI / 2, centered, false), note.DraftingLayout);
+    }
+
+    [Theory]
+    [InlineData(0x240, false, false)]
+    [InlineData(0x840, false, true)]
+    [InlineData(0x881, true, true)]
+    public void Note_LegendKeepsOpaqueTextAndItsSavedAnchor(int flags, bool centered, bool bottom)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = "DBViewLegend";
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, Note, "3928:m_bNoWrapping", 1);
+        Int(state, NoteStyle, "3931:m_textBoxVisibility", 0);
+        Int(state, NoteStyle, "625:m_background", 0);
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+        Assert.True(note.Opaque);
+        if (bottom) Assert.Equal((0d, centered, true), note.DraftingLayout);
+        else Assert.Null(note.DraftingLayout);
+    }
+
+    [Fact]
+    public void Note_SheetReadsCenteredBoldHeading()
+    {
+        var state = Notes();
+        state.ElemClassIdx[View] = 995;
+        Int(state, Note, "3928:m_flags", 0x2281);
+        Int(state, NoteStyle, "625:m_bBold", 1);
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+        Assert.True(note.Centered);
+        Assert.True(note.Bold);
+        Assert.Null(note.DraftingLayout);
     }
 
     [Fact]

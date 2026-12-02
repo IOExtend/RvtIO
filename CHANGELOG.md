@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print saved legend lines and supported notes in their sheet viewports. Print sheet-owned lines and supported centered headings.
 - Print itemized structural column tables with supported built-in fields, including level names and formatted lengths.
 - Placed graphical column schedules print their grid, levels, column outlines, location marks and supported type tags.
 - Saved sections print the visible reinforcement paths at their stored model diameter and view scale.
