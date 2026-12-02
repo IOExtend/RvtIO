@@ -4964,7 +4964,7 @@ public class ElevationPrinterTests
             [1, 0, 0], equipmentCategory);
         var foreground = QuadWall(602, [[11, 6, 0], [11, 7, 0], [11, 7, 4], [11, 6, 4]], [1, 0, 0]);
         var document = Document(view, wall, equipment, foreground);
-        if (shaded) document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
             [70] = (wallCategory, -1, 1, 1, 0, -3000010),
@@ -4997,7 +4997,7 @@ public class ElevationPrinterTests
         var duct = QuadWall(601, [[8, -3, 1], [8, 3, 1], [8, 3, 3], [8, -3, 3]], [1, 0, 0], category);
         duct.MechanicalPlanStrokes = [new([8, -2, 2], [8, 2, 2], -1)];
         var document = Document(view, wall, duct);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
 
         var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
 
@@ -5029,7 +5029,7 @@ public class ElevationPrinterTests
                 native.DoubleFields[$"87:m_pCrv.node{i}@{k}"] = nodes[i][k];
         ElementBuilder.ApplyFlexCurveGeometry(native, 3177, (_, _, _, _) => { }, duct);
         var document = Document(view, wall, duct);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
         if (hidden) document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [duct.Id] };
 
         var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
@@ -5085,7 +5085,7 @@ public class ElevationPrinterTests
             SerializedConnectorGraph = reciprocal ? [(0, 0, [(fitting.Id, 2, 1)])] : null,
         };
         var document = Document(view, duct, fitting, peer);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
         document.RawData.DuctFittingAnnotationSize = 0.01;
 
         var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
@@ -5124,7 +5124,7 @@ public class ElevationPrinterTests
             SerializedConnectorGraph = [(2, 0, [(tap.Id, 0, 1)])],
         };
         var document = Document(view, branch, tap, host);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
 
         var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
 
@@ -5150,7 +5150,7 @@ public class ElevationPrinterTests
         var fitting = QuadWall(601, [[8, -3, 1], [8, 3, 1], [8, 3, 3], [8, -3, 3]], [1, 0, 0], category);
         fitting.MechanicalPlanStrokes = [new([11, -2, 2], [8, 1, 2], 70)];
         var document = Document(view, fitting);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
             [70] = (category, -1, 1, 2, 0, -3000010),
@@ -5188,7 +5188,7 @@ public class ElevationPrinterTests
         duct.MechanicalPlanStrokes = [new([x, 0, 2], [8, 0, 2], -1)];
         duct.SerializedConnectorGraph = [(0, flowDirection, []), (1, flowDirection == 0 ? 0 : 2, [])];
         var document = Document(view, duct);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
         if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [symbol] };
 
         var content = ElevationPrinter.Collect(document, "east", planeView: view);
@@ -5211,9 +5211,10 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Collect_PaintsMechanicalEquipmentThroughContextOnlyInShadedElectricalElevation(bool shaded)
+    [InlineData(false, "east")]
+    [InlineData(true, "east")]
+    [InlineData(true, "section")]
+    public void Collect_PaintsMechanicalEquipmentThroughContextOnlyInShadedElectricalElevation(bool shaded, string direction)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
@@ -5225,13 +5226,47 @@ public class ElevationPrinterTests
         var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
         var equipment = QuadWall(601, [[8, -2, 1], [8, 2, 1], [8, 2, 4], [8, -2, 4]], [1, 0, 0], category);
         var document = Document(view, wall, equipment);
-        if (shaded) document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
 
-        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
 
         Assert.Equal(2, content.Faces.Count);
         Assert.Equal(-(shaded ? 8 : 9) * FeetToMillimetres, content.Faces[^1].Depth, 6);
         Assert.Equal(shaded, content.Edges.Any(edge => edge.CategoryId == category));
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_PipeCurves, true, 8, true)]
+    [InlineData(BuiltInCategory.OST_PipeFitting, true, 8, true)]
+    [InlineData(BuiltInCategory.OST_FlexDuctCurves, true, 8, true)]
+    [InlineData(BuiltInCategory.OST_PipeCurves, false, 8, false)]
+    [InlineData(BuiltInCategory.OST_PipeCurves, true, 4, false)]
+    public void Collect_ProjectsSavedCurvedServiceFacesInFineShadedElectricalSections(
+        BuiltInCategory category, bool shadingWithEdges, double depthX, bool visible)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -5, -1, 5, 6, true) { FarClip = 5 };
+
+        var wall = QuadWall(600, [[7, -4, 0], [7, -2, 0], [7, -2, 5], [7, -4, 5]], [1, 0, 0]);
+        var service = QuadWall(601,
+            [[depthX, 0, 1], [depthX, 0.25, 1], [depthX, 0.25, 1.05], [depthX, 0, 1.05]],
+            [1, 0, 0], (int)category);
+        service.Geometry!.Faces[0].CurvedSurface = true;
+        var document = Document(view, wall, service);
+        if (shadingWithEdges)
+            document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 0 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(shadingWithEdges, content.ShadedElectricalView);
+        Assert.Equal(visible ? 2 : 1, content.Faces.Count);
+        Assert.Equal(visible, content.Edges.Any(edge => edge.CategoryId == (int)category));
+        var wallFace = content.Faces.Single(face => face.Depth == -7 * FeetToMillimetres);
+        Assert.Equal(shadingWithEdges ? 1 : (double?)null, content.FaceFills?.GetValueOrDefault(wallFace.Points));
     }
 
     [Theory]
@@ -5253,8 +5288,8 @@ public class ElevationPrinterTests
         face.PlaneSurface = true;
         face.RenderStyleId = faceMaterial;
         var document = Document(view, equipment);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
-        if (ambientLighting) document.RawData.ShadedElevationsWithAmbientLighting = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
+        if (ambientLighting) document.RawData.ShadedVerticalViewsWithAmbientLighting = new HashSet<int> { view.Id };
         document.RawData.GraphicsStyles = new Dictionary<int, (int, int)> { [70] = (categoryMaterial, category) };
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
@@ -5291,8 +5326,8 @@ public class ElevationPrinterTests
         face.InnerVertices = [[[9, -4, 1], [9, -4, 3], [9, -2, 3], [9, -2, 1]]];
 
         var document = Document(view, wall);
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
-        if (showPatterns) document.RawData.ShadedElevationsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
+        if (showPatterns) document.RawData.ShadedVerticalViewsWithSurfacePatterns = new HashSet<int> { view.Id };
         document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
         {
             [700] = (-1, materialMatches ? 800 : 801, 255),
@@ -5395,17 +5430,18 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false, 5, false)]
-    [InlineData(true, 5, false)]
-    [InlineData(false, 3, false)]
-    [InlineData(false, 0.125, false)]
-    [InlineData(false, 5, true)]
-    public void Collect_ShadedElectricalElevationUsesJoinedZonePerimeters(
-        bool lowerAtLevel, double cropRight, bool hiddenZone)
+    [InlineData(false, 5, false, false)]
+    [InlineData(true, 5, false, false)]
+    [InlineData(false, 3, false, false)]
+    [InlineData(false, 0.125, false, false)]
+    [InlineData(false, 5, true, false)]
+    [InlineData(false, 5, false, true)]
+    public void Collect_ShadedElectricalViewUsesJoinedZonePerimeters(
+        bool lowerAtLevel, double cropRight, bool hiddenZone, bool section)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
-        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, section ? 3 : 1);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
         Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 50);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
@@ -5420,7 +5456,7 @@ public class ElevationPrinterTests
             Bounder(623, BuiltInCategory.OST_Floors, 0, 1, -5, 5),
             Bounder(624, BuiltInCategory.OST_Ceilings, 5, 5.5, -5, 5));
         const int boundary = (int)BuiltInCategory.OST_HVAC_Zones_Boundary;
-        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = section ? 0 : 2 };
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
             [700] = (boundary, -1, 1, 1, 0, -3000010),
@@ -5429,7 +5465,7 @@ public class ElevationPrinterTests
         document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>>
             { [view.Id] = hiddenZone ? [zone.Id, 623, 624] : [623, 624] };
 
-        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var content = ElevationPrinter.Collect(document, section ? "section" : "east", planeView: view)!;
         if (hiddenZone)
         {
             Assert.Null(content.ZoneBoundaries);

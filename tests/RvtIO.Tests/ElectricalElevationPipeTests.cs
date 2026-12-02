@@ -138,7 +138,7 @@ public class ElectricalElevationPipeTests
         {
             Elements = [view, ..elements],
             PipeFittingAnnotationSize = 0.02,
-            ShadedElevationsWithEdges = shaded ? new HashSet<int> { view.Id } : null,
+            ShadedVerticalViewKinds = shaded ? new Dictionary<int, int> { [view.Id] = 2 } : null,
         });
 
     private static void Add(Element element, BuiltInParameter parameter, int value) =>

@@ -398,25 +398,28 @@ and columns. Projected faces follow the view's surface-pattern setting and use t
 pattern color. Closed cuts of single-material members use the separate cut pattern color. Per-view
 graphic overrides for these patterns still need decoding.
 
-Bounded Coarse electrical elevations with the saved Shading with Edges display clip their model faces
-at the view plane and far bound. Architectural context uses white fills and halftone strokes while
-retaining its occlusion. Model edges use the weights and colors of their Object Styles.
-Visible HVAC zones in these elevations use the rectangular sections of their saved spaces. Each matched
-room-bounding wall, floor or ceiling sets the boundary at its mid-plane. A space limit on its authored
-level keeps that elevation. Adjacent spaces of the same zone share a perimeter, clipped to the model
-crop and drawn with the zone boundary's Object Style.
-In these views, straight pipes parallel to the projection plane print from their saved axes through
-the halftone architectural context. Facing elbows use the saved family strokes. Verified reciprocal
+Bounded Coarse electrical elevations and Fine electrical sections with the saved Shading with Edges
+display clip their model faces at the view plane and far bound. Architectural context uses white fills
+and halftone strokes and retains its occlusion. Model edges use the weights and colors of their Object
+Styles. Fine sections project the saved curved pipe, pipe fitting and flexible duct faces, including
+small patches that form the silhouette and ribs. Visible HVAC zones in these views use the rectangular
+sections of their saved spaces. Each matched room-bounding wall, floor or ceiling sets the boundary
+at its mid-plane. A space limit on its authored level keeps that elevation. Adjacent spaces of the
+same zone share a perimeter, clipped to the model crop and drawn with the zone boundary's Object Style.
+In Coarse electrical elevations, straight pipes parallel to the projection plane print from their
+saved axes through the halftone architectural context. Facing elbows use the saved family strokes.
+Verified reciprocal
 end connections to tees, straight transitions and edge-on elbows place the supported drop marks and
 shorten the adjoining axes using the saved pipe fitting annotation size.
-With surface patterns enabled in these elevations, front-facing wall faces print their saved continuous
+With surface patterns enabled in these views, front-facing wall faces print their saved continuous
 model patterns in halftone. The pattern uses its authored position in model space and leaves the
 decoded face openings clear.
 When the view saves ambient light at 30 and sunlight at zero, front-facing equipment and duct faces
 without a face or category material use the neutral shade from Revit's default service display.
 The mechanical equipment bodies and projection edges remain visible through the halftone architectural context.
-Straight ducts parallel to the view plane print their saved axes. End-on rectangular ducts use the
-decoded face at the near end or at the view plane when the duct crosses it. The corresponding Rise
+In Coarse electrical elevations, straight ducts parallel to the view plane print their saved axes.
+End-on rectangular ducts use the decoded face at the near end or at the view plane when the duct
+crosses it. The corresponding Rise
 or Drop style inks the rectangle and its diagonal marks. For the supported default symbols, a
 resolved connector direction supplies the second diagonal. Duct fittings use their saved Coarse
 strokes and projection styles, clipped to the view planes. Verified connections to right-angle elbows

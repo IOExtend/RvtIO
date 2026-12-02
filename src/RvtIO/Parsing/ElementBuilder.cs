@@ -6455,18 +6455,19 @@ internal static partial class ElementBuilder
                     && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
                         ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
                 .Select(entry => (int)entry.Key).ToHashSet();
-            var shadedElevations = state.NativeParams.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) == 2
+            var shadedVerticalViews = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) is 0 or 2
                     && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
                     && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
                     && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
                     && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
                     && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0).ToArray();
-            rvtInfo.ShadedElevationsWithEdges = shadedElevations.Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.ShadedElevationsWithSurfacePatterns = shadedElevations.Where(entry =>
+            rvtInfo.ShadedVerticalViewKinds = shadedVerticalViews.ToDictionary(entry => (int)entry.Key,
+                entry => entry.Value.Fields["1016:m_sectionViewType"]);
+            rvtInfo.ShadedVerticalViewsWithSurfacePatterns = shadedVerticalViews.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1)
                 .Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.ShadedElevationsWithAmbientLighting = shadedElevations.Where(entry =>
+            rvtInfo.ShadedVerticalViewsWithAmbientLighting = shadedVerticalViews.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
                     && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0)
                 .Select(entry => (int)entry.Key).ToHashSet();

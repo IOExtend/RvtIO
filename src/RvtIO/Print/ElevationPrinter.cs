@@ -133,7 +133,7 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
         bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null,
-        bool ShadedElectricalElevation = false,
+        bool ShadedElectricalView = false,
         IReadOnlyDictionary<List<(double X, double Y)>, PdfColor>? SolidSurfaces = null,
         IReadOnlyList<(PdfColor Color, List<List<(double X, double Y)>> Rings)>? SolidCuts = null);
 
@@ -481,26 +481,28 @@ public static partial class ElevationPrinter
             ? ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId)
             : ViewPhaseVisibility.HiddenInView(document.RawData, planeView.Id);
         var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
-        bool shadedElectricalElevation = farClipDepth.HasValue && viewDetail == 1
+        bool shadedElectricalView = farClipDepth.HasValue
             && planeView is { ViewCrop.Active: true }
             && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8
-            && document.RawData.ShadedElevationsWithEdges?.Contains(planeView.Id) == true;
-        bool shadedWallPatterns = shadedElectricalElevation && planeView != null
-            && document.RawData.ShadedElevationsWithSurfacePatterns?.Contains(planeView.Id) == true;
-        var unassignedServiceMaterials = shadedElectricalElevation && planeView != null
-            && document.RawData.ShadedElevationsWithAmbientLighting?.Contains(planeView.Id) == true
+            && document.RawData.ShadedVerticalViewKinds?.TryGetValue(planeView.Id, out int viewKind) == true
+            && (viewKind == 2 && viewDetail == 1 || viewKind == 0 && viewDetail == 3);
+        bool fineShadedElectricalSection = shadedElectricalView && viewDetail == 3;
+        bool shadedWallPatterns = shadedElectricalView && planeView != null
+            && document.RawData.ShadedVerticalViewsWithSurfacePatterns?.Contains(planeView.Id) == true;
+        var unassignedServiceMaterials = shadedElectricalView && planeView != null
+            && document.RawData.ShadedVerticalViewsWithAmbientLighting?.Contains(planeView.Id) == true
             ? document.RawData.GraphicsStyles?.Where(entry =>
-                    IsShadedElectricalService(entry.Value.Category)
+                    (IsShadedElectricalService(entry.Value.Category) || fineShadedElectricalSection && IsRoundService(entry.Value.Category))
                     && document.RawData.GraphicsStylePens?.GetValueOrDefault(entry.Key) is { OwnerId: -1, GStyleType: 1 })
                 .Select(entry => entry.Value).GroupBy(style => style.Category)
                 .Where(styles => styles.All(style => style.Material == -1))
                 .Select(styles => styles.Key).ToHashSet()
             : null;
-        var electricalPipes = shadedElectricalElevation && farClipDepth is double pipeFar
+        var electricalPipes = shadedElectricalView && viewDetail == 1 && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
-        var electricalDucts = shadedElectricalElevation && farClipDepth is double ductFar
+        var electricalDucts = shadedElectricalView && viewDetail == 1 && farClipDepth is double ductFar
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
@@ -928,6 +930,7 @@ public static partial class ElevationPrinter
             bool shadeStair = ambient != null && IsStairBodyCategory(categoryId);
             var outwardStairFaces = shadeStair ? OutwardConvexStairFaces(geometry) : null;
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
+            bool shadedRoundService = fineShadedElectricalSection && IsRoundService(categoryId);
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
             foreach (var (face, projectedSilhouette) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
@@ -936,17 +939,15 @@ public static partial class ElevationPrinter
                 bool roundShaft = projectRoundShafts && projectedSilhouette;
                 if (face.OuterVertices is not { Count: >= 3 } vertices
                     || MeshHiddenInView(document, face, hiddenCategories)) continue;
-                // The round parts of a pile or a column were placed symbol facets before the reader decoded the patches of
-                // their own cylinders. A patch stands for such a facet: the face it was cut from is the marker of the
-                // smooth surface it belongs to, where the mesh nodes of the element decode that surface. The patches of
-                // the other categories stay out of the print, as they always did.
-                bool cylinderPatch = categoryId is (int)BuiltInCategory.OST_StructuralFoundation
-                        or (int)BuiltInCategory.OST_StructuralColumns
+                // Cylinder patches share the smooth surface identified by their source face and the mesh node.
+                // Retain the other saved curved patches on the round services in Fine electrical sections.
+                bool cylinderPatch = (shadedRoundService || categoryId is (int)BuiltInCategory.OST_StructuralFoundation
+                        or (int)BuiltInCategory.OST_StructuralColumns)
                     && face is { CurvedSurface: true, PlaneSurface: false, MeshMarker: 0, SourceFace: not 0,
                         AnalyticCylinderRadius: > 0 }
                     && smoothSurfaces?.ContainsKey((face.GeometryNode, face.SourceFace)) == true;
                 uint meshMarker = cylinderPatch ? face.SourceFace : face.MeshMarker;
-                if (face.CurvedSurface && !cylinderPatch) continue;
+                if (face.CurvedSurface && !cylinderPatch && !shadedRoundService) continue;
                 var corners = new List<double[]>(vertices.Count);
                 foreach (var vertex in vertices)
                     corners.Add([vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres,
@@ -1029,7 +1030,7 @@ public static partial class ElevationPrinter
                     var mask = foreground.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                     if (mask.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(mask)) >= 2000) terrainForeground.Add(mask);
                 }
-                if ((cut || visibleEquipment || drawTerrainCut || shadedElectricalElevation) && planeOrigin.Length == 3)
+                if ((cut || visibleEquipment || drawTerrainCut || shadedElectricalView) && planeOrigin.Length == 3)
                 {
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
@@ -1116,7 +1117,8 @@ public static partial class ElevationPrinter
                     var b = points[(i + 1) % points.Count];
                     projected += a.X * b.Y - b.X * a.Y;
                 }
-                bool fineFace = visibleEquipment && face.PlaneSurface
+                bool roundServiceFront = shadedRoundService && Project(face.Normal, D, 1) < -1e-9;
+                bool fineFace = roundServiceFront || visibleEquipment && face.PlaneSurface
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
                         || corners.All(corner => Math.Abs(Project(corner, face.Normal, 1)
                             - Project(corners[0], face.Normal, 1)) < 1e-6));
@@ -1189,11 +1191,11 @@ public static partial class ElevationPrinter
                         faceFills.Add(points, (0.2126 * (colour & 255) + 0.7152 * ((colour >> 8) & 255)
                             + 0.0722 * ((colour >> 16) & 255)) / 255);
                 }
-                // The electrical elevation retains the architectural faces for occlusion and draws their strokes in halftone.
-                if (shadedElectricalElevation && IsElectricalElevationBackground(categoryId))
+                // The electrical view retains the architectural faces for occlusion and draws their strokes in halftone.
+                if (shadedElectricalView && IsElectricalViewBackground(categoryId))
                     faceFills[points] = 1;
                 else if (unassignedServiceMaterials?.Contains(categoryId) == true
-                    && face.PlaneSurface && Project(face.Normal, D, 1) < -1 + 1e-9
+                    && (roundServiceFront || face.PlaneSurface && Project(face.Normal, D, 1) < -1 + 1e-9)
                     && face.RenderStyleId is null or -1 && face.NestedRenderStyleId is null or -1
                     && face.PolyMeshStyle <= 0)
                 {
@@ -1535,12 +1537,12 @@ public static partial class ElevationPrinter
                 minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
                 minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
             }
-        var zoneCrop = shadedElectricalElevation && planeView?.ViewCrop is { } elevationCrop
-            ? SheetComposer.CropContentRect(elevationCrop) : sectionCrop;
-        var zoneBoundaries = (engineeringHiddenLine || shadedElectricalElevation)
+        var zoneCrop = shadedElectricalView && planeView?.ViewCrop is { } engineeringCrop
+            ? SheetComposer.CropContentRect(engineeringCrop) : sectionCrop;
+        var zoneBoundaries = (engineeringHiddenLine || shadedElectricalView)
             && zoneCrop is { } zoneBounds && planeView != null
             ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneBounds, viewportScale ?? viewScale,
-                hiddenElements, hiddenCategories, shadedElectricalElevation)
+                hiddenElements, hiddenCategories, shadedElectricalView)
             : null;
         if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubeEdges.Count == 0)
         {
@@ -1733,7 +1735,7 @@ public static partial class ElevationPrinter
             railingMaskDepths: railingMaskDepths.Count > 0 ? railingMaskDepths : null,
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
             stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
-            mechanicalThroughContext: shadedElectricalElevation);
+            mechanicalThroughContext: shadedElectricalView);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -2360,7 +2362,7 @@ public static partial class ElevationPrinter
                 edges[i] = edges[i] with { IsCut = false };
         // Visibility uses face indices in collection order. Reorder the fills only for painting.
         // Stable at each depth. Shaded electrical views paint equipment and duct caps over muted context.
-        var painted = shadedElectricalElevation
+        var painted = shadedElectricalView
             ? faces.Select((face, index) => (Face: face,
                     Foreground: faceOccluders[index].CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment
                         || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
@@ -2392,7 +2394,7 @@ public static partial class ElevationPrinter
                     SheetComposer.CropContentRect(barCrop), hiddenElements, hiddenCategories)
                 : null,
             EngineeringHiddenLine: engineeringHiddenLine, ZoneBoundaries: zoneBoundaries,
-            ShadedElectricalElevation: shadedElectricalElevation,
+            ShadedElectricalView: shadedElectricalView,
             SolidSurfaces: solidSurfaces.Count > 0 ? solidSurfaces : null,
             SolidCuts: solidCuts.Count > 0 ? solidCuts : null);
 
@@ -2438,7 +2440,7 @@ public static partial class ElevationPrinter
         List<(double X, double Y)> ProjectRing(List<double[]> vertices)
         {
             var ring = vertices.Select(p => p.Select(value => value * FeetToMillimetres).ToArray()).ToList();
-            if (cut || drawTerrainCut || shadedElectricalElevation) ring = ClipBehind(ring, planeOrigin, D);
+            if (cut || drawTerrainCut || shadedElectricalView) ring = ClipBehind(ring, planeOrigin, D);
             if (farClipDepth is double ringBound) ring = ClipToDepth(ring, D, ringBound).Ring;
             var points = ring.Select(p => (X: Project(p, H, 1), Y: Project(p, V, 1))).ToList();
             return cropWindow is { } crop ? ClipToWindow(points, crop.X0, crop.X1, crop.Y0, crop.Y1) : points;
@@ -3025,7 +3027,7 @@ public static partial class ElevationPrinter
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
                 if ((ignoreArchitecturalContext || mechanicalThroughContext
                     && edge.CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment)
-                    && IsElectricalElevationBackground(categoryId)) return false;
+                    && IsElectricalViewBackground(categoryId)) return false;
                 var plane = cover.Plane;
                 // The projected union already resolves overlaps within this mesh.
                 if (edge.SilhouetteOwnerId == elementId) return false;
@@ -5024,8 +5026,8 @@ public static partial class ElevationPrinter
             bool halftone = content.EngineeringHiddenLine && edge.CategoryId is ((int)BuiltInCategory.OST_Walls
                     or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralColumns
                     or (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions)
-                || content.ShadedElectricalElevation && IsElectricalElevationBackground(edge.CategoryId);
-            if (halftone || content.ShadedElectricalElevation)
+                || content.ShadedElectricalView && IsElectricalViewBackground(edge.CategoryId);
+            if (halftone || content.ShadedElectricalView)
             {
                 int rgb = 0;
                 if (document != null && (PenWidths.TryGetStyle(document, edge.CategoryId, edge.IsCut, out int pen, out rgb)
@@ -5075,7 +5077,7 @@ public static partial class ElevationPrinter
             masks == null ? edges : VisibleTerrainEdges(edges, masks, []);
     }
 
-    private static bool IsElectricalElevationBackground(int categoryId) =>
+    private static bool IsElectricalViewBackground(int categoryId) =>
         categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
             or (int)BuiltInCategory.OST_StructuralColumns or (int)BuiltInCategory.OST_CurtainWallPanels
             or (int)BuiltInCategory.OST_CurtainWallMullions or (int)BuiltInCategory.OST_Windows
@@ -5087,6 +5089,9 @@ public static partial class ElevationPrinter
         (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_DuctCurves
         or (int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_DuctTerminal
         or (int)BuiltInCategory.OST_MechanicalEquipment;
+
+    private static bool IsRoundService(int categoryId) => categoryId is (int)BuiltInCategory.OST_PipeCurves
+        or (int)BuiltInCategory.OST_PipeFitting or (int)BuiltInCategory.OST_FlexDuctCurves;
 
     internal static PdfColor EngineeringHalftone(int rgb)
     {

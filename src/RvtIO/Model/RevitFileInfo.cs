@@ -287,9 +287,10 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
         internal IReadOnlyDictionary<int, bool>? SectionMaterialPatternViews { get; set; }
         internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
-        internal IReadOnlySet<int>? ShadedElevationsWithEdges { get; set; }
-        internal IReadOnlySet<int>? ShadedElevationsWithSurfacePatterns { get; set; }
-        internal IReadOnlySet<int>? ShadedElevationsWithAmbientLighting { get; set; }
+        // Saved Shading with Edges views, keyed by view id with their native DBViewSection kind.
+        internal IReadOnlyDictionary<int, int>? ShadedVerticalViewKinds { get; set; }
+        internal IReadOnlySet<int>? ShadedVerticalViewsWithSurfacePatterns { get; set; }
+        internal IReadOnlySet<int>? ShadedVerticalViewsWithAmbientLighting { get; set; }
         internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
         internal double? PipeFittingAnnotationSize { get; set; }
         internal double? DuctFittingAnnotationSize { get; set; }
