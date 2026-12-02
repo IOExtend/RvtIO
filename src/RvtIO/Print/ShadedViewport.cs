@@ -1,6 +1,8 @@
 using System.Numerics;
 using RvtIO.BuiltIns;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using RvtIO.Pdf;
 using ShadowReceiver = RvtIO.Print.ViewportShadows.Receiver;
 
@@ -148,20 +150,86 @@ internal static class ShadedViewport
         }
         double left = double.PositiveInfinity, right = double.NegativeInfinity;
         double bottom = double.PositiveInfinity, top = double.NegativeInfinity;
+        bool rebarPainted = false;
         void AddSurface(Point[][] rings, double[] normal, double facing, int rgb, double transmission = 0,
             ViewportSurfacePattern? pattern = null, ViewportSurfaceEdges? edges = null, bool prelit = false)
         {
+            var receiver = prelit ? ShadowReceiver.Prelit
+                : shadows?.FacesLight(normal) == true ? ShadowReceiver.FacingSun : ShadowReceiver.FacingAway;
+            AddProjectedSurface(new(rings, -Dot(normal[0], normal[1], normal[2], camera.Right) / (factor * facing),
+                -Dot(normal[0], normal[1], normal[2], camera.Up) / (factor * facing), rgb, receiver, transmission, pattern, edges));
+        }
+
+        void AddProjectedSurface(Surface surface)
+        {
+            var rings = surface.Rings;
             var outer = rings[0];
-            if (transmission >= 1 || outer.Length < 3 || outer.Any(point => !double.IsFinite(point.X)
+            if (surface.Transmission >= 1 && (display == null || surface.Edges == null)
+                || outer.Length < 3 || outer.Any(point => !double.IsFinite(point.X)
                 || !double.IsFinite(point.Y) || !double.IsFinite(point.Depth))) return;
             left = Math.Min(left, outer.Min(p => p.X));
             right = Math.Max(right, outer.Max(p => p.X));
             bottom = Math.Min(bottom, outer.Min(p => p.Y));
             top = Math.Max(top, outer.Max(p => p.Y));
-            var receiver = prelit ? ShadowReceiver.Prelit
-                : shadows?.FacesLight(normal) == true ? ShadowReceiver.FacingSun : ShadowReceiver.FacingAway;
-            surfaces.Add(new(rings, -Dot(normal[0], normal[1], normal[2], camera.Right) / (factor * facing),
-                -Dot(normal[0], normal[1], normal[2], camera.Up) / (factor * facing), rgb, receiver, transmission, pattern, edges));
+            surfaces.Add(surface);
+        }
+
+        void AddRebar(RebarBars bar, int category)
+        {
+            var (width, color) = Pen(category);
+            foreach (var path in bar.ModelPaths ?? bar.Bars)
+            foreach (var segment in path)
+            {
+                if (segment.Origin is not { Length: 3 } || segment.Axis is not { Length: 3 }
+                    || !double.IsFinite(segment.Start) || !double.IsFinite(segment.End)
+                    || segment.IsArc && (segment.Axis2 is not { Length: 3 }
+                        || !(segment.Radius > 0 && double.IsFinite(segment.Radius))
+                        || Math.Abs(segment.End - segment.Start) > 2 * Math.PI)) continue;
+                double[] PointAt(double t)
+                {
+                    if (!segment.IsArc)
+                        return [segment.Origin[0] + segment.Axis[0] * t, segment.Origin[1] + segment.Axis[1] * t,
+                            segment.Origin[2] + segment.Axis[2] * t];
+                    var (sin, cos) = Math.SinCos(t);
+                    return Enumerable.Range(0, 3).Select(i => segment.Origin[i]
+                        + segment.Radius * (segment.Axis[i] * cos + segment.Axis2[i] * sin)).ToArray();
+                }
+                int count = segment.IsArc ? ArcSampler.ArcCount(segment.Radius, segment.End - segment.Start, 0.001) : 1;
+                var previous = PointAt(segment.Start);
+                for (int i = 1; i <= count; i++)
+                {
+                    var next = PointAt(segment.Start + (segment.End - segment.Start) * i / count);
+                    AddBarLine(previous, next, width, color);
+                    previous = next;
+                }
+            }
+        }
+
+        void AddBarLine(double[] from, double[] to, double width, int color)
+        {
+            foreach (var (_, outward, offset) in planes)
+            {
+                double start = Distance(from, outward, offset), end = Distance(to, outward, offset);
+                if (start < 0 && end < 0) return;
+                if (start >= 0 && end >= 0) continue;
+                double t = start / (start - end);
+                var intersection = Enumerable.Range(0, 3).Select(i => from[i] + (to[i] - from[i]) * t).ToArray();
+                if (start < 0) from = intersection;
+                else to = intersection;
+            }
+            var a = Project(from);
+            var b = Project(to);
+            double dx = b.X - a.X, dy = b.Y - a.Y;
+            double length = double.Hypot(dx, dy);
+            if (!(length > 1e-8 && double.IsFinite(length) && double.IsFinite(b.Depth - a.Depth))) return;
+            double sx = -dy / length * width / 2, sy = dx / length * width / 2;
+            double rise = (b.Depth - a.Depth) / length;
+            // The transverse offsets share each endpoint's depth, so the stroke participates in the same depth
+            // test and transparency composition as the solid geometry.
+            AddProjectedSurface(new([[new(a.X + sx, a.Y + sy, a.Depth), new(b.X + sx, b.Y + sy, b.Depth),
+                new(b.X - sx, b.Y - sy, b.Depth), new(a.X - sx, a.Y - sy, a.Depth)]],
+                rise * dx / length, rise * dy / length, color, ShadowReceiver.Prelit, 0, null, null));
+            rebarPainted = true;
         }
 
         double terrainBase = box == null ? 0 : box.Origin[2] + box.Offsets[5];
@@ -188,7 +256,8 @@ internal static class ShadedViewport
             : [];
         foreach (var element in document.Elements)
         {
-            if (element.Geometry is not { Faces.Count: > 0 } geometry || element.IsDiscovered
+            if (element.Geometry is not { Faces.Count: > 0 } && (display == null || element.RebarBars == null)
+                || element.IsDiscovered
                 || element.OwnerViewId is > 0 || element.SerializedUnplacedOwnerId is > 0 || element.NativeIsSymbol == true
                 || element.RootClassIs("FamilySymbol")
                 || element.CategoryId is not int category || category >= 0 || hidden?.Contains(element.Id) == true
@@ -198,9 +267,20 @@ internal static class ShadedViewport
             // Analytical boundary-condition families describe glyphs in their own coordinates.
             if (display != null && (HiddenByOwner(element)
                 || category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0)) continue;
+            if (display != null && category == (int)BuiltInCategory.OST_Rebar
+                && element.RebarBars is { SystemId: 0, ShapeId: > 0, IsFreeForm: false, ViewVisibility: { } visibility }
+                    bar && !visibility.Solid.Contains(view.Id) && !visibility.Unobscured.Contains(view.Id))
+            {
+                AddRebar(bar, category);
+                continue;
+            }
+            if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
             Element? rpcType = category == (int)BuiltInCategory.OST_Planting && document.GetElement(element.TypeId) is { } type
                 && type.LookupParameter(BuiltInParameter.RENDER_RPC_FILENAME)?.Value is string { Length: > 0 } ? type : null;
             if (rpcType != null && ClipsRpcOutline(element, rpcType)) continue;
+            int? transparency = display?.ElementTransparency?.GetValueOrDefault(element.Id)
+                is > 0 and int elementPercent ? elementPercent
+                : display?.CategoryTransparency?.GetValueOrDefault(category);
             foreach (var face in geometry.Faces)
             {
                 if (face.OuterVertices is not { Count: >= 3 } ring
@@ -256,7 +336,7 @@ internal static class ShadedViewport
                     surfaceColor = ShadeColor(0x808080, SolarStudyOverlay.LightFloor(light.Sun, light.Intensity) + diffuse);
                 }
                 AddSurface(rings.Select(loop => loop.Select(Project).ToArray()).ToArray(), normal, facing,
-                    surfaceColor, material.Transmission, pattern, edges);
+                    surfaceColor, transparency is > 0 and int percent ? percent / 100d : material.Transmission, pattern, edges);
                 if (terrainSides.Length == 0 || element.CategoryId != (int)BuiltInCategory.OST_Topography
                     || normal[2] <= 0) continue;
                 for (int i = 0; i < clipped.Count; i++)
@@ -316,7 +396,7 @@ internal static class ShadedViewport
         double width = right - left, height = top - bottom;
         if (!(width > 0 && height > 0)) return null;
 
-        const double pixelsPerMillimetre = 144 / 25.4;
+        double pixelsPerMillimetre = (rebarPainted ? 288 : 144) / 25.4;
         int columns = (int)Math.Clamp(Math.Ceiling(width * pixelsPerMillimetre), 1, 2048);
         int rows = (int)Math.Clamp(Math.Ceiling(height * pixelsPerMillimetre), 1, 2048);
         var depth = new double[columns * rows];

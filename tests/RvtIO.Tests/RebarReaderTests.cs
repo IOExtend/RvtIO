@@ -43,6 +43,91 @@ public class RebarReaderTests
 
     private static void Pointer(BinaryWriter w, int tag) { w.Write(1u); w.Write((ushort)tag); }
 
+    [Fact]
+    public void ReadViewVisibility_UsesTheBarsOwnCellList()
+    {
+        const int cellList = 13, visibilityCell = 14;
+        var schema = Schema();
+        int element = schema.Classes.FindIndex(c => c.Id == Element);
+        schema.Classes[element] = schema.Classes[element] with
+        {
+            Fields = [.. schema.Classes[element].Fields, Field("m_cellList", 14, 2)],
+        };
+        schema.Classes.Add(new(cellList, "CellList", 0, 1, [Field("m_cells", 14, 0x51)], []));
+        schema.Classes.Add(new(visibilityCell, "RebarVisibilityCell", 0, 1,
+            [Field("m_detailViewIds", 14, 0x50, ElementId), Field("m_showSolidViewIds", 14, 0x50, ElementId)], []));
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)Rebar);
+        w.Write(100L);
+        Pointer(w, cellList);
+        w.Write(0u);
+        w.Write(1u);
+        Pointer(w, visibilityCell);
+        w.Write(1u);
+        w.Write(401L);
+        w.Write(2u);
+        w.Write(402L);
+        w.Write(403L);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, Rebar);
+        Assert.True(walk.Exact, walk.Error);
+        var visibility = Assert.IsType<RebarViewVisibility>(RebarReader.ReadViewVisibility(walker, walk));
+        Assert.Equal([401], visibility.Unobscured);
+        Assert.Equal([402, 403], visibility.Solid.Order());
+    }
+
+    [Fact]
+    public void ReadViewTransparency_BindsElementSlotsAndTheCategoryMap()
+    {
+        const int view = 13, adHoc = 14, graphic = 15, pair = 16, setting = 17, overrides = 18, transparency = 19;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oAdHocOverrides", 14, 2), Field("m_oGraphicOverrides", 14, 2)], []),
+            new(adHoc, "AdHocOverrides", 0, 1,
+                [Field("m_elementMap", 14, 0x50, pair), Field("m_oaSettings", 14, 0x51)], []),
+            new(graphic, "GraphicOverrides", 0, 1,
+                [Field("m_surfacesTransparency", 14, 0x50, pair), Field("m_detailLevels", 14, 0x50, pair)], []),
+            new(pair, "std::pair< ElementId, int >", 0, 1, [Field("first", 14, 0, ElementId), Field("second", 4)], []),
+            new(setting, "AdHocGraphicSettings", 0, 1, [Field("m_pOverrideGraphicSettings", 14, 2)], []),
+            new(overrides, "OverrideGraphicSettings", 0, 1, [Field("m_oSurfacesTransparency", 14, 1)], []),
+            new(transparency, "GSurfacesTransparencyOverrider", 0, 1, [Field("m_transparency", 4)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, adHoc);
+        Pointer(w, graphic);
+        w.Write(2u);
+        w.Write(1200L);
+        w.Write(0);
+        w.Write(1201L);
+        w.Write(0);
+        w.Write(1u);
+        Pointer(w, setting);
+        w.Write(1u);
+        w.Write(-2009000L);
+        w.Write(80);
+        w.Write(1u);
+        w.Write(-2000120L);
+        w.Write(3);
+        Pointer(w, overrides);
+        Pointer(w, transparency);
+        w.Write(40);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        var display = ViewTransparencyReader.Apply(walker, walk, new(7, true, true, 0));
+        Assert.Equal(40, display.ElementTransparency![1200]);
+        Assert.Equal(40, display.ElementTransparency[1201]);
+        Assert.Equal(new KeyValuePair<int, int>(-2009000, 80), Assert.Single(display.CategoryTransparency!));
+    }
+
     private static void Transform(BinaryWriter w, double x)
     {
         foreach (double v in new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, 1 }) w.Write(v);   // m_3x3 (identity)

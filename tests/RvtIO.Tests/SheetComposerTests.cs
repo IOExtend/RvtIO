@@ -1005,6 +1005,50 @@ public class SheetComposerTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShadedViewport_CompositesShapeBarThroughTheElementOverrideUnlessTheViewWantsSolid(bool solid)
+    {
+        var view = View(300, "Foundation", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.HasSavedOrthographicProjection = true;
+        int category = (int)BuiltInCategory.OST_StructuralFoundation;
+        view.OrthographicDisplay = new(7, false, false, 0)
+        {
+            ElementTransparency = new Dictionary<int, int> { [400] = 40 },
+            CategoryTransparency = new Dictionary<int, int> { [category] = 80 },
+        };
+        var concrete = new Element
+        {
+            Id = 400, CategoryId = category,
+            Geometry = new() { Faces = [new() { Normal = [0, 0, 1], RenderStyleId = 501,
+                OuterVertices = [[-2, -2, 2], [2, -2, 2], [2, 2, 2], [-2, 2, 2]] }] },
+        };
+        var material = new Element { Id = 501 };
+        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x0000ff);
+        var rebar = new Element
+        {
+            Id = 401, CategoryId = (int)BuiltInCategory.OST_Rebar,
+            RebarBars = new(810, 0, null, [[new RebarSegment(false, [-2, 0, 1], [1, 0, 0], [], 0, 0, 4)]], ShapeId: 811)
+            {
+                ViewVisibility = new(solid ? new HashSet<int> { view.Id } : new HashSet<int>(), new HashSet<int>()),
+            }
+        };
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        ShadedViewport.Render(page, Document(view, concrete, material, rebar), view, 100, 100, 100);
+
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        Assert.Equal(new byte[] { 255, 102, 102 }, Pixel(image.Height / 4));
+        Assert.Equal(solid ? new byte[] { 255, 102, 102 } : new byte[] { 153, 0, 0 }, Pixel(image.Height / 2));
+
+        byte[] Pixel(int row)
+        {
+            int start = 3 * (row * image.Width + image.Width / 2);
+            return image.Rgb[start..(start + 3)];
+        }
+    }
+
     [Fact]
     public void ShadedViewport_PrintsModelPatternsAndSavedEdgesOnlyWhereTheirFaceIsVisible()
     {

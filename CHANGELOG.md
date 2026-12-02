@@ -180,6 +180,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Shaded orthographic sheet views apply the saved element and category surface transparency. Standalone
+  shape-driven bars in non-solid mode show through those surfaces using the saved Rebar projection pen.
 - Supported Flat Colors and Realistic 3D views on sheets print with the RVT camera, position, scale and
   visibility. They use the material colours, crop and section box from the file.
 - Wireframe sheet plans draw standalone shape-driven reinforcement from its saved segments, bends and diameter.

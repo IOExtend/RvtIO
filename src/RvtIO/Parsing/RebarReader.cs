@@ -52,7 +52,12 @@ internal sealed record RebarSegment(bool IsArc, double[] Origin, double[] Axis, 
 internal sealed record RebarBars(int BarTypeId, int SystemId, double? BarLength, IReadOnlyList<IReadOnlyList<RebarSegment>> Bars,
     double NominalDiameter = 0, double ModelDiameter = 0, string? BarTypeName = null, double LengthRoundingMillimetres = 0, string? ShapeName = null,
     bool InAssembly = false, IReadOnlyList<RebarBars>? Items = null, int ItemIndex = -1, bool OnlyBarOfSystem = false, int ShapeId = 0, bool IsFreeForm = false,
-    IReadOnlyList<IReadOnlyList<RebarSegment>>? ModelPaths = null);
+    IReadOnlyList<IReadOnlyList<RebarSegment>>? ModelPaths = null)
+{
+    internal RebarViewVisibility? ViewVisibility { get; init; }
+}
+
+internal sealed record RebarViewVisibility(IReadOnlySet<int> Solid, IReadOnlySet<int> Unobscured);
 
 /// <summary>A beam system (JoistSystem): its type (JoistSystemAttr, <see cref="TypeName"/> from SymbolInfo.m_name) and the beams it holds
 /// (HeldBeam.m_existingBeamId, in stored order, deleted ones left out).</summary>
@@ -113,6 +118,8 @@ internal static partial class RebarReader
             "Plane" => field.Name is "m_origin" or "m_xVec" or "m_yVec",
             "RebarInSystem" => field.Name == "m_systemId",
             "RebarContainer" => field.Name is "m_rebarContainerTypeId" or "m_hostId",
+            "Element" => field.Name == "m_cellList",
+            "RebarVisibilityCell" => field.Name is "m_showSolidViewIds" or "m_detailViewIds",
             "FamilyInstance" => field.Name is "m_instOrigin" or "m_RefDir" or "m_zAxis",
             "GroupMembership" => field.Name == "m_groupId",
             "RebarBarType" => field.Name is "m_barDiameter" or "m_barNominalDiameter" or "m_barModelDiameter" or "m_standardBendDiam" or "m_standardHookBendDiam" or "m_stirrupTieBendDiam",
@@ -123,9 +130,10 @@ internal static partial class RebarReader
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             _ => false,
         };
-        if (!wanted || field.Type == 9) return null;
+        if (!wanted || field.Type == 9) return ViewTransparencyReader.Key(declaring, field);
         string key = name + "." + field.Name;
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
+            or "m_showSolidViewIds" or "m_detailViewIds"
             ? WideBlockWalker.AllItemsKeyPrefix + key : key;
     }
 
@@ -171,6 +179,7 @@ internal static partial class RebarReader
         var shapeDefinitions = new Dictionary<int, ShapeDefinition>();
         var hookKinds = new Dictionary<int, HookKind>();
         var pending = new Dictionary<uint, PendingBar>();
+        var barVisibility = new Dictionary<uint, RebarViewVisibility>();
         var containers = new Dictionary<uint, (int TypeId, int HostId, bool InAssembly, List<PendingBar> Items)>();
         var containerNames = new Dictionary<int, string>();
         var held = new Dictionary<(uint System, int Layer, int Index), PendingBar>();
@@ -204,14 +213,16 @@ internal static partial class RebarReader
                     if (Field("ViewDisplayModel.m_surfaces", -1) is >= 1 and <= int.MaxValue and long surfaces
                         && Field("ViewDisplayModel.m_transparency", -1) is >= 0 and <= 100 and long transparency
                         && Field("ViewDisplayModel.m_edges", -1) is >= 0 and <= 1 and long edges)
-                        threeDimensionalDisplay.TryAdd(id, new((int)surfaces, edges == 1,
-                            Field("ViewDisplayModel.m_bShowSurfacePatterns", 0) == 1, (int)transparency));
+                        threeDimensionalDisplay.TryAdd(id, ViewTransparencyReader.Apply(walker, view,
+                            new((int)surfaces, edges == 1, Field("ViewDisplayModel.m_bShowSurfacePatterns", 0) == 1,
+                                (int)transparency)));
                 }
                 return;
             }
             if (cls != rebar && cls != system && cls != inSystem && cls != barType && cls != settings && cls != shape && cls != joist && cls != joistType && cls != hookType
                 && cls != container && cls != containerType) return;
             var walk = walker.Run(data, offset, size, cls, cls == shape ? (w, first) => ConstraintsValid(walker, w, first) : null);
+            if (cls == rebar && ReadViewVisibility(walker, walk) is { } visibility) barVisibility[id] = visibility;
             if (cls == system && walk.RootRead &&
                 walk.Captures.FirstOrDefault(capture => capture.AtRoot && capture.Key == "RebarSystemBase.m_sketchId").Integer is > 0 and <= int.MaxValue and long sketch)
                 areaSketches.TryAdd(id, (uint)sketch);
@@ -352,6 +363,7 @@ internal static partial class RebarReader
                 result[id] = bars with
                 {
                     NominalDiameter = d.Nominal, ModelDiameter = d.Model, BarTypeName = d.Name, LengthRoundingMillimetres = rounding,
+                    ViewVisibility = barVisibility.GetValueOrDefault(id),
                     ShapeName = bars.ShapeName != null && int.TryParse(bars.ShapeName, NumberStyles.None, CultureInfo.InvariantCulture, out int shapeId)
                         ? shapeNames.GetValueOrDefault(shapeId) : null,
                 };
@@ -363,6 +375,35 @@ internal static partial class RebarReader
 
     private static IReadOnlyList<IReadOnlyList<RebarSegment>> MovePaths(IReadOnlyList<IReadOnlyList<RebarSegment>> paths, double[] frame) =>
         paths.Select(path => (IReadOnlyList<RebarSegment>)path.Select(piece => piece.Moved(frame)).ToList()).ToList();
+
+    internal static RebarViewVisibility? ReadViewVisibility(WideBlockWalker walker, WideBlockWalker.Walk walk)
+    {
+        if (!walk.Exact) return null;
+        if (walk.RootPointers?.TryGetValue("Element.m_cellList", out int cells) != true)
+            return walk.Captures.Any(c => c.AtRoot && c.Key == "Element.m_cellList"
+                && c.Kind == WideBlockWalker.CaptureKind.PointerClass && c.Integer == 0) ? EmptyVisibility : null;
+        if (walker.Class(walk.Queue[cells])?.Name != "CellList") return null;
+        var visibility = Children(walk, cells).Where(i => walker.Class(walk.Queue[i])?.Name == "RebarVisibilityCell")
+            .Take(2).ToArray();
+        if (visibility.Length == 0) return EmptyVisibility;
+        if (visibility is not [var index] || Views("m_showSolidViewIds") is not { } solid
+            || Views("m_detailViewIds") is not { } unobscured) return null;
+        return solid.Count + unobscured.Count == 0 ? EmptyVisibility : new(solid, unobscured);
+
+        HashSet<int>? Views(string field)
+        {
+            string key = WideBlockWalker.AllItemsKeyPrefix + "RebarVisibilityCell." + field;
+            var count = walk.Captures.FirstOrDefault(c => c.QueueIndex == index && c.Key == key + "#");
+            if (count.Key == null) return null;
+            var views = new HashSet<int>();
+            foreach (var capture in walk.Captures.Where(c => c.QueueIndex == index && c.Field == field && c.Key != key + "#"))
+                if (capture is not { Kind: WideBlockWalker.CaptureKind.Integer, Integer: > 0 and <= int.MaxValue and long id }
+                    || !views.Add((int)id)) return null;
+            return count.Integer == views.Count ? views : null;
+        }
+    }
+
+    private static readonly RebarViewVisibility EmptyVisibility = new(new HashSet<int>(), new HashSet<int>());
 
     /// <summary>A RebarContainer: its type and the shape driven bar of each of its RebarContainerItem objects (the walk of the root queues them in
     /// the order of the items); null when an item cannot be read.</summary>

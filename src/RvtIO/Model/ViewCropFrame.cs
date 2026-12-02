@@ -38,7 +38,11 @@ public sealed record ViewCropFrame(
 
 internal sealed record ViewModelBounds(double[] Origin, double[][] Axes, double[] Offsets, bool[] Active);
 
-internal sealed record ViewModelDisplay(int Surfaces, bool ShowEdges, bool ShowSurfacePatterns, int Transparency);
+internal sealed record ViewModelDisplay(int Surfaces, bool ShowEdges, bool ShowSurfacePatterns, int Transparency)
+{
+    internal IReadOnlyDictionary<int, int>? ElementTransparency { get; init; }
+    internal IReadOnlyDictionary<int, int>? CategoryTransparency { get; init; }
+}
 
 internal sealed record ViewSolarStudy(double[] Outline, int SizePercent, int GroundLevelId, int AnnotationId,
     uint Start, uint End, int Interval, double ActiveFrame, int ShadowIntensity = 0,

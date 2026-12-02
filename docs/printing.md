@@ -106,8 +106,11 @@ view printed on its own is drawn as the isometric massing of the model, as a 3D 
 On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthographic camera, viewport position
 and scale. The projection uses the RVT material colours, the saved switches for edges and surface patterns,
 and the view's element and category visibility, including the visibility of an element's owner. It follows the
-crop and the section box when enabled. Realistic appearance textures, individual graphics overrides and 3D
-reinforcement are outside this renderer.
+crop and the section box when enabled. For surface transparency, the element override takes precedence over
+the category override and material. Standalone shape-driven bars in their ordinary non-solid, obscured mode
+use the saved centre lines and projection pen. The centre lines are depth-tested against solids and show
+through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position
+presentation and solid or unobscured reinforcement still need separate handling.
 
 Other 3D views and 3D views printed on their own use the isometric projection from above the south west corner.
 An analysis view with a decoded orthographic camera and an active model section box prints the model at its saved
@@ -1645,6 +1648,14 @@ residual is not missing geometry in most places:
   21.5 / 33.4 to 26.7 / 97.4 on S202 and from 18.9 / 20.4 to 14.3 / 98.0 on S203. S001 also changes,
   from 55.6 / 36.6 to 44.2 / 87.0, and the other 30 pages have identical drawing streams. The S203
   reference uses 40% element transparency on the cap and piles and 80% category transparency for rebar.
+
+- The S203 control with the cap and piles hidden exports the 24 standalone rebar elements as black centre lines
+  using the 0.18 mm Rebar projection pen. With the concrete reinstated, the same lines are tinted through the
+  front surface. The 80% rebar category setting applies to surfaces. The reader follows the element override
+  slots and the category map to recover the saved values. The 40% override and the rebar strokes bring the
+  whole S203 sheet from 14.3 / 98.0 to 21.9 / 98.5 at ink 140 and from 21.3 / 97.9 to 32.2 / 98.6 at 180.
+  S001 also improves, from 44.2 / 87.0 to 54.9 / 87.9 at 140. The other 31 pages retain their drawing
+  streams and raster images, excluding the print timestamp.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are
