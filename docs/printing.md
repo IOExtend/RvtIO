@@ -143,6 +143,10 @@ one style. For a verified round column, the hatch ends at the analytic circle. T
 vertical cylinders stored directly on a structural column instance when its caps and cylindrical
 patches define the same radius and axis.
 
+In Hidden Line plans, a visible wall from another level contributes its closed body section when
+its height spans the saved cut plane. The section keeps the breaks for openings at that height.
+Curtain panels and mullions supply their own profiles.
+
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space
 body. A bounding floor supplies its mid-plane, and a free boundary follows the authored space limit.

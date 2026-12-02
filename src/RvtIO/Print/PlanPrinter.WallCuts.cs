@@ -6,6 +6,10 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    internal sealed record WallCut(int TypeId, List<List<(double X, double Y)>> Rings);
+
+    private static readonly double[] WallCutNormal = [0, 0, 1], WallCutRight = [1, 0, 0], WallCutUp = [0, 1, 0];
+
     private static List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)> CollectCurtainProfiles(
         RvtDocument document, int viewId, double cutHeight, double? bottom)
     {
@@ -72,32 +76,54 @@ public static partial class PlanPrinter
         return result;
     }
 
-    private static Dictionary<int, (int TypeId, List<List<(double X, double Y)>> Rings)> CollectWallCuts(
-        RvtDocument document, int viewId, PlanContent content)
+    private static List<WallCut> CollectOtherLevelWallCuts(
+        RvtDocument document, int levelId, double cutHeight, Func<Element, bool> isHidden)
     {
-        var result = new Dictionary<int, (int TypeId, List<List<(double X, double Y)>> Rings)>();
-        if (PlanCutHeight(document, viewId) is not double cutHeight) return result;
-        double cut = cutHeight * FeetToMillimetres;
-        if (!double.IsFinite(cut)) return result;
-        double[] origin = [0, 0, cut];
-        double[] horizontal = [1, 0, 0], vertical = [0, 1, 0], direction = [0, 0, 1];
-        foreach (var wall in content.Walls)
+        var cuts = new List<WallCut>();
+        double[] origin = [0, 0, cutHeight * FeetToMillimetres];
+        foreach (var wall in document.Elements)
         {
-            if (document.GetElement(wall.Id) is not
-                    { TypeId: > 0, Geometry: { Faces.Count: > 0 } geometry } element
-                || geometry.Faces.Any(face => face.CurvedSurface || !UsableWallRing(face.OuterVertices)
-                    || (face.InnerLoops?.Count ?? 0) > (face.InnerVertices?.Count ?? 0)
-                    || (face.InnerVertices is { Count: > 0 } holes && (!face.PlaneSurface || holes.Any(hole => !UsableWallRing(hole))))))
-                continue;
+            if (wall is not { CategoryId: (int)BuiltInCategory.OST_Walls, IsDiscovered: false,
+                    NativeIsSymbol: not true, SerializedUnplacedOwnerId: not > 0, Geometry.UnresolvedSymbol: false,
+                    BoundingBox: { Length: 6 } bounds }
+                || !(bounds[2] < cutHeight && cutHeight < bounds[5])
+                || LevelOf(wall) is not int wallLevel || wallLevel == levelId || isHidden(wall)
+                || document.GetElement(wall.TypeId)?.RootClassIs("NewCurtainWallType") == true) continue;
 
-            var rings = ElevationPrinter.ClosedSectionRings(geometry.Faces, origin, direction, horizontal, vertical,
-                requireClosed: true, includeFaceOpenings: true).ToList();
-            if (rings.Count == 0 || !PreserveWallOpenings(wall, rings, content.Gaps.GetValueOrDefault(wall.Id))) continue;
-            foreach (var ring in rings)
-                if (SignedArea(ring) < 0) ring.Reverse();
-            result[wall.Id] = (element.TypeId, rings);
+            // The section of the saved body already accounts for openings at this plan's cut height.
+            if (ReadWallCut(wall, origin) is { } cut && !ElevationPrinter.HasNestedSectionRings(cut.Rings))
+                cuts.Add(cut);
         }
+        return cuts;
+    }
+
+    private static Dictionary<int, WallCut> CollectWallCuts(RvtDocument document, int viewId, PlanContent content)
+    {
+        var result = new Dictionary<int, WallCut>();
+        if (PlanCutHeight(document, viewId) is not double cutHeight) return result;
+        double[] origin = [0, 0, cutHeight * FeetToMillimetres];
+        foreach (var wall in content.Walls)
+            if (ReadWallCut(document.GetElement(wall.Id), origin) is { } cut
+                && PreserveWallOpenings(wall, cut.Rings, content.Gaps.GetValueOrDefault(wall.Id)))
+                result[wall.Id] = cut;
         return result;
+    }
+
+    private static WallCut? ReadWallCut(Element? wall, double[] origin)
+    {
+        if (!double.IsFinite(origin[2])
+            || wall is not { TypeId: > 0, Geometry: { Faces.Count: > 0 } geometry }
+            || geometry.Faces.Any(face => face.CurvedSurface || !UsableWallRing(face.OuterVertices)
+                || (face.InnerLoops?.Count ?? 0) > (face.InnerVertices?.Count ?? 0)
+                || (face.InnerVertices is { Count: > 0 } holes && (!face.PlaneSurface || holes.Any(hole => !UsableWallRing(hole))))))
+            return null;
+
+        var rings = ElevationPrinter.ClosedSectionRings(geometry.Faces, origin, WallCutNormal, WallCutRight, WallCutUp,
+            requireClosed: true, includeFaceOpenings: true).ToList();
+        if (rings.Count == 0) return null;
+        foreach (var ring in rings)
+            if (SignedArea(ring) < 0) ring.Reverse();
+        return new(wall.TypeId, rings);
     }
 
     private static bool UsableWallRing(List<double[]>? ring) =>
@@ -124,19 +150,18 @@ public static partial class PlanPrinter
         return true;
     }
 
-    private static void DrawWallCuts(PdfPage page, RvtDocument document,
-        Dictionary<int, (int TypeId, List<List<(double X, double Y)>> Rings)> cuts,
+    private static void DrawWallCuts(PdfPage page, RvtDocument document, IEnumerable<WallCut> cuts,
         Func<double, double> toX, Func<double, double> toY, double width,
         (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink, bool drawCutPatterns)
     {
-        foreach (var ring in cuts.Values.SelectMany(cut => cut.Rings))
+        foreach (var ring in cuts.SelectMany(cut => cut.Rings))
         {
             var fill = clip is { } frame
                 ? ElevationPrinter.ClipToWindow(ring, frame.X0, frame.X1, frame.Y0, frame.Y1) : ring;
             if (fill.Count >= 3)
                 page.DrawPolyline(fill.Select(p => (toX(p.X), toY(p.Y))).ToList(), 0, true, 1);
         }
-        foreach (var sameType in cuts.Values.GroupBy(cut => cut.TypeId))
+        foreach (var sameType in cuts.GroupBy(cut => cut.TypeId))
         {
             var rings = sameType.SelectMany(cut => cut.Rings).ToList();
             if (drawCutPatterns

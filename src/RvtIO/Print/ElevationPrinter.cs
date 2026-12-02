@@ -3617,7 +3617,7 @@ public static partial class ElevationPrinter
         return rings.Count > 0 && !HasNestedSectionRings(rings) ? rings : null;
     }
 
-    private static bool HasNestedSectionRings(List<List<(double X, double Y)>> rings) =>
+    internal static bool HasNestedSectionRings(List<List<(double X, double Y)>> rings) =>
         rings.Any(ring => rings.Any(other => other != ring && PointInPolygon(ring[0].X, ring[0].Y, other)));
 
     private static HashSet<GeoFace>? OutwardConvexStairFaces(GeometryData geometry)

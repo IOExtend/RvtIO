@@ -189,6 +189,73 @@ public class PlanPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(true, false, false, 16.0, true)]
+    [InlineData(true, true, false, 16.0, false)]
+    [InlineData(true, false, true, 16.0, false)]
+    [InlineData(true, false, false, 8.0, false)]
+    [InlineData(true, false, false, 14.0, false)]
+    [InlineData(false, false, false, 16.0, false)]
+    [InlineData(true, false, false, 16.0, false, true)]
+    public void DrawContent_SectionsOtherLevelWallsAtTheSavedCutAndPreservesTheOpening(
+        bool hiddenLine, bool hideWall, bool hideCategory, double top, bool expected, bool curtain = false)
+    {
+        const int lower = 10, upper = 11, wallId = 20, viewId = 30, typeId = 40, materialId = 50, patternId = 60;
+        var wall = Wall(wallId, lower, 0, 0.5, 8, 0.5, 1);
+        wall.TypeId = typeId;
+        wall.BoundingBox = [0, 0, 0, 8, 1, top];
+        wall.Geometry = ExtrudePlanRing([(0, 0), (3, 0), (3, 1), (0, 1)]);
+        wall.Geometry.Faces.AddRange(ExtrudePlanRing([(5, 0), (8, 0), (8, 1), (5, 1)]).Faces);
+        foreach (var face in wall.Geometry.Faces)
+            foreach (var point in face.OuterVertices!) point[2] *= top / 8;
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE, "Discipline", StorageType.Integer, 8));
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail Level", StorageType.Integer, 2));
+        var type = new Element
+        {
+            Id = typeId,
+            NativeRootClassName = curtain ? "NewCurtainWallType" : null,
+            NativeRootClassChain = curtain ? ["NewCurtainWallType"] : null,
+            SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(1), 1, 0, materialId, -1, 0, 0)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(lower, "Lower", 0), Level(upper, "Upper", 10), wall, view, type],
+            UnshadedHiddenLineViews = hiddenLine ? new HashSet<int> { viewId } : null,
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [upper, upper, upper]) },
+            ViewHiddenElements = hideWall ? new Dictionary<int, HashSet<int>> { [viewId] = [wallId] } : null,
+            ViewHiddenCategories = hideCategory
+                ? new Dictionary<int, HashSet<int>> { [viewId] = [(int)BuiltInCategory.OST_Walls] } : null,
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [materialId] = (patternId, -1, null) },
+            MaterialCutPatternColors = new Dictionary<int, int> { [materialId] = 0xff0000 },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [patternId] = ("Cut", [new(0, 0, 0, 0, 2.0 / 304.8, [], Target: 0, Orientation: 0)]),
+            },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, upper, viewId);
+        if (!expected)
+        {
+            Assert.Null(content);
+            return;
+        }
+
+        Assert.NotNull(content);
+        Assert.Empty(content.Walls);
+        Assert.Equal(2, Assert.Single(content.OtherLevelWallCuts!).Rings.Count);
+        Assert.Equal(8 * 304.8 + 1000, content.MaxX, 6);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            clipRect: (304.8, 0.1 * 304.8, 7 * 304.8, 0.9 * 304.8), drawFallbackDimensions: false);
+        const string ink = "0.6667 0.6667 1 RG\n";
+        Assert.Equal(2, page.Content.Split(ink, StringSplitOptions.None).Length - 1);
+        double X(double feet) => (20 + (feet * 304.8 - content.MinX) / 100) * 72 / 25.4;
+        double y = (22 - content.MinY / 100) * 72 / 25.4;
+        Assert.Contains(FormattableString.Invariant($"{ink}{X(1):0.####} {y:0.####} m {X(3):0.####} {y:0.####} l S"), page.Content);
+        Assert.Contains(FormattableString.Invariant($"{ink}{X(5):0.####} {y:0.####} m {X(7):0.####} {y:0.####} l S"), page.Content);
+    }
+
     private static GeometryData ExtrudePlanRing((double X, double Y)[] ring)
     {
         var faces = new List<GeoFace>

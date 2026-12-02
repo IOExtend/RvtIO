@@ -92,6 +92,7 @@ public static partial class PlanPrinter
         internal List<PlanRebarPath>? RebarPaths { get; init; }
         internal List<FoundationProjection>? Foundations { get; init; }
         internal List<WireframeWall>? WireframeWalls { get; init; }
+        internal List<WallCut>? OtherLevelWallCuts { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -177,9 +178,12 @@ public static partial class PlanPrinter
             return foundation with { Rings = foundation.Rings.Select(MapPolygon).ToList(), Circle = circle };
         }).ToList();
         var wireframeWalls = content.WireframeWalls?.Select(wall => wall with { Ring = MapPolygon(wall.Ring) }).ToList();
+        var otherLevelWallCuts = content.OtherLevelWallCuts?.Select(cut =>
+            cut with { Rings = cut.Rings.Select(MapPolygon).ToList() }).ToList();
         foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? [])
             .Concat(rebarPaths?.Select(path => path.Points) ?? [])
-            .Concat(wireframeWalls?.Select(wall => wall.Ring) ?? []))
+            .Concat(wireframeWalls?.Select(wall => wall.Ring) ?? [])
+            .Concat(otherLevelWallCuts?.SelectMany(cut => cut.Rings) ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
         GrowFoundationBounds(foundations, Grow);
         foreach (var room in rooms)
@@ -195,6 +199,7 @@ public static partial class PlanPrinter
             RebarPaths = rebarPaths,
             Foundations = foundations,
             WireframeWalls = wireframeWalls,
+            OtherLevelWallCuts = otherLevelWallCuts,
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
@@ -594,11 +599,16 @@ public static partial class PlanPrinter
         walls = CutBackJoinedEnds(walls, wallElements);
         foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
         foreach (var column in columns) { Grow(column.X, column.Y); Grow(column.X + column.Width, column.Y + column.Height); }
-
+        var otherLevelWallCuts = viewId is int wallCutView && cutHeight is double wallCutHeight
+            && document.RawData.UnshadedHiddenLineViews?.Contains(wallCutView) == true
+            ? CollectOtherLevelWallCuts(document, levelId, wallCutHeight, IsHidden) : null;
+        foreach (var cut in otherLevelWallCuts ?? [])
+            foreach (var point in cut.Rings.SelectMany(ring => ring)) Grow(point.X, point.Y);
 
         // shortcut: a plan whose view hides every wall and column has no extent to frame, so its viewport stays empty
         // although its floors, rooms and doors are visible; draw those with their own bounds if such a view turns up.
-        if (walls.Count == 0 && columns.Count == 0 && planRange == null) return null;
+        if (walls.Count == 0 && columns.Count == 0 && planRange == null && otherLevelWallCuts is not { Count: > 0 })
+            return null;
 
         // Openings: the cut loop of a hosted door or window, transformed to the model, gives the stretch of its wall to
         // leave out.
@@ -1044,7 +1054,7 @@ public static partial class PlanPrinter
 
         if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
             && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }
-            && wireframeWalls is not { Count: > 0 }) return null;
+            && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1078,6 +1088,7 @@ public static partial class PlanPrinter
             RebarPaths = rebarPaths,
             Foundations = foundations,
             WireframeWalls = wireframeWalls,
+            OtherLevelWallCuts = otherLevelWallCuts,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             DetailCircles = detailCircles,
@@ -1424,12 +1435,14 @@ public static partial class PlanPrinter
                 ], ToX, ToY, wallLine, wallFill, clipRect, ink: cutWallInk);
             }
         }
-        if (page != null && document != null && planViewId is int wallView && wallCuts.Count > 0)
+        if (page != null && document != null && planViewId is int wallView
+            && (wallCuts.Count > 0 || content.OtherLevelWallCuts is { Count: > 0 }))
         {
             bool drawCutPatterns = mediumEngineeringPlan
                 && document.RawData.ViewHiddenCategories?.GetValueOrDefault(wallView)
                     ?.Contains((int)BuiltInCategory.OST_WallsCutPattern) != true;
-            DrawWallCuts(page, document, wallCuts, ToX, ToY, wallLine, clipRect, cutWallInk, drawCutPatterns);
+            DrawWallCuts(page, document, wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []),
+                ToX, ToY, wallLine, clipRect, cutWallInk, drawCutPatterns);
         }
         if (content.WireframeWalls is { Count: > 0 } wireframeWalls)
             DrawWireframeWalls(canvas, document, wireframeWalls, scaleDenominator, ToX, ToY, clipRect);

@@ -192,6 +192,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Apply the engineering discipline's default halftone to background contours in Hidden Line sections.
   Apply the same halftone to supported model context strokes in Hidden Line engineering plans.
   Print saved material cut patterns in closed single-layer wall profiles in Medium-detail engineering plans.
+  Cut visible walls that start on another level at the saved Hidden Line plan height.
   Print closed cylindrical column cuts from instance-owned geometry and use the saved cut material and family
   subcategory pen for structural columns in Medium-detail Hidden Line engineering plans.
   Print visible HVAC zone boundaries from saved space sections and the adjacent slab mid-planes.
