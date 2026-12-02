@@ -478,6 +478,10 @@ public static partial class ElevationPrinter
             && planeView is { ViewCrop.Active: true }
             && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8
             && document.RawData.ShadedElevationsWithEdges?.Contains(planeView.Id) == true;
+        var electricalPipes = shadedElectricalElevation && farClipDepth is double pipeFar
+            ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
+                hiddenElements, hiddenCategories)
+            : null;
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
@@ -503,7 +507,8 @@ public static partial class ElevationPrinter
                     or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_Furniture
                     or (int)BuiltInCategory.OST_StructuralFoundation or (int)BuiltInCategory.OST_SpecialityEquipment)
                 && !PlacedSiteElement(element)) continue;
-            if (element.CategoryId == (int)BuiltInCategory.OST_Viewports) continue;
+            if (element.CategoryId == (int)BuiltInCategory.OST_Viewports
+                || electricalPipes?.ReplacedBodies.Contains(element.Id) == true) continue;
             if (element.IsDiscovered && element.CategoryId is (int)BuiltInCategory.OST_Materials
                 or (int)BuiltInCategory.OST_Constraints or (int)BuiltInCategory.OST_CLines
                 or (int)BuiltInCategory.OST_LightingFixtureSource) continue;
@@ -1480,7 +1485,7 @@ public static partial class ElevationPrinter
             : null;
         if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubeEdges.Count == 0)
         {
-            if (zoneBoundaries != null && zoneCrop is { } bounds)
+            if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0) && zoneCrop is { } bounds)
                 (minX, minY, maxX, maxY) = bounds;
             else
             {
@@ -2199,6 +2204,9 @@ public static partial class ElevationPrinter
         // shortcut: use wholly nearer masks for site meshes until their edges carry per-point depths.
         foreach (var group in viewLines.GroupBy(edge => edge.NearDepth))
             edges.AddRange(VisibleTerrainEdges(group, plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), []));
+        if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
+            edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
+                ignoreArchitecturalContext: true));
         // Keep regular section layer edges out of the selection of coincident model edges.
         if (roofLayerEdges != null) edges.AddRange(roofLayerEdges);
         if (clippedCalloutWalls.Count > 0)
@@ -2743,7 +2751,7 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<int, List<(double X, double Y)>>? stairMaskFaces = null,
         IReadOnlyDictionary<int, double>? railingMaskDepths = null,
         List<CollectedEdge>? behindRailings = null, bool useDetailPlaneDepth = false, Func<int, int>? stairAssembly = null,
-        IReadOnlyDictionary<int, double>? furnitureCovers = null)
+        IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -2942,6 +2950,7 @@ public static partial class ElevationPrinter
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
+                if (ignoreArchitecturalContext && IsElectricalElevationBackground(categoryId)) return false;
                 var plane = cover.Plane;
                 // The projected union already resolves overlaps within this mesh.
                 if (edge.SilhouetteOwnerId == elementId) return false;

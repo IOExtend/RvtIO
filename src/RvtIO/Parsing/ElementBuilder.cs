@@ -7210,7 +7210,7 @@ internal static partial class ElementBuilder
             ApplyValidatedOriginalFamilySymbols(rvtInfo.Elements, state, elemByIdLookup);
             ApplyOwnFamilyCutoutInputs(rvtInfo.Elements, state, elemByIdLookup);
             ApplyPlanFixtureGraphics(rvtInfo.Elements, state);
-            ApplyMechanicalPlanStrokes(rvtInfo.Elements, state);
+            ApplyMechanicalPlanStrokes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySolidTrimmedAxis(rvtInfo.Elements);
             ApplyValidatedCeilingCanonicalTypes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySerializedStairData(

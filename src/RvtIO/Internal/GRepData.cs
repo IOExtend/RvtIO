@@ -7,6 +7,8 @@ internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId
 internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,
     IReadOnlyList<StyledModelLine> Strokes);
+internal enum PipeFittingPart { Elbow = 5, Tee = 6, Transition = 7 }
+internal sealed record PlacedPipeFitting(PipeFittingPart Part, double[] Origin, CoarsePipeElbow? Elbow);
 internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<List<double[]>> Masks,
     PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null)
 {

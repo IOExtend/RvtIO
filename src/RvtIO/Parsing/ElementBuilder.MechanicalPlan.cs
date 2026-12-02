@@ -6,7 +6,8 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
-    internal static void ApplyMechanicalPlanStrokes(IReadOnlyList<Element> elements, ParsingState state)
+    internal static void ApplyMechanicalPlanStrokes(IReadOnlyList<Element> elements, ParsingState state,
+        IReadOnlyDictionary<int, Element> elementsById)
     {
         foreach (var element in elements)
         {
@@ -20,15 +21,22 @@ internal static partial class ElementBuilder
 
             if (symbol.CoarseStrokes is { Count: > 0 } strokes)
                 element.MechanicalPlanStrokes = strokes.Select(Place).ToArray();
-            if (element.CategoryId == (int)BuiltInCategory.OST_PipeFitting && symbol.PipeElbow is { } elbow
-                && Math.Abs(instance.Transform[8]) > 1 - 1e-8)
-                element.MechanicalPlanPipeElbow = elbow with
+            if (element.CategoryId == (int)BuiltInCategory.OST_PipeFitting)
+            {
+                var elbow = symbol.PipeElbow is { } saved ? saved with
                 {
-                    Corner = TransformGeometryPoint(elbow.Corner, instance.Transform),
-                    Start = TransformGeometryPoint(elbow.Start, instance.Transform),
-                    End = TransformGeometryPoint(elbow.End, instance.Transform),
-                    Strokes = elbow.Strokes.Select(Place).ToArray(),
-                };
+                    Corner = TransformGeometryPoint(saved.Corner, instance.Transform),
+                    Start = TransformGeometryPoint(saved.Start, instance.Transform),
+                    End = TransformGeometryPoint(saved.End, instance.Transform),
+                    Strokes = saved.Strokes.Select(Place).ToArray(),
+                } : null;
+                if (elbow != null && Math.Abs(instance.Transform[8]) > 1 - 1e-8)
+                    element.MechanicalPlanPipeElbow = elbow;
+                if (elementsById.GetValueOrDefault(element.TypeId)?.SymbolFamilyId is > 0 and int family
+                    && state.NativeParams.GetValueOrDefault((uint)family)?.Fields.GetValueOrDefault("1773:m_partType") is int part
+                    && part is (int)PipeFittingPart.Elbow or (int)PipeFittingPart.Tee or (int)PipeFittingPart.Transition)
+                    element.PipeFitting = new((PipeFittingPart)part, instance.Transform[9..12], elbow);
+            }
 
             StyledModelLine Place(StyledModelLine line) => line with
             {

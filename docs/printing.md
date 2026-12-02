@@ -383,6 +383,10 @@ Visible HVAC zones in these elevations use the rectangular sections of their sav
 room-bounding wall, floor or ceiling sets the boundary at its mid-plane. A space limit on its authored
 level keeps that elevation. Adjacent spaces of the same zone share a perimeter, clipped to the model
 crop and drawn with the zone boundary's Object Style.
+In these views, straight pipes parallel to the projection plane print from their saved axes through
+the halftone architectural context. Facing elbows use the saved family strokes. Verified reciprocal
+end connections to tees, straight transitions and edge-on elbows place the supported drop marks and
+shorten the adjoining axes using the saved pipe fitting annotation size.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the
