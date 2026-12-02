@@ -89,7 +89,7 @@ public static partial class PlanPrinter
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
-        internal List<List<(double X, double Y)>>? RebarPaths { get; init; }
+        internal List<PlanRebarPath>? RebarPaths { get; init; }
         internal List<FoundationProjection>? Foundations { get; init; }
         internal List<WireframeWall>? WireframeWalls { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
@@ -165,7 +165,7 @@ public static partial class PlanPrinter
         foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
         foreach (var column in columns) Grow(column.Item1, column.Item2);
         var projectedFloorOutlines = content.ProjectedFloorOutlines?.Select(MapPolygon).ToList();
-        var rebarPaths = content.RebarPaths?.Select(MapPolygon).ToList();
+        var rebarPaths = content.RebarPaths?.Select(path => path with { Points = MapPolygon(path.Points) }).ToList();
         var foundations = content.Foundations?.Select(foundation =>
         {
             (double X, double Y, double Radius)? circle = null;
@@ -177,7 +177,8 @@ public static partial class PlanPrinter
             return foundation with { Rings = foundation.Rings.Select(MapPolygon).ToList(), Circle = circle };
         }).ToList();
         var wireframeWalls = content.WireframeWalls?.Select(wall => wall with { Ring = MapPolygon(wall.Ring) }).ToList();
-        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? []).Concat(rebarPaths ?? [])
+        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? [])
+            .Concat(rebarPaths?.Select(path => path.Points) ?? [])
             .Concat(wireframeWalls?.Select(wall => wall.Ring) ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
         GrowFoundationBounds(foundations, Grow);
@@ -1018,7 +1019,7 @@ public static partial class PlanPrinter
             && planRange is { } rebarRange && planDetail is >= 1 and <= 3
             ? CollectPlanRebar(document, rebarRange.Bottom, rebarRange.Cut, planDetail == 1, IsHidden) : null;
         foreach (var path in rebarPaths ?? [])
-            foreach (var point in path) Grow(point.X, point.Y);
+            foreach (var point in path.Points) Grow(point.X, point.Y);
 
         var foundations = wireframe && planRange is { } foundationRange
             ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden) : null;
@@ -1200,18 +1201,22 @@ public static partial class PlanPrinter
     /// filled and stroked at once, as before.</summary>
     private static void DrawClippedOutline(IPlanCanvas canvas, List<(double X, double Y)> polygon,
         Func<double, double> toX, Func<double, double> toY,
-        double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect)
+        double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect, bool closed = true)
     {
         if (clipRect is not { } clip)
         {
             canvas.DrawPolyline(polygon.Select(point => (toX(point.X), toY(point.Y))).ToList(),
-                widthMillimetres, true, fill);
+                widthMillimetres, closed, fill);
             return;
         }
-        var clipped = ElevationPrinter.ClipToWindow(polygon, clip.X0, clip.X1, clip.Y0, clip.Y1);
-        if (clipped.Count >= 3)
-            canvas.DrawPolyline(clipped.Select(point => (toX(point.X), toY(point.Y))).ToList(), 0, true, fill);
-        for (int i = 0; i < polygon.Count; i++)
+        if (closed)
+        {
+            var clipped = ElevationPrinter.ClipToWindow(polygon, clip.X0, clip.X1, clip.Y0, clip.Y1);
+            if (clipped.Count >= 3)
+                canvas.DrawPolyline(clipped.Select(point => (toX(point.X), toY(point.Y))).ToList(), 0, true, fill);
+        }
+        int segments = closed ? polygon.Count : polygon.Count - 1;
+        for (int i = 0; i < segments; i++)
         {
             var a = polygon[i];
             var b = polygon[(i + 1) % polygon.Count];
@@ -1399,9 +1404,9 @@ public static partial class PlanPrinter
                 ? pen : 0.1;
             foreach (var path in rebarPaths)
             {
-                if (path is not [var start, var end])
+                if (path.Points is not [var start, var end])
                 {
-                    DrawClippedOutline(canvas, path, ToX, ToY, width, (PdfColor?)null, clipRect);
+                    DrawClippedOutline(canvas, path.Points, ToX, ToY, width, (PdfColor?)null, clipRect, path.Closed);
                     continue;
                 }
                 var (x1, y1) = start;

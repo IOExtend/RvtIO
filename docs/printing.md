@@ -708,7 +708,12 @@ A sheet's wireframe plan projects the straight horizontal members of floor area 
 bottom clip and cut plane. It uses the bar's model placement and diameter. Coarse detail draws a centre line,
 while Medium and Fine detail draw both sides and the two ends. The reader walks the file's own schema through
 the plan's link overrides to its `ViewDisplayMgr`, so an otherwise identical Hidden Line plan keeps the bars
-inside the floor hidden. Curved bars and per-view reinforcement presentation modes are outside this path.
+inside the floor hidden.
+
+Wireframe plans also project standalone shape-driven bars whose top lies between the bottom clip and cut plane.
+The print follows the saved straight segments and bends in model coordinates. Coarse detail draws the centre
+line. Medium and Fine use the bar diameter to draw the sides and end outlines. Bars intersected by the cut
+plane, curved bars from area systems and per-view reinforcement presentation modes still need separate handling.
 
 Wireframe plans also project closed vertical foundations whose top falls between the bottom clip and cut plane.
 A prismatic cap uses its saved planar perimeter, including decoded openings. A vertical round pile uses its
@@ -1621,6 +1626,12 @@ residual is not missing geometry in most places:
   projections at 1:100. Its 575 cut hatch strokes match the drafting pattern from the wall type's single
   material. Printing those walls moves S101 from 71.8 / 99.0 to 77.7 / 98.7 at ink 140, from 81.2 / 92.7
   to 84.9 / 92.7 at 180, and from 85.4 / 96.4 to 89.0 / 96.2 at 220.
+
+- Hiding the standalone reinforcement of the central pile cap on S101 removes 11,460 strokes from the native
+  PDF. Hiding all standalone bars removes 24,694 strokes. The test exports show centre lines at Coarse detail
+  and the two sides of bent bars and their end outlines at Medium and Fine. On the entire sheet, projecting the
+  saved shapes raises recall from 77.7 to 80.2 at ink 140, with precision 98.7 in both prints. The other 32
+  pages of the five sample models have identical drawing streams, excluding the print timestamp.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are

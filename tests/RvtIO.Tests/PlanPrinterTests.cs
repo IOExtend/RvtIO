@@ -823,7 +823,8 @@ public class PlanPrinterTests
         var path = Assert.Single(PlanPrinter.CollectLevel(document, level, wireframe)!.RebarPaths!);
         (double X, double Y)[] expected = detail == 1 ? [(0, 0), (3048, 0)]
             : [(0, 5), (3048, 5), (3048, -5), (0, -5)];
-        Assert.Equal(expected, path);
+        Assert.Equal(expected, path.Points);
+        Assert.Equal(detail > 1, path.Closed);
         Assert.Null(PlanPrinter.CollectLevel(document, level, hiddenLine)!.RebarPaths);
 
         Element Bar(int id, double z) => new()
@@ -831,6 +832,52 @@ public class PlanPrinterTests
             Id = id, CategoryId = (int)BuiltInCategory.OST_Rebar,
             RebarBars = new(810, system.Id, null,
                 [[new RebarSegment(false, [0, 0, z], [1, 0, 0], [], 0, 0, 10)]], ModelDiameter: 10 / 304.8),
+        };
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void CollectLevel_ProjectsStandaloneBentBarsOnlyInWireframeAndInRange(int detail)
+    {
+        const int level = 500, wireframe = 700, hiddenLine = 701;
+        var bent = Bar(800, -5, 0);
+        var below = Bar(801, -7, -5);
+        var hidden = Bar(802, -5, 0);
+        var above = Bar(803, 5, 6);
+        var plan = new Element { Id = wireframe };
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, -1, 2, 3, 2), plan, bent, below, hidden, above },
+            PlanViewRanges = new Dictionary<int, (double[], int[])>
+            {
+                [wireframe] = ([4, 8, -4], [level, level, level]),
+                [hiddenLine] = ([4, 8, -4], [level, level, level]),
+            },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [wireframe] = [hidden.Id] },
+            WireframePlans = new Dictionary<int, bool> { [wireframe] = true },
+        });
+
+        var paths = PlanPrinter.CollectLevel(document, level, wireframe)!.RebarPaths!;
+        Assert.Null(PlanPrinter.CollectLevel(document, level, hiddenLine)!.RebarPaths);
+        Assert.All(paths, path => Assert.False(path.Closed));
+        Assert.Equal(detail == 1 ? 2 : 6, paths.Count);
+        double offset = detail == 1 ? 0 : 5;
+        Assert.Equal([(0, offset), (304.8, offset)], paths[0].Points);
+        var arc = paths[detail == 1 ? 1 : 3].Points;
+        Assert.Equal((304.8, offset), arc[0]);
+        Assert.Equal(609.6 - offset, arc[^1].X, 6);
+        Assert.Equal(304.8, arc[^1].Y, 6);
+
+        static Element Bar(int id, double low, double high) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Rebar,
+            BoundingBox = [0, 0, low, 2, 1, high],
+            RebarBars = new(810, 0, null,
+                [[new RebarSegment(false, [0, 0, high], [1, 0, 0], [], 0, 0, 1),
+                  new RebarSegment(true, [1, 1, high], [0, -1, 0], [1, 0, 0], 1, 0, Math.PI / 2)]],
+                ModelDiameter: 10 / 304.8, ShapeId: 811),
         };
     }
 
