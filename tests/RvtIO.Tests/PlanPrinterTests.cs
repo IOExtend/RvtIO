@@ -2107,6 +2107,74 @@ public class PlanPrinterTests
         Assert.Null(PlanPrinter.CollectLevel(document, 10)!.ColumnProfiles);
     }
 
+    [Theory]
+    [InlineData(true, 4.0, false, true)]
+    [InlineData(false, 4.0, false, false)]
+    [InlineData(true, 9.0, false, false)]
+    [InlineData(true, 4.0, true, false)]
+    public void DrawContent_HatchesOnlyACoherentOwnedColumnCylinderAtThePlanCut(
+        bool closed, double cut, bool mismatchedRadius, bool drawsCircle)
+    {
+        const int levelId = 10, viewId = 30, materialId = 50, patternId = 60;
+        var column = Column(20, levelId, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        column.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM,
+            "Structural Material", StorageType.ElementId, materialId));
+        var geometry = ExtrudePlanRing([(0, 2), (2, 0), (4, 2), (2, 4)]);
+        geometry.Faces[0].PlaneSurface = geometry.Faces[1].PlaneSurface = true;
+        foreach (var side in geometry.Faces.Skip(2))
+        {
+            side.CurvedSurface = true;
+            side.AnalyticCylinderAxis = [0, 0, 1];
+            side.AnalyticCylinderOrigin = [2, 2, 0];
+            side.AnalyticCylinderRadius = 2;
+            side.GeometryStyle = 70;
+        }
+        if (mismatchedRadius) geometry.Faces[2].AnalyticCylinderRadius = 3;
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        column.Geometry = geometry;
+
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE, "Discipline", StorageType.Integer, 8));
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail Level", StorageType.Integer, 2));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(levelId, "Level 1", 0), column, view],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([cut], [levelId]) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = (80, -1, 1, 1, 0, -1),
+                [71] = (80, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.35 / 304.8] }, []),
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [materialId] = (patternId, -1, null) },
+            MaterialCutPatternColors = new Dictionary<int, int> { [materialId] = 0xff0000 },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [patternId] = ("Cut", [new(0, 0, 0, 0, 4.0 / 304.8, [], Target: 0, Orientation: 0)]),
+            },
+        });
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            clipRect: (0.5 * 304.8, 0.1 * 304.8, 4 * 304.8, 3.9 * 304.8), drawFallbackDimensions: false);
+
+        const string color = "0.6667 0.6667 1 RG\n";
+        Assert.Equal(drawsCircle, content.ColumnProfiles?.GetValueOrDefault(0)?.Circle.HasValue == true);
+        Assert.Equal(drawsCircle ? 2 : 0, page.Content.Split(color, StringSplitOptions.None).Length - 1);
+        if (!drawsCircle) return;
+        Assert.Contains("0.9921 w\n0 G\n0.6667 0.6667 0.6667 RG", page.Content);
+
+        double cx = 20 + (2 * 304.8 - content.MinX) / 100;
+        double radius = 2 * 304.8 / 100;
+        double x1 = 20 + (0.5 * 304.8 - content.MinX) / 100;
+        double x2 = cx + Math.Sqrt(radius * radius - (radius - 4) * (radius - 4));
+        double y = 20 - content.MinY / 100 + 4;
+        Assert.Contains(FormattableString.Invariant(
+            $"{color}{x1 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} m {x2 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} l S"), page.Content);
+    }
+
     private static Element Grid(int id, double x1, double y1, double x2, double y2) => new()
     {
         Id = id,

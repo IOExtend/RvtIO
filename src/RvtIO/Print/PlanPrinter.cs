@@ -1386,6 +1386,8 @@ public static partial class PlanPrinter
         bool hiddenLine = planViewId is int viewId && document?.RawData.UnshadedHiddenLineViews?.Contains(viewId) == true;
         var planView = planViewId is int id ? document?.GetElement(id) : null;
         bool engineeringHiddenLine = hiddenLine && planView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
+        bool mediumEngineeringPlan = engineeringHiddenLine
+            && planView?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2;
         const int wallsCategory = (int)BuiltInCategory.OST_Walls;
         PdfColor? cutWallInk = ContextInk(wallsCategory, true);
         PdfColor? projectedWallInk = ContextInk(wallsCategory, false);
@@ -1424,8 +1426,7 @@ public static partial class PlanPrinter
         }
         if (page != null && document != null && planViewId is int wallView && wallCuts.Count > 0)
         {
-            bool drawCutPatterns = engineeringHiddenLine
-                && planView?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2
+            bool drawCutPatterns = mediumEngineeringPlan
                 && document.RawData.ViewHiddenCategories?.GetValueOrDefault(wallView)
                     ?.Contains((int)BuiltInCategory.OST_WallsCutPattern) != true;
             DrawWallCuts(page, document, wallCuts, ToX, ToY, wallLine, clipRect, cutWallInk, drawCutPatterns);
@@ -1623,7 +1624,9 @@ public static partial class PlanPrinter
         foreach (var opening in content.OpeningLoops)
             DrawClippedOutline(canvas, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
 
-        if (page != null) DrawColumns(page, document, content, scale, columnLine, ToX, ToY, clipRect);
+        if (page != null)
+            DrawColumns(page, document, content, scale, columnLine, ToX, ToY, clipRect,
+                mediumEngineeringPlan ? category => ContextInk(category, true) : null);
         else
             foreach (var column in content.Columns)
                 canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2, 1);

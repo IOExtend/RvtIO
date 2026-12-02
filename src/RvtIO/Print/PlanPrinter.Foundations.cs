@@ -103,7 +103,8 @@ public static partial class PlanPrinter
 
     private static void DrawPlanDraftingHatch(PdfPage page, RvtDocument document, int patternId, int rgb,
         IEnumerable<List<(double X, double Y)>> rings, Func<double, double> toX, Func<double, double> toY,
-        (double X0, double Y0, double X1, double Y1)? clip, bool halftone = false)
+        (double X0, double Y0, double X1, double Y1)? clip, bool halftone = false,
+        (double X, double Y, double Radius)? circle = null)
     {
         if (rgb is < 0 or > 0xffffff
             || document.RawData.FillPatterns?.GetValueOrDefault(patternId) is not { Grids.Count: > 0 } pattern
@@ -112,6 +113,14 @@ public static partial class PlanPrinter
                 && double.IsFinite(grid.Shift) && double.IsFinite(grid.Offset)
                 && grid.Segments.All(segment => double.IsFinite(segment) && segment >= 0))) return;
 
+        (double X, double Y, double Radius)? paperCircle = null;
+        if (circle is { } disk)
+        {
+            var (x, y, r) = disk;
+            rings = [[(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)]];
+            double paperX = toX(x);
+            paperCircle = (paperX, toY(y), toX(x + r) - paperX);
+        }
         var polygons = rings.Select(ring => clip is { } box
                 ? ElevationPrinter.ClipToWindow(ring, box.X0, box.X1, box.Y0, box.Y1) : ring)
             .Select(ring => ring.Select(p => (toX(p.X), toY(p.Y))).ToList()).ToList();
@@ -119,6 +128,11 @@ public static partial class PlanPrinter
             : new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
         double width = PenWidths.TryAnnotationWidth(document, 1, out double pen) ? pen : 0.1;
         foreach (var stroke in FillHatch.Strokes(polygons, pattern.Grids, toX(0), toY(0), continuousLines: true))
-            page.DrawLine(stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, width, color);
+        {
+            var (x1, y1, x2, y2) = stroke;
+            if (paperCircle is { } cap
+                && !FillHatch.ClipToCircle(cap.X, cap.Y, cap.Radius, ref x1, ref y1, ref x2, ref y2)) continue;
+            page.DrawLine(x1, y1, x2, y2, width, color);
+        }
     }
 }

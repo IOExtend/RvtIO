@@ -99,6 +99,28 @@ internal static class FillHatch
         return tiles;
     }
 
+    internal static bool ClipToCircle(double centerX, double centerY, double radius,
+        ref double x1, ref double y1, ref double x2, ref double y2)
+    {
+        double dx = x2 - x1, dy = y2 - y1;
+        double length = Math.Sqrt(dx * dx + dy * dy);
+        if (!(length > 0)) return false;
+        double ux = dx / length, uy = dy / length;
+        double cx = centerX - x1, cy = centerY - y1;
+        double distance = cx * uy - cy * ux;
+        double spanSquared = radius * radius - distance * distance;
+        if (!(spanSquared > 0)) return false;
+        double halfSpan = Math.Sqrt(spanSquared);
+        double along = cx * ux + cy * uy;
+        double from = Math.Max(0, along - halfSpan), to = Math.Min(length, along + halfSpan);
+        if (from >= to) return false;
+        x2 = x1 + to * ux;
+        y2 = y1 + to * uy;
+        x1 += from * ux;
+        y1 += from * uy;
+        return true;
+    }
+
     internal static IEnumerable<(double X1, double Y1, double X2, double Y2)> Strokes(
         IEnumerable<IReadOnlyList<(double X, double Y)>> polygons,
         IReadOnlyList<TfBlockDeserializer.PatternGrid> grids, double anchorX, double anchorY,

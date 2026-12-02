@@ -137,7 +137,11 @@ strokes in Hidden Line mechanical and electrical plans. Lighting fixture and wir
 their saved strokes. Medium-detail plans print the saved front cut pattern of a wall type with a single
 material layer when the wall section closes and cut patterns are visible. The model origin anchors the
 drafting grid. The wall profile and viewport crop bound the continuous and dashed strokes, which use the
-material color in engineering halftone.
+material color in engineering halftone. In those views, a structural column cut uses the material's
+drafting pattern and the cut pen of the saved geometry subcategory when the crossing faces agree on
+one style. For a verified round column, the hatch ends at the analytic circle. The plan also cuts closed
+vertical cylinders stored directly on a structural column instance when its caps and cylindrical
+patches define the same radius and axis.
 
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space
