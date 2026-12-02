@@ -376,6 +376,9 @@ Cropped elevation and section viewports print horizontal, leaderless electrical 
 with a single Panel Name label. The saved three-dimensional head is projected on the view axes
 and clipped to the annotation crop. The panel supplies the name and the tag family supplies
 the text size and alignment. Type-dependent tag outlines still need display support.
+Bounded Coarse electrical elevations with the saved Shading with Edges display clip their model faces
+at the view plane and far bound. Architectural context uses white fills and halftone strokes while
+retaining its occlusion. Model edges use the weights and colors of their Object Styles.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the

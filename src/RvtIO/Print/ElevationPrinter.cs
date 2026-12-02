@@ -132,7 +132,8 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<List<(double X, double Y)>, (double BaseY, double Light)>? ExteriorWallTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
-        bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null);
+        bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null,
+        bool ShadedElectricalElevation = false);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -473,6 +474,10 @@ public static partial class ElevationPrinter
             ? ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId)
             : ViewPhaseVisibility.HiddenInView(document.RawData, planeView.Id);
         var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
+        bool shadedElectricalElevation = farClipDepth.HasValue && viewDetail == 1
+            && planeView is { ViewCrop.Active: true }
+            && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8
+            && document.RawData.ShadedElevationsWithEdges?.Contains(planeView.Id) == true;
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
@@ -993,7 +998,7 @@ public static partial class ElevationPrinter
                     var mask = foreground.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                     if (mask.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(mask)) >= 2000) terrainForeground.Add(mask);
                 }
-                if ((cut || visibleEquipment || drawTerrainCut) && planeOrigin.Length == 3)
+                if ((cut || visibleEquipment || drawTerrainCut || shadedElectricalElevation) && planeOrigin.Length == 3)
                 {
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
@@ -1148,6 +1153,9 @@ public static partial class ElevationPrinter
                         faceFills.Add(points, (0.2126 * (colour & 255) + 0.7152 * ((colour >> 8) & 255)
                             + 0.0722 * ((colour >> 16) & 255)) / 255);
                 }
+                // The electrical elevation retains the architectural faces for occlusion and draws their strokes in halftone.
+                if (shadedElectricalElevation && IsElectricalElevationBackground(categoryId))
+                    faceFills[points] = 1;
                 if (fineSection && IsStairBodyCategory(categoryId) && face.PlaneSurface
                     && Math.Abs(facing - 1) < 1e-9 && Math.Abs(minDepth - depth) < 1e-6
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 })
@@ -2302,7 +2310,8 @@ public static partial class ElevationPrinter
                 ? CollectSectionRebar(document, H, V, D, viewPlaneDepth, farClipDepth,
                     SheetComposer.CropContentRect(barCrop), hiddenElements, hiddenCategories)
                 : null,
-            EngineeringHiddenLine: engineeringHiddenLine, ZoneBoundaries: zoneBoundaries);
+            EngineeringHiddenLine: engineeringHiddenLine, ZoneBoundaries: zoneBoundaries,
+            ShadedElectricalElevation: shadedElectricalElevation);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -4900,17 +4909,21 @@ public static partial class ElevationPrinter
                 page.ResetDash();
                 continue;
             }
-            if (content.EngineeringHiddenLine && edge.CategoryId is (int)BuiltInCategory.OST_Walls
-                or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralColumns
-                or (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions)
+            bool halftone = content.EngineeringHiddenLine && edge.CategoryId is ((int)BuiltInCategory.OST_Walls
+                    or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralColumns
+                    or (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions)
+                || content.ShadedElectricalElevation && IsElectricalElevationBackground(edge.CategoryId);
+            if (halftone || content.ShadedElectricalElevation)
             {
                 int rgb = 0;
                 if (document != null && (PenWidths.TryGetStyle(document, edge.CategoryId, edge.IsCut, out int pen, out rgb)
-                    || edge.IsCut && PenWidths.TryGetStyle(document, edge.CategoryId, false, out pen, out rgb))
+                    || halftone && edge.IsCut && PenWidths.TryGetStyle(document, edge.CategoryId, false, out pen, out rgb))
                     && document.RawData.PenWidthTable is { } pens
                     && PenWidths.TryPenWidth(pens, pen, penScale, out double savedWidth))
                     width = savedWidth;
-                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, EngineeringHalftone(rgb));
+                var ink = halftone ? EngineeringHalftone(rgb)
+                    : new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, ink);
             }
             else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
         }
@@ -4949,6 +4962,14 @@ public static partial class ElevationPrinter
         IEnumerable<CollectedEdge> Unmasked(List<CollectedEdge> edges) =>
             masks == null ? edges : VisibleTerrainEdges(edges, masks, []);
     }
+
+    private static bool IsElectricalElevationBackground(int categoryId) =>
+        categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
+            or (int)BuiltInCategory.OST_StructuralColumns or (int)BuiltInCategory.OST_CurtainWallPanels
+            or (int)BuiltInCategory.OST_CurtainWallMullions or (int)BuiltInCategory.OST_Windows
+            or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Ceilings or (int)BuiltInCategory.OST_Roofs
+            or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing
+            or (int)BuiltInCategory.OST_StairsTrisers;
 
     internal static PdfColor EngineeringHalftone(int rgb)
     {

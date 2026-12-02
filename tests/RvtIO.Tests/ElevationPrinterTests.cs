@@ -4791,6 +4791,48 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(8, 1, true, true, true)]
+    [InlineData(8, 1, false, true, false)]
+    [InlineData(8, 1, true, false, false)]
+    [InlineData(8, 2, true, true, false)]
+    [InlineData(1, 1, true, true, false)]
+    public void DrawContent_UsesTheSavedDisplayOfBoundedCoarseElectricalElevations(
+        int discipline, int detail, bool shaded, bool bounded, bool electricalDisplay)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = bounded ? 5 : null };
+        const int wallCategory = (int)BuiltInCategory.OST_Walls;
+        const int equipmentCategory = (int)BuiltInCategory.OST_ElectricalEquipment;
+        var wall = QuadWall(600, [[9, -5, 0], [9, -2, 0], [9, -2, 4], [9, -5, 4]], [1, 0, 0]);
+        var equipment = QuadWall(601, [[8, 2, 0], [8, 5, 0], [8, 5, 4], [8, 2, 4]],
+            [1, 0, 0], equipmentCategory);
+        var foreground = QuadWall(602, [[11, 6, 0], [11, 7, 0], [11, 7, 4], [11, 6, 4]], [1, 0, 0]);
+        var document = Document(view, wall, equipment, foreground);
+        if (shaded) document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (wallCategory, -1, 1, 1, 0, -3000010),
+            [71] = (equipmentCategory, -1, 1, 2, 255, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [0.5 / 864d, 2d / 864d] }, []);
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        Assert.Equal(!electricalDisplay, content.Faces.Any(face => face.Depth < -10 * FeetToMillimetres - 1));
+        var wallFace = Assert.Single(content.Faces.Where(face => Math.Abs(face.Depth + 9 * FeetToMillimetres) < 1e-6));
+        Assert.Equal(electricalDisplay ? 1d : (double?)null, content.FaceFills?.GetValueOrDefault(wallFace.Points));
+
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, document: document);
+
+        Assert.Equal(electricalDisplay, page.Content.Contains("0.5 w\n0 G\n0.6667 0.6667 0.6667 RG", StringComparison.Ordinal));
+        Assert.Equal(electricalDisplay, page.Content.Contains("2 w\n0 G\n1 0 0 RG", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(false, false, false, false, false, true)]
     [InlineData(true, false, false, false, false, true)]
     [InlineData(false, false, false, false, true, true)]

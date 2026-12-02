@@ -6444,6 +6444,14 @@ internal static partial class ElementBuilder
                     && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
                         ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
                 .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.ShadedElevationsWithEdges = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) == 2
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0)
+                .Select(entry => (int)entry.Key).ToHashSet();
             var halftoneSettings = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
                     && entry.Value.Fields.ContainsKey("2140:m_halftoneBrightness"))
