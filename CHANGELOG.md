@@ -180,6 +180,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Wireframe sheet plans draw walls from another level using the saved plan range. Supported planar walls use the
+  cut or projection pen, and single-material cuts use their saved drafting hatch and color.
 - Wireframe sheet plans ink the stored outlines of vertical foundation caps and round piles in the plan range.
   Caps use their saved drafting surface hatch and color when the view enables surface patterns.
 - Wireframe sheet plans project straight horizontal floor reinforcement from the stored bar paths and model diameter.

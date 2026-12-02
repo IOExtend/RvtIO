@@ -91,6 +91,7 @@ public static partial class PlanPrinter
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
         internal List<List<(double X, double Y)>>? RebarPaths { get; init; }
         internal List<FoundationProjection>? Foundations { get; init; }
+        internal List<WireframeWall>? WireframeWalls { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -175,7 +176,9 @@ public static partial class PlanPrinter
             }
             return foundation with { Rings = foundation.Rings.Select(MapPolygon).ToList(), Circle = circle };
         }).ToList();
-        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? []).Concat(rebarPaths ?? []))
+        var wireframeWalls = content.WireframeWalls?.Select(wall => wall with { Ring = MapPolygon(wall.Ring) }).ToList();
+        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? []).Concat(rebarPaths ?? [])
+            .Concat(wireframeWalls?.Select(wall => wall.Ring) ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
         GrowFoundationBounds(foundations, Grow);
         foreach (var room in rooms)
@@ -190,6 +193,7 @@ public static partial class PlanPrinter
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
             Foundations = foundations,
+            WireframeWalls = wireframeWalls,
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
@@ -1020,8 +1024,14 @@ public static partial class PlanPrinter
             ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden) : null;
         GrowFoundationBounds(foundations, Grow);
 
+        var wireframeWalls = wireframe && planRange is { } wireframeRange
+            ? CollectWireframeWalls(document, levelId, wireframeRange.Bottom, wireframeRange.Cut, IsHidden) : null;
+        foreach (var wall in wireframeWalls ?? [])
+            foreach (var point in wall.Ring) Grow(point.X, point.Y);
+
         if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
-            && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }) return null;
+            && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }
+            && wireframeWalls is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1054,6 +1064,7 @@ public static partial class PlanPrinter
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
             Foundations = foundations,
+            WireframeWalls = wireframeWalls,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             DetailCircles = detailCircles,
@@ -1376,6 +1387,8 @@ public static partial class PlanPrinter
             }
         }
         if (page != null) DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect);
+        if (content.WireframeWalls is { Count: > 0 } wireframeWalls)
+            DrawWireframeWalls(canvas, document, wireframeWalls, scaleDenominator, ToX, ToY, clipRect);
         if (content.Foundations is { Count: > 0 } foundations)
             DrawPlanFoundations(canvas, document, foundations, scale, ToX, ToY, clipRect,
                 planViewId is int foundationView && document?.RawData.WireframePlans?.GetValueOrDefault(foundationView) == true);

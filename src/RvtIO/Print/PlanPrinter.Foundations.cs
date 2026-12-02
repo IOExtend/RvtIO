@@ -87,8 +87,9 @@ public static partial class PlanPrinter
         foreach (var foundation in foundations)
         {
             if (showSurfacePatterns && canvas is PdfPlanCanvas pdf && document != null
-                && foundation.SurfaceMaterialId is int materialId && foundation.Rings is [var surface])
-                DrawFoundationHatch(pdf.Page, document, materialId, surface, toX, toY, clip);
+                && foundation.SurfaceMaterialId is int materialId && foundation.Rings is [var surface]
+                && document.RawData.MaterialPatterns?.GetValueOrDefault(materialId) is (_, var patternId, int rgb))
+                DrawPlanDraftingHatch(pdf.Page, document, patternId, rgb, [surface], toX, toY, clip);
             foreach (var ring in foundation.Rings)
                 DrawClippedOutline(canvas, ring, toX, toY, width, (PdfColor?)null, clip);
             if (foundation.Circle is not { } circle) continue;
@@ -100,23 +101,23 @@ public static partial class PlanPrinter
         }
     }
 
-    private static void DrawFoundationHatch(PdfPage page, RvtDocument document, int materialId,
-        List<(double X, double Y)> ring, Func<double, double> toX, Func<double, double> toY,
+    private static void DrawPlanDraftingHatch(PdfPage page, RvtDocument document, int patternId, int rgb,
+        IEnumerable<List<(double X, double Y)>> rings, Func<double, double> toX, Func<double, double> toY,
         (double X0, double Y0, double X1, double Y1)? clip)
     {
-        if (document.RawData.MaterialPatterns?.GetValueOrDefault(materialId) is not
-                (_, var patternId, >= 0 and <= 0xffffff and int rgb)
+        if (rgb is < 0 or > 0xffffff
             || document.RawData.FillPatterns?.GetValueOrDefault(patternId) is not { Grids.Count: > 0 } pattern
             || !pattern.Grids.All(grid => grid is { Target: 0, Orientation: 0 }
                 && double.IsFinite(grid.Angle) && double.IsFinite(grid.OriginX) && double.IsFinite(grid.OriginY)
                 && double.IsFinite(grid.Shift) && double.IsFinite(grid.Offset)
                 && grid.Segments.All(segment => double.IsFinite(segment) && segment >= 0))) return;
 
-        if (clip is { } box) ring = ElevationPrinter.ClipToWindow(ring, box.X0, box.X1, box.Y0, box.Y1);
-        var polygon = ring.Select(p => (toX(p.X), toY(p.Y))).ToList();
+        var polygons = rings.Select(ring => clip is { } box
+                ? ElevationPrinter.ClipToWindow(ring, box.X0, box.X1, box.Y0, box.Y1) : ring)
+            .Select(ring => ring.Select(p => (toX(p.X), toY(p.Y))).ToList()).ToList();
         var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
         double width = PenWidths.TryAnnotationWidth(document, 1, out double pen) ? pen : 0.1;
-        foreach (var stroke in FillHatch.Strokes([polygon], pattern.Grids, toX(0), toY(0), continuousLines: true))
+        foreach (var stroke in FillHatch.Strokes(polygons, pattern.Grids, toX(0), toY(0), continuousLines: true))
             page.DrawLine(stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, width, color);
     }
 }

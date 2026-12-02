@@ -898,6 +898,73 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void DrawContent_UsesCutAndProjectionPensForWallsFromAnotherLevelInWireframe()
+    {
+        const int level = 500, lower = 501, view = 700, hiddenLine = 701, type = 810, material = 811, pattern = 812;
+        var cut = RetainingWall(800, 0, -5, 6);
+        var projected = RetainingWall(801, 10, -5, 0);
+        var outside = RetainingWall(802, 24, -7, -5);
+        var hidden = RetainingWall(803, 36, -5, 6);
+        var wallType = new Element
+        {
+            Id = type,
+            SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(1), 1, -1, material, -1, 0, 1)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Level(lower, "Lower", -5), wallType, cut, projected, outside, hidden },
+            PlanViewRanges = new Dictionary<int, (double[], int[])>
+            {
+                [view] = ([4, 8, -4], [level, level, level]),
+                [hiddenLine] = ([4, 8, -4], [level, level, level]),
+            },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [hidden.Id] },
+            WireframePlans = new Dictionary<int, bool> { [view] = false },
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (pattern, -1, null) },
+            MaterialCutPatternColors = new Dictionary<int, int> { [material] = 0x787878 },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [pattern] = ("Test cut", [new(0, 0, 0, 0, 0.005, [], Target: 0, Orientation: 0)]),
+            },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+        Assert.Collection(content.WireframeWalls!,
+            wall => { Assert.True(wall.IsCut); Assert.Equal(material, wall.CutMaterialId); },
+            wall => { Assert.False(wall.IsCut); Assert.Null(wall.CutMaterialId); });
+        Assert.Null(PlanPrinter.CollectLevel(document, level, hiddenLine));
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        PlanPrinter.DrawContent(page, content, 100, 10, 10, document: document, planViewId: view);
+        Assert.Contains("0.9921 w", page.Content);
+        Assert.Equal(4, page.Content.Split("0.5102 w", StringSplitOptions.None).Length - 1);
+        Assert.Contains("0.4706 0.4706 0.4706 RG", page.Content);
+
+        static Element RetainingWall(int id, double x, double low, double top)
+        {
+            (double X, double Y)[] ring = [(x, 0), (x + 10, 0), (x + 10, 1), (x, 1)];
+            var faces = new List<GeoFace>
+            {
+                new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = ring.Select(p => new[] { p.X, p.Y, top }).ToList() },
+                new() { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = Enumerable.Reverse(ring).Select(p => new[] { p.X, p.Y, low }).ToList() },
+            };
+            for (int i = 0; i < ring.Length; i++)
+            {
+                var a = ring[i];
+                var b = ring[(i + 1) % ring.Length];
+                faces.Add(new GeoFace
+                {
+                    PlaneSurface = true, Normal = [b.Y - a.Y, a.X - b.X, 0],
+                    OuterVertices = [[a.X, a.Y, low], [b.X, b.Y, low], [b.X, b.Y, top], [a.X, a.Y, top]],
+                });
+            }
+            var element = Wall(id, lower, x, 0.5, x + 10, 0.5, 1);
+            element.TypeId = type;
+            element.Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] };
+            return element;
+        }
+    }
+
+    [Fact]
     public void CollectLevel_DrawsAFramingMemberWithinThePlanRange()
     {
         // A beam has no level parameter, so only the view range says whether a plan shows it.

@@ -716,6 +716,11 @@ analytic cylinder when both saved caps agree with it. The outlines use the Struc
 When the view enables surface patterns, a supported planar cap also draws the saved drafting hatch and color
 from its face material, or from its structural material when the face does not name one.
 
+Wireframe sheet plans can show walls based on another level when their solid reaches the plan's bottom clip.
+If the cut plane crosses a closed planar wall, its horizontal section uses the Walls cut pen. A wall below
+the cut plane uses its saved horizontal top outline and the Walls projection pen. The cut of a single-material
+wall also draws its saved drafting pattern and color. This path needs a single planar solid without openings.
+
 ## Composing a sheet
 
 `rvtio print project.rvt sheets.pdf --sheet A102` composes a sheet the way Revit prints it: the page is the size the
@@ -1610,6 +1615,12 @@ residual is not missing geometry in most places:
   caps that name only their structural material. Printing the foundations and their hatches moves S101 from
   69.9 / 99.0 to 71.8 / 99.0 at ink 140. A separate Revit control assigns the missing perimeter and diagonal wall
   outlines to the lower-level walls and the dense markings inside the caps to other reinforcement.
+
+- The Level 1 wall control on S101 finds four walls cut by the plane and five walls projected from below it.
+  All nine are based on a different level. The native export uses 0.35 mm for the cuts and 0.18 mm for the
+  projections at 1:100. Its 575 cut hatch strokes match the drafting pattern from the wall type's single
+  material. Printing those walls moves S101 from 71.8 / 99.0 to 77.7 / 98.7 at ink 140, from 81.2 / 92.7
+  to 84.9 / 92.7 at 180, and from 85.4 / 96.4 to 89.0 / 96.2 at 220.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are
