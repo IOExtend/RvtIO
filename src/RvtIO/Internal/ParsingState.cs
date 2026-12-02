@@ -534,7 +534,7 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, GridDatumData> GridDatums { get; } = new();
     public Dictionary<uint, Model.GridPlaneData> LevelPlanes { get; } = new();
     public Dictionary<uint, AreaSketchPlane> AreaReinforcementPlanes { get; } = new();
-    public HashSet<uint> WireframePlans { get; } = new();
+    public Dictionary<uint, bool> WireframePlans { get; } = new();
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }
 
     /// <summary>Datum plane of a Level block (class 2299): envelope, origin and X / Y vectors (feet).

@@ -817,7 +817,7 @@ public class PlanPrinterTests
                 [hiddenLine] = ([4, 8, -1], [level, level, level]),
             },
             ViewHiddenElements = new Dictionary<int, HashSet<int>> { [wireframe] = [hiddenBar.Id] },
-            WireframePlans = new HashSet<int> { wireframe },
+            WireframePlans = new Dictionary<int, bool> { [wireframe] = false },
         });
 
         var path = Assert.Single(PlanPrinter.CollectLevel(document, level, wireframe)!.RebarPaths!);
@@ -832,6 +832,69 @@ public class PlanPrinterTests
             RebarBars = new(810, system.Id, null,
                 [[new RebarSegment(false, [0, 0, z], [1, 0, 0], [], 0, 0, 10)]], ModelDiameter: 10 / 304.8),
         };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DrawContent_ProjectsFoundationCapsAndPilesWithTheSavedSurfaceSetting(bool showPatterns)
+    {
+        const int level = 500, view = 700;
+        (double X, double Y)[] cap = [(0, 0), (8, 0), (8, 8), (0, 8)];
+        (double X, double Y)[] pile = [(5, 4), (4, 5), (3, 4), (4, 3)];
+        var footing = Foundation(800, cap, -2, -1);
+        Add(footing, BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, StorageType.ElementId, 810);
+        var belowRange = Foundation(801, cap, -6, -5);
+        var hidden = Foundation(802, cap, -2, -1);
+        var cylinder = Foundation(803, pile, -12, -2, round: true);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), footing, belowRange, hidden, cylinder },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, -4], [level, level, level]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [hidden.Id] },
+            WireframePlans = new Dictionary<int, bool> { [view] = showPatterns },
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [810] = (-1, 820, 0xc0c0c0) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [820] = ("Test surface", [new(0, 0, 0, 0, 0.005, [0.003, 0.005], Target: 0, Orientation: 0)]),
+            },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+        Assert.Collection(content.Foundations!,
+            projection => Assert.Equal(cap.Select(p => (p.X * 304.8, p.Y * 304.8)), Assert.Single(projection.Rings)),
+            projection => Assert.Equal((4 * 304.8, 4 * 304.8, 304.8), projection.Circle));
+        Assert.Null(PlanPrinter.CollectLevel(document, level));
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        PlanPrinter.DrawContent(page, content, 100, 10, 10, document: document, planViewId: view);
+        Assert.Equal(showPatterns, page.Content.Contains("0.7529 0.7529 0.7529 RG", StringComparison.Ordinal));
+
+        static Element Foundation(int id, (double X, double Y)[] ring, double low, double top, bool round = false)
+        {
+            var faces = new List<GeoFace>
+            {
+                new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = ring.Select(p => new[] { p.X, p.Y, top }).ToList() },
+                new() { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = Enumerable.Reverse(ring).Select(p => new[] { p.X, p.Y, low }).ToList() },
+            };
+            for (int i = 0; i < ring.Length; i++)
+            {
+                var a = ring[i];
+                var b = ring[(i + 1) % ring.Length];
+                faces.Add(new GeoFace
+                {
+                    PlaneSurface = !round, CurvedSurface = round, Normal = [b.Y - a.Y, a.X - b.X, 0],
+                    AnalyticCylinderOrigin = round ? [4, 4, low] : null,
+                    AnalyticCylinderAxis = round ? [0, 0, 1] : null,
+                    AnalyticCylinderRadius = round ? 1 : 0,
+                    OuterVertices = [[a.X, a.Y, low], [b.X, b.Y, low], [b.X, b.Y, top], [a.X, a.Y, top]],
+                });
+            }
+            return new Element
+            {
+                Id = id, CategoryId = (int)BuiltInCategory.OST_StructuralFoundation,
+                Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] },
+            };
+        }
     }
 
     [Fact]

@@ -180,6 +180,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Wireframe sheet plans ink the stored outlines of vertical foundation caps and round piles in the plan range.
+  Caps use their saved drafting surface hatch and color when the view enables surface patterns.
 - Wireframe sheet plans project straight horizontal floor reinforcement from the stored bar paths and model diameter.
   Coarse detail uses centre lines, and Medium and Fine use solid outlines. See [printing](docs/printing.md).
 - Uncropped plans with a saved model-XY frame keep their viewport origin and scale when the printed geometry

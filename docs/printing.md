@@ -710,6 +710,12 @@ while Medium and Fine detail draw both sides and the two ends. The reader walks 
 the plan's link overrides to its `ViewDisplayMgr`, so an otherwise identical Hidden Line plan keeps the bars
 inside the floor hidden. Curved bars and per-view reinforcement presentation modes are outside this path.
 
+Wireframe plans also project closed vertical foundations whose top falls between the bottom clip and cut plane.
+A prismatic cap uses its saved planar perimeter, including decoded openings. A vertical round pile uses its
+analytic cylinder when both saved caps agree with it. The outlines use the Structural Foundations projection pen.
+When the view enables surface patterns, a supported planar cap also draws the saved drafting hatch and color
+from its face material, or from its structural material when the face does not name one.
+
 ## Composing a sheet
 
 `rvtio print project.rvt sheets.pdf --sheet A102` composes a sheet the way Revit prints it: the page is the size the
@@ -1597,6 +1603,13 @@ residual is not missing geometry in most places:
   Fine produce four strokes per bar and Coarse produces one. Drawing the decoded bars raises S101 from
   22.2 / 96.3 to 69.9 / 99.0 at ink 140 and from 58.2 / 95.1 to 84.9 / 96.4 at ink 220. Only S101 changes
   among the 33 sample sheets, and the mean at ink 140 across the 32 with an export rises to 63.9 / 85.5.
+
+- Hiding the foundation elements in Revit isolated 15 cap perimeters and 17 pile circles on Level 1 of S101.
+  All use the 0.18 mm projection pen at 1:100. The decoded geometry recovers the same number of perimeters and
+  circles. The cap surfaces store a Sand drafting pattern in two materials with distinct colors, including six
+  caps that name only their structural material. Printing the foundations and their hatches moves S101 from
+  69.9 / 99.0 to 71.8 / 99.0 at ink 140. A separate Revit control assigns the missing perimeter and diagonal wall
+  outlines to the lower-level walls and the dense markings inside the caps to other reinforcement.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are

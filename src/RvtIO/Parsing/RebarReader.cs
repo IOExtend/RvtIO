@@ -61,7 +61,7 @@ internal sealed record JoistSystemData(int TypeId, string? TypeName, IReadOnlyLi
 internal sealed record AreaSketchPlane(double[] Origin, double[] XAxis, double[] YAxis);
 
 internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dictionary<uint, JoistSystemData> Joists,
-    Dictionary<uint, AreaSketchPlane> AreaPlanes, HashSet<uint> WireframePlans);
+    Dictionary<uint, AreaSketchPlane> AreaPlanes, Dictionary<uint, bool> WireframePlans);
 
 /// <summary>
 /// Centre lines of the reinforcement of a Revit file, read with the schema-driven field walk (<see cref="WideBlockWalker"/>, classes and
@@ -106,7 +106,7 @@ internal static partial class RebarReader
                 or "m_uncutRebarInstances" or "m_includedUncutBars",
             "RebarSystemBase" => field.Name == "m_sketchId",
             "DBView" => field.Name == "m_pViewDisplayMgr",
-            "ViewDisplayModel" => field.Name == "m_surfaces",
+            "ViewDisplayModel" => field.Name is "m_surfaces" or "m_bShowSurfacePatterns",
             "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane",
             "Plane" => field.Name is "m_origin" or "m_xVec" or "m_yVec",
             "RebarInSystem" => field.Name == "m_systemId",
@@ -142,7 +142,7 @@ internal static partial class RebarReader
         var joistTypeNames = new Dictionary<int, string>();
         var shapeNames = new Dictionary<int, string>();
         var areaPlanes = new Dictionary<uint, AreaSketchPlane>();
-        var wireframePlans = new HashSet<uint>();
+        var wireframePlans = new Dictionary<uint, bool>();
         var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans);
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
@@ -183,7 +183,9 @@ internal static partial class RebarReader
                     && walker.Class(view.Queue[manager])?.Name == "ViewDisplayMgr"
                     && view.Captures.Any(field => field is { Key: "ViewDisplayModel.m_surfaces", Integer: 1 }
                         && field.QueueIndex == manager))
-                    wireframePlans.Add(id);
+                    wireframePlans.TryAdd(id, view.Captures.Any(field =>
+                        field is { Key: "ViewDisplayModel.m_bShowSurfacePatterns", Integer: 1 }
+                        && field.QueueIndex == manager));
                 return;
             }
             if (cls != rebar && cls != system && cls != inSystem && cls != barType && cls != settings && cls != shape && cls != joist && cls != joistType && cls != hookType

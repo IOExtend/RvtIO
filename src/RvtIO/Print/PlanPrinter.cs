@@ -90,6 +90,7 @@ public static partial class PlanPrinter
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
         internal List<List<(double X, double Y)>>? RebarPaths { get; init; }
+        internal List<FoundationProjection>? Foundations { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -164,8 +165,19 @@ public static partial class PlanPrinter
         foreach (var column in columns) Grow(column.Item1, column.Item2);
         var projectedFloorOutlines = content.ProjectedFloorOutlines?.Select(MapPolygon).ToList();
         var rebarPaths = content.RebarPaths?.Select(MapPolygon).ToList();
+        var foundations = content.Foundations?.Select(foundation =>
+        {
+            (double X, double Y, double Radius)? circle = null;
+            if (foundation.Circle is { } source)
+            {
+                var centre = Map(source.X, source.Y);
+                circle = (centre.X, centre.Y, source.Radius);
+            }
+            return foundation with { Rings = foundation.Rings.Select(MapPolygon).ToList(), Circle = circle };
+        }).ToList();
         foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? []).Concat(rebarPaths ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
+        GrowFoundationBounds(foundations, Grow);
         foreach (var room in rooms)
             foreach (var point in room.polygon) Grow(point.X, point.Y);
         if (minX > maxX)
@@ -177,6 +189,7 @@ public static partial class PlanPrinter
         {
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
+            Foundations = foundations,
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
@@ -996,14 +1009,19 @@ public static partial class PlanPrinter
             }
         }
 
-        var rebarPaths = viewId is int rebarView && document.RawData.WireframePlans?.Contains(rebarView) == true
+        bool wireframe = viewId is int wireframeViewId && document.RawData.WireframePlans?.ContainsKey(wireframeViewId) == true;
+        var rebarPaths = wireframe
             && planRange is { } rebarRange && planDetail is >= 1 and <= 3
             ? CollectPlanRebar(document, rebarRange.Bottom, rebarRange.Cut, planDetail == 1, IsHidden) : null;
         foreach (var path in rebarPaths ?? [])
             foreach (var point in path) Grow(point.X, point.Y);
 
+        var foundations = wireframe && planRange is { } foundationRange
+            ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden) : null;
+        GrowFoundationBounds(foundations, Grow);
+
         if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
-            && rebarPaths is not { Count: > 0 }) return null;
+            && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1035,6 +1053,7 @@ public static partial class PlanPrinter
         {
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
+            Foundations = foundations,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             DetailCircles = detailCircles,
@@ -1357,6 +1376,9 @@ public static partial class PlanPrinter
             }
         }
         if (page != null) DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect);
+        if (content.Foundations is { Count: > 0 } foundations)
+            DrawPlanFoundations(canvas, document, foundations, scale, ToX, ToY, clipRect,
+                planViewId is int foundationView && document?.RawData.WireframePlans?.GetValueOrDefault(foundationView) == true);
         if (content.RebarPaths is { Count: > 0 } rebarPaths)
         {
             double width = document != null

@@ -1374,7 +1374,7 @@ public partial class RvtFileReader
             framed: framedStreams, ids: state.ElementIds);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
         foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
-        state.WireframePlans.UnionWith(reinforcement.WireframePlans);
+        foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
         foreach (var (id, joist) in reinforcement.Joists) state.JoistSystems[id] = joist;
     }
 
