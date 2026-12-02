@@ -129,7 +129,8 @@ public static partial class ElevationPrinter
         IReadOnlyList<List<(double X, double Y)>>? SectionBillboards = null,
         IReadOnlyDictionary<byte, List<List<(double X, double Y)>>>? PlantTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, (double BaseY, double Light)>? ExteriorWallTones = null,
-        IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null);
+        IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null,
+        IReadOnlyList<SectionRebarPiece>? Reinforcement = null);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -2244,7 +2245,12 @@ public static partial class ElevationPrinter
             SectionBillboards: sectionBillboards.Count > 0 ? sectionBillboards : null,
             PlantTones: ElevationShadows.VisiblePlantTones(plantFacets, plantTones),
             ExteriorWallTones: exteriorWallTones.Count > 0 ? exteriorWallTones : null,
-            PaneTones: paneTones);
+            PaneTones: paneTones,
+            Reinforcement: cut && planeView?.ViewCrop is { Active: true } barCrop
+                && SheetComposer.ViewBasisMatches(planeView, barCrop)
+                ? CollectSectionRebar(document, H, V, D, viewPlaneDepth, farClipDepth,
+                    SheetComposer.CropContentRect(barCrop), hiddenElements, hiddenCategories)
+                : null);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -4823,6 +4829,8 @@ public static partial class ElevationPrinter
             }
             page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
         }
+        if (content.Reinforcement is { Count: > 0 } reinforcement)
+            DrawSectionRebar(page, document, reinforcement, scale, ToX, ToY, (clipX0, clipY0, clipX1, clipY1));
         if (content.Insulation != null)
         {
             double pen = 0.18;

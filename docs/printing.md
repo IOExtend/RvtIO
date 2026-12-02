@@ -240,7 +240,9 @@ face a patch was cut from marks the surface it belongs to, as the mesh marker of
 inks as the two silhouettes of its cylinder.
 On a sheet, the projected model of an elevation or section viewport leaves out the categories its view hides, as
 saved in the file: their elements neither print nor hide other lines. Levels and grids are drawn separately and
-follow only the view's hidden elements. Printing an elevation on its own, with `--view` or `--all-views`, reads
+follow only the view's hidden elements. A section with a decoded crop prints visible standalone and system
+reinforcement from its saved model paths. The view's near and far planes and crop trim the paths, and the
+model diameter and projection pen determine how the bars print. Printing an elevation on its own, with `--view` or `--all-views`, reads
 neither the view's hidden elements nor its hidden categories (its phase and design options do apply, see
 [Phases and design options](#phases-and-design-options)). With an exact element table, every path, the isometric
 stand-in for a 3D view included, leaves out the Mass and Mass Form records that a family owns: they define the family
