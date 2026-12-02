@@ -174,15 +174,17 @@ quadratic spline. The stored circular flag sets its rational weight using the pr
 tangent and chord. Only the portions of the spline inside the saved model crop are written to the PDF.
 The electrical discipline suppresses generated room fills, tags and legends.
 Decoded room schemes, authored tags and placed legends remain available. Medium-detail electrical plans
-print the saved plan linework of lighting fixtures associated with the plan's level, including fixtures
-whose horizontal symbol faces downward in a ceiling placement. Single-host lighting fixture tags
-with a horizontal, leaderless Type Mark label print at the saved tag head using the family's text size.
+print the saved plan linework of lighting fixtures whose placed body bounds intersect the primary
+view range. The placement selects the facing side of a horizontal symbol when that side is decoded.
+Unbounded symbol arcs print as closed circles. When the bounds or range are unavailable, the saved
+level selects fixtures. Single-host lighting fixture tags with a horizontal, leaderless Type Mark
+label print at the saved tag head using the family's text size.
 
 Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
 the saved annotation crop before fitting the dashes. Connected wire-end adjustments, home-run
-decorations, circuit tags, type-dependent tag outlines and families without a decoded symbol still
-need display support.
+decorations, circuit tags, type-dependent tag outlines, lighting fixture display in the view depth
+below the primary range, and families without a decoded symbol still need display support.
 
 ## Graphical column schedules
 

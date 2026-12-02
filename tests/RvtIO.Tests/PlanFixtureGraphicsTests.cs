@@ -79,6 +79,31 @@ public class PlanFixtureGraphicsTests
         Assert.Equal(8, line.StyleId);
     }
 
+    [Theory]
+    [InlineData(true, 8, 10, 13, 18)]
+    [InlineData(false, 9, 7, 10, 22)]
+    public void LightingProjection_UsesTheViewingSideAndThePlacedBodyHeights(
+        bool upsideDown, int expectedStyle, double bottom, double top, double lineY)
+    {
+        double sign = upsideDown ? -1 : 1;
+        var (fixture, state) = Fixture(category: (int)BuiltInCategory.OST_LightingFixtures,
+            transform: [1, 0, 0, 0, sign, 0, 0, 0, sign, 10, 20, 10]);
+        state.GrepBlocks[Symbol] = new GRepData { BoundingBox = [0, 0, -3, 2, 3, 0] };
+        state.PlanFixtureGraphicsBySymbol[Symbol] = new PlanFixtureGraphics([], [],
+            new PlanFixtureProjection([new([0, 0, 0], [0, 2, 0], 9)], []))
+        {
+            MediumUndersideProjection = new PlanFixtureProjection([new([0, 0, 0], [0, 2, 0], 8)], []),
+        };
+
+        Apply(fixture, state);
+
+        var placed = fixture.PlacedPlanFixtureGraphics!;
+        Assert.Equal((bottom, top), placed.PlacedHeightRange!.Value);
+        var line = Assert.Single(placed.MediumProjection!.Lines);
+        Assert.Equal(expectedStyle, line.StyleId);
+        Assert.Equal(lineY, line.End[1]);
+    }
+
     [Fact]
     public void CoarseProjection_IsPlacedForSiteEquipmentOnly()
     {

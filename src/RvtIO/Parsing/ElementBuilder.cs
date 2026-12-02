@@ -308,15 +308,37 @@ internal static partial class ElementBuilder
                 || !IsRigidPlacement(placement.Transform)
                 // A ceiling-hosted light can place the horizontal family symbol with local Z facing down.
                 || Math.Abs((lighting ? Math.Abs(placement.Transform[8]) : placement.Transform[8]) - 1) > 1e-9
-                || !state.PlanFixtureGraphicsBySymbol.TryGetValue((uint)symbolId, out var source)
-                || element.Geometry is { Faces.Count: > 0 } && source.MediumProjection == null && (!siteEquipment || source.CoarseProjection == null))
+                || !state.PlanFixtureGraphicsBySymbol.TryGetValue((uint)symbolId, out var source))
                 continue;
+
+            var medium = lighting && placement.Transform[8] < 0
+                ? source.MediumUndersideProjection ?? source.MediumProjection
+                : source.MediumProjection;
+            if (element.Geometry is { Faces.Count: > 0 } && medium == null && (!siteEquipment || source.CoarseProjection == null))
+                continue;
+
+            (double Bottom, double Top)? heightRange = null;
+            if (lighting && state.GrepBlocks.GetValueOrDefault((uint)symbolId)?.BoundingBox is { Length: 6 } bounds
+                && bounds.All(double.IsFinite) && bounds[0] <= bounds[3] && bounds[1] <= bounds[4] && bounds[2] <= bounds[5])
+            {
+                // The symbol's tight bounds omit the light distribution outside the body.
+                var transform = placement.Transform;
+                double bottom = transform[11], top = transform[11];
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    double a = transform[6 + axis] * bounds[axis], b = transform[6 + axis] * bounds[axis + 3];
+                    bottom += Math.Min(a, b);
+                    top += Math.Max(a, b);
+                }
+                heightRange = (bottom, top);
+            }
 
             double[] Place(double[] point) => TransformGeometryPoint(point, placement.Transform);
             element.PlacedPlanFixtureGraphics = new(
                 source.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),
                 source.Masks.Select(ring => ring.Select(Place).ToList()).ToList(),
-                PlaceProjection(source.MediumProjection), siteEquipment ? PlaceProjection(source.CoarseProjection) : null);
+                PlaceProjection(medium), siteEquipment ? PlaceProjection(source.CoarseProjection) : null)
+                { PlacedHeightRange = heightRange };
 
             PlanFixtureProjection? PlaceProjection(PlanFixtureProjection? projection) => projection == null ? null : new(
                 projection.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),

@@ -8,7 +8,11 @@ internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<Sty
 internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,
     IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<List<double[]>> Masks,
-    PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null);
+    PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null)
+{
+    internal PlanFixtureProjection? MediumUndersideProjection { get; init; }
+    internal (double Bottom, double Top)? PlacedHeightRange { get; init; }
+}
 
 internal sealed record PlanFixtureProjection(List<StyledModelLine> Lines, List<List<double[]>> Masks);
 

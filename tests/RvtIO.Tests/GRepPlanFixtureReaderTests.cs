@@ -4,7 +4,7 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>GRepParserV2.ReadPlanFixtureMasks, ReadTopFixtureProjection and ReadPlanFixtureGraphics read the plan drawing stored with
+/// <summary>GRepParserV2.ReadPlanFixtureMasks, ReadHorizontalFixtureProjection and ReadPlanFixtureGraphics read the plan drawing stored with
 /// a family symbol from the node queue the walker leaves behind: root filters, their conditions, the faces with their loops and
 /// edges, and the curves. The tests lay that queue out by hand and check what each reader draws and which rule it refuses on, so a
 /// changed check fails here and not only on a sample.</summary>
@@ -258,7 +258,7 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     private static PlanFixtureProjection? ReadTop(Frame frame, int level = 3) =>
-        GRepParserV2.ReadTopFixtureProjection(frame.Cur, level);
+        GRepParserV2.ReadHorizontalFixtureProjection(frame.Cur, level);
 
     // ---- ReadPlanFixtureMasks ----
 
@@ -312,11 +312,11 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Equal(Square(20), Assert.Single(masks));
     }
 
-    // ---- ReadTopFixtureProjection ----
+    // ---- ReadHorizontalFixtureProjection ----
 
     [Fact]
     public void TopFixtureProjection_IsNullWithoutCandidates() =>
-        Assert.Null(GRepParserV2.ReadTopFixtureProjection(new GRepParserV2.Cur(), 3));
+        Assert.Null(GRepParserV2.ReadHorizontalFixtureProjection(new GRepParserV2.Cur(), 3));
 
     [Fact]
     public void TopFixtureProjection_DrawsTheFacesAndCurvesOfEveryFilterShownFromAbove()
@@ -374,6 +374,22 @@ public partial class GRepPlanSymbolReaderTests
 
         AssertSampled([.. projection.Lines], HalfCircle(), 6);
         Assert.Empty(projection.Masks);
+    }
+
+    [Fact]
+    public void PlanFixtureGraphics_ReadsUnboundedCirclesOnTheUndersideOfTheSymbol()
+    {
+        var frame = new Frame();
+        AddTop(frame, new Spec { NoFace = true }, 2, null, 6, Line([2, 3, 1], [1, 0, 0]));
+        AddTop(frame, new Spec { Comparison = 7, NoFace = true }, 2, null, 7, Arc(0.1, 0, 0));
+
+        var graphics = GRepParserV2.ReadPlanFixtureGraphics(frame.Cur)!;
+
+        Assert.Equal(6, Assert.Single(graphics.MediumProjection!.Lines).StyleId);
+        var circle = graphics.MediumUndersideProjection!;
+        AssertSampled([.. circle.Lines], Arc(0.1, 0, Math.Tau), 7);
+        Assert.Contains(circle.Lines, segment => segment.End[0] < 0);
+        Assert.Empty(circle.Masks);
     }
 
     [Fact]

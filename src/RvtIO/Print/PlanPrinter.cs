@@ -874,8 +874,10 @@ public static partial class PlanPrinter
 
             if (electricalPlan && planDetail == 2
                 && element is { CategoryId: (int)BuiltInCategory.OST_LightingFixtures, RootClassName: "FamilyInstance",
-                    PlacedPlanFixtureGraphics.MediumProjection: { } light }
-                && element.LookupParameter(BuiltInParameter.FAMILY_LEVEL_PARAM)?.Value is int hostLevel && hostLevel == levelId)
+                    PlacedPlanFixtureGraphics: { MediumProjection: { } light } graphics }
+                && (planRange is { } lightingRange && graphics.PlacedHeightRange is { } heights
+                    ? heights.Bottom <= lightingRange.Top && heights.Top >= lightingRange.Bottom
+                    : element.LookupParameter(BuiltInParameter.FAMILY_LEVEL_PARAM)?.Value is int hostLevel && hostLevel == levelId))
             {
                 foreach (var line in light.Lines)
                     (fixtureLines ??= []).Add((line.Start[0] * FeetToMillimetres, line.Start[1] * FeetToMillimetres,

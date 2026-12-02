@@ -2211,7 +2211,7 @@ internal static partial class GRepParserV2
             var conditions = c.QueueChildren.GetValueOrDefault(group.Key)?.Where(index =>
                 c.QueueLinks[index].Field == "m_oConditions").ToArray();
             if (conditions is not [int condition] || c.Queue[condition].Cls is not (1995 or 1996)
-                || !IsTopPlanCondition(c, condition, out var values))
+                || !IsHorizontalPlanCondition(c, condition, out var values))
                 continue;
             (double Lo, double Hi)? cutRange = null;
             if (c.Queue[condition].Cls == 1995)
@@ -2242,11 +2242,13 @@ internal static partial class GRepParserV2
         return symbols.Count == 0 ? null : symbols;
     }
 
-    private static bool IsTopPlanCondition(Cur c, int condition,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Dictionary<string, List<double>>? values)
+    private static bool IsHorizontalPlanCondition(Cur c, int condition,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Dictionary<string, List<double>>? values,
+        bool fromBelow = false)
     {
         values = c.QueueDoubles.GetValueOrDefault(condition);
-        return c.QueueInts.GetValueOrDefault(condition)?.GetValueOrDefault("m_comp") == 6
+        // The direction comparison distinguishes the two sides of the family's XY plane.
+        return c.QueueInts.GetValueOrDefault(condition)?.GetValueOrDefault("m_comp") == (fromBelow ? 7 : 6)
             && c.QueueBytes.GetValueOrDefault(condition)?.GetValueOrDefault("m_negateDirCondition") is [0]
             && values?.GetValueOrDefault("m_dir") is [0, 0, 1];
     }
@@ -2293,13 +2295,15 @@ internal static partial class GRepParserV2
             }
             if (strokes.Count == visible.Length) lines.AddRange(strokes);
         }
-        var mediumProjection = ReadTopFixtureProjection(c, 2);
-        var coarseProjection = ReadTopFixtureProjection(c, 1);
-        return lines.Count == 0 && mediumProjection == null && coarseProjection == null ? null
-            : new(lines, lines.Count == 0 ? [] : ReadPlanFixtureMasks(c), mediumProjection, coarseProjection);
+        var mediumProjection = ReadHorizontalFixtureProjection(c, 2);
+        var coarseProjection = ReadHorizontalFixtureProjection(c, 1);
+        var underside = ReadHorizontalFixtureProjection(c, 2, fromBelow: true);
+        return lines.Count == 0 && mediumProjection == null && coarseProjection == null && underside == null ? null
+            : new(lines, lines.Count == 0 ? [] : ReadPlanFixtureMasks(c), mediumProjection, coarseProjection)
+                { MediumUndersideProjection = underside };
     }
 
-    internal static PlanFixtureProjection? ReadTopFixtureProjection(Cur c, int detailLevel)
+    internal static PlanFixtureProjection? ReadHorizontalFixtureProjection(Cur c, int detailLevel, bool fromBelow = false)
     {
         if (c.PlanMaskCandidates == null && c.PlanCurveCandidates == null) return null;
         var lines = new List<StyledModelLine>();
@@ -2314,7 +2318,7 @@ internal static partial class GRepParserV2
                 || (filterInfo.Flags & 0x20u) != 0)
                 continue;
             var conditions = children.Where(index => c.QueueLinks[index].Field == "m_oConditions").ToArray();
-            if (!conditions.Any(index => c.Queue[index].Cls == 1996 && IsTopPlanCondition(c, index, out _)))
+            if (!conditions.Any(index => c.Queue[index].Cls == 1996 && IsHorizontalPlanCondition(c, index, out _, fromBelow)))
                 continue;
             if (conditions.Length > 2) return null;
             if (conditions.Length == 2)
@@ -2363,8 +2367,11 @@ internal static partial class GRepParserV2
             foreach (var item in curvesByFilter[filter])
             {
                 if ((item.Flags & 0x20u) != 0) continue;
-                if (item.Filled || item.StyleId <= 0 || !c.Curves.TryGetValue(item.Handle, out var curve)
-                    || !IsPlanCutCurve(curve) || (curve.RY != 0 && (!IsFinite(curve.RY) || curve.RY < 0)))
+                if (item.Filled || item.StyleId <= 0 || !c.Curves.TryGetValue(item.Handle, out var curve))
+                    return null;
+                // An unbounded GArc stores zero for both end parameters.
+                if (curve.R > 0 && curve.RY == 0 && curve.T0 == 0 && curve.T1 == 0) curve.T1 = Math.Tau;
+                if (!IsPlanCutCurve(curve) || (curve.RY != 0 && (!IsFinite(curve.RY) || curve.RY < 0)))
                     return null;
                 var parameters = curve.R == 0 ? [curve.T0, curve.T1]
                     : RefineAngularSamples([curve.T0, curve.T1], Math.Max(curve.R, curve.RY));
@@ -2398,7 +2405,7 @@ internal static partial class GRepParserV2
                 || c.Queue[filter].Cls != 2015 || c.QueueLinks[filter] != (-1, "m_subNodes")
                 || !c.ObjectGInfo.TryGetValue(c.Queue[filter].V, out var filterInfo) || (filterInfo.Flags & 0x20u) != 0
                 || c.QueueChildren.GetValueOrDefault(filter)?.Where(i => c.QueueLinks[i].Field == "m_oConditions").ToArray()
-                    is not [int condition] || c.Queue[condition].Cls != 1996 || !IsTopPlanCondition(c, condition, out _)
+                    is not [int condition] || c.Queue[condition].Cls != 1996 || !IsHorizontalPlanCondition(c, condition, out _)
                 || !c.DirectSurfaceByFace.TryGetValue(face, out var surface) || surface.Kind != SurfKind.Plane
                 || Math.Abs(surface.X[2]) > 1e-9 || Math.Abs(surface.Y[2]) > 1e-9
                 || loopsByFace.GetValueOrDefault(face) is not { Count: 1 } loops

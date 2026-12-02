@@ -1528,6 +1528,37 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(7, 9, true)]
+    [InlineData(11, 13, true)]
+    [InlineData(13, 15, false)]
+    [InlineData(2, 4, false)]
+    public void CollectLevel_UsesTheElectricalPlanRangeForPlacedLighting(double bottom, double top, bool visible)
+    {
+        const int levelId = 500, viewId = 700;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 2);
+        var fixture = new Element
+        {
+            Id = 800, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
+            PlacedPlanFixtureGraphics = new PlanFixtureGraphics([], [],
+                new PlanFixtureProjection([new StyledModelLine([1, 1, 9], [2, 2, 9], 55)], []))
+                { PlacedHeightRange = (bottom, top) },
+        };
+        // The family is referenced to another level. The drawing follows the saved plan range.
+        Add(fixture, BuiltInParameter.FAMILY_LEVEL_PARAM, StorageType.ElementId, 501);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(levelId, "Main", 0), Wall(600, levelId, 0, 0, 10, 0), view, fixture },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([7, 12, 5], [levelId, levelId, levelId]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        Assert.Equal(visible, content.FixtureLines is { Count: 1 });
+    }
+
+    [Theory]
     [InlineData(2, 2.0, 1.5, false, true)]
     [InlineData(2, 3.5, 1.5, false, false)]
     [InlineData(2, 2.0, 2.5, false, false)]

@@ -195,8 +195,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
-  generated architectural room graphics. Medium-detail electrical plans print the saved top symbols of
-  lighting fixtures associated with the plan's level, including downward-facing ceiling placements.
+  generated architectural room graphics. Medium-detail electrical plans use the saved range to select
+  lighting fixtures and print their facing family symbol, including closed circles in pendant symbols.
   Supported lighting fixture tags print the saved family label and the fixture type's mark.
 
 - Print saved legend lines and supported notes in their sheet viewports. Print sheet-owned lines and supported centered headings.
