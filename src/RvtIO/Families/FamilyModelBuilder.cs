@@ -82,6 +82,10 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, FamilyPlaneRecord> _planes = records.Planes.ToDictionary(plane => plane.ElementId);
         private readonly Dictionary<int, FamilyExtrusionRecord> _extrusions =
             records.Extrusions.ToDictionary(extrusion => extrusion.Id);
+        private readonly Dictionary<int, FamilyInstanceRecord> _instances = (records.Instances ?? []).ToDictionary(instance => instance.Id);
+        private readonly Dictionary<int, FamilySymbolRecord> _symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        // The instances whose origin is tied to the plane they stand on.
+        private readonly HashSet<int> _stood = [];
         private readonly Dictionary<int, FamilyRevolutionRecord> _revolutions =
             (records.Revolutions ?? []).ToDictionary(revolution => revolution.Id);
         private readonly Dictionary<int, FamilyCombinationRecord> _combinations =
@@ -94,6 +98,11 @@ internal static class FamilyModelBuilder
         private readonly HashSet<int> _heldCaps = [];
         private HashSet<int> _profileArcs = [];
         private HashSet<int> _circles = [];
+        // Reference lines in sketches of their own that only dimensions to planes that stay put (or to each other) touch.
+        private HashSet<int> _apartSketches = [];
+        private HashSet<int> _apartLines = [];
+        private readonly Dictionary<int, FamilyAngularDimension> _angles =
+            (records.AngularDimensions ?? []).ToDictionary(angle => angle.Id);
 
         private bool IsProfileArc(int id) => _profileArcs.Contains(id) || _circles.Contains(id);
 
@@ -101,6 +110,7 @@ internal static class FamilyModelBuilder
         {
             if (records.UnsupportedContent.Count > 0)
                 throw Unsupported(string.Join(", ", records.UnsupportedContent.Distinct()));
+            foreach (var instance in _instances.Values.Where(instance => instance.Shown)) CheckInstance(instance);
             var axes = _extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
             var turns = _revolutions.Values.ToDictionary(revolution => revolution.Id, CheckRevolution);
             CheckCombinations();
@@ -113,12 +123,16 @@ internal static class FamilyModelBuilder
             // What the sketch holds of a closed circle (its radius, its centre) holds the halves the profile has of it.
             _circles = arcs.Select(line => line.CircleId).OfType<int>().ToHashSet();
 
-            var dimensions = records.Dimensions.Where(dimension => !OnControlIcon(dimension))
+            FindApart();
+            HoldAngles();
+            var dimensions = records.Dimensions
+                .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
+                    && !OnControlIcon(dimension))
                 .Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
             RelateArcs(axes);
             var referencedLines = records.Dimensions.SelectMany(d => d.References).Select(r => r.ElementId)
-                .Where(_lines.ContainsKey).ToHashSet();
+                .Where(id => _lines.ContainsKey(id) && !_apartLines.Contains(id)).ToHashSet();
             var modelLines = _extrusions.Values
                 .SelectMany(e => e.Loops.SelectMany(loop => loop).Select(key => e.ProfileCurves[key].LineId))
                 .Concat(_revolutions.Values.SelectMany(r => r.Loops.SelectMany(loop => loop.Select(c => c.LineId)).Append(r.AxisLineId)))
@@ -130,13 +144,20 @@ internal static class FamilyModelBuilder
             PlaceHostFaces(dimensions);
             foreach (var (record, nodes) in dimensions) Relate(record, nodes);
             RelateRadii();
+            // What no relation holds of an instance stands where the file left it.
+            var origins = _instances.Values.Where(instance => instance.Shown).ToDictionary(instance => instance.Id,
+                instance => Enumerable.Range(0, 3).Select(axis => OriginNode(instance, axis)).ToArray());
             var caps = _extrusions.Values.ToDictionary(e => e.Id, e => PlaceCaps(e, axes[e.Id]));
             var vertices = _extrusions.Values.ToDictionary(e => e.Id, e => Vertices(e, axes[e.Id]));
             var placed = _revolutions.Values.ToDictionary(r => r.Id, r => PlaceRevolution(r, turns[r.Id]));
+            var related = _equations.SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
+            foreach (int node in origins.Values.SelectMany(origin => origin).Select(Root).Where(node => !related.Contains(node)))
+                _nodes[node].Anchored = true;
             Anchor(vertices.Values.SelectMany(loops => loops.SelectMany(loop => loop.SelectMany(v => v)))
                 .Where(node => node >= 0).Concat(caps.Values.SelectMany(pair => new[] { pair.Low, pair.High }))
-                .Concat(placed.Values.SelectMany(p => p.Corners.SelectMany(loop => loop.SelectMany(v => v)).Append(p.Plane).Append(p.AxisPosition))));
-            return Assemble(axes, caps, vertices, turns, placed);
+                .Concat(placed.Values.SelectMany(p => p.Corners.SelectMany(loop => loop.SelectMany(v => v)).Append(p.Plane).Append(p.AxisPosition)))
+                .Concat(origins.Values.SelectMany(origin => origin)));
+            return Assemble(axes, caps, vertices, turns, placed, origins);
         }
 
         /// <summary>The axis of an extrusion whose profile is straight lines along the two other axes and quarter-turn arcs
@@ -323,7 +344,59 @@ internal static class FamilyModelBuilder
                 return !IsProfileArc(id) || AxisOf(Normal(arc.Arc)) is int square && square != axis
                     ? Centre(arc, axis) : throw Unsupported($"centre of arc {id} measured by {source}");
             if (_extrusions.TryGetValue(id, out var extrusion)) return OnExtrusion(extrusion, reference, axis, source);
+            if (_instances.TryGetValue(id, out var instance)) return OnInstance(instance, reference, axis, source);
+            // A face of a combination is a face of one of its members, as the steps that added the members say.
+            if (_combinations.TryGetValue(id, out var combination))
+                return combination.Faces?.GetValueOrDefault(reference.GeometryTag) is { } origin && combination.Members.Contains(origin.Member)
+                    ? Resolve(new(origin.Member, origin.Tag, reference.SubTag), axis, source)
+                    : throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {id}");
             throw Unrecognized($"reference of {source} to element {id}");
+        }
+
+        /// <summary>The stand of an instance is a turn or a reflection, and the plane it stands on, when it names one, is square
+        /// to an axis.</summary>
+        private void CheckInstance(FamilyInstanceRecord instance)
+        {
+            if (!_symbols.ContainsKey(instance.SymbolId)) throw Unrecognized($"symbol of instance {instance.Id}");
+            var basis = instance.Basis;
+            double Dot(int a, int b) => Enumerable.Range(0, 3).Sum(row => basis[a][row] * basis[b][row]);
+            if (instance.Origin.Length != 3 || basis.Length != 3 || basis.Any(column => column.Length != 3)
+                || !Enumerable.Range(0, 3).All(a => Enumerable.Range(0, 3).All(b => Math.Abs(Dot(a, b) - (a == b ? 1 : 0)) <= Tolerance)))
+                throw Unsupported($"stand of instance {instance.Id}");
+            if (instance.HostId > 0 && (instance.HostNormal == null || AxisOf(instance.HostNormal) == null))
+                throw Unsupported($"work plane of instance {instance.Id}");
+        }
+
+        /// <summary>The coordinate along <paramref name="axis"/> of a plane of the symbol of an instance, which is the coordinate
+        /// of the point the instance stands at when the plane goes through it: where a plane that does not goes depends on the
+        /// parameters of the family it is of.</summary>
+        private int OnInstance(FamilyInstanceRecord instance, FamilyReference reference, int axis, int source)
+        {
+            CheckInstance(instance);
+            if (reference.SubTag != -1 || !_symbols[instance.SymbolId].Planes.TryGetValue(reference.GeometryTag, out var plane))
+                throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {instance.Id}");
+            double[] normal = [.. Enumerable.Range(0, 3).Select(row => Enumerable.Range(0, 3).Sum(column => plane.Normal[column] * instance.Basis[column][row]))];
+            if (AxisOf(normal) != axis || !(Math.Abs(Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i])) <= Tolerance))
+                throw Unsupported($"plane {reference.GeometryTag} of instance {instance.Id} measured by {source}");
+            return OriginNode(instance, axis);
+        }
+
+        /// <summary>The coordinate along <paramref name="axis"/> of the point an instance stands at. An instance on a work plane
+        /// stands as far from what the plane follows as it stood; one on a plane that follows nothing keeps its place.</summary>
+        private int OriginNode(FamilyInstanceRecord instance, int axis)
+        {
+            int node = Keyed(("origin", instance.Id, axis), instance.Origin[axis], instance.Id);
+            if (instance.HostId > 0 && AxisOf(instance.HostNormal!) == axis && _stood.Add(instance.Id))
+            {
+                if (instance.Host is { } followedReference)
+                {
+                    int followed = Resolve(followedReference, axis, instance.Id);
+                    if (double.IsNaN(_nodes[followed].Stored)) _nodes[followed].Stored = instance.Origin[axis];
+                    _equations.Add(new([(node, 1), (followed, -1)], null, 1, instance.Origin[axis] - _nodes[followed].Stored, instance.Id, false));
+                }
+                else _nodes[Root(node)].Anchored = true;
+            }
+            return Root(node);
         }
 
         private int OnExtrusion(FamilyExtrusionRecord extrusion, FamilyReference reference, int axis, int source)
@@ -383,7 +456,10 @@ internal static class FamilyModelBuilder
         private int Slot(FamilySketchLine line, int end, int axis)
         {
             if (Direction(line) is int along && along != axis) end = -1;
-            return Keyed(("slot", line.Id, end, axis), end == 1 ? line.End[axis] : line.Start[axis], line.CircleId ?? line.Id);
+            int node = Keyed(("slot", line.Id, end, axis), end == 1 ? line.End[axis] : line.Start[axis], line.CircleId ?? line.Id);
+            // A line apart stays where the file has it.
+            if (_apartLines.Contains(line.Id)) _nodes[node].Anchored = true;
+            return node;
         }
 
         private int Keyed(object key, double stored, int element)
@@ -517,7 +593,8 @@ internal static class FamilyModelBuilder
         {
             foreach (var joint in records.Joints)
             {
-                if (!_lines.TryGetValue(joint.LineId, out var line) || !_lines.TryGetValue(joint.OtherLineId, out var other))
+                if (!_lines.TryGetValue(joint.LineId, out var line) || !_lines.TryGetValue(joint.OtherLineId, out var other)
+                    || _apartLines.Contains(line.Id))
                     continue;
                 if (_profileArcs.Contains(line.Id) || _profileArcs.Contains(other.Id))
                 {
@@ -542,6 +619,68 @@ internal static class FamilyModelBuilder
                 for (int axis = 0; axis < 3; axis++)
                     if (joint.OtherEnd >= 0 || axis != along)
                         Merge(Slot(line, joint.End, axis), Slot(other, joint.OtherEnd, axis), line.Id);
+            }
+        }
+
+        /// <summary>The sketches of reference lines that stay where they are in every type: no parameter drives them, and the
+        /// dimensions of their lines are none with a label and reach only planes that stay where they are (a level, a pinned
+        /// plane, a centre plane) and lines of such sketches. Such a line is where the file has it, and a form or an instance
+        /// that stands on a plane through it stands as far from it as it stood; what the sketch holds of it moves nothing.</summary>
+        private void FindApart()
+        {
+            var profiles = _extrusions.Values.Select(e => e.SketchId).Concat(_revolutions.Values.Select(r => r.SketchId)).ToHashSet();
+            var held = records.Associations.Select(a => a.ElementId).ToHashSet();
+            // The label of an angle holds it at the angle the file has (HoldAngles), so only the label of a length moves a line.
+            var measured = records.Dimensions.Select(d => (d.References, Moves: d.ParameterIds.Any(parameter => parameter != -1)))
+                .Concat(_angles.Values.Select(angle => (angle.References, Moves: false))).ToList();
+            var sketches = measured.SelectMany(m => m.References).Select(r => r.ElementId)
+                .Where(id => _lines.TryGetValue(id, out var line) && line.SketchId > 0 && !profiles.Contains(line.SketchId))
+                .Select(id => _lines[id].SketchId).ToHashSet();
+            sketches.ExceptWith(held);
+            sketches.ExceptWith(_lines.Values.Where(line => held.Contains(line.Id)).Select(line => line.SketchId));
+            bool Apart(FamilyReference reference) => _lines.TryGetValue(reference.ElementId, out var line) && sketches.Contains(line.SketchId);
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                foreach (var (references, _) in measured.Where(m => m.References.Any(Apart)
+                    && (m.Moves || !m.References.All(reference => Apart(reference) || Stays(reference.ElementId)))))
+                    foreach (var reference in references.Where(Apart))
+                        changed |= sketches.Remove(_lines[reference.ElementId].SketchId);
+            }
+            _apartSketches = sketches;
+            _apartLines = _lines.Values.Where(line => sketches.Contains(line.SketchId)).Select(line => line.Id).ToHashSet();
+        }
+
+        /// <summary>A plane that stays where it is whatever the parameters are: a level, a pinned plane, a plane that defines
+        /// the origin or one of the centre planes.</summary>
+        private bool Stays(int id) => _planes.TryGetValue(id, out var plane) && plane.Origin.Length > 0
+            && (plane.ClassName == "Level" || plane.Pinned || plane.DefinesOrigin || FamilyRules.IsCentreReferenceName(plane.ReferenceName));
+
+        // What refers to a line apart, or to its sketch: the lines and sketches of the same kind, the plane drawn through the
+        // line, the dimensions skipped for it, and an angle that measures only such lines and planes that stay.
+        private bool IsApartReferrer(FamilyReferrer referrer) =>
+            _apartLines.Contains(referrer.RecordId) || _apartSketches.Contains(referrer.RecordId)
+            || referrer.ClassName is "SketchPlane" or "Alignment" or "LinearDimString"
+            || referrer.ClassName == "AngularDim" && AngleApart(referrer.RecordId);
+
+        // An angle that measures a line apart to what stays (the fixed point of FindApart has dropped the sketches of the others).
+        private bool AngleApart(int id) => _angles.TryGetValue(id, out var angle)
+            && angle.References.Any(reference => _apartLines.Contains(reference.ElementId))
+            && angle.References.All(reference => _apartLines.Contains(reference.ElementId) || Stays(reference.ElementId));
+
+        /// <summary>The line apart stays as the file has it, and so does its angle: a label of the angle (a parameter) can only
+        /// have the angle of the file in a type, any other value turns the line, which the model does not follow. The solver
+        /// holds the label to the stored angle, and refuses the type that has another.</summary>
+        private void HoldAngles()
+        {
+            foreach (var angle in _angles.Values.Where(angle => AngleApart(angle.Id)))
+            {
+                if (!FamilyRules.IsKnownDimensionFlags(false, angle.Flags))
+                    throw Unrecognized($"flags {angle.Flags} of dimension {Text(angle.Id)}");
+                if (angle.SegmentFlags is not (FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag))
+                    throw Unrecognized($"segments of dimension {Text(angle.Id)}");
+                if (angle.ParameterId != -1 && !angle.Driven)
+                    _equations.Add(new([(Add(angle.Value, anchored: true), 1)], angle.ParameterId, 1, 0, angle.Id, false, true));
             }
         }
 
@@ -611,13 +750,14 @@ internal static class FamilyModelBuilder
             var model = _extrusions.Keys.Concat(_revolutions.Keys).Concat(_combinations.Keys)
                 .Concat(_extrusions.Values.Select(e => e.SketchId)).Concat(modelLines)
                 .Concat(modelLines.Select(id => _lines[id].SketchId))
-                .Concat(records.Dimensions.SelectMany(d => d.References).Select(r => r.ElementId))
+                .Concat(records.Dimensions.SelectMany(d => d.References).Select(r => r.ElementId).Where(id => !_apartLines.Contains(id)))
                 .Concat(_extrusions.Values.Where(e => e.PlaneHost != null).Select(e => e.PlaneHost!.Value.ElementId))
                 .Concat(_revolutions.Values.Where(r => r.PlaneHost != null).Select(r => r.PlaneHost!.Value.ElementId))
                 .Where(id => id > 0).ToHashSet();
             foreach (var referrer in records.Referrers)
             {
-                if (!model.Contains(referrer.TargetId) || referrer.RecordId == referrer.TargetId
+                bool apart = _apartLines.Contains(referrer.TargetId) || _apartSketches.Contains(referrer.TargetId);
+                if (!apart && !model.Contains(referrer.TargetId) || referrer.RecordId == referrer.TargetId
                     || referrer.Field == "Element.m_assocLevelId") continue;
                 // Why each class may stay: dimensions and alignments are the relations read in Dimensions; a sketch, an
                 // extrusion and a sketch plane are the forms themselves; a curve is checked below; views and their companions
@@ -625,7 +765,12 @@ internal static class FamilyModelBuilder
                 // own sketch; a host, its openings and the connectors, warnings and imports on it have their own level or cut
                 // the host, and move none of the family's forms.
                 // A combination refers to the forms it joins, and to nothing else that takes part.
-                bool known = _combinations.TryGetValue(referrer.RecordId, out var joined) ? joined.Members.Contains(referrer.TargetId)
+                bool known = apart ? IsApartReferrer(referrer)
+                    : _combinations.TryGetValue(referrer.RecordId, out var joined) ? joined.Members.Contains(referrer.TargetId)
+                    // An instance refers to its family, its symbols, the level it is listed at and the plane it stands on: the
+                    // plane is read in OriginNode and the rest moves nothing.
+                    : _instances.ContainsKey(referrer.RecordId) ? referrer.Field is "Element.m_famId" or "FamilyInstance.m_scheduleOnlyLevelId"
+                        or "FamilyInstance.m_masterSymbolId" or "InstanceInfo.InstInfoBase.m_symbolId" or "InsertableInst.m_hostId"
                     : referrer.ClassName switch
                     {
                         "LinearDimString" or "Alignment" or "RadialDim" or "VarSketch" or "ExtrusionElem" or "RevolutionElem" or "SketchPlane" => true,
@@ -640,6 +785,7 @@ internal static class FamilyModelBuilder
                                 && records.Joints.Any(j => j.LineId == referrer.RecordId && j.OtherLineId == referrer.TargetId && j.OtherEnd >= 0)
                                 && _lines.TryGetValue(referrer.RecordId, out var side) && Direction(side) is int along
                                 && _lines.TryGetValue(referrer.TargetId, out var next) && Direction(next) == along,
+                        "AngularDim" => AngleApart(referrer.RecordId),
                         "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
                             or "ComplexOpening" or "ConnectorElem" or "PostedWarningElem" or "ImportInstance" or "FilledRegion" => true,
                         var name => TfClassNames.IsSubclassOf(name, "HostObj"),
@@ -790,7 +936,7 @@ internal static class FamilyModelBuilder
 
         private FamilyModel Assemble(Dictionary<int, int> axes, Dictionary<int, (int Low, int High, bool Swapped)> caps,
             Dictionary<int, int[][][]> vertices, Dictionary<int, (int Axis, int Normal)> turns,
-            Dictionary<int, (int Plane, int AxisPosition, int[][][] Corners)> placed)
+            Dictionary<int, (int Plane, int AxisPosition, int[][][] Corners)> placed, Dictionary<int, int[]> origins)
         {
             var variables = new List<FamilyVariable>();
             var index = new Dictionary<int, int>();
@@ -857,7 +1003,10 @@ internal static class FamilyModelBuilder
             }).ToList();
             var combinations = (records.Combinations ?? [])
                 .Select(combination => new FamilyCombination(combination.Id, [.. combination.Members])).ToList();
-            return new(variables, equations, extrusions) { Revolutions = revolutions, Combinations = combinations };
+            var placements = _instances.Values.Where(instance => instance.Shown).Select(instance => new FamilyPlacement(
+                instance.Id, instance.SymbolId, instance.MasterSymbolId, [.. origins[instance.Id].Select(Variable)], instance.Basis,
+                BoundOf(instance.Id, BuiltInParameter.IS_VISIBLE_PARAM))).ToList();
+            return new(variables, equations, extrusions) { Revolutions = revolutions, Combinations = combinations, Placements = placements };
         }
 
         /// <summary>The stored materials by the faces of the model, whose start cap is the lower one.</summary>

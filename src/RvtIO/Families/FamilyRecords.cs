@@ -22,6 +22,11 @@ internal sealed record FamilyArc(double[] Center, double[] XAxis, double[] YAxis
 internal sealed record FamilyRadialDimension(int Id, FamilyReference Arc, long ParameterId, double Value, long Flags,
     long SegmentFlags, bool Driven, long StyleType);
 
+/// <summary>An angular dimension: the two lines or planes it measures between, its label (-1 for none), the angle it holds
+/// in radians, its flags and segment flags, and whether the family's dimension manager computes it from others.</summary>
+internal sealed record FamilyAngularDimension(int Id, IReadOnlyList<FamilyReference> References, long ParameterId, double Value,
+    long Flags, long SegmentFlags, bool Driven);
+
 /// <summary>A constraint of a sketch that holds the end <c>End</c> (0 or 1) of the arc curve <c>ArcLineId</c> at an
 /// angle of its own.</summary>
 internal sealed record FamilyArcEndAngle(int SketchId, int ArcLineId, int End);
@@ -65,14 +70,36 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
 internal sealed record FamilyRevolutionRecord(int Id, int SketchId, double StartAngle, double EndAngle, double[] PlaneOrigin,
     double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId);
 
-/// <summary>A combination of forms ("Joined Solid Geometry"): the solid forms it joins into one shape.</summary>
-internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Members);
+/// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
+internal readonly record struct FamilyFaceOrigin(int Member, int Tag);
+
+/// <summary>A combination of forms ("Joined Solid Geometry"): the solid forms it joins into one shape. <c>Faces</c> says which
+/// face of which member each face of the combination is, by the tag of the face of the combination; null when the steps that
+/// add the members do not read the way the files seen so far do.</summary>
+internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Members,
+    IReadOnlyDictionary<int, FamilyFaceOrigin>? Faces = null);
 
 /// <summary>A field of a record of the family that refers to another element.</summary>
 internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);
 
 /// <summary>A property of an element that a family parameter drives.</summary>
 internal sealed record FamilyAssociation(int ElementId, long ElementPropertyId, long FamilyParameterId);
+
+/// <summary>A plane of a symbol in the frame of the symbol: a point on it and its unit normal.</summary>
+internal sealed record FamilyLocalPlane(double[] Origin, double[] Normal);
+
+/// <summary>A family loaded into the family and placed in it: its element and symbol (keys), and where it stands in the frame of
+/// the family: the image of the origin, and of each of the three axes of the symbol. <c>HostId</c> is the element the instance
+/// stands on (-1 for none); when it is a work plane, <c>Host</c> is what that plane follows (null when nothing) and
+/// <c>HostNormal</c> its normal. <c>Shown</c>: the family shows it in some type.</summary>
+internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymbolId, double[] Origin, double[][] Basis, int HostId,
+    FamilyReference? Host = null, double[]? HostNormal = null, bool Shown = false);
+
+/// <summary>A symbol of a loaded family: the id of its family in the file, the host parameters its parameters are associated
+/// with (<c>ElementPropertyId</c> is the id of the parameter in the file, <c>FamilyParameterId</c> the key of the host
+/// parameter), and its reference planes by geometry tag.</summary>
+internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<FamilyAssociation> Associations,
+    IReadOnlyDictionary<int, FamilyLocalPlane> Planes);
 
 /// <summary>What the records of a family say about the placing of its forms, as plain values.
 /// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
@@ -85,4 +112,6 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAssociation> Associations, IReadOnlySet<long> FormulaParameterIds,
     IReadOnlyList<string> UnsupportedContent, IReadOnlyList<FamilyRadialDimension>? RadialDimensions = null,
     IReadOnlyList<FamilyArcEndAngle>? ArcEndAngles = null, IReadOnlySet<int>? ControlIconIds = null,
-    IReadOnlyList<FamilyRevolutionRecord>? Revolutions = null, IReadOnlyList<FamilyCombinationRecord>? Combinations = null);
+    IReadOnlyList<FamilyRevolutionRecord>? Revolutions = null, IReadOnlyList<FamilyCombinationRecord>? Combinations = null,
+    IReadOnlyList<FamilyInstanceRecord>? Instances = null, IReadOnlyList<FamilySymbolRecord>? Symbols = null,
+    IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null);

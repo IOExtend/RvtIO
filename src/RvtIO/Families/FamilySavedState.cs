@@ -101,11 +101,14 @@ internal static class FamilySavedState
         return first != null && second != null && first.Zip(second).All(pair => Math.Abs(pair.First - pair.Second) <= Tolerance);
     }
 
-    private static bool Same(GeoFace built, GeoFace stored)
+    // No material is stored as nothing or as an id that is not one.
+    private static bool Same(GeoFace built, GeoFace stored) =>
+        Math.Max(built.RenderStyleId ?? 0, 0) == Math.Max(stored.RenderStyleId ?? 0, 0) && SameShape(built, stored);
+
+    /// <summary>Whether two faces have the same normal and the same corners, with the same holes; their styles are not compared.</summary>
+    internal static bool SameShape(GeoFace built, GeoFace stored)
     {
-        // No material is stored as nothing or as an id that is not one.
-        if (Math.Max(built.RenderStyleId ?? 0, 0) != Math.Max(stored.RenderStyleId ?? 0, 0)
-            || !Close(built.Normal, stored.Normal) || !SameLoop(built.OuterVertices, stored.OuterVertices)) return false;
+        if (!Close(built.Normal, stored.Normal) || !SameLoop(built.OuterVertices, stored.OuterVertices)) return false;
         var holes = stored.InnerVertices?.ToList() ?? [];
         foreach (var hole in built.InnerVertices ?? [])
         {

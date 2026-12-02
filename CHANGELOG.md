@@ -41,6 +41,15 @@ API between minor releases.
   A combination without members, a form that two combinations hold, a member that is no extrusion or revolution of the family or
   that a family parameter shows or hides, and a parameter that drives the combination itself are refused. A side alignment of two
   joined lines of a sketch that run along one axis is read as the relation the join already gives.
+- An instance of a family loaded into the family (the flanges of a valve) is computed in every type from the document of the
+  loaded family, which the file keeps in a block of its own: that family takes the values of the type of the host through the
+  associations of the instance, its extrusions are solved like those of the host, and its faces are placed by the origin and
+  the basis of the instance. For the saved type the placed faces must be the faces the file stores for the instance, one for
+  one, and each face takes the style of the stored face it is. A type of the host that chooses another type of the loaded
+  family is refused alone. A loaded family of several types, with hidden or void content, a revolution, a combination, an
+  instance or a parameter of visibility or material of its own, or an instance whose basis is no rotation, is refused with the
+  reason. A shared parameter that a loaded family uses is read from the first block of the file. A dimension that holds an
+  angle, reference lines that lie apart from the drawn lines of a sketch and an instance tied to a work plane are read as relations.
 - A parameter that drives a dimension or a form of a family and is given by a formula no longer makes the family refuse: each
   type stores the value its parameter has, that value is used as stored, and the formula is not evaluated again. For the saved
   type the computed faces are still checked against the stored ones.

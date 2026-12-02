@@ -61,11 +61,14 @@ internal static class FamilyRelationReader
         "ExtrusionHelper.m_sketchId", "RevolutionElem.m_sketchId", "RevolutionCurveData.m_axis", "ParamValueDouble.m_paramId", "ParamValueDouble.m_value", "FaceHistEntry.m_id",
         "FaceHist.m_keys", "EdgeHistEntry.m_id", "EdgeHist.m_keys",
         "ParamIdPair.m_famParamId", "ParamIdPair.m_elemPropId",
+        "Trf.m_3x3", "Trf.m_or", "InstInfoBase.m_symbolId", "FamilyInstance.m_masterSymbolId", "InsertableInst.m_hostId",
+        "FamilySymbol.m_familyId", "Face.m_pSurf",
     ];
 
     /// <summary>Counted arrays that are read whole besides the arrays of references to elements.</summary>
     private static readonly HashSet<string> WholeArrays =
-        ["ElementExtrusionHelper.m_pCurveLoops", "CurveLoop.m_curves", "VarSketchConstrObj.m_constrElems", "VarSketch.m_elemRecs", "VarSketch.m_pointRecs"];
+        ["ElementExtrusionHelper.m_pCurveLoops", "CurveLoop.m_curves", "VarSketchConstrObj.m_constrElems", "VarSketch.m_elemRecs", "VarSketch.m_pointRecs",
+            "FamilySymbol.m_refFaces"];
 
     /// <summary>One walked record, with its captured values by the object (slot) that holds them; -1 is the record
     /// itself.</summary>
@@ -130,6 +133,7 @@ internal static class FamilyRelationReader
         long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, int block)
     {
         private readonly Dictionary<int, Record> _own = [];
+        private readonly Dictionary<int, Record> _symbols = [];
         private readonly Dictionary<int, long> _styleTypes = [];
         private readonly List<string> _unsupported = [];
 
@@ -175,9 +179,15 @@ internal static class FamilyRelationReader
                     && walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key == "DimensionStyle.m_dimensionStyleType") is { Key: not null } type)
                     _styleTypes[key] = type.Integer;
                 var family = walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key.EndsWith("Element.m_famId", StringComparison.Ordinal));
-                // The record of another family: the content of a nested one.
-                if (family.Key != null && family.Integer != ownerId) continue;
                 string className = walker.Class(cls)?.Name ?? "?";
+                // The record of another family: the content of a nested one. A symbol of a loaded family belongs to none
+                // (-1), and the instances of the family name it.
+                if (family.Key != null && family.Integer != ownerId)
+                {
+                    if (family.Integer == -1 && className == "FamilySymbol" && walk.Exact && !differing.Contains(key))
+                        _symbols.Add(key, new(key, className, walker, walk));
+                    continue;
+                }
                 if (!walk.Exact || differing.Contains(key))
                 {
                     if (family.Key != null || elements[key].SerializedFamilyId == ownerId)
@@ -185,6 +195,7 @@ internal static class FamilyRelationReader
                     continue;
                 }
                 if (family.Key != null) _own.Add(key, new(key, className, walker, walk));
+                if (family.Key != null && className == "FamilySymbol") _symbols.Add(key, _own[key]);
             }
 
             if (familyBody == null) return null;
@@ -198,18 +209,22 @@ internal static class FamilyRelationReader
             var planes = new List<FamilyPlaneRecord>();
             var dimensions = new List<FamilyDimensionRecord>();
             var radials = new List<FamilyRadialDimension>();
+            var turns = new List<FamilyAngularDimension>();
             var angles = new List<FamilyArcEndAngle>();
             var referrers = new HashSet<FamilyReferrer>();
             var associations = new List<FamilyAssociation>();
+            var instances = new List<FamilyInstanceRecord>();
             foreach (var record in _own.Values)
             {
                 References(record, references, referrers);
                 try
                 {
                     Associations(record, associations);
-                    if (record.ClassName == "CurveElem") lines.Add(Line(record, joints));
+                    if (TfClassNames.IsSubclassOf(record.ClassName, "FamilyInstance")) instances.Add(Instance(record));
+                    else if (record.ClassName == "CurveElem") lines.Add(Line(record, joints));
                     else if (record.ClassName is "LinearDimString" or "Alignment") dimensions.Add(Dimension(record, driven));
                     else if (record.ClassName == "RadialDim") radials.Add(Radial(record, driven));
+                    else if (record.ClassName == "AngularDim") turns.Add(Angular(record, driven));
                     else if (record.ClassName is "RefPlane" or "Level") planes.Add(Plane(record));
                     else if (TfClassNames.IsSubclassOf(record.ClassName, "HostObj"))
                         planes.Add(new(record.Key, record.ClassName, 0, [], []));
@@ -224,9 +239,22 @@ internal static class FamilyRelationReader
                 catch (Unread unread) { _unsupported.Add(unread.Message); }
             }
 
+            // What is read is no longer content the family cannot compute; what the family shows is the instance that places.
+            var shownInstances = instances.Where(instance => _unsupported.Contains($"{_own[instance.Id].ClassName} {instance.Id}"))
+                .Select(instance => instance.Id).ToHashSet();
+            _unsupported.RemoveAll(entry => instances.Any(instance => entry == $"{_own[instance.Id].ClassName} {instance.Id}"));
+            instances = [.. instances.Select(instance => instance with { Shown = shownInstances.Contains(instance.Id) })];
+            var symbols = new List<FamilySymbolRecord>();
+            foreach (var record in _symbols.Values.OrderBy(record => record.Key))
+            {
+                try { symbols.Add(Symbol(record)); }
+                catch (Unread unread) { _unsupported.Add(unread.Message); }
+            }
+
             var byId = lines.ToDictionary(line => line.Id);
-            var combinations = facts.Where(fact => IsJoinedShape(fact, factsById))
-                .Select(fact => new FamilyCombinationRecord(fact.ElementId, fact.Members!)).ToList();
+            var combinations = facts.Where(fact => IsJoinedShape(fact, factsById)).Select(fact => new FamilyCombinationRecord(
+                fact.ElementId, fact.Members!, _own.TryGetValue(fact.ElementId, out var holder) ? CombinationFaces(holder, fact.Members!) : null))
+                .ToList();
             var extrusions = new List<FamilyExtrusionRecord>();
             var revolutions = new List<FamilyRevolutionRecord>();
             foreach (var fact in facts.Where(IsRecomputed))
@@ -242,7 +270,7 @@ internal static class FamilyRelationReader
             return new(dimensions, lines, joints, constraints, planes, extrusions, [.. referrers], associations,
                 formulas, _unsupported, radials, angles,
                 _own.Values.Where(record => record.ClassName == "ControlIconElem").Select(record => record.Key).ToHashSet(),
-                revolutions, combinations);
+                revolutions, combinations, instances, symbols, turns);
         }
 
         private static bool Holds(List<SchemaField>? arguments, int reference) =>
@@ -346,6 +374,55 @@ internal static class FamilyRelationReader
                     parameter = null;
                 }
             }
+        }
+
+        /// <summary>A family loaded into this one and placed in it: its symbol, where its origin lies and how its axes stand
+        /// (the columns of the transform), and the element it is hosted on.</summary>
+        private FamilyInstanceRecord Instance(Record record)
+        {
+            if (record.Slots.Where(i => record.Find("InstInfoBase.m_symbolId", i) != null).ToArray() is not [var info])
+                throw new Unread($"placement of instance {record.Key}");
+            double[][] basis = [.. Enumerable.Range(0, 3).Select(column =>
+                (double[])[.. Enumerable.Range(0, 3).Select(row => record.Real($"Trf.m_3x3@{row}/{column}", info))])];
+            int host = Referenced(record.Integer("InsertableInst.m_hostId"));
+            var (follows, normal) = host > 0 ? WorkPlane(record, host) : (null, null);
+            return new(record.Key, Referenced(record.Integer("InstInfoBase.m_symbolId", info)),
+                Referenced(record.Integer("FamilyInstance.m_masterSymbolId")), record.Vector("Trf.m_or", info), basis, host,
+                follows, normal);
+        }
+
+        /// <summary>What the work plane <paramref name="host"/> of an instance follows and its normal: the third axis of its
+        /// frame. The file does not say whether a frame is stored by its axes or by their rows, so a frame whose third axis
+        /// differs between the two readings is not read.</summary>
+        private (FamilyReference? Follows, double[] Normal) WorkPlane(Record instance, int host)
+        {
+            var plane = Own(host, $"host of instance {instance.Key}");
+            if (plane.ClassName != "SketchPlane"
+                || plane.Slots.Where(i => plane.Find("Trf.m_3x3@0/0", i) != null).ToArray() is not [var frame])
+                throw new Unread($"host {host} of instance {instance.Key}");
+            double[] column = [.. Enumerable.Range(0, 3).Select(row => plane.Real($"Trf.m_3x3@{row}/2", frame))];
+            double[] row = [.. Enumerable.Range(0, 3).Select(c => plane.Real($"Trf.m_3x3@2/{c}", frame))];
+            if (Enumerable.Range(0, 3).Any(i => Math.Abs(Math.Abs(column[i]) - Math.Abs(row[i])) > 1e-9))
+                throw new Unread($"frame of work plane {host}");
+            return (Follows(plane), column);
+        }
+
+        /// <summary>A symbol of a loaded family: the family it is of, the parameters of the host its parameters follow, and its
+        /// reference planes by tag (the faces that are no planes are left out: nothing aligns to them here).</summary>
+        private FamilySymbolRecord Symbol(Record record)
+        {
+            var associations = new List<FamilyAssociation>();
+            Associations(record, associations);
+            var planes = new Dictionary<int, FamilyLocalPlane>();
+            foreach (int face in record.Pointers("FamilySymbol.m_refFaces", -1))
+            {
+                int surface = record.Pointer("Face.m_pSurf", face);
+                if (record.SlotClass(surface) != "Plane") continue;
+                var (origin, normal) = Surface(record, surface);
+                if (!planes.TryAdd((int)record.Integer("GInfo.m_tag", face), new(origin, normal)))
+                    throw new Unread($"reference faces of symbol {record.Key}");
+            }
+            return new(record.Key, record.Integer("FamilySymbol.m_familyId"), associations, planes);
         }
 
         private FamilySketchLine Line(Record record, List<FamilySketchJoint> joints)
@@ -480,6 +557,15 @@ internal static class FamilyRelationReader
             return new(record.Key, references[0], ParameterKey(held[0].Parameter!.Value), held[0].Value!.Value,
                 record.Integer("Dimension.m_flags"), held[0].Flags!.Value, driven.GetValueOrDefault(record.Key)?.Contains(0) == true,
                 _styleTypes.GetValueOrDefault(style, -1));
+        }
+
+        /// <summary>An angular dimension: one segment and the two lines or planes it measures between.</summary>
+        private FamilyAngularDimension Angular(Record record, Dictionary<int, HashSet<int>> driven)
+        {
+            var (held, references) = Segments(record);
+            if (held.Count != 1 || references.Count != 2) throw new Unread($"segments of dimension {record.Key}");
+            return new(record.Key, references, ParameterKey(held[0].Parameter!.Value), held[0].Value!.Value,
+                record.Integer("Dimension.m_flags"), held[0].Flags!.Value, driven.GetValueOrDefault(record.Key)?.Contains(0) == true);
         }
 
         private FamilyDimensionRecord Dimension(Record record, Dictionary<int, HashSet<int>> driven)
@@ -693,6 +779,33 @@ internal static class FamilyRelationReader
                 .GroupBy(face => face.GInfoTag).ToDictionary(group => group.Key, group => group.Count());
         }
 
+        /// <summary>The face of a member that each face of a combination is, by the tag of the face of the combination. Each
+        /// step that adds a member lists the faces it makes with the keys 5, the tag the face has in the member, and the place of
+        /// the step among those that add members; a step that does not read so, or a tag it gives twice, names no face at all.</summary>
+        private IReadOnlyDictionary<int, FamilyFaceOrigin>? CombinationFaces(Record record, IReadOnlyList<int> members)
+        {
+            var faces = new Dictionary<int, FamilyFaceOrigin>();
+            var added = new HashSet<int>();
+            foreach (int step in record.Slots.Where(slot => record.SlotClass(slot) == "AddGeomToCombinationGStep"))
+            {
+                var entries = new List<(int Tag, List<long> Keys)>();
+                int? member = null;
+                foreach (var (name, value) in record.In(step))
+                {
+                    if (name == "FaceHistEntry.m_id") entries.Add(((int)value.Integer, []));
+                    else if (name.StartsWith("FaceHist.m_keys@", StringComparison.Ordinal) && entries.Count > 0)
+                        entries[^1].Keys.Add(value.Integer);
+                    else if (name == "AddGeomToCombinationGStep.m_memberId") member = Referenced(value.Integer);
+                }
+                if (member is not int owner || !members.Contains(owner) || !added.Add(owner)) return null;
+                foreach (var (tag, keys) in entries)
+                    if (keys is not [5, >= 0 and < int.MaxValue and var memberTag, var place] || place != added.Count - 1
+                        || !faces.TryAdd(tag, new(owner, (int)memberTag)))
+                        return null;
+            }
+            return faces.Count == 0 ? null : faces;
+        }
+
         private static (Dictionary<int, int[]> Faces, Dictionary<int, int[]> Edges) History(Record record)
         {
             if (record.Slots.Where(i => record.SlotClass(i) == "ExtrusionGStep").ToArray() is not [var step])
@@ -763,9 +876,12 @@ internal static class FamilyRelationReader
         }
 
         /// <summary>What the sketch plane of a sketch follows; null when it follows nothing.</summary>
-        private FamilyReference? Host(Record sketch)
+        private FamilyReference? Host(Record sketch) =>
+            Follows(Own(Referenced(sketch.Integer("Sketch.m_sketchPlaneId")), "sketch plane of sketch " + sketch.Key));
+
+        /// <summary>What a sketch plane follows; null when it follows nothing.</summary>
+        private FamilyReference? Follows(Record plane)
         {
-            var plane = Own(Referenced(sketch.Integer("Sketch.m_sketchPlaneId")), "sketch plane of sketch " + sketch.Key);
             int reference = plane.Pointer("SketchPlane.m_oPlaneRef");
             switch (plane.SlotClass(reference))
             {

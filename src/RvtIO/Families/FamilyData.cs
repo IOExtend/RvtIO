@@ -19,15 +19,35 @@ internal sealed class FamilyData
     /// not read.</summary>
     internal FamilyRecords? Records { get; init; }
 
+    /// <summary>The families loaded into the family that its shown instances are of, with their documents; null when it has no
+    /// shown instance or one of those cannot be read (<see cref="NestedError"/> says why).</summary>
+    internal IReadOnlyList<NestedFamilyData>? Nested { get; init; }
+
+    /// <summary>Why <see cref="Nested"/> is null for a family with a shown instance.</summary>
+    internal string? NestedError { get; init; }
+
     /// <summary>What computing a type needs, made at the first one that is computed.</summary>
     internal FamilyPreparation? Prepared { get; set; }
 }
+
+/// <summary>A family loaded into the family: where its document is, what its records say and what its formulas and size tables
+/// give.</summary>
+internal sealed record NestedFamilyData(LoadedFamily Link, FamilyData Data, FamilyFormulas Formulas);
+
+/// <summary>What one placed instance of a loaded family needs to be computed: the model of the loaded family and the stored face
+/// each face of it is in the instance at the saved type, by the element of the loaded family and the face of its model.</summary>
+internal sealed record NestedPlacementState(NestedShape Shape,
+    IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> Stored);
 
 /// <summary>A model of a family whose saved state it reproduces, with the stored face each of its faces is and the elements
 /// of the saved type in document order; or why no type of the family is computed.</summary>
 internal sealed record FamilyPreparation(FamilyModel? Model,
     IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, IReadOnlyList<int> Elements,
-    RvtFamilyRefusal? Refusal);
+    RvtFamilyRefusal? Refusal)
+{
+    /// <summary>The placed instances of loaded families, by element of the instance.</summary>
+    public IReadOnlyDictionary<int, NestedPlacementState>? Nested { get; init; }
+}
 
 /// <summary>What the file records about one element, for the shape of the family at its saved type in a 3D view at the Fine
 /// detail level.</summary>

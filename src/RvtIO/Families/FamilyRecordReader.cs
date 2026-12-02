@@ -79,7 +79,85 @@ internal static class FamilyRecordReader
         var (types, typesError) = ReadTypes(root, ownerId, ids, currentCopies, block);
         var relations = types is { Types.Count: > 0 }
             ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
-        return new FamilyData { Elements = facts, Types = types, TypesError = typesError, Records = relations };
+        var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
+            ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
+        return new FamilyData
+        {
+            Elements = facts, Types = types, TypesError = typesError, Records = relations, Nested = nested, NestedError = nestedError,
+        };
+    }
+
+    /// <summary>The documents of the families that the shown instances of the family are of, read as families themselves; or why
+    /// one of them cannot be. A family loaded into a nested one is not read: it is refused when the nested one is computed.</summary>
+    private static (IReadOnlyList<NestedFamilyData>? Nested, string? Error) ReadNested(RootStorage root, RevitFileInfo info,
+        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations)
+    {
+        var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        var wanted = new SortedSet<long>();
+        foreach (var instance in relations.Instances!.Where(instance => instance.Shown))
+            foreach (int id in new[] { instance.SymbolId, instance.MasterSymbolId }.Distinct())
+            {
+                if (!symbols.TryGetValue(id, out var symbol)) return (null, $"symbol {id} of the instance {instance.Id} is not read");
+                wanted.Add(symbol.FamilyId);
+            }
+        var (loaded, error) = NestedFamilies.Read(root, currentCopies, ownerId);
+        if (error != null) return (null, "the families loaded into the family are not read: " + error);
+
+        var nested = new List<NestedFamilyData>();
+        foreach (long family in wanted)
+        {
+            var links = loaded.Where(link => link.HostFamilyId == family).ToList();
+            if (links.Count != 1) return (null, $"the family {family} has no document of its own in the file");
+            var link = links[0];
+            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block);
+            var (formulas, formulaError) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
+            if (formulas == null) return (null, $"the formulas of the family {family} are not read: {formulaError}");
+            nested.Add(new(link, data, formulas));
+        }
+        return (nested, null);
+    }
+
+    /// <summary>The record of a family walked, and the records of the parameter definitions of the document (null for an element
+    /// with copies that differ).</summary>
+    internal sealed record FamilyRecordWalk(WideBlockWalker Walker, WideBlockWalker.Walk Family, Dictionary<long, byte[]?> Bodies);
+
+    /// <summary>The record of the family <paramref name="ownerId"/> in the partitions of <paramref name="block"/>. Throws
+    /// <see cref="RvtWriteRefusedException"/> for a record that is not found, has copies that differ or is not read exactly.</summary>
+    internal static FamilyRecordWalk WalkFamilyRecord(RootStorage root, long ownerId,
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block, Func<SchemaClass, SchemaField, string?> captureKey)
+    {
+        if (TfSchemaReader.Read(root) is not { } schema)
+            throw ParameterWriter.Unverified("The family schema could not be read exactly.");
+        var formats = new FormatsSchema(schema);
+        if (PartitionFraming.TagsOf(formats) is not { } tags || ElemTableLayout.IdWidth(formats) is not int idWidth)
+            throw ParameterWriter.Unverified("The partition layout of the family could not be read.");
+        var walker = new WideBlockWalker(schema, captureKey, ["ForgeTypeId", "FormatOptions", "AUnits"]);
+        walker.UseEntitySchemas(EntitySchemaReader.Read(root, schema));
+
+        // The family record and the records of the parameter definitions; null for an element with copies that differ.
+        var bodies = new Dictionary<long, byte[]?>();
+        ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
+        {
+            if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
+            if (record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
+            long owner = (long)record.Owner;
+            int cls = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
+            // A shared parameter is defined once in the first block, for the family of the file and for every family loaded into it.
+            bool shared = block != 0 && record.Block == 0 && walker.IsA(cls, "ParamElemExternal");
+            if (record.Block != block && !shared) return;
+            if (owner != ownerId && !walker.IsA(cls, "ParamElem")) return;
+            byte[] data = record.Body.ToArray();
+            if (!bodies.TryAdd(owner, data) && bodies[owner] is { } first && !data.AsSpan().SequenceEqual(first))
+                bodies[owner] = null;
+        }, new ParameterWriter.Pending());
+
+        if (bodies.GetValueOrDefault(ownerId) is not { } body)
+            throw ParameterWriter.Unverified("The record of the family was not found or has copies that differ.");
+        int familyClass = BinaryPrimitives.ReadUInt16LittleEndian(body);
+        var family = walker.Run(body, 0, body.Length, familyClass);
+        if (walker.Class(familyClass)?.Name != "Family" || UserParameterWriter.Integer(family, "m_id") != ownerId)
+            throw ParameterWriter.Unverified("The record of the family could not be read exactly.");
+        return new(walker, family, bodies);
     }
 
     /// <summary>The types of the family <paramref name="ownerId"/> from its record, with their parameters. A family that stores
@@ -89,34 +167,7 @@ internal static class FamilyRecordReader
     {
         try
         {
-            if (TfSchemaReader.Read(root) is not { } schema)
-                throw ParameterWriter.Unverified("The family schema could not be read exactly.");
-            var formats = new FormatsSchema(schema);
-            if (PartitionFraming.TagsOf(formats) is not { } tags || ElemTableLayout.IdWidth(formats) is not int idWidth)
-                throw ParameterWriter.Unverified("The partition layout of the family could not be read.");
-            var walker = new WideBlockWalker(schema, StandaloneFamilyParameterWriter.CaptureKey, ["ForgeTypeId", "FormatOptions", "AUnits"]);
-            walker.UseEntitySchemas(EntitySchemaReader.Read(root, schema));
-
-            // The family record and the records of the parameter definitions; null for an element with copies that differ.
-            var bodies = new Dictionary<long, byte[]?>();
-            ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
-            {
-                if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
-                if (record.Block != block || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
-                long owner = (long)record.Owner;
-                int cls = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
-                if (owner != ownerId && !walker.IsA(cls, "ParamElem")) return;
-                byte[] data = record.Body.ToArray();
-                if (!bodies.TryAdd(owner, data) && bodies[owner] is { } first && !data.AsSpan().SequenceEqual(first))
-                    bodies[owner] = null;
-            }, new ParameterWriter.Pending());
-
-            if (bodies.GetValueOrDefault(ownerId) is not { } body)
-                throw ParameterWriter.Unverified("The record of the family was not found or has copies that differ.");
-            int familyClass = BinaryPrimitives.ReadUInt16LittleEndian(body);
-            var family = walker.Run(body, 0, body.Length, familyClass);
-            if (walker.Class(familyClass)?.Name != "Family" || UserParameterWriter.Integer(family, "m_id") != ownerId)
-                throw ParameterWriter.Unverified("The record of the family could not be read exactly.");
+            var (walker, family, bodies) = WalkFamilyRecord(root, ownerId, currentCopies, block, StandaloneFamilyParameterWriter.CaptureKey);
 
             var (stored, saved) = FamilyTypeTable.Read(walker, family);
             if (stored.Length == 0) return (null, null);
@@ -139,6 +190,10 @@ internal static class FamilyRecordReader
             return (null, ex.Message);
         }
     }
+
+    /// <summary>The kind of value a parameter of the document holds (none when its definition is not read exactly).</summary>
+    internal static StorageType StorageOf(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id) =>
+        Describe(walker, bodies, ids, id).Storage;
 
     /// <summary>What every type says alike about one parameter.</summary>
     private sealed record TypeParameter(int Key, Definition Definition, StorageType Storage, Parameter.Metadata? Units);

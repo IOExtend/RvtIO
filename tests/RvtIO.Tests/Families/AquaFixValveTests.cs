@@ -182,20 +182,23 @@ public class AquaFixValveTests
     // The stem and the rim: the file stores the rim as an octagon with its corners at ±90 degrees cut at y = ±96.02 mm (corners at
     // 96.085 mm and ±87.9, ±92.1 degrees), the height of the top side of Revit's own rim of 18 facets, and stores no corner at 90
     // degrees. Those corners are on the sides of the octagon the other corners of the circle define, to 1e-12 mm: the corners the
-    // file cut away are corners of that polygon all the same, and the valve, without its flanges, is computed.
+    // file cut away are corners of that polygon all the same, and the valve is computed with its four flanges.
     [SkippableFact]
-    public void TheValveWithoutItsFlangesIsComputedInTheTypeTheFileWasSavedAt()
+    public void TheValveIsComputedInTheTypeTheFileWasSavedAt()
     {
-        var computed = ElementMeshes.ComputeFamilyType(WithoutFlanges(), SavedType);
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+
+        var computed = ElementMeshes.ComputeFamilyType(document, SavedType);
 
         Assert.Null(computed.Refusal);
-        Assert.Equal([10164267, 10164308, 10164354], computed.Elements!.Select(element => element.ElementId).Order());
+        Assert.Equal([10164267, 10164284, 10164292, 10164298, 10164299, 10164308, 10164354],
+            computed.Elements!.Select(element => element.ElementId).Order());
     }
 
     [SkippableFact]
-    public void TheValveWithoutItsFlangesIsComputedInEveryType()
+    public void TheValveIsComputedInEveryType()
     {
-        var document = WithoutFlanges();
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true });
         var types = document.RawData.Family!.Types!.Types;
 
         var outcome = Enumerable.Range(0, types.Count).Select(index =>
@@ -207,15 +210,15 @@ public class AquaFixValveTests
         Assert.Equal([], outcome.Where(line => !line.EndsWith("computed")));
     }
 
-    // What the valve still holds that cannot be computed: the four flanges, each a family loaded into it and placed.
+    // The valve holds nothing that is shown and cannot be computed: its four flanges are families loaded into it and placed, and
+    // the symbol of the parking space is not shown in the Fine level.
     [SkippableFact]
-    public void OnlyTheFourNestedFlangesAreStillUnsupported()
+    public void NothingTheValveShowsIsLeftUnsupported()
     {
-        var unsupported = Records().UnsupportedContent.Distinct().Order().ToList();
+        var records = Records();
 
-        Assert.Equal(4, unsupported.Count);
-        Assert.All(unsupported, entry => Assert.StartsWith("FamilyInstance ", entry));
-        Assert.Equal([10164284, 10164292, 10164298, 10164299],
-            unsupported.Select(entry => int.Parse(entry["FamilyInstance ".Length..])).Order());
+        Assert.Empty(records.UnsupportedContent);
+        Assert.Equal([10164284, 10164292, 10164298, 10164299], records.Instances!.Where(instance => instance.Shown).Select(instance => instance.Id).Order());
+        Assert.Contains(records.Instances!, instance => instance.Id == 10164406 && !instance.Shown);
     }
 }

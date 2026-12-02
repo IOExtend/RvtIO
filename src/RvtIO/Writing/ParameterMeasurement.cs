@@ -80,6 +80,12 @@ internal static class ParameterMeasurement
         };
     }
 
+    /// <summary>How many internal units (feet, square feet, radians, ...) one of the unit <paramref name="unitTypeId"/> is, for a
+    /// unit of the table above; null for any other.</summary>
+    internal static double? InternalPerUnit(string unitTypeId) =>
+        UnitSchemaEvaluator.DisplayNameKey(unitTypeId) is { } key && key.StartsWith(UnitPrefix, StringComparison.Ordinal)
+            ? Units.FirstOrDefault(unit => unit.Forge == key[UnitPrefix.Length..])?.ToInternal : null;
+
     internal static double? Parse(UnitType spec, string input)
     {
         var text = input.AsSpan().Trim();

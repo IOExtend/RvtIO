@@ -9,7 +9,7 @@ internal readonly record struct FamilyTerm(int Variable, int Coefficient);
 /// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.
 /// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
 /// holds only what the others leave free. An offset relation places an end of an extrusion from its sketch plane: its
-/// parameter may be zero or below, where a labelled dimension has to be above zero.
+/// parameter may be zero or below, where a labelled dimension has to be above zero; so does an angle that its label holds.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
     int SourceElementId, bool IsWeak = false, bool IsOffset = false);
@@ -57,6 +57,15 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
 /// </summary>
 internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members);
 
+/// <summary>
+/// A family loaded into the family and placed in it. <c>Origin</c> holds the variables of the three coordinates of the point
+/// it stands at; <c>Basis</c> its stand, the images in the frame of the family of the three axes of its symbol, which no type
+/// changes. <c>SymbolId</c> is the symbol the instance is of and <c>MasterSymbolId</c> the one that holds what its
+/// parameters are associated with. The shape of the family includes the shape of the instance, placed.
+/// </summary>
+internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSymbolId, IReadOnlyList<int> Origin,
+    double[][] Basis, long? VisibilityParameterId);
+
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
     IReadOnlyList<FamilyExtrusion> Extrusions)
@@ -64,6 +73,8 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
 
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
+
+    public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
 }
 
 /// <summary>The value of every variable for one type, or why there is none.</summary>

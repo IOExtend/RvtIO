@@ -114,9 +114,10 @@ arcs whose ends lie on the axes through their centre, a whole number of quarter 
 and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
 its plane (each surface is cut into 18 facets; a revolution of an arc or a part of a turn is not computed),
 and of combinations of such forms (drawn as the faces of their members, whole; the trimmed faces the file stores for the joined
-shape are compared by their box only),
+shape are compared by their box only), and of instances of a family loaded into it (each solved from the document of the loaded
+family with the values its associations take from the type, and placed by the origin and basis of the instance),
 placed by reference planes, dimensions, radius and diameter dimensions, alignments and joined sketch lines the reader
-recognizes, with no cuts, no visible nested family and no formula on a parameter that moves the shape, and only when what
+recognizes, with no cuts, and no formula on a parameter that moves the shape, and only when what
 is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family
 is not a relation; a dimension to it that no parameter labels is ignored. The code of a refusal says what stands in the way:
 
