@@ -1095,10 +1095,8 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     public void SearchBetonString()
     {
         // both counts include id 172544, a load case by its header that Revit does not return as an element; a graphic
-        // style and a category element have no name of their own here and are in neither: four category elements carried
-        // the name "Бетонный блок" of a neighbour, and two elements the name "900 x 300 мм" that they took through a link to one;
-        // a material keeps its own name, which it used to lose to the name of the element that its type link guessed
-        // ("Бетон - Железобетон" was "Бетон", "Бревна диаметром - 300мм" was a name without 300)
+        // style and a category element have no name of their own here and are in neither, and a material keeps its own
+        // name instead of the name of the element that its type link guessed
         Assert.Equal(38, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
         Assert.Equal(48, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
         var material = _doc.GetElement(100935)!;
