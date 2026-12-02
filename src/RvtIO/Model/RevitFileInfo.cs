@@ -212,6 +212,8 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? PlanOpeningTags { get; set; }
         internal IReadOnlyDictionary<int, PlanOpeningTagStyle>? PlanOpeningTagStyles { get; set; }
         internal sealed record PlanOpeningTag(int ElementId, int SymbolId, double X, double Y);
+        internal IReadOnlyDictionary<int, List<PlanLightingTag>>? PlanLightingTags { get; set; }
+        internal sealed record PlanLightingTag(int ElementId, int SymbolId, double X, double Y);
         internal IReadOnlyDictionary<int, List<SitePlantingTag>>? SitePlantingTags { get; set; }
         internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? SitePropertyTags { get; set; }
         internal IReadOnlyDictionary<int, IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>?

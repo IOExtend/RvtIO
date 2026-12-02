@@ -1552,6 +1552,9 @@ public static partial class PlanPrinter
         double centerX = (content.MinX + content.MaxX) / 2, centerY = (content.MinY + content.MaxY) / 2;
 
         // A generated level has no owning view for its opening marks.
+        if (page != null && document != null && planViewId is int lightingView)
+            DrawPlanLightingTags(page, document, lightingView, ToX, ToY);
+
         if (canvas.CanDrawText && !(page != null && DrawPlanOpeningTags(page, document, planViewId, ToX, ToY)))
         {
             foreach (var tag in content.Tags)

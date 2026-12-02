@@ -13,6 +13,10 @@ public partial class RvtFileReader
         var tags = new Dictionary<int, List<RevitFileInfo.PlanRoomTag>>();
         var openings = new Dictionary<int, List<RevitFileInfo.PlanOpeningTag>>();
         var openingSymbols = new HashSet<int>();
+        var lightingTags = new Dictionary<int, List<RevitFileInfo.PlanLightingTag>>();
+        var lightingSymbols = new HashSet<int>();
+        var lightingTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_LightingFixtureTags)
+            .Select(e => e.Id).ToHashSet();
         var plantingTags = new Dictionary<int, List<RevitFileInfo.SitePlantingTag>>();
         var plantingSymbols = new HashSet<int>();
         var propertyTags = new Dictionary<int, List<RevitFileInfo.PlanOpeningTag>>();
@@ -91,6 +95,12 @@ public partial class RvtFileReader
                     openingTags.Add(new(target, tagSymbol, head.Value.X, head.Value.Y));
                     openingSymbols.Add(tagSymbol);
                 }
+                if (tagSymbol > 0 && leader == 0 && target > 0 && lightingTagIds.Contains((int)id))
+                {
+                    if (!lightingTags.TryGetValue(view, out var typeTags)) lightingTags.Add(view, typeTags = []);
+                    typeTags.Add(new(target, tagSymbol, head.Value.X, head.Value.Y));
+                    lightingSymbols.Add(tagSymbol);
+                }
                 if (tagSymbol > 0 && leader == 0 && propertyTargets.Contains(target)
                     && fields.GetValueOrDefault("527:m_tagRelOffsetCondition", -1) == 2
                     && fields.GetValueOrDefault("527:m_isRelPosValid", -1) == 1)
@@ -143,11 +153,12 @@ public partial class RvtFileReader
             && state.TitleBlockLabels.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Labels.Count: 0 })
             .ToList();
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
-            && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0)
+            && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0
+            && lightingSymbols.Count == 0)
             return;
 
         var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
-            .Union(outlineInstances.Select(e => e.TypeId));
+            .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols);
         var contentKeys = new Dictionary<int, string>();
         foreach (int symbol in annotationSymbols)
         {
@@ -194,6 +205,15 @@ public partial class RvtFileReader
                     titleStyles[symbol] = new(styled, graphics.Lines, graphics.Arcs);
                 continue;
             }
+            if (lightingSymbols.Contains(symbol))
+            {
+                // The label can be read independently of the type-dependent box outline.
+                if (graphics is { HasFill: false }
+                    && styled is [{ FontPoints: > 0 } entry]
+                    && entry.Label.ParamId == (int)BuiltInParameter.ALL_MODEL_TYPE_MARK)
+                    openingStyles[symbol] = new(entry.Label, entry.FontPoints, [], []);
+                continue;
+            }
             if (openingSymbols.Contains(symbol))
             {
                 bool hasFrame = graphics is { Lines.Count: 4, Arcs.Count: 0 } && plantingSymbols.Contains(symbol)
@@ -228,6 +248,7 @@ public partial class RvtFileReader
         info.GraphicalColumnTagStyles = columnStyles;
         info.PlanRoomTagStyles = styles;
         info.PlanOpeningTags = openings;
+        info.PlanLightingTags = lightingTags;
         info.SitePlantingTags = plantingTags;
         info.SitePropertyTags = propertyTags;
         info.SitePropertyTagStyles = propertyStyles;

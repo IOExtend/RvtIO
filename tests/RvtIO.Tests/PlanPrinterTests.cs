@@ -1423,6 +1423,33 @@ public class PlanPrinterTests
         Assert.Single(plan.FurnitureFillRings!);
     }
 
+    [SkippableTheory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void DrawPlanLightingTags_UsesTheVisibleFixturesTypeMark(bool hidden, bool printed)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        const int view = 10, fixtureId = 20, fixtureType = 30, symbol = 40;
+        var fixture = new Element { Id = fixtureId, CategoryId = (int)BuiltInCategory.OST_LightingFixtures, TypeId = fixtureType };
+        var type = new Element { Id = fixtureType };
+        Add(fixture, BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType.String, "X");
+        Add(type, BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType.String, "Q");
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0,
+            (int)BuiltInParameter.ALL_MODEL_TYPE_MARK, "", "");
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [fixture, type],
+            PlanLightingTags = new Dictionary<int, List<RevitFileInfo.PlanLightingTag>> { [view] = [new(fixtureId, symbol, 1, 1)] },
+            PlanOpeningTagStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle> { [symbol] = new(label, 10, [], []) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hidden ? [fixtureId] : [] },
+        });
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawPlanLightingTags(page, document, view, x => x / 100, y => y / 100);
+
+        Assert.Equal(printed, page.Content.Contains($"<{font.GlyphOf('Q'):X4}> Tj", StringComparison.Ordinal));
+        Assert.DoesNotContain($"<{font.GlyphOf('X'):X4}> Tj", page.Content);
+    }
+
     [Theory]
     [InlineData(8, 2, 500, false, true)]
     [InlineData(1, 2, 500, false, false)]
