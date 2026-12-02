@@ -237,6 +237,41 @@ public class ElevationPrinterTests
         };
     }
 
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DrawSectionDimensions_UsesProjectedWitnessesAndSavedEqualityText(bool hidden)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        var view = SectionView(900, [4, 0, 0]);
+        view.ViewAnnotationCropActive = false;
+        var dimension = new RevitFileInfo.PlanDimension(901, 902, [4, 20, 30], [0, 0.6, 0.8],
+            [[4, 19.2, 30.6], [4, 25.2, 38.6], [4, 31.2, 46.6]], [10, 10]) { EqualityText = "SAME" };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            PlanDimensions = new Dictionary<int, List<RevitFileInfo.PlanDimension>> { [view.Id] = [dimension] },
+            PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
+                { [902] = new(0.01, 60, 61, 0, 0.001, 0, 0.001, 0.002) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = hidden ? [901] : [] },
+        });
+        var crop = new ViewCropFrame(4, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], 0, 0, 100, 100, true);
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawSectionDimensions(page, document, view, crop, FeetToMillimetres, 0, 0, 0, 0);
+
+        if (hidden)
+        {
+            Assert.Empty(page.Content);
+            return;
+        }
+        var expected = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+        expected.DrawLine(20, 30, 32, 46, 0.1);
+        Assert.StartsWith(expected.Content, page.Content);
+        var glyphs = string.Concat("SAME".Select(character => font.GlyphOf(character).ToString("X4")));
+        Assert.Equal(2, page.Content.Split($"<{glyphs}> Tj").Length - 1);
+    }
+
     [Theory]
     [InlineData(true, true, true, true)]
     [InlineData(false, true, false, true)]

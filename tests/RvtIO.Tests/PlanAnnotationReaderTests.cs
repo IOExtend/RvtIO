@@ -158,6 +158,32 @@ public class PlanAnnotationReaderTests
         Assert.True(info.PlanDimensionStyles![(int)DimensionStyle].CurvedLeaderForMovedText);
     }
 
+    [Theory]
+    [InlineData(136, "SAME", 0, true)]
+    [InlineData(140, "SAME", 0, true)]
+    [InlineData(140, "", 0, false)]
+    [InlineData(140, "SAME", 1, false)]
+    [InlineData(12, "SAME", 0, false)]
+    public void Dimension_ReadsTheChosenEqualityTextWithAlternateUnits(
+        int flags, string text, int witnessDisplay, bool read)
+    {
+        var state = Dimensions();
+        Item(state, Dimension).DimensionReferences = [[0, 0, 0], [1, 0, 0], [2, 0, 0]];
+        Item(state, Dimension).DimensionValues = [1, 1];
+        Int(state, Dimension, "160:m_flags", flags);
+        Int(state, DimensionStyle, "174:m_alternateUnits", 2);
+        Int(state, DimensionStyle, "174:m_equalityWitnessDisplay", witnessDisplay);
+        Text(state, DimensionStyle, "174:m_equalityText", text);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        if (read)
+            Assert.Equal(text, Assert.Single(info.PlanDimensions![(int)View]).EqualityText);
+        else
+            Assert.Empty(info.PlanDimensions!);
+    }
+
     [Fact]
     public void Dimensions_ShareOneStyleAndKeepTheirViews()
     {

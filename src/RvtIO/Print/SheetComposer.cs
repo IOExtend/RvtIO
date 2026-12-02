@@ -659,6 +659,8 @@ public static partial class SheetComposer
                             scale, cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
                         ElevationPrinter.DrawStructuralSectionTags(page2, document, viewElement, crop,
                             scale, cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
+                        PlanPrinter.DrawSectionDimensions(page2, document, viewElement, crop,
+                            scale, cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
                     }
                     if (direction == "section" && viewElement != null)
                         DetailAnnotations.DrawCallouts(page2, document, viewElement, crop, scale,

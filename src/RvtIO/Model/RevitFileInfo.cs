@@ -193,6 +193,7 @@ namespace RvtIO.Model
             internal IReadOnlyDictionary<int, PlanDimensionLabel>? Labels { get; init; }
             internal IReadOnlyDictionary<int, double>? WitnessGaps { get; init; }
             internal bool LeaderEnabled { get; init; }
+            internal string? EqualityText { get; init; }
         }
         internal readonly record struct PlanDimensionLabel(double Along, double Across, string? Below);
         internal IReadOnlyDictionary<int, PlanDimensionStyle>? PlanDimensionStyles { get; set; }

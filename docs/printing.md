@@ -389,6 +389,10 @@ face selected by the dominant view direction from that center to the elbow. The 
 labels that cross its boundary. Straight horizontal leaders and type-dependent family outlines require
 separate support.
 
+Cropped sections and elevations project supported linear dimensions onto the saved view axes.
+Continuous chains set to Equality Text repeat the style's saved label on each segment and keep
+the saved witness and tick geometry. Equality formulas and alternate numeric units remain unsupported.
+
 Wireframe and Consistent Colors sections print saved solid foreground patterns for structural framing
 and columns. Projected faces follow the view's surface-pattern setting and use the material's surface
 pattern color. Closed cuts of single-material members use the separate cut pattern color. Per-view

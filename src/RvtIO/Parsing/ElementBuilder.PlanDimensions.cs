@@ -8,6 +8,7 @@ internal static partial class ElementBuilder
 {
     internal static void ReadPlanDimensions(RevitFileInfo info, ParsingState state)
     {
+        const int equalityTextFlag = 0x80;
         var byView = new Dictionary<int, List<RevitFileInfo.PlanDimension>>();
         var styles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>();
         foreach (var (id, saved) in state.NativeParams)
@@ -17,7 +18,6 @@ internal static partial class ElementBuilder
                 || saved.Fields.GetValueOrDefault("m_id") != (int)id
                 || saved.Fields.GetValueOrDefault("m_ownerDBViewId") is not > 0
                 || saved.Fields.GetValueOrDefault("m_styleSymbolId") is not > 0
-                || saved.Fields.GetValueOrDefault("160:m_flags") is not (8 or 12)
                 || saved.Fields.GetValueOrDefault("160:m_useEqualityFormula") != 0
                 || saved.Fields.GetValueOrDefault("160:m_showLabelGP") != 0
                 || saved.Fields.GetValueOrDefault("159:m_multiReferenceAnnotationId") > 0
@@ -25,10 +25,21 @@ internal static partial class ElementBuilder
                 || values.Count != references.Count - 1 || values.Any(value => !(value > 0 && double.IsFinite(value)))
                 || !line.Origin.All(value => Math.Abs(value) < 1_000_000) || !line.Direction.All(double.IsFinite)
                 || references.Any(point => point.Any(value => !(Math.Abs(value) < 1_000_000)))) continue;
+            int flags = saved.Fields.GetValueOrDefault("160:m_flags");
+            if ((flags & ~equalityTextFlag) is not (8 or 12)) continue;
             int view = saved.Fields["m_ownerDBViewId"], style = saved.Fields["m_styleSymbolId"];
+            if (!state.NativeParams.TryGetValue((uint)style, out var nativeStyle)) continue;
+            string? equalityText = null;
+            if ((flags & equalityTextFlag) != 0)
+            {
+                equalityText = nativeStyle.StringFields.GetValueOrDefault("174:m_equalityText");
+                if (references.Count < 3 || string.IsNullOrWhiteSpace(equalityText) || equalityText.Contains('\n') || equalityText.Contains('\r')
+                    || nativeStyle.Fields.GetValueOrDefault("174:m_equalityWitnessDisplay", -1) != 0) continue;
+            }
+            else if (nativeStyle.Fields.GetValueOrDefault("174:m_alternateUnits", -1) != 0) continue;
             if (!styles.ContainsKey(style))
             {
-                var decoded = ReadStyle(style);
+                var decoded = ReadStyle(nativeStyle);
                 if (decoded == null) continue;
                 styles.Add(style, decoded);
             }
@@ -38,15 +49,15 @@ internal static partial class ElementBuilder
             {
                 Labels = saved.DimensionLabels,
                 WitnessGaps = saved.DimensionWitnessGaps,
-                LeaderEnabled = (saved.Fields["160:m_flags"] & 4) != 0,
+                LeaderEnabled = (flags & 4) != 0,
+                EqualityText = equalityText,
             });
         }
         info.PlanDimensions = byView;
         info.PlanDimensionStyles = styles;
 
-        RevitFileInfo.PlanDimensionStyle? ReadStyle(int id)
+        RevitFileInfo.PlanDimensionStyle? ReadStyle(TfBlockDeserializer.NativeParams style)
         {
-            if (!state.NativeParams.TryGetValue((uint)id, out var style)) return null;
             var fields = style.Fields;
             int fontId = fields.GetValueOrDefault("625:m_fontId");
             int tickId = fields.GetValueOrDefault("174:m_arrowHeadStyleId");
@@ -57,7 +68,6 @@ internal static partial class ElementBuilder
                 || fields.GetValueOrDefault("174:m_linearDimType") != 1
                 || fields.GetValueOrDefault("174:m_textAlignment") != 1
                 || fields.GetValueOrDefault("174:m_textLoc", -1) != 0
-                || fields.GetValueOrDefault("174:m_alternateUnits", -1) != 0
                 || fields.GetValueOrDefault("174:m_dimWitnCntrlExtBelow", -1) != 0
                 || fields.GetValueOrDefault("174:linearFormatUsesDefault") != 1
                 || !string.IsNullOrEmpty(style.StringFields.GetValueOrDefault("174:m_prefix"))

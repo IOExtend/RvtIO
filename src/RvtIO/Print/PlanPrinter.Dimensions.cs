@@ -24,28 +24,44 @@ public static partial class PlanPrinter
     }
 
     internal static List<PrintedDimension> CollectPlanDimensions(RvtDocument document, int viewId, ViewCropFrame crop)
+        => crop.Right is [1, 0, 0] && crop.Up is [0, 1, 0] ? CollectDimensions(document, viewId) : [];
+
+    private static List<PrintedDimension> CollectDimensions(RvtDocument document, int viewId, ViewCropFrame? projection = null)
     {
         var data = document.RawData;
-        if (crop.Right is not [1, 0, 0] || crop.Up is not [0, 1, 0]
-            || PlanDimensionCategoryHidden(data, viewId)
+        if (PlanDimensionCategoryHidden(data, viewId)
             || data.PlanDimensions?.GetValueOrDefault(viewId) is not { Count: > 0 } dimensions
-            || data.PlanDimensionStyles == null || data.SerializedFormatSettings is not { } formatting)
+            || data.PlanDimensionStyles == null)
             return [];
         var result = new List<PrintedDimension>(dimensions.Count);
-        foreach (var dimension in dimensions)
+        foreach (var saved in dimensions)
         {
-            var d = dimension.Direction;
+            var d = projection == null ? saved.Direction : Project(saved.Direction, projection);
             if (Math.Abs(d[2]) > 1e-8 || Math.Abs(d[0] * d[0] + d[1] * d[1] - 1) > 1e-8
-                || ViewPhaseVisibility.Hides(data, viewId, dimension.ElementId)
-                || !data.PlanDimensionStyles.TryGetValue(dimension.StyleId, out var style))
+                || ViewPhaseVisibility.Hides(data, viewId, saved.ElementId)
+                || !data.PlanDimensionStyles.TryGetValue(saved.StyleId, out var style))
                 continue;
-            var labels = dimension.Values.Select(value =>
-                CompactValueFormatter.Format(value, ProjectLengthUnits.LengthSpecName, formatting)).ToArray();
+            string?[] labels;
+            if (saved.EqualityText is { } equal)
+                labels = Enumerable.Repeat(equal, saved.Values.Count).ToArray();
+            else if (data.SerializedFormatSettings is { } formatting)
+                labels = saved.Values.Select(value =>
+                    CompactValueFormatter.Format(value, ProjectLengthUnits.LengthSpecName, formatting)).ToArray();
+            else continue;
             if (labels.Any(string.IsNullOrEmpty)) continue;
+            var dimension = projection == null ? saved : saved with
+            {
+                Direction = d, Origin = Project(saved.Origin, projection),
+                References = saved.References.Select(point => Project(point, projection)).ToArray(),
+            };
             result.Add(new(dimension, style, labels.Select(label => label!).ToArray(),
                 PlanAnnotationWidth(document, style.LineCategory, 0.1), PlanAnnotationWidth(document, style.TickCategory, 0.5)));
         }
         return result;
+
+        static double[] Project(double[] value, ViewCropFrame frame) =>
+            [Dot(value, frame.Right), Dot(value, frame.Up), Dot(value, frame.Look)];
+        static double Dot(double[] value, double[] axis) => value[0] * axis[0] + value[1] * axis[1] + value[2] * axis[2];
     }
 
     internal static double PlanAnnotationWidth(RvtDocument document, int category, double fallback)
@@ -59,10 +75,25 @@ public static partial class PlanPrinter
 
     internal static void DrawPlanDimensions(PdfPage page, List<PrintedDimension> dimensions, PlanContent content,
         double scale, double originX, double originY)
+        => DrawDimensions(page, dimensions, content.MinX, content.MinY, scale, originX, originY);
+
+    internal static void DrawSectionDimensions(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
+        double scale, double originX, double originY, double minX, double minY)
+    {
+        var dimensions = CollectDimensions(document, view.Id, crop);
+        if (dimensions.Count == 0) return;
+        bool clip = SheetComposer.BeginViewportAnnotationClip(page, view, crop,
+            x => originX + (x - minX) / scale, y => originY + (y - minY) / scale);
+        DrawDimensions(page, dimensions, minX, minY, scale, originX, originY);
+        if (clip) page.EndClip();
+    }
+
+    private static void DrawDimensions(PdfPage page, List<PrintedDimension> dimensions, double minX, double minY,
+        double scale, double originX, double originY)
     {
         double modelToPaper = FeetToMillimetres / scale;
-        double X(double feet) => feet * modelToPaper - content.MinX / scale + originX;
-        double Y(double feet) => feet * modelToPaper - content.MinY / scale + originY;
+        double X(double feet) => feet * modelToPaper - minX / scale + originX;
+        double Y(double feet) => feet * modelToPaper - minY / scale + originY;
         foreach (var printed in dimensions)
         {
             var (dimension, style, labels, lineWidth, tickWidth) = printed;
@@ -91,6 +122,9 @@ public static partial class PlanPrinter
             if (page.Owner.Font is not { } font) continue;
             double inkHeight = style.TextHeightFeet * FeetToMillimetres;
             double textHeight = inkHeight / (font.CapHeight > 0 ? (double)font.CapHeight / font.UnitsPerEm : 0.7);
+            if (dimension.EqualityText != null && font.CapHeight > 0
+                && SheetComposer.SymbolLabelTextSize(font, inkHeight, style.TextHeightFeet) is > 0 and double roundedSize)
+                textHeight = roundedSize;
             double textGap = style.TextGapFeet * FeetToMillimetres - textHeight * font.Descent / font.UnitsPerEm;
             double rotation = Math.Atan2(dy, dx) * 180 / Math.PI;
             double textSide = 1;
