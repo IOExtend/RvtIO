@@ -1450,6 +1450,68 @@ public class ElevationPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(8, true)]
+    [InlineData(8.5, false)]
+    public void Collect_ProjectsBothEdgesOfTheNestedRoundBaluster(double depth, bool continuousTube)
+    {
+        const int category = (int)BuiltInCategory.OST_StairsRailing;
+        const double center = 3, radius = 0.25;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var rail = QuadWall(901, [[8, 0, 1], [8, 6, 1], [8, 6, 1.25], [8, 0, 1.25]], [1, 0, 0], category);
+        rail.SerializedBaseRailingSymbolId = 902;
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var body = rail.Geometry!;
+        body.Instances = [new GeoInstance { SymbolId = 902, Transform = identity }];
+        body.MeshNodes =
+        [
+            new GeometryNode(1, 0, [Half(19, 0), Half(20, Math.PI)], 4,
+                [1, 0, 0, 0, 1, 0, 0, 0, 1, depth, center, 0]),
+        ];
+        for (int i = 0; i < 8; i++)
+        {
+            double angle = Math.PI * (i + 0.5) / 4;
+            body.Faces.Add(new GeoFace
+            {
+                OuterVertices = [Point(i, 0), Point(i + 1, 0), Point(i + 1, 3), Point(i, 3)],
+                Normal = [Math.Cos(angle), Math.Sin(angle), 0], GeometryNode = 1, MeshMarker = i < 4 ? 19u : 20u,
+            });
+        }
+        var symbol = new Element
+        {
+            Id = 902, NativeRecordClass = 492, SerializedOwningElementId = rail.Id,
+            CategoryId = (int)BuiltInCategory.OST_StairsRailingBaluster,
+            Geometry = new GeometryData { Faces = [.. body.Faces] },
+        };
+
+        var content = ElevationPrinter.Collect(Document(view, rail, symbol), "section", planeView: view)!;
+
+        double[] sides = content.Edges
+            .Where(edge => edge.CategoryId == category && Math.Abs(edge.X1 - edge.X2) < 1e-6
+                && Math.Abs(edge.Y1 - edge.Y2) > 2.5 * FeetToMillimetres)
+            .Select(edge => Math.Round(edge.X1 / FeetToMillimetres, 6)).Order().ToArray();
+        Assert.Equal(new[] { center - radius, center + radius }, sides);
+        var spans = content.Edges.Where(edge => edge.CategoryId == category
+                && Math.Abs(edge.Y1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y1 - edge.Y2) < 1e-6)
+            .Select(edge => (Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 6),
+                Math.Round(Math.Max(edge.X1, edge.X2) / FeetToMillimetres, 6))).Order().ToArray();
+        Assert.Equal(continuousTube ? [(0d, 6d)] : [(0d, center - radius), (center + radius, 6d)], spans);
+
+        double[] Point(int index, double z) =>
+            [depth + radius * Math.Cos(Math.PI * index / 4), center + radius * Math.Sin(Math.PI * index / 4), z];
+
+        static BrFace Half(int marker, double phase) => new()
+        {
+            Marker = marker, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+            Cylinder = new CylinderSurface
+            {
+                Radius = radius, Origin = [0, 0, 0], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = radius,
+                AngleLo = phase, AngleHi = phase + Math.PI, HeightLo = 0, HeightHi = 3, Outer = true,
+            },
+        };
+    }
+
     [Fact]
     public void Collect_KeepsOneOfTwoCoincidentRailingBars()
     {

@@ -534,6 +534,12 @@ public static partial class ElevationPrinter
             if (element.CategoryId == (int)BuiltInCategory.OST_Viewports
                 || electricalPipes?.ReplacedBodies.Contains(element.Id) == true
                 || electricalDucts?.ReplacedBodies.Contains(element.Id) == true) continue;
+            // The section projects the generated railing symbol through its saved occurrence.
+            if (cut && element.NativeRecordClass == 492 && element.SerializedOwningElementId is > 0 and int railingId
+                && document.GetElement(railingId) is { SerializedBaseRailingSymbolId: int symbolId,
+                    Geometry: { Faces.Count: > 0, UnresolvedSymbol: false, Instances: [{ SymbolId: var placedId }] } railing }
+                && symbolId == element.Id && placedId == symbolId && railing.Faces.Count == element.Geometry?.Faces.Count)
+                continue;
             if (element.IsDiscovered && element.CategoryId is (int)BuiltInCategory.OST_Materials
                 or (int)BuiltInCategory.OST_Constraints or (int)BuiltInCategory.OST_CLines
                 or (int)BuiltInCategory.OST_LightingFixtureSource) continue;

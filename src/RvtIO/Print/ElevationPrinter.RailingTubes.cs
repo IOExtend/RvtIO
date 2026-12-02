@@ -83,23 +83,67 @@ public static partial class ElevationPrinter
                     continue;
                 }
 
-                var points = patches.SelectMany(patch =>
-                    ClipBehind(patch.OuterVertices!.Select(point =>
-                        point.Select(value => value * FeetToMillimetres).ToArray()).ToList(), origin, view));
-                var hull = ProjectedRailHull(points, horizontal, vertical, view);
-                if (hull.Count < 3) continue;
-                replaced.UnionWith(patches);
-                yield return (new GeoFace
-                {
-                    OuterVertices = hull.Select(point => point.Select(value => value / FeetToMillimetres).ToArray()).ToList(),
-                    Normal = view,
-                }, true);
+                if (ProjectTube(patches) is { } tube)
+                    yield return (tube, true);
             }
+            if (renderTubes)
+                foreach (var post in NestedRoundBalusterFaces(geometry))
+                    if (!replaced.Overlaps(post) && ProjectTube(post) is { } tube)
+                        yield return (tube, true);
         }
         foreach (var face in geometry.Faces)
             if (!replaced.Contains(face)) yield return (face, false);
 
+        GeoFace? ProjectTube(List<GeoFace> patches)
+        {
+            var points = patches.SelectMany(patch =>
+                ClipBehind(patch.OuterVertices!.Select(point =>
+                    point.Select(value => value * FeetToMillimetres).ToArray()).ToList(), origin, view));
+            var hull = ProjectedRailHull(points, horizontal, vertical, view);
+            if (hull.Count < 3) return null;
+            replaced.UnionWith(patches);
+            return new GeoFace
+            {
+                OuterVertices = hull.Select(point => point.Select(value => value / FeetToMillimetres).ToArray()).ToList(),
+                Normal = view,
+            };
+        }
+
         static (double X, double Y, double Z) Key(double[] point) => (point[0], point[1], point[2]);
+    }
+
+    private static IEnumerable<List<GeoFace>> NestedRoundBalusterFaces(GeometryData geometry)
+    {
+        if (geometry.MeshNodes is not { Count: > 0 } nodes) yield break;
+        // Nested baluster meshes retain their cylinder definitions in the family frame.
+        var placed = geometry.Faces.Where(face => !face.PlaneSurface && face.MeshMarker != 0
+            && face.OuterVertices is { Count: >= 3 }).ToLookup(face => face.GeometryNode);
+        foreach (var node in nodes)
+        {
+            if (node.Placement is not { Length: 12 } placement || !ElementBuilder.IsRigidPlacement(placement)
+                || Math.Abs(Math.Abs(placement[8]) - 1) >= 1e-9
+                || node.Faces.Where(face => face.Cylinder is not null).ToArray() is not [var first, var second])
+                continue;
+            var a = first.Cylinder!;
+            var b = second.Cylinder!;
+            if (!a.Outer || !b.Outer || a.ConeHalfAngle != 0 || b.ConeHalfAngle != 0
+                || !(a.Radius is > 0 and < double.PositiveInfinity) || !(Math.Abs(a.Radius - b.Radius) < 1e-9)
+                || !(Math.Abs(Math.Abs(a.Axis[2]) - 1) < 1e-9) || !(Math.Abs(a.Axis[2] - b.Axis[2]) < 1e-9)
+                || !a.Origin.Zip(b.Origin).All(pair => Math.Abs(pair.First - pair.Second) < 1e-9)
+                || !a.Ref.Zip(b.Ref).All(pair => Math.Abs(pair.First - pair.Second) < 1e-9)
+                || !(a.HeightHi > a.HeightLo)
+                || !(Math.Abs(a.HeightLo - b.HeightLo) < 1e-9 && Math.Abs(a.HeightHi - b.HeightHi) < 1e-9)
+                || !(Math.Abs(a.AngleHi - a.AngleLo - Math.PI) < 1e-9
+                    && Math.Abs(b.AngleHi - b.AngleLo - Math.PI) < 1e-9
+                    && Math.Abs(Math.Cos(a.AngleLo - b.AngleLo) + 1) < 1e-9))
+                continue;
+
+            var post = placed[node.Node].Where(face => face.MeshMarker == (uint)first.Marker
+                || face.MeshMarker == (uint)second.Marker).ToList();
+            if (post.Any(face => face.MeshMarker == (uint)first.Marker)
+                && post.Any(face => face.MeshMarker == (uint)second.Marker))
+                yield return post;
+        }
     }
 
     private static IEnumerable<(GeoFace Shaft, GeoFace[] Facets)> ProjectRoundShafts(RvtDocument document,

@@ -776,6 +776,9 @@ and the frame openings, so glazed arrays can show the geometry behind the cover.
 The elevation uses the equipment material's authored shading colour when the RVT selects it instead of
 the appearance asset. Transparent covers keep their edges without an opaque face fill.
 Sections draw the silhouettes of supported round railing tubes from their placed cylindrical faces.
+Nested round balusters use the paired cylinder surfaces of their placed mesh nodes. At a joint in the
+same plane, the projected silhouettes meet without gaps. A baluster nearer the viewer still masks
+the part of a tube it covers. The railing occurrence projects its linked generated symbol once.
 The tube profiles share the section cut, view crop and hidden-line pass used by the rest of the model.
 In patterned overview elevations, verified horizontal and inclined tubes no wider than the projection pen print once along
 their placed analytic axis. The view plane, nearer model faces and foreground terrain determine visibility.
