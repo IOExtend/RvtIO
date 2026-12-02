@@ -157,8 +157,10 @@ riser height and the view cut elevation to place the diagonal break. The lower p
 part below the break solid and applies the saved above-cut outline style to the remaining
 risers and boundaries. The view's category visibility applies to each group.
 The legacy stair's own flags control the arrow and text independently. An enabled rise label
-with its original placement prints at paper size over the first riser. The up arrow uses the
-saved straight first run when its tread count, length and pitch agree with the cached risers.
+with its original placement prints at paper size over the first riser. A straight sketch run
+supplies the up arrow's axis and tread spacing. On the first flight the tip ends on the last
+whole tread position at least half a tread short of the diagonal. A matching returning flight
+above the break prints the full authored axis.
 
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space

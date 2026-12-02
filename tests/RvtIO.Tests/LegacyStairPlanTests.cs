@@ -34,8 +34,9 @@ public class LegacyStairPlanTests
         Assert.Equal(10, pair.Value.Root.BaseLevelId);
         Assert.Equal(11, pair.Value.Root.TopLevelId);
         Assert.Equal(0.5, pair.Value.Root.RiserHeight);
+        Assert.Equal(70, pair.Value.Root.SketchId);
         Assert.Equal(1.5, pair.Value.Symbol.FirstRiserElevation);
-        Assert.Equal(new TfBlockDeserializer.LegacyStairAnnotation(true, "RISE", 1.0, 10.0, 11), pair.Value.Root.Up);
+        Assert.Equal(new TfBlockDeserializer.LegacyStairAnnotation(true, "RISE", 1.0, 10.0, 11, 100), pair.Value.Root.Up);
         Assert.Equal(new TfBlockDeserializer.StairPlanLine[]
         {
             new(0, 0, 2, 0, 0),
@@ -170,6 +171,53 @@ public class LegacyStairPlanTests
         Assert.Equal(hideArrow ? arrows.Length : -arrows.Length, delta);
     }
 
+    [Theory]
+    [InlineData(1.25, false, 70, 4.4)]
+    [InlineData(3.25, false, 70, 5.5)]
+    [InlineData(7.0, true, 70, 5.0)]
+    [InlineData(1.25, false, 71, null)]
+    public void LowerPlanUsesTheOwnedSketchAxisAndItsOwnPitch(double axisX, bool returning, int axisOwner, double? tipY)
+    {
+        const int levelId = 10, stairId = 42, viewId = 30, sketchId = 70, axisId = 100;
+        var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0.0));
+        double startY = returning ? 10 : 0, endY = returning ? 5 : 10;
+        double pitch = returning ? 1.25 : 1.1;
+        var axis = new Element
+        {
+            Id = axisId,
+            CategoryId = (int)BuiltInCategory.OST_StairsSketchRunLines,
+            SerializedOwningElementId = axisOwner,
+            Location = new LocationCurve { StartPoint = [axisX, startY, 0], EndPoint = [axisX, endY, 0] },
+        };
+        var risers = Enumerable.Range(0, 11).Select(y => new TfBlockDeserializer.StairPlanLine(0, y, 4, y, 0))
+            .Concat([new(10, 10, 6, 10, 0), new(10, 8.75, 6, 8.75, 0), new(10, 7.5, 6, 7.5, 0)]).ToArray();
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [level, new Element { Id = viewId }, axis,
+                new Element { Id = stairId, CategoryId = (int)BuiltInCategory.OST_Stairs }],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 12, 0], [levelId, levelId, levelId]) },
+            LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
+            {
+                [stairId] = new(new(levelId, 11, 43, 0.5,
+                    new(true, null, pitch, Math.Abs(endY - startY), returning ? 2 : 11, axisId), sketchId),
+                    new(stairId, risers, [new(0, 0, 0, 10, 0), new(4, 0, 4, 10, 0)], 1.5)),
+            },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var arrows = content.LegacyStairLines!.Where(stroke => stroke.CategoryId == (int)BuiltInCategory.OST_StairsUpArrows).ToArray();
+        if (tipY is double tip)
+        {
+            Assert.Equal(3, arrows.Length);
+            Assert.Equal((axisX * 304.8, startY * 304.8), arrows[0].From);
+            Assert.Equal(axisX * 304.8, arrows[0].To.X, 7);
+            Assert.Equal(tip * 304.8, arrows[0].To.Y, 7);
+        }
+        else Assert.Empty(arrows);
+    }
+
     private static byte[] Frame(ushort cls, int id, int owner, bool validLines, int arrow = 1, int label = 1, bool moved = false)
     {
         using var stream = new MemoryStream();
@@ -187,6 +235,7 @@ public class LegacyStairPlanTests
                 case "m_docAccess": writer.Write(1u); break;
                 case "m_bottomId": writer.Write(10); break;
                 case "m_topId": writer.Write(11); break;
+                case "m_sketchId": writer.Write(70); break;
                 case "m_riserHeight": writer.Write(0.5); break;
                 case "m_upOffset":
                     writer.Write(moved ? 0.25 : 0.0);

@@ -32,7 +32,7 @@ public static partial class PlanPrinter
                 foreach (var line in plan.Symbol.Risers.Concat(plan.Symbol.Boundaries))
                     (lines ??= []).Add(LegacyStroke((line.X1, line.Y1), (line.X2, line.Y2), LegacyStairCategory));
             else if (plan.Root.BaseLevelId == levelId && cutHeight is double cut
-                && LegacyStairAscent(plan, cut, out var label) is { } ascent)
+                && LegacyStairAscent(document, plan, cut, out var label) is { } ascent)
             {
                 (lines ??= []).AddRange(ascent);
                 if (label is { } up) (labels ??= []).Add(up);
@@ -41,7 +41,7 @@ public static partial class PlanPrinter
         return lines;
     }
 
-    private static List<LegacyStairStroke>? LegacyStairAscent(RevitFileInfo.LegacyStairPlan plan, double cut,
+    private static List<LegacyStairStroke>? LegacyStairAscent(RvtDocument document, RevitFileInfo.LegacyStairPlan plan, double cut,
         out LegacyStairLabel? label)
     {
         label = null;
@@ -88,17 +88,17 @@ public static partial class PlanPrinter
             Point start = Mid(first);
             if (up.Text is { } text)
                 label = new((start.X * FeetToMillimetres, start.Y * FeetToMillimetres), text);
-            // For a straight authored run that agrees with the cached risers, the arrow ends
-            // one riser before the break. Each 45-degree head stroke is half a tread long.
-            if (up.Arrow && course > 1 && up.RunRisers == last + 1
-                && Math.Abs(up.RunPitch - pitch) <= 1e-7 && Math.Abs(up.RunLength - pitch * last) <= 1e-7)
+            if (up.Arrow && ArrowPath(up) is { } path)
             {
-                Point tip = Mid(risers[(int)course - 1]);
-                double leg = pitch / (2 * Math.Sqrt(2));
-                Point back = (tip.X - forward.X * leg, tip.Y - forward.Y * leg);
-                strokes.Add(LegacyStroke(start, tip, LegacyStairUpCategory));
-                strokes.Add(LegacyStroke((back.X - forward.Y * leg, back.Y + forward.X * leg), tip, LegacyStairUpCategory));
-                strokes.Add(LegacyStroke((back.X + forward.Y * leg, back.Y - forward.X * leg), tip, LegacyStairUpCategory));
+                var (tail, tip) = path;
+                double head = up.RunPitch / (2 * Math.Sqrt(2));
+                double dx = tip.X - tail.X, dy = tip.Y - tail.Y;
+                double size = Math.Sqrt(dx * dx + dy * dy);
+                double x = dx / size * head, y = dy / size * head;
+                Point back = (tip.X - x, tip.Y - y);
+                strokes.Add(LegacyStroke(tail, tip, LegacyStairUpCategory));
+                strokes.Add(LegacyStroke((back.X - y, back.Y + x), tip, LegacyStairUpCategory));
+                strokes.Add(LegacyStroke((back.X + y, back.Y - x), tip, LegacyStairUpCategory));
             }
         }
         return strokes;
@@ -110,6 +110,67 @@ public static partial class PlanPrinter
         static bool Spans(TfBlockDeserializer.StairPlanLine l, Point start, Point end) =>
             Same(Start(l), start) && Same(End(l), end) || Same(Start(l), end) && Same(End(l), start);
         double Side(Point point) => (b.X - a.X) * (point.Y - a.Y) - (b.Y - a.Y) * (point.X - a.X);
+
+        (Point Tail, Point Tip)? ArrowPath(TfBlockDeserializer.LegacyStairAnnotation up)
+        {
+            const double tolerance = 1e-7;
+            if (!(up.RunPitch > tolerance && double.IsFinite(up.RunPitch)) || up.RunRisers < 2) return null;
+            int sketch = plan.Root.SketchId;
+            if (sketch <= 0 || up.RunId <= 0)
+            {
+                // A run with the exact same length and pitch as the initial cache can still be drawn
+                // from its risers when an older record does not name the axis.
+                return course > 1 && up.RunRisers == last + 1
+                    && Math.Abs(up.RunPitch - pitch) <= tolerance && Math.Abs(up.RunLength - pitch * last) <= tolerance
+                    ? (Mid(first), Mid(risers[(int)course - 1])) : null;
+            }
+            if (document.GetElement(up.RunId) is not
+                {
+                    CategoryId: (int)BuiltInCategory.OST_StairsSketchRunLines,
+                    SerializedOwningElementId: int owner,
+                    Location: LocationCurve { CurveType: "Line", StartPoint: [var x0, var y0, var z0],
+                        EndPoint: [var x1, var y1, var z1] },
+                } || owner != sketch || !double.IsFinite(z0) || Math.Abs(z1 - z0) > tolerance || !double.IsFinite(z1))
+                return null;
+            Point start = (x0, y0), end = (x1, y1);
+            double dx = x1 - x0, dy = y1 - y0;
+            double length = Math.Sqrt(dx * dx + dy * dy);
+            if (!(length > tolerance && Math.Abs(up.RunLength - length) <= tolerance)) return null;
+            Point unit = (dx / length, dy / length);
+            if (up.RunRisers == last + 1 && Same(unit, forward) && OnRiser(start, first) && OnRiser(end, risers[last]))
+            {
+                // Leave half a tread between the arrow tip and the diagonal, measured along the
+                // authored axis. The arrow's pitch can differ from the distance between printed risers.
+                double fromSide = Side(start), toSide = Side(end);
+                if (!(fromSide * toSide < 0)) return null;
+                double intersection = length * fromSide / (fromSide - toSide);
+                double tip = Math.Floor(intersection / up.RunPitch - 0.5 + tolerance) * up.RunPitch;
+                return tip >= up.RunPitch ? (start, Advance(tip)) : null;
+            }
+
+            // A saved returning run can extend beyond its generated risers. When the break is
+            // on the initial flight, Revit draws that authored axis to its endpoint.
+            int firstReturn = last + 1;
+            int returnCount = risers.Length - firstReturn;
+            if (!Same(unit, (-forward.X, -forward.Y)) || returnCount < up.RunRisers
+                || (returnCount - 1) * up.RunPitch > length + tolerance)
+                return null;
+            for (int i = 0; i < returnCount; i++)
+                if (!OnRiser(Advance(i * up.RunPitch), risers[firstReturn + i])) return null;
+            return (start, end);
+
+            Point Advance(double distance) => (start.X + unit.X * distance, start.Y + unit.Y * distance);
+
+            bool OnRiser(Point point, TfBlockDeserializer.StairPlanLine line)
+            {
+                double rx = line.X2 - line.X1, ry = line.Y2 - line.Y1;
+                double px = point.X - line.X1, py = point.Y - line.Y1;
+                double span = rx * rx + ry * ry, position = px * rx + py * ry;
+                return Math.Abs(rx * unit.X + ry * unit.Y) <= tolerance
+                    && Math.Abs(px * unit.X + py * unit.Y) <= tolerance
+                    && position >= -tolerance && position <= span + tolerance;
+            }
+        }
 
         void Add(TfBlockDeserializer.StairPlanLine line, bool onFirstFlight)
         {

@@ -5,8 +5,9 @@ namespace RvtIO.Parsing;
 internal static partial class TfBlockDeserializer
 {
     internal sealed record LegacyStairRoot(int BaseLevelId, int TopLevelId, int SymbolId, double RiserHeight,
-        LegacyStairAnnotation? Up = null);
-    internal sealed record LegacyStairAnnotation(bool Arrow, string? Text, double RunPitch, double RunLength, int RunRisers);
+        LegacyStairAnnotation? Up = null, int SketchId = -1);
+    internal sealed record LegacyStairAnnotation(bool Arrow, string? Text, double RunPitch, double RunLength, int RunRisers,
+        int RunId = -1);
     internal sealed record LegacyStairSymbol(int StairId, StairPlanLine[] Risers, StairPlanLine[] Boundaries,
         double? FirstRiserElevation);
 
@@ -16,7 +17,7 @@ internal static partial class TfBlockDeserializer
         if (!TryExtractOwnElementClass(data, start, size, cls, out _)) return null;
         var cursor = new Cursor { D = data, Pos = start + 14, End = (int)(start + 12L + size), RootClassId = cls };
         var queue = new List<(ushort, uint)>();
-        int bottom = -1, top = -1, symbol = -1;
+        int bottom = -1, top = -1, symbol = -1, sketch = -1;
         double riserHeight = 0;
         bool defaultLabelPosition = false;
         try
@@ -34,6 +35,7 @@ internal static partial class TfBlockDeserializer
                     if (field.Name == "m_bottomId") bottom = id;
                     else if (field.Name == "m_topId") top = id;
                     else if (field.Name == "m_stairsSymbolId") symbol = id;
+                    else if (field.Name == "m_sketchId") sketch = id;
                 }
                 if (field is { Declaring: cls, Name: "m_riserHeight", Type: 7, Mods: 0 } && cursor.Pos - offset == 8)
                     riserHeight = BitConverter.ToDouble(data, offset);
@@ -43,7 +45,7 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: cls, Name: "m_stairsIncomplete", Type: 1, Mods: 0 } && cursor.Pos - offset == 1)
                     return data[offset] == 0 && bottom > 0 && top > 0 && bottom != top && symbol > 0
                         ? new(bottom, top, symbol, riserHeight,
-                            ReadLegacyStairAnnotation(cursor, queue, fields.Skip(i + 1), defaultLabelPosition)) : null;
+                            ReadLegacyStairAnnotation(cursor, queue, fields.Skip(i + 1), defaultLabelPosition), sketch) : null;
             }
         }
         catch (DecodeFail) { return null; }
@@ -54,7 +56,7 @@ internal static partial class TfBlockDeserializer
         Cursor cursor, List<(ushort Cls, uint Id)> queue, IEnumerable<TfField> fields, bool defaultLabelPosition)
     {
         double pitch = 0, length = 0;
-        int risers = 0;
+        int risers = 0, runId = -1;
         int? arrow = null, label = null;
         string? text = null;
         try
@@ -72,11 +74,13 @@ internal static partial class TfBlockDeserializer
                 for (uint i = 0; i < count; i++)
                 {
                     double runPitch = ReadF64(cursor), runLength = ReadF64(cursor);
-                    for (int k = 0; k < 3; k++) ReadI32(cursor);
+                    int axisId = ReadI32(cursor);
+                    ReadI32(cursor);
+                    ReadI32(cursor);
                     int runRisers = SkipIds();
                     SkipIds();
                     SkipIds();
-                    if (i == 0) (pitch, length, risers) = (runPitch, runLength, runRisers);
+                    if (i == 0) (pitch, length, risers, runId) = (runPitch, runLength, runRisers, axisId);
                 }
             }
 
@@ -119,7 +123,7 @@ internal static partial class TfBlockDeserializer
             }
             text = label == 1 && defaultLabelPosition && !string.IsNullOrWhiteSpace(text) && !text.Any(char.IsControl)
                 ? text : null;
-            return arrow == 1 || text != null ? new(arrow == 1, text, pitch, length, risers) : null;
+            return arrow == 1 || text != null ? new(arrow == 1, text, pitch, length, risers, runId) : null;
         }
         catch (DecodeFail) { return null; }
 
