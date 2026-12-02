@@ -184,6 +184,66 @@ public class FamilySmoothTests
         foreach (int id in new[] { 10164298, 10164299 }) Assert.Equal(plain, VolumeOf(id), plain * 1e-4);
     }
 
+    // Revit 2022 gave the box of the body (10164308) and of the ring (10164267) in each of the 14 types, mm: the half-widths of the
+    // body along x and y and its height, the half-length of the ring and its half-widths along y and z. Revit's box is that of its
+    // own cut of a circle, which has a corner on one axis and may have none on the other, so its two half-widths differ by up to
+    // 2.5 % (the body of Ду=50: 57.857 and 56.407). What the viewer shows is the circle cut into 720 facets, with corners on both
+    // axes: its half-width on each is the larger of Revit's two, so it is never smaller than Revit's and equals it where Revit has
+    // a corner. The height of the body and the length of the ring are Revit's to 1e-3.
+    [SkippableTheory]
+    [InlineData("Ду=100", 69.286, 69.286, 290, 95, 62, 62)]
+    [InlineData("Ду=80", 66.429, 66.429, 240, 90, 52, 52)]
+    [InlineData("Ду=300", 92.143, 90.743, 640, 135, 162, 162)]
+    [InlineData("Ду=125", 72.143, 72.143, 315, 100, 74.5, 74.5)]
+    [InlineData("Ду=250", 86.429, 85.116, 580, 125, 137, 137)]
+    [InlineData("Ду=600", 126.429, 126.429, 1300, 195, 312, 312)]
+    [InlineData("Ду=150", 75, 75, 385, 105, 87, 87)]
+    [InlineData("Ду=50", 57.857, 56.407, 220, 75, 37, 37)]
+    [InlineData("Ду=450", 109.286, 109.286, 950, 165, 237, 237)]
+    [InlineData("Ду=200", 80.714, 80.714, 463, 115, 112, 112)]
+    [InlineData("Ду=500", 115, 115, 1150, 175, 262, 260.565)]
+    [InlineData("Ду=65", 63.571, 63.571, 218, 85, 44.5, 44.5)]
+    [InlineData("Ду=400", 103.571, 101.998, 800, 155, 212, 210.454)]
+    [InlineData("Ду=350", 97.857, 96.37, 750, 145, 187, 185.637)]
+    public void TheBoxOfWhatIsShownOfTheBodyAndTheRingIsTheBoxRevitGivesInEveryType(string type, double bodyX, double bodyY,
+        double bodyTop, double ringHalf, double ringY, double ringZ)
+    {
+        var document = Valve.Value;
+        int index = document.FamilyTypes!.Types.ToList().FindIndex(candidate => candidate.Name == type);
+
+        var computed = ElementMeshes.ComputeFamilyType(document, index, smooth: true);
+
+        Assert.Null(computed.Refusal);
+        (double[] Min, double[] Max) Box(int id)
+        {
+            double[] min = [double.MaxValue, double.MaxValue, double.MaxValue], max = [double.MinValue, double.MinValue, double.MinValue];
+            foreach (var mesh in Assert.Single(computed.Elements!, element => element.ElementId == id).Meshes)
+                for (int i = 0; i < mesh.Positions.Length; i++)
+                {
+                    double value = mesh.Positions[i] / Millimetre;
+                    min[i % 3] = Math.Min(min[i % 3], value);
+                    max[i % 3] = Math.Max(max[i % 3], value);
+                }
+            return (min, max);
+        }
+        var (bodyMin, bodyMax) = Box(10164308);
+        Assert.Equal(0, bodyMin[2], 1e-3);
+        Assert.Equal(bodyTop, bodyMax[2], 1e-3);
+        var (ringMin, ringMax) = Box(10164267);
+        Assert.Equal(-ringHalf, ringMin[0], 1e-3);
+        Assert.Equal(ringHalf, ringMax[0], 1e-3);
+        foreach (int axis in new[] { 0, 1 })
+        {
+            Assert.Equal(-Math.Max(bodyX, bodyY), bodyMin[axis], 1e-3);
+            Assert.Equal(Math.Max(bodyX, bodyY), bodyMax[axis], 1e-3);
+        }
+        foreach (int axis in new[] { 1, 2 })
+        {
+            Assert.Equal(-Math.Max(ringY, ringZ), ringMin[axis], 1e-3);
+            Assert.Equal(Math.Max(ringY, ringZ), ringMax[axis], 1e-3);
+        }
+    }
+
     // The saved type is the shape the file stores, and is shown as the others are: with the circles cut into 720 facets, so
     // that nothing changes in the look of a circle when the type changes.
     [SkippableFact]
