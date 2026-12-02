@@ -45,16 +45,7 @@ internal static class CircularAnnotations
         double ToX(double x) => originX + (x - minX) / scale;
         double ToY(double y) => originY + (y - minY) / scale;
 
-        bool clip = crop != null && view?.ViewAnnotationCropActive != false;
-        if (clip)
-        {
-            var (x0, y0, x1, y1) = SheetComposer.CropContentRect(crop!);
-            var (left, right, top, bottom) = view?.ViewAnnotationCrop ?? (0, 0, 0, 0);
-            double x = ToX(x0) - left * FeetToMillimetres;
-            double y = ToY(y0) - bottom * FeetToMillimetres;
-            page.BeginClip(x, y, ToX(x1) + right * FeetToMillimetres - x,
-                ToY(y1) + top * FeetToMillimetres - y);
-        }
+        bool clip = SheetComposer.BeginViewportAnnotationClip(page, view, crop, ToX, ToY);
         Draw(page, document, items, scale, ToX, ToY);
         if (clip) page.EndClip();
     }

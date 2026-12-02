@@ -653,6 +653,9 @@ public static partial class SheetComposer
                         (cropX0, cropY0, cropX1, cropY1));
                     CircularAnnotations.DrawViewport(page2, document, viewElement, elevation.AnnotationSymbols ?? [],
                         scale, cropOriginX, cropOriginY, elevation.MinX, elevation.MinY, crop);
+                    if (viewElement != null)
+                        ElevationPrinter.DrawElectricalEquipmentTags(page2, document, viewElement, crop,
+                            scale, cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
                     if (direction == "section" && viewElement != null)
                         DetailAnnotations.DrawCallouts(page2, document, sheet, viewElement, crop, scale,
                             cropOriginX - elevation.MinX / scale, cropOriginY - elevation.MinY / scale);
@@ -1723,6 +1726,19 @@ public static partial class SheetComposer
             }
         }
         return new PdfPageSize(width, height);
+    }
+
+    internal static bool BeginViewportAnnotationClip(PdfPage page, Element? view, ViewCropFrame? crop,
+        Func<double, double> toX, Func<double, double> toY)
+    {
+        if (crop == null || view?.ViewAnnotationCropActive == false) return false;
+        var (x0, y0, x1, y1) = CropContentRect(crop);
+        var (left, right, top, bottom) = view?.ViewAnnotationCrop ?? (0, 0, 0, 0);
+        double x = toX(x0) - left * FeetToMillimetres;
+        double y = toY(y0) - bottom * FeetToMillimetres;
+        page.BeginClip(x, y, toX(x1) + right * FeetToMillimetres - x,
+            toY(y1) + top * FeetToMillimetres - y);
+        return true;
     }
 
     /// <summary>The crop rectangle in content millimetres: the viewer stores origin-relative view feet

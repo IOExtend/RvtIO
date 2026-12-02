@@ -35,6 +35,44 @@ public class ElevationPrinterTests
         return view;
     }
 
+    [SkippableTheory]
+    [InlineData(false, 0, true)]
+    [InlineData(true, 0, false)]
+    [InlineData(false, (int)BuiltInCategory.OST_ElectricalEquipment, false)]
+    [InlineData(false, (int)BuiltInCategory.OST_ElectricalEquipmentTags, false)]
+    public void DrawElectricalEquipmentTags_ProjectsTheSavedHeadAndChecksVisibility(
+        bool hideEquipment, int hiddenCategory, bool printed)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        const int viewId = 10, equipmentId = 20, symbol = 30;
+        var view = ElevationView(viewId, "East", 50);
+        view.ViewAnnotationCropActive = false;
+        var equipment = new Element { Id = equipmentId, CategoryId = (int)BuiltInCategory.OST_ElectricalEquipment };
+        Add(equipment, BuiltInParameter.RBS_ELEC_PANEL_NAME, StorageType.String, "PNL");
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0x480,
+            (int)BuiltInParameter.RBS_ELEC_PANEL_NAME, "", "");
+        var style = new RevitFileInfo.PlanOpeningTagStyle(label, 10, [], []);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, equipment],
+            ElectricalEquipmentTags = new Dictionary<int, List<RevitFileInfo.ElectricalEquipmentTag>>
+                { [viewId] = [new(equipmentId, symbol, 2, -3, 7)] },
+            PlanOpeningTagStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle> { [symbol] = style },
+            TitleBlockCapHeightsFeet = new Dictionary<int, double> { [label.AttrId] = 2.5 / FeetToMillimetres },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = hideEquipment ? [equipmentId] : [] },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = [hiddenCategory] },
+        });
+        var crop = new ViewCropFrame(0, 0, 0, [0, -1, 0], [0, 0, 1], [1, 0, 0], 0, 0, 10, 10, true);
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+        ElevationPrinter.DrawElectricalEquipmentTags(page, document, view, crop, 50, 10, 20, 200, 500);
+
+        var expected = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+        if (printed)
+            expected.DrawText("PNL", 10 + (3 * FeetToMillimetres - 200) / 50,
+                20 + (7 * FeetToMillimetres - 500) / 50 - 1.25, 10 * 25.4 / 72, PdfTextAlignment.Center);
+        Assert.Equal(expected.Content, page.Content);
+    }
+
     private static Element WallWithFace(int id)
     {
         var face = new GeoFace

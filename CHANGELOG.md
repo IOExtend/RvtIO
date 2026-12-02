@@ -201,6 +201,9 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   subcategory pen for structural columns in Medium-detail Hidden Line engineering plans.
   Print visible HVAC zone boundaries from saved space sections and the adjacent slab mid-planes.
 
+- Print supported electrical equipment tags in cropped elevations and sections using the panel name,
+  the saved tag head and the label style of the family.
+
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
   generated architectural room graphics. Medium-detail electrical plans use the saved range to select
