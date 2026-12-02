@@ -532,7 +532,8 @@ heads and top grid bubbles use their saved family sizes at the resulting endpoin
 Other heads and views without usable records use the existing fallback.
 
 A cropped section or detail can show a child callout placed on another sheet. The child crop supplies the rounded
-boundary with round-ended dashes. The saved parent-view head point places the straight leader and tag.
+boundary with round-ended dashes and 1.5-point dots. The saved parent-view head point places the leader and tag. A bent
+leader uses its saved elbow to set the first leg from the rounded boundary and the second leg to the tag.
 Supported circular heads use the saved family label placement. The target viewport and its owning sheet supply the
 detail and sheet numbers. Callouts draw in saved viewer ID order. In the roof connection, the view-owned batt
 insulation supplies its axis and width, and the computed break-line symbols supply the stretched break path and masking side.

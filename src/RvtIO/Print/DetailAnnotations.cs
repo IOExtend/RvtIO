@@ -218,7 +218,8 @@ internal static class DetailAnnotations
         double boundaryPen = Pen(BuiltInCategory.OST_CalloutBoundary, 0.7);
         double leaderPen = Pen(BuiltInCategory.OST_CalloutLeaderLine, 0.1);
         double headPen = Pen(BuiltInCategory.OST_CalloutHeads, 0.1);
-        LinePatterns.TryGetDashes(document, (int)BuiltInCategory.OST_CalloutBoundary, out var points);
+        // A zero-length dot in a callout boundary occupies 1.5 pt on paper.
+        LinePatterns.TryGetDashes(document, (int)BuiltInCategory.OST_CalloutBoundary, out var points, minimumDotPoints: 1.5);
         double[] pattern = points.Select(value => value * PointsToMillimetres).ToArray();
         var placements = new List<(Element Viewport, Element Child, string SheetNumber)>();
         foreach (var viewport in document.Elements)
@@ -252,19 +253,32 @@ internal static class DetailAnnotations
             left = ToX(left); right = ToX(right); bottom = ToY(bottom); top = ToY(top);
             double r = Math.Min(cornerFeet * FeetToMillimetres, Math.Min(right - left, top - bottom) / 2);
             double hx = ToX(Project(callout.Head, parentCrop.Right)), hy = ToY(Project(callout.Head, parentCrop.Up));
-            double qx = Math.Min(Math.Max(hx, left + r), right - r);
-            double qy = Math.Min(Math.Max(hy, bottom + r), top - r);
-            double dx = hx - qx, dy = hy - qy;
+            var (ex, ey) = callout.Elbow is { } elbow
+                ? (ToX(Project(elbow, parentCrop.Right)), ToY(Project(elbow, parentCrop.Up))) : (hx, hy);
+            // The leader meets the rounded rectangle in the direction of its first vertex outside it.
+            double qx = Math.Min(Math.Max(ex, left + r), right - r);
+            double qy = Math.Min(Math.Max(ey, bottom + r), top - r);
+            double dx = ex - qx, dy = ey - qy;
             double length = Math.Sqrt(dx * dx + dy * dy);
             if (!(length > r)) continue;
             dx /= length;
             dy /= length;
-            double cx = hx + dx * headRadius, cy = hy + dy * headRadius;
+            double headDx = dx, headDy = dy;
+            if (callout.Elbow != null)
+            {
+                headDx = hx - ex;
+                headDy = hy - ey;
+                double headLength = Math.Sqrt(headDx * headDx + headDy * headDy);
+                if (!(headLength > 1e-6)) continue;
+                headDx /= headLength;
+                headDy /= headLength;
+            }
+            double cx = hx + headDx * headRadius, cy = hy + headDy * headRadius;
             if (annotationCrop is { } pad
-                && (Math.Min(left, cx - headRadius) < ToX(x0) - pad.Left * FeetToMillimetres
-                    || Math.Max(right, cx + headRadius) > ToX(x1) + pad.Right * FeetToMillimetres
-                    || Math.Min(bottom, cy - headRadius) < ToY(y0) - pad.Bottom * FeetToMillimetres
-                    || Math.Max(top, cy + headRadius) > ToY(y1) + pad.Top * FeetToMillimetres)) continue;
+                && (Math.Min(left, Math.Min(ex, cx - headRadius)) < ToX(x0) - pad.Left * FeetToMillimetres
+                    || Math.Max(right, Math.Max(ex, cx + headRadius)) > ToX(x1) + pad.Right * FeetToMillimetres
+                    || Math.Min(bottom, Math.Min(ey, cy - headRadius)) < ToY(y0) - pad.Bottom * FeetToMillimetres
+                    || Math.Max(top, Math.Max(ey, cy + headRadius)) > ToY(y1) + pad.Top * FeetToMillimetres)) continue;
 
             ElevationPrinter.DrawDatumDashes(page, left + r, bottom, right - r, bottom, pattern, boundaryPen, roundCaps: true);
             ElevationPrinter.DrawDatumDashes(page, left + r, top, right - r, top, pattern, boundaryPen, roundCaps: true);
@@ -274,7 +288,8 @@ internal static class DetailAnnotations
             Arc(left + r, top - r, 90);
             Arc(left + r, bottom + r, 180);
             Arc(right - r, bottom + r, 270);
-            page.DrawLine(qx + dx * r, qy + dy * r, hx, hy, leaderPen);
+            page.DrawLine(qx + dx * r, qy + dy * r, ex, ey, leaderPen);
+            if (callout.Elbow != null) page.DrawLine(ex, ey, hx, hy, leaderPen);
             page.DrawPolyline(Circle(cx, cy, headRadius, 0, 360, 24), headPen, true, 1);
             page.DrawLine(cx - headRadius, cy, cx + headRadius, cy, headPen);
             string detail = viewport.LookupParameter(BuiltInParameter.VIEWPORT_DETAIL_NUMBER)?.Value as string ?? "";

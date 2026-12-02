@@ -3441,7 +3441,7 @@ internal static partial class ElementBuilder
             {
                 view.ViewAnnotationCrop ??= section.Viewdata?.AnnotationCrop;
                 if (section.Viewdata is { CalloutHead: { } head } data)
-                    view.SectionCallout = (data.ParentViewId, head);
+                    view.SectionCallout = (data.ParentViewId, head, data.CalloutElbow);
             }
         }
     }

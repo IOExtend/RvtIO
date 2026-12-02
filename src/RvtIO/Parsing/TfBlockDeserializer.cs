@@ -4642,7 +4642,8 @@ internal static partial class TfBlockDeserializer
     internal sealed record SectionViewdata(int ParentViewId, double CoarserScale, List<double[]>? FrontCut,
         (double Left, double Right, double Top, double Bottom)? AnnotationCrop = null,
         double[]? CalloutHead = null,
-        (double X, double Y)? TraceOrigin = null);
+        (double X, double Y)? TraceOrigin = null,
+        double[]? CalloutElbow = null);
 
     internal static bool TryExtractSectionViewdata(
         byte[] d, int blockStart, uint dataSize, ushort classId, out SectionViewdata viewdata)
@@ -4745,10 +4746,11 @@ internal static partial class TfBlockDeserializer
             // to its straight-line trace.
             var frontCut = TryReadFrontCut(cur);
             double[]? calloutHead = null;
+            double[]? calloutElbow = null;
             var annotationCrop = frontCut != null
                 ? ReadSectionDecorations(cur, queue, annotationCropActive ? annotationCropIndex : -1,
-                    fields, parentViewId, out calloutHead) : null;
-            viewdata = new(parentViewId, coarserScale, frontCut, annotationCrop, calloutHead, traceOrigin);
+                    fields, parentViewId, out calloutHead, out calloutElbow) : null;
+            viewdata = new(parentViewId, coarserScale, frontCut, annotationCrop, calloutHead, traceOrigin, calloutElbow);
             return true;
         }
         catch (DecodeFail) { failure = $"decodefail pos={cur.Pos}"; return false; }
@@ -4791,9 +4793,10 @@ internal static partial class TfBlockDeserializer
 
     private static (double Left, double Right, double Top, double Bottom)? ReadSectionDecorations(
         Cursor cur, List<(ushort Cls, uint Id)> queue, int index, IReadOnlyList<TfField> fields,
-        int parentViewId, out double[]? calloutHead)
+        int parentViewId, out double[]? calloutHead, out double[]? calloutElbow)
     {
         calloutHead = null;
+        calloutElbow = null;
         if (!HasExactSchemaField(fields, 2249, "m_pCreationViewData", 14, 1, null)
             || !HasExactSchemaField(fields, 2249, "m_viewDataMapForCallout", 14, 80, null)) return null;
         try
@@ -4804,7 +4807,7 @@ internal static partial class TfBlockDeserializer
             if (count > 10000) return null;
             // The map serializes an ElementId followed by an inline CalloutGraphicsViewData.
             bool foundParent = false;
-            double[]? point = null;
+            double[]? point = null, bend = null;
             for (uint i = 0; i < count; i++)
             {
                 int owner = ReadI32(cur);
@@ -4813,17 +4816,37 @@ internal static partial class TfBlockDeserializer
                 if (owner != parentViewId || owner <= 0) continue;
                 if (foundParent) return null;
                 foundParent = true;
-                // A straight leader uses its head point at the rim of the tag.
-                if (cur.Pos - start == 153 && cur.D[cur.Pos - 1] == 1
-                    && SerializationFields(626) is
-                        [{ Name: "m_headPoint", Type: 7, Mods: 16, Cnt: 3 }, _, _])
+                var calloutFields = SerializationFields(626);
+                if (cur.Pos - start != 153 || calloutFields is not
+                    [{ Name: "m_headPoint", Type: 7, Mods: 16, Cnt: 3 }, _, _]) continue;
+                var head = ReadPoint(start);
+                if (!head.All(IsModelCoordinate)) continue;
+                if (cur.D[cur.Pos - 1] == 1) point = head;
+                else if (cur.D[cur.Pos - 1] == 0 && calloutFields is
+                    [_, { Name: "m_eyeOffset", Type: 7, Mods: 16, Cnt: 3 }, { Name: "m_leader", Type: 14, Mods: 0, Ref: 622 }]
+                    && SerializationFields(622) is
+                    [
+                        { Name: "m_end", Type: 7, Mods: 16, Cnt: 3 },
+                        { Name: "m_elbow", Type: 7, Mods: 16, Cnt: 3 },
+                        { Name: "m_anchor", Type: 7, Mods: 16, Cnt: 3 },
+                        { Name: "m_sheetLength", Type: 7, Mods: 0 },
+                        { Name: "m_sheetElbowOffset", Type: 7, Mods: 0 },
+                        { Name: "m_elbowRatio", Type: 7, Mods: 0 },
+                        { Name: "m_type", Type: 4, Mods: 0 },
+                        { Name: "m_extraData", Type: 4, Mods: 0 },
+                        { Name: "m_bStraight", Type: 1, Mods: 0 },
+                    ])
                 {
-                    var head = new[] { BitConverter.ToDouble(cur.D, start), BitConverter.ToDouble(cur.D, start + 8),
-                        BitConverter.ToDouble(cur.D, start + 16) };
-                    if (head.All(value => Math.Abs(value) < 1_000_000)) point = head;
+                    var elbow = ReadPoint(start + 9 * sizeof(double));
+                    var anchor = ReadPoint(start + 12 * sizeof(double));
+                    if (BitConverter.ToInt32(cur.D, start + 18 * sizeof(double)) != 0
+                        || !anchor.SequenceEqual(head) || !elbow.All(IsModelCoordinate) || elbow.SequenceEqual(head)) continue;
+                    point = head;
+                    bend = elbow;
                 }
             }
             calloutHead = point;
+            calloutElbow = bend;
             if (index < 0 || SerializationFields(334) is not
                 [{ Name: "m_leftRightTopBottomOffsets", Type: 7, Mods: 16, Cnt: 4 }]) return null;
             for (int i = 0; i < index; i++)
@@ -4833,6 +4856,10 @@ internal static partial class TfBlockDeserializer
         }
         catch (DecodeFail) { return null; }
 
+        double[] ReadPoint(int offset) =>
+            [BitConverter.ToDouble(cur.D, offset), BitConverter.ToDouble(cur.D, offset + sizeof(double)),
+                BitConverter.ToDouble(cur.D, offset + 2 * sizeof(double))];
+        static bool IsModelCoordinate(double value) => Math.Abs(value) < 1_000_000;
         static bool Valid(double value) => value is >= 0 and < 100;
     }
 

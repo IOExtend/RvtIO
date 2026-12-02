@@ -196,10 +196,13 @@ public class ViewCropTests
     }
 
     [Theory]
-    [InlineData(true, 0.125, true, 312)]
-    [InlineData(false, 0.125, false, 312)]
-    [InlineData(true, -0.125, false, 105)]
-    public void SectionViewer_ReadsAnnotationOffsetsAndParentCallout(bool active, double left, bool hasCrop, int calloutView)
+    [InlineData(true, 0.125, true, 312, true, true)]
+    [InlineData(false, 0.125, false, 312, true, true)]
+    [InlineData(true, -0.125, false, 105, true, true)]
+    [InlineData(true, 0.125, true, 312, false, true)]
+    [InlineData(true, 0.125, true, 312, false, false)]
+    public void SectionViewer_ReadsAnnotationOffsetsAndParentCallout(
+        bool active, double left, bool hasCrop, int calloutView, bool straight, bool matchingAnchor)
     {
         const uint sectionId = 55;
         const ushort sectionClass = 3545, annotationOffsetsClass = 334;
@@ -229,8 +232,11 @@ public class ViewCropTests
         writer.Write(1.25);
         writer.Write(2.5);
         writer.Write(3.75);
-        writer.Write(new byte[128]); // Eye offset and Leader fields through m_extraData.
-        writer.Write(true); // Straight leader.
+        writer.Write(new byte[48]); // Eye offset and leader end.
+        foreach (double value in new[] { 1.25, 2d, 3.5 }) writer.Write(value); // Elbow.
+        foreach (double value in new[] { 1.25, 2.5, matchingAnchor ? 3.75 : 4 }) writer.Write(value);
+        writer.Write(new byte[32]); // Leader fields through m_extraData.
+        writer.Write(straight);
         foreach (double value in new[] { left, 0.25, 0.375, 0.5 }) writer.Write(value);
         uint size = (uint)(stream.Position + 4 - 16);
         writer.Write(size);
@@ -240,8 +246,9 @@ public class ViewCropTests
         Assert.True(TfBlockDeserializer.TryExtractSectionViewdata(stream.ToArray(), 0, size, sectionClass, out var section));
         Assert.Equal(312, section.ParentViewId);
         Assert.Equal(hasCrop ? (left, 0.25, 0.375, 0.5) : ((double, double, double, double)?)null, section.AnnotationCrop);
-        if (calloutView == section.ParentViewId) Assert.Equal(new[] { 1.25, 2.5, 3.75 }, section.CalloutHead);
-        else Assert.Null(section.CalloutHead);
+        bool hasCallout = calloutView == section.ParentViewId && (straight || matchingAnchor);
+        Assert.Equal(hasCallout ? new[] { 1.25, 2.5, 3.75 } : null, section.CalloutHead);
+        Assert.Equal(hasCallout && !straight ? new[] { 1.25, 2d, 3.5 } : null, section.CalloutElbow);
     }
 
     [Fact]

@@ -32,7 +32,8 @@ internal static class LinePatterns
         return centerCategory is int categoryId && TryGetDashes(document, categoryId, out dashes);
     }
 
-    internal static bool TryGetDashes(RvtDocument document, int categoryId, out double[] dashes)
+    internal static bool TryGetDashes(RvtDocument document, int categoryId, out double[] dashes,
+        double minimumDotPoints = 0.1)
     {
         dashes = [];
         var info = document.RawData;
@@ -48,10 +49,11 @@ internal static class LinePatterns
                 break;
             }
         }
-        return found && TryGetPatternDashes(document, patternId, out dashes);
+        return found && TryGetPatternDashes(document, patternId, out dashes, minimumDotPoints);
     }
 
-    internal static bool TryGetPatternDashes(RvtDocument document, int patternId, out double[] dashes)
+    internal static bool TryGetPatternDashes(RvtDocument document, int patternId, out double[] dashes,
+        double minimumDotPoints = 0.1)
     {
         dashes = [];
         if (patternId <= 0 || document.RawData.LinePatterns?.TryGetValue(patternId, out var pattern) != true)
@@ -60,7 +62,7 @@ internal static class LinePatterns
         var ink = new List<bool>();
         foreach (var seg in pattern.Segs)
         {
-            points.Add(Math.Max(seg.Data * PtPerFoot, 0.1));
+            points.Add(Math.Max(seg.Data * PtPerFoot, seg.Type == 2 ? minimumDotPoints : 0.1));
             ink.Add(seg.Type != 1);
         }
         if (points.Count == 0) return false;

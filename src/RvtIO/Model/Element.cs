@@ -403,7 +403,7 @@ namespace RvtIO.Model
         // Annotation crop offsets are in paper feet, relative to the model crop.
         internal (double Left, double Right, double Top, double Bottom)? ViewAnnotationCrop { get; set; }
 
-        internal (int ParentId, double[] Head)? SectionCallout { get; set; }
+        internal (int ParentId, double[] Head, double[]? Elbow)? SectionCallout { get; set; }
 
         internal (double Width, double Scale, bool Mirrored)? DetailInsulation { get; set; }
         internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak { get; set; }
