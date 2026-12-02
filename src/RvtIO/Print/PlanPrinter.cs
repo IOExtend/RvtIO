@@ -89,6 +89,7 @@ public static partial class PlanPrinter
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
+        internal List<List<(double X, double Y)>>? RebarPaths { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -162,7 +163,8 @@ public static partial class PlanPrinter
         foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
         foreach (var column in columns) Grow(column.Item1, column.Item2);
         var projectedFloorOutlines = content.ProjectedFloorOutlines?.Select(MapPolygon).ToList();
-        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? []))
+        var rebarPaths = content.RebarPaths?.Select(MapPolygon).ToList();
+        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? []).Concat(rebarPaths ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
         foreach (var room in rooms)
             foreach (var point in room.polygon) Grow(point.X, point.Y);
@@ -174,6 +176,7 @@ public static partial class PlanPrinter
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
             ProjectedFloorOutlines = projectedFloorOutlines,
+            RebarPaths = rebarPaths,
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
@@ -993,7 +996,14 @@ public static partial class PlanPrinter
             }
         }
 
-        if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null) return null;
+        var rebarPaths = viewId is int rebarView && document.RawData.WireframePlans?.Contains(rebarView) == true
+            && planRange is { } rebarRange && planDetail is >= 1 and <= 3
+            ? CollectPlanRebar(document, rebarRange.Bottom, rebarRange.Cut, planDetail == 1, IsHidden) : null;
+        foreach (var path in rebarPaths ?? [])
+            foreach (var point in path) Grow(point.X, point.Y);
+
+        if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
+            && rebarPaths is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1024,6 +1034,7 @@ public static partial class PlanPrinter
             furniture, tags, minX, minY, maxX, maxY, roomPatterns, stairLines, railLines, furnitureLines, colors, furnitureFill)
         {
             ProjectedFloorOutlines = projectedFloorOutlines,
+            RebarPaths = rebarPaths,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             DetailCircles = detailCircles,
@@ -1346,6 +1357,25 @@ public static partial class PlanPrinter
             }
         }
         if (page != null) DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect);
+        if (content.RebarPaths is { Count: > 0 } rebarPaths)
+        {
+            double width = document != null
+                && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Rebar, false, scaleDenominator, out double pen)
+                ? pen : 0.1;
+            foreach (var path in rebarPaths)
+            {
+                if (path is not [var start, var end])
+                {
+                    DrawClippedOutline(canvas, path, ToX, ToY, width, (PdfColor?)null, clipRect);
+                    continue;
+                }
+                var (x1, y1) = start;
+                var (x2, y2) = end;
+                if (clipRect is not { } clip || ElevationPrinter.ClipSegment(x1, y1, x2, y2,
+                        clip.X0, clip.Y0, clip.X1, clip.Y1, out x1, out y1, out x2, out y2))
+                    canvas.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
+            }
+        }
         if (document != null && content.CurtainProfiles is { Count: > 0 } curtainProfiles)
         {
             foreach (var style in curtainProfiles.GroupBy(profile => (profile.IsCut, profile.CategoryId))

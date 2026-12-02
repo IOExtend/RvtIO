@@ -6450,6 +6450,8 @@ internal static partial class ElementBuilder
             .Where(pair => pair.Value is { Offsets: not null, LevelIds: not null })
             .ToDictionary(pair => (int)pair.Key,
                 pair => (pair.Value.Offsets!, pair.Value.LevelIds!));
+        if (state?.WireframePlans is { Count: > 0 } wireframePlans)
+            rvtInfo.WireframePlans = wireframePlans.Select(id => (int)id).ToHashSet();
         rvtInfo.GridCenterCategories = state?.GridCenterCategories
             .Where(pair => pair.Value is { BlockCount: 1, CategoryId: not null })
             .ToDictionary(pair => (int)pair.Key,

@@ -180,6 +180,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Wireframe sheet plans project straight horizontal floor reinforcement from the stored bar paths and model diameter.
+  Coarse detail uses centre lines, and Medium and Fine use solid outlines. See [printing](docs/printing.md).
 - Uncropped plans with a saved model-XY frame keep their viewport origin and scale when the printed geometry
   changes. Plans also project a floor's saved horizontal face and openings when its sketch is unavailable. See
   [printing](docs/printing.md) for the five-model comparison.

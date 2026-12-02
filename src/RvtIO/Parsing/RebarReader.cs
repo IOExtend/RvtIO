@@ -61,7 +61,7 @@ internal sealed record JoistSystemData(int TypeId, string? TypeName, IReadOnlyLi
 internal sealed record AreaSketchPlane(double[] Origin, double[] XAxis, double[] YAxis);
 
 internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dictionary<uint, JoistSystemData> Joists,
-    Dictionary<uint, AreaSketchPlane> AreaPlanes);
+    Dictionary<uint, AreaSketchPlane> AreaPlanes, HashSet<uint> WireframePlans);
 
 /// <summary>
 /// Centre lines of the reinforcement of a Revit file, read with the schema-driven field walk (<see cref="WideBlockWalker"/>, classes and
@@ -105,6 +105,8 @@ internal static partial class RebarReader
             "RebarSystemLayer" => field.Name is "m_barType" or "m_active" or "m_uncutCurves" or "m_individualLineTrf"
                 or "m_uncutRebarInstances" or "m_includedUncutBars",
             "RebarSystemBase" => field.Name == "m_sketchId",
+            "DBView" => field.Name == "m_pViewDisplayMgr",
+            "ViewDisplayModel" => field.Name == "m_surfaces",
             "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane",
             "Plane" => field.Name is "m_origin" or "m_xVec" or "m_yVec",
             "RebarInSystem" => field.Name == "m_systemId",
@@ -140,7 +142,8 @@ internal static partial class RebarReader
         var joistTypeNames = new Dictionary<int, string>();
         var shapeNames = new Dictionary<int, string>();
         var areaPlanes = new Dictionary<uint, AreaSketchPlane>();
-        var empty = new ReinforcementData(result, joists, areaPlanes);
+        var wireframePlans = new HashSet<uint>();
+        var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans);
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
         var inSystem = schema.ByName("RebarInSystem")?.Id;
@@ -153,7 +156,8 @@ internal static partial class RebarReader
         var containerType = schema.ByName("RebarContainerType")?.Id;
         var joist = schema.ByName("JoistSystem")?.Id;
         var joistType = schema.ByName("JoistSystemAttr")?.Id;
-        if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return empty;
+        var plan = schema.ByName("DBViewPlan")?.Id;
+        if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
         var layers = new Dictionary<uint, List<Layer>>();
@@ -171,6 +175,17 @@ internal static partial class RebarReader
         double rounding = 0;
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
         {
+            if (cls == plan)
+            {
+                // The file schema reaches the display manager through inline RVT link overrides.
+                var view = walker.Run(data, offset, size, cls);
+                if (view.Exact && view.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true
+                    && walker.Class(view.Queue[manager])?.Name == "ViewDisplayMgr"
+                    && view.Captures.Any(field => field is { Key: "ViewDisplayModel.m_surfaces", Integer: 1 }
+                        && field.QueueIndex == manager))
+                    wireframePlans.Add(id);
+                return;
+            }
             if (cls != rebar && cls != system && cls != inSystem && cls != barType && cls != settings && cls != shape && cls != joist && cls != joistType && cls != hookType
                 && cls != container && cls != containerType) return;
             var walk = walker.Run(data, offset, size, cls, cls == shape ? (w, first) => ConstraintsValid(walker, w, first) : null);
@@ -320,7 +335,7 @@ internal static partial class RebarReader
             else result.Remove(id);
         foreach (var (id, data) in joists.ToList())
             joists[id] = data with { TypeName = joistTypeNames.GetValueOrDefault(data.TypeId) };
-        return empty;
+        return reinforcement;
     }
 
     private static IReadOnlyList<IReadOnlyList<RebarSegment>> MovePaths(IReadOnlyList<IReadOnlyList<RebarSegment>> paths, double[] frame) =>

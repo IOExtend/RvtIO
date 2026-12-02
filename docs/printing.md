@@ -704,6 +704,12 @@ When a floor of the plan's level has no decoded sketch, a single saved horizonta
 clip and the cut plane supplies its projection. The floor projection pen inks its perimeter and the edges of its
 openings. Multiple upward faces in the band require a separate outline calculation.
 
+A sheet's wireframe plan projects the straight horizontal members of floor area reinforcement between its
+bottom clip and cut plane. It uses the bar's model placement and diameter. Coarse detail draws a centre line,
+while Medium and Fine detail draw both sides and the two ends. The reader walks the file's own schema through
+the plan's link overrides to its `ViewDisplayMgr`, so an otherwise identical Hidden Line plan keeps the bars
+inside the floor hidden. Curved bars and per-view reinforcement presentation modes are outside this path.
+
 ## Composing a sheet
 
 `rvtio print project.rvt sheets.pdf --sheet A102` composes a sheet the way Revit prints it: the page is the size the
@@ -1584,7 +1590,13 @@ residual is not missing geometry in most places:
   slabs from their horizontal top faces. S101 moved from 20.8 / 93.5 to 22.2 / 96.3 at ink 140 and from 50.8 / 87.5
   to 58.2 / 95.1 at ink 220. The school floor-plan sheet moved from 34.4 / 40.9 to 76.0 / 88.6 at ink 140 with
   the same placement rule. The 32-sheet mean at ink 140 moved from 60.8 / 83.4 to 62.4 / 85.4. S101 still needs
-  the slab reinforcement, foundations, dimension chains, beam and column graphics, and Level 2 north arrow.
+  foundations, dimension chains, beam and column graphics, and the Level 2 north arrow.
+
+- Revit reports Wireframe for Level 1 and Hidden Line for Level 2 on S101. Hiding the members of the three floor
+  reinforcement systems in Revit removed 1,768 vector strokes from Level 1 and none from Level 2. Medium and
+  Fine produce four strokes per bar and Coarse produces one. Drawing the decoded bars raises S101 from
+  22.2 / 96.3 to 69.9 / 99.0 at ink 140 and from 58.2 / 95.1 to 84.9 / 96.4 at ink 220. Only S101 changes
+  among the 33 sample sheets, and the mean at ink 140 across the 32 with an export rises to 63.9 / 85.5.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are

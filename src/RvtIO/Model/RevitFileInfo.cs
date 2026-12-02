@@ -246,6 +246,7 @@ namespace RvtIO.Model
         internal System.Collections.Concurrent.ConcurrentDictionary<int, HashSet<int>> LeftOutByView { get; } = new();
         internal ViewPhaseVisibility.ElementGroups? PhaseGroups { get; set; }
         internal IReadOnlySet<int>? OpaquePlanViews { get; set; }
+        internal IReadOnlySet<int>? WireframePlans { get; set; }
         internal IReadOnlyDictionary<int, (int Sky, int Horizon, int? Ground)>? ViewSkyGradients { get; set; }
         internal IReadOnlyDictionary<int, (double Azimuth, double Altitude, int GroundLevel, int Intensity)>? ViewGroundShadows { get; set; }
         internal IReadOnlyDictionary<int, uint>? ViewStillSunDates { get; set; }

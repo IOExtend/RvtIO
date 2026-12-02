@@ -791,6 +791,49 @@ public class PlanPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void CollectLevel_DrawsAVisibleHorizontalBarAtTheSavedWireframeDetail(int detail)
+    {
+        const int level = 500, wireframe = 700, hiddenLine = 701;
+        var floor = new Element { Id = 800, CategoryId = (int)BuiltInCategory.OST_Floors };
+        var system = new Element { Id = 801, CategoryId = (int)BuiltInCategory.OST_AreaRein, SerializedHostId = floor.Id };
+        var bar = Bar(802, 0);
+        var hiddenBar = Bar(803, 0);
+        var lowerBar = Bar(804, -2);
+        var plan = new Element { Id = wireframe };
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var otherPlan = new Element { Id = hiddenLine };
+        Add(otherPlan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), plan, otherPlan,
+                floor, system, bar, hiddenBar, lowerBar },
+            PlanViewRanges = new Dictionary<int, (double[], int[])>
+            {
+                [wireframe] = ([4, 8, -1], [level, level, level]),
+                [hiddenLine] = ([4, 8, -1], [level, level, level]),
+            },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [wireframe] = [hiddenBar.Id] },
+            WireframePlans = new HashSet<int> { wireframe },
+        });
+
+        var path = Assert.Single(PlanPrinter.CollectLevel(document, level, wireframe)!.RebarPaths!);
+        (double X, double Y)[] expected = detail == 1 ? [(0, 0), (3048, 0)]
+            : [(0, 5), (3048, 5), (3048, -5), (0, -5)];
+        Assert.Equal(expected, path);
+        Assert.Null(PlanPrinter.CollectLevel(document, level, hiddenLine)!.RebarPaths);
+
+        Element Bar(int id, double z) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Rebar,
+            RebarBars = new(810, system.Id, null,
+                [[new RebarSegment(false, [0, 0, z], [1, 0, 0], [], 0, 0, 10)]], ModelDiameter: 10 / 304.8),
+        };
+    }
+
     [Fact]
     public void CollectLevel_DrawsAFramingMemberWithinThePlanRange()
     {
