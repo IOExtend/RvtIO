@@ -3467,6 +3467,8 @@ internal static partial class ElementBuilder
             bool hasGeom = state.CurveGeometry.TryGetValue((uint)e.Id, out var cgeom);
             if (hasGeom && cgeom.GStyle == -1)
                 e.DetailCircle = cgeom.Circle;
+            if (hasGeom && e.OwnerViewId.HasValue && e.RootClassName == "CurveElem")
+                e.NativeModelArc ??= cgeom.Arc;
             if (!applyLineMetadata || e.CategoryId.HasValue) continue; // Sketch profiles keep their category.
             bool hasStyle = state.DetailCurveStyles.TryGetValue((uint)e.Id, out int style);
             // A decoded line style (not -1) marks a detail/model line directly.

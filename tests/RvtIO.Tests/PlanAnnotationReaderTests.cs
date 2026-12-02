@@ -276,6 +276,26 @@ public class PlanAnnotationReaderTests
         Assert.Empty(note.Leaders);
     }
 
+    [Theory]
+    [InlineData(0x240, false)]
+    [InlineData(0x481, true)]
+    public void Note_DraftingUsesUnwrappedAnchorAndRotation(int flags, bool centered)
+    {
+        var state = Notes();
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, Note, "3928:m_bNoWrapping", 1);
+        Int(state, NoteStyle, "625:m_background", 1);
+        Real(state, Note, "3928:m_baseVec@0", 0);
+        Real(state, Note, "3928:m_baseVec@1", 1);
+        Real(state, Note, "3928:m_upVec@0", -1);
+        Real(state, Note, "3928:m_upVec@1", 0);
+
+        Assert.Empty(ElementBuilder.ReadPlanNotes(state));
+        state.ElemClassIdx[View] = 993; // DBViewAnonDrafting in the Revit 2022 class table.
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+        Assert.Equal((Math.PI / 2, centered), note.DraftingLayout);
+    }
+
     [Fact]
     public void Note_WithoutALeaderArrowKeepsItsTextWithoutAnArrow()
     {

@@ -67,6 +67,49 @@ public class SheetComposerTests
     }
 
     [Fact]
+    public void Render_DraftingViewportUsesItsSavedOriginCropAndModelPens()
+    {
+        var sheet = Sheet(100, "S203", "Details");
+        var view = View(30, "Drafting", 0);
+        view.NativeRootClassName = "DBViewAnonDrafting";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, true);
+        var viewport = Viewport(31, sheet.Id, view.Id, 100, 120);
+        var line = Curve(40, view.Id, new LocationCurve { StartPoint = [2, 3, 0], EndPoint = [4, 4, 0] });
+        var hidden = Curve(41, view.Id, new LocationCurve { StartPoint = [2, 3, 0], EndPoint = [5, 5, 0] });
+        var otherView = Curve(42, view.Id + 1, new LocationCurve { StartPoint = [2, 3, 0], EndPoint = [3, 5, 0] });
+        var arc = Curve(43, view.Id, null);
+        arc.NativeModelArc = new()
+        {
+            CurveType = "Arc", ArcCenter = [2, 3, 0], ArcRadius = 1,
+            ArcXDirection = [1, 0, 0], ArcYDirection = [0, 1, 0], ArcEndParameter = Math.PI / 2,
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view, viewport, line, hidden, otherView, arc],
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [hidden.Id] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [70] = (71, -1, 1, 1, 255, -3000010) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.5 / 864] }, [2 / 864.0]),
+        });
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+        Assert.Contains("283.4646 340.1575 34.56 25.92 re W n", page.Content);
+        Assert.Contains("0.5 w", page.Content);
+        Assert.Contains("1 0 0 RG", page.Content);
+        Assert.Contains("283.4646 340.1575 m 300.7446 348.7975 l S", page.Content);
+        Assert.Contains("292.1046 340.1575 m ", page.Content);
+        Assert.DoesNotContain("309.3846 357.4375 l S", page.Content);
+        Assert.DoesNotContain("292.1046 357.4375 l S", page.Content);
+
+        static Element Curve(int id, int owner, LocationCurve? location)
+        {
+            var e = new Element { Id = id, SerializedOwnerDbViewId = owner, NativeRootClassName = "CurveElem",
+                CategoryId = (int)BuiltInCategory.OST_Lines, Location = location };
+            Add(e, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, 70);
+            return e;
+        }
+    }
+
+    [Fact]
     public void Render_PlacesTheSavedOrthographicViewAtItsScaleAndHidesPartsOfAHiddenOwner()
     {
         var sheet = Sheet(100, "S203", "Pile section");

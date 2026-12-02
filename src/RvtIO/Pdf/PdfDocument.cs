@@ -291,12 +291,23 @@ public sealed class PdfPage
     /// <param name="gray">Ink from 0 (black) to 1 (white).</param>
     public void DrawArc(double centerX, double centerY, double radius, double startDegrees, double endDegrees,
         double widthMillimetres = 0.25, double gray = 0)
+        => DrawArcCore(centerX, centerY, radius, startDegrees, endDegrees, widthMillimetres, gray, null);
+
+    internal void DrawArc(double centerX, double centerY, double radius, double startDegrees, double endDegrees,
+        double widthMillimetres, PdfColor color)
+        => DrawArcCore(centerX, centerY, radius, startDegrees, endDegrees, widthMillimetres, 0, color);
+
+    private void DrawArcCore(double centerX, double centerY, double radius, double startDegrees, double endDegrees,
+        double widthMillimetres, double gray, PdfColor? color)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(radius);
         if (endDegrees < startDegrees) (startDegrees, endDegrees) = (endDegrees, startDegrees);
         double span = endDegrees - startDegrees;
         if (span <= 0) return;
         Stroke(widthMillimetres, gray);
+        if (color is { } ink)
+            _content.Append(Number(ink.R)).Append(' ').Append(Number(ink.G)).Append(' ')
+                .Append(Number(ink.B)).Append(" RG\n");
         AppendArc(centerX, centerY, radius, startDegrees, span);
         _content.Append("S\n");
     }

@@ -101,6 +101,13 @@ The images are read from the file at `RvtDocument.SourcePath`. A document opened
 no path, so the logo is left out of the title block strip, a rendering view placed on a sheet draws no image, and a rendering
 view printed on its own is drawn as the isometric massing of the model, as a 3D view is.
 
+## Drafting views
+
+On a sheet, a drafting viewport prints its owned straight detail lines and circular arcs using the stored
+view origin, scale and crop. Line styles supply the model pen weight, color and pattern. The sheet also prints
+the supported text notes and circular family annotations at their saved locations. Dimension objects and
+embedded CAD imports in these views require separate rendering support.
+
 ## 3D views
 
 On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthographic camera, viewport position

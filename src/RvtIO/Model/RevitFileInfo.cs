@@ -258,7 +258,7 @@ namespace RvtIO.Model
         internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
             double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
             int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,
-            double ArrowSizeFeet, double ArrowAngle, int ElementId);
+            double ArrowSizeFeet, double ArrowAngle, int ElementId, (double Angle, bool Centered)? DraftingLayout = null);
         /// <summary>CategoryElem id -> its name, for the category elements whose block decoded exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, string>? CategoryNames { get; set; }

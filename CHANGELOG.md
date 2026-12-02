@@ -180,6 +180,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Drafting viewports on sheets print their stored detail lines, circular arcs and supported notes at the saved
+  position and scale.
 - Shaded orthographic sheet views apply the saved element and category surface transparency. Standalone
   shape-driven bars in non-solid mode show through those surfaces using the saved Rebar projection pen.
 - Supported Flat Colors and Realistic 3D views on sheets print with the RVT camera, position, scale and
