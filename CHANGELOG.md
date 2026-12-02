@@ -207,6 +207,9 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Use the saved view plane, halftone architectural context and Object Styles on bounded Coarse electrical
   elevations in Shading with Edges.
 
+- Print supported HVAC zone perimeters in shaded electrical elevations from saved space sections and
+  their room-bounding walls, floors and ceilings.
+
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
   generated architectural room graphics. Medium-detail electrical plans use the saved range to select

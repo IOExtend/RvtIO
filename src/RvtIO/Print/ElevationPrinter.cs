@@ -1471,13 +1471,16 @@ public static partial class ElevationPrinter
                 minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
                 minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
             }
-        var zoneBoundaries = engineeringHiddenLine && sectionCrop is { } zoneCrop && planeView != null
-            ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneCrop, viewportScale ?? viewScale,
-                hiddenElements, hiddenCategories)
+        var zoneCrop = shadedElectricalElevation && planeView?.ViewCrop is { } elevationCrop
+            ? SheetComposer.CropContentRect(elevationCrop) : sectionCrop;
+        var zoneBoundaries = (engineeringHiddenLine || shadedElectricalElevation)
+            && zoneCrop is { } zoneBounds && planeView != null
+            ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneBounds, viewportScale ?? viewScale,
+                hiddenElements, hiddenCategories, shadedElectricalElevation)
             : null;
         if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubeEdges.Count == 0)
         {
-            if (zoneBoundaries != null && sectionCrop is { } bounds)
+            if (zoneBoundaries != null && zoneCrop is { } bounds)
                 (minX, minY, maxX, maxY) = bounds;
             else
             {
@@ -4928,8 +4931,8 @@ public static partial class ElevationPrinter
             else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
         }
         if (content.ZoneBoundaries is { } zoneBoundaries)
-            foreach (var (x0, x1, y) in zoneBoundaries.Lines)
-                if (ClipSegment(x0, y, x1, y, clipX0, clipY0, clipX1, clipY1,
+            foreach (var (x0, y0, x1, y1) in zoneBoundaries.Lines)
+                if (ClipSegment(x0, y0, x1, y1, clipX0, clipY0, clipX1, clipY1,
                     out double ax, out double ay, out double bx, out double by))
                     page.DrawLine(ToX(ax), ToY(ay), ToX(bx), ToY(by), zoneBoundaries.Pen, zoneBoundaries.Color, roundCaps: true);
         if (content.Reinforcement is { Count: > 0 } reinforcement)

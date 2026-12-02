@@ -379,6 +379,10 @@ the text size and alignment. Type-dependent tag outlines still need display supp
 Bounded Coarse electrical elevations with the saved Shading with Edges display clip their model faces
 at the view plane and far bound. Architectural context uses white fills and halftone strokes while
 retaining its occlusion. Model edges use the weights and colors of their Object Styles.
+Visible HVAC zones in these elevations use the rectangular sections of their saved spaces. Each matched
+room-bounding wall, floor or ceiling sets the boundary at its mid-plane. A space limit on its authored
+level keeps that elevation. Adjacent spaces of the same zone share a perimeter, clipped to the model
+crop and drawn with the zone boundary's Object Style.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the

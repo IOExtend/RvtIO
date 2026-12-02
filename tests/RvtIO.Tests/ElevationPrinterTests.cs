@@ -4854,7 +4854,7 @@ public class ElevationPrinterTests
         var space = new Element
         {
             Id = 601, CategoryId = (int)BuiltInCategory.OST_MEPSpaces, SerializedSpaceZoneId = zone.Id,
-            SerializedSpaceBoundary = Box(1, 9, sideVisible ? 2 : 4),
+            SerializedSpaceBoundary = ZoneBox(1, 9, sideVisible ? -2 : -4, sideVisible ? 2 : 4),
         };
         var upperLevel = ProjectLevel(602, "Upper limit", 9);
         Add(space, BuiltInParameter.ROOM_UPPER_LEVEL, StorageType.ElementId, upperLevel.Id);
@@ -4884,8 +4884,9 @@ public class ElevationPrinterTests
 
         var lines = Assert.IsType<ElevationPrinter.ZoneSectionLines>(content.ZoneBoundaries);
         Assert.Collection(lines.Lines,
-            line => Assert.Equal((window.X0, window.X1, 0.5 * FeetToMillimetres), line),
-            line => Assert.Equal((window.X0, window.X1, (freeTop ? 9 : 10) * FeetToMillimetres), line));
+            line => Assert.Equal((window.X0, 0.5 * FeetToMillimetres, window.X1, 0.5 * FeetToMillimetres), line),
+            line => Assert.Equal((window.X0, (freeTop ? 9 : 10) * FeetToMillimetres,
+                window.X1, (freeTop ? 9 : 10) * FeetToMillimetres), line));
         var pdf = new PdfDocument();
         var page = pdf.AddPage(PdfPageSize.A1.Landscape);
         ElevationPrinter.DrawContent(page, content, 50, 10, 10, 0.82, document, window, unshadedHiddenLine: true);
@@ -4896,25 +4897,106 @@ public class ElevationPrinterTests
             var slab = new Element
             {
                 Id = id, CategoryId = (int)BuiltInCategory.OST_Floors,
-                BoundingBox = [8, -5, bottom, 12, 5, top], Geometry = Box(bottom, top, 5),
+                BoundingBox = [8, -5, bottom, 12, 5, top], Geometry = ZoneBox(bottom, top, -5, 5),
             };
             Add(slab, BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, StorageType.Integer, 1);
             return slab;
         }
 
-        static GeometryData Box(double bottom, double top, double halfWidth)
+    }
+
+    [Theory]
+    [InlineData(false, 5, false)]
+    [InlineData(true, 5, false)]
+    [InlineData(false, 3, false)]
+    [InlineData(false, 0.125, false)]
+    [InlineData(false, 5, true)]
+    public void Collect_ShadedElectricalElevationUsesJoinedZonePerimeters(
+        bool lowerAtLevel, double cropRight, bool hiddenZone)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -5, -1, cropRight, 6, true) { FarClip = 5 };
+        var zone = new Element { Id = 600, CategoryId = (int)BuiltInCategory.OST_HVAC_Zones, SerializedZoneIsDefault = false };
+        Add(zone, BuiltInParameter.ZONE_PHASE_ID, StorageType.ElementId, 50);
+        var level = ProjectLevel(601, "Level", lowerAtLevel ? 1 : 0);
+        var document = Document(view, zone, level, Space(610, -4, -0.25), Space(611, 0.25, 4),
+            Bounder(620, BuiltInCategory.OST_Walls, 0, 5.5, -4.5, -4),
+            Bounder(621, BuiltInCategory.OST_Walls, 0, 5.5, -0.25, 0.25),
+            Bounder(622, BuiltInCategory.OST_Walls, 0, 5.5, 4, 4.5),
+            Bounder(623, BuiltInCategory.OST_Floors, 0, 1, -5, 5),
+            Bounder(624, BuiltInCategory.OST_Ceilings, 5, 5.5, -5, 5));
+        const int boundary = (int)BuiltInCategory.OST_HVAC_Zones_Boundary;
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
-            double a = -halfWidth, b = halfWidth;
-            return new GeometryData { Faces =
-            [
-                Face([[8, a,bottom],[12, a,bottom],[12, b,bottom],[8, b,bottom]], [0, 0,-1]),
-                Face([[8, a,top],[8, b,top],[12, b,top],[12, a,top]], [0, 0,1]),
-                Face([[8, a,bottom],[8, a,top],[12, a,top],[12, a,bottom]], [0, -1, 0]),
-                Face([[8, b,bottom],[12, b,bottom],[12, b,top],[8, b,top]], [0, 1,0]),
-                Face([[8, a,bottom],[8, b,bottom],[8, b,top],[8, a,top]], [-1, 0,0]),
-                Face([[12, a,bottom],[12, a,top],[12, b,top],[12, b,bottom]], [1, 0,0]),
-            ] };
+            [700] = (boundary, -1, 1, 1, 0, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [2.5 / 864d] }, []);
+        document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>>
+            { [view.Id] = hiddenZone ? [zone.Id, 623, 624] : [623, 624] };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        if (hiddenZone)
+        {
+            Assert.Null(content.ZoneBoundaries);
+            return;
         }
+
+        var lines = Assert.IsType<ElevationPrinter.ZoneSectionLines>(content.ZoneBoundaries);
+        Assert.Equal(2.5 * 25.4 / 72, lines.Pen, 8);
+        double bottom = lowerAtLevel ? 1 : 0.5;
+        const double top = 5.25, left = -4.25;
+        double right = Math.Min(cropRight, 4.25);
+        var expected = new List<(long, long, long, long)>
+        {
+            Key(left, bottom, 0, bottom), Key(0, bottom, right, bottom),
+            Key(left, top, 0, top), Key(0, top, right, top),
+            Key(left, bottom, left, top),
+        };
+        if (right == 4.25) expected.Add(Key(right, bottom, right, top));
+        Assert.Equal(expected.Order(), lines.Lines.Select(line =>
+            ElevationPrinter.ProjectedEdgeKey(line.X0, line.Y0, line.X1, line.Y1)).Order());
+
+        static (long, long, long, long) Key(double ax, double ay, double bx, double by) =>
+            ElevationPrinter.ProjectedEdgeKey(ax * FeetToMillimetres, ay * FeetToMillimetres,
+                bx * FeetToMillimetres, by * FeetToMillimetres);
+
+        Element Space(int id, double left, double right)
+        {
+            var space = new Element
+            {
+                Id = id, CategoryId = (int)BuiltInCategory.OST_MEPSpaces, SerializedSpaceZoneId = zone.Id,
+                SerializedSpaceBoundary = ZoneBox(1, 5, left, right),
+            };
+            Add(space, BuiltInParameter.ROOM_LEVEL_ID, StorageType.ElementId, level.Id);
+            Add(space, BuiltInParameter.ROOM_LOWER_OFFSET, StorageType.Double, 0d);
+            return space;
+        }
+
+        static Element Bounder(int id, BuiltInCategory category, double bottom, double top, double left, double right)
+        {
+            var element = new Element { Id = id, CategoryId = (int)category, Geometry = ZoneBox(bottom, top, left, right) };
+            Add(element, BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, StorageType.Integer, 1);
+            return element;
+        }
+    }
+
+    private static GeometryData ZoneBox(double bottom, double top, double a, double b)
+    {
+        return new GeometryData { Faces =
+        [
+            Face([[8, a,bottom],[12, a,bottom],[12, b,bottom],[8, b,bottom]], [0, 0,-1]),
+            Face([[8, a,top],[8, b,top],[12, b,top],[12, a,top]], [0, 0,1]),
+            Face([[8, a,bottom],[8, a,top],[12, a,top],[12, a,bottom]], [0, -1, 0]),
+            Face([[8, b,bottom],[12, b,bottom],[12, b,top],[8, b,top]], [0, 1,0]),
+            Face([[8, a,bottom],[8, b,bottom],[8, b,top],[8, a,top]], [-1, 0,0]),
+            Face([[12, a,bottom],[12, a,top],[12, b,top],[12, b,bottom]], [1, 0,0]),
+        ] };
 
         static GeoFace Face(List<double[]> vertices, double[] normal) =>
             new() { OuterVertices = vertices, Normal = normal, PlaneSurface = true };
