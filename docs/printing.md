@@ -402,10 +402,14 @@ Bounded Coarse electrical elevations and Fine electrical sections with the saved
 display clip their model faces at the view plane and far bound. Architectural context uses white fills
 and halftone strokes and retains its occlusion. Model edges use the weights and colors of their Object
 Styles. Fine sections project the saved curved pipe, pipe fitting and flexible duct faces, including
-small patches that form the silhouette and ribs. Visible HVAC zones in these views use the rectangular
-sections of their saved spaces. Each matched room-bounding wall, floor or ceiling sets the boundary
-at its mid-plane. A space limit on its authored level keeps that elevation. Adjacent spaces of the
-same zone share a perimeter, clipped to the model crop and drawn with the zone boundary's Object Style.
+small patches that form the silhouette and ribs.
+Visible HVAC zones use sections of their saved spaces. Coarse elevations use rectangular space
+sections. Fine sections also follow closed outlines with horizontal and vertical sides, including
+steps between floors or ceilings. A unique matching room-bounding wall can set a vertical side at
+its mid-plane even when it covers only part of the side. Floors and ceilings set a horizontal side
+at their mid-plane when they span it. Authored limits and sides without a matching bounder keep
+their stored coordinates. Adjacent spaces of the same zone share a perimeter, clipped to the model
+crop and drawn with the zone boundary's Object Style.
 In Coarse electrical elevations, straight pipes parallel to the projection plane print from their
 saved axes through the halftone architectural context. Facing elbows use the saved family strokes.
 Verified reciprocal

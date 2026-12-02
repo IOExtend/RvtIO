@@ -16,12 +16,19 @@ public static partial class ElevationPrinter
         internal static ZoneRectangle Bounds(List<(double X, double Y)> ring) =>
             new(ring.Min(point => point.X), ring.Min(point => point.Y),
                 ring.Max(point => point.X), ring.Max(point => point.Y));
+
+        internal static ZoneRectangle Bounds((double X, double Y) a, (double X, double Y) b) =>
+            new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Max(a.X, b.X), Math.Max(a.Y, b.Y));
+
+        internal bool Intersects(ZoneRectangle other) =>
+            Right >= other.Left && Left <= other.Right && Top >= other.Bottom && Bottom <= other.Top;
     }
 
     private static ZoneSectionLines? CollectZoneSectionLines(RvtDocument document, Element view,
         double[] origin, double[] direction, double[] horizontal, double[] vertical,
         (double X0, double Y0, double X1, double Y1) crop, int scale,
-        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool drawPerimeters)
+        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool drawPerimeters,
+        bool useSpaceOutlines)
     {
         const int zoneCategory = (int)BuiltInCategory.OST_HVAC_Zones;
         const int boundaryCategory = (int)BuiltInCategory.OST_HVAC_Zones_Boundary;
@@ -73,8 +80,7 @@ public static partial class ElevationPrinter
                     }
 
                     var sections = Sections(geometry);
-                    if (sections is [var section] && IsProjectedRectangle(section)
-                        && ZonePerimeter(space, ZoneRectangle.Bounds(section)) is { } perimeter)
+                    if (sections is [var section] && SpacePerimeter(space, section) is { } perimeter)
                     {
                         rooms.Add(perimeter);
                         continue;
@@ -94,7 +100,15 @@ public static partial class ElevationPrinter
             }
             return LineStyle();
 
-            List<(double X, double Y)>? ZonePerimeter(Element space, ZoneRectangle room)
+            List<(double X, double Y)>? SpacePerimeter(Element space, List<(double X, double Y)> section)
+            {
+                if (useSpaceOutlines)
+                    return ZoneSpaceOutline(section, walls, horizontalBounders,
+                        (elevation, lower) => AtAuthoredLimit(space, elevation, lower));
+                return IsProjectedRectangle(section) ? RectangularPerimeter(space, ZoneRectangle.Bounds(section)) : null;
+            }
+
+            List<(double X, double Y)>? RectangularPerimeter(Element space, ZoneRectangle room)
             {
                 double? left = ZoneBoundaryCenter(room, walls, upright: true, lower: true);
                 double? right = ZoneBoundaryCenter(room, walls, upright: true, lower: false);
@@ -189,7 +203,54 @@ public static partial class ElevationPrinter
         }
     }
 
-    private static double? ZoneBoundaryCenter(ZoneRectangle room, List<ZoneRectangle> bounders, bool upright, bool lower)
+    private static List<(double X, double Y)>? ZoneSpaceOutline(List<(double X, double Y)> section,
+        List<ZoneRectangle> walls, List<ZoneRectangle> horizontalBounders, Func<double, bool, bool> atAuthoredLimit)
+    {
+        if (PlanPrinter.SignedArea(section) < 0) section.Reverse();
+        var sides = new (bool Upright, double Coordinate, bool Lower)[section.Count];
+        for (int i = 0; i < section.Count; i++)
+        {
+            var a = section[i];
+            var b = section[(i + 1) % section.Count];
+            bool upright = Math.Abs(a.X - b.X) <= ZoneSectionTolerance;
+            bool level = Math.Abs(a.Y - b.Y) <= ZoneSectionTolerance;
+            if (upright == level) return null;
+            // For a counterclockwise perimeter the room is to the left of each directed side.
+            bool lower = upright ? b.Y < a.Y : b.X > a.X;
+            double coordinate = upright ? (a.X + b.X) / 2 : (a.Y + b.Y) / 2;
+            if (upright || !atAuthoredLimit(coordinate, lower))
+                coordinate = ZoneBoundaryCenter(ZoneRectangle.Bounds(a, b), upright ? walls : horizontalBounders,
+                    upright, lower, allowPartialSpan: upright) ?? coordinate;
+            sides[i] = (upright, coordinate, lower);
+        }
+
+        var outline = new List<(double X, double Y)>(section.Count);
+        for (int i = 0; i < sides.Length; i++)
+        {
+            var previous = sides[(i + sides.Length - 1) % sides.Length];
+            var side = sides[i];
+            if (previous.Upright == side.Upright) return null;
+            outline.Add(side.Upright ? (side.Coordinate, previous.Coordinate) : (previous.Coordinate, side.Coordinate));
+        }
+
+        // Moving the sides can collapse a return or make two nonadjacent sides cross.
+        var bounds = new ZoneRectangle[outline.Count];
+        for (int i = 0; i < outline.Count; i++)
+        {
+            var a = outline[i];
+            var b = outline[(i + 1) % outline.Count];
+            var side = sides[i];
+            double directedLength = side.Upright ? a.Y - b.Y : b.X - a.X;
+            if ((side.Lower ? directedLength : -directedLength) <= ZoneSectionTolerance) return null;
+            bounds[i] = ZoneRectangle.Bounds(a, b);
+            for (int j = i == outline.Count - 1 ? 1 : 0; j < i - 1; j++)
+                if (bounds[i].Intersects(bounds[j])) return null;
+        }
+        return outline;
+    }
+
+    private static double? ZoneBoundaryCenter(ZoneRectangle room, List<ZoneRectangle> bounders, bool upright, bool lower,
+        bool allowPartialSpan = false)
     {
         double roomMin = upright ? room.Left : room.Bottom;
         double roomMax = upright ? room.Right : room.Top;
@@ -203,8 +264,10 @@ public static partial class ElevationPrinter
             double max = upright ? body.Right : body.Top;
             double start = upright ? body.Bottom : body.Left;
             double end = upright ? body.Top : body.Right;
-            if (Math.Abs((lower ? max : min) - boundary) > ZoneSectionTolerance
-                || start > roomStart + ZoneSectionTolerance || end < roomEnd - ZoneSectionTolerance)
+            bool boundsSide = allowPartialSpan
+                ? Math.Min(end, roomEnd) - Math.Max(start, roomStart) > ZoneSectionTolerance
+                : start <= roomStart + ZoneSectionTolerance && end >= roomEnd - ZoneSectionTolerance;
+            if (!boundsSide || Math.Abs((lower ? max : min) - boundary) > ZoneSectionTolerance)
                 continue;
 
             double candidate = (min + max) / 2;

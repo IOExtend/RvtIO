@@ -183,6 +183,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - PDF print uses the saved Shading with Edges settings in bounded Fine electrical sections.
   Architectural context prints in halftone. Pipe, fitting and flexible duct surfaces retain their
   projected profiles, and supported HVAC zone boundaries use their saved spaces.
+- Print stepped HVAC zone outlines in Fine electrical sections from saved space geometry,
+  retaining authored limits and matching wall, floor and ceiling mid-planes.
 
 - Print clipped shaded orthographic views using the saved camera, section box and category visibility.
   Print supported 3D text notes and leaders from their saved positions and apply visible solid category fills.

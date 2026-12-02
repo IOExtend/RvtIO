@@ -1542,7 +1542,7 @@ public static partial class ElevationPrinter
         var zoneBoundaries = (engineeringHiddenLine || shadedElectricalView)
             && zoneCrop is { } zoneBounds && planeView != null
             ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneBounds, viewportScale ?? viewScale,
-                hiddenElements, hiddenCategories, shadedElectricalView)
+                hiddenElements, hiddenCategories, shadedElectricalView, useSpaceOutlines: fineShadedElectricalSection)
             : null;
         if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubeEdges.Count == 0)
         {

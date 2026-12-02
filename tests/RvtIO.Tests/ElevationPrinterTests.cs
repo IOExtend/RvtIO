@@ -5511,6 +5511,73 @@ public class ElevationPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 2.25)]
+    [InlineData(true, 2)]
+    public void Collect_FineElectricalSectionFollowsTheSteppedSpaceBoundary(bool ambiguousWall, double right)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_PHASE, StorageType.ElementId, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -5, -1, 5, 7, true) { FarClip = 5 };
+
+        var zone = new Element { Id = 600, CategoryId = (int)BuiltInCategory.OST_HVAC_Zones, SerializedZoneIsDefault = false };
+        Add(zone, BuiltInParameter.ZONE_PHASE_ID, StorageType.ElementId, 50);
+        var level = ProjectLevel(601, "Level", 1);
+        (double X, double Y)[] section = [(-4, 1), (-3, 1), (-3, 2), (2, 2), (2, 5), (-4, 5)];
+        var space = new Element
+        {
+            Id = 602, CategoryId = (int)BuiltInCategory.OST_MEPSpaces, SerializedSpaceZoneId = zone.Id,
+            SerializedSpaceBoundary = new GeometryData
+            {
+                Faces = section.Zip(section.Skip(1).Append(section[0]), (a, b) => new GeoFace
+                {
+                    OuterVertices = [[8, a.X, a.Y], [12, a.X, a.Y], [12, b.X, b.Y], [8, b.X, b.Y]],
+                    Normal = [0, b.Y - a.Y, a.X - b.X], PlaneSurface = true,
+                }).ToList(),
+            },
+        };
+        Add(space, BuiltInParameter.ROOM_LEVEL_ID, StorageType.ElementId, level.Id);
+        Add(space, BuiltInParameter.ROOM_LOWER_OFFSET, StorageType.Double, 0d);
+
+        var elements = new List<Element>
+        {
+            view, zone, level, space,
+            Bounder(610, BuiltInCategory.OST_Floors, 0, 1, -4, -3),
+            Bounder(611, BuiltInCategory.OST_Floors, 1, 2, -3, 2),
+            Bounder(612, BuiltInCategory.OST_Ceilings, 5, 5.5, -4, 2),
+            Bounder(613, BuiltInCategory.OST_Walls, 4, 6, 2, 2.5),
+        };
+        if (ambiguousWall) elements.Add(Bounder(614, BuiltInCategory.OST_Walls, 3, 4, 2, 3));
+        var document = Document(elements.ToArray());
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 0 };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [700] = ((int)BuiltInCategory.OST_HVAC_Zones_Boundary, -1, 1, 1, 0, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [2.5 / 864d] }, []);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var lines = Assert.IsType<ElevationPrinter.ZoneSectionLines>(content.ZoneBoundaries);
+        (double X, double Y)[] expected = [(-4, 1), (-3, 1), (-3, 1.5), (right, 1.5), (right, 5.25), (-4, 5.25)];
+        Assert.Equal(expected.Zip(expected.Skip(1).Append(expected[0]), Key).Order(),
+            lines.Lines.Select(line => ElevationPrinter.ProjectedEdgeKey(line.X0, line.Y0, line.X1, line.Y1)).Order());
+
+        static (long, long, long, long) Key((double X, double Y) a, (double X, double Y) b) =>
+            ElevationPrinter.ProjectedEdgeKey(a.X * FeetToMillimetres, a.Y * FeetToMillimetres,
+                b.X * FeetToMillimetres, b.Y * FeetToMillimetres);
+
+        static Element Bounder(int id, BuiltInCategory category, double bottom, double top, double left, double right)
+        {
+            var element = new Element { Id = id, CategoryId = (int)category, Geometry = ZoneBox(bottom, top, left, right) };
+            Add(element, BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, StorageType.Integer, 1);
+            return element;
+        }
+    }
+
     private static GeometryData ZoneBox(double bottom, double top, double a, double b)
     {
         return new GeometryData { Faces =
