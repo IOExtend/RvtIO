@@ -6426,6 +6426,7 @@ internal static partial class ElementBuilder
             ReadPlanDimensions(rvtInfo, state);
             rvtInfo.PlanNotes = ReadPlanNotes(state);
             rvtInfo.PlanStairPaths = ReadPlanStairPaths(state);
+            rvtInfo.LegacyStairPlans = StairComponentSource.LegacyPlans(state);
             rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);
             rvtInfo.SiteContourLabels = BuildSiteContourLabels(state);

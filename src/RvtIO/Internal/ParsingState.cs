@@ -621,6 +621,8 @@ internal class ParsingState : JsonReadFacts
         && root.BlockCount == 1 && root.ClassId is ushort cls && TfBlockDeserializer.IsSubclassOf(cls, 2870);
     public Dictionary<uint, (int BlockCount, int? StairId)> RailingStairHostRoots { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairRunInput? Input)> StairRunInputRoots { get; } = new();
+    public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairRoot? Root)> LegacyStairRoots { get; } = new();
+    public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairSymbol? Symbol)> LegacyStairSymbols { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairNameParameters? Input)> StairNameParameterRoots { get; } = new();
     public Dictionary<uint, (int BlockCount, string? Name)> StairNamingDefinitionRoots { get; } = new();
 

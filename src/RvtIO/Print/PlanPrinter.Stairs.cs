@@ -8,6 +8,34 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    private static List<(double X1, double Y1, double X2, double Y2)>? CollectLegacyDescendingStairs(
+        RvtDocument document, int levelId, Func<Element, bool> isHidden)
+    {
+        if (document.RawData.LegacyStairPlans is not { } plans) return null;
+        List<(double X1, double Y1, double X2, double Y2)>? lines = null;
+        foreach (var (id, plan) in plans)
+        {
+            // The legacy stair's upper-plan representation follows its saved top level, even
+            // when part of the flight lies below the plan's view depth.
+            if (plan.TopLevelId != levelId
+                || document.GetElement(id) is not { CategoryId: (int)BuiltInCategory.OST_Stairs, IsDiscovered: false } stair
+                || isHidden(stair)) continue;
+            foreach (var line in plan.Lines)
+                (lines ??= []).Add((line.X1 * FeetToMillimetres, line.Y1 * FeetToMillimetres,
+                    line.X2 * FeetToMillimetres, line.Y2 * FeetToMillimetres));
+        }
+        return lines;
+    }
+
+    private static List<(double X1, double Y1, double X2, double Y2)> ClipLegacyStairLines(
+        List<(double X1, double Y1, double X2, double Y2)> lines, IEnumerable<List<Point>> walls)
+    {
+        var edges = lines.Select(line => new ElevationPrinter.CollectedEdge(line.X1, line.Y1, line.X2, line.Y2,
+            0, 0, -1, -1, 0, 0, 0, 0));
+        return ElevationPrinter.VisibleTerrainEdges(edges, walls, []).Select(
+            edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
+    }
+
     internal static void DrawStairPaths(PdfPage page, RvtDocument document, int viewId, int levelId,
         PlanContent content, double scale, double originX, double originY)
     {

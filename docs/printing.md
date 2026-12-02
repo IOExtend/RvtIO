@@ -147,6 +147,11 @@ In Hidden Line plans, a visible wall from another level contributes its closed b
 its height spans the saved cut plane. The section keeps the breaks for openings at that height.
 Curtain panels and mullions supply their own profiles.
 
+A legacy sketched stair on its saved top level prints the straight riser curves and boundary lines
+from its owned stair symbol. The upper Hidden Line plan uses the stored level association even
+when the run extends below the plan's view depth. The view's visibility and wall cuts apply to
+the resulting projection.
+
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space
 body. A bounding floor supplies its mid-plane, and a free boundary follows the authored space limit.

@@ -3132,6 +3132,8 @@ public partial class RvtFileReader
                 RecordCurtainFamilyHost(state, seg, bs, ds, cls, eid);
             if (cls is 3681 or 3742)
                 RecordStairRootSource(state, seg, bs, (uint)ds, cls, eid);
+            if (cls is 3111 or 3122)
+                StairComponentSource.RecordLegacyPlan(state, seg, bs, ds, cls, eid);
             if (!framedRoots && cls == 3471)
                 RecordRoomNameSource(state, seg, bs, ds, cls, eid);
             if (cls == 2306)

@@ -248,6 +248,8 @@ namespace RvtIO.Model
 
         internal IReadOnlyDictionary<int, List<PlanNote>>? PlanNotes { get; set; }
         internal IReadOnlyDictionary<int, List<PlanStairPath>>? PlanStairPaths { get; set; }
+        internal sealed record LegacyStairPlan(int TopLevelId, Parsing.TfBlockDeserializer.StairPlanLine[] Lines);
+        internal IReadOnlyDictionary<int, LegacyStairPlan>? LegacyStairPlans { get; set; }
         internal sealed record PlanStairPath(int Id, int HostId, double ArrowSize, double ArrowAngle,
             string? DownText, double CapHeight, double TextX, double TextY);
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }
