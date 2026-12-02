@@ -238,6 +238,49 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(null, true, false, false)]
+    [InlineData(true, false, true, false)]
+    public void DrawContent_UsesSeparateSolidMaterialInksForProjectedFacesAndClosedCuts(
+        bool? showSurfacePatterns, bool closed, bool surfaceInk, bool cutInk)
+    {
+        const int material = 50, pattern = 51;
+        var view = SectionView(900, [10, 0, 0]);
+        var projection = QuadWall(901, [[7, 2, 0], [7, 4, 0], [7, 4, 3], [7, 2, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StructuralFraming);
+        projection.Geometry!.Faces[0].PlaneSurface = true;
+        var section = new Element
+        {
+            Id = 902, CategoryId = (int)BuiltInCategory.OST_StructuralColumns,
+            Geometry = ZoneBox(0, 3, 0, 1),
+        };
+        if (!closed) section.Geometry.Faces.RemoveAt(0);
+        foreach (var face in projection.Geometry.Faces.Concat(section.Geometry.Faces))
+            face.RenderStyleId = material;
+        var document = Document(view, projection, section);
+        if (showSurfacePatterns is bool show)
+            document.RawData.SectionMaterialPatternViews = new Dictionary<int, bool> { [view.Id] = show };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Solid", []) };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
+            { [material] = (pattern, pattern, 0x0000ff) };
+        document.RawData.MaterialCutPatternColors = new Dictionary<int, int> { [material] = 0xff0000 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        ElevationPrinter.DrawContent(page, content, 100, 10, 10);
+
+        Assert.Equal(surfaceInk, page.Content.Contains("1 0 0 rg"));
+        Assert.Equal(cutInk, page.Content.Contains("0 0 1 rg"));
+        if (cutInk)
+        {
+            var cut = Assert.Single(content.SolidCuts!);
+            Assert.Equal(4, Assert.Single(cut.Rings).Count);
+        }
+    }
+
+    [Theory]
     [InlineData(true, 10, true, false, false)]
     [InlineData(true, 10, true, true, false)]
     [InlineData(false, 10, false, false, false)]

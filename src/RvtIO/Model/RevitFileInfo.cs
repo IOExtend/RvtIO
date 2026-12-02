@@ -283,6 +283,7 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, double>? ViewAmbientFractions { get; set; }
         internal IReadOnlySet<int>? UnshadedHiddenLineViews { get; set; }
         internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
+        internal IReadOnlyDictionary<int, bool>? SectionMaterialPatternViews { get; set; }
         internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
         internal IReadOnlySet<int>? ShadedElevationsWithEdges { get; set; }
         internal IReadOnlySet<int>? ShadedElevationsWithSurfacePatterns { get; set; }

@@ -526,6 +526,13 @@ public sealed class PdfPage
         _content.Append(opacity < 1 ? "f\nQ\n" : "f\n");
     }
 
+    internal void FillPolygons(IEnumerable<IReadOnlyList<(double X, double Y)>> rings, PdfColor color, bool evenOdd = false)
+    {
+        FillColor(color);
+        AppendFillRings(rings);
+        _content.Append(evenOdd ? "f*\n" : "f\n");
+    }
+
     private void AppendFillRings(IEnumerable<IReadOnlyList<(double X, double Y)>> rings)
     {
         foreach (var ring in rings)

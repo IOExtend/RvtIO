@@ -389,6 +389,11 @@ face selected by the dominant view direction from that center to the elbow. The 
 labels that cross its boundary. Straight horizontal leaders and type-dependent family outlines require
 separate support.
 
+Wireframe and Consistent Colors sections print saved solid foreground patterns for structural framing
+and columns. Projected faces follow the view's surface-pattern setting and use the material's surface
+pattern color. Closed cuts of single-material members use the separate cut pattern color. Per-view
+graphic overrides for these patterns still need decoding.
+
 Bounded Coarse electrical elevations with the saved Shading with Edges display clip their model faces
 at the view plane and far bound. Architectural context uses white fills and halftone strokes while
 retaining its occlusion. Model edges use the weights and colors of their Object Styles.

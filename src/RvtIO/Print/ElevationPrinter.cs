@@ -133,7 +133,9 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
         bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null,
-        bool ShadedElectricalElevation = false);
+        bool ShadedElectricalElevation = false,
+        IReadOnlyDictionary<List<(double X, double Y)>, PdfColor>? SolidSurfaces = null,
+        IReadOnlyList<(PdfColor Color, List<List<(double X, double Y)>> Rings)>? SolidCuts = null);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -325,6 +327,8 @@ public static partial class ElevationPrinter
         var surfacePatterns = new Dictionary<List<(double X, double Y)>,
             (Parsing.TfBlockDeserializer.PatternGrid Grid, double Width)>();
         var modelHatches = new Dictionary<List<(double X, double Y)>, ModelHatch>();
+        var solidSurfaces = new Dictionary<List<(double X, double Y)>, PdfColor>();
+        var solidCuts = new List<(PdfColor Color, List<List<(double X, double Y)>> Rings)>();
         Dictionary<List<(double X, double Y)>, List<SurfaceHatchRegion>>? regionHatches = null;
         var faceFills = new Dictionary<List<(double X, double Y)>, double?>();
         var exteriorWallTones = new Dictionary<List<(double X, double Y)>, (double BaseY, double Light)>();
@@ -349,6 +353,9 @@ public static partial class ElevationPrinter
             ? planeView?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int? : null;
         bool showSurfacePatterns = planeView != null
             && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(planeView.Id) == true;
+        bool sectionSurfacePatterns = false;
+        bool sectionMaterialPatterns = cut && planeOrigin.Length == 3 && planeView != null
+            && document.RawData.SectionMaterialPatternViews?.TryGetValue(planeView.Id, out sectionSurfacePatterns) == true;
         // shortcut: surface hatching in fine sections, until the view's coarse surface overrides are decoded.
         bool showDraftingPatterns = fineSection && showSurfacePatterns;
         var datumCrop = isDetail ? cropWindow : null;
@@ -896,6 +903,8 @@ public static partial class ElevationPrinter
             bool reachesViewPlane = (towardViewer != null || groupedEquipment) && geometry.Faces.Any(face =>
                 face.OuterVertices?.Any(vertex => Project(vertex, D) >= viewPlaneDepth) == true);
             bool visibleEquipment = groupedEquipment && reachesViewPlane;
+            bool structuralPatterns = sectionMaterialPatterns
+                && categoryId is (int)BuiltInCategory.OST_StructuralFraming or (int)BuiltInCategory.OST_StructuralColumns;
             bool preciseGroupDepth = visibleEquipment || planeOrigin.Length == 3
                 && categoryId == (int)BuiltInCategory.OST_IOSModelGroups;
             List<(int Index, GeoFace Face)>? roofLayers = showSurfacePatterns && isRoof
@@ -1131,6 +1140,11 @@ public static partial class ElevationPrinter
                 bool outline = ductCap == null && (facing > 0.5 || fineFace || dashedSurfacePatterns.ContainsKey(points));
                 if (roundShaft) roundShaftFaces.Add(faces.Count);
                 faces.Add((points, depth, outline));
+                PdfColor? solidInk = structuralPatterns && sectionSurfacePatterns && face.PlaneSurface
+                    && Project(face.Normal, D, 1) < 0 && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)
+                    ? SolidMaterialPattern(document, face.RenderStyleId ?? face.NestedRenderStyleId, cut: false) : null;
+                if (solidInk is { } ink)
+                    solidSurfaces.Add(points, ink);
                 bool projectedSlabSide = shadeStructuralSlab && face.PlaneSurface && facing > 0.5
                     && Math.Abs(face.Normal[2]) <= 1e-6;
                 double? sideGray = null;
@@ -1335,11 +1349,14 @@ public static partial class ElevationPrinter
                 plantingOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 if (!cut || categoryId is ((int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
                     terrainOcclusion?.AddTarget(points, face, corners);
-                faceOpenings ??= (isRoof || preciseGroupDepth) && face.InnerVertices is { Count: > 0 } holes
+                faceOpenings ??= (isRoof || preciseGroupDepth || solidInk.HasValue)
+                    && face.InnerVertices is { Count: > 0 } holes
                     ? holes.Where(hole => hole.Count >= 3).Select(hole => hole.Select(p => (
                         (p[0] * H[0] + p[1] * H[1] + p[2] * H[2]) * FeetToMillimetres,
                         (p[0] * V[0] + p[1] * V[1] + p[2] * V[2]) * FeetToMillimetres)).ToList()).ToList()
                     : null;
+                if (faceOpenings != null && solidInk.HasValue)
+                    paintOpenings.TryAdd(points, faceOpenings);
                 PlanarOcclusion? occludingPlane = null;
                 bool verifiedDetailPlane = paintDetailCuts
                     && (IsStairBodyCategory(categoryId)
@@ -1444,6 +1461,16 @@ public static partial class ElevationPrinter
                         }
                     }
                 }
+            }
+            if (structuralPatterns && rawChords.Count > firstChord
+                && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int cutMaterial
+                && SolidMaterialPattern(document, cutMaterial, cut: true) is { } cutInk
+                && geometry.Faces.All(face => (face.RenderStyleId ?? face.NestedRenderStyleId) == cutMaterial
+                    && !face.CurvedSurface && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)))
+            {
+                var rings = ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V,
+                    requireClosed: true, includeFaceOpenings: true).ToList();
+                if (rings.Count > 0) solidCuts.Add((cutInk, rings));
             }
             if (opaqueFineSection && !isDetail && layerHatches != null && rawChords.Count > firstChord
                 && categoryId == (int)BuiltInCategory.OST_Stairs && planeView?.ViewOrigin is { Length: 3 } stairViewOrigin
@@ -2365,7 +2392,9 @@ public static partial class ElevationPrinter
                     SheetComposer.CropContentRect(barCrop), hiddenElements, hiddenCategories)
                 : null,
             EngineeringHiddenLine: engineeringHiddenLine, ZoneBoundaries: zoneBoundaries,
-            ShadedElectricalElevation: shadedElectricalElevation);
+            ShadedElectricalElevation: shadedElectricalElevation,
+            SolidSurfaces: solidSurfaces.Count > 0 ? solidSurfaces : null,
+            SolidCuts: solidCuts.Count > 0 ? solidCuts : null);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -3712,6 +3741,19 @@ public static partial class ElevationPrinter
         return outward.Count > 0 ? outward : null;
     }
 
+    private static PdfColor? SolidMaterialPattern(RvtDocument document, int? materialId, bool cut)
+    {
+        if (materialId is not (> 0 and int id)
+            || document.RawData.MaterialPatterns?.TryGetValue(id, out var pattern) != true) return null;
+        int patternId = cut ? pattern.CutPatternId : pattern.SurfacePatternId;
+        if (patternId <= 0 || document.RawData.FillPatterns?.TryGetValue(patternId, out var fill) != true
+            || fill.Grids.Count != 0) return null;
+
+        int? rgb = cut ? document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id, -1) : pattern.SurfacePatternColor;
+        return rgb is >= 0 and <= 0xffffff and int color
+            ? new PdfColor((color & 255) / 255d, ((color >> 8) & 255) / 255d, (color >> 16) / 255d) : null;
+    }
+
     internal static IEnumerable<List<(double X, double Y)>> ClosedSectionRings(IReadOnlyList<GeoFace> faces,
         double[] origin, double[] direction, double[] horizontal, double[] vertical, bool requireClosed = false,
         bool includeFaceOpenings = false)
@@ -4626,6 +4668,8 @@ public static partial class ElevationPrinter
             if (terrainVisible != null) page.BeginPolygonClip(terrainVisible.Select(ToPage), evenOdd: false);
             if (content.DetailGlass?.TryGetValue(points, out var pane) == true)
                 page.FillPolygonUnion(rings ?? [polygon], pane.Gray, pane.Opacity);
+            else if (content.SolidSurfaces?.TryGetValue(points, out var ink) == true)
+                page.FillPolygons(rings ?? [polygon], ink);
             else if (rings == null)
                 page.DrawPolyline(polygon, 0, true, fill);
             else
@@ -4794,6 +4838,13 @@ public static partial class ElevationPrinter
             foreach (var cap in caps)
                 if (PlanPrinter.SignedArea(cap) < 0) cap.Reverse();
             if (caps.Count > 0) page.FillPolygonUnion(caps, 1);
+        }
+        if (content.SolidCuts is { Count: > 0 } solidCuts)
+        {
+            page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
+            foreach (var (color, rings) in solidCuts)
+                page.FillPolygons(rings.Select(ToPage), color, evenOdd: true);
+            page.EndClip();
         }
         if (content.SiteOutlines is { Count: > 0 } siteEdges)
             foreach (var group in siteEdges.GroupBy(edge => edge.CategoryId))
