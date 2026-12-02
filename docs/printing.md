@@ -855,8 +855,10 @@ the same margin limits the grid envelope.
 An uncropped plan with the model XY axes uses the saved view origin, viewport offset and scale to place its
 geometry. Disabling the crop leaves this transform in place. This keeps a datum or model feature at the same sheet
 coordinates when the geometry included in the print changes. Supported saved linear dimensions print
-at their authored positions in both cropped and uncropped axis-aligned plans. A sheet plan without
-visible dimension elements omits the generated grid chain. The grid approximation remains available
+at their authored positions in both cropped and uncropped axis-aligned plans. The dimension uses the
+saved segment text offsets and plain text below the value. Supported moved labels draw a curved
+leader when enabled, and a straight witness line uses its saved gap where one was edited.
+A sheet plan without visible dimension elements omits the generated grid chain. The grid approximation remains available
 when only unsupported dimensions are visible, and in standalone level plans.
 
 Measured on the Revit sample project (rac_basic_sample_project.rvt, six sheets A001 and A101 to A105): all six pages are

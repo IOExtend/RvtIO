@@ -17,7 +17,7 @@ internal static partial class ElementBuilder
                 || saved.Fields.GetValueOrDefault("m_id") != (int)id
                 || saved.Fields.GetValueOrDefault("m_ownerDBViewId") is not > 0
                 || saved.Fields.GetValueOrDefault("m_styleSymbolId") is not > 0
-                || saved.Fields.GetValueOrDefault("160:m_flags") != 12
+                || saved.Fields.GetValueOrDefault("160:m_flags") is not (8 or 12)
                 || saved.Fields.GetValueOrDefault("160:m_useEqualityFormula") != 0
                 || saved.Fields.GetValueOrDefault("160:m_showLabelGP") != 0
                 || saved.Fields.GetValueOrDefault("159:m_multiReferenceAnnotationId") > 0
@@ -34,7 +34,12 @@ internal static partial class ElementBuilder
             }
 
             if (!byView.TryGetValue(view, out var dimensions)) byView.Add(view, dimensions = new());
-            dimensions.Add(new((int)id, style, line.Origin, line.Direction, references, values));
+            dimensions.Add(new((int)id, style, line.Origin, line.Direction, references, values)
+            {
+                Labels = saved.DimensionLabels,
+                WitnessGaps = saved.DimensionWitnessGaps,
+                LeaderEnabled = (saved.Fields["160:m_flags"] & 4) != 0,
+            });
         }
         info.PlanDimensions = byView;
         info.PlanDimensionStyles = styles;
@@ -70,7 +75,12 @@ internal static partial class ElementBuilder
             double textGap = PlanAnnotationDouble(style, BuiltInParameter.TEXT_DIST_TO_LINE);
             return height is > 0 and < 1 && size is > 0 and < 1 && extension is >= 0 and < 1
                     && witness is >= 0 and < 1 && gap is >= 0 and < 1 && textGap is >= 0 and < 1
-                ? new(height, category, tickCategory, extension, witness, gap, textGap, size) : null;
+                ? new(height, category, tickCategory, extension, witness, gap, textGap, size)
+                {
+                    CurvedLeaderForMovedText = fields.GetValueOrDefault("174:m_leaderType") == 1
+                        && fields.GetValueOrDefault("174:m_leaderDisplayCondition") == 1
+                        && fields.GetValueOrDefault("174:m_leaderTextLocation", -1) == 0,
+                } : null;
         }
     }
 

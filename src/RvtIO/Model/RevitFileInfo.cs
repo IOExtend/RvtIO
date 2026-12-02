@@ -188,12 +188,21 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, List<PlanDimension>>? PlanDimensions { get; set; }
 
         internal sealed record PlanDimension(int ElementId, int StyleId, double[] Origin, double[] Direction,
-            IReadOnlyList<double[]> References, IReadOnlyList<double> Values);
+            IReadOnlyList<double[]> References, IReadOnlyList<double> Values)
+        {
+            internal IReadOnlyDictionary<int, PlanDimensionLabel>? Labels { get; init; }
+            internal IReadOnlyDictionary<int, double>? WitnessGaps { get; init; }
+            internal bool LeaderEnabled { get; init; }
+        }
+        internal readonly record struct PlanDimensionLabel(double Along, double Across, string? Below);
         internal IReadOnlyDictionary<int, PlanDimensionStyle>? PlanDimensionStyles { get; set; }
 
         internal sealed record PlanDimensionStyle(double TextHeightFeet, int LineCategory, int TickCategory,
             double LineExtensionFeet, double WitnessExtensionFeet, double WitnessGapFeet, double TextGapFeet,
-            double TickSizeFeet);
+            double TickSizeFeet)
+        {
+            internal bool CurvedLeaderForMovedText { get; init; }
+        }
 
         internal IReadOnlyDictionary<int, List<CircularAnnotation>>? CircularAnnotations { get; set; }
         internal sealed record CircularAnnotation(double[] Transform, CircularAnnotationStyle Style);

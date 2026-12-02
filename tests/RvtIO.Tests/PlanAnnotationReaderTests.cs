@@ -134,6 +134,30 @@ public class PlanAnnotationReaderTests
         Assert.Equal(new RevitFileInfo.PlanDimensionStyle(0.01, 60, 61, 0.002, 0.003, 0.004, 0.005, 0.006), style);
     }
 
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(12, true)]
+    public void Dimension_KeepsLabelPlacementAndWitnessGap(int flags, bool leader)
+    {
+        var state = Dimensions();
+        var input = Item(state, Dimension);
+        input.Fields["160:m_flags"] = flags;
+        input.DimensionLabels = new() { [0] = new(2, -3, "Below") };
+        input.DimensionWitnessGaps = new() { [1] = 0.012 };
+        Int(state, DimensionStyle, "174:m_leaderType", 1);
+        Int(state, DimensionStyle, "174:m_leaderDisplayCondition", 1);
+        Int(state, DimensionStyle, "174:m_leaderTextLocation", 0);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        var dimension = Assert.Single(info.PlanDimensions![(int)View]);
+        Assert.Equal(new RevitFileInfo.PlanDimensionLabel(2, -3, "Below"), dimension.Labels![0]);
+        Assert.Equal(0.012, dimension.WitnessGaps![1]);
+        Assert.Equal(leader, dimension.LeaderEnabled);
+        Assert.True(info.PlanDimensionStyles![(int)DimensionStyle].CurvedLeaderForMovedText);
+    }
+
     [Fact]
     public void Dimensions_ShareOneStyleAndKeepTheirViews()
     {

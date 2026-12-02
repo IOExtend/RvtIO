@@ -325,6 +325,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   A rectangular model crop uses a fixed paper-space margin for these endpoints.
 - Print supported saved dimensions in uncropped sheet plans. Omit generated dimension chains in
   sheet plans without visible dimension elements.
+- Print displaced linear dimension labels, supported curved leaders and text below the measured
+  value. Draw witness extensions past the dimension line and use saved straight witness gaps.
 - Solar studies shade the exposed side of the solar band that faces away from the saved active sun.
 - Shaded 3D views honor saved model category visibility and clip ground-plane shadows at the section box.
 - Hidden-line site views print visible roof glazing inside the saved skylight openings.

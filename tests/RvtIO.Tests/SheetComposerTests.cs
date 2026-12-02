@@ -120,10 +120,13 @@ public class SheetComposerTests
     [InlineData("unsupported", false, false, true)]
     [InlineData("saved", true, true, false)]
     [InlineData("saved", false, true, false)]
+    [InlineData("moved", false, true, false)]
+    [InlineData("moved-without-leader", false, true, false)]
     public void Render_UsesThePlacedPlansDimensions(string mode, bool cropped, bool nativeDimension, bool fallback)
     {
         const int dimensionCategory = (int)BuiltInCategory.OST_Dimensions;
         const int dimensionId = 600, styleId = 601;
+        bool moved = mode is "moved" or "moved-without-leader";
         var sheet = Sheet(100, "E101", "Lighting");
         var level = Level(20, "Level 1");
         var view = View(30, "Level 1", level.Id);
@@ -142,14 +145,22 @@ public class SheetComposerTests
             ViewHiddenElements = mode == "hidden-element" ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionId] } : null,
             ViewHiddenCategories = mode == "hidden-category"
                 ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionCategory] } : null,
-            PlanDimensions = mode is "saved" or "hidden-element" or "hidden-category"
+            PlanDimensions = nativeDimension || mode is "hidden-element" or "hidden-category"
                 ? new Dictionary<int, List<RevitFileInfo.PlanDimension>>
                 {
-                    [view.Id] = [new(dimensionId, styleId, [1, 4, 0], [1, 0, 0], [[1, 0, 0], [9, 0, 0]], [8])],
+                    [view.Id] =
+                    [
+                        new(dimensionId, styleId, [1, 4, 0], [1, 0, 0], [[1, 0, 0], [9, 0, 0]], [8])
+                        {
+                            Labels = moved ? new Dictionary<int, RevitFileInfo.PlanDimensionLabel> { [0] = new(3.5, -3, "Clear") } : null,
+                            WitnessGaps = moved ? new Dictionary<int, double> { [0] = 0.02 } : null,
+                            LeaderEnabled = mode == "moved",
+                        },
+                    ],
                 } : null,
             PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
             {
-                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, 0.01),
+                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, 0.01) { CurvedLeaderForMovedText = true },
             },
             SerializedFormatSettings = new Compact.CompactFormatSettings(new([length], 1, 0, 1, 1),
                 UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, Compact.CompactSymbolLabel>()),
@@ -160,6 +171,15 @@ public class SheetComposerTests
         var content = Assert.Single(pdf.Pages).Content;
         Assert.Equal(nativeDimension, content.Contains("292.1046 374.7175 m 361.2246 374.7175 l S", StringComparison.Ordinal));
         Assert.Equal(fallback, content.Contains("0.4252 w\n0.3 G\n", StringComparison.Ordinal));
+        if (moved)
+        {
+            var font = pdf.Font ?? throw new SkipException("No TrueType font was found on this machine.");
+            string below = string.Concat("Clear".Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+            Assert.Contains($"<{below}> Tj", content);
+            Assert.Contains("292.1046 374.7175 m 292.1046 357.4375 l S", content);
+            Assert.Contains("292.1046 374.7175 m 292.1046 383.3575 l S", content);
+            Assert.Equal(mode == "moved", content.Contains("326.6646 374.7175 m ", StringComparison.Ordinal));
+        }
 
         static Element Grid(int id, double x) => new()
         {

@@ -79,29 +79,61 @@ public static partial class PlanPrinter
                 var reference = dimension.References[i];
                 double distance = (-(reference[0] - ox) * dy + (reference[1] - oy) * dx) * modelToPaper;
                 double side = Math.Sign(distance);
-                double gap = style.WitnessGapFeet * FeetToMillimetres;
-                Line(along[i], distance - side * gap, along[i], side * style.WitnessExtensionFeet * FeetToMillimetres, lineWidth);
-                Line(along[i] - tick, -tick, along[i] + tick, tick, tickWidth);
+                double gap = (dimension.WitnessGaps?.GetValueOrDefault(i, style.WitnessGapFeet)
+                    ?? style.WitnessGapFeet) * FeetToMillimetres;
+                double nearReference = distance - side * gap;
+                if (nearReference * side > 0) Line(along[i], 0, along[i], nearReference, lineWidth);
+                if (side != 0) Line(along[i], 0, along[i], -side * style.WitnessExtensionFeet * FeetToMillimetres, lineWidth);
+                Line(along[i] - tick, -tick, along[i], 0, tickWidth);
+                Line(along[i], 0, along[i] + tick, tick, tickWidth);
             }
 
             if (page.Owner.Font is not { } font) continue;
-            double textHeight = style.TextHeightFeet * FeetToMillimetres
-                / (font.CapHeight > 0 ? (double)font.CapHeight / font.UnitsPerEm : 0.7);
+            double inkHeight = style.TextHeightFeet * FeetToMillimetres;
+            double textHeight = inkHeight / (font.CapHeight > 0 ? (double)font.CapHeight / font.UnitsPerEm : 0.7);
             double textGap = style.TextGapFeet * FeetToMillimetres - textHeight * font.Descent / font.UnitsPerEm;
             double rotation = Math.Atan2(dy, dx) * 180 / Math.PI;
-            if (rotation < -89.999) { rotation += 180; textGap = -textGap; }
-            else if (rotation > 90.001) { rotation -= 180; textGap = -textGap; }
+            double textSide = 1;
+            if (rotation < -89.999) { rotation += 180; textSide = -1; }
+            else if (rotation > 90.001) { rotation -= 180; textSide = -1; }
             for (int i = 0; i < labels.Length; i++)
             {
+                var placement = dimension.Labels?.GetValueOrDefault(i) ?? default;
                 double middle = (along[i] + along[i + 1]) / 2;
-                page.DrawTextRotated(labels[i], X(ox) + middle * dx - textGap * dy,
-                    Y(oy) + middle * dy + textGap * dx, textHeight, rotation, PdfTextAlignment.Center);
+                double offset = placement.Along * modelToPaper;
+                double labelX = middle + offset, normalOffset = placement.Across * modelToPaper;
+                double labelY = normalOffset + textSide * textGap;
+                if (dimension.LeaderEnabled && style.CurvedLeaderForMovedText && (offset != 0 || normalOffset != 0))
+                {
+                    double halfWidth = labels[i].Sum(c => font.AdvanceOf(font.GlyphOf(c)))
+                        * textHeight / (2 * font.UnitsPerEm);
+                    // The leader is a quarter ellipse from the dimension line to the near edge of the label.
+                    double du = Math.CopySign(Math.Max(0, Math.Abs(offset) - halfWidth), offset);
+                    double dv = labelY + textSide * inkHeight / 2;
+                    var angles = GRepParserV2.RefineAngularSamples([0, Math.PI / 2],
+                        Math.Max(Math.Abs(du), Math.Abs(dv)) / FeetToMillimetres);
+                    page.DrawPolyline(angles.Select(a => Position(middle + du * (1 - Math.Cos(a)), dv * Math.Sin(a))).ToList(),
+                        lineWidth);
+                }
+                Text(labels[i], labelX, labelY);
+                if (placement.Below is { Length: > 0 } below)
+                    Text(below, labelX, normalOffset - textSide * (textGap + inkHeight));
+            }
+
+            (double X, double Y) Position(double u, double v) =>
+                (X(ox) + u * dx - v * dy, Y(oy) + u * dy + v * dx);
+
+            void Text(string text, double u, double v)
+            {
+                var point = Position(u, v);
+                page.DrawTextRotated(text, point.X, point.Y, textHeight, rotation, PdfTextAlignment.Center);
             }
 
             void Line(double u0, double v0, double u1, double v1, double width)
             {
-                page.DrawLine(X(ox) + u0 * dx - v0 * dy, Y(oy) + u0 * dy + v0 * dx,
-                    X(ox) + u1 * dx - v1 * dy, Y(oy) + u1 * dy + v1 * dx, width);
+                var a = Position(u0, v0);
+                var b = Position(u1, v1);
+                page.DrawLine(a.X, a.Y, b.X, b.Y, width);
             }
         }
     }

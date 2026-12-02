@@ -110,6 +110,8 @@ internal static partial class TfBlockDeserializer
         internal List<RoomColorEntry>? RoomColors { get; set; }
         internal List<double[]>? DimensionReferences { get; set; }
         internal List<double>? DimensionValues { get; set; }
+        internal Dictionary<int, RevitFileInfo.PlanDimensionLabel>? DimensionLabels { get; set; }
+        internal Dictionary<int, double>? DimensionWitnessGaps { get; set; }
         internal (double[] Origin, double[] Direction)? DimensionLine { get; set; }
         internal (string Text, double? FontSizePoints)? PlanNoteText { get; set; }
         internal bool PlanNoteUnderlined { get; set; }
@@ -413,6 +415,7 @@ internal static partial class TfBlockDeserializer
         "174:m_tickCategoryId", "174:m_dimensionStyleType", "174:m_linearDimType",
         "174:m_textAlignment", "174:m_textLoc", "174:m_alternateUnits", "174:m_dimWitnCntrlExtBelow",
         "174:m_arrowHeadStyleId", "174:m_interiorTickMarkStyleId", "174:m_prefix", "174:m_suffix",
+        "174:m_leaderType", "174:m_leaderDisplayCondition", "174:m_leaderTextLocation",
         "2295:m_tickType", "625:m_fontId", "625:m_categoryId", "1923:m_size", "1923:m_name", "84:m_bUseDefault",
         "3702:m_stairsPathOffset", "3703:m_startFromRiser", "3703:m_endAtRiser", "3703:m_startSymbolTypeId",
         "160:m_flags", "160:m_useEqualityFormula", "160:m_showLabelGP", "159:m_multiReferenceAnnotationId",
@@ -730,6 +733,7 @@ internal static partial class TfBlockDeserializer
         public int CurrentTrackedReverseHistoryEnd = -1;
         public int CurrentTrackedCurveRecordSize = 20;
         public List<string>? CutTopologyTrace;
+        public Dictionary<int, int>? DimensionTextQueue;
 
         // BasePoint capture: m_transformedPosition is the point in shared coordinates;
         // the deferred GPoint.m_coord is the same marker in project-internal coordinates.
@@ -1022,6 +1026,12 @@ internal static partial class TfBlockDeserializer
                             res.DimensionLine = ReadDimensionLine(cur, qf, queue);
                             continue;
                         }
+                        if (cur.DimensionTextQueue?.TryGetValue(qi, out int segment) == true)
+                        {
+                            ReadDimensionBelowText(cur, qf, queue, res, segment);
+                            cur.DimensionTextQueue.Remove(qi);
+                            continue;
+                        }
                         if (qi == linearFormat)
                         {
                             var format = new NativeParams();
@@ -1237,6 +1247,7 @@ internal static partial class TfBlockDeserializer
             }
         }
         catch (DecodeFail) { /* keep what we have */ }
+        if (cur.DimensionTextQueue is { Count: > 0 }) res.DimensionValues = null;
         return res;
     }
 
@@ -8481,19 +8492,19 @@ internal static partial class TfBlockDeserializer
                 ReadInlineStruct(c, 0xA5, queue, depth);
                 return true;
             case (0x9F, "m_witnessRefs"):                     // D4
-                ReadInlineContainer(c, 0xA7, queue, depth, capture?.DimensionValues != null ? capture : null);
+                if (capture?.DimensionValues != null) ReadDimensionWitnesses(c, queue, depth, capture);
+                else ReadInlineContainer(c, 0xA7, queue, depth);
                 return true;
-            case (161, "m_offset") when capture?.DimensionValues != null && f is { Type: 7, Mods: 16, Cnt: 2 }:
+            case (161, "m_offset") when capture?.DimensionValues is { } dimensions
+                && f is { Type: 7, Mods: 16, Cnt: 2 }:
             {
-                double x = ReadF64(c), y = ReadF64(c);
-                if (x != 0 || y != 0) capture.DimensionValues = null;
+                double along = ReadF64(c), across = ReadF64(c);
+                if (!(Math.Abs(along) < 1_000_000 && Math.Abs(across) < 1_000_000))
+                    capture.DimensionValues = null;
+                else if (along != 0 || across != 0)
+                    (capture.DimensionLabels ??= [])[dimensions.Count] = new(along, across, null);
                 return true;
             }
-            case (167, "m_modified" or "m_useDistToDimLn") when capture?.DimensionValues != null
-                && f is { Type: 1, Mods: 0 }:
-                if (!c.Take(1)) throw Fail;
-                if (c.D[c.Pos - 1] != 0) capture.DimensionValues = null;
-                return true;
             case (0x162, "m_witnessRefs"):                    // D4 (radial chain)
                 ReadInlineContainer(c, 0x163, queue, depth);
                 return true;
@@ -8521,15 +8532,21 @@ internal static partial class TfBlockDeserializer
                     queue.Add((tag, 0xFFFFFFFF));
                 }
                 else if (hdr > 1000) throw Fail;
-                int first = c.Pos, queued = queue.Count;
-                for (int i = 0; i < 3; i++) ReadInlineStruct(c, 0xA3, queue, depth);
+                int first = c.Pos, queued = queue.Count, labelIndex = -1;
+                if (capture?.DimensionValues == null) ReadInlineStruct(c, 0xA3, queue, depth);
+                else labelIndex = ReadPrimaryDimensionValue(c, queue, depth);
+                for (int i = 1; i < 3; i++) ReadInlineStruct(c, 0xA3, queue, depth);
                 if (capture?.DimensionValues is { } values)
                 {
-                    // Each value owns its text overrides and format state. Only plain measured labels are supported.
-                    if (hdr != 0xFFFFFFFF && queued == queue.Count)
-                        values.Add(BitConverter.ToDouble(c.D, first));
-                    else
+                    if (hdr == uint.MaxValue || queue.Count != queued + (labelIndex < 0 ? 0 : 1)
+                        || hdr != 0 && capture.DimensionLabels?.ContainsKey(values.Count) == true)
                         capture.DimensionValues = null;
+                    else
+                    {
+                        if (labelIndex >= 0)
+                            (c.DimensionTextQueue ??= []).Add(labelIndex, values.Count);
+                        values.Add(BitConverter.ToDouble(c.D, first));
+                    }
                 }
                 return true;
             }
