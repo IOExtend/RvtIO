@@ -2,11 +2,13 @@ namespace RvtIO.Parsing;
 
 internal static partial class TfBlockDeserializer
 {
+    internal readonly record struct ScheduleFilterBinding(int Field, int Type, int Value, int Storage, string? Text = null);
+
     internal sealed class ScheduleRowBindings
     {
         public readonly Dictionary<int, (int Parameter, bool Hidden, int Source)> Fields = new();
         public readonly Dictionary<int, (int Field, int GroupFlags, int Order)> Sorts = new();
-        public readonly Dictionary<int, (int Field, int Type, int Value, int Storage)> Filters = new();
+        public readonly Dictionary<int, ScheduleFilterBinding> Filters = new();
         public List<int> FieldIds = new(), FieldObjects = new(), SortObjects = new(), FilterObjects = new();
         public bool Itemized, InitialSpacer, Unsupported;
     }

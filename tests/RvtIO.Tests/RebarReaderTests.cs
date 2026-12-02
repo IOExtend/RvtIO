@@ -128,6 +128,38 @@ public class RebarReaderTests
         Assert.Equal(new KeyValuePair<int, int>(-2009000, 80), Assert.Single(display.CategoryTransparency!));
     }
 
+    [Fact]
+    public void ReadViewCategoryFilter_ReadsTheOwnedCategorySet()
+    {
+        const int view = 13, exclusions = 14, other = 15;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oaDrawFilters", 14, 0x51)], []),
+            new(exclusions, "IckyExcludedCategoriesSetPtrWrapper", 0, 1,
+                [Field("m_categoryIds", 14, 0x50, ElementId)], []),
+            new(other, "PartitionVisibilityDrawFilter", 0, 1, [Field("m_categoryIds", 14, 0x50, ElementId)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        w.Write(2u);
+        Pointer(w, other);
+        Pointer(w, exclusions);
+        w.Write(1u);
+        w.Write(-2008000L);
+        w.Write(2u);
+        w.Write(-2000011L);
+        w.Write(-2000032L);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        Assert.Equal(new[] { -2000032, -2000011 }, ViewCategoryFilterReader.Read(walker, walk)!.Order());
+        Assert.Null(ViewCategoryFilterReader.Read(walker, walker.Run(block, 0, block.Length - 1, view)));
+    }
+
     private static void Transform(BinaryWriter w, double x)
     {
         foreach (double v in new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, 1 }) w.Write(v);   // m_3x3 (identity)

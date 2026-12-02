@@ -5029,10 +5029,10 @@ internal static partial class TfBlockDeserializer
                 if (queuedClass == 3530)
                 {
                     int fieldId = ReadI32(cur), type = ReadI32(cur);
-                    ReadString(cur); // ParamStorage's string slot.
+                    string text = ReadString(cur);
                     ReadF64(cur);
                     ReadI32(cur);
-                    rowBindings.Filters[qi] = (fieldId, type, ReadI32(cur), ReadI32(cur));
+                    rowBindings.Filters[qi] = new(fieldId, type, ReadI32(cur), ReadI32(cur), text);
                     continue;
                 }
                 if (queuedClass == 3535)

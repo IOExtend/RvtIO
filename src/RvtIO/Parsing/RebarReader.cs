@@ -136,7 +136,7 @@ internal static partial class RebarReader
         };
         if (!wanted || field.Type == 9)
             return ViewTransparencyReader.Key(declaring, field) ?? GraphicalColumnScheduleReader.Key(declaring, field)
-                ?? PlanWireReader.Key(declaring, field);
+                ?? PlanWireReader.Key(declaring, field) ?? ViewCategoryFilterReader.Key(declaring, field);
         string key = name + "." + field.Name;
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
             or "m_showSolidViewIds" or "m_detailViewIds"
@@ -253,7 +253,10 @@ internal static partial class RebarReader
                         && Field("ViewDisplayModel.m_edges", -1) is >= 0 and <= 1 and long edges)
                         threeDimensionalDisplay.TryAdd(id, ViewTransparencyReader.Apply(walker, view,
                             new((int)surfaces, edges == 1, Field("ViewDisplayModel.m_bShowSurfacePatterns", 0) == 1,
-                                (int)transparency)));
+                                (int)transparency)
+                            {
+                                HiddenCategories = ViewCategoryFilterReader.Read(walker, view),
+                            }));
                 }
                 return;
             }

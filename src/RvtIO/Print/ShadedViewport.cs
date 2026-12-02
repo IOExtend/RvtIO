@@ -19,7 +19,9 @@ internal static class ShadedViewport
 
     // Flat Colors and Realistic use the stored material colors. Appearance textures are not decoded here.
     internal static bool SupportsSavedModelView(Element view) => view is
-        { HasSavedOrthographicProjection: true, OrthographicDisplay: { Surfaces: 7 or 8, Transparency: 0 } };
+        { HasSavedOrthographicProjection: true, OrthographicDisplay: { Surfaces: 7 or 8, Transparency: 0 } }
+        or { HasSavedOrthographicProjection: true, OrthographicModelBounds: not null, SolarStudy: null,
+            OrthographicDisplay: { Surfaces: 4, Transparency: 0 } };
 
     internal static (double X, double Y, double Width, double Height)? Render(PdfPage page, RvtDocument document,
         Element view, double anchorX, double anchorY, int scale)
@@ -134,7 +136,7 @@ internal static class ShadedViewport
 
         var surfaces = new List<Surface>();
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
-        var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
+        var hiddenCategories = display?.HiddenCategories ?? document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
         bool HiddenByOwner(Element element)
         {
             if (element.SerializedOwningElementId is not > 0) return false;

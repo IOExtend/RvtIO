@@ -1255,15 +1255,23 @@ public class SheetComposerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ShadedViewport_RespectsSavedCategoryVisibility(bool hidden)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ShadedViewport_RespectsSavedCategoryVisibility(bool hidden, bool savedModel)
     {
         var view = View(300, "Solar Analysis", 0);
         view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
         view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             [2, -2, 2, -2, 5, 0], [true, true, true, true, true, true]);
         int category = (int)BuiltInCategory.OST_Lights;
+        if (savedModel)
+        {
+            view.HasSavedOrthographicProjection = true;
+            view.OrthographicDisplay = new(4, true, false, 0) { HiddenCategories = hidden ? [category] : [] };
+            Assert.True(ShadedViewport.SupportsSavedModelView(view));
+        }
         var model = new Element
         {
             Id = 400, CategoryId = category,
@@ -1273,7 +1281,8 @@ public class SheetComposerTests
             },
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [view, model] });
-        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [category] };
+        if (hidden && !savedModel)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [category] };
         var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
 
         Assert.Equal(!hidden, ShadedViewport.Render(page, document, view, 100, 100, 100).HasValue);

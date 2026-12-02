@@ -118,6 +118,16 @@ their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves 
 and annotation pens. Supported centered sheet notes use their saved alignment and bold style, and their
 opaque background follows the text laid out on the page.
 
+## Clipped shaded views and itemized equipment schedules
+
+A shaded orthographic viewport with an active section box uses the saved camera, viewport scale and box.
+The view's stored excluded categories apply before the geometry is drawn. The shaded renderer uses material
+colors and supported face edges. View-relative lighting and 3D text notes and leaders still require support.
+
+Itemized schedules can read the instance Mark, type Manufacturer and Model, and Family and Type. A saved
+Begins With condition uses a case-sensitive match. Rows use the final element and type data, and the full
+row count must agree with the saved table. A stored initial spacer separates the header and body grids.
+
 ## Electrical plans and matchlines
 
 Sheet plans print two- and three-vertex arc wires in their owning view. The middle vertex controls a

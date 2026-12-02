@@ -1007,6 +1007,8 @@ public static partial class SheetComposer
                 false => no,
                 _ => cell.Text,
             }).ToList()).ToList();
+        bool separateTableBlocks = columnTable
+            || authoredRows != null && schedule.InitialSpacer && schedule.BodySections.Count == 1;
         if (revision)
         {
             // The revisions explicitly present on this sheet (rvt-prt sheet_revs): the reference lists none,
@@ -1110,7 +1112,7 @@ public static partial class SheetComposer
         }
         // Header texts wrap into their columns ("Type Mark" wraps to two lines in its narrow column):
         // The header expands for the tallest wrapped column before each cell applies its alignment.
-        List<string> Wrap(string text, double width, double size)
+        List<string> Wrap(string text, double width, double size, bool breakLongWords = false)
         {
             var lines = new List<string>();
             foreach (string word in text.Split(' '))
@@ -1118,6 +1120,19 @@ public static partial class SheetComposer
                 string candidate = lines.Count == 0 ? word : lines[^1] + " " + word;
                 if (lines.Count > 0 && page.MeasureText(candidate, size) <= width)
                     lines[^1] = candidate;
+                else if (breakLongWords && word.Length > 1 && page.MeasureText(word, size) > width)
+                {
+                    int[] offsets = StringInfo.ParseCombiningCharacters(word);
+                    for (int start = 0; start < offsets.Length;)
+                    {
+                        int next = start + 1;
+                        while (next < offsets.Length && page.MeasureText(word[offsets[start]..End(next + 1)], size) <= width)
+                            next++;
+                        lines.Add(word[offsets[start]..End(next)]);
+                        start = next;
+                    }
+                    int End(int i) => i == offsets.Length ? word.Length : offsets[i];
+                }
                 else
                     lines.Add(word);
             }
@@ -1152,7 +1167,7 @@ public static partial class SheetComposer
         // outline weight when the schedule shows its outline (else the header box stands alone at the grid
         // weight); inner verticals span each header and body row; title and band rows have none.
         double gridTop = y;
-        if (columnTable && schedule.ShowGridLines && !schedule.ShowOutline && gridTop < tableTop)
+        if (separateTableBlocks && schedule.ShowGridLines && !schedule.ShowOutline && gridTop < tableTop)
         {
             page.DrawLine(edges[0], tableTop, edges[^1], tableTop, gridMm);
             page.DrawLine(edges[0], tableTop, edges[0], gridTop, gridMm);
@@ -1184,7 +1199,9 @@ public static partial class SheetComposer
                     string text = i < header.Count ? header[i] : "";
                     var style = styles?.Count == widths.Length ? styles[i] : default;
                     double? size = ScheduleTextSize(page.Owner.Font, style);
-                    headers[i] = (revision ? [text] : Wrap(text, widths[i], size ?? headPt * PtToMm), size, style);
+                    bool wrapStyledCell = styledBody && size.HasValue;
+                    double available = wrapStyledCell ? widths[i] - 6 * pixelMm : widths[i];
+                    headers[i] = (revision ? [text] : Wrap(text, available, size ?? headPt * PtToMm, wrapStyledCell), size, style);
                 }
                 int headerLines = Math.Max(1, headers.Max(cell => cell.Lines.Count));
                 double headerH = revision ? headH : rowHeight + (headerLines - 1) * extraHeaderLineMm;
@@ -1217,7 +1234,7 @@ public static partial class SheetComposer
                             headPt * PtToMm, PdfTextAlignment.Center);
                     }
                 }
-                if (columnTable && schedule.ShowGridLines) DrawColumnRules(y, y - headerH);
+                if (separateTableBlocks && schedule.ShowGridLines) DrawColumnRules(y, y - headerH);
                 y -= headerH;
                 if (schedule.ShowGridLines)
                     page.DrawLine(edges[0], y, edges[^1], y, gridMm);
@@ -1251,15 +1268,15 @@ public static partial class SheetComposer
                             PdfTextAlignment.Center);
                 }
                 y -= rowHeight;
-                if (columnTable && schedule.InitialSpacer && rowIndex == 0)
+                if (separateTableBlocks && schedule.InitialSpacer && rowIndex == 0)
                     bodyTop = y;
                 rowIndex++;
                 if (schedule.ShowGridLines)
                     page.DrawLine(edges[0], y, edges[^1], y, gridMm);
             }
-            if (columnTable && schedule.ShowGridLines && bodyTop > y) DrawColumnRules(bodyTop, y);
+            if (separateTableBlocks && schedule.ShowGridLines && bodyTop > y) DrawColumnRules(bodyTop, y);
         }
-        if (!columnTable && schedule.ShowGridLines && y < gridTop)
+        if (!separateTableBlocks && schedule.ShowGridLines && y < gridTop)
         {
             for (int i = 1; i < edges.Length - 1; i++)
                 page.DrawLine(edges[i], gridTop, edges[i], y, gridMm);

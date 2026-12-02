@@ -88,6 +88,46 @@ public class ScheduleRowsTests
     }
 
     [Fact]
+    public void Rows_ResolveBuiltInFieldsFromTheInstanceAndTypeWithACaseSensitivePrefix()
+    {
+        var bindings = new TfBlockDeserializer.ScheduleRowBindings
+        {
+            Itemized = true, InitialSpacer = true,
+            FieldIds = [0, 1, 2, 3], FieldObjects = [100, 101, 102, 103], FilterObjects = [300],
+        };
+        bindings.Fields[100] = ((int)BuiltInParameter.ALL_MODEL_MARK, false, 0);
+        bindings.Fields[101] = ((int)BuiltInParameter.ALL_MODEL_MANUFACTURER, false, 1);
+        bindings.Fields[102] = ((int)BuiltInParameter.ALL_MODEL_MODEL, false, 1);
+        bindings.Fields[103] = ((int)BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, false, 0);
+        bindings.Filters[300] = new(0, 10, 0, 3, "AHU-");
+        int category = (int)BuiltInCategory.OST_MechanicalEquipment;
+        var table = Table(bindings, [new([], 0, 2)], 4, category);
+        var type = new Element { Id = 500, NativeRootClassName = "FamilySymbol", Name = "20 kW" };
+        type.Parameters.Add(TextParameter(BuiltInParameter.ALL_MODEL_MANUFACTURER, "Example"));
+        var accepted = Equipment(10, "AHU-2");
+        var wrongCase = Equipment(11, "ahu-3");
+        var rows = ElementBuilder.BuildScheduleRows(table, [wrongCase, type, accepted], new ParsingState());
+
+        Assert.Equal(new[] { "", "", "", "" }, Cells(rows)[0]);
+        Assert.Equal(new[] { "AHU-2", "Example", "", "Air Handler: 20 kW" }, Cells(rows)[1]);
+
+        Element Equipment(int id, string mark)
+        {
+            var e = new Element
+            {
+                Id = id, TypeId = type.Id, FamilyName = "Air Handler",
+                CategoryId = category, NativeRootClassName = "FamilyInstance",
+            };
+            e.Parameters.Add(TextParameter(BuiltInParameter.ALL_MODEL_MARK, mark));
+            return e;
+        }
+
+        static Parameter TextParameter(BuiltInParameter parameter, string text) =>
+            new(new Parameter.DefinitionData((int)parameter, parameter.ToString()))
+            { StorageType = StorageType.String, Value = text };
+    }
+
+    [Fact]
     public void Rows_AreInOrderOfElementIdWithoutASort()
     {
         var setup = Schedule();
@@ -224,7 +264,7 @@ public class ScheduleRowsTests
         setup.Bindings.SortObjects = [200];
         setup.Bindings.Sorts[200] = (10, 0, 0);
         setup.Bindings.FilterObjects = [300];
-        setup.Bindings.Filters[300] = (12, type, 0, 1);   // the flag column: type 2 lists the doors whose flag is 0
+        setup.Bindings.Filters[300] = new(12, type, 0, 1);   // the flag column: type 2 lists the doors whose flag is 0
         setup.Table = Table(setup.Bindings, [new([], 0, marks.Length)], 3);
 
         Assert.Equal(marks, Cells(setup.Rows()).Select(row => row[0]).ToArray());
@@ -236,7 +276,7 @@ public class ScheduleRowsTests
         var setup = Schedule();
         setup.Elements[1] = Door(12, "A", 5, 0, 9, setup.State);
         setup.Bindings.FilterObjects = [300];
-        setup.Bindings.Filters[300] = (13, 3, 9, 1);
+        setup.Bindings.Filters[300] = new(13, 3, 9, 1);
         setup.Table = Table(setup.Bindings, [new([], 0, 2)], 3);
 
         Assert.Equal(new[] { "B", "C" }, Cells(setup.Rows()).Select(row => row[0]).ToArray());
@@ -326,10 +366,10 @@ public class ScheduleRowsTests
             case "duplicate_field": bindings.FieldIds = [10, 11, 12, 12]; break;
             case "column_count": setup.Table = Table(bindings, sections, 2); break;
             case "filter_missing": bindings.FilterObjects = [300]; break;
-            case "filter_type": bindings.FilterObjects = [300]; bindings.Filters[300] = (13, 4, 1, 1); break;
-            case "filter_storage": bindings.FilterObjects = [300]; bindings.Filters[300] = (13, 2, 1, 0); break;
-            case "filter_on_text": bindings.FilterObjects = [300]; bindings.Filters[300] = (10, 2, 1, 1); break;
-            case "filter_field": bindings.FilterObjects = [300]; bindings.Filters[300] = (99, 2, 1, 1); break;
+            case "filter_type": bindings.FilterObjects = [300]; bindings.Filters[300] = new(13, 4, 1, 1); break;
+            case "filter_storage": bindings.FilterObjects = [300]; bindings.Filters[300] = new(13, 2, 1, 0); break;
+            case "filter_on_text": bindings.FilterObjects = [300]; bindings.Filters[300] = new(10, 2, 1, 1); break;
+            case "filter_field": bindings.FilterObjects = [300]; bindings.Filters[300] = new(99, 2, 1, 1); break;
             case "sort_missing": bindings.SortObjects = [201]; break;
             case "sort_group": bindings.Sorts[200] = (10, 1, 0); break;
             case "sort_order": bindings.Sorts[200] = (10, 0, 2); break;

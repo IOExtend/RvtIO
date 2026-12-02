@@ -1127,6 +1127,8 @@ public partial class RvtFileReader
         }
         rvtInfo.ElementIds = ids;
         rvtInfo.AttachSourceElementIds();
+        // Itemized schedules can use the final family/type names and built-in parameters.
+        rvtInfo.EvaluatedScheduleRows = ElementBuilder.EvaluateScheduleRows(rvtInfo, state);
         var (exportIds, replacedUniqueIds) = ElementBuilder.ApplyExportIds(rvtInfo.Elements, state);
         diag?.WriteLine($"Element export ids: episodes={state.HistoryEpisodeGuids.Count}/{state.EpisodeTableX?.ToString() ?? "?"}, "
             + $"records={state.ElemRecHistories?.Count.ToString() ?? "unavailable"}, elements={exportIds}, "

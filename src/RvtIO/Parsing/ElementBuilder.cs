@@ -7212,7 +7212,6 @@ internal static partial class ElementBuilder
         ApplyColumnAttachments(rvtInfo);
         ApplyMovesWithGrids(rvtInfo);
         ApplyEditedByCategoryRules(rvtInfo, state);
-        if (state != null) rvtInfo.EvaluatedScheduleRows = EvaluateScheduleRows(rvtInfo, state);
         ApplyCapturedCurveStyles(rvtInfo, state);
         // Reference precedence needs the final decoded instance/type parameter sets.
         if (state != null)
