@@ -4833,6 +4833,42 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, -1, -1, true)]
+    [InlineData(false, -1, -1, false)]
+    [InlineData(true, 800, -1, false)]
+    [InlineData(true, -1, 800, false)]
+    public void DrawContent_PrintsDefaultServiceShadeOnlyWithoutAssignedMaterials(
+        bool ambientLighting, int categoryMaterial, int faceMaterial, bool shade)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int category = (int)BuiltInCategory.OST_ElectricalEquipment;
+        var equipment = QuadWall(600, [[9, -5, 0], [9, -1, 0], [9, -1, 4], [9, -5, 4]], [1, 0, 0], category);
+        var face = equipment.Geometry!.Faces[0];
+        face.PlaneSurface = true;
+        face.RenderStyleId = faceMaterial;
+        var document = Document(view, equipment);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        if (ambientLighting) document.RawData.ShadedElevationsWithAmbientLighting = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStyles = new Dictionary<int, (int, int)> { [70] = (categoryMaterial, category) };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (category, -1, 1, 1, 0, -3000010),
+        };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, document: document);
+
+        Assert.Equal(shade ? 0.7726 : (double?)null,
+            content.FaceFills?.GetValueOrDefault(Assert.Single(content.Faces).Points));
+        Assert.Equal(shade, page.Content.Contains("0.7726 0.7726 0.7726 rg\n", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(true, true, true)]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]

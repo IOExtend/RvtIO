@@ -480,6 +480,15 @@ public static partial class ElevationPrinter
             && document.RawData.ShadedElevationsWithEdges?.Contains(planeView.Id) == true;
         bool shadedWallPatterns = shadedElectricalElevation && planeView != null
             && document.RawData.ShadedElevationsWithSurfacePatterns?.Contains(planeView.Id) == true;
+        var unassignedServiceMaterials = shadedElectricalElevation && planeView != null
+            && document.RawData.ShadedElevationsWithAmbientLighting?.Contains(planeView.Id) == true
+            ? document.RawData.GraphicsStyles?.Where(entry =>
+                    IsShadedElectricalService(entry.Value.Category)
+                    && document.RawData.GraphicsStylePens?.GetValueOrDefault(entry.Key) is { OwnerId: -1, GStyleType: 1 })
+                .Select(entry => entry.Value).GroupBy(style => style.Category)
+                .Where(styles => styles.All(style => style.Material == -1))
+                .Select(styles => styles.Key).ToHashSet()
+            : null;
         var electricalPipes = shadedElectricalElevation && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
@@ -1163,6 +1172,14 @@ public static partial class ElevationPrinter
                 // The electrical elevation retains the architectural faces for occlusion and draws their strokes in halftone.
                 if (shadedElectricalElevation && IsElectricalElevationBackground(categoryId))
                     faceFills[points] = 1;
+                else if (unassignedServiceMaterials?.Contains(categoryId) == true
+                    && face.PlaneSurface && Project(face.Normal, D, 1) < -1 + 1e-9
+                    && face.RenderStyleId is null or -1 && face.NestedRenderStyleId is null or -1
+                    && face.PolyMeshStyle <= 0)
+                {
+                    // Keep the PDF gray above 197/255 after four-decimal serialization.
+                    faceFills[points] = 0.7726;
+                }
                 if (fineSection && IsStairBodyCategory(categoryId) && face.PlaneSurface
                     && Math.Abs(facing - 1) < 1e-9 && Math.Abs(minDepth - depth) < 1e-6
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 })
@@ -4994,6 +5011,11 @@ public static partial class ElevationPrinter
             or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Ceilings or (int)BuiltInCategory.OST_Roofs
             or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing
             or (int)BuiltInCategory.OST_StairsTrisers;
+
+    private static bool IsShadedElectricalService(int categoryId) => categoryId is
+        (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_DuctCurves
+        or (int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_DuctTerminal
+        or (int)BuiltInCategory.OST_MechanicalEquipment;
 
     internal static PdfColor EngineeringHalftone(int rgb)
     {

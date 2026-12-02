@@ -6455,6 +6455,10 @@ internal static partial class ElementBuilder
             rvtInfo.ShadedElevationsWithSurfacePatterns = shadedElevations.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1)
                 .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.ShadedElevationsWithAmbientLighting = shadedElevations.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0)
+                .Select(entry => (int)entry.Key).ToHashSet();
             var halftoneSettings = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
                     && entry.Value.Fields.ContainsKey("2140:m_halftoneBrightness"))
