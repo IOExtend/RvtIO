@@ -1,8 +1,12 @@
+using RvtIO.BuiltIns;
+
 namespace RvtIO.Parsing;
 
 internal static partial class TfBlockDeserializer
 {
-    internal sealed record LegacyStairRoot(int BaseLevelId, int TopLevelId, int SymbolId, double RiserHeight);
+    internal sealed record LegacyStairRoot(int BaseLevelId, int TopLevelId, int SymbolId, double RiserHeight,
+        LegacyStairAnnotation? Up = null);
+    internal sealed record LegacyStairAnnotation(bool Arrow, string? Text, double RunPitch, double RunLength, int RunRisers);
     internal sealed record LegacyStairSymbol(int StairId, StairPlanLine[] Risers, StairPlanLine[] Boundaries,
         double? FirstRiserElevation);
 
@@ -14,10 +18,13 @@ internal static partial class TfBlockDeserializer
         var queue = new List<(ushort, uint)>();
         int bottom = -1, top = -1, symbol = -1;
         double riserHeight = 0;
+        bool defaultLabelPosition = false;
         try
         {
-            foreach (var field in SerializationFields(cls) ?? throw Fail)
+            var fields = SerializationFields(cls) ?? throw Fail;
+            for (int i = 0; i < fields.Count; i++)
             {
+                var field = fields[i];
                 int offset = cursor.Pos;
                 ReadField(cursor, field, queue, 0, null);
                 if (queue.Count > 100_000) return null;
@@ -30,13 +37,99 @@ internal static partial class TfBlockDeserializer
                 }
                 if (field is { Declaring: cls, Name: "m_riserHeight", Type: 7, Mods: 0 } && cursor.Pos - offset == 8)
                     riserHeight = BitConverter.ToDouble(data, offset);
+                if (field is { Declaring: cls, Name: "m_upOffset", Type: 7, Mods: 16, Cnt: 3 } && cursor.Pos - offset == 24)
+                    defaultLabelPosition = BitConverter.ToDouble(data, offset) == 0
+                        && BitConverter.ToDouble(data, offset + 8) == 0 && BitConverter.ToDouble(data, offset + 16) == 0;
                 if (field is { Declaring: cls, Name: "m_stairsIncomplete", Type: 1, Mods: 0 } && cursor.Pos - offset == 1)
                     return data[offset] == 0 && bottom > 0 && top > 0 && bottom != top && symbol > 0
-                        ? new(bottom, top, symbol, riserHeight) : null;
+                        ? new(bottom, top, symbol, riserHeight,
+                            ReadLegacyStairAnnotation(cursor, queue, fields.Skip(i + 1), defaultLabelPosition)) : null;
             }
         }
         catch (DecodeFail) { return null; }
         return null;
+    }
+
+    private static LegacyStairAnnotation? ReadLegacyStairAnnotation(
+        Cursor cursor, List<(ushort Cls, uint Id)> queue, IEnumerable<TfField> fields, bool defaultLabelPosition)
+    {
+        double pitch = 0, length = 0;
+        int risers = 0;
+        int? arrow = null, label = null;
+        string? text = null;
+        try
+        {
+            foreach (var field in fields)
+            {
+                if (queue.Count > 100_000) return null;
+                if (field is not { Declaring: 3111, Name: "m_runBdryMap", Type: 14, Mods: 80, Ref: null })
+                {
+                    ReadField(cursor, field, queue, 0, null);
+                    continue;
+                }
+                uint count = ReadU32(cursor);
+                if (count > 100_000) return null;
+                for (uint i = 0; i < count; i++)
+                {
+                    double runPitch = ReadF64(cursor), runLength = ReadF64(cursor);
+                    for (int k = 0; k < 3; k++) ReadI32(cursor);
+                    int runRisers = SkipIds();
+                    SkipIds();
+                    SkipIds();
+                    if (i == 0) (pitch, length, risers) = (runPitch, runLength, runRisers);
+                }
+            }
+
+            // The element's own parameter stores precede its geometry in the deferred queue.
+            foreach (var (cls, _) in queue)
+            {
+                if (!ParamSetTags.TryGetValue(cls, out var store)) break;
+                uint count = ReadU32(cursor);
+                if (count > 100_000) return null;
+                if (store.Kind is not ('A' or 'I'))
+                {
+                    SkipParameterStoreRows(cursor, store.Kind, count);
+                    continue;
+                }
+                for (uint i = 0; i < count; i++)
+                {
+                    int id = ReadI32(cursor);
+                    if (store.Kind == 'A')
+                    {
+                        string value = ReadString(cursor);
+                        if (id != (int)BuiltInParameter.STAIRS_INST_UP_LABEL_TEXT) continue;
+                        if (text != null) return null;
+                        text = value;
+                    }
+                    else
+                    {
+                        int value = ReadI32(cursor);
+                        if (id == (int)BuiltInParameter.STAIRS_INST_UP_ARROW_ON)
+                        {
+                            if (arrow != null) return null;
+                            arrow = value;
+                        }
+                        else if (id == (int)BuiltInParameter.STAIRS_INST_UP_LABEL_ON)
+                        {
+                            if (label != null) return null;
+                            label = value;
+                        }
+                    }
+                }
+            }
+            text = label == 1 && defaultLabelPosition && !string.IsNullOrWhiteSpace(text) && !text.Any(char.IsControl)
+                ? text : null;
+            return arrow == 1 || text != null ? new(arrow == 1, text, pitch, length, risers) : null;
+        }
+        catch (DecodeFail) { return null; }
+
+        int SkipIds()
+        {
+            uint count = ReadU32(cursor);
+            if (count > 100_000 || 4L * count > cursor.End - cursor.Pos) throw Fail;
+            cursor.Pos += 4 * (int)count;
+            return (int)count;
+        }
     }
 
     internal static LegacyStairSymbol? ReadLegacyStairSymbol(byte[] data, int start, uint size)

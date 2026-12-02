@@ -10,12 +10,15 @@ public static partial class PlanPrinter
 {
     private const int LegacyStairCategory = (int)BuiltInCategory.OST_Stairs;
     private const int LegacyStairAboveCategory = (int)BuiltInCategory.OST_StairsOutlinesAboveCut;
+    private const int LegacyStairUpCategory = (int)BuiltInCategory.OST_StairsUpArrows;
 
     internal readonly record struct LegacyStairStroke(Point From, Point To, int CategoryId);
+    internal readonly record struct LegacyStairLabel(Point Anchor, string Text);
 
     private static List<LegacyStairStroke>? CollectLegacyStairs(RvtDocument document, int levelId,
-        double? cutHeight, Func<Element, bool> isHidden)
+        double? cutHeight, Func<Element, bool> isHidden, out List<LegacyStairLabel>? labels)
     {
+        labels = null;
         if (document.RawData.LegacyStairPlans is not { } plans) return null;
         List<LegacyStairStroke>? lines = null;
         foreach (var (id, plan) in plans)
@@ -29,14 +32,19 @@ public static partial class PlanPrinter
                 foreach (var line in plan.Symbol.Risers.Concat(plan.Symbol.Boundaries))
                     (lines ??= []).Add(LegacyStroke((line.X1, line.Y1), (line.X2, line.Y2), LegacyStairCategory));
             else if (plan.Root.BaseLevelId == levelId && cutHeight is double cut
-                && LegacyStairAscent(plan, cut) is { } ascent)
+                && LegacyStairAscent(plan, cut, out var label) is { } ascent)
+            {
                 (lines ??= []).AddRange(ascent);
+                if (label is { } up) (labels ??= []).Add(up);
+            }
         }
         return lines;
     }
 
-    private static List<LegacyStairStroke>? LegacyStairAscent(RevitFileInfo.LegacyStairPlan plan, double cut)
+    private static List<LegacyStairStroke>? LegacyStairAscent(RevitFileInfo.LegacyStairPlan plan, double cut,
+        out LegacyStairLabel? label)
     {
+        label = null;
         var (risers, boundaries) = (plan.Symbol.Risers, plan.Symbol.Boundaries);
         var rise = plan.Root.RiserHeight;
         if (risers.Length < 2 || plan.Symbol.FirstRiserElevation is not double firstRise
@@ -75,10 +83,29 @@ public static partial class PlanPrinter
             Add(risers[i], i <= last);
         for (int i = 0; i < boundaries.Length; i++)
             Add(boundaries[i], i == sideA || i == sideB);
+        if (plan.Root.Up is { } up)
+        {
+            Point start = Mid(first);
+            if (up.Text is { } text)
+                label = new((start.X * FeetToMillimetres, start.Y * FeetToMillimetres), text);
+            // For a straight authored run that agrees with the cached risers, the arrow ends
+            // one riser before the break. Each 45-degree head stroke is half a tread long.
+            if (up.Arrow && course > 1 && up.RunRisers == last + 1
+                && Math.Abs(up.RunPitch - pitch) <= 1e-7 && Math.Abs(up.RunLength - pitch * last) <= 1e-7)
+            {
+                Point tip = Mid(risers[(int)course - 1]);
+                double leg = pitch / (2 * Math.Sqrt(2));
+                Point back = (tip.X - forward.X * leg, tip.Y - forward.Y * leg);
+                strokes.Add(LegacyStroke(start, tip, LegacyStairUpCategory));
+                strokes.Add(LegacyStroke((back.X - forward.Y * leg, back.Y + forward.X * leg), tip, LegacyStairUpCategory));
+                strokes.Add(LegacyStroke((back.X + forward.Y * leg, back.Y - forward.X * leg), tip, LegacyStairUpCategory));
+            }
+        }
         return strokes;
 
         static Point Start(TfBlockDeserializer.StairPlanLine l) => (l.X1, l.Y1);
         static Point End(TfBlockDeserializer.StairPlanLine l) => (l.X2, l.Y2);
+        static Point Mid(TfBlockDeserializer.StairPlanLine l) => ((l.X1 + l.X2) / 2, (l.Y1 + l.Y2) / 2);
         static bool Same(Point p, Point q) => Math.Abs(p.X - q.X) <= 1e-7 && Math.Abs(p.Y - q.Y) <= 1e-7;
         static bool Spans(TfBlockDeserializer.StairPlanLine l, Point start, Point end) =>
             Same(Start(l), start) && Same(End(l), end) || Same(Start(l), end) && Same(End(l), start);

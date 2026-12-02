@@ -35,6 +35,7 @@ public class LegacyStairPlanTests
         Assert.Equal(11, pair.Value.Root.TopLevelId);
         Assert.Equal(0.5, pair.Value.Root.RiserHeight);
         Assert.Equal(1.5, pair.Value.Symbol.FirstRiserElevation);
+        Assert.Equal(new TfBlockDeserializer.LegacyStairAnnotation(true, "RISE", 1.0, 10.0, 11), pair.Value.Root.Up);
         Assert.Equal(new TfBlockDeserializer.StairPlanLine[]
         {
             new(0, 0, 2, 0, 0),
@@ -47,6 +48,21 @@ public class LegacyStairPlanTests
             var data = Frame(cls, id, owner, validLines);
             StairComponentSource.RecordLegacyPlan(state, data, 0, (uint)(data.Length - 16), cls, (uint)id);
         }
+    }
+
+    [Theory]
+    [InlineData(0, 1, false, false, "RISE")]
+    [InlineData(1, 0, false, true, null)]
+    [InlineData(1, 1, true, true, null)]
+    [InlineData(0, 0, false, null, null)]
+    public void ReadsIndependentArrowAndLabelFlags(int arrow, int label, bool moved, bool? expectedArrow, string? expectedText)
+    {
+        var frame = Frame(3111, 42, 42, true, arrow, label, moved);
+        var root = TfBlockDeserializer.ReadLegacyStairRoot(frame, 0, (uint)(frame.Length - 16));
+
+        Assert.NotNull(root);
+        Assert.Equal(expectedArrow, root.Up?.Arrow);
+        Assert.Equal(expectedText, root.Up?.Text);
     }
 
     [Theory]
@@ -90,15 +106,21 @@ public class LegacyStairPlanTests
     }
 
     [Theory]
-    [InlineData(4.0, 6, false)]
-    [InlineData(4.4, 6, true)]
-    [InlineData(5.0, 8, false)]
-    public void LowerHiddenLinePlanSplitsSavedStairAtTheSelectedRiser(double cut, int course, bool hideAbove)
+    [InlineData(4.0, 6, false, false, 1)]
+    [InlineData(4.4, 6, true, true, 1)]
+    [InlineData(5.0, 8, false, false, 1)]
+    [InlineData(4.0, 6, false, false, 1.1)]
+    public void LowerHiddenLinePlanSplitsSavedStairAtTheSelectedRiser(double cut, int course, bool hideAbove,
+        bool hideArrow, double savedPitch)
     {
         const int levelId = 10, stairId = 42, viewId = 30;
         const int stair = (int)BuiltInCategory.OST_Stairs, above = (int)BuiltInCategory.OST_StairsOutlinesAboveCut;
+        const int up = (int)BuiltInCategory.OST_StairsUpArrows;
         var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
         level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0.0));
+        var hiddenCategories = new HashSet<int>();
+        if (hideAbove) hiddenCategories.Add(above);
+        if (hideArrow) hiddenCategories.Add(up);
         var risers = Enumerable.Range(0, 11).Select(y => new TfBlockDeserializer.StairPlanLine(0, y, 4, y, 0))
             .Append(new(10, 10, 6, 10, 0)).ToArray();
         var document = RvtDocument.FromInfo(new RevitFileInfo
@@ -106,12 +128,12 @@ public class LegacyStairPlanTests
             Elements = [level, new Element { Id = viewId }, new Element { Id = stairId, CategoryId = stair }],
             UnshadedHiddenLineViews = new HashSet<int> { viewId },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([cut, 12, 0], [levelId, levelId, levelId]) },
-            ViewHiddenCategories = hideAbove ? new Dictionary<int, HashSet<int>> { [viewId] = [above] } : null,
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = hiddenCategories },
             GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [2] = (above, -1, 1, 1, 0, 3) },
             LinePatterns = new Dictionary<int, (string, List<(double, int)>)> { [3] = ("Dash", [(6d / 864, 0), (4d / 864, 1)]) },
             LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
             {
-                [stairId] = new(new(levelId, 11, 43, 0.5), new(stairId, risers,
+                [stairId] = new(new(levelId, 11, 43, 0.5, new(true, "RISE", savedPitch, 10, 11)), new(stairId, risers,
                     [new(0, 0, 0, 10, 0), new(4, 0, 4, 10, 0)], 1.5)),
             },
         });
@@ -123,14 +145,32 @@ public class LegacyStairPlanTests
         Assert.Contains(new PlanPrinter.LegacyStairStroke((0, 0), (4 * 304.8, 0), stair), lines);
         Assert.Contains(new PlanPrinter.LegacyStairStroke((10 * 304.8, 10 * 304.8), (6 * 304.8, 10 * 304.8), above), lines);
         Assert.Contains(new PlanPrinter.LegacyStairStroke((0, (course - 1.25) * 304.8), (0, 10 * 304.8), above), lines);
+        var arrows = lines.Where(stroke => stroke.CategoryId == up).ToArray();
+        Assert.Equal(savedPitch == 1 ? 3 : 0, arrows.Length);
+        if (savedPitch == 1)
+        {
+            Assert.Equal((2 * 304.8, (course - 1) * 304.8), arrows[0].To);
+            Assert.Equal((2 * 304.8, 0), arrows[0].From);
+        }
+        Assert.Equal(new PlanPrinter.LegacyStairLabel((2 * 304.8, 0), "RISE"), Assert.Single(content.LegacyStairLabels!));
 
         var page = new PdfDocument().AddPage(PdfPageSize.A3);
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
             drawFallbackDimensions: false);
         Assert.Equal(!hideAbove, System.Text.RegularExpressions.Regex.IsMatch(page.Content, @"\[[\d. ]+\] [\d.]+ d\n"));
+        Assert.Contains("(RISE) Tj", page.Content);
+        if (hideArrow) hiddenCategories.Remove(up);
+        else hiddenCategories.Add(up);
+        var toggled = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(toggled, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+        Assert.Contains("(RISE) Tj", toggled.Content);
+        int delta = toggled.Content.Split(" l S\n", StringSplitOptions.None).Length
+            - page.Content.Split(" l S\n", StringSplitOptions.None).Length;
+        Assert.Equal(hideArrow ? arrows.Length : -arrows.Length, delta);
     }
 
-    private static byte[] Frame(ushort cls, int id, int owner, bool validLines)
+    private static byte[] Frame(ushort cls, int id, int owner, bool validLines, int arrow = 1, int label = 1, bool moved = false)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -148,6 +188,22 @@ public class LegacyStairPlanTests
                 case "m_bottomId": writer.Write(10); break;
                 case "m_topId": writer.Write(11); break;
                 case "m_riserHeight": writer.Write(0.5); break;
+                case "m_upOffset":
+                    writer.Write(moved ? 0.25 : 0.0);
+                    writer.Write(0.0);
+                    writer.Write(0.0);
+                    break;
+                case "m_pParamValueSetInt" when cls == 3111: Pointer(2889); break;
+                case "m_pParamValueSetAString" when cls == 3111: Pointer(2886); break;
+                case "m_runBdryMap":
+                    writer.Write(1u);
+                    writer.Write(1.0);
+                    writer.Write(10.0);
+                    writer.Write(100); writer.Write(101); writer.Write(102);
+                    writer.Write(11u);
+                    for (int i = 0; i < 11; i++) writer.Write(110 + i);
+                    writer.Write(0u); writer.Write(0u);
+                    break;
                 case "m_stairsSymbolId": writer.Write(43); break;
                 case "m_stairsId": writer.Write(owner); break;
                 case "m_orderedRisers":
@@ -169,7 +225,17 @@ public class LegacyStairPlanTests
                 default: Zero(field); break;
             }
         }
-        if (cls == 3122)
+        if (cls == 3111)
+        {
+            writer.Write(2u);
+            writer.Write((int)BuiltInParameter.STAIRS_INST_UP_ARROW_ON); writer.Write(arrow);
+            writer.Write((int)BuiltInParameter.STAIRS_INST_UP_LABEL_ON); writer.Write(label);
+            writer.Write(1u);
+            writer.Write((int)BuiltInParameter.STAIRS_INST_UP_LABEL_TEXT);
+            writer.Write(4u);
+            writer.Write(System.Text.Encoding.Unicode.GetBytes("RISE"));
+        }
+        else
             for (int i = 1; i <= 3; i++)
             {
                 writer.Write(new byte[16]); // GInfo
@@ -184,10 +250,10 @@ public class LegacyStairPlanTests
         size.CopyTo(data, data.Length - 4);
         return data;
 
-        void Pointer()
+        void Pointer(ushort tag = line)
         {
             writer.Write(uint.MaxValue);
-            writer.Write(line);
+            writer.Write(tag);
         }
 
         void Zero(TfBlockDeserializer.TfField field)

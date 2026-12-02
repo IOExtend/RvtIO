@@ -94,6 +94,7 @@ public static partial class PlanPrinter
         internal List<WireframeWall>? WireframeWalls { get; init; }
         internal List<WallCut>? OtherLevelWallCuts { get; init; }
         internal List<LegacyStairStroke>? LegacyStairLines { get; init; }
+        internal List<LegacyStairLabel>? LegacyStairLabels { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -210,6 +211,8 @@ public static partial class PlanPrinter
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
             LegacyStairLines = legacyStairLines,
+            LegacyStairLabels = content.LegacyStairLabels?.Select(label =>
+                label with { Anchor = Map(label.Anchor.X, label.Anchor.Y) }).ToList(),
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
@@ -614,8 +617,9 @@ public static partial class PlanPrinter
             ? CollectOtherLevelWallCuts(document, levelId, wallCutHeight, IsHidden) : null;
         foreach (var cut in otherLevelWallCuts ?? [])
             foreach (var point in cut.Rings.SelectMany(ring => ring)) Grow(point.X, point.Y);
+        List<LegacyStairLabel>? legacyStairLabels = null;
         var legacyStairLines = viewId is int stairView && document.RawData.UnshadedHiddenLineViews?.Contains(stairView) == true
-            ? CollectLegacyStairs(document, levelId, cutHeight, IsHidden) : null;
+            ? CollectLegacyStairs(document, levelId, cutHeight, IsHidden, out legacyStairLabels) : null;
         foreach (var line in legacyStairLines ?? [])
         {
             Grow(line.From.X, line.From.Y);
@@ -1109,6 +1113,7 @@ public static partial class PlanPrinter
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
             LegacyStairLines = legacyStairLines,
+            LegacyStairLabels = legacyStairLabels,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             DetailCircles = detailCircles,
@@ -1677,6 +1682,23 @@ public static partial class PlanPrinter
         else
             foreach (var column in content.Columns)
                 canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2, 1);
+
+        if (page != null && content.LegacyStairLabels is { Count: > 0 } stairLabels)
+        {
+            // Revit centers the legacy label over the first riser. Its opaque backing and text
+            // stay at paper size even when the stair's model geometry changes scale.
+            const double size = 10 * 25.4 / 72;
+            foreach (var (anchor, text) in stairLabels)
+            {
+                if (clipRect is { } clip && (anchor.X < clip.X0 || anchor.X > clip.X1 || anchor.Y < clip.Y0 || anchor.Y > clip.Y1)
+                    || page.Owner.Font == null && text.Any(character => character is < ' ' or > '~')) continue;
+                double x = ToX(anchor.X), y = ToY(anchor.Y) + 1.5;
+                double width = page.MeasureText(text, size);
+                page.DrawRectangle(x - width / 2, y - 0.225 * size, width, 1.125 * size, 0, 1);
+                page.DrawStyledText(text, x, y, size, PdfTextAlignment.Center, 0, useBold: false,
+                    ContextInk(LegacyStairUpCategory, false));
+            }
+        }
 
         if (sectionMarks is { Count: > 0 })
             DrawSectionMarks(canvas, content, scale, originX, originY, sectionMarks, frame, document, planViewId);

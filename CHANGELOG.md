@@ -195,6 +195,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Cut visible walls that start on another level at the saved Hidden Line plan height.
   Print saved straight risers and outlines of legacy sketched stairs on their upper Hidden Line plans.
   Print the lower-plan break, solid risers and saved above-cut dashes for supported legacy sketched stairs.
+  Print saved ascent labels and the arrows of supported straight first runs on legacy stair plans.
   Print closed cylindrical column cuts from instance-owned geometry and use the saved cut material and family
   subcategory pen for structural columns in Medium-detail Hidden Line engineering plans.
   Print visible HVAC zone boundaries from saved space sections and the adjacent slab mid-planes.
