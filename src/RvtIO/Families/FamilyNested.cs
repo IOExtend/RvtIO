@@ -113,8 +113,9 @@ internal static class FamilyNested
 
     /// <summary>The faces of the loaded family in the frame of the host, for each form and face of its model: the point of
     /// the loaded family <c>p</c> stands at <c>origin + Σ p[c]·basis[c]</c>. A mirror turns the corners of a face the other
-    /// way round.</summary>
-    internal static List<(int ElementId, FamilyFaceKey Key, GeoFace Face)> Faces(NestedSolution solution, FamilyPlacement placement)
+    /// way round. <paramref name="facetsPerTurn"/> is as in <see cref="FamilyExtrusionBuilder.Faces"/>.</summary>
+    internal static List<(int ElementId, FamilyFaceKey Key, GeoFace Face)> Faces(NestedSolution solution, FamilyPlacement placement,
+        int facetsPerTurn = 0)
     {
         var basis = placement.Basis;
         bool mirrored = Determinant(basis) < 0;
@@ -135,7 +136,7 @@ internal static class FamilyNested
             {
                 keys.Add(key);
                 return 0;
-            });
+            }, facetsPerTurn);
             foreach (var (face, key) in built.Zip(keys))
             {
                 var outer = Ring(face.OuterVertices!);

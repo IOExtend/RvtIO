@@ -28,9 +28,11 @@ internal static class FamilyContourChecks
 
     /// <summary>The outlines of the loops of <paramref name="extrusion"/> in the two axes that follow its own, which are
     /// right-handed with it: the corners, with the points between them where a segment is an arc, which the file stores as a
-    /// row of flat faces. <c>Segments[p]</c> is the segment of the loop whose outline edge starts at point p.</summary>
+    /// row of flat faces. <c>Segments[p]</c> is the segment of the loop whose outline edge starts at point p. With
+    /// <paramref name="facetsPerTurn"/> above 0 an arc is cut into as many facets as a circle of that many has for it, never fewer than the
+    /// file cuts it.</summary>
     internal static List<((double U, double V)[] Points, int[] Segments)> Outlines(FamilyExtrusion extrusion,
-        IReadOnlyList<double> positions)
+        IReadOnlyList<double> positions, int facetsPerTurn = 0)
     {
         int u = (extrusion.Axis + 1) % 3, v = (extrusion.Axis + 2) % 3;
         static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
@@ -43,10 +45,11 @@ internal static class FamilyContourChecks
                 points.Add((positions[Component(loop[i], u)], positions[Component(loop[i], v)]));
                 segments.Add(i);
                 if (extrusion.Arcs?[l][i] is not { } arc) continue;
-                for (int facet = 1; facet < arc.Facets; facet++)
+                int facets = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(arc.Quarters * facetsPerTurn / 4.0)) : arc.Facets;
+                for (int facet = 1; facet < facets; facet++)
                 {
                     // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
-                    double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / arc.Facets);
+                    double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
                     points.Add((positions[arc.CenterU] + positions[arc.Radius] * Math.Cos(angle),
                         positions[arc.CenterV] + positions[arc.Radius] * Math.Sin(angle)));
                     segments.Add(i);

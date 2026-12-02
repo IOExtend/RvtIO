@@ -18,7 +18,7 @@ public sealed record RvtSceneFamilyType(string Name, IReadOnlyList<RvtSceneFamil
     /// the saved type, whose instances are those of the scene, and for a type that is not computed.</summary>
     public IReadOnlyList<SceneInstance>? Instances { get; init; }
 
-    /// <summary>Why the type is not computed (<see cref="Meshes.ElementMeshes.ComputeFamilyType"/>; <c>not-computed</c> when
+    /// <summary>Why the type is not computed (<see cref="Meshes.ElementMeshes.ComputeFamilyType(RvtDocument, int, bool)"/>; <c>not-computed</c> when
     /// the meshes the scene was made from leave out one of its elements); null for the saved type and for a computed one.</summary>
     public RvtFamilyRefusal? Refusal { get; init; }
 }

@@ -175,6 +175,7 @@ public static class RvtSceneReader
     /// <summary>The scene of the meshes of <paramref name="document"/>; the element facts come from the document.</summary>
     private static RvtSceneResult Map(RvtDocument document, MeshSet meshes, string modelKey, IEnumerable<SceneDiagnostic>? diagnostics = null)
     {
+        meshes = Smoothed(document, meshes);
         var scene = new SceneDocument { Title = modelKey };
         scene.Models.Add(new SceneModel
         {
@@ -343,6 +344,34 @@ public static class RvtSceneReader
         };
     }
 
+    /// <summary>The meshes of a family file with the shape of its saved type drawn as the shape of its other types is: the circles
+    /// cut into facets of a degree (<see cref="ElementMeshes.ComputeFamilyType(RvtDocument, int, bool)"/>), where the file stores a few.
+    /// The shape of the saved type is the one the file stores, so the elements that have a shape of their own (meshes, or symbols
+    /// placed) are given the computed meshes, which the check of the saved type has found to be the same shape; any other element,
+    /// and every element of a family whose saved type is not computed, is left as it is.</summary>
+    private static MeshSet Smoothed(RvtDocument document, MeshSet meshes)
+    {
+        if (document.FamilyTypes is not { } types || types.CurrentIndex < 0 || types.CurrentIndex >= types.Types.Count) return meshes;
+        if (ElementMeshes.ComputeFamilyType(document, types.CurrentIndex, smooth: true).Elements is not { } computed) return meshes;
+        var drawn = computed.Where(element => element.Meshes.Count > 0).ToDictionary(element => element.ElementId);
+        var elements = meshes.Elements.Select(element =>
+            (element.Meshes.Count > 0 || element.Placements.Count > 0) && drawn.TryGetValue(element.ElementId, out var smooth)
+                ? new ElementMesh
+                {
+                    ElementId = element.ElementId, Meshes = smooth.Meshes, ComponentIds = element.ComponentIds,
+                    Line = element.Line, Arc = element.Arc, LinePairs = element.LinePairs, IsDatum = element.IsDatum,
+                    Coverage = element.Coverage, UntriangulatedFaces = element.UntriangulatedFaces,
+                }
+                : element).ToList();
+        // A symbol that no element places any more is not part of the scene.
+        var placed = elements.SelectMany(element => element.Placements).Select(placement => placement.SymbolId).ToHashSet();
+        return new MeshSet
+        {
+            Elements = elements, GeometryUndecoded = meshes.GeometryUndecoded, FamilyGaps = meshes.FamilyGaps,
+            Symbols = meshes.Symbols.Where(symbol => placed.Contains(symbol.Key)).ToDictionary(symbol => symbol.Key, symbol => symbol.Value),
+        };
+    }
+
     /// <summary>The types of the family, those computed with instances over the geometries of the scene and over geometries of
     /// their own; <paramref name="scene"/> is complete and is not changed.</summary>
     private static RvtSceneFamilyTypes? FamilyTypesOf(RvtDocument document, SceneDocument scene, List<SceneDiagnostic> report)
@@ -365,7 +394,7 @@ public static class RvtSceneReader
             // Revit keeps a type without a name for a family that has no named types.
             if (!current && string.IsNullOrWhiteSpace(type.Name)) continue;
             if (current) saved = listed.Count;
-            var (instances, refusal) = current ? (null, null) : Computed(ElementMeshes.ComputeFamilyType(document, index));
+            var (instances, refusal) = current ? (null, null) : Computed(ElementMeshes.ComputeFamilyType(document, index, smooth: true));
             listed.Add(new(type.Name, type.Parameters.Select(parameter => new RvtSceneFamilyValue(
                 parameter.Definition?.Name ?? parameter.Id.ToString(CultureInfo.InvariantCulture),
                 parameter.HasRevitValue ? FamilyText(document, parameter) : null)).ToArray())

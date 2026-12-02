@@ -50,6 +50,14 @@ API between minor releases.
   instance or a parameter of visibility or material of its own, or an instance whose basis is no rotation, is refused with the
   reason. A shared parameter that a loaded family uses is read from the first block of the file. A dimension that holds an
   angle, reference lines that lie apart from the drawn lines of a sketch and an instance tied to a work plane are read as relations.
+- The scene of a family file and the computed types of it draw a round form round: a circle of an extrusion or a surface of a
+  revolution that the file keeps as a few flat faces (eight facets for the circles of the flanges of the valve, 18 for a revolution)
+  is cut into 720 facets, so the volume of what is drawn is the exact volume to 1.3e-5 (the valve: the body to 1e-3, the ring and
+  the flanges to 1e-4 of the volumes Revit gives) and not a tenth below it. The saved type is drawn so too, as the other types are,
+  in place of the coarse meshes of its elements, so that the shape does not change when the type does. The members of a
+  combination keep their 18 facets, as Revit draws them. The faces that are checked against the file are those it stores, and
+  `ElementMeshes.ComputeFamilyType(document, index, smooth)` is the overload that gives the finer ones. A scene of a family has
+  many more vertices than before (the valve: some 25 MB of viewer page for all its types, from 1.8 MB).
 - A parameter that drives a dimension or a form of a family and is given by a formula no longer makes the family refuse: each
   type stores the value its parameter has, that value is used as stored, and the formula is not evaluated again. For the saved
   type the computed faces are still checked against the stored ones.

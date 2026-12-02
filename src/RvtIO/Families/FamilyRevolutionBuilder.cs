@@ -136,14 +136,18 @@ internal static class FamilyRevolutionBuilder
 
     /// <summary>A face for each line of each loop that is not on the axis (the cylinder, ring, disc or cone is one face per
     /// facet, a ring or a disc one face), in the order of the loops and their lines. Normals point out of the solid;
-    /// <paramref name="material"/> gives the material of each face.</summary>
-    public static List<GeoFace> Faces(FamilyRevolution revolution, IReadOnlyList<double> positions, Func<FamilyFaceKey, int> material)
+    /// <paramref name="material"/> gives the material of each face. With <paramref name="facetsPerTurn"/> above 0 a turn is cut into
+    /// that many facets, never into fewer than <see cref="Facets"/>: the shape to show, where the facets of the file are the
+    /// shape to compare.</summary>
+    public static List<GeoFace> Faces(FamilyRevolution revolution, IReadOnlyList<double> positions, Func<FamilyFaceKey, int> material,
+        int facetsPerTurn = 0)
     {
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
+        int facets = Math.Max(Facets, facetsPerTurn);
         double[] Point(double d, double v, int facet)
         {
-            double angle = 2 * Math.PI * facet / Facets;
+            double angle = 2 * Math.PI * facet / facets;
             var point = new double[3];
             point[axis] = v;
             point[across] = centre + d * Math.Cos(angle);
@@ -157,7 +161,7 @@ internal static class FamilyRevolutionBuilder
             if (Math.Abs(v2 - v1) <= Tolerance)
                 faces.Add(Flat(Math.Abs(d1), Math.Abs(d2), v1, Math.Sign(d1 + d2) * 1.0, outV, key));
             else
-                for (int facet = 0; facet < Facets; facet++)
+                for (int facet = 0; facet < facets; facet++)
                 {
                     List<double[]> ring = [Point(d1, v1, facet), Point(d1, v1, facet + 1), Point(d2, v2, facet + 1), Point(d2, v2, facet)];
                     // The end on the axis is one point.
@@ -171,7 +175,7 @@ internal static class FamilyRevolutionBuilder
         // A facet of a surface, wound to face along the outward direction of the profile turned to the middle of the facet.
         GeoFace Face(List<double[]> ring, double outD, double outV, int facet, FamilyFaceKey key)
         {
-            double middle = 2 * Math.PI * (facet + 0.5) / Facets;
+            double middle = 2 * Math.PI * (facet + 0.5) / facets;
             var outward = new double[3];
             outward[axis] = outV;
             outward[across] = outD * Math.Cos(middle);
@@ -186,7 +190,7 @@ internal static class FamilyRevolutionBuilder
             side = side < 0 ? -1 : 1;
             var up = new double[3];
             up[axis] = Math.Sign(outV);
-            List<double[]> Circle(double radius) => [.. Enumerable.Range(0, Facets).Select(facet => Point(side * radius, v, facet))];
+            List<double[]> Circle(double radius) => [.. Enumerable.Range(0, facets).Select(facet => Point(side * radius, v, facet))];
             var face = Wound(Circle(outer), up, key);
             if (inner > Tolerance)
             {

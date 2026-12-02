@@ -109,6 +109,13 @@ A type that is not the saved one is computed from the relations of the family (`
 why it has none. A form a type hides has no instances in it. The geometries and materials of the list are those the scene
 does not hold; their ids follow those of the scene.
 
+What is drawn of a family is smoother than what the file stores: where the file keeps a circle or a round surface as a few flat
+faces (eight facets for the circles of the flanges of the valve, 18 for a revolution), the scene and the computed types cut it
+into 720 facets (`ElementMeshes.SmoothFacets`), so that the volume drawn differs from the exact one by 1.3e-5, where the file's
+own facets leave it about a tenth below. The shape of the saved type is drawn so too, in place of the meshes of its elements,
+which are the same shape, checked against the file before it is replaced. The members of a combination keep the 18 facets
+Revit itself draws them with. Faces are still checked against the file with the facets the file stores.
+
 A family is computed only when it is made of extrusions whose profiles are straight sides along the axes of the family and
 arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
 and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of

@@ -211,9 +211,25 @@ public static class ElementMeshes
     /// forms built from them reproduce what the file stores for the type it was saved at.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
-    public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex)
+    public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex) =>
+        ComputeFamilyType(document, typeIndex, false);
+
+    /// <summary>The facets a circle is cut into to be shown: the area of the polygon is less than that of the circle by
+    /// (2 pi / n)^2 / 6, 1.3e-5 for 720 where the facets of the file lose a tenth. The ring of the valve is held to 1e-4 of the volume
+    /// Revit gives, where the sizes solved from the file already differ by up to 5.2e-5: the facets may lose 4.8e-5 at most, which
+    /// 370 facets do.</summary>
+    internal const int SmoothFacets = 720;
+
+    /// <summary>The shape of a family file in the type <paramref name="typeIndex"/>, as <see cref="ComputeFamilyType(RvtDocument, int)"/>.
+    /// With <paramref name="smooth"/> the circles of the forms and of the loaded families are cut into facets of
+    /// <see cref="SmoothFacets"/> facets, as a viewer shows them, where the file stores them as a few flat faces and the type is
+    /// compared with those faces. The members of a combination keep the facets of the file: Revit cuts the combination so.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
+    public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex, bool smooth)
     {
         ArgumentNullException.ThrowIfNull(document);
+        int facetsPerTurn = smooth ? SmoothFacets : 0;
         if (document.RawData.Family is not { Types: { } types } family || typeIndex < 0 || typeIndex >= types.Types.Count)
             throw new ArgumentOutOfRangeException(nameof(typeIndex), typeIndex, "The document has no family type of this index.");
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
@@ -257,7 +273,7 @@ public static class ElementMeshes
                 var (placed, why) = FamilyNested.Solve(instance.Shape, placement, family.Records!, values, positions);
                 if (placed == null) return new(null, why);
                 var nestedFaces = new List<GeoFace>();
-                foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement))
+                foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
                 {
                     if (!instance.Stored.TryGetValue((elementId, key), out var held)) return Refused("degenerate-geometry", id);
                     // The style of a face of the instance is that of the stored face it is computed for.
@@ -287,14 +303,14 @@ public static class ElementMeshes
                     {
                         keys.Add(key);
                         return material(extrusion, key);
-                    })
+                    }, combination == null ? facetsPerTurn : 0)
                     : FamilyRevolutionBuilder.Faces(turned[part], positions, key =>
                     {
                         keys.Add(key);
                         return turned[part].MaterialParameterId is long finish ? values.TryGetValue(finish, out double chosen) ? (int)chosen : 0
                             // No material is stored as nothing or as an id that is not one.
                             : prepared.Faces!.TryGetValue((part, key), out var held) ? Math.Max(held.RenderStyleId ?? 0, 0) : 0;
-                    });
+                    }, combination == null ? facetsPerTurn : 0);
                 foreach (var (face, key) in own.Zip(keys))
                 {
                     if (!prepared.Faces!.TryGetValue((part, key), out var stored)) return Refused("degenerate-geometry", part);
