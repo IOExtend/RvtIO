@@ -73,6 +73,7 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
     Dictionary<uint, PlanWire> PlanWires, Dictionary<uint, IReadOnlyList<MatchlineSegment>> Matchlines)
 {
     internal double? PipeFittingAnnotationSize { get; set; }
+    internal double? DuctFittingAnnotationSize { get; set; }
 }
 
 /// <summary>
@@ -136,6 +137,7 @@ internal static partial class RebarReader
             "ForgeTypeId" => field.Name == "m_typeId",
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             "RbsPipeSettingsElem" => field.Name is "m_bPipeUseAnnoScaleFor1LineFittings" or "m_dPipeFittingAnnotationSize",
+            "RbsDuctSettingsElem" => field.Name == "m_dDuctFittingAnnotationSize",
             _ => false,
         };
         if (!wanted || field.Type == 9)
@@ -187,6 +189,7 @@ internal static partial class RebarReader
         var graphicalView = schema.ByName("DBViewGraphSchedColumn")?.Id;
         var graphicalViewport = schema.ByName("GCSViewport")?.Id;
         var pipeSettings = schema.ByName("RbsPipeSettingsElem")?.Id;
+        var ductSettings = schema.ByName("RbsDuctSettingsElem")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
@@ -205,9 +208,20 @@ internal static partial class RebarReader
         var matchlineSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
-        int pipeSettingsCount = 0;
+        int pipeSettingsCount = 0, ductSettingsCount = 0;
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
         {
+            if (cls == ductSettings)
+            {
+                var settingsWalk = walker.Run(data, offset, size, cls);
+                ductSettingsCount++;
+                reinforcement.DuctFittingAnnotationSize = ductSettingsCount == 1 && settingsWalk.Exact
+                    && settingsWalk.Captures.FirstOrDefault(field => field is { AtRoot: true,
+                        Key: "RbsDuctSettingsElem.m_dDuctFittingAnnotationSize" }).Real is > 0 and double sizeOnPaper
+                    && double.IsFinite(sizeOnPaper)
+                        ? sizeOnPaper : null;
+                return;
+            }
             if (cls == pipeSettings)
             {
                 var settingsWalk = walker.Run(data, offset, size, cls);

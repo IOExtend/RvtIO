@@ -9,7 +9,7 @@ public static partial class ElevationPrinter
         HashSet<int> ReplacedBodies, Dictionary<int, GeometryData> Caps);
 
     private static ElectricalDuctGraphics CollectElectricalDucts(RvtDocument document,
-        double[] horizontal, double[] vertical, double[] look, double near, double far,
+        double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
         IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories)
     {
         const int ducts = (int)BuiltInCategory.OST_DuctCurves;
@@ -17,16 +17,14 @@ public static partial class ElevationPrinter
         const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
         const int drop = (int)BuiltInCategory.OST_DuctCurvesDrop;
         const double tolerance = 1e-7;
+        double clearance = (document.RawData.DuctFittingAnnotationSize ?? 0) * scale / 2;
+        if (!double.IsFinite(clearance)) clearance = 0;
         var edges = new List<CollectedEdge>();
         var replaced = new HashSet<int>();
         var caps = new Dictionary<int, GeometryData>();
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId is not (ducts or fittings) || element.IsDiscovered
-                || element.NativeIsSymbol == true || element.RootClassIs("FamilySymbol")
-                || hiddenElements?.Contains(element.Id) == true
-                || hiddenCategories?.Contains(element.CategoryId.Value) == true)
-                continue;
+            if (!Visible(element)) continue;
 
             if (element is { CategoryId: fittings, MechanicalPlanStrokes: { Count: > 0 } strokes })
             {
@@ -55,7 +53,14 @@ public static partial class ElevationPrinter
             double width = Math.Abs(end.X - start.X), height = Math.Abs(end.Y - start.Y);
             if (end.Depth - start.Depth <= tolerance && width + height > tolerance)
             {
-                Edge(start, end, ducts);
+                var joinedStart = AdjustDuctEnd(document, element, 0, axis.Start, axis.End, clearance, Visible,
+                    out var startTap);
+                var joinedEnd = AdjustDuctEnd(document, element, 1, axis.End, axis.Start, clearance, Visible,
+                    out var endTap);
+                if (Project(DuctDelta(joinedEnd, joinedStart), DuctDelta(axis.End, axis.Start), 1) > 0)
+                    Edge(OnView(joinedStart), OnView(joinedEnd), ducts);
+                foreach (var stroke in startTap ?? []) Edge(OnView(stroke.Start), OnView(stroke.End), ducts);
+                foreach (var stroke in endTap ?? []) Edge(OnView(stroke.Start), OnView(stroke.End), ducts);
                 replaced.Add(element.Id);
                 continue;
             }
@@ -119,6 +124,11 @@ public static partial class ElevationPrinter
                 corners.Any(point => Math.Abs(point.X - x) <= tolerance && Math.Abs(point.Y - y) <= tolerance);
         }
         return new(edges, replaced, caps);
+
+        bool Visible(Element element) => element.CategoryId is ducts or fittings
+            && !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
+            && hiddenElements?.Contains(element.Id) != true
+            && hiddenCategories?.Contains(element.CategoryId.Value) != true;
 
         (double X, double Y, double Depth) OnView(double[] point) =>
             (Project(point, horizontal), Project(point, vertical), Project(point, look));

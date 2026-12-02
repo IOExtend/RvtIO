@@ -4856,6 +4856,96 @@ public class ElevationPrinterTests
         Assert.Equal(axis.Y1, axis.Y2);
     }
 
+    [Theory]
+    [InlineData(true, true, -0.75)]
+    [InlineData(false, true, -0.75)]
+    [InlineData(true, false, 0.0)]
+    [InlineData(false, false, 0.0)]
+    public void Collect_ScalesTheCoarseDuctEndAtAReciprocalElbowOrTap(
+        bool elbow, bool reciprocal, double expectedStart)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int ducts = (int)BuiltInCategory.OST_DuctCurves;
+        const int fittings = (int)BuiltInCategory.OST_DuctFitting;
+        var duct = new Element
+        {
+            Id = 600, CategoryId = ducts,
+            MechanicalPlanStrokes = [new([8, 0, 2], [8, 4, 2], -1)],
+            SerializedConnectorGraph = [(0, 0, [(601, 1, 1)])],
+        };
+        var fitting = new Element
+        {
+            Id = 601, CategoryId = fittings,
+            MechanicalPlanStrokes = elbow
+                ? [new([8, 0, 2], [8, -1, 2], -1), new([8, -1, 2], [7, -1, 2], -1)]
+                : [new([8, 0, 2], [8, -1, 2], -1)],
+            SerializedConnectorGraph = [(1, 0, [(duct.Id, 0, 1)]), (2, 0, [(602, 0, elbow ? 1 : 2)])],
+        };
+        var peer = new Element
+        {
+            Id = 602, CategoryId = ducts,
+            MechanicalPlanStrokes = [new([7, -1, 2], [6, -1, 2], -1)],
+            SerializedConnectorGraph = reciprocal ? [(0, 0, [(fitting.Id, 2, 1)])] : null,
+        };
+        var document = Document(view, duct, fitting, peer);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+        document.RawData.DuctFittingAnnotationSize = 0.01;
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        var axis = Assert.Single(content.Edges.Where(edge => edge.CategoryId == ducts));
+        Assert.Equal(expectedStart * FeetToMillimetres, Math.Min(axis.X1, axis.X2), 6);
+        Assert.Equal(4 * FeetToMillimetres, Math.Max(axis.X1, axis.X2), 6);
+    }
+
+    [Fact]
+    public void Collect_PlacesTheVerticalDuctTapOnTheHostAxis()
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int ducts = (int)BuiltInCategory.OST_DuctCurves;
+        var branch = new Element
+        {
+            Id = 600, CategoryId = ducts,
+            MechanicalPlanStrokes = [new([8, 0, 3], [8, 0, 5], -1)],
+            SerializedConnectorGraph = [(0, 0, [(601, 1, 1)])],
+        };
+        Add(branch, BuiltInParameter.RBS_CURVE_WIDTH_PARAM, StorageType.Double, 1d);
+        var tap = new Element
+        {
+            Id = 601, CategoryId = (int)BuiltInCategory.OST_DuctFitting,
+            MechanicalPlanStrokes = [new([8, 0, 2], [8, 0, 3], -1)],
+            SerializedConnectorGraph = [(0, 0, [(602, 2, 2)]), (1, 0, [(branch.Id, 0, 1)])],
+        };
+        var host = new Element
+        {
+            Id = 602, CategoryId = ducts,
+            MechanicalPlanStrokes = [new([6, 0, 1], [9, 0, 1], -1)],
+            SerializedConnectorGraph = [(2, 0, [(tap.Id, 0, 1)])],
+        };
+        var document = Document(view, branch, tap, host);
+        document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        var lines = content.Edges.Where(edge => edge.CategoryId == ducts).ToArray();
+        Assert.Equal(4, lines.Length);
+        var axis = Assert.Single(lines.Where(edge => edge.X1 == 0 && edge.X2 == 0));
+        Assert.Equal(2 * FeetToMillimetres, Math.Min(axis.Y1, axis.Y2), 6);
+        Assert.Equal(5 * FeetToMillimetres, Math.Max(axis.Y1, axis.Y2), 6);
+        var bar = Assert.Single(lines.Where(edge => edge.Y1 == edge.Y2));
+        Assert.Equal(FeetToMillimetres, Math.Abs(bar.X1 - bar.X2), 6);
+        Assert.Equal(FeetToMillimetres, lines.Min(edge => Math.Min(edge.Y1, edge.Y2)), 6);
+    }
+
     [Fact]
     public void Collect_ClipsSavedCoarseDuctFittingStrokesToTheViewPlanes()
     {

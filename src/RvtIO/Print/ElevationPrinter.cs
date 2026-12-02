@@ -494,7 +494,8 @@ public static partial class ElevationPrinter
                 hiddenElements, hiddenCategories)
             : null;
         var electricalDucts = shadedElectricalElevation && farClipDepth is double ductFar
-            ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, hiddenElements, hiddenCategories)
+            ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
+                hiddenElements, hiddenCategories)
             : null;
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null

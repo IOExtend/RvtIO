@@ -283,6 +283,7 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? ShadedElevationsWithAmbientLighting { get; set; }
         internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
         internal double? PipeFittingAnnotationSize { get; set; }
+        internal double? DuctFittingAnnotationSize { get; set; }
         internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
             double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
             int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,

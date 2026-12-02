@@ -1383,6 +1383,7 @@ public partial class RvtFileReader
         foreach (var (id, display) in reinforcement.ThreeDimensionalDisplay) state.ThreeDimensionalDisplay[id] = display;
         state.PlanWires = reinforcement.PlanWires;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
+        state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;
         state.Matchlines = reinforcement.Matchlines;
         state.GraphicalColumnSchedules = reinforcement.ColumnSchedules;
         state.GraphicalColumnPlacements = reinforcement.ColumnPlacements;
