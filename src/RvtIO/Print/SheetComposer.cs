@@ -263,7 +263,8 @@ public static partial class SheetComposer
             bool rendered = raster != null;
             if (raster != null)
                 page2.DrawImage(raster.Image, raster.X, raster.Y, raster.Width, raster.Height);
-            else if (placed && view?.RootClassName == "DBView3d" && IsAnalysisView(view))
+            else if (placed && view?.RootClassName == "DBView3d"
+                && (IsAnalysisView(view) || ShadedViewport.SupportsSavedModelView(view)))
             {
                 effectiveScale = element.ViewportScale ?? scale;
                 if (ShadedViewport.Render(page2, document, view, centerX, centerY, effectiveScale) is { } frame)

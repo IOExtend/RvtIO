@@ -118,6 +118,7 @@ internal static partial class TfBlockDeserializer
         internal List<(int, int)>? ViewDesignOptions { get; set; }
         internal int[]? PhaseStatusPresentation { get; set; }
         internal ViewModelBounds? ModelClipBox { get; set; }
+        internal bool? ModelClipBoxEnabled { get; set; }
         internal double[]? SunStudyOutline { get; set; }
         internal List<SiteContour>? SiteContours { get; set; }
         internal SiteContourLabelData? SiteContourLabels { get; set; }
@@ -7836,11 +7837,15 @@ internal static partial class TfBlockDeserializer
                 for (int i = 0; i < offsets.Length; i++) offsets[i] = ReadF64(c);
                 if (!c.Take(7)) throw Fail;
                 var flags = c.D.AsSpan(c.Pos - 7, 7);
-                if (flags[6] == 1 && flags[..6].IndexOfAnyExcept((byte)0, (byte)1) < 0
+                if (flags[6] <= 1 && flags[..6].IndexOfAnyExcept((byte)0, (byte)1) < 0
                     && origin.All(double.IsFinite) && axes.All(axis => axis.All(double.IsFinite))
                     && offsets.All(double.IsFinite)
                     && offsets[0] >= offsets[1] && offsets[2] >= offsets[3] && offsets[4] >= offsets[5])
-                    capture.ModelClipBox = new(origin, axes, offsets, flags[..6].ToArray().Select(flag => flag == 1).ToArray());
+                {
+                    capture.ModelClipBoxEnabled = flags[6] == 1;
+                    if (flags[6] == 1)
+                        capture.ModelClipBox = new(origin, axes, offsets, flags[..6].ToArray().Select(flag => flag == 1).ToArray());
+                }
                 return true;
             }
             // BoundedSpace (553) composites are wider than Cnt x 8 per element: the basis is 3 x XYZ (72 bytes),

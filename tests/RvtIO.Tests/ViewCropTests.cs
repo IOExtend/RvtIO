@@ -125,6 +125,32 @@ public class ViewCropTests
     }
 
     [Theory]
+    [InlineData(1, false, true)]
+    [InlineData(2, false, false)]
+    [InlineData(1, null, false)]
+    public void ApplyViewCrops_RequiresAConfirmedOrthographicProjectionAndSectionBoxState(
+        int projection, bool? boxEnabled, bool expected)
+    {
+        var (state, view) = JoinedState();
+        view.NativeRootClassName = "DBView3d";
+        var viewer = new TfBlockDeserializer.NativeParams();
+        viewer.Fields["621:m_projMethodType"] = projection;
+        viewer.Fields["4122:m_modelClipBoxId"] = 314;
+        state.NativeParams[313] = viewer;
+        var box = new TfBlockDeserializer.NativeParams { ModelClipBoxEnabled = boxEnabled };
+        box.Fields["2505:m_viewer3dId"] = 313;
+        state.NativeParams[314] = box;
+        var display = new ViewModelDisplay(7, true, true, 0);
+        state.ThreeDimensionalDisplay[312] = display;
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view] }, state);
+
+        Assert.Equal(expected, view.HasSavedOrthographicProjection);
+        Assert.Null(view.OrthographicModelBounds);
+        if (expected) Assert.Same(display, view.OrthographicDisplay);
+    }
+
+    [Theory]
     // The stored mode: 0 none, 1 clip with a line, 2 clip without a line; -1 leaves it to the far side of the box.
     [InlineData("DBViewSection", -1, true, true, false)]
     [InlineData("DBViewSection", -1, false, false, false)]

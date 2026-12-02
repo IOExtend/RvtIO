@@ -3329,7 +3329,11 @@ internal static partial class ElementBuilder
                 && camera.Fields.GetValueOrDefault("4122:m_modelClipBoxId") is > 0 and int boxId
                 && state.NativeParams.TryGetValue((uint)boxId, out var box)
                 && box.Fields.GetValueOrDefault("2505:m_viewer3dId") == viewerId)
+            {
                 view.OrthographicModelBounds = box.ModelClipBox;
+                view.HasSavedOrthographicProjection = box.ModelClipBoxEnabled == false || box.ModelClipBox != null;
+                view.OrthographicDisplay = state.ThreeDimensionalDisplay.GetValueOrDefault((uint)view.Id);
+            }
             if (view.OrthographicModelBounds != null
                 && state.NativeParams.TryGetValue((uint)view.Id, out var display)
                 && display.Fields.GetValueOrDefault("4106:m_sunAndShadowSettingsId") is > 0 and int studyId

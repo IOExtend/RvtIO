@@ -15,10 +15,16 @@ internal static class ShadedViewport
     private readonly record struct PaneSpan(Pane Pane, int Start, int End);
     private readonly record struct PaneHit(Pane Pane, double Depth, double PatternInk, double EdgeInk);
 
+    // Flat Colors and Realistic use the stored material colors. Appearance textures are not decoded here.
+    internal static bool SupportsSavedModelView(Element view) => view is
+        { HasSavedOrthographicProjection: true, OrthographicDisplay: { Surfaces: 7 or 8, Transparency: 0 } };
+
     internal static (double X, double Y, double Width, double Height)? Render(PdfPage page, RvtDocument document,
         Element view, double anchorX, double anchorY, int scale)
     {
-        if (view.ViewCrop is not { } camera || view.OrthographicModelBounds is not { } box
+        var display = SupportsSavedModelView(view) ? view.OrthographicDisplay : null;
+        var box = view.OrthographicModelBounds;
+        if (view.ViewCrop is not { } camera || box == null && display == null
             || scale <= 0 || !double.IsFinite(anchorX) || !double.IsFinite(anchorY)) return null;
         double factor = 304.8 / scale;
         (double X, double Y) ProjectVector(double[] point) =>
@@ -40,8 +46,8 @@ internal static class ShadedViewport
         (Vector3 Sun, int Intensity)? sceneLight = view.SolarStudy?.SunlightIntensity is int sunlight
             && solar?.ModelSunDirection is { Z: > 0 } terrainSun ? (terrainSun, sunlight) : null;
         var annotation = solar is { AnnotationVisible: true } ? solar : null;
-        bool showPatterns = view.SolarStudy?.ShowSurfacePatterns == true;
-        bool showEdges = view.SolarStudy?.ShowEdges == true;
+        bool showPatterns = (view.SolarStudy?.ShowSurfacePatterns ?? display?.ShowSurfacePatterns) == true;
+        bool showEdges = (view.SolarStudy?.ShowEdges ?? display?.ShowEdges) == true;
         var patternOrigin = Project([0, 0, 0]);
         var pens = new Dictionary<int, (double Width, int Color)>();
         (double Width, int Color) Pen(int category)
@@ -54,7 +60,7 @@ internal static class ShadedViewport
             return value;
         }
 
-        var planes = Enumerable.Range(0, 6).Where(i => box.Active[i]).Select(i =>
+        var planes = box == null ? [] : Enumerable.Range(0, 6).Where(i => box.Active[i]).Select(i =>
         {
             double[] axis = box.Axes[i / 2];
             double sign = i % 2 == 0 ? 1 : -1;
@@ -127,6 +133,19 @@ internal static class ShadedViewport
         var surfaces = new List<Surface>();
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
+        bool HiddenByOwner(Element element)
+        {
+            if (element.SerializedOwningElementId is not > 0) return false;
+            var seen = new HashSet<int> { element.Id };
+            while (element.SerializedOwningElementId is > 0 and int id && seen.Add(id)
+                && document.GetElement(id) is { } owner)
+            {
+                if (hidden?.Contains(id) == true
+                    || owner.CategoryId is int category && hiddenCategories?.Contains(category) == true) return true;
+                element = owner;
+            }
+            return false;
+        }
         double left = double.PositiveInfinity, right = double.NegativeInfinity;
         double bottom = double.PositiveInfinity, top = double.NegativeInfinity;
         void AddSurface(Point[][] rings, double[] normal, double facing, int rgb, double transmission = 0,
@@ -145,9 +164,9 @@ internal static class ShadedViewport
                 -Dot(normal[0], normal[1], normal[2], camera.Up) / (factor * facing), rgb, receiver, transmission, pattern, edges));
         }
 
-        double terrainBase = box.Origin[2] + box.Offsets[5];
+        double terrainBase = box == null ? 0 : box.Origin[2] + box.Offsets[5];
         int cutMaterial = document.RawData.SiteCutGraphics?.MaterialId ?? -1;
-        var terrainSides = box.Active[5] && box.Axes[2][2] > 1 - 1e-8 && cutMaterial > 0
+        var terrainSides = box != null && box.Active[5] && box.Axes[2][2] > 1 - 1e-8 && cutMaterial > 0
             ? planes.Where(plane => plane.Index < 4 && Math.Abs(plane.Outward[2]) < 1e-8
                 && Dot(plane.Outward[0], plane.Outward[1], plane.Outward[2], camera.Look) < -1e-8)
                 .Select(side =>
@@ -176,6 +195,9 @@ internal static class ShadedViewport
                 || hiddenCategories?.Contains(category) == true
                 || element.CategoryId is (int)BuiltInCategory.OST_Constraints or (int)BuiltInCategory.OST_CLines
                     or (int)BuiltInCategory.OST_Cameras or (int)BuiltInCategory.OST_LightingFixtureSource) continue;
+            // Analytical boundary-condition families describe glyphs in their own coordinates.
+            if (display != null && (HiddenByOwner(element)
+                || category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0)) continue;
             Element? rpcType = category == (int)BuiltInCategory.OST_Planting && document.GetElement(element.TypeId) is { } type
                 && type.LookupParameter(BuiltInParameter.RENDER_RPC_FILENAME)?.Value is string { Length: > 0 } ? type : null;
             if (rpcType != null && ClipsRpcOutline(element, rpcType)) continue;
@@ -224,6 +246,8 @@ internal static class ShadedViewport
                 // shortcut: saved planar boundary loops, until non-planar source edges are projected.
                 ViewportSurfaceEdges? edges = showEdges && face.PlaneSurface && face.SourceLoops is { Count: > 0 } loops
                     ? SourceEdges(loops, category) : null;
+                if (edges == null && showEdges && display != null && face.PlaneSurface && !face.PolygonMesh)
+                    edges = SourceEdges([ring], category);
                 int surfaceColor = material.Color;
                 if (rpcMesh && materialId <= 0 && sceneLight is { } light)
                 {

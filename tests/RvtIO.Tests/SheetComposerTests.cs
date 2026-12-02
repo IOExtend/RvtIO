@@ -66,6 +66,40 @@ public class SheetComposerTests
         return level;
     }
 
+    [Fact]
+    public void Render_PlacesTheSavedOrthographicViewAtItsScaleAndHidesPartsOfAHiddenOwner()
+    {
+        var sheet = Sheet(100, "S203", "Pile section");
+        var view = View(30, "3D pile", 0);
+        view.Name = "3D pile";
+        view.NativeRootClassName = "DBView3d";
+        view.HasSavedOrthographicProjection = true;
+        view.OrthographicDisplay = new(7, true, false, 0);
+        view.ViewCrop = new(1, 2, 10, [0, -1, 0], [1, 0, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        var viewport = Viewport(31, sheet.Id, view.Id, 100, 120);
+        var foundation = Surface(40, BuiltInCategory.OST_StructuralFoundation, 0);
+        var stair = new Element { Id = 41, CategoryId = (int)BuiltInCategory.OST_Stairs };
+        var run = Surface(42, BuiltInCategory.OST_StairsRuns, 30);
+        run.SerializedOwningElementId = stair.Id;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view, viewport, foundation, stair, run],
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [stair.CategoryId!.Value] },
+        });
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+        Assert.Single(page.Images);
+        // Camera maps the surviving triangle to [103.048, 123.048] mm with width 3.048 and height 6.096.
+        Assert.Contains("q 8.64 0 0 17.28 292.1046 348.7975 cm /Im0 Do Q", page.Content);
+
+        static Element Surface(int id, BuiltInCategory category, double y) => new()
+        {
+            Id = id, CategoryId = (int)category,
+            Geometry = new() { Faces = [new() { PlaneSurface = true, Normal = [0, 0, 1],
+                OuterVertices = [[2, y, 0], [4, y, 0], [2, y + 1, 0]] }] },
+        };
+    }
+
     private static Element Wall(int id, int levelId, double x1, double y1, double x2, double y2)
     {
         var wall = new Element

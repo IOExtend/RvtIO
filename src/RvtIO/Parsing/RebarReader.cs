@@ -1,4 +1,5 @@
 using System.Globalization;
+using RvtIO.Model;
 
 namespace RvtIO.Parsing;
 
@@ -61,7 +62,8 @@ internal sealed record JoistSystemData(int TypeId, string? TypeName, IReadOnlyLi
 internal sealed record AreaSketchPlane(double[] Origin, double[] XAxis, double[] YAxis);
 
 internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dictionary<uint, JoistSystemData> Joists,
-    Dictionary<uint, AreaSketchPlane> AreaPlanes, Dictionary<uint, bool> WireframePlans);
+    Dictionary<uint, AreaSketchPlane> AreaPlanes, Dictionary<uint, bool> WireframePlans,
+    Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay);
 
 /// <summary>
 /// Centre lines of the reinforcement of a Revit file, read with the schema-driven field walk (<see cref="WideBlockWalker"/>, classes and
@@ -106,7 +108,7 @@ internal static partial class RebarReader
                 or "m_uncutRebarInstances" or "m_includedUncutBars",
             "RebarSystemBase" => field.Name == "m_sketchId",
             "DBView" => field.Name == "m_pViewDisplayMgr",
-            "ViewDisplayModel" => field.Name is "m_surfaces" or "m_bShowSurfacePatterns",
+            "ViewDisplayModel" => field.Name is "m_surfaces" or "m_bShowSurfacePatterns" or "m_edges" or "m_transparency",
             "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane",
             "Plane" => field.Name is "m_origin" or "m_xVec" or "m_yVec",
             "RebarInSystem" => field.Name == "m_systemId",
@@ -143,7 +145,8 @@ internal static partial class RebarReader
         var shapeNames = new Dictionary<int, string>();
         var areaPlanes = new Dictionary<uint, AreaSketchPlane>();
         var wireframePlans = new Dictionary<uint, bool>();
-        var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans);
+        var threeDimensionalDisplay = new Dictionary<uint, ViewModelDisplay>();
+        var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans, threeDimensionalDisplay);
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
         var inSystem = schema.ByName("RebarInSystem")?.Id;
@@ -157,6 +160,7 @@ internal static partial class RebarReader
         var joist = schema.ByName("JoistSystem")?.Id;
         var joistType = schema.ByName("JoistSystemAttr")?.Id;
         var plan = schema.ByName("DBViewPlan")?.Id;
+        var threeDimensionalView = schema.ByName("DBView3d")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
@@ -186,6 +190,23 @@ internal static partial class RebarReader
                     wireframePlans.TryAdd(id, view.Captures.Any(field =>
                         field is { Key: "ViewDisplayModel.m_bShowSurfacePatterns", Integer: 1 }
                         && field.QueueIndex == manager));
+                return;
+            }
+            if (cls == threeDimensionalView)
+            {
+                var view = walker.Run(data, offset, size, cls);
+                if (view.Exact && view.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true
+                    && walker.Class(view.Queue[manager])?.Name == "ViewDisplayMgr")
+                {
+                    long Field(string key, long fallback) => view.Captures
+                        .Where(f => f.QueueIndex == manager && f.Key == key)
+                        .Select(f => f.Integer).DefaultIfEmpty(fallback).First();
+                    if (Field("ViewDisplayModel.m_surfaces", -1) is >= 1 and <= int.MaxValue and long surfaces
+                        && Field("ViewDisplayModel.m_transparency", -1) is >= 0 and <= 100 and long transparency
+                        && Field("ViewDisplayModel.m_edges", -1) is >= 0 and <= 1 and long edges)
+                        threeDimensionalDisplay.TryAdd(id, new((int)surfaces, edges == 1,
+                            Field("ViewDisplayModel.m_bShowSurfacePatterns", 0) == 1, (int)transparency));
+                }
                 return;
             }
             if (cls != rebar && cls != system && cls != inSystem && cls != barType && cls != settings && cls != shape && cls != joist && cls != joistType && cls != hookType

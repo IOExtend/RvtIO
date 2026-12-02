@@ -103,9 +103,15 @@ view printed on its own is drawn as the isometric massing of the model, as a 3D 
 
 ## 3D views
 
-A regular 3D view prints as an isometric projection of the model, seen from above its south west corner, with white
-faces and outlines. An analysis view with a decoded orthographic camera and an active model section box prints the
-model at its saved sheet position and scale, using the RVT material colours.
+On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthographic camera, viewport position
+and scale. The projection uses the RVT material colours, the saved switches for edges and surface patterns,
+and the view's element and category visibility, including the visibility of an element's owner. It follows the
+crop and the section box when enabled. Realistic appearance textures, individual graphics overrides and 3D
+reinforcement are outside this renderer.
+
+Other 3D views and 3D views printed on their own use the isometric projection from above the south west corner.
+An analysis view with a decoded orthographic camera and an active model section box prints the model at its saved
+sheet position and scale, using the RVT material colours.
 The view's saved category visibility controls which model geometry
 appears and casts shadows. The section box clips the geometry in model space. With patterns enabled,
 its vertical terrain cuts use the soil material's drafting hatch and colour. The camera foreshortens
@@ -1632,6 +1638,13 @@ residual is not missing geometry in most places:
   and the two sides of bent bars and their end outlines at Medium and Fine. On the entire sheet, projecting the
   saved shapes raises recall from 77.7 to 80.2 at ink 140, with precision 98.7 in both prints. The other 32
   pages of the five sample models have identical drawing streams, excluding the print timestamp.
+
+- On S202 and S203 the saved 3D views have inactive crop and section boxes. They isolate a wall and the central
+  pile group using view visibility. Projecting the saved cameras and rendering the visible geometry places
+  the wall, pile cap and nine piles in their native sheet locations. At ink 140 the full sheets change from
+  21.5 / 33.4 to 26.7 / 97.4 on S202 and from 18.9 / 20.4 to 14.3 / 98.0 on S203. S001 also changes,
+  from 55.6 / 36.6 to 44.2 / 87.0, and the other 30 pages have identical drawing streams. The S203
+  reference uses 40% element transparency on the cap and piles and 80% category transparency for rebar.
 
 - Against `c614e395`, thin lines at 400 dpi over the four samples, a Revit line of any tone counting: 989 thousand
   pixels appear on Revit lines and 359 thousand off them; 384 thousand wrong ones go and 94 thousand real ones are
