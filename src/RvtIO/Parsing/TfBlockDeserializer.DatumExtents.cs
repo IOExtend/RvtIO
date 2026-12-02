@@ -9,7 +9,7 @@ internal static partial class TfBlockDeserializer
         IReadOnlyDictionary<int, SectionTraceExtent>? Sections = null);
     internal sealed record SectionTraceExtent(double Start, double End, int SegmentCount);
     internal sealed record DatumHead(int SymbolId, int GridBubblePosition, double? EndSegmentLength = null,
-        bool? BubbleAtEnd1 = null, bool? BubbleAtEnd2 = null);
+        bool? BubbleAtEnd1 = null, bool? BubbleAtEnd2 = null, int LevelLineCategory = 0);
 
     internal static DatumHead? ExtractDatumHead(byte[] data, int start, uint size, ushort classId)
     {
@@ -23,7 +23,7 @@ internal static partial class TfBlockDeserializer
         if (fields == null || !HasExactSchemaField(fields, classId, "m_familyTagId", 14, 0, 20)) return null;
         var cursor = new Cursor { D = data, Pos = start + 14, End = end, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
-        int owner = -1, symbol = -1, position = -1;
+        int owner = -1, symbol = -1, position = -1, levelLineCategory = 0;
         double? endLength = null;
         bool? end1 = null, end2 = null;
         try
@@ -31,6 +31,13 @@ internal static partial class TfBlockDeserializer
             foreach (var field in fields)
             {
                 if (field is { Declaring: 37, Name: "m_id", Type: 14, Mods: 0, Ref: 20 }) owner = ReadI32(cursor);
+                else if (classId == 2301 && field is { Declaring: 624, Name: "m_lineAndTextAttr", Type: 14, Mods: 0, Ref: null })
+                {
+                    // Inline LineAndTextAttr holds the projection category after its font ID.
+                    ReadI32(cursor);
+                    levelLineCategory = ReadI32(cursor);
+                    if (!cursor.Take(7)) throw Fail;
+                }
                 else if (field.Declaring == classId && field is { Name: "m_familyTagId", Type: 14, Mods: 0, Ref: 20 })
                     symbol = ReadI32(cursor);
                 else if (field is { Declaring: 2109, Name: "m_bubbleLocInElev", Type: 4, Mods: 0 })
@@ -48,7 +55,7 @@ internal static partial class TfBlockDeserializer
         }
         catch (DecodeFail) { return null; }
         return owner > 0 && (uint)owner == BitConverter.ToUInt32(data, start) && symbol > 0
-            ? new DatumHead(symbol, position, endLength, end1, end2) : null;
+            ? new DatumHead(symbol, position, endLength, end1, end2, levelLineCategory) : null;
     }
 
     internal static ViewDatumExtents? ExtractViewDatumExtents(byte[] data, int start, uint size, ushort classId)

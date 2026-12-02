@@ -4683,13 +4683,15 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Collect_MechanicalSectionBoundsDefaultGridToTheModelCrop(bool crossesSection)
+    [InlineData(4, false, 20, 0)]
+    [InlineData(4, true, 20, 9.19921875)]
+    [InlineData(8, true, 8, 8)]
+    public void Collect_MepSectionBoundsDefaultGridToTheModelCrop(int discipline, bool crossesSection,
+        double envelopeTop, double expectedTop)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
-        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
         view.ViewAnnotationCropActive = false;
         var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
         view.ViewCrop = crop;
@@ -4699,7 +4701,7 @@ public class ElevationPrinterTests
             Id = 602, Name = "A", CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 101,
             Location = new LocationCurve { CurveType = "Line", StartPoint = [5, 2, 0],
                 EndPoint = [crossesSection ? 15 : 8, 2, 0] },
-            GridPlane = new GridPlaneData([-5, -20, 10, 20], [5, 2, 0], [1, 0, 0], [0, 0, 1]),
+            GridPlane = new GridPlaneData([-5, -20, 10, envelopeTop], [5, 2, 0], [1, 0, 0], [0, 0, 1]),
         };
         var gridHead = new Element { Id = 111, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0] };
         var document = Document(view, wall, grid, gridHead);
@@ -4713,7 +4715,65 @@ public class ElevationPrinterTests
         }
         var line = Assert.Single(content.NativeGrids!).Value;
         Assert.Equal((-1 - 4.19921875) * FeetToMillimetres, line.Bottom, 6);
-        Assert.Equal((5 + 4.19921875) * FeetToMillimetres, line.Top, 6);
+        Assert.Equal(expectedTop * FeetToMillimetres, line.Top, 6);
+    }
+
+    [Fact]
+    public void Collect_CroppedSectionUsesModelLevelIntersectionsAndTypeStyle()
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewAnnotationCropActive = false;
+        var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
+        view.ViewCrop = crop;
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var level = MakeLevel(601, 1, 0);
+        var behind = MakeLevel(602, 2, 14);
+        var above = MakeLevel(603, 7, 0);
+        var type = new Element { Id = 100 };
+        Add(type, BuiltInParameter.DATUM_BUBBLE_END_1, StorageType.Integer, 0);
+        Add(type, BuiltInParameter.DATUM_BUBBLE_END_2, StorageType.Integer, 1);
+        var symbol = new Element
+        {
+            Id = 110, FamilyName = "M_Level Head - Circle", BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0],
+        };
+        var document = Document(view, wall, level, behind, above, type, symbol);
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+        {
+            [100] = new(110, -1, LevelLineCategory: 200),
+        };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [201] = (200, -1, 1, 1, 255, 202),
+        };
+        document.RawData.LinePatterns = new Dictionary<int, (string, List<(double, int)>)>
+        {
+            [202] = ("Level dash", [(4d / 864, 0), (3d / 864, 1), (6d / 864, 0), (3d / 864, 1)]),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]>(), [0.2 / FeetToMillimetres]);
+
+        var bounds = SheetComposer.CropContentRect(crop);
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
+            cropWindow: bounds, viewportScale: 50)!;
+        Assert.Equal("Level 601", Assert.Single(content.Levels).Label);
+        var line = Assert.Single(content.NativeLevels!).Value;
+        double left = (-5 - 50 * ElevationPrinter.ModelCropDatumMarginFeetOnPaper) * FeetToMillimetres;
+        Assert.Equal(left, line.Left, 6);
+        Assert.Equal(4 * FeetToMillimetres, line.HeadX, 6);
+        Assert.Equal(200, line.LineCategory);
+
+        var pdf = new PdfDocument();
+        var page = pdf.AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawNativeDatums(page, content, 50, 10, 10, document, bounds);
+        Assert.Contains("1 J\n0.5669 w\n0 G\n1 0 0 RG", page.Content);
+
+        static Element MakeLevel(int id, double elevation, double firstU)
+        {
+            var level = Level(id, $"Level {id}", elevation, "Level");
+            level.TypeId = 100;
+            level.LevelPlane = new GridPlaneData([firstU, -30, 15, 4], [0, 0, elevation], [1, 0, 0], [0, 1, 0]);
+            return level;
+        }
     }
 
     [Theory]

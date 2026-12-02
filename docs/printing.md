@@ -123,6 +123,11 @@ the composer centers the geometry on custom paper from the group bounds. It uses
 detail curves and omits the synthetic paper frame and title block. The paper dimensions are rounded to
 the 300 dpi grid used by Revit PDF export.
 
+In a cropped section with annotation crop disabled, supported model levels use the intersection of the
+section plane and the saved level envelope. The model crop limits the vertical range. The expanded model crop
+limits the line horizontally, and the level type supplies the right-end bubble flag, line pen and dash pattern.
+Mechanical and electrical section grids use the same crop margin and retain their own top and bottom limits.
+
 ## Clipped shaded views and itemized equipment schedules
 
 A shaded orthographic viewport with an active section box uses the saved camera, viewport scale and box.

@@ -5,6 +5,44 @@ namespace RvtIO.Tests;
 
 public sealed class DatumExtentTests
 {
+    [Fact]
+    public void ExtractDatumHead_ReadsLevelLineCategoryFromInlineAttributes()
+    {
+        const int type = 100, category = 101, symbol = 102;
+        const ushort levelAttributes = 2301;
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        buffer.Position = 0x2e;
+        writer.Write(1);
+        writer.Write(type);
+        foreach (int id in new[] { -1, -1, -1, -1, -1, -1, -1 }) writer.Write(id);
+        writer.Write(new byte[3]);
+        writer.Write(0); // symbol info pointer
+        writer.Write(-1);
+        writer.Write(-1);
+        writer.Write(103); // font
+        writer.Write(category);
+        writer.Write(0); // background
+        writer.Write(new byte[3]);
+        writer.Write(0.0);
+        writer.Write(104); // leader category
+        writer.Write(0);
+        writer.Write(symbol);
+        writer.Write(false);
+        uint size = (uint)buffer.Position - 12;
+        writer.Write(size);
+        buffer.Position = 0;
+        writer.Write(type);
+        writer.Write(0);
+        writer.Write(size);
+        writer.Write(levelAttributes);
+
+        var head = TfBlockDeserializer.ExtractDatumHead(buffer.ToArray(), 0, size, levelAttributes);
+        Assert.NotNull(head);
+        Assert.Equal(symbol, head.SymbolId);
+        Assert.Equal(category, head.LevelLineCategory);
+    }
+
     [Theory]
     [InlineData(3, false, -1, true)]
     [InlineData(3, true, -1, false)]

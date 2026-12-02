@@ -152,7 +152,7 @@ public static partial class ElevationPrinter
         IReadOnlyList<List<(double X, double Y)>>? SectionMasks = null, CastShadow? Shadow = null);
 
     internal sealed record NativeLevelLine(double Left, double HeadX, double HeadY, double LineEnd, double Radius,
-        (double X, double Y)? Elbow, int SymbolId = 0);
+        (double X, double Y)? Elbow, int SymbolId = 0, int LineCategory = 0);
     internal sealed record NativeGridLine(double Bottom, double Top, double Radius);
 
     /// <summary>Projects the model geometry on the vertical plane of a direction. Null when the model has no face.</summary>
@@ -2014,7 +2014,25 @@ public static partial class ElevationPrinter
                 || document.RawData.DatumHeads?.GetValueOrDefault(level.Plane.TypeId) is not { } head
                 || CircleHeadRadius(document, head.SymbolId, "M_Level Head - Circle") is not double radius) continue;
             var extent = datumExtents?.Datums.GetValueOrDefault(level.Plane.Id);
-            if (extent == null && sectionAnnotationCrop is { } annotation)
+            if (extent == null && fineSection && sectionCrop is { } levelCrop
+                && planeView is { ViewAnnotationCropActive: false }
+                && head.LevelLineCategory != 0 && V[2] > 0.999999
+                && document.GetElement(level.Plane.TypeId) is { } levelType
+                && levelType.LookupParameter(BuiltInParameter.DATUM_BUBBLE_END_1)?.Value is 0
+                && levelType.LookupParameter(BuiltInParameter.DATUM_BUBBLE_END_2)?.Value is 1
+                && level.Plane.LevelPlane is { Envelope.Length: 4, Origin.Length: 3, XVector.Length: 3, YVector.Length: 3 } modelPlane)
+            {
+                double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
+                if (level.Y >= levelCrop.Y0 && level.Y <= levelCrop.Y1
+                    && ClipLevelToSection(modelPlane, planeOrigin, H, levelCrop.X0 - margin, levelCrop.X1 + margin,
+                        out double left, out double right))
+                {
+                    nativeLevels.Add(level.Y, new NativeLevelLine(left, right, level.Y, right, radius,
+                        null, head.SymbolId, head.LevelLineCategory));
+                }
+                else distinctLevels.RemoveAt(distinctLevels.Count - 1);
+            }
+            else if (extent == null && sectionAnnotationCrop is { } annotation)
             {
                 double left = Math.Max(x0, annotation.X0), right = Math.Min(x1, annotation.X1);
                 if (right > left)
@@ -2068,13 +2086,13 @@ public static partial class ElevationPrinter
         }
         var grids = new List<(double X, string Name)>();
         var nativeGrids = new Dictionary<double, NativeGridLine>();
-        bool mechanicalSectionCrop = fineSection && sectionCrop != null
+        bool mepDatumCrop = fineSection && sectionCrop != null
             && planeView is { ViewAnnotationCropActive: false }
-            && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4;
+            && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         foreach (var element in document.Elements)
         {
             if (element.CategoryId != (int)BuiltInCategory.OST_Grids || hiddenElements?.Contains(element.Id) == true) continue;
-            if (mechanicalSectionCrop && hiddenCategories?.Contains((int)BuiltInCategory.OST_Grids) == true) continue;
+            if (mepDatumCrop && hiddenCategories?.Contains((int)BuiltInCategory.OST_Grids) == true) continue;
             if (element.Location is not { CurveType: "Line" } line) continue;
             double dx = line.EndPoint[0] - line.StartPoint[0], dy = line.EndPoint[1] - line.StartPoint[1];
             double length = Math.Sqrt(dx * dx + dy * dy);
@@ -2092,7 +2110,7 @@ public static partial class ElevationPrinter
                     FreeEnd3d: not null, BubbleEnd3d: not null };
                 bool unboundedSection = fineSection && !detailPath && !stairsOnly && sectionCrop != null
                     && planeView.ViewAnnotationCropActive is false && extent == null;
-                bool croppedDefault = mechanicalSectionCrop && extent == null;
+                bool croppedDefault = mepDatumCrop && extent == null;
                 if (croppedDefault)
                 {
                     if (line.StartPoint.Length < 3 || line.EndPoint.Length < 3) continue;
@@ -2122,12 +2140,11 @@ public static partial class ElevationPrinter
                     bottom = Math.Max(bottom, annotation.Y0);
                     top = Math.Min(top, annotation.Y1);
                 }
-                else if (croppedDefault && sectionCrop is { } mechanicalCrop)
+                else if (croppedDefault && sectionCrop is { } modelBounds)
                 {
-                    double scale = viewportScale ?? viewScale;
-                    double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * scale;
-                    bottom = Math.Max(bottom, mechanicalCrop.Y0 - margin);
-                    top = Math.Min(top - 2 * radius * scale, mechanicalCrop.Y1 + margin);
+                    double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
+                    bottom = Math.Max(bottom, modelBounds.Y0 - margin);
+                    top = Math.Min(top, modelBounds.Y1 + margin);
                 }
                 else if (unboundedSection)
                 {
@@ -2360,6 +2377,27 @@ public static partial class ElevationPrinter
                 }
             }
         }
+    }
+
+    private static bool ClipLevelToSection(GridPlaneData plane, double[] sectionOrigin, double[] horizontal,
+        double left, double right, out double start, out double end)
+    {
+        double u0 = Project(sectionOrigin, plane.XVector, 1) - Project(plane.Origin, plane.XVector);
+        double v0 = Project(sectionOrigin, plane.YVector, 1) - Project(plane.Origin, plane.YVector);
+        double alongU = Project(horizontal, plane.XVector, 1), alongV = Project(horizontal, plane.YVector, 1);
+        double originX = Project(sectionOrigin, horizontal, 1);
+        left -= originX;
+        right -= originX;
+        double[] envelope = plane.Envelope;
+        start = end = 0;
+        if (!ClipSegment(u0 + left * alongU, v0 + left * alongV, u0 + right * alongU, v0 + right * alongV,
+            envelope[0] * FeetToMillimetres, envelope[1] * FeetToMillimetres,
+            envelope[2] * FeetToMillimetres, envelope[3] * FeetToMillimetres,
+            out double u1, out double v1, out double u2, out double v2)) return false;
+        double datumX = Project(plane.Origin, horizontal);
+        start = datumX + u1 * alongU + v1 * alongV;
+        end = datumX + u2 * alongU + v2 * alongV;
+        return end > start && double.IsFinite(end - start);
     }
 
     internal static double? CircleHeadRadius(RvtDocument document, int symbolId, string familyName)
@@ -5024,7 +5062,23 @@ public static partial class ElevationPrinter
             if (!lines.TryGetValue(y, out var line)) continue;
             if (crop is { } c && (y < c.Y0 - 1 || y > c.Y1 + 1 || line.HeadX < c.X0 || line.Left > c.X1)) continue;
             double left = ToX(line.Left), right = ToX(line.LineEnd), rowY = ToY(y);
-            DrawDatumDashes(page, left, rowY, right, rowY, [3, 1.5]);
+            if (line.LineCategory != 0 && document != null
+                && PenWidths.TryGetStyle(document, line.LineCategory, false, out int pen, out int rgb))
+            {
+                double[] pattern = [];
+                if (LinePatterns.TryGetDashes(document, line.LineCategory, out var dashes) && dashes.Length % 2 == 0)
+                {
+                    // The longest dash is centered at the ends. Preserve the rest of the authored cycle.
+                    int first = 0;
+                    for (int i = 2; i < dashes.Length; i += 2)
+                        if (dashes[i] > dashes[first]) first = i;
+                    pattern = [.. dashes.Skip(first).Concat(dashes.Take(first)).Select(pt => pt * 25.4 / 72)];
+                }
+                double width = PenWidths.TryAnnotationWidth(document, pen, out double savedWidth) ? savedWidth : 0.1;
+                var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+                DrawDatumDashes(page, left, rowY, right, rowY, pattern, width, roundCaps: true, color: color);
+            }
+            else DrawDatumDashes(page, left, rowY, right, rowY, [3, 1.5]);
 
             double headLeft = ToX(line.HeadX), headY = ToY(line.HeadY);
             if (line.Elbow is { } e)
@@ -5084,7 +5138,7 @@ public static partial class ElevationPrinter
     }
 
     internal static void DrawDatumDashes(PdfPage page, double x1, double y1, double x2, double y2,
-        double[] pattern, double width = 0.1, bool roundCaps = false)
+        double[] pattern, double width = 0.1, bool roundCaps = false, PdfColor? color = null)
     {
         double dx = x2 - x1, dy = y2 - y1;
         double length = Math.Sqrt(dx * dx + dy * dy), period = pattern.Sum();
@@ -5119,7 +5173,8 @@ public static partial class ElevationPrinter
         {
             var a = (X: x1 + from * dx / length, Y: y1 + from * dy / length);
             var b = (X: x1 + to * dx / length, Y: y1 + to * dy / length);
-            if (roundCaps) page.DrawRoundDashedPolyline([a, b], width, []);
+            if (color is { } stroke) page.DrawLine(a.X, a.Y, b.X, b.Y, width, stroke, roundCaps);
+            else if (roundCaps) page.DrawRoundDashedPolyline([a, b], width, []);
             else page.DrawLine(a.X, a.Y, b.X, b.Y, width);
         }
     }

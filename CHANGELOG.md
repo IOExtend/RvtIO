@@ -188,6 +188,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Restore rectangular duct tap symbols from their connector positions and continuous shaded floor patterns from their face placements.
   Size saved sheets of unplaced detail groups from their RVT bounds and print their model line weights.
   Print supported pipe elbows at their saved annotation size and restore grid heads in cropped mechanical sections.
+  Use saved level extents and line styles in cropped sections and restore electrical section grids.
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
