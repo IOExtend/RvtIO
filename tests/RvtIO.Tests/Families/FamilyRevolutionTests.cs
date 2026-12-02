@@ -291,6 +291,149 @@ public class FamilyRevolutionTests
         Assert.Equal(3, matched!.Count);
     }
 
+    // A corner of the circle of a radius about the vertical through the origin, at an angle in degrees and a height.
+    private static double[] OnCircle(double radius, double degrees, double z) =>
+        [radius * Math.Cos(degrees * Math.PI / 180), radius * Math.Sin(degrees * Math.PI / 180), z];
+
+    private static double[] Halfway(double[] a, double[] b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+
+    private static GeoFace Face(params double[][] corners) => new(new double[3], [0, 0, 1]) { OuterVertices = [.. corners] };
+
+    // A circle as the file stores it, an octagon: its corners at every 45 degrees.
+    private static IEnumerable<double[]> Octagon(double radius, double z) => Enumerable.Range(0, 8).Select(step => OnCircle(radius, 45 * step, z));
+
+    // The side between two heights as eight strips; where a strip meets a circle, its corners hold the middle of the chord too, as
+    // the sections of the mesh of Revit meet there.
+    private static IEnumerable<GeoFace> Strips(double radius, double from, double to) =>
+        Enumerable.Range(0, 8).Select(step =>
+        {
+            double[] a = OnCircle(radius, 45 * step, from), b = OnCircle(radius, 45 * (step + 1), from);
+            double[] c = OnCircle(radius, 45 * (step + 1), to), d = OnCircle(radius, 45 * step, to);
+            return Face(a, Halfway(a, b), b, c, Halfway(c, d), d);
+        });
+
+    // Revit cuts a circle into the sections of a polygon inscribed in it: a corner of a face is on the circle or on a chord between
+    // two neighbouring corners of the circle, inside it.
+    [Fact]
+    public void ACornerOnAChordBetweenTwoNeighbouringCornersOfItsCircleMatches()
+    {
+        var (revolution, positions) = Outline((0, 0), (1, 0), (1, 2), (0, 2));
+        List<GeoFace> stored = [Face([.. Octagon(1, 0)]), Face([.. Octagon(1, 2)]), .. Strips(1, 0, 2)];
+
+        var matched = FamilyRevolutionBuilder.Match(revolution, positions, stored);
+
+        Assert.NotNull(matched);
+        Assert.Equal(3, matched!.Count);
+    }
+
+    private static double[] Along(double[] a, double[] b, double fraction) =>
+        [a[0] + fraction * (b[0] - a[0]), a[1] + fraction * (b[1] - a[1]), a[2] + fraction * (b[2] - a[2])];
+
+    // What the file stores of the cylinder when it cuts the corner of the octagon at 90 degrees away (as the rim of the valve): no
+    // corner there, two on the sides that meet at it, on the way to a corner that is stored nowhere. Irregular: the corners of the
+    // bottom circle are at 0, 45, 135, 180, 240 and 300 degrees, gaps of 45, 90, 45, 60, 60 and 60: a step of 45 degrees and no
+    // regular polygon.
+    private static List<GeoFace> WithTheCornerAtNinetyCutAway(double fraction = 0.93, bool irregular = false)
+    {
+        double[] Side(double from, double z) => Along(OnCircle(1, from, z), OnCircle(1, 90, z), fraction);
+        GeoFace Cap(double z) => Face([.. (irregular && z == 0 ? new[] { 0.0, 45, 135, 180, 240, 300 } : new[] { 0.0, 45, 135, 180, 225, 270, 315 })
+            .Select(angle => OnCircle(1, angle, z)), Side(45, z), Side(135, z)]);
+        return
+        [
+            Cap(0), Cap(2),
+            .. Strips(1, 0, 2).Where((_, step) => irregular ? step is 0 or 3 : step != 1 && step != 2),
+            Face(OnCircle(1, 45, 0), Side(45, 0), Side(45, 2), OnCircle(1, 45, 2)),
+            Face(Side(135, 0), OnCircle(1, 135, 0), OnCircle(1, 135, 2), Side(135, 2)),
+        ];
+    }
+
+    // The sections the file cuts a circle into are those of a regular polygon: a corner the file leaves out, where another form
+    // trims it away, is a corner of that polygon all the same, and the corners left on the two sides that meet there are on them.
+    [Fact]
+    public void ACornerOnAChordToACornerTheFileCutAwayMatches()
+    {
+        var (revolution, positions) = Outline((0, 0), (1, 0), (1, 2), (0, 2));
+
+        var matched = FamilyRevolutionBuilder.Match(revolution, positions, WithTheCornerAtNinetyCutAway());
+
+        Assert.NotNull(matched);
+        Assert.Equal(3, matched!.Count);
+    }
+
+    [Theory]
+    [InlineData("pushed in towards the axis")]
+    [InlineData("an irregular polygon")]
+    public void ACornerOnNoChordToACornerTheFileCutAwayDoesNotMatch(string change)
+    {
+        var (revolution, positions) = Outline((0, 0), (1, 0), (1, 2), (0, 2));
+        Assert.NotNull(FamilyRevolutionBuilder.Match(revolution, positions, WithTheCornerAtNinetyCutAway()));
+
+        // The same corners with one off the side (a corner of a face of the side: a point of the disc is on the disc wherever it is),
+        // or corners of the circle that are not those of a regular polygon.
+        var stored = WithTheCornerAtNinetyCutAway(irregular: change == "an irregular polygon");
+        if (change == "pushed in towards the axis")
+        {
+            var corner = stored[^2].OuterVertices![1];
+            stored[^2].OuterVertices![1] = [corner[0], corner[1] - 0.05, corner[2]];
+        }
+
+        Assert.Null(FamilyRevolutionBuilder.Match(revolution, positions, stored));
+    }
+
+    // The same on a ring, whose face holds the chords of the circle it meets the inner cylinder at.
+    [Fact]
+    public void ACornerOnAChordOfTheInnerCircleOfARingMatches()
+    {
+        var (revolution, positions) = Outline((1, 0), (2, 0), (2, 1), (1, 1));
+        GeoFace Ring(double z) => Face([.. Octagon(2, z), .. Octagon(1, z), .. Enumerable.Range(0, 8).Select(step =>
+            Halfway(OnCircle(1, 45 * step, z), OnCircle(1, 45 * (step + 1), z)))]);
+        List<GeoFace> stored = [Ring(0), Ring(1), .. Strips(2, 0, 1), .. Strips(1, 0, 1)];
+
+        var matched = FamilyRevolutionBuilder.Match(revolution, positions, stored);
+
+        Assert.NotNull(matched);
+        Assert.Equal(4, matched!.Count);
+    }
+
+    [Theory]
+    [InlineData("inside the circle, off every chord")]
+    [InlineData("on a chord that passes a corner of the circle")]
+    public void ACornerInsideItsCircleThatIsOnNoChordBetweenNeighboursDoesNotMatch(string change)
+    {
+        var (revolution, positions) = Outline((0, 0), (1, 0), (1, 2), (0, 2));
+        var strips = Strips(1, 0, 2).ToList();
+        List<GeoFace> stored = [Face([.. Octagon(1, 0)]), Face([.. Octagon(1, 2)]), .. strips];
+        Assert.NotNull(FamilyRevolutionBuilder.Match(revolution, positions, stored));
+
+        switch (change)
+        {
+            // The middle of the chord pushed in towards the axis, off the chord.
+            case "inside the circle, off every chord": strips[0].OuterVertices![1] = OnCircle(0.8, 22.5, 0); break;
+            // A corner of the circle between the ends of the chord: the neighbours are not those two.
+            case "on a chord that passes a corner of the circle": stored[0].OuterVertices!.Add(OnCircle(1, 20, 0)); break;
+        }
+
+        Assert.Null(FamilyRevolutionBuilder.Match(revolution, positions, stored));
+    }
+
+    // Corners that do not go round the axis (here three, a quarter turn apart, over half of it) are no polygon inscribed in the
+    // circle: the chord between two of them says nothing of the surface.
+    [Fact]
+    public void ACornerOnAChordOfCornersThatDoNotGoRoundTheAxisDoesNotMatch()
+    {
+        var (revolution, positions) = Outline((0, 0), (1, 0), (1, 2), (0, 2));
+        List<GeoFace> FacesWith(bool chord) =>
+        [
+            Face(OnCircle(1, 0, 0), OnCircle(1, 90, 0), OnCircle(1, 180, 0), OnCircle(0, 0, 0)),
+            Face([.. Octagon(1, 2)]),
+            Face([OnCircle(1, 0, 0), .. chord ? [Halfway(OnCircle(1, 0, 0), OnCircle(1, 90, 0))] : Array.Empty<double[]>(),
+                OnCircle(1, 90, 0), OnCircle(1, 180, 0), OnCircle(1, 180, 2), OnCircle(1, 0, 2)]),
+        ];
+
+        Assert.NotNull(FamilyRevolutionBuilder.Match(revolution, positions, FacesWith(false)));
+        Assert.Null(FamilyRevolutionBuilder.Match(revolution, positions, FacesWith(true)));
+    }
+
     [Theory]
     [InlineData("vertex off the surface")]
     [InlineData("surface without faces")]

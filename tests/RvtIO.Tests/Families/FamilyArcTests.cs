@@ -467,9 +467,15 @@ public class FamilyArcTests
         AssertRefused(WithIconDimension(segmentFlags, parameter, listed), "unrecognized-reference", "99");
 
     [Fact]
-    public void AFormulaOnTheParameterOfARadialDimensionIsUnsupported() =>
-        AssertRefused(SyntheticArcs.Disc() with { FormulaParameterIds = new HashSet<long> { Diameter } },
-            "unsupported-construct", Diameter.ToString());
+    public void AFormulaOnTheParameterOfARadialDimensionTakesTheValueTheTypeStores()
+    {
+        var (_, positions) = Solve(SyntheticArcs.Disc(), (Diameter, 3));
+
+        var (_, formulaPositions) = Solve(
+            SyntheticArcs.Disc() with { FormulaParameterIds = new HashSet<long> { Diameter } }, (Diameter, 3));
+
+        Assert.Equal(positions, formulaPositions);
+    }
 
     // The circle faces: two ends of the outline made of the facets, and a row of flat sides for each half.
     [Fact]

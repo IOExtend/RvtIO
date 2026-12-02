@@ -75,8 +75,6 @@ public class AquaFixValveTests
                 Dimensions = [.. family.Records!.Dimensions.Where(d => !d.References.Any(r => Flanges.Contains(r.ElementId) || r.ElementId == 10164354 || r.ElementId == 10164399))],
                 Constraints = [.. family.Records.Constraints.Where(constraint => constraint.SketchId != 10164398)],
                 Referrers = [.. family.Records.Referrers.Where(referrer => !Flanges.Contains(referrer.RecordId) && referrer.RecordId != 10164402)],
-                // Five parameters of the valve are given by formulas; the values its types store for them are taken as they are.
-                FormulaParameterIds = new HashSet<long>(),
                 UnsupportedContent = [.. family.Records.UnsupportedContent.Where(entry => !Flanges.Any(id => entry.EndsWith(" " + id)))],
             },
         };
@@ -165,17 +163,48 @@ public class AquaFixValveTests
         Assert.Equal(top, corners.Max(corner => corner[2]) / Millimetre, 1e-3);
     }
 
-    // The file stores the faces of the revolutions of the valve with corners inside their surfaces, on the chords of an octagon where
-    // the sections of Revit's mesh meet (in the body, 50 of 72 faces, by up to 3.8 mm), so they are not the surfaces the revolution
-    // turns: the check of the saved state refuses the valve, and no shape is given in any of its types.
+    // The file stores the faces of the body with corners inside its surfaces, on the chords of an octagon where the sections of
+    // Revit's mesh meet (50 of 72 faces, by up to 3.8 mm inside): corners on a chord between two neighbouring corners of the circle
+    // are corners of its surface, and the body matches.
     [SkippableFact]
-    public void TheValveIsRefusedWhileTheFileStoresItsRevolutionsOffTheirSurfaces()
+    public void TheStoredFacesOfTheBodyOfTheValveMatchItsSurfacesWithTheirCornersOnChords()
+    {
+        var document = WithoutFlanges();
+        var (model, positions) = Solved("Ду=80");
+        var element = document.RawData.Elements.Single(item => item.Id == 10164308);
+
+        var matched = FamilyRevolutionBuilder.Match(model.Revolutions.Single(item => item.ElementId == 10164308), positions,
+            (element.SerializedComputedSymbolGeometry ?? element.Geometry)!.Faces);
+
+        Assert.NotNull(matched);
+    }
+
+    // The stem and the rim: the file stores the rim as an octagon with its corners at ±90 degrees cut at y = ±96.02 mm (corners at
+    // 96.085 mm and ±87.9, ±92.1 degrees), the height of the top side of Revit's own rim of 18 facets, and stores no corner at 90
+    // degrees. Those corners are on the sides of the octagon the other corners of the circle define, to 1e-12 mm: the corners the
+    // file cut away are corners of that polygon all the same, and the valve, without its flanges, is computed.
+    [SkippableFact]
+    public void TheValveWithoutItsFlangesIsComputedInTheTypeTheFileWasSavedAt()
     {
         var computed = ElementMeshes.ComputeFamilyType(WithoutFlanges(), SavedType);
 
-        Assert.Null(computed.Elements);
-        Assert.Equal("saved-state-mismatch", computed.Refusal!.Code);
-        Assert.Equal("element 10164308", computed.Refusal.Detail);
+        Assert.Null(computed.Refusal);
+        Assert.Equal([10164267, 10164308, 10164354], computed.Elements!.Select(element => element.ElementId).Order());
+    }
+
+    [SkippableFact]
+    public void TheValveWithoutItsFlangesIsComputedInEveryType()
+    {
+        var document = WithoutFlanges();
+        var types = document.RawData.Family!.Types!.Types;
+
+        var outcome = Enumerable.Range(0, types.Count).Select(index =>
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, index);
+            return types[index].Name + ": " + (computed.Refusal is { } refusal ? refusal.Code + " " + refusal.Detail : "computed");
+        }).ToList();
+
+        Assert.Equal([], outcome.Where(line => !line.EndsWith("computed")));
     }
 
     // What the valve still holds that cannot be computed: the four flanges, each a family loaded into it and placed.

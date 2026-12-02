@@ -212,8 +212,12 @@ internal static class FamilyRevolutionBuilder
     /// not the surfaces the file stores. The file cuts its round surfaces as it likes, so faces are not compared one for one:
     /// every corner of every stored face lies on one surface of the revolution (the line of a loop, turned), every surface has
     /// stored faces that reach both its circles, the faces of a surface share one material (<paramref name="material"/> when a
-    /// parameter gives it). The way a stored face faces is not compared: the file stores the caps of a circle facing inward and
-    /// one half of the side of a cone facing into the solid, so the way the solid goes is held by the loops (<see cref="Holds"/>).</summary>
+    /// parameter gives it). A corner is on the surface or inside it on a chord of a circle of it: the file cuts a circle into the
+    /// sections of a polygon inscribed in it, and where the sections of two surfaces meet, a corner lies on a side of that polygon,
+    /// between two neighbouring corners that are on the circle, or between two corners of the regular polygon those define where
+    /// the file leaves a corner out (see <see cref="Circles"/> and <see cref="OnChord"/>). The way a stored face faces is not
+    /// compared: the file stores the caps of a circle facing inward and one half of the side of a cone facing into the solid, so
+    /// the way the solid goes is held by the loops (<see cref="Holds"/>).</summary>
     internal static Dictionary<FamilyFaceKey, GeoFace>? Match(FamilyRevolution revolution, IReadOnlyList<double> positions,
         IReadOnlyList<GeoFace> stored, int? material = null)
     {
@@ -222,27 +226,39 @@ internal static class FamilyRevolutionBuilder
         var surfaces = Sides(revolution, positions)
             .Select(side => (Side: side, Start: (R: Math.Abs(side.D1), V: side.V1), End: (R: Math.Abs(side.D2), V: side.V2))).ToList();
 
-        var reached = surfaces.ToDictionary(surface => surface.Side.Key, _ => new List<(double R, double V)>());
-        var matched = new Dictionary<FamilyFaceKey, GeoFace>();
+        // Every corner as the distance from the axis, the position along it and the angle about it.
+        var polars = new List<List<(double R, double V, double Angle)>>();
         foreach (var face in stored)
         {
             var corners = (face.OuterVertices ?? []).Concat(face.InnerVertices?.SelectMany(hole => hole) ?? []).ToList();
             if (corners.Count == 0 || corners.Any(corner => corner.Length != 3)) return null;
-            var polar = corners.Select(corner => (R: Math.Sqrt(Math.Pow(corner[across] - centre, 2) + Math.Pow(corner[normal] - plane, 2)),
-                V: corner[axis])).ToList();
+            polars.Add([.. corners.Select(corner =>
+            {
+                double x = corner[across] - centre, y = corner[normal] - plane;
+                return (Math.Sqrt(x * x + y * y), corner[axis], Math.Atan2(y, x));
+            })]);
+        }
+        var circles = surfaces.ToDictionary(surface => surface.Side.Key,
+            surface => Circles(polars.SelectMany(polar => polar), surface.Start, surface.End));
+
+        var reached = surfaces.ToDictionary(surface => surface.Side.Key, _ => new List<(double R, double V)>());
+        var matched = new Dictionary<FamilyFaceKey, GeoFace>();
+        for (int f = 0; f < stored.Count; f++)
+        {
+            var (face, polar) = (stored[f], polars[f]);
             // A face on a cylinder or a cone reaches along the axis; one at a single position along it is flat, on a disc or a ring,
             // though its corners lie on the circle where a cylinder ends. A face of two surfaces is no face of either.
             double reach = polar.Max(point => point.V) - polar.Min(point => point.V);
-            var onSurface = surfaces.Where(surface => polar.All(point => Near(point, surface.Start, surface.End))
+            var onSurface = surfaces.Where(surface => polar.All(point => Near((point.R, point.V), surface.Start, surface.End)
+                    || OnChord(point, circles[surface.Side.Key]))
                 && (Math.Abs(surface.End.V - surface.Start.V) <= Tolerance || reach > Tolerance)).ToList();
             if (onSurface.Count != 1) return null;
-            var (side, start, end) = onSurface[0];
-            var key = side.Key;
+            var key = onSurface[0].Side.Key;
             // No material is stored as nothing or as an id that is not one.
             int own = Math.Max(face.RenderStyleId ?? 0, 0);
             if (material is int expected && own != Math.Max(expected, 0)) return null;
             if (!matched.TryAdd(key, face) && Math.Max(matched[key].RenderStyleId ?? 0, 0) != own) return null;
-            reached[key].AddRange(polar);
+            reached[key].AddRange(polar.Select(point => (point.R, point.V)));
         }
         foreach (var (side, start, end) in surfaces)
         {
@@ -252,6 +268,76 @@ internal static class FamilyRevolutionBuilder
             if (!matched.ContainsKey(side.Key) || !Reaches(start) || !Reaches(end)) return null;
         }
         return matched;
+    }
+
+    /// <summary>The circles about the axis that corners lie on and that the line from <paramref name="start"/> to
+    /// <paramref name="end"/> of the profile passes through, with the angles of the corners on each, sorted. Corners that do not go
+    /// round the axis (a gap of half a turn between neighbours) make no circle: a chord between them is no side of a polygon that
+    /// holds the axis, and says nothing of the surface. The file cuts a circle into the sections of a regular polygon and leaves a
+    /// corner of it out where another form trims it away: when every corner of a circle is on the grid of the regular polygon whose
+    /// step is the smallest gap between them (a whole number of sections to the turn), that polygon is the circle's
+    /// (<c>Grid</c> is its step, otherwise 0 and the polygon is the corners there are).</summary>
+    private static List<(double R, double V, double[] Angles, double Grid)> Circles(IEnumerable<(double R, double V, double Angle)> points,
+        (double R, double V) start, (double R, double V) end)
+    {
+        var found = new List<(double R, double V, List<double> Angles)>();
+        foreach (var (r, v, angle) in points)
+        {
+            // A corner on the axis is on no circle.
+            if (r <= Tolerance || !Near((r, v), start, end)) continue;
+            int at = found.FindIndex(circle => Math.Abs(circle.R - r) <= Tolerance && Math.Abs(circle.V - v) <= Tolerance);
+            if (at < 0) found.Add((r, v, [angle]));
+            else found[at].Angles.Add(angle);
+        }
+
+        var circles = new List<(double R, double V, double[] Angles, double Grid)>();
+        foreach (var (r, v, all) in found)
+        {
+            all.Sort();
+            // A corner is in many faces; and the angle of a turn is the same at either end of the range.
+            double same = Tolerance / r;
+            var angles = new List<double>();
+            foreach (var angle in all)
+                if (angles.Count == 0 || angle - angles[^1] > same) angles.Add(angle);
+            if (angles.Count > 1 && angles[0] + 2 * Math.PI - angles[^1] <= same) angles.RemoveAt(angles.Count - 1);
+            double Gap(int i) => i + 1 < angles.Count ? angles[i + 1] - angles[i] : angles[0] + 2 * Math.PI - angles[i];
+            if (angles.Count < 3 || !Enumerable.Range(0, angles.Count).All(i => Gap(i) < Math.PI - same)) continue;
+
+            int sections = (int)Math.Round(2 * Math.PI / Enumerable.Range(0, angles.Count).Min(Gap));
+            double unit = 2 * Math.PI / sections;
+            bool regular = sections >= 3 && angles.All(angle =>
+            {
+                double steps = (angle - angles[0]) / unit;
+                return Math.Abs(steps - Math.Round(steps)) * unit <= 2 * same;
+            });
+            circles.Add((r, v, [.. angles], regular ? unit : 0));
+        }
+        return circles;
+    }
+
+    // The corner lies on a side of the polygon of one of the circles, to the tolerance: a chord between two neighbouring corners of
+    // the circle, or between two corners of its regular polygon where the file leaves some of them out.
+    private static bool OnChord((double R, double V, double Angle) point, List<(double R, double V, double[] Angles, double Grid)> circles)
+    {
+        double x = point.R * Math.Cos(point.Angle), y = point.R * Math.Sin(point.Angle);
+        foreach (var (radius, v, angles, grid) in circles)
+        {
+            if (Math.Abs(v - point.V) > Tolerance) continue;
+            for (int i = 0; i < angles.Length; i++)
+            {
+                double from = angles[i], gap = (i + 1 < angles.Length ? angles[i + 1] : angles[0] + 2 * Math.PI) - from;
+                // The angle of the corner, counted from the first corner of the pair: only the sides between the two are its.
+                double turn = point.Angle - from;
+                turn -= 2 * Math.PI * Math.Floor(turn / (2 * Math.PI));
+                if (turn > gap) continue;
+                int sides = grid > 0 ? (int)Math.Round(gap / grid) : 1;
+                double side = gap / sides;
+                int j = Math.Min((int)(turn / side), sides - 1);
+                double a = from + j * side, b = from + (j + 1) * side;
+                if (Near((x, y), (radius * Math.Cos(a), radius * Math.Sin(a)), (radius * Math.Cos(b), radius * Math.Sin(b)))) return true;
+            }
+        }
+        return false;
     }
 
     // The point (distance from the axis, position along it) is on the segment from a to b, to the tolerance.

@@ -185,9 +185,17 @@ public class FamilyModelBuilderTests
     [Theory]
     [InlineData(Width)]
     [InlineData(Height)]
-    public void AFormulaOnADrivingParameterIsUnsupported(long parameter) =>
-        AssertRefused(SyntheticFamily.Leaf() with { FormulaParameterIds = new HashSet<long> { parameter } },
-            "unsupported-construct", parameter.ToString());
+    public void AFormulaOnADrivingParameterTakesTheValueTheTypeStores(long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var (corners, start, end) = Shape(leaf, 4, 3);
+
+        var (formulaCorners, formulaStart, formulaEnd) =
+            Shape(leaf with { FormulaParameterIds = new HashSet<long> { parameter } }, 4, 3);
+
+        Assert.Equal(corners, formulaCorners);
+        Assert.Equal((start, end), (formulaStart, formulaEnd));
+    }
 
     [Fact]
     public void VisibleUnsupportedContentRefuses() =>

@@ -75,8 +75,9 @@ internal sealed record FamilyReferrer(int RecordId, string ClassName, string Fie
 internal sealed record FamilyAssociation(int ElementId, long ElementPropertyId, long FamilyParameterId);
 
 /// <summary>What the records of a family say about the placing of its forms, as plain values.
-/// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>ControlIconIds</c> are the control icons (the
-/// arrows that flip an element) of the family.</summary>
+/// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
+/// formula or a measurement sets: the value a type stores for one is the value it has, so it is used as stored.
+/// <c>ControlIconIds</c> are the control icons (the arrows that flip an element) of the family.</summary>
 internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimensions,
     IReadOnlyList<FamilySketchLine> Lines, IReadOnlyList<FamilySketchJoint> Joints,
     IReadOnlyList<FamilySketchConstraint> Constraints, IReadOnlyList<FamilyPlaneRecord> Planes,

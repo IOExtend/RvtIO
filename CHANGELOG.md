@@ -26,9 +26,14 @@ API between minor releases.
   straight lines (a cylinder, a ring, a cone, a stepped body, a slanted side) is computed like an extrusion: the surface of each
   line is cut into 18 facets, a line on the axis makes no face, a loop inside an odd number of loops is a hole, and a profile that
   crosses the axis or itself, or loops that meet, are refused as `degenerate-geometry`. For the saved type the file's own faces of a
-  revolution are accepted when every corner of each lies on one surface of the revolution, every surface has faces that reach both
-  its circles, and the faces of a surface share a material (the one its parameter gives), because the file cuts round surfaces as
-  it likes; the way a stored face faces is not compared, since the file stores half of the side of a cone facing into the solid.
+  revolution are accepted when every corner of each lies on one surface of the revolution (or inside it, on a side of the polygon
+  the file cuts a circle of it into: a chord between two neighbouring stored corners of the circle that go round the axis, up to
+  3.8 mm inside the body of the valve; where the file leaves a corner out, as the rim of the valve at 90 degrees, a chord between
+  two corners of the regular polygon the stored corners define, when they are all on the grid of one whole number of sections to
+  the turn, the step being the smallest gap), every surface has faces that reach both its circles, and the faces of a surface
+  share a material (the one its parameter gives), because the file cuts round surfaces as it likes; the way a stored face faces
+  is not compared, since the file stores half of the side of a cone facing into the solid. A corner inside the circle that is on
+  no such side (to the tolerance of 1e-6 feet) is a `saved-state-mismatch`.
 - A combination of forms (`FamilyGeomCombination`, joined solid geometry) of extrusions and revolutions of the family is
   computed: it is drawn as the faces of its members, whole, so where the members overlap the faces inside the union stay and the
   shell is not a trimmed one. The file stores the joined shape trimmed and tessellated again, so for the saved type each member is
@@ -36,6 +41,9 @@ API between minor releases.
   A combination without members, a form that two combinations hold, a member that is no extrusion or revolution of the family or
   that a family parameter shows or hides, and a parameter that drives the combination itself are refused. A side alignment of two
   joined lines of a sketch that run along one axis is read as the relation the join already gives.
+- A parameter that drives a dimension or a form of a family and is given by a formula no longer makes the family refuse: each
+  type stores the value its parameter has, that value is used as stored, and the formula is not evaluated again. For the saved
+  type the computed faces are still checked against the stored ones.
 - `RvtReaderOptions.FineCircularEdges` and `RvtSceneOptions.FineCircularEdges` (off by default). A circle where a cylinder meets a
   plane is sampled by default as Revit's low detail level samples it, a polygon of about eight sides for a pipe; with the option the
   faces take the finer points the file stores, so the circle looks round. The faces of other surfaces do not change.

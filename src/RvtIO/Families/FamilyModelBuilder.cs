@@ -126,7 +126,6 @@ internal static class FamilyModelBuilder
             CheckConstraints(modelLines);
             CheckAssociations(modelLines);
             CheckReferrers(modelLines);
-            CheckFormulas();
 
             PlaceHostFaces(dimensions);
             foreach (var (record, nodes) in dimensions) Relate(record, nodes);
@@ -647,16 +646,6 @@ internal static class FamilyModelBuilder
                     };
                 if (!known) throw Unrecognized($"{referrer.ClassName} {referrer.RecordId}");
             }
-        }
-
-        private void CheckFormulas()
-        {
-            var driving = records.Dimensions.SelectMany(d => d.ParameterIds)
-                .Concat((records.RadialDimensions ?? []).Select(r => r.ParameterId).Where(parameter => parameter != -1))
-                .Concat(records.Associations.Where(a => (_extrusions.ContainsKey(a.ElementId) || _revolutions.ContainsKey(a.ElementId))
-                    && a.ElementPropertyId != (long)BuiltInParameter.MATERIAL_ID_PARAM).Select(a => a.FamilyParameterId));
-            var formulas = driving.Where(records.FormulaParameterIds.Contains).Distinct().Order().ToList();
-            if (formulas.Count > 0) throw Unsupported("formula of parameter " + string.Join(", ", formulas));
         }
 
         private void PlaceHostFaces(List<(FamilyDimensionRecord Record, int[] Nodes)> dimensions)
