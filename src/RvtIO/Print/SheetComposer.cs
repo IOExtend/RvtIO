@@ -85,7 +85,7 @@ public static partial class SheetComposer
         {
             if (sheet.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is not string number || number.Length == 0)
                 continue;
-            var (page, _, _) = PageOf(document, sheet, null);
+            var (page, _, _, _) = PageOf(document, sheet);
             sheets.Add(new ComposedSheet(sheet.Id, number,
                 sheet.LookupParameter(BuiltInParameter.SHEET_NAME)?.Value as string, page,
                 viewports.TryGetValue(sheet.Id, out int vp) ? vp : 0,
@@ -164,8 +164,8 @@ public static partial class SheetComposer
     private static void AddSheetPage(PdfDocument pdf, RvtDocument document, Element sheet,
         Dictionary<int, PlanView> plans, SheetComposeOptions options)
     {
-        // A composed sheet keeps the paper of its title block: --paper applies to plans and views, not to a sheet.
-        var (page, originX, originY) = PageOf(document, sheet, null);
+        // A composed sheet keeps its own paper from the RVT.
+        var (page, originX, originY, groupSheet) = PageOf(document, sheet);
         PdfPageSize layout = page;
         PdfPage page2 = pdf.AddPage(page);
         // The bookmark of the page, as Revit names separate files: "<number> - <name>".
@@ -173,6 +173,12 @@ public static partial class SheetComposer
             && sheetNumber.Length > 0)
             page2.OutlineTitle = sheet.LookupParameter(BuiltInParameter.SHEET_NAME)?.Value is string sheetName
                 && sheetName.Length > 0 ? sheetNumber + " - " + sheetName : sheetNumber;
+        if (groupSheet)
+        {
+            DrawPlanarContent(page2, document, sheet, SheetPlane, -originX, -originY, 1,
+                sheetOwned: false, roundLineCaps: true);
+            return;
+        }
         // The title block family's linework, when it decoded: the GLine objects of the sheet's title block
         // symbol, in symbol feet mapped like the sheet text (feet to millimetres minus the type origin).
         // Otherwise the page border and a title block strip on the right, built from the sheet's own fields,
@@ -1628,22 +1634,51 @@ public static partial class SheetComposer
         }
     }
 
-    /// <summary>The page a sheet is set up for: the extent of the type of its title block instance, snapped to a
-    /// standard paper when it is close, and the lower-left corner of that extent.</summary>
-    private static (PdfPageSize Page, double OriginX, double OriginY) PageOf(RvtDocument document, Element sheet,
-        SheetComposeOptions? options)
+    /// <summary>The paper size and its lower-left corner in sheet coordinates.</summary>
+    private static (PdfPageSize Page, double OriginX, double OriginY, bool GroupSheet) PageOf(
+        RvtDocument document, Element sheet)
     {
-        if (options?.PaperSize is { } chosen) return (chosen, 0, 0);
+        bool hasTitleBlock = false;
         foreach (var element in document.Elements)
         {
             if (element.OwnerViewId != sheet.Id || element.CategoryId != (int)BuiltInCategory.OST_TitleBlocks) continue;
+            hasTitleBlock = true;
             Element? type = document.GetElement(element.TypeId);
             if (type?.BoundingBox is not { Length: 6 } box || box[3] <= box[0] || box[4] <= box[1]) continue;
             double width = (box[3] - box[0]) * FeetToMillimetres;
             double height = (box[4] - box[1]) * FeetToMillimetres;
-            return (Snap(width, height), box[0] * FeetToMillimetres, box[1] * FeetToMillimetres);
+            return (Snap(width, height), box[0] * FeetToMillimetres, box[1] * FeetToMillimetres, false);
         }
-        return (PdfPageSize.A1.Landscape, 0, 0);
+        if (!hasTitleBlock && sheet.RootClassName == "DBViewDrafting" && sheet.SerializedUnplacedOwnerId is > 0 and int owner
+            && document.GetElement(owner) is { RootClassName: "ElementGroupType",
+                CategoryId: (int)BuiltInCategory.OST_IOSDetailGroups })
+        {
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            foreach (var group in document.Elements)
+            {
+                if (group.OwnerViewId != sheet.Id || group.TypeId != owner || group.RootClassName != "ElementGroup"
+                    || group.BoundingBox is not { Length: 6 } box
+                    || !double.IsFinite(box[0] + box[1] + box[3] + box[4])
+                    || box[3] < box[0] || box[4] < box[1]) continue;
+                minX = Math.Min(minX, box[0]);
+                minY = Math.Min(minY, box[1]);
+                maxX = Math.Max(maxX, box[3]);
+                maxY = Math.Max(maxY, box[4]);
+            }
+            if (double.IsFinite(minX))
+            {
+                // Revit expands detail group bounds by 1.5 mm on each side. Allow the 10% of additional paper
+                // measured with default PDF export, rounding the centered extents out to 300 dpi pixels.
+                const double groupMargin = 1.5;
+                const double pixel = 25.4 / 300;
+                double width = 2 * pixel * Math.Ceiling(((maxX - minX) * FeetToMillimetres + 2 * groupMargin) * 1.1 / (2 * pixel));
+                double height = 2 * pixel * Math.Ceiling(((maxY - minY) * FeetToMillimetres + 2 * groupMargin) * 1.1 / (2 * pixel));
+                return (new(width, height), (minX + maxX) * FeetToMillimetres / 2 - width / 2,
+                    (minY + maxY) * FeetToMillimetres / 2 - height / 2, true);
+            }
+        }
+        return (PdfPageSize.A1.Landscape, 0, 0, false);
     }
 
     /// <summary>The revisions of the model, as the revision schedule of the title block lists them: the sequence

@@ -267,12 +267,15 @@ public sealed class PdfPage
         AppendLine(x1, y1, x2, y2);
     }
 
-    internal void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres, PdfColor color)
+    internal void DrawLine(double x1, double y1, double x2, double y2, double widthMillimetres,
+        PdfColor color, bool roundCaps = false)
     {
+        if (roundCaps) _content.Append("q\n1 J\n");
         Stroke(widthMillimetres, 0);
         _content.Append(Number(color.R)).Append(' ').Append(Number(color.G)).Append(' ')
             .Append(Number(color.B)).Append(" RG\n");
         AppendLine(x1, y1, x2, y2);
+        if (roundCaps) _content.Append("Q\n");
     }
 
     private void AppendLine(double x1, double y1, double x2, double y2)

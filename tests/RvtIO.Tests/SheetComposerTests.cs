@@ -221,6 +221,50 @@ public class SheetComposerTests
         Assert.Contains("2 w\n0 G\n1 0 0 RG\n216 432 m 648 432 l S", page.Content);
     }
 
+    [Fact]
+    public void Render_UnplacedDetailGroupSheetCentersItsContentsOnCustomPaper()
+    {
+        var sheet = Sheet(100, "D102", "Detail group");
+        sheet.NativeRootClassName = "DBViewDrafting";
+        sheet.SerializedUnplacedOwnerId = 101;
+        var groupType = new Element
+        {
+            Id = 101, NativeRootClassName = "ElementGroupType", CategoryId = (int)BuiltInCategory.OST_IOSDetailGroups,
+        };
+        var group = new Element
+        {
+            Id = 102, NativeRootClassName = "ElementGroup", TypeId = groupType.Id, SerializedOwnerDbViewId = sheet.Id,
+            BoundingBox = [2, 3, 0, 2 + 30 / FeetToMillimetres, 3 + 20 / FeetToMillimetres, 0],
+        };
+        var line = new Element
+        {
+            Id = 103, SerializedOwnerDbViewId = sheet.Id, NativeRootClassName = "CurveElem",
+            CategoryId = (int)BuiltInCategory.OST_Lines,
+            Location = new() { StartPoint = [2, 3, 0], EndPoint = [2 + 30 / FeetToMillimetres, 3, 0] },
+        };
+        Add(line, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, 70);
+        var ordinary = Sheet(200, "D103", "No decoded title block");
+        ordinary.NativeRootClassName = "DBViewDrafting";
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, groupType, group, line, ordinary],
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [70] = (71, -1, 1, 1, 0, -3000010) },
+            PenWidthTable = (new Dictionary<int, double[]> { [10] = [1.8 / 864] }, [0.5 / 864]),
+        });
+
+        var pdf = SheetComposer.RenderSheets(document, [sheet.Id, ordinary.Id]);
+        var page = pdf.Pages[0];
+        Assert.Equal(103.2, page.Size.InPoints.Width, 4);
+        Assert.Equal(72, page.Size.InPoints.Height, 4);
+        Assert.Equal(page.Size, SheetComposer.Sheets(document)[0].Page);
+        Assert.Equal("D102 - Detail group", page.OutlineTitle);
+        Assert.Contains("1 J\n1.8 w", page.Content);
+        Assert.Contains("9.0803 7.6535 m 94.1197 7.6535 l S", page.Content);
+        Assert.DoesNotContain(" re ", page.Content);
+        Assert.DoesNotContain("BT", page.Content);
+        Assert.Equal(PdfPageSize.A1.Landscape, pdf.Pages[1].Size);
+    }
+
     [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {

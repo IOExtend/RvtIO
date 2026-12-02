@@ -118,6 +118,11 @@ their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves 
 and annotation pens. Supported centered sheet notes use their saved alignment and bold style, and their
 opaque background follows the text laid out on the page.
 
+An unplaced detail group can retain a numbered sheet in the RVT. When its saved group extent is available,
+the composer centers the geometry on custom paper from the group bounds. It uses model pens for the
+detail curves and omits the synthetic paper frame and title block. The paper dimensions are rounded to
+the 300 dpi grid used by Revit PDF export.
+
 ## Clipped shaded views and itemized equipment schedules
 
 A shaded orthographic viewport with an active section box uses the saved camera, viewport scale and box.

@@ -17,7 +17,8 @@ public static partial class SheetComposer
     }
 
     private static (double X, double Y, double Width, double Height)? DrawPlanarContent(PdfPage page,
-        RvtDocument document, Element view, ViewCropFrame crop, double originX, double originY, int scale, bool sheetOwned)
+        RvtDocument document, Element view, ViewCropFrame crop, double originX, double originY, int scale,
+        bool sheetOwned, bool roundLineCaps = false)
     {
         int lineCategory = (int)BuiltInCategory.OST_Lines;
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
@@ -71,7 +72,7 @@ public static partial class SheetComposer
                 if (!(length > 0) || !double.IsFinite(length)) continue;
                 BeginCurve();
                 bool dashed = SetDash(length);
-                page.DrawLine(a.X, a.Y, b.X, b.Y, pen, color);
+                page.DrawLine(a.X, a.Y, b.X, b.Y, pen, color, roundLineCaps);
                 if (dashed) page.ResetDash();
                 Include(a.X, a.Y, pen / 2);
                 Include(b.X, b.Y, pen / 2);
