@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Compact;
 using RvtIO.Ifc;
 using RvtIO.Model;
@@ -11,10 +12,22 @@ public static partial class PlanPrinter
     internal sealed record PrintedDimension(RevitFileInfo.PlanDimension Dimension,
         RevitFileInfo.PlanDimensionStyle Style, string[] Labels, double LineWidth, double TickWidth);
 
+    private static bool PlanDimensionCategoryHidden(RevitFileInfo data, int viewId) =>
+        data.ViewHiddenCategories?.GetValueOrDefault(viewId)?.Contains((int)BuiltInCategory.OST_Dimensions) == true;
+
+    internal static bool HasVisiblePlanDimensions(RvtDocument document, int viewId)
+    {
+        var data = document.RawData;
+        return !PlanDimensionCategoryHidden(data, viewId)
+            && document.Collector().OfCategory(BuiltInCategory.OST_Dimensions).WhereElementIsNotElementType().Any(element =>
+                element.OwnerViewId == viewId && !ViewPhaseVisibility.Hides(data, viewId, element.Id));
+    }
+
     internal static List<PrintedDimension> CollectPlanDimensions(RvtDocument document, int viewId, ViewCropFrame crop)
     {
         var data = document.RawData;
-        if (!crop.Right.SequenceEqual(new double[] { 1, 0, 0 }) || !crop.Up.SequenceEqual(new double[] { 0, 1, 0 })
+        if (crop.Right is not [1, 0, 0] || crop.Up is not [0, 1, 0]
+            || PlanDimensionCategoryHidden(data, viewId)
             || data.PlanDimensions?.GetValueOrDefault(viewId) is not { Count: > 0 } dimensions
             || data.PlanDimensionStyles == null || data.SerializedFormatSettings is not { } formatting)
             return [];
@@ -23,6 +36,7 @@ public static partial class PlanPrinter
         {
             var d = dimension.Direction;
             if (Math.Abs(d[2]) > 1e-8 || Math.Abs(d[0] * d[0] + d[1] * d[1] - 1) > 1e-8
+                || ViewPhaseVisibility.Hides(data, viewId, dimension.ElementId)
                 || !data.PlanDimensionStyles.TryGetValue(dimension.StyleId, out var style))
                 continue;
             var labels = dimension.Values.Select(value =>

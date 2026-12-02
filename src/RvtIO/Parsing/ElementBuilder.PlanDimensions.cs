@@ -34,7 +34,7 @@ internal static partial class ElementBuilder
             }
 
             if (!byView.TryGetValue(view, out var dimensions)) byView.Add(view, dimensions = new());
-            dimensions.Add(new(style, line.Origin, line.Direction, references, values));
+            dimensions.Add(new((int)id, style, line.Origin, line.Direction, references, values));
         }
         info.PlanDimensions = byView;
         info.PlanDimensionStyles = styles;

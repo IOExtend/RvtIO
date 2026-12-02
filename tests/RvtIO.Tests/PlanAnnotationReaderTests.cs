@@ -124,6 +124,7 @@ public class PlanAnnotationReaderTests
         ElementBuilder.ReadPlanDimensions(info, Dimensions());
 
         var dimension = Assert.Single(Assert.Single(info.PlanDimensions!, entry => entry.Key == (int)View).Value);
+        Assert.Equal((int)Dimension, dimension.ElementId);
         Assert.Equal((int)DimensionStyle, dimension.StyleId);
         Assert.Equal(new[] { 0.5, 0.5, 0 }, dimension.Origin);
         Assert.Equal(new double[] { 1, 0, 0 }, dimension.Direction);

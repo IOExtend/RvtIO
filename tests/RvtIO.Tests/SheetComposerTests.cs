@@ -112,6 +112,62 @@ public class SheetComposerTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData("none", true, false, false)]
+    [InlineData("other-view", true, false, false)]
+    [InlineData("hidden-element", true, false, false)]
+    [InlineData("hidden-category", false, false, false)]
+    [InlineData("unsupported", false, false, true)]
+    [InlineData("saved", true, true, false)]
+    [InlineData("saved", false, true, false)]
+    public void Render_UsesThePlacedPlansDimensions(string mode, bool cropped, bool nativeDimension, bool fallback)
+    {
+        const int dimensionCategory = (int)BuiltInCategory.OST_Dimensions;
+        const int dimensionId = 600, styleId = 601;
+        var sheet = Sheet(100, "E101", "Lighting");
+        var level = Level(20, "Level 1");
+        var view = View(30, "Level 1", level.Id);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -3, -3, 12, 8, cropped);
+        var list = new List<Element> { sheet, level, view, Viewport(31, sheet.Id, view.Id, 100, 120),
+            Wall(32, level.Id, 0, 0, 3000, 0), Grid(40, 1), Grid(41, 9) };
+        if (mode != "none")
+            list.Add(new Element { Id = dimensionId, CategoryId = dimensionCategory,
+                SerializedOwnerDbViewId = mode == "other-view" ? view.Id + 1 : view.Id });
+        var length = new TfBlockDeserializer.UnitFormatOption("autodesk.spec.aec:length-2.0.1", "",
+            "autodesk.unit.unit:millimeters-1.0.1", 1, 0, 0, 0, 0, 0, 0, 0);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = list,
+            ViewHiddenElements = mode == "hidden-element" ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionId] } : null,
+            ViewHiddenCategories = mode == "hidden-category"
+                ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionCategory] } : null,
+            PlanDimensions = mode is "saved" or "hidden-element" or "hidden-category"
+                ? new Dictionary<int, List<RevitFileInfo.PlanDimension>>
+                {
+                    [view.Id] = [new(dimensionId, styleId, [1, 4, 0], [1, 0, 0], [[1, 0, 0], [9, 0, 0]], [8])],
+                } : null,
+            PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
+            {
+                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, 0.01),
+            },
+            SerializedFormatSettings = new Compact.CompactFormatSettings(new([length], 1, 0, 1, 1),
+                UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, Compact.CompactSymbolLabel>()),
+        });
+
+        var pdf = SheetComposer.Render(document, sheet.Id);
+        if (fallback && pdf.Font == null) throw new SkipException("No TrueType font was found on this machine.");
+        var content = Assert.Single(pdf.Pages).Content;
+        Assert.Equal(nativeDimension, content.Contains("292.1046 374.7175 m 361.2246 374.7175 l S", StringComparison.Ordinal));
+        Assert.Equal(fallback, content.Contains("0.4252 w\n0.3 G\n", StringComparison.Ordinal));
+
+        static Element Grid(int id, double x) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Grids,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [x, -5, 0], EndPoint = [x, 10, 0] },
+        };
+    }
+
     [Fact]
     public void Render_CoarseMechanicalPlanUsesTheStoredRouteWithinItsCropAndRange()
     {

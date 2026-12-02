@@ -382,8 +382,8 @@ public static partial class SheetComposer
                     }
                     var planGrids = view?.ViewCrop is { } datumCrop && datumCrop.Active == cropped
                         ? PlanPrinter.CollectPlanGrids(document, view, datumCrop, drawScale) : null;
-                    var planDimensions = cropped && planCrop != null
-                        ? PlanPrinter.CollectPlanDimensions(document, viewId, planCrop) : [];
+                    var planDimensions = view?.ViewCrop is { } dimensionFrame && dimensionFrame.Active == cropped
+                        ? PlanPrinter.CollectPlanDimensions(document, viewId, dimensionFrame) : [];
                     var sectionMarks = ElevationPrinter.SectionMarks(document, viewId, viewScale);
                     bool coarseMechanical = PlanPrinter.IsCoarseMechanical(view);
                     bool drawFallbackRoomGraphics = !PlanPrinter.IsElectrical(view) && !coarseMechanical;
@@ -391,8 +391,9 @@ public static partial class SheetComposer
                         sectionMarks.Where(mark => !mark.UsesPlanExtent).ToArray(), document,
                         (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
                         clipRect: cropped && planCrop != null ? CropContentRect(planCrop) : null,
-                        drawGrids: planGrids == null, drawFallbackDimensions: planDimensions.Count == 0, planViewId: viewId,
-                        drawFallbackRoomGraphics: drawFallbackRoomGraphics, planLevelId: plan.LevelId);
+                        drawGrids: planGrids == null,
+                        drawFallbackDimensions: planDimensions.Count == 0 && PlanPrinter.HasVisiblePlanDimensions(document, viewId),
+                        planViewId: viewId, drawFallbackRoomGraphics: drawFallbackRoomGraphics, planLevelId: plan.LevelId);
                     if (coarseMechanical && cropped && view != null && planCrop != null)
                         PlanPrinter.DrawMechanicalPlan(page2, document, view, planCrop, plan.LevelId, drawScale,
                             drawOriginX, drawOriginY, content);

@@ -187,7 +187,7 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, IReadOnlyDictionary<string, uint>>? ViewRoomColors { get; set; }
         internal IReadOnlyDictionary<int, List<PlanDimension>>? PlanDimensions { get; set; }
 
-        internal sealed record PlanDimension(int StyleId, double[] Origin, double[] Direction,
+        internal sealed record PlanDimension(int ElementId, int StyleId, double[] Origin, double[] Direction,
             IReadOnlyList<double[]> References, IReadOnlyList<double> Values);
         internal IReadOnlyDictionary<int, PlanDimensionStyle>? PlanDimensionStyles { get; set; }
 
