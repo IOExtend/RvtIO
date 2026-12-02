@@ -1,3 +1,4 @@
+using System.Globalization;
 using RvtIO.Model;
 using RvtIO.Pdf;
 
@@ -67,7 +68,7 @@ public static partial class PlanPrinter
     }
 
     internal static IReadOnlyList<string> WrapPlanNoteText(PdfPage page, string text, double size, double width, bool wrap,
-        bool useBold = false)
+        bool useBold = false, bool breakLongWords = false)
     {
         var paragraphs = text.Split('\n');
         if (!wrap) return paragraphs;
@@ -92,6 +93,21 @@ public static partial class PlanPrinter
                     line = token;
                 }
                 else line += token;
+                if (breakLongWords && page.MeasureText(line, size, useBold) > width)
+                {
+                    int[] offsets = StringInfo.ParseCombiningCharacters(line);
+                    int start = 0;
+                    while (start < offsets.Length - 1 && page.MeasureText(line[offsets[start]..], size, useBold) > width)
+                    {
+                        int end = start + 1;
+                        while (end < offsets.Length - 1
+                            && page.MeasureText(line[offsets[start]..offsets[end + 1]], size, useBold) <= width)
+                            end++;
+                        lines.Add(line[offsets[start]..offsets[end]].TrimEnd());
+                        start = end;
+                    }
+                    line = line[offsets[start]..];
+                }
             }
             lines.Add(line.TrimEnd());
         }

@@ -267,7 +267,12 @@ namespace RvtIO.Model
             double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
             int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,
             double ArrowSizeFeet, double ArrowAngle, int ElementId, (double Angle, bool Centered, bool Bottom)? DraftingLayout = null,
-            bool Centered = false, bool Bold = false, bool Underlined = false);
+            bool Centered = false, bool Bold = false, bool Underlined = false)
+        {
+            internal SpatialNoteLayout? SpatialLayout { get; init; }
+        }
+
+        internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned);
         /// <summary>CategoryElem id -> its name, for the category elements whose block decoded exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, string>? CategoryNames { get; set; }

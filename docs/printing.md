@@ -122,7 +122,9 @@ opaque background follows the text laid out on the page.
 
 A shaded orthographic viewport with an active section box uses the saved camera, viewport scale and box.
 The view's stored excluded categories apply before the geometry is drawn. The shaded renderer uses material
-colors and supported face edges. View-relative lighting and 3D text notes and leaders still require support.
+colors, supported face edges and visible solid category projection fills. In saved 3D views without a
+viewport crop, supported plain text notes and leaders use their stored positions, paper sizes and text axes.
+View-relative lighting and other 3D note styles still require support.
 
 Itemized schedules can read the instance Mark, type Manufacturer and Model, and Family and Type. A saved
 Begins With condition uses a case-sensitive match. Rows use the final element and type data, and the full

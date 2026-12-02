@@ -181,6 +181,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 ### Fixed
 
 - Print clipped shaded orthographic views using the saved camera, section box and category visibility.
+  Print supported 3D text notes and leaders from their saved positions and apply visible solid category fills.
   Evaluate itemized schedule rows with supported built-in instance and type fields and saved text-prefix filters.
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,

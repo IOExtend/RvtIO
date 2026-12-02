@@ -315,6 +315,29 @@ public class PlanAnnotationReaderTests
         else Assert.Null(note.DraftingLayout);
     }
 
+    [Theory]
+    [InlineData(0x2240, false)]
+    [InlineData(0x2302, true)]
+    public void Note_OrthographicKeepsItsSpatialBasisAndLeader(int flags, bool rightAligned)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = "DBView3d";
+        Int(state, Note, "3928:m_flags", flags);
+        Real(state, Note, "3928:m_baseVec@2", 0);
+        Real(state, Note, "3928:m_upVec@1", 0);
+        Real(state, Note, "3928:m_upVec@2", 1);
+        Item(state, Note).PlanNoteLeaders = [new([1, 2, 3], [2, 3, 4], [3, 4, 5])];
+        Assert.Empty(ElementBuilder.ReadPlanNotes(state));
+
+        Real(state, Note, "3928:m_orig@2", 3);
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+        Assert.Equal([0.5, 0.6, 3], note.SpatialLayout!.Origin);
+        Assert.Equal([1d, 0, 0], note.SpatialLayout.Base);
+        Assert.Equal([0d, 0, 1], note.SpatialLayout.Up);
+        Assert.Equal(rightAligned, note.SpatialLayout.RightAligned);
+        Assert.Equal([1d, 2, 3], Assert.Single(note.Leaders).End);
+    }
+
     [Fact]
     public void Note_SheetReadsCenteredBoldHeading()
     {

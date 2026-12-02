@@ -331,6 +331,12 @@ internal static class ShadedViewport
                 if (edges == null && showEdges && display != null && face.PlaneSurface && !face.PolygonMesh)
                     edges = SourceEdges([ring], category);
                 int surfaceColor = material.Color;
+                if (showPatterns && display?.CategoryProjectionFills?.GetValueOrDefault(category) is { PatternId: > 0 } fill
+                    && document.RawData.FillPatterns?.GetValueOrDefault(fill.PatternId) is { Grids.Count: 0 })
+                {
+                    surfaceColor = fill.Color == 0xffffff ? 0xfefefe : fill.Color;
+                    pattern = null;
+                }
                 if (rpcMesh && materialId <= 0 && sceneLight is { } light)
                 {
                     // Native unassigned RPC meshes use neutral gray under the shaded viewport light.
@@ -462,6 +468,12 @@ internal static class ShadedViewport
             annotation.DrawLabels(page);
             page.EndClip();
         }
+        if (display != null && !camera.Active)
+            PlanPrinter.DrawSpatialNotes(page, document, view, camera, point =>
+            {
+                var p = Project(point);
+                return (p.X, p.Y);
+            });
         return (left, bottom, width, height);
 
         void CompositePanes()

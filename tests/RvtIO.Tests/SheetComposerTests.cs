@@ -1255,6 +1255,43 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(true, 64, 128, 128)]
+    [InlineData(false, 192, 192, 192)]
+    public void ShadedViewport_UsesSolidProjectionFillForTheSavedCategory(bool solid, byte red, byte green, byte blue)
+    {
+        int category = (int)BuiltInCategory.OST_MechanicalEquipment;
+        var view = View(300, "Mechanical Detail", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [2, -2, 2, -2, 5, 0], [true, true, true, true, true, true]);
+        view.HasSavedOrthographicProjection = true;
+        view.OrthographicDisplay = new(4, false, true, 0)
+        {
+            CategoryProjectionFills = new Dictionary<int, (int, int)> { [category] = (501, 0x00808040) },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, new Element
+            {
+                Id = 400, CategoryId = category,
+                Geometry = new()
+                {
+                    Faces = [new() { Normal = [0, 0, 1], OuterVertices = [[-1, -1, 1], [1, -1, 1], [0, 1, 1]] }],
+                },
+            }],
+            FillPatterns = new Dictionary<int, (string Name, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids)>
+            {
+                [501] = ("Pattern", solid ? [] : [new(0, 0, 0, 0, 1, [], 1, 0)]),
+            },
+        });
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        ShadedViewport.Render(page, document, view, 100, 100, 100);
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        int pixel = 3 * ((image.Height / 2) * image.Width + image.Width / 2);
+        Assert.Equal((red, green, blue), (image.Rgb[pixel], image.Rgb[pixel + 1], image.Rgb[pixel + 2]));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

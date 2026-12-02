@@ -24,13 +24,27 @@ internal static partial class ElementBuilder
                 || view <= 0
                 || fields.GetValueOrDefault("3928:m_attrId") is not > 0
                 || !state.NativeParams.TryGetValue((uint)fields["3928:m_attrId"], out var style)) continue;
+            string? viewClass = state.NativeRootClassNames.GetValueOrDefault((uint)view)
+                ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault((uint)view));
+            RevitFileInfo.SpatialNoteLayout? spatialLayout = null;
             bool horizontal = (bx, by, ux, uy) == (1d, 0d, 0d, 1d);
             (double Angle, bool Centered, bool Bottom)? draftingLayout = null;
             bool centered = false, bold = false;
-            if (flags != 0x2240 || !horizontal)
+            if (viewClass == "DBView3d")
             {
-                string? viewClass = state.NativeRootClassNames.GetValueOrDefault((uint)view)
-                    ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault((uint)view));
+                // The two saved top-anchor note layouts use left and right alignment, respectively.
+                if (flags is not (0x2240 or 0x2302)
+                    || style.Fields.GetValueOrDefault("625:m_bBold") != 0
+                    || style.Fields.GetValueOrDefault("625:m_bItalic") != 0
+                    || style.Fields.GetValueOrDefault("625:m_bUnderline") != 0 || note.PlanNoteUnderlined
+                    || style.Fields.GetValueOrDefault("3931:m_textBoxVisibility") != 0
+                    || StoredVector("m_orig") is not { } origin || StoredVector("m_baseVec") is not { } @base
+                    || StoredVector("m_upVec") is not { } up)
+                    continue;
+                spatialLayout = new(origin, @base, up, flags == 0x2302);
+            }
+            else if (flags != 0x2240 || !horizontal)
+            {
                 if (viewClass == "DBViewDrafting" && horizontal && flags == 0x2281
                     && style.Fields.GetValueOrDefault("625:m_bItalic") == 0
                     && style.Fields.GetValueOrDefault("625:m_bUnderline") == 0)
@@ -94,7 +108,15 @@ internal static partial class ElementBuilder
                 style.Fields.GetValueOrDefault("3931:m_textBoxVisibility") == 1,
                 style.Fields.GetValueOrDefault("625:m_background", -1) == 0, padding, category,
                 fields.GetValueOrDefault("3971:m_bArcLeaders") == 1, note.PlanNoteLeaders ?? [],
-                arrowSize, arrowAngle, (int)id, draftingLayout, centered, bold, note.PlanNoteUnderlined));
+                arrowSize, arrowAngle, (int)id, draftingLayout, centered, bold, note.PlanNoteUnderlined)
+                { SpatialLayout = spatialLayout });
+
+            double[]? StoredVector(string name)
+            {
+                double[] values = Enumerable.Range(0, 3)
+                    .Select(i => numbers.GetValueOrDefault($"3928:{name}@{i}", double.NaN)).ToArray();
+                return values.All(v => Math.Abs(v) < 1_000_000) ? values : null;
+            }
         }
         return byView;
     }

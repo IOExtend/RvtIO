@@ -160,6 +160,49 @@ public class RebarReaderTests
         Assert.Null(ViewCategoryFilterReader.Read(walker, walker.Run(block, 0, block.Length - 1, view)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReadProjectionFill_BindsThePatternAndColorOfTheSameCategory(bool visible)
+    {
+        const int view = 13, graphic = 14, patternPair = 15, colorPair = 16;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oGraphicOverrides", 14, 2)], []),
+            new(graphic, "GraphicOverrides", 0, 1,
+                [Field("m_fillPatternsProj", 14, 0x50, patternPair), Field("m_fillPatternsCut", 14, 0x50, patternPair),
+                 Field("m_fillColorsProj", 14, 0x50, colorPair), Field("m_fillColorsCut", 14, 0x50, colorPair),
+                 Field("m_fillHiddenProj", 14, 0x50, ElementId)], []),
+            new(patternPair, "std::pair< ElementId, ElementId >", 0, 1,
+                [Field("first", 14, 0, ElementId), Field("second", 14, 0, ElementId)], []),
+            new(colorPair, "std::pair< ElementId, unsigned long >", 0, 1,
+                [Field("first", 14, 0, ElementId), Field("second", 5)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, graphic);
+        w.Write(1u);
+        w.Write(-2001140L);
+        w.Write(51L);
+        w.Write(0u);
+        w.Write(1u);
+        w.Write(-2001140L);
+        w.Write(0x00808040);
+        w.Write(0u);
+        w.Write(visible ? 0u : 1u);
+        if (!visible) w.Write(-2001140L);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        var display = ViewTransparencyReader.Apply(walker, walk, new(4, true, true, 0));
+        if (visible) Assert.Equal((51, 0x00808040), display.CategoryProjectionFills![-2001140]);
+        else Assert.Null(display.CategoryProjectionFills);
+    }
+
     private static void Transform(BinaryWriter w, double x)
     {
         foreach (double v in new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, 1 }) w.Write(v);   // m_3x3 (identity)
