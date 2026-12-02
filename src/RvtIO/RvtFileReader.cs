@@ -12,6 +12,7 @@ public partial class RvtFileReader
 
     static partial void ReadCompactLookupText(RevitFileInfo info);
     static partial void ReadCompactFormatSettings(RevitFileInfo info, ParsingState state);
+    static partial void EvaluateBuiltInScheduleRows(RevitFileInfo info);
 
     /// <summary>Creates a reader with the given options; null uses the defaults.</summary>
     public RvtFileReader(RvtReaderOptions? options = null)
@@ -1134,6 +1135,7 @@ public partial class RvtFileReader
 
         LogPhase("Export ids applied");
         FinalizeParameterValues(rvtInfo, state);
+        EvaluateBuiltInScheduleRows(rvtInfo);
 
         // Shared-coordinates / true-north placement: the project may be modelled
         // axis-aligned but exported (by Revit) rotated+offset into shared coords. The exact

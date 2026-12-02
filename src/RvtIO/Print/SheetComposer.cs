@@ -891,6 +891,7 @@ public static partial class SheetComposer
         int GridStyleId, int OutlineStyleId, double FixedHeightFt)
     {
         internal (double Header, double Body)? RevisionCapHeightsFt { get; init; }
+        internal bool InitialSpacer { get; init; }
     }
 
     /// <summary>The schedule instances placed on the sheet whose placement and table both decoded: the revision
@@ -912,7 +913,7 @@ public static partial class SheetComposer
                 table.ShowGridLines, table.ShowOutline, title,
                 table.TitleHeightFt, table.TitleStyle, table.TitleBands, table.BodySections,
                 table.GridStyleId, table.OutlineStyleId, table.FixedHeightFt)
-                { RevisionCapHeightsFt = table.RevisionCapHeightsFt });
+                { RevisionCapHeightsFt = table.RevisionCapHeightsFt, InitialSpacer = table.RowBindings?.InitialSpacer == true });
         }
         return result;
     }
@@ -943,6 +944,8 @@ public static partial class SheetComposer
         const double PtToMm = 25.4 / 72.0;
         const double InchToMm = 25.4;
         bool revision = schedule.CategoryId == RevisionsCategoryId;
+        bool columnTable = schedule.CategoryId == (int)BuiltInCategory.OST_StructuralColumns
+            && schedule.BodySections.Count == 1;
         // Defaults for table areas whose text style has not been decoded.
         // The revision body pitch is measured on the sample's reference (16.30 pt rows of 12 pt Arial);
         // rvt-prt's 0.2559 in overshoots here and would drift the grid out of tolerance within a few rows.
@@ -1141,6 +1144,12 @@ public static partial class SheetComposer
         // outline weight when the schedule shows its outline (else the header box stands alone at the grid
         // weight); inner verticals span each header and body row; title and band rows have none.
         double gridTop = y;
+        if (columnTable && schedule.ShowGridLines && !schedule.ShowOutline && gridTop < tableTop)
+        {
+            page.DrawLine(edges[0], tableTop, edges[^1], tableTop, gridMm);
+            page.DrawLine(edges[0], tableTop, edges[0], gridTop, gridMm);
+            page.DrawLine(edges[^1], tableTop, edges[^1], gridTop, gridMm);
+        }
         bool firstHeader = true;
         // A wrapped header line after the first adds the measured extra line pitch (the planting header:
         // 31.8 pt for two lines against 17.3 for one).
@@ -1200,6 +1209,7 @@ public static partial class SheetComposer
                             headPt * PtToMm, PdfTextAlignment.Center);
                     }
                 }
+                if (columnTable && schedule.ShowGridLines) DrawColumnRules(y, y - headerH);
                 y -= headerH;
                 if (schedule.ShowGridLines)
                     page.DrawLine(edges[0], y, edges[^1], y, gridMm);
@@ -1214,6 +1224,8 @@ public static partial class SheetComposer
                 while (body.Count < 10000 && y - (body.Count + 1) * bodyH >= fixedBottomY - 0.01 * PtToMm)
                     body.Add(Enumerable.Repeat("", widths.Length).ToList());
             }
+            double bodyTop = y;
+            int rowIndex = 0;
             foreach (var row in body)
             {
                 for (int i = 0; i < widths.Length; i++)
@@ -1231,11 +1243,15 @@ public static partial class SheetComposer
                             PdfTextAlignment.Center);
                 }
                 y -= rowHeight;
+                if (columnTable && schedule.InitialSpacer && rowIndex == 0)
+                    bodyTop = y;
+                rowIndex++;
                 if (schedule.ShowGridLines)
                     page.DrawLine(edges[0], y, edges[^1], y, gridMm);
             }
+            if (columnTable && schedule.ShowGridLines && bodyTop > y) DrawColumnRules(bodyTop, y);
         }
-        if (schedule.ShowGridLines && y < gridTop)
+        if (!columnTable && schedule.ShowGridLines && y < gridTop)
         {
             for (int i = 1; i < edges.Length - 1; i++)
                 page.DrawLine(edges[i], gridTop, edges[i], y, gridMm);
@@ -1248,6 +1264,13 @@ public static partial class SheetComposer
             page.DrawLine(edges[0], tableTop, edges[0], y, outlineMm);
             page.DrawLine(edges[^1], tableTop, edges[^1], y, outlineMm);
             page.DrawLine(edges[0], y, edges[^1], y, outlineMm);
+        }
+
+        void DrawColumnRules(double top, double bottom)
+        {
+            int start = schedule.ShowOutline ? 1 : 0;
+            for (int i = start; i < edges.Length - start; i++)
+                page.DrawLine(edges[i], top, edges[i], bottom, gridMm);
         }
     }
 

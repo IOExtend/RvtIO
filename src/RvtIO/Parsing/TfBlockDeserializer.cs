@@ -5184,7 +5184,7 @@ internal static partial class TfBlockDeserializer
         }
         catch (DecodeFail)
         {
-            failure = $"decodefail pos={cur.Pos}";
+            failure = $"decodefail qi={cur.CurrentDeferredQueueIndex} cls={cur.CurrentDeferredClassId} pos={cur.Pos}";
             return false;
         }
     }
@@ -7215,6 +7215,24 @@ internal static partial class TfBlockDeserializer
             return;
         }
         if (c.ExactWallCompleteInputs && TryReadExactCompleteWallField(c, f, queue, depth)) return;
+        // The R22 table drops the inline targets of the link display maps and several pair values.
+        // Restore the targets declared by the file schema before walking their counted entries.
+        if (f.Type == 14 && f.Cnt == null && f.Declaring is >= 3493 and <= 3507)
+        {
+            int target = (f.Declaring, f.Name, f.Mods, f.Ref) switch
+            {
+                (3506, "m_displaySettingsMap", 80, null) => 3507,
+                (3493, "m_graphicSettingsMap", 80, null) => 3494,
+                (3493, "m_designOptionsMap", 80, null) => 3496,
+                (3493, "m_nestedLinksMap", 80, null) => 3497,
+                (3493, "m_worksetsLinksMap", 80, null) => 3498,
+                (3494, "second", 0, null) => 3495,
+                (3496, "second", 0, 3496) => 141,
+                (3497, "second", 0, 3497) or (3507, "second", 0, 3507) => 3493,
+                _ => 0,
+            };
+            if (target != 0) f = f with { Ref = target };
+        }
         if (TryReadOriginalWallAuxiliaryField(c, f, queue, depth, capture)) return;
         if (TryReadOriginalWallBackupField(c, f, queue, depth, capture)) return;
         if (TryReadOriginalCurtainAuxiliaryField(c, f, queue, depth, capture)) return;

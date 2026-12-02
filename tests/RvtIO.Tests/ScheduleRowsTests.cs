@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Compact;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -92,6 +93,54 @@ public class ScheduleRowsTests
         var setup = Schedule();
 
         Assert.Equal(new[] { "B", "A", "C" }, Cells(setup.Rows()).Select(row => row[0]).ToArray());
+    }
+
+    [Theory]
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    public void StructuralColumnRowsUseBuiltInParametersAndRequireTheSavedRowCount(int rowCount, bool sorted)
+    {
+        BuiltInParameter[] fields = [BuiltInParameter.ELEM_FAMILY_PARAM, BuiltInParameter.ELEM_TYPE_PARAM,
+            BuiltInParameter.SCHEDULE_BASE_LEVEL_PARAM, BuiltInParameter.SCHEDULE_BASE_LEVEL_OFFSET_PARAM];
+        var binding = new TfBlockDeserializer.ScheduleRowBindings
+        {
+            Itemized = true, InitialSpacer = true, FieldIds = [0, 1, 2, 3], FieldObjects = [4, 5, 6, 7],
+            SortObjects = sorted ? [8] : [],
+        };
+        for (int i = 0; i < fields.Length; i++) binding.Fields[4 + i] = ((int)fields[i], false, 0);
+        var table = Table(binding, [new([], 0, rowCount)], fields.Length, (int)BuiltInCategory.OST_StructuralColumns);
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                Column(21, 1), Column(20, -1),
+                new() { Id = 10, Name = "Type A", FamilyName = "Column family" },
+                new() { Id = 11, Name = "Ground" },
+            ],
+        };
+        var length = new TfBlockDeserializer.UnitFormatOption("autodesk.spec.aec:length-2.0.1", "",
+            "autodesk.unit.unit:millimeters-1.0.1", 1, 0, 0, 0, 0, 0, 0, 0);
+        var format = new CompactFormatSettings(new([length], 1, 0, 1, 1),
+            UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, CompactSymbolLabel>());
+
+        var rows = RvtFileReader.BuildStructuralColumnScheduleRows(info, 100, table, format);
+        if (rowCount != 3 || sorted)
+            Assert.Null(rows);
+        else
+            Assert.Equal(new[] { new[] { "", "", "", "" }, new[] { "Column family", "Type A", "Ground", "-305" },
+                new[] { "Column family", "Type A", "Ground", "305" } }, Cells(rows));
+
+        Element Column(int id, double offset) => new()
+        {
+            Id = id, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralColumns,
+            Parameters = [Param(0, 10, StorageType.ElementId), Param(1, 10, StorageType.ElementId),
+                Param(2, 11, StorageType.ElementId), Param(3, offset, StorageType.Double)],
+        };
+
+        Parameter Param(int index, object value, StorageType storage) =>
+            new(new Parameter.DefinitionData((int)fields[index], fields[index].ToString()))
+            { Value = value, StorageType = storage };
     }
 
     [Fact]

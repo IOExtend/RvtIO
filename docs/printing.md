@@ -119,6 +119,14 @@ contribute to the grid bounds. Rectangular column outlines use the model extents
 colour when Flat Colors is selected. Supported local type tags use their saved head and family label.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.
 
+## Structural column tables
+
+Placed, itemized structural column tables can print the family, type, instance length, base and top levels
+and their offsets. The reader resolves the level and type references and applies the project's length format.
+The evaluated row count must agree with the stored section. This covers local, unsorted and unfiltered
+tables with those built-in instance fields. If the definition includes an initial spacer, it prints as a
+gap between the header and the body grid.
+
 ## 3D views
 
 On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthographic camera, viewport position
