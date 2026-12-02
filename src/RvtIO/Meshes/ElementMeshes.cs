@@ -240,34 +240,42 @@ public static class ElementMeshes
         var material = MaterialIn(values);
         var built = shown.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
         var turned = shown.Revolutions.ToDictionary(revolution => revolution.ElementId);
+        var joined = shown.Combinations.ToDictionary(combination => combination.ElementId);
         var elements = new List<ElementMesh>();
         foreach (int id in prepared.Elements)
         {
-            if (!built.TryGetValue(id, out var extrusion) && !turned.ContainsKey(id))
+            joined.TryGetValue(id, out var combination);
+            if (combination == null && !built.ContainsKey(id) && !turned.ContainsKey(id))
             {
                 elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                 continue;
             }
-            var keys = new List<FamilyFaceKey>();
-            var faces = extrusion != null
-                ? FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
-                {
-                    keys.Add(key);
-                    return material(extrusion, key);
-                })
-                : FamilyRevolutionBuilder.Faces(turned[id], positions, key =>
-                {
-                    keys.Add(key);
-                    return turned[id].MaterialParameterId is long finish ? values.TryGetValue(finish, out double chosen) ? (int)chosen : 0
-                        // No material is stored as nothing or as an id that is not one.
-                        : prepared.Faces!.TryGetValue((id, key), out var own) ? Math.Max(own.RenderStyleId ?? 0, 0) : 0;
-                });
-            foreach (var (face, key) in faces.Zip(keys))
+            // A combination is drawn as the faces of its members, whole: they are always shown, and the model has them all.
+            var faces = new List<GeoFace>();
+            foreach (int part in combination?.Members ?? [id])
             {
-                if (!prepared.Faces!.TryGetValue((id, key), out var stored)) return Refused("degenerate-geometry", id);
-                // What gives a face without a material of its own one is that of the stored face it is computed for.
-                face.GeometryStyle = stored.GeometryStyle;
-                face.NestedRenderStyleId = stored.NestedRenderStyleId;
+                var keys = new List<FamilyFaceKey>();
+                var own = built.TryGetValue(part, out var extrusion)
+                    ? FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
+                    {
+                        keys.Add(key);
+                        return material(extrusion, key);
+                    })
+                    : FamilyRevolutionBuilder.Faces(turned[part], positions, key =>
+                    {
+                        keys.Add(key);
+                        return turned[part].MaterialParameterId is long finish ? values.TryGetValue(finish, out double chosen) ? (int)chosen : 0
+                            // No material is stored as nothing or as an id that is not one.
+                            : prepared.Faces!.TryGetValue((part, key), out var held) ? Math.Max(held.RenderStyleId ?? 0, 0) : 0;
+                    });
+                foreach (var (face, key) in own.Zip(keys))
+                {
+                    if (!prepared.Faces!.TryGetValue((part, key), out var stored)) return Refused("degenerate-geometry", part);
+                    // What gives a face without a material of its own one is that of the stored face it is computed for.
+                    face.GeometryStyle = stored.GeometryStyle;
+                    face.NestedRenderStyleId = stored.NestedRenderStyleId;
+                }
+                faces.AddRange(own);
             }
             var (meshes, failed) = Triangulate(faces, face => MaterialOf(document, face));
             if (failed > 0) return Refused("degenerate-geometry", id);
@@ -287,16 +295,20 @@ public static class ElementMeshes
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
 
-        // The forms of the model are those the saved type lists, and its values show and hide them as the file does.
+        // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
+        // of a combination are not listed: the combination is.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        var joined = model.Combinations.SelectMany(combination => combination.Members).ToHashSet();
         if (!listed.Select(item => item.Element.Id).Order()
-                .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId)).Order())
+                .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId))
+                    .Where(id => !joined.Contains(id)).Concat(model.Combinations.Select(combination => combination.ElementId)).Order())
             || model.Extrusions.Any(extrusion => IsShown(extrusion.VisibilityParameterId, saved) == hidden.Contains(extrusion.ElementId))
             || model.Revolutions.Any(revolution => IsShown(revolution.VisibilityParameterId, saved) == hidden.Contains(revolution.ElementId)))
             return No("saved-state-mismatch", "the forms of the saved type");
 
         var storedFaces = new Dictionary<int, IReadOnlyList<GeoFace>>();
-        foreach (var (element, body) in listed)
+        foreach (var (element, body) in listed.Concat(document.RawData.Elements
+                     .Where(element => !element.IsBlockOnly && joined.Contains(element.Id)).Select(Held)))
         {
             // Faces the file holds only in part cannot be compared.
             if (body == null || body.PlacedSymbolBox || body.UnresolvedSymbol || body.UntriangulatedFaces > 0
@@ -308,6 +320,9 @@ public static class ElementMeshes
         return matched == null ? No(mismatch!.Code, mismatch.Detail)
             : new(model, matched, listed.Select(item => item.Element.Id).ToArray(), null);
     }
+
+    private static (Element Element, GeometryData? Body) Held(Element element) =>
+        (element, element.SerializedComputedSymbolGeometry ?? element.Geometry);
 
     /// <summary>The numbers of a type by parameter: lengths and other measures, yes/no as 1 or 0, and element keys.</summary>
     private static Dictionary<long, double> ValuesOf(RvtFamilyType type)

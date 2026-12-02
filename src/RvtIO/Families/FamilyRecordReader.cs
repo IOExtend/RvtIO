@@ -55,11 +55,14 @@ internal static class FamilyRecordReader
                 bool combined = memberships.ContainsKey(element.Id);
                 // A member whose combination was not read would be left out without the shape that replaces it.
                 if (record.IsMember && !combined) shown = null;
+                // A combination that lists a member this file has no element for joins more than its members say.
+                if (record.IsCombination && record.Members.Any(id => Key(ids, id) is null)) shown = null;
                 facts.Add(new(element.Id, record.ClassName, record.IsForm, hasGeometry, record.Cutting, shown, hidden,
                     combined, combined && record.MemberShownAlways, record.CutByOwnStep,
                     FamilyRules.IsDrawnInViewsOnly(record.ClassName, element.Category),
                     FamilyRules.PlacesOnlyForms(element.Id, Body(element),
-                        id => own.TryGetValue(id, out var placed) && placed.IsForm)));
+                        id => own.TryGetValue(id, out var placed) && placed.IsForm),
+                    record.IsCombination ? membersOf[element.Id].ToArray() : null));
                 continue;
             }
             // The content of a nested family names that family: it is not content of this one.

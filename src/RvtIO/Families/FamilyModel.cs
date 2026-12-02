@@ -50,11 +50,20 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
     long? VisibilityParameterId);
 
+/// <summary>
+/// A combination of forms: the shape of the family is that of the extrusions and revolutions <c>Members</c> names, which are
+/// all solid and always shown, and which no other combination holds. Its faces are those of its members, whole: the union
+/// is not trimmed where they overlap.
+/// </summary>
+internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members);
+
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
     IReadOnlyList<FamilyExtrusion> Extrusions)
 {
     public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
+
+    public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
 }
 
 /// <summary>The value of every variable for one type, or why there is none.</summary>

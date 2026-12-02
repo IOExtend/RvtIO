@@ -254,6 +254,15 @@ public class FamilyModelBuilderTests
         else AssertRefused(sided, "unrecognized-reference", "CurveElem 41");
     }
 
+    // Two lines of one side that meet at an end and keep their axis are collinear already: the alignment of their sides moves
+    // nothing. Joined lines of two axes, or lines of one axis that do not meet, are another matter.
+    [Theory]
+    [InlineData(42)] // joined to 41 at its end, along the other axis
+    [InlineData(43)] // along the same axis as 41, joined to nothing of it
+    public void ASideAlignmentOfLinesThatAreNotCollinearHalvesOfOneSideRefuses(int other) =>
+        AssertRefused(SyntheticFamily.Leaf().Add(new FamilyReferrer(41, "CurveElem",
+            "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", other)), "unrecognized-reference", "CurveElem 41");
+
     [Fact]
     public void AnUnknownAssociationRefuses() =>
         AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(SyntheticFamily.Extrusion, -1234, Width)] },

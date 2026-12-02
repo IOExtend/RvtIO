@@ -47,10 +47,12 @@ internal static class FamilyExtrusionBuilder
             var holes = Enumerable.Range(0, loops.Count)
                 .Where(hole => inside[loop, hole] && depth[hole] == depth[loop] + 1).ToList();
             // The file stores the caps of a loop of arcs alone, a circle, facing inward (every one of the 17 such extrusions of
-            // the corpus, whichever way the circle is drawn), and the caps of the other loops facing outward. A loop of arcs
-            // with a hole, or a loop of arcs and lines, is not measured: it takes the outward way, and a family whose
-            // stored caps differ is refused by the saved-state check.
-            bool circle = holes.Count == 0 && extrusion.Arcs?[loop].All(arc => arc != null) == true;
+            // the corpus, whichever way the circle is drawn; and the ring of the AquaFix valve, a circle with a circle for its
+            // hole), and the caps of the other loops facing outward. A loop of arcs with a hole of lines, or a loop of arcs and
+            // lines, is not measured: it takes the outward way, and a family whose stored caps differ is refused by the
+            // saved-state check.
+            bool OfArcs(int of) => extrusion.Arcs?[of].All(arc => arc != null) == true;
+            bool circle = OfArcs(loop) && holes.All(OfArcs);
             foreach (var (kind, along, way) in new[]
                 { (FamilyFaceKind.StartCap, start, -1), (FamilyFaceKind.EndCap, end, 1) })
             {

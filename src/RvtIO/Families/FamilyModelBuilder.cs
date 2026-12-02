@@ -84,6 +84,8 @@ internal static class FamilyModelBuilder
             records.Extrusions.ToDictionary(extrusion => extrusion.Id);
         private readonly Dictionary<int, FamilyRevolutionRecord> _revolutions =
             (records.Revolutions ?? []).ToDictionary(revolution => revolution.Id);
+        private readonly Dictionary<int, FamilyCombinationRecord> _combinations =
+            (records.Combinations ?? []).ToDictionary(combination => combination.Id);
         // Lines of the profile of a revolution that run along no axis: their ends are places the joins of the profile fix.
         private HashSet<int> _slanted = [];
         private readonly List<Node> _nodes = [];
@@ -101,6 +103,7 @@ internal static class FamilyModelBuilder
                 throw Unsupported(string.Join(", ", records.UnsupportedContent.Distinct()));
             var axes = _extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
             var turns = _revolutions.Values.ToDictionary(revolution => revolution.Id, CheckRevolution);
+            CheckCombinations();
             _slanted = _revolutions.Values.SelectMany(revolution => revolution.Loops.SelectMany(loop => loop))
                 .Select(curve => _lines[curve.LineId]).Where(line => Direction(line) == null).Select(line => line.Id).ToHashSet();
             var arcs = _extrusions.Values.SelectMany(e => e.Loops.SelectMany(loop => loop)
@@ -563,10 +566,33 @@ internal static class FamilyModelBuilder
             }
         }
 
+        /// <summary>A combination joins forms of the model that are always shown and that no other combination holds.</summary>
+        private void CheckCombinations()
+        {
+            var held = new HashSet<int>();
+            foreach (var combination in _combinations.Values)
+            {
+                if (combination.Members.Count == 0) throw Unsupported($"combination {combination.Id}");
+                foreach (int member in combination.Members)
+                {
+                    if (!_extrusions.ContainsKey(member) && !_revolutions.ContainsKey(member))
+                        throw Unrecognized($"member {member} of {combination.Id}");
+                    if (!held.Add(member)) throw Unsupported($"member {member} of {combination.Id}");
+                    // What Revit shows of the joined shape while a member is hidden is not recorded.
+                    if (records.Associations.Any(a => a.ElementId == member
+                            && a.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM))
+                        throw Unsupported($"visibility of member {member}");
+                }
+            }
+        }
+
         private void CheckAssociations(HashSet<int> modelLines)
         {
             foreach (var association in records.Associations)
             {
+                // The shape of a combination is that of its members: nothing else of it is read.
+                if (_combinations.ContainsKey(association.ElementId))
+                    throw Unrecognized($"association {association.ElementPropertyId} of element {association.ElementId}");
                 bool onExtrusion = _extrusions.ContainsKey(association.ElementId);
                 bool onRevolution = _revolutions.ContainsKey(association.ElementId);
                 if (!onExtrusion && !onRevolution && !modelLines.Contains(association.ElementId)
@@ -583,7 +609,8 @@ internal static class FamilyModelBuilder
         // Every record that refers to what takes part is either a relation read here or one that moves nothing.
         private void CheckReferrers(HashSet<int> modelLines)
         {
-            var model = _extrusions.Keys.Concat(_revolutions.Keys).Concat(_extrusions.Values.Select(e => e.SketchId)).Concat(modelLines)
+            var model = _extrusions.Keys.Concat(_revolutions.Keys).Concat(_combinations.Keys)
+                .Concat(_extrusions.Values.Select(e => e.SketchId)).Concat(modelLines)
                 .Concat(modelLines.Select(id => _lines[id].SketchId))
                 .Concat(records.Dimensions.SelectMany(d => d.References).Select(r => r.ElementId))
                 .Concat(_extrusions.Values.Where(e => e.PlaneHost != null).Select(e => e.PlaneHost!.Value.ElementId))
@@ -598,19 +625,26 @@ internal static class FamilyModelBuilder
                 // (extents, sun settings) only look at the form; a filled region is a drawing of the views that stands on its
                 // own sketch; a host, its openings and the connectors, warnings and imports on it have their own level or cut
                 // the host, and move none of the family's forms.
-                bool known = referrer.ClassName switch
-                {
-                    "LinearDimString" or "Alignment" or "RadialDim" or "VarSketch" or "ExtrusionElem" or "RevolutionElem" or "SketchPlane" => true,
-                    "CurveElem" => !modelLines.Contains(referrer.RecordId) || referrer.Field is
-                        "CurveElemDriver.EndInfo.m_elemId" or "CurveElem.m_sketchPlaneId"
-                        or "SketchMembership.GroupMembership.m_groupId"
-                        // The side of a line records the ends that lie on it; each must be the join of that end.
-                        || referrer.Field == "CDJoinInfo.EndInfo.m_elemId" && records.Joints.Any(j =>
-                            j.LineId == referrer.TargetId && j.OtherLineId == referrer.RecordId && j.OtherEnd == -1),
-                    "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
-                        or "ComplexOpening" or "ConnectorElem" or "PostedWarningElem" or "ImportInstance" or "FilledRegion" => true,
-                    var name => TfClassNames.IsSubclassOf(name, "HostObj"),
-                };
+                // A combination refers to the forms it joins, and to nothing else that takes part.
+                bool known = _combinations.TryGetValue(referrer.RecordId, out var joined) ? joined.Members.Contains(referrer.TargetId)
+                    : referrer.ClassName switch
+                    {
+                        "LinearDimString" or "Alignment" or "RadialDim" or "VarSketch" or "ExtrusionElem" or "RevolutionElem" or "SketchPlane" => true,
+                        "CurveElem" => !modelLines.Contains(referrer.RecordId) || referrer.Field is
+                            "CurveElemDriver.EndInfo.m_elemId" or "CurveElem.m_sketchPlaneId"
+                            or "SketchMembership.GroupMembership.m_groupId"
+                            // The side of a line records the ends that lie on it; each must be the join of that end.
+                            || referrer.Field == "CDJoinInfo.EndInfo.m_elemId" && records.Joints.Any(j =>
+                                j.LineId == referrer.TargetId && j.OtherLineId == referrer.RecordId && j.OtherEnd == -1)
+                            // Two lines that keep one axis and meet at an end are collinear: aligning their sides moves nothing.
+                            || referrer.Field == "CurveElemDriver.std::pair< ElementId, SideAlignment >.first"
+                                && records.Joints.Any(j => j.LineId == referrer.RecordId && j.OtherLineId == referrer.TargetId && j.OtherEnd >= 0)
+                                && _lines.TryGetValue(referrer.RecordId, out var side) && Direction(side) is int along
+                                && _lines.TryGetValue(referrer.TargetId, out var next) && Direction(next) == along,
+                        "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
+                            or "ComplexOpening" or "ConnectorElem" or "PostedWarningElem" or "ImportInstance" or "FilledRegion" => true,
+                        var name => TfClassNames.IsSubclassOf(name, "HostObj"),
+                    };
                 if (!known) throw Unrecognized($"{referrer.ClassName} {referrer.RecordId}");
             }
         }
@@ -832,7 +866,9 @@ internal static class FamilyModelBuilder
                     new Dictionary<FamilyFaceKey, int>(), BoundOf(revolution.Id, BuiltInParameter.MATERIAL_ID_PARAM),
                     BoundOf(revolution.Id, BuiltInParameter.IS_VISIBLE_PARAM));
             }).ToList();
-            return new(variables, equations, extrusions) { Revolutions = revolutions };
+            var combinations = (records.Combinations ?? [])
+                .Select(combination => new FamilyCombination(combination.Id, [.. combination.Members])).ToList();
+            return new(variables, equations, extrusions) { Revolutions = revolutions, Combinations = combinations };
         }
 
         /// <summary>The stored materials by the faces of the model, whose start cap is the lower one.</summary>

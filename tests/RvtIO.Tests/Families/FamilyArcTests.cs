@@ -510,6 +510,35 @@ public class FamilyArcTests
         }
     }
 
+    // A ring of two circles, the hole drawn the other way round (the extrusion of the flange ring of the AquaFix valve): the
+    // caps of the outer circle face inward, as those of a circle alone, and carry the hole.
+    [Fact]
+    public void ARingOfTwoCirclesHasItsCapsFacingInward()
+    {
+        // 0, 1 centre; 2, 3 outer and inner radius; 4, 5 ends of the extrusion; 6..9 the corners at +-2 and +-1 on the axis of U.
+        double[] positions = [0, 0, 2, 1, 0, 1, 2, -2, 1, -1];
+        FamilyVertex Corner(int u) => new(u, 1, 1);
+        FamilyArcSegment Half(int radius, int way, int quarter) => new(0, 1, radius, way, quarter, 2, 6);
+        var ring = new FamilyExtrusion(50, [[Corner(6), Corner(7)], [Corner(8), Corner(9)]], 2, 4, 5,
+            new Dictionary<FamilyFaceKey, int>(), null, null,
+            [[Half(2, 1, 0), Half(2, 1, 2)], [Half(3, -1, 0), Half(3, -1, 2)]]);
+
+        var faces = FamilyExtrusionBuilder.Faces(ring, positions, _ => 0);
+
+        var caps = faces.Where(face => face.InnerVertices != null).ToList();
+        Assert.Equal(2, caps.Count);
+        Assert.Equal([1.0, -1.0], caps.Select(cap => cap.Normal[2]));
+        Assert.All(caps, cap => Assert.Single(cap.InnerVertices!));
+        // Each corner of a face winds round its normal, the hole against the outline.
+        foreach (var cap in caps)
+        {
+            double Wound(List<double[]> loop) => Enumerable.Range(0, loop.Count)
+                .Sum(i => loop[i][0] * loop[(i + 1) % loop.Count][1] - loop[(i + 1) % loop.Count][0] * loop[i][1]);
+            Assert.True(cap.Normal[2] * Wound(cap.OuterVertices!) > 0);
+            Assert.True(cap.Normal[2] * Wound(cap.InnerVertices![0]) < 0);
+        }
+    }
+
     [Fact]
     public void ASideFacetOfAnArcFacesOutwardAtTheMiddleOfItsTurn()
     {

@@ -69,7 +69,36 @@ internal static class FamilySavedState
                 return Mismatch($"element {revolution.ElementId}");
             foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }
+        // Revit stores the joined shape trimmed where its members overlap, and cuts a curved face of it again into facets of its
+        // own: its faces are not those of the members. What is compared is the box of the shape, with the box of the members.
+        foreach (var combination in model.Combinations)
+            if (!stored.TryGetValue(combination.ElementId, out var joined)
+                || !SameBox(joined, combination.Members.SelectMany(member => stored[member])))
+                return Mismatch($"element {combination.ElementId}");
         return (matched, null);
+    }
+
+    /// <summary>Whether two sets of faces have the same box, within the tolerance; no box is the same as any.</summary>
+    private static bool SameBox(IEnumerable<GeoFace> a, IEnumerable<GeoFace> b)
+    {
+        static double[]? Box(IEnumerable<GeoFace> faces)
+        {
+            double[]? box = null;
+            foreach (var corner in faces.SelectMany(face => face.OuterVertices ?? []))
+            {
+                if (corner.Length != 3) return null;
+                box ??= [.. corner, .. corner];
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    box[axis] = Math.Min(box[axis], corner[axis]);
+                    box[3 + axis] = Math.Max(box[3 + axis], corner[axis]);
+                }
+            }
+            return box;
+        }
+
+        var (first, second) = (Box(a), Box(b));
+        return first != null && second != null && first.Zip(second).All(pair => Math.Abs(pair.First - pair.Second) <= Tolerance);
     }
 
     private static bool Same(GeoFace built, GeoFace stored)

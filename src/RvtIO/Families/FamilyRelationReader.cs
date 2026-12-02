@@ -189,7 +189,8 @@ internal static class FamilyRelationReader
 
             if (familyBody == null) return null;
             var (driven, formulas) = Family(schema, entities, familyBody);
-            AddShownContent(facts);
+            var factsById = facts.ToDictionary(fact => fact.ElementId);
+            AddShownContent(facts, factsById);
 
             var lines = new List<FamilySketchLine>();
             var joints = new List<FamilySketchJoint>();
@@ -224,6 +225,8 @@ internal static class FamilyRelationReader
             }
 
             var byId = lines.ToDictionary(line => line.Id);
+            var combinations = facts.Where(fact => IsJoinedShape(fact, factsById))
+                .Select(fact => new FamilyCombinationRecord(fact.ElementId, fact.Members!)).ToList();
             var extrusions = new List<FamilyExtrusionRecord>();
             var revolutions = new List<FamilyRevolutionRecord>();
             foreach (var fact in facts.Where(IsRecomputed))
@@ -239,7 +242,7 @@ internal static class FamilyRelationReader
             return new(dimensions, lines, joints, constraints, planes, extrusions, [.. referrers], associations,
                 formulas, _unsupported, radials, angles,
                 _own.Values.Where(record => record.ClassName == "ControlIconElem").Select(record => record.Key).ToHashSet(),
-                revolutions);
+                revolutions, combinations);
         }
 
         private static bool Holds(List<SchemaField>? arguments, int reference) =>
@@ -293,18 +296,25 @@ internal static class FamilyRelationReader
         }
 
         /// <summary>An extrusion or a revolution whose faces are computed: a solid one the family shows in a 3D view at the
-        /// Fine detail level, in some type or in all.</summary>
+        /// Fine detail level, in some type or in all, on its own or as a member of a combination.</summary>
         private static bool IsRecomputed(FamilyElementFacts fact) =>
-            fact is { ClassName: "ExtrusionElem" or "RevolutionElem", IsForm: true, Cutting: false, ShownInFine: true, CombinationMember: false,
+            fact is { ClassName: "ExtrusionElem" or "RevolutionElem", IsForm: true, Cutting: false, ShownInFine: true,
                 DrawnInViewsOnly: false, CutByOwnStep: false };
 
+        /// <summary>A combination whose faces are those of its members: it is shown, has no cut of its own, is no member of
+        /// another, and joins solid forms that are all recomputed.</summary>
+        private static bool IsJoinedShape(FamilyElementFacts fact, IReadOnlyDictionary<int, FamilyElementFacts> byId) =>
+            fact is { Members: { Count: > 0 } members, IsForm: true, Cutting: false, ShownInFine: true, CombinationMember: false,
+                DrawnInViewsOnly: false, CutByOwnStep: false }
+            && members.All(member => byId.TryGetValue(member, out var form) && IsRecomputed(form));
+
         // Everything else that is shown, in this type or in another, cannot be computed.
-        private void AddShownContent(IReadOnlyList<FamilyElementFacts> facts)
+        private void AddShownContent(IReadOnlyList<FamilyElementFacts> facts, IReadOnlyDictionary<int, FamilyElementFacts> byId)
         {
             foreach (var fact in facts)
             {
                 if (!(fact.IsForm || fact.HasGeometry) || FamilyRules.IsNeverShown(fact.ClassName)
-                    || fact.DrawnInViewsOnly || fact.PlacesOwnFormsOnly || IsRecomputed(fact)) continue;
+                    || fact.DrawnInViewsOnly || fact.PlacesOwnFormsOnly || IsRecomputed(fact) || IsJoinedShape(fact, byId)) continue;
                 if (fact.CutByOwnStep) _unsupported.Add($"cut of {fact.ElementId}");
                 // A void is not drawn by itself.
                 else if (!fact.Cutting && (fact.ShownInFine != false || fact.CombinationMember))

@@ -68,6 +68,24 @@ public class FamilyRevolutionTests
         Assert.Equal(Polygon(radius) * height / 3, Volume(Faces(model, Stored(model))), 1e-9);
     }
 
+    // Revit 2022 opened each family on 2026-12-02 and gave the volume of its revolution (the exact surfaces, not facets), in mm3:
+    // the cones of radius 100 and height 300, and of radius 500 and height 1500. The solid built here has its facets inscribed in
+    // the circle, so its volume is the exact one by the ratio of the area of the polygon to that of the circle.
+    [SkippableTheory]
+    [InlineData("families/RR_Cone_R100_H300.rfa", 3141592.7)]
+    [InlineData("families/RR_Shape_cone.rfa", 392699081.7)]
+    public void TheVolumeOfARevolutionAtTheStoredPositionsIsTheVolumeRevitGives(string file, double revitVolume)
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions());
+        var model = Model(document.RawData.Family!.Records!);
+
+        double facets = FamilyRevolutionBuilder.Facets;
+        double polygonToCircle = facets * Math.Sin(2 * Math.PI / facets) / (2 * Math.PI);
+        double cubicMillimetres = Volume(Faces(model, Stored(model))) / polygonToCircle / Math.Pow(Millimetre, 3);
+
+        Assert.Equal(revitVolume, cubicMillimetres, 0.1);
+    }
+
     [SkippableFact]
     public void TheFacesTheFileStoresForARevolutionAreTheSurfacesItTurns()
     {

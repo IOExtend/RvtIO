@@ -19,8 +19,8 @@ API between minor releases.
   family, and `RvtSceneResult.FamilyTypes` gives each computed type its instances. Families of extrusions whose sides are
   straight lines along the family axes, or arcs and circles whose centre and radius the dimensions fix, are computed, and only
   when the computed saved type is what the file stores; any other type says why it is not computed, and no approximate shape
-  is given. A circle takes the faces the file stores for it: the caps of a loop of arcs alone face inward, as the file keeps
-  them, and a circle the file tessellates otherwise than evenly is refused as `saved-state-mismatch`. The circle of a hole
+  is given. A circle takes the faces the file stores for it: the caps of a loop of arcs alone, or of a circle with circular
+  holes (a ring), face inward, as the file keeps them, and a circle the file tessellates otherwise than evenly is refused as `saved-state-mismatch`. The circle of a hole
   is read whichever way round the file draws its halves.
 - A revolution of a whole turn about a line of its sketch along an axis of the sketch plane, whose profile is closed loops of
   straight lines (a cylinder, a ring, a cone, a stepped body, a slanted side) is computed like an extrusion: the surface of each
@@ -29,6 +29,13 @@ API between minor releases.
   revolution are accepted when every corner of each lies on one surface of the revolution, every surface has faces that reach both
   its circles, and the faces of a surface share a material (the one its parameter gives), because the file cuts round surfaces as
   it likes; the way a stored face faces is not compared, since the file stores half of the side of a cone facing into the solid.
+- A combination of forms (`FamilyGeomCombination`, joined solid geometry) of extrusions and revolutions of the family is
+  computed: it is drawn as the faces of its members, whole, so where the members overlap the faces inside the union stay and the
+  shell is not a trimmed one. The file stores the joined shape trimmed and tessellated again, so for the saved type each member is
+  checked on its own stored faces and the joined shape only by its bounding box against that of the stored faces of its members.
+  A combination without members, a form that two combinations hold, a member that is no extrusion or revolution of the family or
+  that a family parameter shows or hides, and a parameter that drives the combination itself are refused. A side alignment of two
+  joined lines of a sketch that run along one axis is read as the relation the join already gives.
 - `RvtReaderOptions.FineCircularEdges` and `RvtSceneOptions.FineCircularEdges` (off by default). A circle where a cylinder meets a
   plane is sampled by default as Revit's low detail level samples it, a polygon of about eight sides for a pipe; with the option the
   faces take the finer points the file stores, so the circle looks round. The faces of other surfaces do not change.

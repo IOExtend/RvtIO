@@ -46,6 +46,8 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 /// <param name="DrawnInViewsOnly">A nested instance that only views draw, such as an annotation or a detail item.</param>
 /// <param name="PlacesOwnFormsOnly">All its geometry places other forms of the family, as a model group places its
 /// members.</param>
+/// <param name="Members">The forms a combination joins, by element key; null for an element that is no combination.</param>
 internal readonly record struct FamilyElementFacts(int ElementId, string ClassName, bool IsForm, bool HasGeometry,
     bool Cutting, bool? ShownInFine, bool? HiddenBySavedType, bool CombinationMember = false, bool MemberShownAlways = false,
-    bool CutByOwnStep = false, bool DrawnInViewsOnly = false, bool PlacesOwnFormsOnly = false);
+    bool CutByOwnStep = false, bool DrawnInViewsOnly = false, bool PlacesOwnFormsOnly = false,
+    IReadOnlyList<int>? Members = null);
