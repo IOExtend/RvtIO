@@ -308,6 +308,24 @@ public class FamilyArcTests
         AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1)) }, "unsupported-construct", "42");
     }
 
+    // A damaged file: the other curve of a two-arc loop is a line that was not read. It is a refusal, not an exception, whichever
+    // curve of the loop is looked at first.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void ALoopWhoseOtherCurveIsNoLineOfTheSketchIsRefusedAsUnrecognized(int missing)
+    {
+        var disc = SyntheticArcs.Disc();
+        var damaged = disc.WithExtrusion(e => e with
+        {
+            ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(missing == 0 ? 99 : 41, false), [1] = new(missing == 1 ? 99 : 42, false) },
+        });
+
+        // The arc that is read first has a free end, so that the loop is looked at for the circle it may complete.
+        AssertRefused(damaged with { ArcEndAngles = Without(disc, (missing == 0 ? 42 : 41, 1)) }, "unrecognized-reference",
+            $"profile curve {missing} of");
+    }
+
     [Fact]
     public void AnArcOfAFullTurnIsUnsupported() =>
         AssertRefused(SyntheticArcs.Disc().WithLine(41, _ => SyntheticArcs.Arc(41, 40, [0, 0, 0], 1, 0, 2 * Math.PI)),

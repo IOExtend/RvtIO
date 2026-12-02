@@ -148,11 +148,14 @@ internal static class FamilyModelBuilder
                 bool arcs = loop.Any(key => extrusion.ProfileCurves.TryGetValue(key, out var curve)
                     && _lines.TryGetValue(curve.LineId, out var line) && line.Arc != null);
                 if (loop.Count < (arcs ? 2 : 3)) throw Unsupported($"profile of {extrusion.Id}");
+                // Every curve of the loop is a line of the sketch before any is looked at with the others (a circle of two arcs).
                 foreach (int key in loop)
-                {
                     if (!extrusion.ProfileCurves.TryGetValue(key, out var curve)
                         || !_lines.TryGetValue(curve.LineId, out var line) || line.SketchId != extrusion.SketchId)
                         throw Unrecognized($"profile curve {key} of {extrusion.Id}");
+                foreach (int key in loop)
+                {
+                    var line = _lines[extrusion.ProfileCurves[key].LineId];
                     if (line.Arc != null)
                     {
                         Shape(line, axis);
