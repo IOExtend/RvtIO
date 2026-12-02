@@ -12,37 +12,45 @@ namespace RvtIO.Families;
 /// it.</summary>
 internal static class FamilyRecordReader
 {
-    private sealed record ElementRecord(string ClassName, bool IsForm, bool IsCombination, bool Exact, long? FamilyId,
+    internal sealed record ElementRecord(string ClassName, bool IsForm, bool IsCombination, bool Exact, long? FamilyId,
         bool Cutting, long? VisibilityFlags, bool VisibilityDriven, long? GroupId, bool IsMember, bool MemberShownAlways,
         bool CutByOwnStep, long[] Members);
 
     /// <summary>The facts of the elements of the family <paramref name="ownerId"/> (its id in the file).
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
+    /// <paramref name="block"/> is the block of the partitions that holds the records: 0 for the family of the file, another for
+    /// the document of a family loaded into it.
     /// A file whose records cannot be read gives facts without settings, which leaves the shape incomplete and says so.</summary>
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
-        IReadOnlyDictionary<ulong, int>? currentCopies)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
     {
         var elements = new Dictionary<int, Element>();
         foreach (var element in info.Elements)
-            if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered)) elements.TryAdd(element.Id, element);
+            if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
+                elements.TryAdd(element.Id, element);
 
         var records = new Dictionary<int, ElementRecord?>();
-        try { ReadRecords(root, elements, ids, currentCopies, records); }
+        bool recordsRead = true;
+        try { ReadRecords(root, elements, ids, currentCopies, records, block); }
         // What was read before the failure stands; every other element is reported as unrecognised below.
-        catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { }
+        catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { recordsRead = false; }
 
         var own = records.Where(pair => pair.Value is { Exact: true } record && record.FamilyId == ownerId)
             .ToDictionary(pair => pair.Key, pair => pair.Value!);
         var memberships = Memberships(own, ids);
+        var membersOf = memberships.ToLookup(pair => pair.Value, pair => pair.Key);
 
         var facts = new List<FamilyElementFacts>();
         foreach (var element in elements.Values)
         {
+            // An element belongs to the document of a block when that block holds its record; the others are the documents of
+            // other families. When the records could not be read, nothing says which they are, and all stay to be reported.
+            if (block != 0 && recordsRead && !records.ContainsKey(element.Id)) continue;
             bool hasGeometry = HasGeometry(element);
             if (own.TryGetValue(element.Id, out var record))
             {
                 var (shown, hidden) = record.IsCombination
-                    ? Combined(element.Id, own, memberships, elements, [])
+                    ? Combined(element.Id, own, membersOf, elements, [])
                     : Settings(element, record);
                 bool combined = memberships.ContainsKey(element.Id);
                 // A member whose combination was not read would be left out without the shape that replaces it.
@@ -57,24 +65,24 @@ internal static class FamilyRecordReader
             // The content of a nested family names that family: it is not content of this one.
             var other = records.GetValueOrDefault(element.Id);
             if (other != null ? other.FamilyId is > 0 && other.FamilyId != ownerId
-                : element.SerializedFamilyId is > 0 && element.SerializedFamilyId != info.FamilyOwnerId) continue;
+                : element.SerializedFamilyId is > 0 && element.SerializedFamilyId != ownerId) continue;
             // Its record was not read exactly: reported when it has geometry or is a form that names this family.
             string className = other?.ClassName ?? element.RootClassName ?? "?";
             bool form = other?.IsForm ?? FamilyRules.FormClasses.Any(name => TfClassNames.IsSubclassOf(className, name));
-            if (hasGeometry || form && (other != null || element.SerializedFamilyId == info.FamilyOwnerId))
+            if (hasGeometry || form && (other != null || element.SerializedFamilyId == ownerId))
                 facts.Add(new(element.Id, className, form, hasGeometry, false, null, null,
                     DrawnInViewsOnly: FamilyRules.IsDrawnInViewsOnly(className, element.Category)));
         }
-        var (types, typesError) = ReadTypes(root, ownerId, ids, currentCopies);
+        var (types, typesError) = ReadTypes(root, ownerId, ids, currentCopies, block);
         var relations = types is { Types.Count: > 0 }
-            ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts) : null;
+            ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
         return new FamilyData { Elements = facts, Types = types, TypesError = typesError, Records = relations };
     }
 
     /// <summary>The types of the family <paramref name="ownerId"/> from its record, with their parameters. A family that stores
     /// no types gives neither types nor a reason; a table that is not read exactly gives no types and the reason.</summary>
     internal static (RvtFamilyTypes? Types, string? Error) ReadTypes(RootStorage root, long ownerId, ElementIdMap? ids,
-        IReadOnlyDictionary<ulong, int>? currentCopies)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
     {
         try
         {
@@ -91,7 +99,7 @@ internal static class FamilyRecordReader
             ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
             {
                 if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
-                if (record.Block != 0 || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
+                if (record.Block != block || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
                 long owner = (long)record.Owner;
                 int cls = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
                 if (owner != ownerId && !walker.IsA(cls, "ParamElem")) return;
@@ -213,18 +221,20 @@ internal static class FamilyRecordReader
         return memberships;
     }
 
+    private const int MaxCombinationDepth = 64;
+
     /// <summary>A combination has no settings of its own: it shows the forms it combines. What Revit shows of it is
     /// established only when every solid member is shown.</summary>
-    private static (bool? Shown, bool? Hidden) Combined(int key, Dictionary<int, ElementRecord> own,
-        Dictionary<int, int> memberships, Dictionary<int, Element> elements, HashSet<int> visited)
+    internal static (bool? Shown, bool? Hidden) Combined(int key, Dictionary<int, ElementRecord> own,
+        ILookup<int, int> membersOf, Dictionary<int, Element> elements, HashSet<int> visited, int depth = 0)
     {
-        if (!visited.Add(key)) return (null, null);
-        foreach (var (member, combination) in memberships)
+        // A family nests a few levels of combinations; a file with more is not established, rather than followed to the end.
+        if (depth > MaxCombinationDepth || !visited.Add(key)) return (null, null);
+        foreach (int member in membersOf[key])
         {
-            if (combination != key) continue;
             if (!own.TryGetValue(member, out var record)) return (null, null);
             if (record.Cutting) continue;
-            var settings = record.IsCombination ? Combined(member, own, memberships, elements, visited)
+            var settings = record.IsCombination ? Combined(member, own, membersOf, elements, visited, depth + 1)
                 : Settings(elements[member], record);
             if (settings != (true, false)) return (null, null);
         }
@@ -252,7 +262,7 @@ internal static class FamilyRecordReader
 
     /// <summary>The records of the elements, by element key; null for an element with more than one record.</summary>
     private static void ReadRecords(RootStorage root, Dictionary<int, Element> elements, ElementIdMap? ids,
-        IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records)
+        IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records, int block)
     {
         if (TfSchemaReader.Read(root) is not { } schema) return;
         var formats = new FormatsSchema(schema);
@@ -263,7 +273,7 @@ internal static class FamilyRecordReader
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
-            if (record.Block != 0 || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue
+            if (record.Block != block || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue
                 || Key(ids, (long)record.Owner) is not int key || !elements.TryGetValue(key, out var element)) return;
             int cls = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
             bool form = FamilyRules.FormClasses.Any(name => walker.IsA(cls, name));

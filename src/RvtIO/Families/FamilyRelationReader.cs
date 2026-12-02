@@ -14,9 +14,9 @@ internal static class FamilyRelationReader
     /// <summary>The records of the family <paramref name="ownerId"/> (its id in the file) among
     /// <paramref name="elements"/>; null when the records of the file cannot be read.</summary>
     internal static FamilyRecords? Read(RootStorage root, IReadOnlyDictionary<int, Element> elements, ElementIdMap? ids,
-        long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, IReadOnlyList<FamilyElementFacts> facts)
+        long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, IReadOnlyList<FamilyElementFacts> facts, int block = 0)
     {
-        try { return new Reader(root, elements, ids, ownerId, currentCopies).Read(facts); }
+        try { return new Reader(root, elements, ids, ownerId, currentCopies, block).Read(facts); }
         catch (Exception ex) when (ex is RvtWriteRefusedException or Unread || MalformedInput.Is(ex)) { return null; }
     }
 
@@ -49,6 +49,8 @@ internal static class FamilyRelationReader
         "DimSegInfo.m_flags", "DimSegValue.m_value", "WitnessRefInfo.m_pWitnessRef", "GeomRef.m_elemId",
         "GeomRef.m_geomTag", "GeomRef.m_subTag", "Alignment.m_constrDir", "LinearConstraint.m_pDimLine",
         "GLine.m_origin", "GLine.m_dirVec", "GCurve.m_endParams", "GInfo.m_tag",
+        "GArc.m_xVec", "GArc.m_yVec", "GArc.m_radius", "GArc.m_center", "ArcWitnessRefInfo.m_pWitnessRef", "DimensionStyle.m_dimensionStyleType",
+        "VarSketchArcEndAngleConstrObj.m_end", "VarSketchObj.m_objId",
         "CurveElem.m_pCurveDriver", "CurveDriver.m_pCrv", "GroupMembership.m_groupId", "EndInfo.m_elemId",
         "EndInfo.m_joinedEnd", "IndexJoinPair.m_index",
         "DatumPlane.m_pSurface", "Plane.m_origin", "Plane.m_xVec", "Plane.m_yVec", "RefPlaneBase.m_refName",
@@ -56,13 +58,14 @@ internal static class FamilyRelationReader
         "Sketch.m_pPlane", "Sketch.m_sketchPlaneId", "Sketch.m_elemIdsPairSet", "ElementIdPlusIndex.m_elementId",
         "ElementIdPlusIndex.m_index", "CurveHistEntry.m_id", "CurveHist.m_keys",
         "SketchPlane.m_oPlaneRef", "OneElementMovablePlaneRef.m_datumPlaneId",
-        "ExtrusionHelper.m_sketchId", "ParamValueDouble.m_paramId", "ParamValueDouble.m_value", "FaceHistEntry.m_id",
+        "ExtrusionHelper.m_sketchId", "RevolutionElem.m_sketchId", "RevolutionCurveData.m_axis", "ParamValueDouble.m_paramId", "ParamValueDouble.m_value", "FaceHistEntry.m_id",
         "FaceHist.m_keys", "EdgeHistEntry.m_id", "EdgeHist.m_keys",
         "ParamIdPair.m_famParamId", "ParamIdPair.m_elemPropId",
     ];
 
     /// <summary>Counted arrays that are read whole besides the arrays of references to elements.</summary>
-    private static readonly HashSet<string> WholeArrays = ["ElementExtrusionHelper.m_pCurveLoops", "CurveLoop.m_curves"];
+    private static readonly HashSet<string> WholeArrays =
+        ["ElementExtrusionHelper.m_pCurveLoops", "CurveLoop.m_curves", "VarSketchConstrObj.m_constrElems", "VarSketch.m_elemRecs", "VarSketch.m_pointRecs"];
 
     /// <summary>One walked record, with its captured values by the object (slot) that holds them; -1 is the record
     /// itself.</summary>
@@ -124,9 +127,10 @@ internal static class FamilyRelationReader
     }
 
     private sealed class Reader(RootStorage root, IReadOnlyDictionary<int, Element> elements, ElementIdMap? ids,
-        long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies)
+        long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, int block)
     {
         private readonly Dictionary<int, Record> _own = [];
+        private readonly Dictionary<int, long> _styleTypes = [];
         private readonly List<string> _unsupported = [];
 
         public FamilyRecords? Read(IReadOnlyList<FamilyElementFacts> facts)
@@ -155,7 +159,7 @@ internal static class FamilyRelationReader
             {
                 if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current)
                     && current != partition) return;
-                if (record.Block != 0 || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue)
+                if (record.Block != block || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue)
                     return;
                 if ((long)record.Owner == ownerId) { familyBody ??= record.Body.ToArray(); return; }
                 if (Key((long)record.Owner) is not int key || !elements.ContainsKey(key)) return;
@@ -167,6 +171,9 @@ internal static class FamilyRelationReader
             {
                 int cls = BinaryPrimitives.ReadUInt16LittleEndian(body);
                 var walk = walker.Run(body, 0, body.Length, cls);
+                if (walk.Exact && walker.Class(cls)?.Name == "DimensionStyle"
+                    && walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key == "DimensionStyle.m_dimensionStyleType") is { Key: not null } type)
+                    _styleTypes[key] = type.Integer;
                 var family = walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key.EndsWith("Element.m_famId", StringComparison.Ordinal));
                 // The record of another family: the content of a nested one.
                 if (family.Key != null && family.Integer != ownerId) continue;
@@ -189,6 +196,8 @@ internal static class FamilyRelationReader
             var constraints = new List<FamilySketchConstraint>();
             var planes = new List<FamilyPlaneRecord>();
             var dimensions = new List<FamilyDimensionRecord>();
+            var radials = new List<FamilyRadialDimension>();
+            var angles = new List<FamilyArcEndAngle>();
             var referrers = new HashSet<FamilyReferrer>();
             var associations = new List<FamilyAssociation>();
             foreach (var record in _own.Values)
@@ -199,27 +208,38 @@ internal static class FamilyRelationReader
                     Associations(record, associations);
                     if (record.ClassName == "CurveElem") lines.Add(Line(record, joints));
                     else if (record.ClassName is "LinearDimString" or "Alignment") dimensions.Add(Dimension(record, driven));
+                    else if (record.ClassName == "RadialDim") radials.Add(Radial(record, driven));
                     else if (record.ClassName is "RefPlane" or "Level") planes.Add(Plane(record));
                     else if (TfClassNames.IsSubclassOf(record.ClassName, "HostObj"))
                         planes.Add(new(record.Key, record.ClassName, 0, [], []));
                     else if (TfClassNames.IsSubclassOf(record.ClassName, "Sketch"))
+                    {
                         constraints.AddRange(record.Slots.Select(record.SlotClass)
                             .Where(name => name.Contains("Constr", StringComparison.Ordinal))
                             .Select(name => new FamilySketchConstraint(record.Key, name)));
+                        angles.AddRange(ArcEndAngles(record));
+                    }
                 }
                 catch (Unread unread) { _unsupported.Add(unread.Message); }
             }
 
             var byId = lines.ToDictionary(line => line.Id);
             var extrusions = new List<FamilyExtrusionRecord>();
+            var revolutions = new List<FamilyRevolutionRecord>();
             foreach (var fact in facts.Where(IsRecomputed))
             {
-                try { extrusions.Add(Extrusion(fact.ElementId, byId)); }
+                try
+                {
+                    if (fact.ClassName == "RevolutionElem") revolutions.Add(Revolution(fact.ElementId, lines, joints));
+                    else extrusions.Add(Extrusion(fact.ElementId, byId, lines, joints));
+                }
                 catch (Unread unread) { _unsupported.Add(unread.Message); }
             }
 
             return new(dimensions, lines, joints, constraints, planes, extrusions, [.. referrers], associations,
-                formulas, _unsupported);
+                formulas, _unsupported, radials, angles,
+                _own.Values.Where(record => record.ClassName == "ControlIconElem").Select(record => record.Key).ToHashSet(),
+                revolutions);
         }
 
         private static bool Holds(List<SchemaField>? arguments, int reference) =>
@@ -272,10 +292,10 @@ internal static class FamilyRelationReader
             return (driven, formulas);
         }
 
-        /// <summary>An extrusion whose faces are computed: a solid one the family shows in a 3D view at the Fine detail
-        /// level, in some type or in all.</summary>
+        /// <summary>An extrusion or a revolution whose faces are computed: a solid one the family shows in a 3D view at the
+        /// Fine detail level, in some type or in all.</summary>
         private static bool IsRecomputed(FamilyElementFacts fact) =>
-            fact is { ClassName: "ExtrusionElem", IsForm: true, Cutting: false, ShownInFine: true, CombinationMember: false,
+            fact is { ClassName: "ExtrusionElem" or "RevolutionElem", IsForm: true, Cutting: false, ShownInFine: true, CombinationMember: false,
                 DrawnInViewsOnly: false, CutByOwnStep: false };
 
         // Everything else that is shown, in this type or in another, cannot be computed.
@@ -320,6 +340,14 @@ internal static class FamilyRelationReader
 
         private FamilySketchLine Line(Record record, List<FamilySketchJoint> joints)
         {
+            var line = ReadLine(record, joints);
+            // The line a revolution turns about is marked in the data of its curve.
+            return record.Values.Any(item => item.Name == "RevolutionCurveData.m_axis" && item.Value.Integer != 0)
+                ? line with { IsRevolutionAxis = true } : line;
+        }
+
+        private FamilySketchLine ReadLine(Record record, List<FamilySketchJoint> joints)
+        {
             var membership = record.Values.FirstOrDefault(item => item.Name == "GroupMembership.m_groupId"
                 && record.SlotClass(item.Slot) == "SketchMembership");
             int sketch = membership.Name == null ? 0 : Math.Max(0, Referenced(membership.Value.Integer));
@@ -350,11 +378,48 @@ internal static class FamilyRelationReader
 
             var curve = record.Values.Where(item => item.Name == "CurveDriver.m_pCrv")
                 .Select(item => (int?)record.Target(item.Value)).FirstOrDefault();
-            if (curve is not int slot || record.SlotClass(slot) != "GLine")
-                return new(record.Key, sketch, false, new double[3], new double[3]);
-            var (start, end) = Ends(record, slot);
-            return new(record.Key, sketch, true, start, end);
+            if (curve is not int slot) return new(record.Key, sketch, false, new double[3], new double[3]);
+            switch (record.SlotClass(slot))
+            {
+                case "GLine":
+                    var (start, end) = Ends(record, slot);
+                    return new(record.Key, sketch, true, start, end);
+                case "GArc":
+                    var arc = Arc(record, slot);
+                    return new(record.Key, sketch, false, At(arc, arc.StartAngle), At(arc, arc.EndAngle), arc);
+                default:
+                    return new(record.Key, sketch, false, new double[3], new double[3]);
+            }
         }
+
+        /// <summary>The constraints of a sketch that hold the end of an arc at an angle.</summary>
+        private IEnumerable<FamilyArcEndAngle> ArcEndAngles(Record sketch)
+        {
+            var constraints = sketch.Slots.Where(i => sketch.SlotClass(i) == "VarSketchArcEndAngleConstrObj").ToList();
+            if (constraints.Count == 0) yield break;
+            // A constraint names its curve by an index that counts the curves of the sketch and four more objects ahead of
+            // them (measured on sketches of up to 20 curves, none with points); the curve it names must be an arc.
+            int[] curves = sketch.Pointers("VarSketch.m_elemRecs", -1);
+            if (sketch.Integer("VarSketch.m_pointRecs#", -1) != 0) throw new Unread($"points of sketch {sketch.Key}");
+            foreach (int slot in constraints)
+            {
+                if (sketch.Integer("VarSketchConstrObj.m_constrElems#", slot) != 1) throw new Unread($"arc end angle of sketch {sketch.Key}");
+                long index = sketch.Integer("VarSketchConstrObj.m_constrElems@0", slot) - curves.Length - 4;
+                if (index < 0 || index >= curves.Length || sketch.SlotClass(curves[index]) != "VarSketchArcObj")
+                    throw new Unread($"arc end angle of sketch {sketch.Key}");
+                yield return new(sketch.Key, Referenced(sketch.Integer("VarSketchObj.m_objId", curves[index])),
+                    (int)sketch.Integer("VarSketchArcEndAngleConstrObj.m_end", slot));
+            }
+        }
+
+        private static FamilyArc Arc(Record record, int slot) => new(record.Vector("GArc.m_center", slot),
+            record.Vector("GArc.m_xVec", slot), record.Vector("GArc.m_yVec", slot), record.Real("GArc.m_radius", slot),
+            record.Real("GCurve.m_endParams@0", slot), record.Real("GCurve.m_endParams@1", slot));
+
+        private static double[] At(FamilyArc arc, double angle) => [.. Enumerable.Range(0, 3).Select(i =>
+            arc.Center[i] + arc.Radius * (Math.Cos(angle) * arc.XAxis[i] + Math.Sin(angle) * arc.YAxis[i]))];
+
+        private static (double[] Start, double[] End) ArcEnds(FamilyArc arc) => (At(arc, arc.StartAngle), At(arc, arc.EndAngle));
 
         private static (double[] Start, double[] End) Ends(Record record, int slot)
         {
@@ -364,9 +429,10 @@ internal static class FamilyRelationReader
             return (At(record.Real("GCurve.m_endParams@0", slot)), At(record.Real("GCurve.m_endParams@1", slot)));
         }
 
-        private FamilyDimensionRecord Dimension(Record record, Dictionary<int, HashSet<int>> driven)
+        /// <summary>The segments of a dimension (label, flags and value of each) and what its witness lines refer to.</summary>
+        private (List<(long? Parameter, long? Flags, double? Value)> Held, List<FamilyReference> References) Segments(
+            Record record)
         {
-            bool alignment = record.ClassName == "Alignment";
             long count = record.Integer("Dimension.m_ArrSegInfo#");
             var segments = new List<(long? Parameter, long? Flags, double? Value)>();
             var references = new List<FamilyReference>();
@@ -380,7 +446,7 @@ internal static class FamilyRelationReader
                     segments[last] = segments[last] with { Flags = segments[last].Flags ?? value.Integer };
                 else if (name == "DimSegValue.m_value" && last >= 0)
                     segments[last] = segments[last] with { Value = segments[last].Value ?? value.Real };
-                else if (name == "WitnessRefInfo.m_pWitnessRef")
+                else if (name is "WitnessRefInfo.m_pWitnessRef" or "ArcWitnessRefInfo.m_pWitnessRef")
                 {
                     int witness = record.Target(value);
                     references.Add(new(Referenced(record.Integer("GeomRef.m_elemId", witness)),
@@ -392,6 +458,24 @@ internal static class FamilyRelationReader
             var held = segments.Take((int)count).ToList();
             if (held.Any(s => s.Parameter == null || s.Flags == null || s.Value == null))
                 throw new Unread($"segments of dimension {record.Key}");
+            return (held, references);
+        }
+
+        /// <summary>A radius or diameter dimension: one segment and the arc it measures.</summary>
+        private FamilyRadialDimension Radial(Record record, Dictionary<int, HashSet<int>> driven)
+        {
+            var (held, references) = Segments(record);
+            if (held.Count != 1 || references.Count != 1) throw new Unread($"segments of dimension {record.Key}");
+            int style = Referenced(record.Integer("Dimension.m_styleSymbolId"));
+            return new(record.Key, references[0], ParameterKey(held[0].Parameter!.Value), held[0].Value!.Value,
+                record.Integer("Dimension.m_flags"), held[0].Flags!.Value, driven.GetValueOrDefault(record.Key)?.Contains(0) == true,
+                _styleTypes.GetValueOrDefault(style, -1));
+        }
+
+        private FamilyDimensionRecord Dimension(Record record, Dictionary<int, HashSet<int>> driven)
+        {
+            bool alignment = record.ClassName == "Alignment";
+            var (held, references) = Segments(record);
             var axis = alignment ? record.Vector("Alignment.m_constrDir", -1)
                 : record.Vector("GLine.m_dirVec", record.Pointer("LinearConstraint.m_pDimLine"));
             return new(record.Key, alignment, axis, record.Integer("Dimension.m_flags"),
@@ -419,7 +503,48 @@ internal static class FamilyRelationReader
         private Record Own(int key, string what) =>
             _own.GetValueOrDefault(key) ?? throw new Unread($"{what} {key}");
 
-        private FamilyExtrusionRecord Extrusion(int key, Dictionary<int, FamilySketchLine> lines)
+        /// <summary>A loop that is a circle the sketch holds as one closed arc: the file splits it into two half arcs, the
+        /// one the sketch numbers as the closed arc and one it numbers by no element. Returns the tag and a line of its own
+        /// for each half, or null when the loop is anything else (the circle must be that of the closed arc, and the halves
+        /// must turn a whole turn between them, each leaving where the other stops).</summary>
+        private static List<(int Tag, FamilySketchLine Half)>? SplitCircle(Record record, int[] curves,
+            Dictionary<int, long> numbers, Dictionary<long, int> elementsByNumber, Dictionary<int, FamilySketchLine> lines)
+        {
+            if (curves.Length != 2 || curves.Any(curve => record.SlotClass(curve) != "GArc")) return null;
+            var found = curves.Select(curve =>
+            {
+                int tag = (int)record.Integer("GInfo.m_tag", curve);
+                lines.TryGetValue(numbers.TryGetValue(tag, out long number) && elementsByNumber.TryGetValue(number, out int id)
+                    ? id : 0, out var line);
+                return (Tag: tag, Arc: Arc(record, curve), Line: line);
+            }).ToArray();
+            // Exactly one half is the closed arc of the sketch.
+            if (found.Count(half => half.Line != null) != 1) return null;
+            var circle = found.Single(half => half.Line != null).Line!;
+            if (circle.Arc is not { } whole || Enumerable.Range(0, 3).Any(i => Math.Abs(circle.Start[i] - circle.End[i]) > 1e-6))
+                return null;
+            double[] Normal(FamilyArc arc) =>
+            [
+                arc.XAxis[1] * arc.YAxis[2] - arc.XAxis[2] * arc.YAxis[1], arc.XAxis[2] * arc.YAxis[0] - arc.XAxis[0] * arc.YAxis[2],
+                arc.XAxis[0] * arc.YAxis[1] - arc.XAxis[1] * arc.YAxis[0],
+            ];
+            // A hole is drawn the other way round: its halves may turn the other way from the closed arc (the opposite normal).
+            bool OfCircle(FamilyArc part) => Math.Abs(part.Radius - whole.Radius) <= 1e-6
+                && Enumerable.Range(0, 3).All(i => Math.Abs(part.Center[i] - whole.Center[i]) <= 1e-6)
+                && (Enumerable.Range(0, 3).All(i => Math.Abs(Normal(part)[i] - Normal(whole)[i]) <= 1e-6)
+                    || Enumerable.Range(0, 3).All(i => Math.Abs(Normal(part)[i] + Normal(whole)[i]) <= 1e-6));
+            bool Meets(double[] a, double[] b) => Enumerable.Range(0, 3).All(i => Math.Abs(a[i] - b[i]) <= 1e-6);
+            var (first, second) = (ArcEnds(found[0].Arc), ArcEnds(found[1].Arc));
+            if (!found.All(half => OfCircle(half.Arc))
+                || Math.Abs(found.Sum(half => Math.Abs(half.Arc.EndAngle - half.Arc.StartAngle)) - 2 * Math.PI) > 1e-6
+                || !Meets(first.End, second.Start) || !Meets(second.End, first.Start))
+                return null;
+            return [.. found.Select((half, index) => (half.Tag, new FamilySketchLine(-(circle.Id * 2 + index) - 1, circle.SketchId,
+                false, ArcEnds(half.Arc).Start, ArcEnds(half.Arc).End, half.Arc, circle.Id)))];
+        }
+
+        private FamilyExtrusionRecord Extrusion(int key, Dictionary<int, FamilySketchLine> lines, List<FamilySketchLine> all,
+            List<FamilySketchJoint> joints)
         {
             var record = Own(key, "extrusion");
             if (record.Slots.Where(i => record.Find("ExtrusionHelper.m_sketchId", i) != null).ToArray() is not [var helper])
@@ -448,15 +573,33 @@ internal static class FamilyRelationReader
             foreach (int loop in record.Pointers("ElementExtrusionHelper.m_pCurveLoops", helper))
             {
                 var tags = new List<int>();
-                foreach (int curve in record.Pointers("CurveLoop.m_curves", loop))
+                var curves = record.Pointers("CurveLoop.m_curves", loop);
+                if (SplitCircle(record, curves, numbers, elementsByNumber, lines) is { } split)
+                {
+                    foreach (var (tag, half) in split)
+                    {
+                        tags.Add(tag);
+                        profile.Add(tag, new(half.Id, false));
+                        lines.Add(half.Id, half);
+                        all.Add(half);
+                    }
+                    // The halves meet at both ends of the circle.
+                    joints.Add(new(split[0].Half.Id, 1, split[1].Half.Id, 0));
+                    joints.Add(new(split[1].Half.Id, 1, split[0].Half.Id, 0));
+                    loops.Add(tags);
+                    continue;
+                }
+                foreach (int curve in curves)
                 {
                     int tag = (int)record.Integer("GInfo.m_tag", curve);
                     tags.Add(tag);
                     if (!numbers.TryGetValue(tag, out long number) || !elementsByNumber.TryGetValue(number, out int lineId)
                         || !lines.TryGetValue(lineId, out var line)) continue;
-                    // A curve that is not straight is refused by what builds the model; its direction does not matter.
+                    // A curve that is neither a straight line nor an arc is refused by what builds the model.
                     bool reversed = line.IsStraight && record.SlotClass(curve) == "GLine"
-                        && Reversed(Ends(record, curve), line, normal, key);
+                        && Reversed(Ends(record, curve), line, normal, key)
+                        || line.Arc != null && record.SlotClass(curve) == "GArc"
+                        && Reversed(ArcEnds(Arc(record, curve)), line, normal, key);
                     if (!profile.TryAdd(tag, new(lineId, reversed))) throw new Unread($"profile of {key}");
                 }
                 loops.Add(tags);
@@ -464,7 +607,80 @@ internal static class FamilyRelationReader
 
             var host = Host(sketch);
             return new(key, sketch.Key, start, end, origin, normal, host, loops, profile, faces, edges,
-                Materials(elements[key]));
+                Materials(elements[key]), Facets(elements[key]));
+        }
+
+        /// <summary>A revolution: its sketch, the angles of its sweep, the loops of straight lines that are its profile (each
+        /// closed by the joins of the lines, run from a line's start or its end as the chain goes) and the line it turns
+        /// about.</summary>
+        private FamilyRevolutionRecord Revolution(int key, List<FamilySketchLine> all, List<FamilySketchJoint> joints)
+        {
+            var record = Own(key, "revolution");
+            var sketch = Own(Referenced(record.Integer("RevolutionElem.m_sketchId")), "sketch of revolution " + key);
+            if (!TfClassNames.IsSubclassOf(sketch.ClassName, "Sketch")) throw new Unread($"sketch of {key}");
+            var (origin, normal) = Surface(sketch, sketch.Pointer("Sketch.m_pPlane"));
+
+            var angles = new Dictionary<long, double>();
+            double? value = null;
+            foreach (var (name, item) in record.In(record.Pointer("Element.m_pParamValueSetDouble")))
+            {
+                if (name == "ParamValueDouble.m_value") value = item.Real;
+                else if (name == "ParamValueDouble.m_paramId" && value is double angle)
+                    (angles[item.Integer], value) = (angle, null);
+            }
+            if (!angles.TryGetValue((long)BuiltIns.BuiltInParameter.REVOLUTION_START_ANGLE, out double start)
+                || !angles.TryGetValue((long)BuiltIns.BuiltInParameter.REVOLUTION_END_ANGLE, out double end))
+                throw new Unread($"start and end angles of {key}");
+
+            var lines = all.Where(line => line.SketchId == sketch.Key).ToList();
+            if (lines.Where(line => line.IsRevolutionAxis).ToArray() is not [{ IsStraight: true } axis])
+                throw new Unread($"axis of {key}");
+            var profile = lines.Where(line => !line.IsRevolutionAxis).OrderBy(line => line.Id).ToList();
+            if (profile.Any(line => !line.IsStraight)) throw new Unread($"curve of revolution {key}");
+
+            // The curve that follows each end of a profile line, from the joins; a join is listed from one curve or both.
+            var follows = new Dictionary<(int Line, int End), (int Line, int End)>();
+            var ids = profile.Select(line => line.Id).ToHashSet();
+            foreach (var joint in joints.Where(j => j.OtherEnd is 0 or 1 && ids.Contains(j.LineId) && ids.Contains(j.OtherLineId)))
+            {
+                var (from, to) = ((joint.LineId, joint.End), (joint.OtherLineId, joint.OtherEnd));
+                if (follows.TryGetValue(from, out var known) && known != to) throw new Unread($"profile of {key}");
+                follows[from] = to;
+            }
+
+            var used = new HashSet<int>();
+            var loops = new List<IReadOnlyList<FamilyProfileCurve>>();
+            foreach (var first in profile.Where(line => !used.Contains(line.Id)).ToList())
+            {
+                if (used.Contains(first.Id)) continue;
+                var loop = new List<FamilyProfileCurve>();
+                var (current, entered) = (first.Id, 0);
+                while (true)
+                {
+                    if (!used.Add(current)) throw new Unread($"profile of {key}");
+                    loop.Add(new(current, entered == 1));
+                    if (!follows.TryGetValue((current, 1 - entered), out var next)) throw new Unread($"profile of {key}");
+                    if (next.Line == first.Id)
+                    {
+                        if (next.End != 0) throw new Unread($"profile of {key}");
+                        break;
+                    }
+                    (current, entered) = next;
+                }
+                loops.Add(loop);
+            }
+            if (loops.Count == 0) throw new Unread($"profile of {key}");
+            return new(key, sketch.Key, start, end, origin, normal, Host(sketch), loops, axis.Id);
+        }
+
+        /// <summary>How many faces the file stores for each face tag: a curved side is a row of flat faces. The faces counted
+        /// are those the saved state is compared with, which leave out the faces of untaken geometry nodes.</summary>
+        private static Dictionary<int, int> Facets(Element element)
+        {
+            var faces = FamilyRecordReader.Body(element)?.Faces ?? [];
+            bool dropUntaken = faces.Any(face => face.GeometryNode > 0);
+            return faces.Where(face => face.GInfoFlags != null && (!dropUntaken || face.GeometryNode >= 0))
+                .GroupBy(face => face.GInfoTag).ToDictionary(group => group.Key, group => group.Count());
         }
 
         private static (Dictionary<int, int[]> Faces, Dictionary<int, int[]> Edges) History(Record record)

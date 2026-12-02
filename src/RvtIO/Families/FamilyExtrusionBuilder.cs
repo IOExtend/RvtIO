@@ -6,13 +6,14 @@ namespace RvtIO.Families;
 /// <see cref="FamilyContourChecks"/>.</summary>
 internal static class FamilyExtrusionBuilder
 {
-    /// <summary>A side face per segment and, for every loop that is not a hole, a face at each end with its holes. A loop
+    /// <summary>A side face per segment (per flat piece of an arc) and, for every loop that is not a hole, a face at each end with its holes. A loop
     /// inside an odd number of others is a hole. Normals point out of the solid; <paramref name="material"/> gives the
     /// material of each face.</summary>
     public static List<GeoFace> Faces(FamilyExtrusion extrusion, IReadOnlyList<double> positions,
         Func<FamilyFaceKey, int> material)
     {
-        var loops = FamilyContourChecks.Profiles(extrusion, positions);
+        var outlines = FamilyContourChecks.Outlines(extrusion, positions);
+        var loops = outlines.Select(outline => outline.Points).ToList();
         var inside = FamilyContourChecks.Nesting(loops);
         var depth = Enumerable.Range(0, loops.Count)
             .Select(loop => Enumerable.Range(0, loops.Count).Count(other => inside[other, loop])).ToArray();
@@ -45,13 +46,19 @@ internal static class FamilyExtrusionBuilder
             if (depth[loop] % 2 != 0) continue;
             var holes = Enumerable.Range(0, loops.Count)
                 .Where(hole => inside[loop, hole] && depth[hole] == depth[loop] + 1).ToList();
+            // The file stores the caps of a loop of arcs alone, a circle, facing inward (every one of the 17 such extrusions of
+            // the corpus, whichever way the circle is drawn), and the caps of the other loops facing outward. A loop of arcs
+            // with a hole, or a loop of arcs and lines, is not measured: it takes the outward way, and a family whose
+            // stored caps differ is refused by the saved-state check.
+            bool circle = holes.Count == 0 && extrusion.Arcs?[loop].All(arc => arc != null) == true;
             foreach (var (kind, along, way) in new[]
                 { (FamilyFaceKind.StartCap, start, -1), (FamilyFaceKind.EndCap, end, 1) })
             {
+                int facing = circle ? -way : way;
                 var normal = new double[3];
-                normal[extrusion.Axis] = way;
-                var cap = Face(Ring(loop, along, way), normal, new(kind, loop));
-                if (holes.Count > 0) cap.InnerVertices = holes.Select(hole => Ring(hole, along, -way)).ToList();
+                normal[extrusion.Axis] = facing;
+                var cap = Face(Ring(loop, along, facing), normal, new(kind, loop));
+                if (holes.Count > 0) cap.InnerVertices = holes.Select(hole => Ring(hole, along, -facing)).ToList();
                 faces.Add(cap);
             }
         }
@@ -68,7 +75,8 @@ internal static class FamilyExtrusionBuilder
                 normal[(extrusion.Axis + 2) % 3] = outward * (a.U - b.U) / length;
                 List<double[]> quad = [Point(a, start), Point(b, start), Point(b, end), Point(a, end)];
                 if (outward < 0) quad.Reverse();
-                faces.Add(Face(quad, normal, new(FamilyFaceKind.Side, loop, i)));
+                // A curved segment is a row of flat faces, which all go by the segment.
+                faces.Add(Face(quad, normal, new(FamilyFaceKind.Side, loop, outlines[loop].Segments[i])));
             }
         }
         return faces;

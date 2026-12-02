@@ -48,10 +48,26 @@ internal static class FamilySavedState
             {
                 int found = left.FindIndex(candidate => Same(face, candidate));
                 if (found < 0) return Mismatch($"element {extrusion.ElementId}");
-                matched.Add((extrusion.ElementId, key), left[found]);
+                // The flat faces of one curved side share a key: each is compared for its material above, and the first gives
+                // the style the faces computed for the key take.
+                matched.TryAdd((extrusion.ElementId, key), left[found]);
                 left.RemoveAt(found);
             }
             if (left.Count > 0) return Mismatch($"element {extrusion.ElementId}");
+        }
+        foreach (var revolution in model.Revolutions)
+        {
+            // A parameter that gives the material gives it to every face; its value in the saved type must be a value it has.
+            int? finish = null;
+            if (revolution.MaterialParameterId is long parameter)
+            {
+                if (!values.TryGetValue(parameter, out double chosen)) return Mismatch($"element {revolution.ElementId}");
+                finish = (int)chosen;
+            }
+            if (!stored.TryGetValue(revolution.ElementId, out var faces)
+                || FamilyRevolutionBuilder.Match(revolution, positions, faces, finish) is not { } surfaces)
+                return Mismatch($"element {revolution.ElementId}");
+            foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }
         return (matched, null);
     }

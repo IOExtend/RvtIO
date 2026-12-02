@@ -222,33 +222,46 @@ public static class ElementMeshes
         var model = prepared.Model!;
         var values = ValuesOf(types.Types[typeIndex]);
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
-        foreach (var extrusion in model.Extrusions)
-            if (extrusion.VisibilityParameterId is long visibility && !values.ContainsKey(visibility))
-                return Refused("underdetermined", visibility);
-        var shown = model with { Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion, values))] };
-        foreach (var extrusion in shown.Extrusions)
-            if (extrusion.MaterialParameterId is long finish && !values.ContainsKey(finish))
-                return Refused("underdetermined", finish);
+        foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
+            .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId)).OfType<long>())
+            if (!values.ContainsKey(visibility)) return Refused("underdetermined", visibility);
+        var shown = model with
+        {
+            Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion.VisibilityParameterId, values))],
+            Revolutions = [.. model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values))],
+        };
+        foreach (long finish in shown.Extrusions.Select(extrusion => extrusion.MaterialParameterId)
+            .Concat(shown.Revolutions.Select(revolution => revolution.MaterialParameterId)).OfType<long>())
+            if (!values.ContainsKey(finish)) return Refused("underdetermined", finish);
         var solution = FamilySolver.Solve(shown, values);
         if (solution.Positions is not { } positions) return new(null, solution.Refusal);
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);
 
         var material = MaterialIn(values);
         var built = shown.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
+        var turned = shown.Revolutions.ToDictionary(revolution => revolution.ElementId);
         var elements = new List<ElementMesh>();
         foreach (int id in prepared.Elements)
         {
-            if (!built.TryGetValue(id, out var extrusion))
+            if (!built.TryGetValue(id, out var extrusion) && !turned.ContainsKey(id))
             {
                 elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                 continue;
             }
             var keys = new List<FamilyFaceKey>();
-            var faces = FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
-            {
-                keys.Add(key);
-                return material(extrusion, key);
-            });
+            var faces = extrusion != null
+                ? FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
+                {
+                    keys.Add(key);
+                    return material(extrusion, key);
+                })
+                : FamilyRevolutionBuilder.Faces(turned[id], positions, key =>
+                {
+                    keys.Add(key);
+                    return turned[id].MaterialParameterId is long finish ? values.TryGetValue(finish, out double chosen) ? (int)chosen : 0
+                        // No material is stored as nothing or as an id that is not one.
+                        : prepared.Faces!.TryGetValue((id, key), out var own) ? Math.Max(own.RenderStyleId ?? 0, 0) : 0;
+                });
             foreach (var (face, key) in faces.Zip(keys))
             {
                 if (!prepared.Faces!.TryGetValue((id, key), out var stored)) return Refused("degenerate-geometry", id);
@@ -276,8 +289,10 @@ public static class ElementMeshes
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
-        if (!listed.Select(item => item.Element.Id).Order().SequenceEqual(model.Extrusions.Select(e => e.ElementId).Order())
-            || model.Extrusions.Any(extrusion => IsShown(extrusion, saved) == hidden.Contains(extrusion.ElementId)))
+        if (!listed.Select(item => item.Element.Id).Order()
+                .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId)).Order())
+            || model.Extrusions.Any(extrusion => IsShown(extrusion.VisibilityParameterId, saved) == hidden.Contains(extrusion.ElementId))
+            || model.Revolutions.Any(revolution => IsShown(revolution.VisibilityParameterId, saved) == hidden.Contains(revolution.ElementId)))
             return No("saved-state-mismatch", "the forms of the saved type");
 
         var storedFaces = new Dictionary<int, IReadOnlyList<GeoFace>>();
@@ -307,8 +322,8 @@ public static class ElementMeshes
         return values;
     }
 
-    private static bool IsShown(FamilyExtrusion extrusion, IReadOnlyDictionary<long, double> values) =>
-        extrusion.VisibilityParameterId is not long parameter || values.TryGetValue(parameter, out double value) && value != 0;
+    private static bool IsShown(long? visibilityParameterId, IReadOnlyDictionary<long, double> values) =>
+        visibilityParameterId is not long parameter || values.TryGetValue(parameter, out double value) && value != 0;
 
     /// <summary>The material of each face in a type: that of the parameter that gives it, else the stored one.</summary>
     private static Func<FamilyExtrusion, FamilyFaceKey, int> MaterialIn(IReadOnlyDictionary<long, double> values) =>

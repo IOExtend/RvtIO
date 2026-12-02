@@ -22,15 +22,40 @@ internal enum FamilyFaceKind { StartCap, EndCap, Side }
 internal readonly record struct FamilyFaceKey(FamilyFaceKind Kind, int Loop = -1, int Segment = -1);
 
 /// <summary>
+/// The segment of a profile loop from its corner to the next one when it is an arc about the point (<c>CenterU</c>,
+/// <c>CenterV</c>) of the radius <c>Radius</c>, in the two axes that follow the axis of the extrusion. Its ends lie on the
+/// axes through the centre: it starts in the direction <c>StartQuarter</c> (0, 1, 2, 3 for U, V, -U, -V) and turns
+/// <c>Quarters</c> (1 to 3) quarter turns the way <c>Way</c> says, 1 counter-clockwise seen from the end of the axis and -1
+/// clockwise. A face of its side, like the outline of an end, is made of <c>Facets</c> equal turns.
+/// </summary>
+internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int Radius, int Way, int StartQuarter, int Quarters,
+    int Facets);
+
+/// <summary>
 /// An extrusion of closed loops along <c>Axis</c> (0, 1 or 2 for X, Y or Z), from the variable <c>Start</c> to the
-/// variable <c>End</c>.
+/// variable <c>End</c>. <c>Arcs[loop][i]</c> is set when the segment of that loop that starts at its corner i is an arc;
+/// without arcs it is null.
 /// </summary>
 internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Start,
-    int End, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId, long? VisibilityParameterId);
+    int End, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId, long? VisibilityParameterId,
+    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
+
+/// <summary>
+/// A whole turn of closed loops of straight lines about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that lies in the
+/// plane of the sketch, whose normal runs along <c>Normal</c>. <c>AxisPosition</c> is the coordinate of the axis along the
+/// third axis and <c>PlanePosition</c> that of the plane along <c>Normal</c>, which is the coordinate along it of every
+/// corner. <c>Materials</c> is keyed by the line of a loop (<see cref="FamilyFaceKind.Side"/>, loop, curve).
+/// </summary>
+internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Normal,
+    int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
+    long? VisibilityParameterId);
 
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
-    IReadOnlyList<FamilyExtrusion> Extrusions);
+    IReadOnlyList<FamilyExtrusion> Extrusions)
+{
+    public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
+}
 
 /// <summary>The value of every variable for one type, or why there is none.</summary>
 internal sealed record FamilySolution(double[]? Positions, RvtFamilyRefusal? Refusal);

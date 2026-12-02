@@ -229,7 +229,8 @@ public class FamilyModelBuilderTests
             .Add(new FamilyReferrer(60, "DBViewPlan", "PlanViewRange2.PlanViewRange2.m_levelIds", 7))
             .Add(new FamilyReferrer(61, "ConnectorElem", "GeomOnPlaneRef.GeomRef.m_elemId", SyntheticFamily.Extrusion))
             .Add(new FamilyReferrer(62, "FamilyInstance", "Element.m_assocLevelId", 7))
-            .Add(new FamilyReferrer(63, "RadialDim", "ArcRef.GeomRef.m_elemId", 999)));
+            .Add(new FamilyReferrer(63, "RadialDim", "ArcRef.GeomRef.m_elemId", 999))
+            .Add(new FamilyReferrer(64, "FilledRegion", "SketchedRegion.m_sketchId", 40)));
 
     // A line that follows a form edge is placed by that edge, which nothing here models.
     [Fact]

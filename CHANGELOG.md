@@ -16,9 +16,22 @@ API between minor releases.
 - `RvtDocument.FamilyTypes` reads the types of a family file and their parameter values from its records, and
   `RvtSceneResult.FamilyTypes` lists them with value texts. The scene still holds the saved type only.
 - `ElementMeshes.ComputeFamilyType` computes the shape of a family file in another of its types from the relations of the
-  family, and `RvtSceneResult.FamilyTypes` gives each computed type its instances. Families of extrusions with straight
-  sides along the family axes are computed, and only when the computed saved type is what the file stores; any other type
-  says why it is not computed, and no approximate shape is given.
+  family, and `RvtSceneResult.FamilyTypes` gives each computed type its instances. Families of extrusions whose sides are
+  straight lines along the family axes, or arcs and circles whose centre and radius the dimensions fix, are computed, and only
+  when the computed saved type is what the file stores; any other type says why it is not computed, and no approximate shape
+  is given. A circle takes the faces the file stores for it: the caps of a loop of arcs alone face inward, as the file keeps
+  them, and a circle the file tessellates otherwise than evenly is refused as `saved-state-mismatch`. The circle of a hole
+  is read whichever way round the file draws its halves.
+- A revolution of a whole turn about a line of its sketch along an axis of the sketch plane, whose profile is closed loops of
+  straight lines (a cylinder, a ring, a cone, a stepped body, a slanted side) is computed like an extrusion: the surface of each
+  line is cut into 18 facets, a line on the axis makes no face, a loop inside an odd number of loops is a hole, and a profile that
+  crosses the axis or itself, or loops that meet, are refused as `degenerate-geometry`. For the saved type the file's own faces of a
+  revolution are accepted when every corner of each lies on one surface of the revolution, every surface has faces that reach both
+  its circles, and the faces of a surface share a material (the one its parameter gives), because the file cuts round surfaces as
+  it likes; the way a stored face faces is not compared, since the file stores half of the side of a cone facing into the solid.
+- `RvtReaderOptions.FineCircularEdges` and `RvtSceneOptions.FineCircularEdges` (off by default). A circle where a cylinder meets a
+  plane is sampled by default as Revit's low detail level samples it, a polygon of about eight sides for a pipe; with the option the
+  faces take the finer points the file stores, so the circle looks round. The faces of other surfaces do not change.
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
   `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see
@@ -172,6 +185,9 @@ API between minor releases.
 
 ### Fixed
 
+- A cylinder or a surface of revolution with no trim edge, or a trimmed one with a single row of samples, takes no more
+  grid cells than a trimmed face may (20000; 1024 at the coarse level), and the angular samples of a surface of a huge
+  radius are bounded. A damaged file could otherwise ask for tens of gigabytes.
 - A face of a surface of revolution that is bounded only by its meridians and meets the axis at both ends, such as half
   a sphere, is no longer drawn flat: its triangles now follow the angle between the meridians.
 - IFC export with Revit parameters grouped (`--ifc-revit-parameter-groups`) no longer writes several properties of one

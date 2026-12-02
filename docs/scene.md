@@ -44,6 +44,10 @@ The final reader update, `complete`, marks the end of the file read. Mesh extrac
 
 Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. The native RVT-to-NWC tool enables this option.
 
+Set `RvtSceneOptions.FineCircularEdges` to draw the circular edges of cylinders with the points the file stores. By default a circle
+is sampled as Revit's low detail level samples it, about eight points for a pipe of the size of a hand, so the scene equals what the IFC
+export builds; with the option the circle looks round and more triangles are built. A viewer of one family file sets it.
+
 `RvtSceneResult` holds the `Document`, the `Diagnostics` and counts: elements, elements with geometry, elements by
 coverage, geometries, instances and symbol placements. For a family file it also holds `FamilyTypes` (see
 [Families](#families)).
@@ -105,10 +109,14 @@ A type that is not the saved one is computed from the relations of the family (`
 why it has none. A form a type hides has no instances in it. The geometries and materials of the list are those the scene
 does not hold; their ids follow those of the scene.
 
-A family is computed only when it is made of extrusions whose profiles are straight sides along the axes of the family,
-placed by reference planes, dimensions, alignments and joined sketch lines the reader recognizes, with no cuts, no visible
-nested family and no formula on a parameter that moves the shape, and only when what is computed for the saved type is what
-the file stores for it. The code of a refusal says what stands in the way:
+A family is computed only when it is made of extrusions whose profiles are straight sides along the axes of the family and
+arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
+and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
+its plane (each surface is cut into 18 facets; a revolution of an arc, a part of a turn or a combination of forms is not computed),
+placed by reference planes, dimensions, radius and diameter dimensions, alignments and joined sketch lines the reader
+recognizes, with no cuts, no visible nested family and no formula on a parameter that moves the shape, and only when what
+is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family
+is not a relation; a dimension to it that no parameter labels is ignored. The code of a refusal says what stands in the way:
 
 | Code | The type |
 |---|---|

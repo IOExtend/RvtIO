@@ -237,10 +237,10 @@ internal static partial class ElementBuilder
                 is not { ExactMappedInstances: null, Instances: null, Vertices: null, Edges: null, Faces.Count: > 0 } geometry)
                 return false;
             geometry.LeaveGeometryToDemand(FactsOf(geometry, geometry.Faces, measureShell: false),
-                GeometryOf(bytes, size, state.ShareEqualVertices, state.SeparateFacesWithDistinctOpenings, chosen.Rebuilt));
+                GeometryOf(bytes, size, state.ShareEqualVertices, state.FineCircularEdges, state.SeparateFacesWithDistinctOpenings, chosen.Rebuilt));
             chosen.Prebuilt[owner] = (geometry, block);
         }
-        block.LeaveFacesToDemand(summary, BlockOf(bytes, size, state.ShareEqualVertices, chosen.BlocksDecodedAgain));
+        block.LeaveFacesToDemand(summary, BlockOf(bytes, size, state.ShareEqualVertices, state.FineCircularEdges, chosen.BlocksDecodedAgain));
         Interlocked.Increment(ref chosen.BlocksLeft.Value);
         return true;
     }
@@ -276,10 +276,11 @@ internal static partial class ElementBuilder
     }
 
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
-    private static Func<GRepData?> BlockOf(byte[] bytes, uint size, bool shareEqualVertices, System.Runtime.CompilerServices.StrongBox<int> decodedAgain) => () =>
+    private static Func<GRepData?> BlockOf(byte[] bytes, uint size, bool shareEqualVertices, bool fineCircularEdges,
+        System.Runtime.CompilerServices.StrongBox<int> decodedAgain) => () =>
     {
         Interlocked.Increment(ref decodedAgain.Value);
-        return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices);
+        return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices, fineCircularEdges: fineCircularEdges);
     };
 
     /// <summary>What a reader on the way to a scene asks of faces that are not there (see GeometryData.FaceFacts).</summary>
@@ -318,17 +319,18 @@ internal static partial class ElementBuilder
             return;
         // The shell of a block of hundreds of thousands of faces is long to measure and nothing on the way to a scene asks for it.
         geometry.LeaveGeometryToDemand(FactsOf(geometry, faces, measureShell: false),
-            GeometryOf(block.Bytes, block.Size, state.ShareEqualVertices, state.SeparateFacesWithDistinctOpenings, undrawn.Rebuilt));
+            GeometryOf(block.Bytes, block.Size, state.ShareEqualVertices, state.FineCircularEdges, state.SeparateFacesWithDistinctOpenings, undrawn.Rebuilt));
         Interlocked.Increment(ref undrawn.Left.Value);
         Interlocked.Add(ref undrawn.LeftFaces.Value, faces.Count);
     }
 
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
-    private static Func<GeometryData?> GeometryOf(byte[] bytes, uint size, bool shareEqualVertices, bool separateFacesWithDistinctOpenings,
+    private static Func<GeometryData?> GeometryOf(byte[] bytes, uint size, bool shareEqualVertices, bool fineCircularEdges,
+        bool separateFacesWithDistinctOpenings,
         System.Runtime.CompilerServices.StrongBox<int> rebuilt) => () =>
     {
         Interlocked.Increment(ref rebuilt.Value);
-        return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices) is { } block
+        return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices, fineCircularEdges: fineCircularEdges) is { } block
             ? BuildGeometryData(block, separateFacesWithDistinctOpenings) : null;
     };
 

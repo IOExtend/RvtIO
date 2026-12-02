@@ -57,7 +57,9 @@ internal static class FamilySolver
         bool Determined(int variable) =>
             model.Variables[variable].Anchored || pivots.TryGetValue(variable, out var row) && row.Coefficients.Count == 1;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
-            .Select(extrusion => (long)extrusion.ElementId).ToList();
+            .Select(extrusion => (long)extrusion.ElementId)
+            .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
+            .ToList();
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
@@ -80,8 +82,27 @@ internal static class FamilySolver
                 if (extrusion.Axis != 1) yield return vertex.Y;
                 if (extrusion.Axis != 2) yield return vertex.Z;
             }
+        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+        {
+            yield return arc.CenterU;
+            yield return arc.CenterV;
+            yield return arc.Radius;
+        }
         yield return extrusion.Start;
         yield return extrusion.End;
+    }
+
+    // The corners of a revolution are in its plane, so their coordinates along its normal are the plane's.
+    private static IEnumerable<int> UsedBy(FamilyRevolution revolution)
+    {
+        foreach (var vertex in revolution.Loops.SelectMany(loop => loop))
+        {
+            if (revolution.Normal != 0) yield return vertex.X;
+            if (revolution.Normal != 1) yield return vertex.Y;
+            if (revolution.Normal != 2) yield return vertex.Z;
+        }
+        yield return revolution.PlanePosition;
+        yield return revolution.AxisPosition;
     }
 
     private static FamilySolution Refused(string code, IEnumerable<long> ids) => new(null, new(code,

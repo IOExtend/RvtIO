@@ -101,6 +101,13 @@ public class RvtReaderOptions
     /// of one face in place then moves it in every face that shares it. Off by default.</summary>
     public bool ShareEqualVertices { get; set; }
 
+    /// <summary>The circular edge where a cylinder meets a plane square to its axis is sampled for the faces of a body the way Revit's
+    /// low detail level samples it: about eight points to the circle of a pipe of the size of a hand. The file stores finer points for
+    /// the same edge. With the option the faces take the stored points, so a circle looks round where the default shows a polygon. A
+    /// consumer that shows the geometry asks for it; an export that has to equal the low level leaves it off, which is the default.
+    /// More faces are built, and the faces of the other kinds of surface do not change.</summary>
+    public bool FineCircularEdges { get; set; }
+
     /// <summary>Some elements are never drawn by a mesh extraction: a group template and its members, an element outside an exact
     /// element table (a record found outside it, a definition that is a geometry block alone) and, with
     /// <see cref="ProjectElementsOnly"/>, the content of the document of a loaded family. Nothing on the way to a scene reads

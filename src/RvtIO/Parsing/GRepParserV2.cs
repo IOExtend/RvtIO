@@ -19,6 +19,9 @@ internal static partial class GRepParserV2
     /// </summary>
     private const int CoarseTessellationFaceBudget = 100000;
 
+    /// <summary>The block being decoded keeps the stored points of its circular edges (see <see cref="Parse"/>).</summary>
+    [ThreadStatic] private static bool t_fineCircularEdges;
+
     [ThreadStatic] private static bool t_coarseTessellation;
 
     /// <summary>Faces of the geometry being built that were left out because their trim triangulation ran out of its budget.</summary>
@@ -842,12 +845,20 @@ internal static partial class GRepParserV2
     /// <param name="nativeWallBody">Use native Low edge sampling only after confirming a unique own wall root and GRep.</param>
     /// <param name="shareEqualVertices">Make the equal vertices of the block one array (<see cref="ShareEqualVertices"/>).</param>
     /// <param name="keepSource">Remember on the block where its bytes lie (<see cref="GRepData.Source"/>).</param>
+    /// <param name="fineCircularEdges">Keep the points the file stores on the circular edge of a cylinder and a plane, which the low detail level
+    /// of Revit samples more coarsely (<see cref="RvtReaderOptions.FineCircularEdges"/>).</param>
     public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false, bool requireCompleteWalk = false,
         bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None,
-        bool shareEqualVertices = false, bool keepSource = false)
+        bool shareEqualVertices = false, bool keepSource = false, bool fineCircularEdges = false)
     {
-        var block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
-            measureFills, bodyMeasure);
+        GRepData? block;
+        t_fineCircularEdges = fineCircularEdges;
+        try
+        {
+            block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
+                measureFills, bodyMeasure);
+        }
+        finally { t_fineCircularEdges = false; }
         if (shareEqualVertices && block != null) ShareEqualVertices(block);
         if (keepSource && block != null) block.Source = (d, blockStart, dataSize);
         return block;
@@ -2808,14 +2819,14 @@ internal static partial class GRepParserV2
             if (sharedCylinderEdges.Contains(edge.Handle)
                 && c.DirectSurfaceByFace.TryGetValue(edge.FaceA, out var firstSurface)
                 && c.DirectSurfaceByFace.TryGetValue(edge.FaceB, out var secondSurface))
-                SampleCircularEdge(edge, firstSurface, secondSurface, true);
+                SampleCircularEdge(edge, firstSurface, secondSurface, !t_fineCircularEdges);
         // Every other circular edge between a vertical-axis cylinder and a plane square to it is
         // sampled the same way (the renderer samples each edge of a Brep with the arc sampler); the
         // file stores its own, finer points.
         foreach (var edge in c.Edges)
             if (!arcEdges.Contains(edge.Handle)
                 && handleToSurf.TryGetValue(edge.FaceA, out var anySurfaceA) && handleToSurf.TryGetValue(edge.FaceB, out var anySurfaceB))
-                SampleCircularEdge(edge, anySurfaceA, anySurfaceB, !c.NativeWallBody);
+                SampleCircularEdge(edge, anySurfaceA, anySurfaceB, !c.NativeWallBody && !t_fineCircularEdges);
         foreach (var edge in c.Edges)
             if (sharedCylinderEdges.Contains(edge.Handle) && (edge.Flags & 6) == 6
                 && TryGetEdgePoints(c, edge) is { } shared && shared.Count == edge.Interior.Count + 2)
@@ -4646,7 +4657,23 @@ internal static partial class GRepParserV2
         return kept.ToList();
     }
 
-    private static IEnumerable<List<double[]>> TessellateCylinder(RingGraph ringGraph, SurfaceRec s,
+    /// <summary>
+    /// The sample lists, thinned so that their grid has no more cells than a face may have: every trim vertex is a grid line
+    /// in both directions, so a surface of a huge radius or a densely trimmed one would otherwise reach tens of gigabytes. A
+    /// list of two samples keeps its cell, and the other takes what the limit leaves it.
+    /// </summary>
+    private static (List<double> U, List<double> V) LimitGridCells(List<double> uSamples, List<double> vSamples)
+    {
+        int maxCells = t_coarseTessellation ? 1024 : 20000;
+        long cells = (long)(uSamples.Count - 1) * (vSamples.Count - 1);
+        if (cells <= maxCells) return (uSamples, vSamples);
+        double scale = Math.Sqrt((double)maxCells / cells);
+        int uCells = (int)Math.Min(maxCells, Math.Max(1, (uSamples.Count - 1) * scale));
+        int vCells = (int)Math.Min(maxCells / uCells, Math.Max(1, (vSamples.Count - 1) * scale));
+        return (ThinSamples(uSamples, [], uCells + 1), ThinSamples(vSamples, [], vCells + 1));
+    }
+
+    internal static IEnumerable<List<double[]>> TessellateCylinder(RingGraph ringGraph, SurfaceRec s,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim,
         IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null, bool emitPolygons = true)
@@ -4692,6 +4719,7 @@ internal static partial class GRepParserV2
             foreach (var polygon in trimmed) yield return polygon;
             yield break;
         }
+        (uSamples, vSamples) = LimitGridCells(uSamples, vSamples);
         for (int i = 0; i + 1 < uSamples.Count; i++)
         {
             double ua = uSamples[i], ub = uSamples[i + 1];
@@ -4792,6 +4820,7 @@ internal static partial class GRepParserV2
             foreach (var polygon in trimmed) yield return polygon;
             yield break;
         }
+        (uSamples, vSamples) = LimitGridCells(uSamples, vSamples);
         for (int i = 0; i + 1 < uSamples.Count; i++)
         {
             double ua = uSamples[i], ub = uSamples[i + 1];
@@ -4811,7 +4840,7 @@ internal static partial class GRepParserV2
     /// gap that no trim edge off the axis spans. A face closed through the poles has only edges of no length there, so
     /// without this the angles between its meridians would be one flat strip.
     /// </summary>
-    private static List<double> RefineUncrossedAngles(List<double> samples,
+    internal static List<double> RefineUncrossedAngles(List<double> samples,
         List<(double U1, double V1, double U2, double V2)> edges, ArcRec profile, double radius)
     {
         if (samples.Count < 2) return samples;
@@ -4825,6 +4854,7 @@ internal static partial class GRepParserV2
             if (turning.Any(edge => Math.Min(edge.U1, edge.U2) <= low + eps && Math.Max(edge.U1, edge.U2) >= high - eps))
                 result.Add(high);
             else result.AddRange(RefineAngularSamples([low, high], radius).Skip(1));
+            if (result.Count > MaxRefinedSamples) return samples;
         }
         return result;
     }
@@ -5665,17 +5695,9 @@ internal static partial class GRepParserV2
         Func<double, double, double[]>? evaluate, bool refineV)
     {
         if (edges.Count < 3 || uSamples.Count < 2 || vSamples.Count < 2) return null;
-        // Every trim vertex is a grid line in both directions, so the cell count is the product of
-        // the two line counts: a densely trimmed cylinder of an equipment model reaches hundreds of
-        // thousands of cells and tens of gigabytes for one section.
-        int MaxGridCells = t_coarseTessellation ? 1024 : 20000;
-        long cells = (long)(uSamples.Count - 1) * (vSamples.Count - 1);
-        if (cells > MaxGridCells)
-        {
-            double scale = Math.Sqrt((double)MaxGridCells / cells);
-            uSamples = ThinSamples(uSamples, [], Math.Max(2, (int)((uSamples.Count - 1) * scale) + 1));
-            vSamples = ThinSamples(vSamples, [], Math.Max(2, (int)((vSamples.Count - 1) * scale) + 1));
-        }
+        // A densely trimmed cylinder of an equipment model reaches hundreds of thousands of cells and tens of gigabytes
+        // for one section.
+        (uSamples, vSamples) = LimitGridCells(uSamples, vSamples);
         var rings = ringGraph.OrderUvRings(edges);
         if (rings.Count == 0 || rings.Any(ring => ring.Count < 3)) return null;
 
@@ -5906,6 +5928,9 @@ internal static partial class GRepParserV2
         return value;
     }
 
+    /// <summary>The most samples the angular refinement of one face gives; a face that asks for more keeps its source samples.</summary>
+    internal const int MaxRefinedSamples = 1 << 20;
+
     internal static List<double> RefineAngularSamples(List<double> source, double radius)
     {
         if (source.Count < 2 || !IsFinite(radius) || radius <= 1e-12) return source;
@@ -5916,13 +5941,20 @@ internal static partial class GRepParserV2
         maxStep = Math.Min(maxStep, Math.PI / 2);
         if (!IsFinite(maxStep) || maxStep <= 1e-12) return source;
 
-        static int Segments(double a, double b, double maxStep) =>
-            Math.Max(1, (int)Math.Ceiling(Math.Abs(b - a) / maxStep));
+        // More than a face may have: an angle read from a file can be of any size, even infinite.
+        static int Segments(double a, double b, double maxStep)
+        {
+            double steps = Math.Abs(b - a) / maxStep;
+            return steps > MaxRefinedSamples ? MaxRefinedSamples + 1 : Math.Max(1, (int)Math.Ceiling(steps));
+        }
         // The exact length of the result: the first sample and every segment of every pair.
         long total = 1;
         for (int i = 0; i + 1 < source.Count; i++)
+        {
             total += Segments(source[i], source[i + 1], maxStep);
-        var refined = new List<double>((int)Math.Min(total, Array.MaxLength)) { source[0] };
+            if (total > MaxRefinedSamples) return source;
+        }
+        var refined = new List<double>((int)total) { source[0] };
         for (int i = 0; i + 1 < source.Count; i++)
         {
             double a = source[i], b = source[i + 1];

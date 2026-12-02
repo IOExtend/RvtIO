@@ -260,6 +260,7 @@ public partial class RvtFileReader
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
             PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
             ShareEqualVertices = _options.ShareEqualVertices,
+            FineCircularEdges = _options.FineCircularEdges,
             KeepBlockSources = _options.UndrawnFacesOnDemand,
             // Without the measures at the other detail levels nothing but the placements reads a block again.
             UndrawnFaces = _options.UndrawnFacesOnDemand ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
@@ -3245,7 +3246,8 @@ public partial class RvtFileReader
             foreach (int index in elementJobs)
             {
                 var job = jobs[index];
-                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources);
+                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
+                    fineCircularEdges: state.FineCircularEdges);
                 if (geometry == null)
                 {
                     failed[index] = true;
@@ -3273,7 +3275,8 @@ public partial class RvtFileReader
         GRepData? Decode((byte[] Segment, int Start, uint Size, uint Eid) job)
         {
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
-            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources);
+            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
+                    fineCircularEdges: state.FineCircularEdges);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;

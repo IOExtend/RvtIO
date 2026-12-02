@@ -100,6 +100,7 @@ public static class RvtSceneReader
             // An element that is never drawn and that nothing places whole keeps no faces of its own, and none of the
             // symbols it places.
             UndrawnFacesOnDemand = true,
+            FineCircularEdges = options?.FineCircularEdges ?? false,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
         };

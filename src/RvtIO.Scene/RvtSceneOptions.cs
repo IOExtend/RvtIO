@@ -18,4 +18,10 @@ public sealed class RvtSceneOptions
 
     /// <summary>Includes reference geometry for project grids and levels.</summary>
     public bool IncludeDatumGeometry { get; set; }
+
+    /// <summary>Draws the circular edges of cylinders with the points the file stores, so a circle looks round instead of a polygon
+    /// of about eight sides. It is <see cref="RvtReaderOptions.FineCircularEdges"/> of the read; default false, which keeps the
+    /// scene equal to Revit's low detail level. More faces are built, so a viewer of a single family asks for it and a viewer of a
+    /// large project leaves it off.</summary>
+    public bool FineCircularEdges { get; set; }
 }

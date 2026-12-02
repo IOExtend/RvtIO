@@ -21,18 +21,43 @@ internal static class FamilyContourChecks
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         foreach (var extrusion in model.Extrusions)
             if (!Holds(extrusion, positions, stored)) return Refused(extrusion.ElementId);
+        foreach (var revolution in model.Revolutions)
+            if (!FamilyRevolutionBuilder.Holds(revolution, positions, stored)) return Refused(revolution.ElementId);
         return null;
     }
 
-    /// <summary>The loops of <paramref name="extrusion"/> in the two axes that follow its own, which are right-handed
-    /// with it.</summary>
-    internal static List<(double U, double V)[]> Profiles(FamilyExtrusion extrusion, IReadOnlyList<double> positions)
+    /// <summary>The outlines of the loops of <paramref name="extrusion"/> in the two axes that follow its own, which are
+    /// right-handed with it: the corners, with the points between them where a segment is an arc, which the file stores as a
+    /// row of flat faces. <c>Segments[p]</c> is the segment of the loop whose outline edge starts at point p.</summary>
+    internal static List<((double U, double V)[] Points, int[] Segments)> Outlines(FamilyExtrusion extrusion,
+        IReadOnlyList<double> positions)
     {
         int u = (extrusion.Axis + 1) % 3, v = (extrusion.Axis + 2) % 3;
         static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
-        return extrusion.Loops.Select(loop => loop
-            .Select(vertex => (positions[Component(vertex, u)], positions[Component(vertex, v)])).ToArray()).ToList();
+        return [.. extrusion.Loops.Select((loop, l) =>
+        {
+            var points = new List<(double U, double V)>();
+            var segments = new List<int>();
+            for (int i = 0; i < loop.Count; i++)
+            {
+                points.Add((positions[Component(loop[i], u)], positions[Component(loop[i], v)]));
+                segments.Add(i);
+                if (extrusion.Arcs?[l][i] is not { } arc) continue;
+                for (int facet = 1; facet < arc.Facets; facet++)
+                {
+                    // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
+                    double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / arc.Facets);
+                    points.Add((positions[arc.CenterU] + positions[arc.Radius] * Math.Cos(angle),
+                        positions[arc.CenterV] + positions[arc.Radius] * Math.Sin(angle)));
+                    segments.Add(i);
+                }
+            }
+            return (points.ToArray(), segments.ToArray());
+        })];
     }
+
+    internal static List<(double U, double V)[]> Profiles(FamilyExtrusion extrusion, IReadOnlyList<double> positions) =>
+        [.. Outlines(extrusion, positions).Select(outline => outline.Points)];
 
     /// <summary>[i, j] is true when loop j lies inside loop i; the loops do not meet each other.</summary>
     internal static bool[,] Nesting(IReadOnlyList<(double U, double V)[]> loops)
@@ -48,6 +73,9 @@ internal static class FamilyContourChecks
     {
         double height = positions[extrusion.End] - positions[extrusion.Start];
         if (!(height > Tolerance && double.IsFinite(height))) return false;
+        // A radius that is not above zero is no arc.
+        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+            if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
         var loops = Profiles(extrusion, positions);
         var saved = Profiles(extrusion, stored);
 
@@ -93,7 +121,7 @@ internal static class FamilyContourChecks
         (b.U - a.U) * (point.V - a.V) - (b.V - a.V) * (point.U - a.U);
 
     // From a point to the segment a-b, which has a length.
-    private static double Distance((double U, double V) point, (double U, double V) a, (double U, double V) b)
+    internal static double Distance((double U, double V) point, (double U, double V) a, (double U, double V) b)
     {
         var (du, dv) = (b.U - a.U, b.V - a.V);
         double along = Math.Clamp(((point.U - a.U) * du + (point.V - a.V) * dv) / (du * du + dv * dv), 0, 1);
