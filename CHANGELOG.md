@@ -186,6 +186,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 - Print straight duct and pipe axes, saved fitting lines, equipment and grid heads in supported cropped Coarse mechanical plans.
   Restore rectangular duct tap symbols from their connector positions and continuous shaded floor patterns from their face placements.
+  Print supported pipe elbows at their saved annotation size and restore grid heads in cropped mechanical sections.
 
 - Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit

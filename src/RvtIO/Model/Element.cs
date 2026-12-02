@@ -443,6 +443,7 @@ namespace RvtIO.Model
         internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
         internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
         internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap { get; set; }
+        internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow { get; set; }
 
         /// <summary>Own phase-4 cutout instance IDs in source order, not inferred inverse hosts.</summary>
         [JsonIgnore]

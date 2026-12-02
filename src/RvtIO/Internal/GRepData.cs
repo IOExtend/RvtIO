@@ -5,6 +5,8 @@ internal sealed record DoorPlanSymbol((double Lo, double Hi)? CutRange,
 
 internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId);
 internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
+internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,
+    IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<List<double[]>> Masks,
     PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null);
 
@@ -138,6 +140,7 @@ internal record GRepData
     /// <summary>Authored projection strokes with view filters, in the representation's own frame.</summary>
     public List<ViewFacingLine>? ViewFacingLines { get; set; }
     public List<StyledModelLine>? CoarseStrokes { get; set; }
+    public CoarsePipeElbow? PipeElbow { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }
 
     /// <summary>For a FamilySymbol complex cutter, the authored dummy-host closure plane

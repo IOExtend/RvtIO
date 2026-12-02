@@ -15,14 +15,26 @@ internal static partial class ElementBuilder
                 || element.NativeIsSymbol == true
                 || state.GrepBlocks.GetValueOrDefault((uint)element.Id)?.Instances is not [var instance]
                 || !IsRigidPlacement(instance.Transform)
-                || state.GrepBlocks.GetValueOrDefault((uint)instance.SymbolElemId)?.CoarseStrokes is not { Count: > 0 } strokes)
+                || !state.GrepBlocks.TryGetValue((uint)instance.SymbolElemId, out var symbol))
                 continue;
 
-            element.MechanicalPlanStrokes = strokes.Select(line => line with
+            if (symbol.CoarseStrokes is { Count: > 0 } strokes)
+                element.MechanicalPlanStrokes = strokes.Select(Place).ToArray();
+            if (element.CategoryId == (int)BuiltInCategory.OST_PipeFitting && symbol.PipeElbow is { } elbow
+                && Math.Abs(instance.Transform[8]) > 1 - 1e-8)
+                element.MechanicalPlanPipeElbow = elbow with
+                {
+                    Corner = TransformGeometryPoint(elbow.Corner, instance.Transform),
+                    Start = TransformGeometryPoint(elbow.Start, instance.Transform),
+                    End = TransformGeometryPoint(elbow.End, instance.Transform),
+                    Strokes = elbow.Strokes.Select(Place).ToArray(),
+                };
+
+            StyledModelLine Place(StyledModelLine line) => line with
             {
                 Start = TransformGeometryPoint(line.Start, instance.Transform),
                 End = TransformGeometryPoint(line.End, instance.Transform),
-            }).ToArray();
+            };
         }
     }
 

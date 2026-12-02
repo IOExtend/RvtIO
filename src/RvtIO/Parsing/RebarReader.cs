@@ -70,7 +70,10 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
     Dictionary<uint, AreaSketchPlane> AreaPlanes, Dictionary<uint, bool> WireframePlans,
     Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay,
     Dictionary<int, GraphicalColumnSchedule> ColumnSchedules, Dictionary<int, GraphicalColumnPlacement> ColumnPlacements,
-    Dictionary<uint, PlanWire> PlanWires, Dictionary<uint, IReadOnlyList<MatchlineSegment>> Matchlines);
+    Dictionary<uint, PlanWire> PlanWires, Dictionary<uint, IReadOnlyList<MatchlineSegment>> Matchlines)
+{
+    internal double? PipeFittingAnnotationSize { get; set; }
+}
 
 /// <summary>
 /// Centre lines of the reinforcement of a Revit file, read with the schema-driven field walk (<see cref="WideBlockWalker"/>, classes and
@@ -132,6 +135,7 @@ internal static partial class RebarReader
             "HeldBeam" => field.Name is "m_existingBeamId" or "m_beamDeleted",
             "ForgeTypeId" => field.Name == "m_typeId",
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
+            "RbsPipeSettingsElem" => field.Name is "m_bPipeUseAnnoScaleFor1LineFittings" or "m_dPipeFittingAnnotationSize",
             _ => false,
         };
         if (!wanted || field.Type == 9)
@@ -182,6 +186,7 @@ internal static partial class RebarReader
         var threeDimensionalView = schema.ByName("DBView3d")?.Id;
         var graphicalView = schema.ByName("DBViewGraphSchedColumn")?.Id;
         var graphicalViewport = schema.ByName("GCSViewport")?.Id;
+        var pipeSettings = schema.ByName("RbsPipeSettingsElem")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
@@ -200,8 +205,22 @@ internal static partial class RebarReader
         var matchlineSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
+        int pipeSettingsCount = 0;
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
         {
+            if (cls == pipeSettings)
+            {
+                var settingsWalk = walker.Run(data, offset, size, cls);
+                pipeSettingsCount++;
+                reinforcement.PipeFittingAnnotationSize = pipeSettingsCount == 1 && settingsWalk.Exact
+                    && settingsWalk.Captures.Any(field => field is { AtRoot: true,
+                        Key: "RbsPipeSettingsElem.m_bPipeUseAnnoScaleFor1LineFittings", Integer: 1 })
+                    && settingsWalk.Captures.FirstOrDefault(field => field is { AtRoot: true,
+                        Key: "RbsPipeSettingsElem.m_dPipeFittingAnnotationSize" }).Real is > 0 and double sizeOnPaper
+                    && double.IsFinite(sizeOnPaper)
+                        ? sizeOnPaper : null;
+                return;
+            }
             if (cls == wire)
             {
                 if (PlanWireReader.Read(walker.Run(data, offset, size, cls)) is { } path)

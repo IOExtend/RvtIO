@@ -44,8 +44,7 @@ public static partial class PlanPrinter
                 return null;
 
             // Revit applies a fixed paper-space margin in a cropped plan with annotation cropping off.
-            const double modelCropDatumMarginFeetOnPaper = 43d / 512;
-            double margin = (view.ViewAnnotationCropActive == false || defaultMechanicalExtents ? modelCropDatumMarginFeetOnPaper
+            double margin = (view.ViewAnnotationCropActive == false || defaultMechanicalExtents ? ElevationPrinter.ModelCropDatumMarginFeetOnPaper
                 : head.EndSegmentLength.Value) * FeetToMillimetres * scale;
             if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0 - margin, box.Y0 - margin,
                     box.X1 + margin, box.Y1 + margin, out x0, out y0, out x1, out y1)) continue;

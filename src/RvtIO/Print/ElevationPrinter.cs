@@ -32,6 +32,7 @@ internal sealed record SectionMark(List<(double X, double Y)> Points, bool Bound
 public static partial class ElevationPrinter
 {
     private const double FeetToMillimetres = 304.8;
+    internal const double ModelCropDatumMarginFeetOnPaper = 43d / 512;
 
     /// <summary>The elevation views of the document: named North, South, East or West, by name.</summary>
     /// <param name="document">The opened document.</param>
@@ -2067,9 +2068,13 @@ public static partial class ElevationPrinter
         }
         var grids = new List<(double X, string Name)>();
         var nativeGrids = new Dictionary<double, NativeGridLine>();
+        bool mechanicalSectionCrop = fineSection && sectionCrop != null
+            && planeView is { ViewAnnotationCropActive: false }
+            && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4;
         foreach (var element in document.Elements)
         {
             if (element.CategoryId != (int)BuiltInCategory.OST_Grids || hiddenElements?.Contains(element.Id) == true) continue;
+            if (mechanicalSectionCrop && hiddenCategories?.Contains((int)BuiltInCategory.OST_Grids) == true) continue;
             if (element.Location is not { CurveType: "Line" } line) continue;
             double dx = line.EndPoint[0] - line.StartPoint[0], dy = line.EndPoint[1] - line.StartPoint[1];
             double length = Math.Sqrt(dx * dx + dy * dy);
@@ -2087,7 +2092,17 @@ public static partial class ElevationPrinter
                     FreeEnd3d: not null, BubbleEnd3d: not null };
                 bool unboundedSection = fineSection && !detailPath && !stairsOnly && sectionCrop != null
                     && planeView.ViewAnnotationCropActive is false && extent == null;
-                if (!authored && !unboundedSection && (detailPath || stairsOnly || viewScale < 100)
+                bool croppedDefault = mechanicalSectionCrop && extent == null;
+                if (croppedDefault)
+                {
+                    if (line.StartPoint.Length < 3 || line.EndPoint.Length < 3) continue;
+                    double startDepth = Project(line.StartPoint, D);
+                    double endDepth = Project(line.EndPoint, D);
+                    double sectionDepth = planeOrigin[0] * D[0] + planeOrigin[1] * D[1] + planeOrigin[2] * D[2];
+                    if (sectionDepth < Math.Min(startDepth, endDepth) || sectionDepth > Math.Max(startDepth, endDepth))
+                        continue;
+                }
+                if (!authored && !unboundedSection && !croppedDefault && (detailPath || stairsOnly || viewScale < 100)
                     && (sectionAnnotationCrop == null || extent != null)) continue;
                 var e = gridPlane.Envelope;
                 double datumOrigin = Project(gridPlane.Origin, V);
@@ -2106,6 +2121,13 @@ public static partial class ElevationPrinter
                 {
                     bottom = Math.Max(bottom, annotation.Y0);
                     top = Math.Min(top, annotation.Y1);
+                }
+                else if (croppedDefault && sectionCrop is { } mechanicalCrop)
+                {
+                    double scale = viewportScale ?? viewScale;
+                    double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * scale;
+                    bottom = Math.Max(bottom, mechanicalCrop.Y0 - margin);
+                    top = Math.Min(top - 2 * radius * scale, mechanicalCrop.Y1 + margin);
                 }
                 else if (unboundedSection)
                 {

@@ -29,15 +29,17 @@ public static partial class PlanPrinter
             && e.CategoryId is int category && hiddenCategories?.Contains(category) != true;
         var elements = document.Elements.Where(e => Visible(e) && e.CategoryId is int category
             && (e.MechanicalPlanStrokes is { Count: > 0 }
+                || e.MechanicalPlanPipeElbow != null
                 || category is (int)BuiltInCategory.OST_MechanicalEquipment or (int)BuiltInCategory.OST_DuctTerminal)
             && e.BoundingBox is { Length: 6 } bounds && bounds[5] >= range.Bottom && bounds[2] <= range.Top
             && bounds[0] * FeetToMillimetres <= box.X1 && bounds[3] * FeetToMillimetres >= box.X0
-            && bounds[1] * FeetToMillimetres <= box.Y1 && bounds[4] * FeetToMillimetres >= box.Y0);
+            && bounds[1] * FeetToMillimetres <= box.Y1 && bounds[4] * FeetToMillimetres >= box.Y0).ToList();
+        var pipeStrokes = CollectPipeElbowStrokes(document, elements, Visible, scale, range.Bottom, range.Top);
 
         foreach (var element in elements.OrderBy(e => e.BoundingBox![5]))
         {
             int category = element.CategoryId!.Value;
-            if (element.MechanicalPlanStrokes is { } strokes)
+            if ((pipeStrokes.GetValueOrDefault(element.Id) ?? element.MechanicalPlanStrokes) is { } strokes)
             {
                 if (element.MechanicalPlanTap is { } tap
                     && document.GetElement(tap.HostId) is { } host && Visible(host)

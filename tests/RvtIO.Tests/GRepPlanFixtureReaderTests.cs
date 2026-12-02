@@ -524,6 +524,37 @@ public partial class GRepPlanSymbolReaderTests
         else Assert.Null(strokes);
     }
 
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public void PipeElbowBindsTheNonFineArcAndItsDirectionFilteredTicks(byte negate, bool expected)
+    {
+        var frame = new Frame();
+        int bend = frame.Filter(), marks = frame.Filter();
+        frame.Detail(bend, 3, 0, 3);
+        frame.Detail(marks, 3, 0, 3);
+        frame.Direction(marks, 8, [1, 0, 0], negate: negate);
+        frame.Direction(marks, 8, [0, 1, 0], negate: 1);
+        var arc = Arc(1);
+        arc.C[0] = arc.C[1] = -1;
+        frame.PlanCurve(bend, arc, style: 4);
+        frame.PlanCurve(marks, Line([-0.25, -1, 0], [1, 0, 0], 0, 0.5), style: 4);
+        frame.PlanCurve(marks, Line([-1, -0.25, 0], [0, 1, 0], 0, 0.5), style: 4);
+
+        var elbow = GRepParserV2.ReadCoarsePipeElbow(frame.Cur);
+        if (!expected)
+        {
+            Assert.Null(elbow);
+            return;
+        }
+        Assert.Equal(1, elbow!.Radius);
+        Assert.Equal(0, elbow.Corner[0], 9);
+        Assert.Equal(0, elbow.Corner[1], 9);
+        Assert.Equal(elbow.Start, elbow.Strokes[2].Start);
+        Assert.Equal(elbow.End, elbow.Strokes[^1].End);
+        Assert.All(elbow.Strokes, stroke => Assert.Equal(4, stroke.StyleId));
+    }
+
     /// <summary>One filter without conditions that holds two lines, in styles 4 and 5, from the given y; the flaw breaks a rule of the
     /// reader for it.</summary>
     private static void AddBranch(Frame frame, string flaw, double y)

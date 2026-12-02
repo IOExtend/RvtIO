@@ -135,6 +135,11 @@ symbol starting at the host duct's saved connector position. Shaded plans draw s
 floor patterns at their saved position and spacing, clip them to the face and its openings, and apply
 the saved halftone brightness.
 
+Horizontal quarter-turn pipe elbows use their saved arc and marks. When single-line fitting annotation
+scaling is enabled, reciprocal connections let the printer place the arc and adjacent pipe ends at
+the saved paper size. Fine mechanical sections use the crop margin for model-extent grids that
+cross the section when annotation cropping is off.
+
 Itemized schedules can read the instance Mark, type Manufacturer and Model, and Family and Type. A saved
 Begins With condition uses a case-sensitive match. Rows use the final element and type data, and the full
 row count must agree with the saved table. A stored initial spacer separates the header and body grids.

@@ -44,4 +44,70 @@ internal static partial class GRepParserV2
         }
         return strokes;
     }
+
+    internal static CoarsePipeElbow? ReadCoarsePipeElbow(Cur c)
+    {
+        ArcRec? arc = null;
+        int arcStyle = 0;
+        List<StyledModelLine>? ticks = null;
+        foreach (var group in (c.PlanCurveCandidates ?? []).GroupBy(candidate => candidate.Filter))
+        {
+            if (c.Queue[group.Key].Cls != 2015 || c.QueueLinks[group.Key] != (-1, "m_subNodes")
+                || !c.ObjectGInfo.TryGetValue(c.Queue[group.Key].V, out var info) || (info.Flags & 0x20u) != 0)
+                continue;
+            var children = c.QueueChildren[group.Key];
+            var conditions = children.Where(i => c.QueueLinks[i].Field == "m_oConditions").ToArray();
+            if (conditions.Where(i => c.Queue[i].Cls == 1999).ToArray() is not [int detail]
+                || c.QueueInts.GetValueOrDefault(detail) is not { } values
+                || values.GetValueOrDefault("m_param") != 3 || values.GetValueOrDefault("m_value") != 3
+                || !values.TryGetValue("m_comp", out int comp) || comp != 0 || children.Count != conditions.Length + group.Count())
+                continue;
+
+            var curves = new List<(ArcRec Curve, int Style)>();
+            foreach (var item in group)
+            {
+                if (item.Filled || (item.Flags & 0x20u) != 0 || item.StyleId <= 0
+                    || !c.Curves.TryGetValue(item.Handle, out var curve)) return null;
+                curves.Add((curve, item.StyleId));
+            }
+            if (conditions.Length == 1 && curves is [(var bend, int style)]
+                && bend.R > 0 && bend.RY == 0 && Math.Abs(Math.Abs(bend.T1 - bend.T0) - Math.PI / 2) <= 1e-8
+                && IsPlanCutCurve(bend))
+            {
+                if (arc != null) return null;
+                (arc, arcStyle) = (bend, style);
+            }
+            else if (conditions.Length == 3 && conditions.Any(i => Along(i, 0)) && conditions.Any(i => Along(i, 1))
+                && curves.Count == 2 && curves.All(item => item.Curve.R == 0 && IsPlanCutCurve(item.Curve)))
+            {
+                if (ticks != null) return null;
+                ticks = curves.Select(item => new StyledModelLine(item.Curve.Eval(item.Curve.T0),
+                    item.Curve.Eval(item.Curve.T1), item.Style)).ToList();
+            }
+        }
+        if (arc is not { } circle || ticks == null) return null;
+        var start = circle.Eval(circle.T0);
+        var end = circle.Eval(circle.T1);
+        if (!(TickAt(ticks[0], start) && TickAt(ticks[1], end)
+            || TickAt(ticks[1], start) && TickAt(ticks[0], end))) return null;
+        var corner = Enumerable.Range(0, 3).Select(axis => start[axis] + end[axis] - circle.C[axis]).ToArray();
+        var parameters = RefineAngularSamples([circle.T0, circle.T1], circle.R);
+        var previous = start;
+        foreach (double parameter in parameters.Skip(1))
+        {
+            var next = circle.Eval(parameter);
+            ticks.Add(new(previous, next, arcStyle));
+            previous = next;
+        }
+        return new(corner, circle.R, start, end, ticks);
+
+        bool Along(int entry, int axis) => c.Queue[entry].Cls == 1996
+            && c.QueueInts.GetValueOrDefault(entry)?.GetValueOrDefault("m_comp") == 8
+            && c.QueueBytes.GetValueOrDefault(entry)?.GetValueOrDefault("m_negateDirCondition") is [1]
+            && c.QueueDoubles.GetValueOrDefault(entry)?.GetValueOrDefault("m_dir") is { Count: 3 } direction
+            && direction[axis] == 1 && direction[(axis + 1) % 3] == 0 && direction[(axis + 2) % 3] == 0;
+
+        static bool TickAt(StyledModelLine tick, double[] point) =>
+            Enumerable.Range(0, 3).All(i => Math.Abs((tick.Start[i] + tick.End[i]) / 2 - point[i]) <= 1e-8);
+    }
 }

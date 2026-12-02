@@ -4685,6 +4685,40 @@ public class ElevationPrinterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Collect_MechanicalSectionBoundsDefaultGridToTheModelCrop(bool crossesSection)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        view.ViewAnnotationCropActive = false;
+        var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
+        view.ViewCrop = crop;
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var grid = new Element
+        {
+            Id = 602, Name = "A", CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 101,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [5, 2, 0],
+                EndPoint = [crossesSection ? 15 : 8, 2, 0] },
+            GridPlane = new GridPlaneData([-5, -20, 10, 20], [5, 2, 0], [1, 0, 0], [0, 0, 1]),
+        };
+        var gridHead = new Element { Id = 111, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0] };
+        var document = Document(view, wall, grid, gridHead);
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead> { [101] = new(111, 2) };
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
+            cropWindow: SheetComposer.CropContentRect(crop), viewportScale: 50)!;
+        if (!crossesSection)
+        {
+            Assert.Empty(content.NativeGrids!);
+            return;
+        }
+        var line = Assert.Single(content.NativeGrids!).Value;
+        Assert.Equal((-1 - 4.19921875) * FeetToMillimetres, line.Bottom, 6);
+        Assert.Equal((5 + 4.19921875) * FeetToMillimetres, line.Top, 6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Collect_UsesSharedModelExtentLevelHeadsWhenSavedLeadersAgree(bool agree)
     {
         var view = SectionView(900, [10, 0, 0]);
