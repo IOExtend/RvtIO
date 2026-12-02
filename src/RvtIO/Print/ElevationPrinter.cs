@@ -1698,7 +1698,8 @@ public static partial class ElevationPrinter
             stairMaskFaces: stairMasks.Count > 0 ? stairMasks : null,
             railingMaskDepths: railingMaskDepths.Count > 0 ? railingMaskDepths : null,
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
-            stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers);
+            stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
+            mechanicalThroughContext: shadedElectricalElevation);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -2321,8 +2322,13 @@ public static partial class ElevationPrinter
             if (edges[i].IsCut && PenWidths.NeverCuts(document, edges[i].CategoryId))
                 edges[i] = edges[i] with { IsCut = false };
         // Visibility uses face indices in collection order. Reorder the fills only for painting.
-        // Stable: faces at one depth paint in collection order, whatever else the view holds.
-        var painted = faces.OrderByDescending(face => face.Depth).ToList();
+        // Stable at each depth. Shaded electrical views paint mechanical equipment over muted model context.
+        var painted = shadedElectricalElevation
+            ? faces.Select((face, index) => (Face: face,
+                    Mechanical: faceOccluders[index].CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment))
+                .OrderBy(item => item.Mechanical).ThenByDescending(item => item.Face.Depth)
+                .Select(item => item.Face).ToList()
+            : faces.OrderByDescending(face => face.Depth).ToList();
         return new ElevationContent(painted, distinctLevels, grids, context, edges, minX, minY, maxX, maxY,
             groundHatch, nativeLevels, nativeGrids, insulationLines, detailBreaks, layerHatches,
             CircularAnnotations.Project(document, planeView?.Id, H, V), surfaceHatches,
@@ -2777,7 +2783,8 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<int, List<(double X, double Y)>>? stairMaskFaces = null,
         IReadOnlyDictionary<int, double>? railingMaskDepths = null,
         List<CollectedEdge>? behindRailings = null, bool useDetailPlaneDepth = false, Func<int, int>? stairAssembly = null,
-        IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false)
+        IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false,
+        bool mechanicalThroughContext = false)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -2976,7 +2983,9 @@ public static partial class ElevationPrinter
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
-                if (ignoreArchitecturalContext && IsElectricalElevationBackground(categoryId)) return false;
+                if ((ignoreArchitecturalContext || mechanicalThroughContext
+                    && edge.CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment)
+                    && IsElectricalElevationBackground(categoryId)) return false;
                 var plane = cover.Plane;
                 // The projected union already resolves overlaps within this mesh.
                 if (edge.SilhouetteOwnerId == elementId) return false;

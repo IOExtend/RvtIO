@@ -392,6 +392,7 @@ model patterns in halftone. The pattern uses its authored position in model spac
 decoded face openings clear.
 When the view saves ambient light at 30 and sunlight at zero, front-facing equipment and duct faces
 without a face or category material use the neutral shade from Revit's default service display.
+The mechanical equipment bodies and projection edges remain visible through the halftone architectural context.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the

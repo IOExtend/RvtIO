@@ -4833,6 +4833,30 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_PaintsMechanicalEquipmentThroughContextOnlyInShadedElectricalElevation(bool shaded)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int category = (int)BuiltInCategory.OST_MechanicalEquipment;
+        var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
+        var equipment = QuadWall(601, [[8, -2, 1], [8, 2, 1], [8, 2, 4], [8, -2, 4]], [1, 0, 0], category);
+        var document = Document(view, wall, equipment);
+        if (shaded) document.RawData.ShadedElevationsWithEdges = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        Assert.Equal(2, content.Faces.Count);
+        Assert.Equal(-(shaded ? 8 : 9) * FeetToMillimetres, content.Faces[^1].Depth, 6);
+        Assert.Equal(shaded, content.Edges.Any(edge => edge.CategoryId == category));
+    }
+
+    [Theory]
     [InlineData(true, -1, -1, true)]
     [InlineData(false, -1, -1, false)]
     [InlineData(true, 800, -1, false)]
