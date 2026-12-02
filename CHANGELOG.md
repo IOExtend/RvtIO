@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Placed graphical column schedules print their grid, levels, column outlines, location marks and supported type tags.
 - Saved sections print the visible reinforcement paths at their stored model diameter and view scale.
 - Print supported embedded CAD detail curves, filled polylines and labels in drafting viewports.
 - Drafting viewports on sheets print their stored detail lines, circular arcs and supported notes at the saved

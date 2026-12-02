@@ -1,0 +1,195 @@
+using RvtIO.BuiltIns;
+using RvtIO.Compact;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+
+namespace RvtIO.Print;
+
+public static partial class SheetComposer
+{
+    internal static (double X, double Y, double Width, double Height)? DrawGraphicalColumnSchedule(
+        PdfPage page, RvtDocument document, GraphicalColumnSchedule schedule, GraphicalColumnPlacement placement,
+        double originX, double originY)
+    {
+        var levels = new List<(string Name, double Elevation)>(schedule.LevelIds.Length);
+        foreach (int id in schedule.LevelIds)
+        {
+            var element = document.GetElement(id);
+            if (element?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is not double elevation
+                || !double.IsFinite(elevation)) return null;
+            levels.Add((element.Name ?? "", elevation));
+        }
+        if (levels.Count == 0) return null;
+
+        double scale = schedule.Scale * FeetToMillimetres;
+        double cell = schedule.CellWidth * FeetToMillimetres;
+        double side = schedule.SideWidth * FeetToMillimetres;
+        double below = schedule.HeightBelow * FeetToMillimetres;
+        double low = levels.Min(level => level.Elevation) * scale;
+        double high = levels.Max(level => level.Elevation) * scale;
+        double top = high + schedule.HeightAbove * FeetToMillimetres;
+        double bottom = low - below;
+        double inset = side / 20;
+        double levelGap = inset + schedule.LevelText.CapHeight * FeetToMillimetres / 3;
+        double pen = PenWidths.TryAnnotationWidth(document, 1, out double annotationPen) ? annotationPen : 0.1;
+        double levelSize = FontSize(schedule.LevelText);
+        double locationSize = FontSize(schedule.LocationText);
+        double titleSize = FontSize(schedule.TitleText);
+        var tags = document.RawData.GraphicalColumnTags?.GetValueOrDefault(placement.ViewId)?.ToLookup(tag => tag.ColumnId);
+        double y = originY;
+        (double X, double Y, double Width, double Height)? bounds = null;
+
+        // A GCSViewport stores the origin of the schedule and the rows whose columns it displays.
+        // The original grid and headings are laid out across all its rows.
+        int row = 1;
+        foreach (var positions in schedule.Positions.Chunk(schedule.ColumnsPerRow))
+        {
+            bool last = row == (schedule.Positions.Length - 1) / schedule.ColumnsPerRow + 1;
+            double title = (last ? schedule.LastTitleHeight : schedule.TitleHeight) * scale;
+            double bandTop = y + top + title;
+            double bandBottom = y + bottom;
+            double footer = y + low - below / 2;
+            double right = originX + positions.Length * cell + 2 * side;
+            bool showColumns = row >= placement.FirstRow && row <= placement.LastRow;
+            if (showColumns)
+            {
+                var frame = bounds;
+                bounds = (originX, bandBottom, Math.Max(right - originX, frame?.Width ?? 0),
+                    (frame is { } prior ? prior.Y + prior.Height : bandTop) - bandBottom);
+            }
+            if (bandTop > 0 && bandBottom < page.Size.HeightMillimetres)
+            {
+                page.DrawRectangle(originX, bandBottom, right - originX, bandTop - bandBottom, pen);
+                Horizontal(footer);
+                if (title > 0)
+                {
+                    Horizontal(y + top);
+                    Write(schedule.Title, (originX + right) / 2, y + top + (title - schedule.TitleText.CapHeight * FeetToMillimetres) / 2,
+                        titleSize, schedule.TitleText, PdfTextAlignment.Center);
+                }
+                for (int index = 0; index <= positions.Length; index++)
+                {
+                    double x = originX + side + index * cell;
+                    page.DrawLine(x, bandBottom, x, y + top, pen);
+                }
+                // The two level columns have a double rule at the boundary with the column cells.
+                page.DrawLine(originX + side - inset / 2, bandBottom, originX + side - inset / 2, y + top, pen);
+                page.DrawLine(right - side + inset / 2, bandBottom, right - side + inset / 2, y + top, pen);
+                for (int index = 0; index < levels.Count; index++)
+                {
+                    if (schedule.HiddenLevels.Contains(schedule.LevelIds[index])) continue;
+                    var level = levels[index];
+                    double lineY = y + level.Elevation * scale;
+                    Horizontal(lineY);
+                    string? elevationText = FormatLength(level.Elevation);
+                    foreach (double x in new[] { originX + inset, right - side + inset })
+                    {
+                        Write(level.Name, x, lineY + levelGap, levelSize, schedule.LevelText);
+                        Write(elevationText, x, lineY - levelGap - schedule.LevelText.CapHeight * FeetToMillimetres,
+                            levelSize, schedule.LevelText);
+                    }
+                }
+                double locationCap = schedule.LocationText.CapHeight * FeetToMillimetres;
+                Write("Column Locations", originX + inset, footer - locationCap - levelGap,
+                    locationSize, schedule.LocationText);
+                for (int index = 0; index < positions.Length; index++)
+                {
+                    var position = positions[index];
+                    var columns = position.ColumnIds.Select(document.GetElement).OfType<Element>().ToArray();
+                    double x = originX + side + (index + 0.5) * cell;
+                    Write(Location(position, columns), x, (footer + bandBottom - locationCap) / 2,
+                        locationSize, schedule.LocationText, PdfTextAlignment.Center);
+                    if (!showColumns) continue;
+                    foreach (var column in columns)
+                    {
+                        if (column.BoundingBox is { Length: >= 6 } box && box.All(double.IsFinite))
+                        {
+                            double width = (box[3] - box[0]) * scale;
+                            double lower = Math.Max(low, box[2] * scale);
+                            double upper = Math.Min(high, box[5] * scale);
+                            if (width > 0 && upper > lower)
+                                DrawColumn(column, x - width / 2, y + lower, width, upper - lower);
+                        }
+                        if (tags != null)
+                            foreach (var tag in tags[column.Id])
+                                DrawTag(column, tag);
+                    }
+                }
+            }
+            y -= bandTop - bandBottom + schedule.HeightBetween * FeetToMillimetres;
+            row++;
+
+            void Horizontal(double ruleY) => page.DrawLine(originX, ruleY, right, ruleY, pen);
+        }
+        return bounds;
+
+        void DrawColumn(Element column, double x, double y, double width, double height)
+        {
+            if (schedule.FlatColors
+                && column.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() is > 0 and int material
+                && document.GetElement(material)?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value
+                    is int rgb and >= 0 and <= 0xffffff)
+            {
+                var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
+                page.DrawPolyline([(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
+                    pen, true, color, new PdfColor(0, 0, 0));
+            }
+            else
+                page.DrawRectangle(x, y, width, height, pen);
+        }
+
+        void DrawTag(Element column, GraphicalColumnTag tag)
+        {
+            if (page.Owner.Font is not { } font
+                || document.RawData.GraphicalColumnTagStyles?.GetValueOrDefault(tag.SymbolId) is not { FontPoints: > 0 } style
+                || document.GetElement(column.TypeId)?.Name is not { Length: > 0 } name) return;
+            // A graphical schedule uses the horizontal X axis and the vertical model Z axis.
+            // The tag's saved head already includes the offset of its segment in the complete schedule.
+            double x = originX + tag.X * scale, y = originY + tag.Z * scale;
+            var label = style.Label;
+            var position = PlanPrinter.AnnotationLabelLayout(font, label, style.FontPoints, 0, 0);
+            string text = label.Prefix + name + label.Suffix;
+            if (tag.Vertical)
+                page.DrawTextRotated(text, x - position.Baseline, y + position.X, position.Size, 90, position.Alignment);
+            else
+                page.DrawText(text, x + position.X, y + position.Baseline, position.Size, position.Alignment);
+        }
+
+        double FontSize(GraphicalColumnSchedule.TextStyle style)
+        {
+            var font = (style.Bold ? page.Owner.BoldFont : null) ?? page.Owner.Font;
+            double factor = font is { CapHeight: > 0 } ? (double)font.UnitsPerEm / font.CapHeight : 1 / 0.7;
+            return style.CapHeight * FeetToMillimetres * factor;
+        }
+
+        void Write(string? text, double x, double baseline, double size, GraphicalColumnSchedule.TextStyle style,
+            PdfTextAlignment alignment = PdfTextAlignment.Left)
+        {
+            if (!string.IsNullOrEmpty(text) && (page.Owner.Font != null || text.All(character => character is >= ' ' and <= '~')))
+                page.DrawStyledText(text, x, baseline, size, alignment, 0, style.Bold);
+        }
+
+        string? FormatLength(double feet) => document.RawData.SerializedFormatSettings is { } formatting
+            ? CompactValueFormatter.Format(feet, ProjectLengthUnits.LengthSpecName, formatting) : null;
+
+        string? Location(GraphicalColumnSchedule.Position position, Element[] columns)
+        {
+            var saved = columns.Select(column => column.LookupParameter(BuiltInParameter.COLUMN_LOCATION_MARK)?.Value as string)
+                .FirstOrDefault(text => !string.IsNullOrEmpty(text));
+            if (saved != null) return saved;
+            string? first = GridLabel(position.Grid1Id, position.Offset1);
+            string? second = GridLabel(position.Grid0Id, position.Offset0);
+            if (first == null || second == null) return first ?? second;
+            // At an intersection with a lettered and a numbered datum, the lettered datum leads the mark.
+            return char.IsDigit(first[0]) && char.IsLetter(second[0]) ? second + "-" + first : first + "-" + second;
+        }
+
+        string? GridLabel(int id, double offset)
+        {
+            string? name = document.GetElement(id)?.Name;
+            if (string.IsNullOrEmpty(name)) return null;
+            return Math.Abs(offset) > 1e-8 && FormatLength(offset) is { } value ? name + "(" + value + ")" : name;
+        }
+    }
+}

@@ -3276,9 +3276,20 @@ internal static partial class ElementBuilder
     /// <summary>The view a viewport displays and the offset of that view on the sheet, from the 0x07C6 blocks.</summary>
     private static void ApplyViewports(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || state.ViewportPlacements.Count == 0) return;
+        if (state == null) return;
+        info.GraphicalColumnSchedules = state.GraphicalColumnSchedules;
+        info.GraphicalColumnPlacements = state.GraphicalColumnPlacements;
+        if (state.ViewportPlacements.Count == 0 && state.GraphicalColumnPlacements is not { Count: > 0 }) return;
         foreach (var element in info.Elements)
         {
+            if (state.GraphicalColumnPlacements?.GetValueOrDefault(element.Id) is { } graphical)
+            {
+                element.ViewportViewId = graphical.ViewId;
+                element.ViewportOffset = graphical.Offset;
+                element.ViewportLabelOrigin = graphical.LabelOrigin;
+                element.ViewportLabelLength = graphical.LabelLength;
+                continue;
+            }
             if (!state.ViewportPlacements.TryGetValue((uint)element.Id, out var placement)) continue;
             element.ViewportViewId = placement.ViewId;
             element.ViewportOffset = [placement.X, placement.Y, placement.Z];

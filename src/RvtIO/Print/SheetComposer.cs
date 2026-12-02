@@ -263,6 +263,16 @@ public static partial class SheetComposer
             bool rendered = raster != null;
             if (raster != null)
                 page2.DrawImage(raster.Image, raster.X, raster.Y, raster.Width, raster.Height);
+            else if (placed && view?.RootClassName == "DBViewGraphSchedColumn")
+            {
+                if (document.RawData.GraphicalColumnPlacements?.GetValueOrDefault(element.Id) is { } placement
+                    && document.RawData.GraphicalColumnSchedules?.GetValueOrDefault(viewId) is { } schedule
+                    && DrawGraphicalColumnSchedule(page2, document, schedule, placement, centerX, centerY) is { } frame)
+                {
+                    (frameX, frameY, frameWidth, frameHeight) = frame;
+                    effectiveScale = (int)Math.Round(1 / schedule.Scale);
+                }
+            }
             else if (placed && view?.RootClassName == "DBViewAnonDrafting")
             {
                 if (DrawDraftingViewport(page2, document, view, centerX, centerY, scale) is { } frame)

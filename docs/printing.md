@@ -110,6 +110,15 @@ prints the supported lines, circular arcs, polylines and single-fragment labels 
 import instance's transform and layer styles. Filled polylines use the saved color. CAD hatches, nested imports
 and general dimension objects still require separate rendering support.
 
+## Graphical column schedules
+
+An unrotated graphical column schedule on a sheet uses the saved viewport offset, level elevations, grid
+intersections, paper dimensions and segment ranges. The grid and its headings follow the complete schedule.
+The segment range controls which columns and type tags appear in each placement. Hidden levels still
+contribute to the grid bounds. Rectangular column outlines use the model extents and the structural material
+colour when Flat Colors is selected. Supported local type tags use their saved head and family label.
+Grouped locations, non-default width factors and detailed column profiles still require separate handling.
+
 ## 3D views
 
 On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthographic camera, viewport position

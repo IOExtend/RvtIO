@@ -249,6 +249,11 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? OpaquePlanViews { get; set; }
         /// <summary>Wireframe plan ids paired with their model surface-pattern setting.</summary>
         internal IReadOnlyDictionary<int, bool>? WireframePlans { get; set; }
+        internal IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
+        internal IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
+        internal IReadOnlyDictionary<int, List<GraphicalColumnTag>>? GraphicalColumnTags { get; set; }
+        internal IReadOnlyDictionary<int, (Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>?
+            GraphicalColumnTagStyles { get; set; }
         internal IReadOnlyDictionary<int, (int Sky, int Horizon, int? Ground)>? ViewSkyGradients { get; set; }
         internal IReadOnlyDictionary<int, (double Azimuth, double Altitude, int GroundLevel, int Intensity)>? ViewGroundShadows { get; set; }
         internal IReadOnlyDictionary<int, uint>? ViewStillSunDates { get; set; }

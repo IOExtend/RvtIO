@@ -17,6 +17,8 @@ public partial class RvtFileReader
         var plantingSymbols = new HashSet<int>();
         var propertyTags = new Dictionary<int, List<RevitFileInfo.PlanOpeningTag>>();
         var propertySymbols = new HashSet<int>();
+        var columnTags = new Dictionary<int, List<GraphicalColumnTag>>();
+        var columnSymbols = new HashSet<int>();
         var propertyTargets = info.Elements.Where(element => element.SitePropertyCurve is { Count: >= 2 })
             .Select(element => element.Id).ToHashSet();
         var plantingTargets = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_Planting)
@@ -55,9 +57,27 @@ public partial class RvtFileReader
             var head = Point("3934:m_headLocation");
             if (view <= 0 || head == null
                 || values.GetValueOrDefault("3934:m_rotationAngle", double.NaN) != 0
-                || fields.GetValueOrDefault("3934:m_orientation", -1) != 0
                 || ViewPhaseVisibility.Hides(info, view, (int)id)) continue;
 
+            int orientation = fields.GetValueOrDefault("3934:m_orientation", -1);
+            if (info.GraphicalColumnSchedules?.ContainsKey(view) == true)
+            {
+                double z = values.GetValueOrDefault("3934:m_headLocation@2", double.NaN);
+                if (orientation is 0 or 1 && double.IsFinite(z)
+                    && fields.GetValueOrDefault("3934:m_isSpatialElementTag", -1) == 0
+                    && fields.GetValueOrDefault("527:singleTaggedElement") == 1
+                    && fields.GetValueOrDefault("3935:linkedElementId") == -1
+                    && fields.GetValueOrDefault("527:m_leader", -1) == 0
+                    && fields.GetValueOrDefault("3935:elementOrLinkId") is > 0 and int column
+                    && fields.GetValueOrDefault("527:m_symbolId") is > 0 and int columnSymbol)
+                {
+                    if (!columnTags.TryGetValue(view, out var columnTagList)) columnTags.Add(view, columnTagList = []);
+                    columnTagList.Add(new(column, columnSymbol, head.Value.X, z, orientation == 1));
+                    columnSymbols.Add(columnSymbol);
+                }
+                continue;
+            }
+            if (orientation != 0) continue;
             int spatial = fields.GetValueOrDefault("3934:m_isSpatialElementTag", -1);
             if (spatial == 0 && fields.GetValueOrDefault("527:singleTaggedElement") == 1
                 && fields.GetValueOrDefault("3935:linkedElementId") == -1)
@@ -123,10 +143,10 @@ public partial class RvtFileReader
             && state.TitleBlockLabels.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Labels.Count: 0 })
             .ToList();
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
-            && propertySymbols.Count == 0 && outlineInstances.Count == 0)
+            && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0)
             return;
 
-        var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols)
+        var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
             .Union(outlineInstances.Select(e => e.TypeId));
         var contentKeys = new Dictionary<int, string>();
         foreach (int symbol in annotationSymbols)
@@ -144,6 +164,7 @@ public partial class RvtFileReader
         var openingStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle>();
         var titleStyles = new Dictionary<int, RevitFileInfo.ViewportTitleStyle>();
         var propertyStyles = new Dictionary<int, IReadOnlyList<(TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>();
+        var columnStyles = new Dictionary<int, (TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>();
         foreach (int symbol in annotationSymbols)
         {
             if (!state.TitleBlockLabels.TryGetValue((uint)symbol, out var symbolLabels)
@@ -156,6 +177,14 @@ public partial class RvtFileReader
                     return (Label: label, text.FontPoints, text.Wrap);
                 })
                 .ToList();
+            if (columnSymbols.Contains(symbol))
+            {
+                if (graphics is { UnresolvedCurves: false, HasFill: false, Lines.Count: 0, Arcs.Count: 0 }
+                    && styled is [{ FontPoints: > 0 } entry]
+                    && entry.Label.ParamId == (int)BuiltInParameter.ALL_MODEL_TYPE_NAME)
+                    columnStyles[symbol] = (entry.Label, entry.FontPoints);
+                continue;
+            }
             if (titleSymbols.Contains(symbol))
             {
                 if (graphics is { UnresolvedCurves: false } && styled.Count == labels.Count
@@ -195,6 +224,8 @@ public partial class RvtFileReader
             styles[symbol] = new(styled.Select(entry => (entry.Label, entry.FontPoints)).ToList(), lines);
         }
         info.PlanRoomTags = tags;
+        info.GraphicalColumnTags = columnTags;
+        info.GraphicalColumnTagStyles = columnStyles;
         info.PlanRoomTagStyles = styles;
         info.PlanOpeningTags = openings;
         info.SitePlantingTags = plantingTags;

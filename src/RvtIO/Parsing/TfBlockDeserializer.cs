@@ -444,7 +444,7 @@ internal static partial class TfBlockDeserializer
         "3475:m_symbolId", "3475:m_bLeader", "3475:m_bLeaderIsStraight",
         "3475:m_leaderAnchor@0", "3475:m_leaderAnchor@1",
         "3475:m_tagOffset@0", "3475:m_tagOffset@1",
-        "3934:m_headLocation@0", "3934:m_headLocation@1", "3934:m_rotationAngle",
+        "3934:m_headLocation@0", "3934:m_headLocation@1", "3934:m_headLocation@2", "3934:m_rotationAngle",
         "3934:m_orientation", "3934:m_isSpatialElementTag",
         "2479:m_bUseRenderAppearance",
         "3546:m_sectionHeadFamilyTagId", "3546:m_sectionTailFamilyTagId",

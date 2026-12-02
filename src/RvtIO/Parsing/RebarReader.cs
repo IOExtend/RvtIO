@@ -68,7 +68,8 @@ internal sealed record AreaSketchPlane(double[] Origin, double[] XAxis, double[]
 
 internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dictionary<uint, JoistSystemData> Joists,
     Dictionary<uint, AreaSketchPlane> AreaPlanes, Dictionary<uint, bool> WireframePlans,
-    Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay);
+    Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay,
+    Dictionary<int, GraphicalColumnSchedule> ColumnSchedules, Dictionary<int, GraphicalColumnPlacement> ColumnPlacements);
 
 /// <summary>
 /// Centre lines of the reinforcement of a Revit file, read with the schema-driven field walk (<see cref="WideBlockWalker"/>, classes and
@@ -130,7 +131,8 @@ internal static partial class RebarReader
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             _ => false,
         };
-        if (!wanted || field.Type == 9) return ViewTransparencyReader.Key(declaring, field);
+        if (!wanted || field.Type == 9)
+            return ViewTransparencyReader.Key(declaring, field) ?? GraphicalColumnScheduleReader.Key(declaring, field);
         string key = name + "." + field.Name;
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
             or "m_showSolidViewIds" or "m_detailViewIds"
@@ -154,7 +156,10 @@ internal static partial class RebarReader
         var areaPlanes = new Dictionary<uint, AreaSketchPlane>();
         var wireframePlans = new Dictionary<uint, bool>();
         var threeDimensionalDisplay = new Dictionary<uint, ViewModelDisplay>();
-        var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans, threeDimensionalDisplay);
+        var columnSchedules = new Dictionary<int, GraphicalColumnSchedule>();
+        var columnPlacements = new Dictionary<int, GraphicalColumnPlacement>();
+        var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans, threeDimensionalDisplay,
+            columnSchedules, columnPlacements);
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
         var inSystem = schema.ByName("RebarInSystem")?.Id;
@@ -169,6 +174,8 @@ internal static partial class RebarReader
         var joistType = schema.ByName("JoistSystemAttr")?.Id;
         var plan = schema.ByName("DBViewPlan")?.Id;
         var threeDimensionalView = schema.ByName("DBView3d")?.Id;
+        var graphicalView = schema.ByName("DBViewGraphSchedColumn")?.Id;
+        var graphicalViewport = schema.ByName("GCSViewport")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
@@ -188,6 +195,18 @@ internal static partial class RebarReader
         double rounding = 0;
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
         {
+            if (cls == graphicalView)
+            {
+                if (GraphicalColumnScheduleReader.ReadView(walker.Run(data, offset, size, cls)) is { } schedule)
+                    columnSchedules.TryAdd((int)id, schedule);
+                return;
+            }
+            if (cls == graphicalViewport)
+            {
+                if (GraphicalColumnScheduleReader.ReadPlacement(walker.Run(data, offset, size, cls)) is { } placement)
+                    columnPlacements.TryAdd((int)id, placement);
+                return;
+            }
             if (cls == plan)
             {
                 // The file schema reaches the display manager through inline RVT link overrides.
