@@ -4718,6 +4718,40 @@ public class ElevationPrinterTests
         Assert.Equal(expectedTop * FeetToMillimetres, line.Top, 6);
     }
 
+    [Theory]
+    [InlineData(4, true, true)]
+    [InlineData(8, true, true)]
+    [InlineData(8, false, false)]
+    [InlineData(32, true, false)]
+    public void DrawContent_FadesEngineeringContextOnlyInHiddenLineSections(int discipline, bool hiddenLine, bool faded)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        const int wallCategory = (int)BuiltInCategory.OST_Walls;
+        const int fixtureCategory = (int)BuiltInCategory.OST_LightingFixtures;
+        var wall = QuadWall(600, [[9, -4, 0], [9, -1, 0], [9, -1, 4], [9, -4, 4]], [1, 0, 0]);
+        var fixture = QuadWall(601, [[9, 1, 0], [9, 4, 0], [9, 4, 4], [9, 1, 4]],
+            [1, 0, 0], fixtureCategory);
+        var document = Document(view, wall, fixture);
+        if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (wallCategory, -1, 1, 1, 255, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [1.25 / 864d] }, []);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        Assert.Contains(content.Edges, edge => edge.CategoryId == wallCategory);
+        Assert.Contains(content.Edges, edge => edge.CategoryId == fixtureCategory);
+        var pdf = new PdfDocument();
+        var page = pdf.AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, 0.82, document, unshadedHiddenLine: hiddenLine);
+
+        Assert.Equal(faded, page.Content.Contains("1.25 w\n0 G\n1 0.6667 0.6667 RG", StringComparison.Ordinal));
+        Assert.Matches(@"(?m)^1\.25 w\n0 G\n[0-9.]+ [0-9.]+ m ", page.Content);
+    }
+
     [Fact]
     public void Collect_CroppedSectionUsesModelLevelIntersectionsAndTypeStyle()
     {

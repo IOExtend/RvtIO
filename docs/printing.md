@@ -128,6 +128,10 @@ section plane and the saved level envelope. The model crop limits the vertical r
 limits the line horizontally, and the level type supplies the right-end bubble flag, line pen and dash pattern.
 Mechanical and electrical section grids use the same crop margin and retain their own top and bottom limits.
 
+Hidden Line mechanical and electrical sections print the supported architectural and structural
+outlines in the default Revit PDF halftone. Walls, floors, structural columns and curtain system
+panels and mullions keep their category pens and use the original stroke color blended with white.
+
 ## Clipped shaded views and itemized equipment schedules
 
 A shaded orthographic viewport with an active section box uses the saved camera, viewport scale and box.

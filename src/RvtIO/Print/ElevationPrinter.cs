@@ -131,7 +131,8 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<byte, List<List<(double X, double Y)>>>? PlantTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, (double BaseY, double Light)>? ExteriorWallTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null,
-        IReadOnlyList<SectionRebarPiece>? Reinforcement = null);
+        IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
+        bool EngineeringHiddenLine = false);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -472,6 +473,7 @@ public static partial class ElevationPrinter
             ? ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId)
             : ViewPhaseVisibility.HiddenInView(document.RawData, planeView.Id);
         var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
+        bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         foreach (var element in document.Elements)
         {
             if (hiddenElements?.Contains(element.Id) == true
@@ -2086,9 +2088,8 @@ public static partial class ElevationPrinter
         }
         var grids = new List<(double X, string Name)>();
         var nativeGrids = new Dictionary<double, NativeGridLine>();
-        bool mepDatumCrop = fineSection && sectionCrop != null
-            && planeView is { ViewAnnotationCropActive: false }
-            && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
+        bool mepDatumCrop = engineeringSection && fineSection && sectionCrop != null
+            && planeView is { ViewAnnotationCropActive: false };
         foreach (var element in document.Elements)
         {
             if (element.CategoryId != (int)BuiltInCategory.OST_Grids || hiddenElements?.Contains(element.Id) == true) continue;
@@ -2289,7 +2290,9 @@ public static partial class ElevationPrinter
                 && SheetComposer.ViewBasisMatches(planeView, barCrop)
                 ? CollectSectionRebar(document, H, V, D, viewPlaneDepth, farClipDepth,
                     SheetComposer.CropContentRect(barCrop), hiddenElements, hiddenCategories)
-                : null);
+                : null,
+            EngineeringHiddenLine: engineeringSection && planeView != null
+                && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -4887,7 +4890,23 @@ public static partial class ElevationPrinter
                 page.ResetDash();
                 continue;
             }
-            page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
+            if (content.EngineeringHiddenLine && edge.CategoryId is (int)BuiltInCategory.OST_Walls
+                or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralColumns
+                or (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions)
+            {
+                int rgb = 0;
+                if (document != null && (PenWidths.TryGetStyle(document, edge.CategoryId, edge.IsCut, out int pen, out rgb)
+                    || edge.IsCut && PenWidths.TryGetStyle(document, edge.CategoryId, false, out pen, out rgb))
+                    && document.RawData.PenWidthTable is { } pens
+                    && PenWidths.TryPenWidth(pens, pen, penScale, out double savedWidth))
+                    width = savedWidth;
+                // The engineering graphics override uses Revit's default PDF halftone.
+                // Blend the original stroke with white.
+                var color = new PdfColor(ContextChannel(rgb & 255), ContextChannel((rgb >> 8) & 255),
+                    ContextChannel((rgb >> 16) & 255));
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, color);
+            }
+            else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
         }
         if (content.Reinforcement is { Count: > 0 } reinforcement)
             DrawSectionRebar(page, document, reinforcement, scale, ToX, ToY, (clipX0, clipY0, clipX1, clipY1));
@@ -4912,6 +4931,8 @@ public static partial class ElevationPrinter
                     out double x1, out double y1, out double x2, out double y2))
                     page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), 0.35);
             }
+
+        static double ContextChannel(int channel) => (2 + channel / 255d) / 3;
 
         double CutPen(CollectedEdge edge) => document != null
             && PenWidths.TryGetWidth(document, edge.CategoryId, true, penScale, out double width) ? width : faceLine;
