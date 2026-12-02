@@ -31,13 +31,16 @@ public class LegacyStairPlanTests
 
         var pair = Assert.Single(plans!);
         Assert.Equal(42, pair.Key);
-        Assert.Equal(11, pair.Value.TopLevelId);
+        Assert.Equal(10, pair.Value.Root.BaseLevelId);
+        Assert.Equal(11, pair.Value.Root.TopLevelId);
+        Assert.Equal(0.5, pair.Value.Root.RiserHeight);
+        Assert.Equal(1.5, pair.Value.Symbol.FirstRiserElevation);
         Assert.Equal(new TfBlockDeserializer.StairPlanLine[]
         {
-            new(0, 1, 2, 1, 0),
-            new(0, 2, 2, 2, 0),
-            new(0, 3, 2, 3, 0),
-        }, pair.Value.Lines);
+            new(0, 0, 2, 0, 0),
+            new(0, 0, 0, 2, 0),
+            new(2, 0, 2, 2, 0),
+        }, pair.Value.Symbol.Risers.Concat(pair.Value.Symbol.Boundaries));
 
         void Record(ushort cls, int id)
         {
@@ -66,7 +69,8 @@ public class LegacyStairPlanTests
             ViewHiddenElements = hidden ? new Dictionary<int, HashSet<int>> { [viewId] = [stairId] } : null,
             LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
             {
-                [stairId] = new(11, [new(0, 1, 2, 1, 2), new(0, 2, 2, 2, 3)]),
+                [stairId] = new(new(10, 11, 43, 0.5),
+                    new(stairId, [new(0, 1, 2, 1, 2), new(0, 2, 2, 2, 3)], [], null)),
             },
         });
 
@@ -83,6 +87,47 @@ public class LegacyStairPlanTests
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
             drawFallbackDimensions: false);
         Assert.Equal(2, page.Content.Split("0.6667 0.6667 0.6667 RG\n", StringSplitOptions.None).Length - 1);
+    }
+
+    [Theory]
+    [InlineData(4.0, 6, false)]
+    [InlineData(4.4, 6, true)]
+    [InlineData(5.0, 8, false)]
+    public void LowerHiddenLinePlanSplitsSavedStairAtTheSelectedRiser(double cut, int course, bool hideAbove)
+    {
+        const int levelId = 10, stairId = 42, viewId = 30;
+        const int stair = (int)BuiltInCategory.OST_Stairs, above = (int)BuiltInCategory.OST_StairsOutlinesAboveCut;
+        var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0.0));
+        var risers = Enumerable.Range(0, 11).Select(y => new TfBlockDeserializer.StairPlanLine(0, y, 4, y, 0))
+            .Append(new(10, 10, 6, 10, 0)).ToArray();
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [level, new Element { Id = viewId }, new Element { Id = stairId, CategoryId = stair }],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([cut, 12, 0], [levelId, levelId, levelId]) },
+            ViewHiddenCategories = hideAbove ? new Dictionary<int, HashSet<int>> { [viewId] = [above] } : null,
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [2] = (above, -1, 1, 1, 0, 3) },
+            LinePatterns = new Dictionary<int, (string, List<(double, int)>)> { [3] = ("Dash", [(6d / 864, 0), (4d / 864, 1)]) },
+            LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
+            {
+                [stairId] = new(new(levelId, 11, 43, 0.5), new(stairId, risers,
+                    [new(0, 0, 0, 10, 0), new(4, 0, 4, 10, 0)], 1.5)),
+            },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var lines = Assert.IsType<List<PlanPrinter.LegacyStairStroke>>(content.LegacyStairLines);
+        Assert.Contains(new PlanPrinter.LegacyStairStroke((0, (course - 1.25) * 304.8),
+            (4 * 304.8, (course + 1.25) * 304.8), stair), lines);
+        Assert.Contains(new PlanPrinter.LegacyStairStroke((0, 0), (4 * 304.8, 0), stair), lines);
+        Assert.Contains(new PlanPrinter.LegacyStairStroke((10 * 304.8, 10 * 304.8), (6 * 304.8, 10 * 304.8), above), lines);
+        Assert.Contains(new PlanPrinter.LegacyStairStroke((0, (course - 1.25) * 304.8), (0, 10 * 304.8), above), lines);
+
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+        Assert.Equal(!hideAbove, System.Text.RegularExpressions.Regex.IsMatch(page.Content, @"\[[\d. ]+\] [\d.]+ d\n"));
     }
 
     private static byte[] Frame(ushort cls, int id, int owner, bool validLines)
@@ -102,6 +147,7 @@ public class LegacyStairPlanTests
                 case "m_docAccess": writer.Write(1u); break;
                 case "m_bottomId": writer.Write(10); break;
                 case "m_topId": writer.Write(11); break;
+                case "m_riserHeight": writer.Write(0.5); break;
                 case "m_stairsSymbolId": writer.Write(43); break;
                 case "m_stairsId": writer.Write(owner); break;
                 case "m_orderedRisers":
@@ -114,6 +160,12 @@ public class LegacyStairPlanTests
                     writer.Write(1u);
                     Pointer();
                     break;
+                case "m_leftBoundaryGRepHeights":
+                case "m_rightBoundaryGRepHeights":
+                    writer.Write(2u);
+                    writer.Write(1.5);
+                    writer.Write(2.5);
+                    break;
                 default: Zero(field); break;
             }
         }
@@ -122,8 +174,8 @@ public class LegacyStairPlanTests
             {
                 writer.Write(new byte[16]); // GInfo
                 writer.Write(0.0); writer.Write(validLines ? 2.0 : 0.0);
-                writer.Write(0.0); writer.Write((double)i); writer.Write(0.0);
-                writer.Write(1.0); writer.Write(0.0); writer.Write(0.0);
+                writer.Write(i == 3 ? 2.0 : 0.0); writer.Write(0.0); writer.Write(0.0);
+                writer.Write(i == 1 ? 1.0 : 0.0); writer.Write(i == 1 ? 0.0 : 1.0); writer.Write(0.0);
             }
         writer.Write(0u);
         byte[] data = stream.ToArray();

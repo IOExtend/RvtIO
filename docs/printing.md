@@ -152,6 +152,11 @@ from its owned stair symbol. The upper Hidden Line plan uses the stored level as
 when the run extends below the plan's view depth. The view's visibility and wall cuts apply to
 the resulting projection.
 
+On the saved base level, a straight initial flight uses the first riser's saved elevation, the
+riser height and the view cut elevation to place the diagonal break. The lower plan draws the
+part below the break solid and applies the saved above-cut outline style to the remaining
+risers and boundaries. The view's category visibility applies to each group.
+
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space
 body. A bounding floor supplies its mid-plane, and a free boundary follows the authored space limit.

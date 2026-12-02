@@ -93,7 +93,7 @@ public static partial class PlanPrinter
         internal List<FoundationProjection>? Foundations { get; init; }
         internal List<WireframeWall>? WireframeWalls { get; init; }
         internal List<WallCut>? OtherLevelWallCuts { get; init; }
-        internal List<(double X1, double Y1, double X2, double Y2)>? LegacyStairLines { get; init; }
+        internal List<LegacyStairStroke>? LegacyStairLines { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -181,11 +181,11 @@ public static partial class PlanPrinter
         var wireframeWalls = content.WireframeWalls?.Select(wall => wall with { Ring = MapPolygon(wall.Ring) }).ToList();
         var legacyStairLines = content.LegacyStairLines?.Select(line =>
         {
-            var a = Map(line.X1, line.Y1);
-            var b = Map(line.X2, line.Y2);
+            var a = Map(line.From.X, line.From.Y);
+            var b = Map(line.To.X, line.To.Y);
             Grow(a.X, a.Y);
             Grow(b.X, b.Y);
-            return (a.X, a.Y, b.X, b.Y);
+            return line with { From = a, To = b };
         }).ToList();
         var otherLevelWallCuts = content.OtherLevelWallCuts?.Select(cut =>
             cut with { Rings = cut.Rings.Select(MapPolygon).ToList() }).ToList();
@@ -615,11 +615,11 @@ public static partial class PlanPrinter
         foreach (var cut in otherLevelWallCuts ?? [])
             foreach (var point in cut.Rings.SelectMany(ring => ring)) Grow(point.X, point.Y);
         var legacyStairLines = viewId is int stairView && document.RawData.UnshadedHiddenLineViews?.Contains(stairView) == true
-            ? CollectLegacyDescendingStairs(document, levelId, IsHidden) : null;
-        foreach (var (x1, y1, x2, y2) in legacyStairLines ?? [])
+            ? CollectLegacyStairs(document, levelId, cutHeight, IsHidden) : null;
+        foreach (var line in legacyStairLines ?? [])
         {
-            Grow(x1, y1);
-            Grow(x2, y2);
+            Grow(line.From.X, line.From.Y);
+            Grow(line.To.X, line.To.Y);
         }
 
         // shortcut: a plan whose view hides every wall and column has no extent to frame, so its viewport stays empty
@@ -1427,9 +1427,20 @@ public static partial class PlanPrinter
         var wallCuts = wallShade == 1 && document != null && planViewId is int cutView
             ? CollectWallCuts(document, cutView, content) : [];
         var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
-        if (content.LegacyStairLines is { Count: > 0 } descending)
-            DrawContextLines(ClipLegacyStairLines(descending, cutProfiles.SelectMany(cut => cut.Rings)),
-                (int)BuiltInCategory.OST_Stairs, 0.35);
+        if (content.LegacyStairLines is { Count: > 0 } stairLines)
+        {
+            var hidden = planViewId is int stairView
+                ? document?.RawData.ViewHiddenCategories?.GetValueOrDefault(stairView) : null;
+            foreach (var group in ClipLegacyStairLines(stairLines, cutProfiles.SelectMany(cut => cut.Rings))
+                .GroupBy(line => line.CategoryId))
+            {
+                if (hidden?.Contains(group.Key) == true) continue;
+                double[]? dashes = document != null && group.Key == LegacyStairAboveCategory
+                    && LinePatterns.TryGetDashes(document, group.Key, out var pattern) ? pattern : null;
+                DrawContextLines(group.Select(line => (line.X1, line.Y1, line.X2, line.Y2)).ToList(),
+                    group.Key, 0.35, dashes);
+            }
+        }
 
         double wallProjectionLine = document != null
             && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls, false, scaleDenominator, out double projectionWidth)
@@ -1671,7 +1682,7 @@ public static partial class PlanPrinter
             DrawSectionMarks(canvas, content, scale, originX, originY, sectionMarks, frame, document, planViewId);
 
         void DrawContextLines(List<(double X1, double Y1, double X2, double Y2)>? lines, int category,
-            double defaultGray)
+            double defaultGray, double[]? dashes = null)
         {
             if (lines is not { Count: > 0 }) return;
             var ink = ContextInk(category, false);
@@ -1682,8 +1693,12 @@ public static partial class PlanPrinter
                 double x0 = ax, y0 = ay, x1 = bx, y1 = by;
                 if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
                     clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+                if (dashes != null)
+                    page?.SetDashPoints(LinePatterns.FitEndpointDashes(
+                        Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) / scale * 72 / 25.4, dashes));
                 if (ink is PdfColor color) canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), pen, color);
                 else canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), pen, defaultGray);
+                if (dashes != null) page?.ResetDash();
             }
         }
 

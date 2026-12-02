@@ -2,8 +2,9 @@ namespace RvtIO.Parsing;
 
 internal static partial class TfBlockDeserializer
 {
-    internal sealed record LegacyStairRoot(int TopLevelId, int SymbolId);
-    internal sealed record LegacyStairSymbol(int StairId, StairPlanLine[] Lines);
+    internal sealed record LegacyStairRoot(int BaseLevelId, int TopLevelId, int SymbolId, double RiserHeight);
+    internal sealed record LegacyStairSymbol(int StairId, StairPlanLine[] Risers, StairPlanLine[] Boundaries,
+        double? FirstRiserElevation);
 
     internal static LegacyStairRoot? ReadLegacyStairRoot(byte[] data, int start, uint size)
     {
@@ -12,6 +13,7 @@ internal static partial class TfBlockDeserializer
         var cursor = new Cursor { D = data, Pos = start + 14, End = (int)(start + 12L + size), RootClassId = cls };
         var queue = new List<(ushort, uint)>();
         int bottom = -1, top = -1, symbol = -1;
+        double riserHeight = 0;
         try
         {
             foreach (var field in SerializationFields(cls) ?? throw Fail)
@@ -26,9 +28,11 @@ internal static partial class TfBlockDeserializer
                     else if (field.Name == "m_topId") top = id;
                     else if (field.Name == "m_stairsSymbolId") symbol = id;
                 }
+                if (field is { Declaring: cls, Name: "m_riserHeight", Type: 7, Mods: 0 } && cursor.Pos - offset == 8)
+                    riserHeight = BitConverter.ToDouble(data, offset);
                 if (field is { Declaring: cls, Name: "m_stairsIncomplete", Type: 1, Mods: 0 } && cursor.Pos - offset == 1)
                     return data[offset] == 0 && bottom > 0 && top > 0 && bottom != top && symbol > 0
-                        ? new(top, symbol) : null;
+                        ? new(bottom, top, symbol, riserHeight) : null;
             }
         }
         catch (DecodeFail) { return null; }
@@ -42,7 +46,8 @@ internal static partial class TfBlockDeserializer
         var cursor = new Cursor { D = data, Pos = start + 14, End = (int)(start + 12L + size), RootClassId = cls };
         var queue = new List<(ushort Cls, uint Id)>();
         var lineIndices = new HashSet<int>();
-        int stair = -1, sources = 0;
+        int stair = -1, sources = 0, riserCount = 0;
+        double[]? leftHeights = null, rightHeights = null;
         try
         {
             foreach (var field in SerializationFields(cls) ?? throw Fail)
@@ -55,6 +60,19 @@ internal static partial class TfBlockDeserializer
                     stair = BitConverter.ToInt32(data, offset);
                 if (field is { Name: "m_stairsIncomplete" or "m_stairsBadRiserTread", Type: 1, Mods: 0 }
                     && (cursor.Pos - offset != 1 || data[offset] != 0)) return null;
+                if (field is { Name: "m_leftBoundaryGRepHeights" or "m_rightBoundaryGRepHeights", Type: 7, Mods: 80 }
+                    && cursor.Pos - offset >= 4)
+                {
+                    int count = (cursor.Pos - offset - 4) / 8;
+                    if (count <= 100_000 && BitConverter.ToUInt32(data, offset) == count
+                        && cursor.Pos - offset == 4 + 8 * count)
+                    {
+                        var heights = new double[count];
+                        for (int i = 0; i < count; i++) heights[i] = BitConverter.ToDouble(data, offset + 4 + i * 8);
+                        if (field.Name == "m_leftBoundaryGRepHeights") leftHeights = heights;
+                        else rightHeights = heights;
+                    }
+                }
                 if (field.Name is not ("m_orderedRisers" or "m_leftBoundaryGRepCurves" or "m_rightBoundaryGRepCurves"))
                     continue;
                 if (field.Type != 14 || field.Mods != (field.Name == "m_orderedRisers" ? 80 : 81)
@@ -65,10 +83,11 @@ internal static partial class TfBlockDeserializer
                     if (queue[i].Cls != lineClass) return null;
                     lineIndices.Add(i);
                 }
+                if (field.Name == "m_orderedRisers") riserCount = queue.Count - first;
                 sources++;
             }
 
-            if (sources != 3 || stair <= 0 || stair == owner) return null;
+            if (sources != 3 || riserCount == 0 || stair <= 0 || stair == owner) return null;
             var lines = new List<StairPlanLine>(lineIndices.Count);
             cursor.RootQueue = queue;
             cursor.TailWalk = true;
@@ -108,8 +127,40 @@ internal static partial class TfBlockDeserializer
                     || (line.X1 == line.X2 && line.Y1 == line.Y2)) return null;
                 lines.Add(line);
             }
-            return new(stair, lines.ToArray());
+            StairPlanLine[] risers = lines.Take(riserCount).ToArray(), boundaries = lines.Skip(riserCount).ToArray();
+            double? firstRiser = leftHeights != null && rightHeights != null
+                ? LegacyFirstRiserElevation(risers[0], boundaries, leftHeights.Concat(rightHeights).ToArray()) : null;
+            return new(stair, risers, boundaries, firstRiser);
         }
         catch (DecodeFail) { return null; }
+    }
+
+    private static double? LegacyFirstRiserElevation(StairPlanLine first, StairPlanLine[] boundaries, double[] heights)
+    {
+        if (heights.Length != boundaries.Length * 2) return null;
+        double? start = null, end = null;
+        for (int i = 0; i < boundaries.Length; i++)
+        {
+            var line = boundaries[i];
+            if (!Match(line.X1, line.Y1, heights[i * 2]) || !Match(line.X2, line.Y2, heights[i * 2 + 1]))
+                return null;
+        }
+        return start is double a && end is double b && Math.Abs(a - b) <= 1e-7 ? a : null;
+
+        bool Match(double x, double y, double z)
+        {
+            if (Math.Abs(x - first.X1) <= 1e-7 && Math.Abs(y - first.Y1) <= 1e-7)
+                return SetElevation(ref start, z);
+            if (Math.Abs(x - first.X2) <= 1e-7 && Math.Abs(y - first.Y2) <= 1e-7)
+                return SetElevation(ref end, z);
+            return true;
+        }
+
+        static bool SetElevation(ref double? slot, double value)
+        {
+            if (!double.IsFinite(value) || slot is double old && Math.Abs(value - old) > 1e-7) return false;
+            slot = value;
+            return true;
+        }
     }
 }

@@ -76,7 +76,7 @@ internal static class StairComponentSource
             if (source is (1, { } root)
                 && state.LegacyStairSymbols.GetValueOrDefault((uint)root.SymbolId) is (1, { } symbol)
                 && symbol.StairId == owner)
-                (plans ??= new())[(int)owner] = new(root.TopLevelId, symbol.Lines);
+                (plans ??= new())[(int)owner] = new(root, symbol);
         return plans;
     }
 
