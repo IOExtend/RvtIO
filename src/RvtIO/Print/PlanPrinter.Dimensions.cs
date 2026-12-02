@@ -1,6 +1,7 @@
 using RvtIO.Compact;
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using RvtIO.Pdf;
 
 namespace RvtIO.Print;
@@ -25,7 +26,7 @@ public static partial class PlanPrinter
                 || !data.PlanDimensionStyles.TryGetValue(dimension.StyleId, out var style))
                 continue;
             var labels = dimension.Values.Select(value =>
-                CompactValueFormatter.Format(value, IfcNumericUnitPlan.LengthSpecName, formatting)).ToArray();
+                CompactValueFormatter.Format(value, ProjectLengthUnits.LengthSpecName, formatting)).ToArray();
             if (labels.Any(string.IsNullOrEmpty)) continue;
             result.Add(new(dimension, style, labels.Select(label => label!).ToArray(),
                 PlanAnnotationWidth(document, style.LineCategory, 0.1), PlanAnnotationWidth(document, style.TickCategory, 0.5)));

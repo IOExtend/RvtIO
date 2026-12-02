@@ -1,4 +1,4 @@
-using RvtIO.Ifc;
+using RvtIO.Geometry;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -31,9 +31,11 @@ internal sealed class CompactSolidQuantities
         return result;
     }
 
-    /// <summary>Reads the file in the Revit 2022 layout.</summary>
+    /// <summary>Reads the file in the Revit 2022 layout. This second read reports no phases of its own: the single update
+    /// <c>quantities</c> to <see cref="RvtReaderOptions.Progress"/> marks it, because the first read has already reported <c>complete</c>.</summary>
     internal static CompactSolidQuantities Read(string path, RvtReaderOptions options, Func<int, bool>? wantsSolids)
     {
+        options.Progress?.Report(new("quantities"));
         var reader = new RvtFileReader(new RvtReaderOptions
         {
             SystemFamilyNameLocale = "ENU",
@@ -50,13 +52,19 @@ internal sealed class CompactSolidQuantities
     internal static CompactSolidQuantities From(RevitFileInfo info, ParsingState state, Func<int, bool>? wantsSolids)
     {
         var result = new CompactSolidQuantities();
-        foreach (var element in info.Elements)
+        var previousCache = state.SymbolPlacementGeometry;
+        state.SymbolPlacementGeometry ??= new(ReferenceEqualityComparer.Instance);
+        try
         {
-            if (element.Parameters.FirstOrDefault(p => p.Id == CurveElemLengthParameter) is { Value: double length })
-                result._curveLength.TryAdd(element.Id, length);
-            if (element.CategoryId is int category && (wantsSolids?.Invoke(category) ?? true))
-                result._solids.TryAdd(element.Id, Measure(element, state) with { Category = category });
+            foreach (var element in info.Elements)
+            {
+                if (element.Parameters.FirstOrDefault(p => p.Id == CurveElemLengthParameter) is { Value: double length })
+                    result._curveLength.TryAdd(element.Id, length);
+                if (element.CategoryId is int category && (wantsSolids?.Invoke(category) ?? true))
+                    result._solids.TryAdd(element.Id, Measure(element, state) with { Category = category });
+            }
         }
+        finally { state.SymbolPlacementGeometry = previousCache; }
         return result;
     }
 
@@ -71,21 +79,22 @@ internal sealed class CompactSolidQuantities
 
     internal static Solids Measure(Element element, ParsingState state)
     {
-        var levels = new GeometryData?[3];
-        ElementBuilder.LevelGeometries(element, state, (slot, geometry) => levels[slot] = geometry);
-        int chosen = Array.FindIndex(levels, geometry => geometry?.BrepSolids is { Count: > 0 });
-        if (chosen < 0) return new Solids("none", 2, 0, 0, 0, 0, null);
-        return Measure(levels[chosen]!, chosen);
+        for (int level = 1; level <= 2; level++)
+            if (ElementBuilder.GeometryAtDetailLevel(element, state, level) is { BrepSolids.Count: > 0 } geometry)
+                return Measure(geometry, level - 1);
+        return element.Geometry is { BrepSolids.Count: > 0 } fine
+            ? Measure(fine, 2)
+            : new Solids("none", 2, 0, 0, 0, 0, null);
     }
 
     internal static Solids Measure(GeometryData geometry, int level)
     {
         int count = geometry.BrepSolids?.Count ?? 0;
-        var shells = IfcExporter.ShellsOfCurrent(geometry);
+        var shells = BrepMeasures.ShellsOfCurrent(geometry);
         bool plane = geometry.Faces.All(face => face.PlaneSurface);
         string shape = count == 0 ? "none" : shells.All(shell => shell.Closed) && plane ? count == 1 ? "one" : "many" : "other";
-        double largest = geometry.Faces.Select(face => IfcExporter.NetFaceArea(face) ?? 0).DefaultIfEmpty(0).Max();
-        double? depth = shells.Count == 1 && shells[0].Closed && IfcExporter.FindPrismCurrent(shells[0]) is { } prism ? prism.Depth : null;
+        double largest = geometry.Faces.Select(face => BrepMeasures.NetFaceArea(face) ?? 0).DefaultIfEmpty(0).Max();
+        double? depth = shells.Count == 1 && shells[0].Closed && BrepMeasures.FindPrismCurrent(shells[0]) is { } prism ? prism.Depth : null;
         return new Solids(shape, level, count, shells.Sum(shell => shell.Volume), shells.Sum(shell => shell.Area), largest, depth);
     }
 

@@ -46,17 +46,22 @@ internal sealed record RebarSegment(bool IsArc, double[] Origin, double[] Axis, 
 /// <see cref="InAssembly"/> is true for a bar that is a member of an assembly (AssemblyGroupMembership cell).
 /// A RebarContainer holds no bars of its own: <see cref="Items"/> are its items (one bar each, <see cref="ItemIndex"/> is the index of the item
 /// in the container) and <see cref="BarTypeName"/> is the name of the container type.
-/// <see cref="OnlyBarOfSystem"/> is true for a RebarInSystem that is the one RebarInSystem of its system.</summary>
+/// <see cref="OnlyBarOfSystem"/> is true for a RebarInSystem that is the one RebarInSystem of its system.
+/// <see cref="ModelPaths"/> gives the bar paths with Revit model placement when it differs from the IFC exporter convention.</summary>
 internal sealed record RebarBars(int BarTypeId, int SystemId, double? BarLength, IReadOnlyList<IReadOnlyList<RebarSegment>> Bars,
     double NominalDiameter = 0, double ModelDiameter = 0, string? BarTypeName = null, double LengthRoundingMillimetres = 0, string? ShapeName = null,
-    bool InAssembly = false, IReadOnlyList<RebarBars>? Items = null, int ItemIndex = -1, bool OnlyBarOfSystem = false);
+    bool InAssembly = false, IReadOnlyList<RebarBars>? Items = null, int ItemIndex = -1, bool OnlyBarOfSystem = false, int ShapeId = 0, bool IsFreeForm = false,
+    IReadOnlyList<IReadOnlyList<RebarSegment>>? ModelPaths = null);
 
 /// <summary>A beam system (JoistSystem): its type (JoistSystemAttr, <see cref="TypeName"/> from SymbolInfo.m_name) and the beams it holds
 /// (HeldBeam.m_existingBeamId, in stored order, deleted ones left out).</summary>
 internal sealed record JoistSystemData(int TypeId, string? TypeName, IReadOnlyList<int> BeamIds);
 
 /// <summary>The reinforcement and the beam systems of a file by element id.</summary>
-internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dictionary<uint, JoistSystemData> Joists);
+internal sealed record AreaSketchPlane(double[] Origin, double[] XAxis, double[] YAxis);
+
+internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dictionary<uint, JoistSystemData> Joists,
+    Dictionary<uint, AreaSketchPlane> AreaPlanes);
 
 /// <summary>
 /// Centre lines of the reinforcement of a Revit file, read with the schema-driven field walk (<see cref="WideBlockWalker"/>, classes and
@@ -99,6 +104,9 @@ internal static partial class RebarReader
             "HookLengthSettings" => field.Name is "m_hookLength" or "m_offsetLength" or "m_tangentLength",
             "RebarSystemLayer" => field.Name is "m_barType" or "m_active" or "m_uncutCurves" or "m_individualLineTrf"
                 or "m_uncutRebarInstances" or "m_includedUncutBars",
+            "RebarSystemBase" => field.Name == "m_sketchId",
+            "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane",
+            "Plane" => field.Name is "m_origin" or "m_xVec" or "m_yVec",
             "RebarInSystem" => field.Name == "m_systemId",
             "RebarContainer" => field.Name is "m_rebarContainerTypeId" or "m_hostId",
             "FamilyInstance" => field.Name is "m_instOrigin" or "m_RefDir" or "m_zAxis",
@@ -113,7 +121,8 @@ internal static partial class RebarReader
         };
         if (!wanted || field.Type == 9) return null;
         string key = name + "." + field.Name;
-        return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" ? WideBlockWalker.AllItemsKeyPrefix + key : key;
+        return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
+            ? WideBlockWalker.AllItemsKeyPrefix + key : key;
     }
 
     /// <summary>True for the schema of Revit 2020 and 2021, whose RebarSystemLayer has no m_uncutCurves: the bars of a system are the held
@@ -124,13 +133,14 @@ internal static partial class RebarReader
     internal static ReinforcementData Read(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool passUnknownEntities = false,
-        IReadOnlyList<PartitionFraming.Framed?>? framed = null)
+        IReadOnlyList<PartitionFraming.Framed?>? framed = null, ElementIdMap? ids = null)
     {
         var result = new Dictionary<uint, RebarBars>();
         var joists = new Dictionary<uint, JoistSystemData>();
         var joistTypeNames = new Dictionary<int, string>();
         var shapeNames = new Dictionary<int, string>();
-        var empty = new ReinforcementData(result, joists);
+        var areaPlanes = new Dictionary<uint, AreaSketchPlane>();
+        var empty = new ReinforcementData(result, joists, areaPlanes);
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
         var inSystem = schema.ByName("RebarInSystem")?.Id;
@@ -144,7 +154,7 @@ internal static partial class RebarReader
         var joist = schema.ByName("JoistSystem")?.Id;
         var joistType = schema.ByName("JoistSystemAttr")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return empty;
-        var walker = new WideBlockWalker(schema.Document, Key, []);
+        var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
         var layers = new Dictionary<uint, List<Layer>>();
         var members = new Dictionary<uint, (int System, int Layer, int Index, bool InAssembly)>();
@@ -156,6 +166,7 @@ internal static partial class RebarReader
         var containers = new Dictionary<uint, (int TypeId, int HostId, bool InAssembly, List<PendingBar> Items)>();
         var containerNames = new Dictionary<int, string>();
         var held = new Dictionary<(uint System, int Layer, int Index), PendingBar>();
+        var areaSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
@@ -163,6 +174,9 @@ internal static partial class RebarReader
             if (cls != rebar && cls != system && cls != inSystem && cls != barType && cls != settings && cls != shape && cls != joist && cls != joistType && cls != hookType
                 && cls != container && cls != containerType) return;
             var walk = walker.Run(data, offset, size, cls, cls == shape ? (w, first) => ConstraintsValid(walker, w, first) : null);
+            if (cls == system && walk.RootRead &&
+                walk.Captures.FirstOrDefault(capture => capture.AtRoot && capture.Key == "RebarSystemBase.m_sketchId").Integer is > 0 and <= int.MaxValue and long sketch)
+                areaSketches.TryAdd(id, (uint)sketch);
             // The bar of a Rebar that stopped behind an extensible storage entity is its RebarInstance, read before the entity payloads.
             if (cls == rebar && walk.BeforeEntityBlobs() is { } beforeBlobs)
             {
@@ -221,7 +235,36 @@ internal static partial class RebarReader
                     foreach (var ((layer, index), bar) in ReadHeld(walk.Captures)) held.TryAdd((id, layer, index), bar);
             }
             else if (ReadMember(walker, walk, byQueue) is { } member) members.TryAdd(id, member);
-        }, framed);
+        }, framed, ids);
+        if (areaSketches.Count > 0)
+        {
+            const string curvesKey = WideBlockWalker.AllItemsKeyPrefix + "Sketch.m_absorbedCurves";
+            var planes = new Dictionary<uint, AreaSketchPlane>();
+            WideElementRecords.BuildIndex(streams, schema, areaSketches.Values.ToHashSet(), (id, data, offset, size, cls) =>
+            {
+                if (!walker.IsA(cls, "Sketch")) return;
+                var walk = walker.Run(data, offset, size, cls);
+                // A sketch with a single direction line takes its reinforcement boundary from the host face.
+                if (!walk.RootRead || walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key == curvesKey + "#").Integer != 1
+                    || walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key == curvesKey + "@0") is not
+                        { Kind: WideBlockWalker.CaptureKind.PointerClass, Integer: >= 0 and <= int.MaxValue } direction
+                    || walker.Class((int)direction.Integer)?.Name != "GLine"
+                    || walk.RootPointers?.TryGetValue("Sketch.m_pPlane", out int plane) != true
+                    || plane >= walk.QueueEnd.Count || walker.Class(walk.Queue[plane])?.Name != "Plane")
+                    return;
+
+                double[]? Vector(string field)
+                {
+                    var values = walk.Captures.Where(c => c.QueueIndex == plane && c.Kind == WideBlockWalker.CaptureKind.Real
+                        && c.Field == field).Select(c => c.Real).ToArray();
+                    return values.Length == 3 && values.All(double.IsFinite) ? values : null;
+                }
+                if (Vector("m_origin") is { } origin && Vector("m_xVec") is { } x && Vector("m_yVec") is { } y)
+                    planes.TryAdd(id, new(origin, x, y));
+            }, framed, ids);
+            foreach (var (id, sketch) in areaSketches)
+                if (planes.TryGetValue(sketch, out var plane)) areaPlanes.Add(id, plane);
+        }
         RebarBars? Solve(PendingBar bar) =>
             diameters.TryGetValue(bar.BarTypeId, out var barDiameters) && barKinds.TryGetValue(bar.BarTypeId, out var kind)
             && shapeDefinitions.TryGetValue(bar.ShapeId, out var definition) ? SolveShapeDriven(bar, definition, hookKinds, kind, barDiameters.Model) : null;
@@ -229,7 +272,7 @@ internal static partial class RebarReader
             if (Solve(bar) is { } solved) result.TryAdd(id, solved);
         // the items of a container that can be solved; their bar types come with the pass, like those of the other bars. They are in the
         // coordinates of the host instance, so a container whose host has no frame is not written.
-        var hostFrames = ReadHostFrames(walker, streams, framed, schema, containers.Values.Select(c => (uint)c.HostId).ToHashSet());
+        var hostFrames = ReadHostFrames(walker, streams, framed, schema, containers.Values.Select(c => (uint)c.HostId).ToHashSet(), ids);
         foreach (var (id, (typeId, hostId, inAssembly, items)) in containers)
         {
             if (!hostFrames.TryGetValue((uint)hostId, out var hostFrame)) continue;
@@ -240,7 +283,8 @@ internal static partial class RebarReader
                     {
                         ItemIndex = index, InAssembly = inAssembly, ShapeName = null, NominalDiameter = itemDiameters.Nominal, ModelDiameter = itemDiameters.Model,
                         BarTypeName = itemDiameters.Name, LengthRoundingMillimetres = rounding,
-                        Bars = solvedItem.Bars.Select(bar => (IReadOnlyList<RebarSegment>)bar.Select(piece => piece.Moved(hostFrame)).ToList()).ToList(),
+                        Bars = MovePaths(solvedItem.Bars, hostFrame),
+                        ModelPaths = solvedItem.ModelPaths is { } modelPaths ? MovePaths(modelPaths, hostFrame) : null,
                     });
             if (solvedItems.Count > 0 && containerNames.TryGetValue(typeId, out var typeName))
                 result.TryAdd(id, new RebarBars(-1, 0, null, [], BarTypeName: typeName, Items: solvedItems, InAssembly: inAssembly));
@@ -279,6 +323,9 @@ internal static partial class RebarReader
         return empty;
     }
 
+    private static IReadOnlyList<IReadOnlyList<RebarSegment>> MovePaths(IReadOnlyList<IReadOnlyList<RebarSegment>> paths, double[] frame) =>
+        paths.Select(path => (IReadOnlyList<RebarSegment>)path.Select(piece => piece.Moved(frame)).ToList()).ToList();
+
     /// <summary>A RebarContainer: its type and the shape driven bar of each of its RebarContainerItem objects (the walk of the root queues them in
     /// the order of the items); null when an item cannot be read.</summary>
     private static (int TypeId, int HostId, bool InAssembly, List<PendingBar> Items)? ReadContainer(
@@ -301,7 +348,7 @@ internal static partial class RebarReader
     /// each of the FamilyInstance elements <paramref name="hosts"/> (FamilyInstance.m_instOrigin, m_RefDir and m_zAxis); a host that is no
     /// FamilyInstance or whose values are not a frame has none.</summary>
     private static Dictionary<uint, double[]> ReadHostFrames(WideBlockWalker walker, IReadOnlyList<IReadOnlyList<byte[]>> streams,
-        IReadOnlyList<PartitionFraming.Framed?>? framed, FileSchema schema, IReadOnlySet<uint> hosts)
+        IReadOnlyList<PartitionFraming.Framed?>? framed, FileSchema schema, IReadOnlySet<uint> hosts, ElementIdMap? ids)
     {
         var frames = new Dictionary<uint, double[]>();
         if (hosts.Count == 0) return frames;
@@ -322,7 +369,7 @@ internal static partial class RebarReader
             if (Math.Abs(Dot(x, x) - 1) > 1e-9 || Math.Abs(Dot(z, z) - 1) > 1e-9 || Math.Abs(Dot(x, z)) > 1e-9) return;
             double[] y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
             frames.TryAdd(id, [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2], origin[0], origin[1], origin[2]]);
-        }, framed);
+        }, framed, ids);
         return frames;
     }
 
@@ -511,8 +558,9 @@ internal static partial class RebarReader
 
     private static RebarBars? ReadRebar(WideBlockWalker walker, WideBlockWalker.Walk walk, Dictionary<int, List<WideBlockWalker.Capture>> byQueue)
     {
-        int instance = walk.Queue.FindIndex(c => walker.Class(c)?.Name == "RebarInstance");
+        int instance = walk.Queue.FindIndex(c => walker.Class(c)?.Name is "RebarInstance" or "RebarInstFreeForm");
         if (instance < 0 || !byQueue.TryGetValue(instance, out var caps)) return null;
+        bool freeForm = walker.Class(walk.Queue[instance])?.Name == "RebarInstFreeForm";
         // the lists of the cache are two counts, then the OneBarCenterlineCurves objects of the first and of the second list
         int cache = Children(walk, instance).FirstOrDefault(q => walker.Class(walk.Queue[q])?.Name == "RebarInstCache", -1);
         if (cache < 0 || !byQueue.TryGetValue(cache, out var cacheCaps)) return null;
@@ -524,31 +572,53 @@ internal static partial class RebarReader
         // the list of bars without self intersection is the one exported
         var oneBar = firstCount > 0 ? lists[0] : secondCount > 0 ? lists[(int)firstCount] : -1;
         if (oneBar < 0) return null;
-        var first = new List<RebarSegment>();
-        foreach (int q in Children(walk, oneBar))
-        {
-            var segment = Curve(walker, walk, byQueue, q);
-            if (segment == null) return null;
-            first.Add(segment);
-        }
-        if (first.Count == 0) return null;
-
-        var trfs = Transforms(caps);
-        if (!trfs.TryGetValue(Positions, out var positions) || positions.Count == 0) return null;
-        int count = positions.Count;
         var flags = IncludedFlags(caps);
         var bars = new List<IReadOnlyList<RebarSegment>>();
-        for (int i = 0; i < count; i++)
+        List<IReadOnlyList<RebarSegment>>? modelPaths = null;
+        if (freeForm)
         {
-            if (flags.Count == count && flags[i] == 0) continue;
-            // The exported geometry moves the first bar by the position transform twice (a stored spacing of 400 mm is written as 800 mm);
-            // a pure translation is then 2 * the stored offset
-            bars.Add(first.Select(s => s.Moved(positions[i]).Moved(positions[i])).ToList());
+            // The free-form cache stores one already positioned path for each bar.
+            long count = Integer(caps, "RebarInstBase.m_numberOfBarPositions") ?? -1;
+            if ((firstCount > 0 ? firstCount : secondCount) != count || (flags.Count != 0 && flags.Count != count))
+                return null;
+            for (int i = 0; i < count; i++)
+            {
+                if (flags.Count != 0 && flags[i] == 0) continue;
+                if (ReadPath(lists[i]) is not { } path) return null;
+                bars.Add(path);
+            }
+        }
+        else
+        {
+            if (ReadPath(oneBar) is not { } first) return null;
+            if (!Transforms(caps).TryGetValue(Positions, out var positions) || positions.Count == 0) return null;
+            modelPaths = new();
+            for (int i = 0; i < positions.Count; i++)
+            {
+                if (flags.Count == positions.Count && flags[i] == 0) continue;
+                var placed = first.Select(s => s.Moved(positions[i])).ToList();
+                modelPaths.Add(placed);
+                // The IFC compatibility path applies the position transform twice.
+                bars.Add(placed.Select(s => s.Moved(positions[i])).ToList());
+            }
         }
         double? length = caps.FirstOrDefault(c => c.Key == "RebarInstBase.m_barLength" && c.Kind == WideBlockWalker.CaptureKind.Real) is { } l ? l.Real : null;
         // the shape id travels in ShapeName until the shapes are read
+        long shape = Integer(caps, "RebarInstBase.m_shapeId") ?? 0;
         return new RebarBars((int)(Integer(caps, "RebarInstBase.m_barTypeId") ?? -1), 0, length, bars,
-            ShapeName: (Integer(caps, "RebarInstBase.m_shapeId") ?? 0).ToString(CultureInfo.InvariantCulture), InAssembly: InAssembly(walker, walk, byQueue));
+            ShapeName: shape.ToString(CultureInfo.InvariantCulture), InAssembly: InAssembly(walker, walk, byQueue),
+            ShapeId: shape is > 0 and <= int.MaxValue ? (int)shape : 0, IsFreeForm: freeForm, ModelPaths: modelPaths);
+
+        IReadOnlyList<RebarSegment>? ReadPath(int bar)
+        {
+            var path = new List<RebarSegment>();
+            foreach (int q in Children(walk, bar))
+            {
+                if (Curve(walker, walk, byQueue, q) is not { } segment) return null;
+                path.Add(segment);
+            }
+            return path.Count > 0 ? path : null;
+        }
     }
 
     /// <summary>The queue indexes the queued object <paramref name="q"/> appended while it was read.</summary>

@@ -21,7 +21,7 @@ internal static partial class ElementBuilder
                 || saved.Fields.GetValueOrDefault("160:m_useEqualityFormula") != 0
                 || saved.Fields.GetValueOrDefault("160:m_showLabelGP") != 0
                 || saved.Fields.GetValueOrDefault("159:m_multiReferenceAnnotationId") > 0
-                || saved.CellClasses is { Count: > 0 }
+                || saved.CellClasses is { Length: > 0 }
                 || values.Count != references.Count - 1 || values.Any(value => !(value > 0 && double.IsFinite(value)))
                 || !line.Origin.All(value => Math.Abs(value) < 1_000_000) || !line.Direction.All(double.IsFinite)
                 || references.Any(point => point.Any(value => !(Math.Abs(value) < 1_000_000)))) continue;

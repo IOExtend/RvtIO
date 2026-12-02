@@ -10,7 +10,12 @@ using RvtIO.Pdf;
 /// <param name="Name">The view name.</param>
 /// <param name="Direction">The direction the view looks at: north, south, east or west.</param>
 /// <param name="Scale">The view scale denominator.</param>
-public sealed record ElevationView(int ViewId, string Name, string Direction, int Scale);
+public sealed record ElevationView(int ViewId, string Name, string Direction, int Scale)
+{
+    /// <summary>Lossless decimal native 64-bit Revit element ID when the file renumbered it to fit <see cref="ViewId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceElementId { get; init; }
+}
 
 /// <summary>A section trace on a plan: the polyline points in model millimetres and whether they are
 /// the file's decoded extent (bounded: drawn as-is) or a legacy straight-line mark (a ray through the
@@ -66,7 +71,10 @@ public static partial class ElevationPrinter
             if (section && (scale == 0 || scale < 100) && !name.Contains("stair", StringComparison.OrdinalIgnoreCase)
                 && !(planeDecoded && placed))
                 continue;
-            views.Add(new ElevationView(element.Id, name, direction, scale));
+            views.Add(new ElevationView(element.Id, name, direction, scale)
+            {
+                SourceElementId = RvtIO.Sheets.SheetCatalog.SourceIdText(document.RawData, element.Id, element),
+            });
         }
         views.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
         return views;
@@ -238,8 +246,8 @@ public static partial class ElevationPrinter
             ViewVerticalDirection: { Length: 3 } vert, ViewHorizontalDirection: { Length: 3 } horiz })
         {
             (H, V, D) = (horiz, vert, dir);
-            // The file stores the view origin in feet, like every model coordinate; the corners below
-            // are millimetres, so the cut plane and the detail window need it converted.
+            // Face vertices and the detail window use model millimetres; the file stores the view origin in feet,
+            // like every model coordinate, so the cut plane and the detail window need it converted.
             planeOrigin = [origin[0] * FeetToMillimetres, origin[1] * FeetToMillimetres,
                 origin[2] * FeetToMillimetres];
             // A section is cut at its plane: only what stands behind it is drawn.
@@ -886,7 +894,17 @@ public static partial class ElevationPrinter
                 bool roundShaft = projectRoundShafts && projectedSilhouette;
                 if (face.OuterVertices is not { Count: >= 3 } vertices
                     || MeshHiddenInView(document, face, hiddenCategories)) continue;
-                if (face.CurvedSurface) continue;
+                // The round parts of a pile or a column were placed symbol facets before the reader decoded the patches of
+                // their own cylinders. A patch stands for such a facet: the face it was cut from is the marker of the
+                // smooth surface it belongs to, where the mesh nodes of the element decode that surface. The patches of
+                // the other categories stay out of the print, as they always did.
+                bool cylinderPatch = categoryId is (int)BuiltInCategory.OST_StructuralFoundation
+                        or (int)BuiltInCategory.OST_StructuralColumns
+                    && face is { CurvedSurface: true, PlaneSurface: false, MeshMarker: 0, SourceFace: not 0,
+                        AnalyticCylinderRadius: > 0 }
+                    && smoothSurfaces?.ContainsKey((face.GeometryNode, face.SourceFace)) == true;
+                uint meshMarker = cylinderPatch ? face.SourceFace : face.MeshMarker;
+                if (face.CurvedSurface && !cylinderPatch) continue;
                 var corners = new List<double[]>(vertices.Count);
                 foreach (var vertex in vertices)
                     corners.Add([vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres,
@@ -1139,7 +1157,7 @@ public static partial class ElevationPrinter
                     && Project(face.Normal, D, 1) < -1e-9
                     && (categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                         || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && PlacedSiteElement(element)
-                        && face.MeshMarker != 0 && !face.CurvedSurface && corners.All(corner =>
+                        && meshMarker != 0 && (!face.CurvedSurface || cylinderPatch) && corners.All(corner =>
                             Math.Abs(Project(corner, face.Normal, 1) - Project(corners[0], face.Normal, 1)) < 1e-6)))
                     shadows.AddPlanarModelReceiver(points, face, corners,
                         meshFacet: categoryId == (int)BuiltInCategory.OST_StructuralFoundation);
@@ -1296,7 +1314,7 @@ public static partial class ElevationPrinter
                 }
                 faceOccluders.Add((minDepth, element.Id, hostId, categoryId, occludingPlane,
                     FaceDepth.Of(corners, H, V, D),
-                    !face.PlaneSurface && face.MeshMarker != 0,
+                    !face.PlaneSurface && meshMarker != 0,
                     document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is > 0));
                 if (meshCovers != null && face.PlaneSurface && !seeThrough && !glazedFace
@@ -1356,8 +1374,8 @@ public static partial class ElevationPrinter
                         (long)Math.Round((nx * corner[0] + ny * corner[1] + nz * corner[2]) * 2.0),
                         faces.Count - 1, element.CategoryId ?? 0, incomingEdges)
                     {
-                        Surface = !face.PlaneSurface && face.MeshMarker != 0
-                            && smoothSurfaces?.TryGetValue((face.GeometryNode, face.MeshMarker), out var surface) == true
+                        Surface = !face.PlaneSurface && meshMarker != 0
+                            && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
                             ? surface : null,
                     });
                     if (railBoundary != null)

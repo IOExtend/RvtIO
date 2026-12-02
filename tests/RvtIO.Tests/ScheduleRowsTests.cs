@@ -205,18 +205,28 @@ public class ScheduleRowsTests
         Assert.Equal(3, setup.Rows()!.Count);
     }
 
+    /// <summary>The rows are a struct over a list shared with the decoder: rebuild them without the removed ones.</summary>
+    private static void RemoveNamed(TfBlockDeserializer.NativeParams item,
+        Func<TfBlockDeserializer.NamedParamRecord, bool> remove)
+    {
+        var kept = new TfBlockDeserializer.NativeRows<TfBlockDeserializer.NamedParamRecord>();
+        foreach (var record in item.NamedParams)
+            if (!remove(record)) kept.Add(record);
+        item.NamedParams = kept;
+    }
+
     [Fact]
     public void Rows_LeaveOutAnInstanceWithoutAParameterOfTheColumnsOrTheSorts()
     {
         var setup = Schedule();
-        setup.State.NativeParams[11].NamedParams.RemoveAll(parameter => parameter.ParamId == Count);
+        RemoveNamed(setup.State.NativeParams[11], parameter => parameter.ParamId == Count);
         setup.Table = Table(setup.Bindings, [new([], 0, 2)], 3);
 
         Assert.Equal(new[] { "A", "C" }, Cells(setup.Rows()).Select(row => row[0]).ToArray());
 
         setup.Bindings.SortObjects = [200];
         setup.Bindings.Sorts[200] = (13, 0, 0);
-        setup.State.NativeParams[12].NamedParams.RemoveAll(parameter => parameter.ParamId == Hidden);
+        RemoveNamed(setup.State.NativeParams[12], parameter => parameter.ParamId == Hidden);
         setup.Table = Table(setup.Bindings, [new([], 0, 1)], 3);
 
         Assert.Equal(new[] { "C" }, Cells(setup.Rows()).Select(row => row[0]).ToArray());

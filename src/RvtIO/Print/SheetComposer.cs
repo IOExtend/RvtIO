@@ -49,7 +49,12 @@ public sealed record SheetViewportImage(IPdfImage Image, double X, double Y, dou
 /// <param name="ViewportCount">The number of placed viewports.</param>
 /// <param name="TextCount">The number of text notes the sheet owns.</param>
 public sealed record ComposedSheet(int SheetId, string? Number, string? Name, PdfPageSize Page, int ViewportCount,
-    int TextCount);
+    int TextCount)
+{
+    /// <summary>Lossless decimal native 64-bit Revit element ID when the file renumbered it to fit <see cref="SheetId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceElementId { get; init; }
+}
 
 /// <summary>
 /// Composes a sheet page the way Revit prints it: the page is the size the title block spans, every placed viewport
@@ -84,7 +89,10 @@ public static partial class SheetComposer
             sheets.Add(new ComposedSheet(sheet.Id, number,
                 sheet.LookupParameter(BuiltInParameter.SHEET_NAME)?.Value as string, page,
                 viewports.TryGetValue(sheet.Id, out int vp) ? vp : 0,
-                texts.TryGetValue(sheet.Id, out int tx) ? tx : 0));
+                texts.TryGetValue(sheet.Id, out int tx) ? tx : 0)
+            {
+                SourceElementId = RvtIO.Sheets.SheetCatalog.SourceIdText(document.RawData, sheet.Id, sheet),
+            });
         }
         sheets.Sort((left, right) =>
         {
@@ -352,7 +360,7 @@ public static partial class SheetComposer
                         drawGrids: planGrids == null, drawFallbackDimensions: planDimensions.Count == 0, planViewId: viewId);
                     PlanPrinter.DrawStairPaths(page2, document, viewId, plan.LevelId, content, drawScale, drawOriginX, drawOriginY);
                     page2.EndClip();
-                    PlanPrinter.DrawSectionMarks(page2, content, drawScale, drawOriginX, drawOriginY,
+                    PlanPrinter.DrawSectionMarks(new PdfPlanCanvas(page2), content, drawScale, drawOriginX, drawOriginY,
                         sectionMarks.Where(mark => mark.UsesPlanExtent).ToArray(), null, document, viewId);
                     CircularAnnotations.DrawViewport(page2, document, view, CircularAnnotations.Project(document, viewId),
                         drawScale, drawOriginX, drawOriginY, content.MinX, content.MinY, cropped ? planCrop : null);
@@ -1438,8 +1446,8 @@ public static partial class SheetComposer
             {
                 if (element.OwnerViewId != key.ViewId || element.RootClassName != "ImageSymbol") continue;
                 if (element.TypeId <= 0) continue;
-                var image = RvtRaster.FindJpeg(key.Path, element.TypeId);
-                if (image == null) continue;
+                if (RvtRaster.FindJpeg(key.Path, element.TypeId) is not { } jpeg) continue;
+                var image = new PdfJpegImage(jpeg.Bytes, jpeg.Header);
                 var size = element.ImagePaperSize;
                 if (size is { } bounds)
                 {
@@ -1467,11 +1475,12 @@ public static partial class SheetComposer
                     || element.ImageHeight is not int height) continue;
                 if (element.Name is not { Length: > 0 } name
                     || !name.Contains("logo", StringComparison.OrdinalIgnoreCase)) continue;
-                var image = RvtRaster.FindPng(key, width, height);
-                if (image != null) return image;
+                if (RvtRaster.FindPng(key, width, height) is { } image)
+                    return new PdfRasterImage(image.Width, image.Height, image.Rgb);
             }
             // The image-symbol sizes are not decoded for every file: fall back to the widest logo-shaped PNG.
-            return RvtRaster.FindLogo(key);
+            return RvtRaster.FindLogo(key) is { } logo
+                ? new PdfRasterImage(logo.Width, logo.Height, logo.Rgb) : null;
         });
     }
 

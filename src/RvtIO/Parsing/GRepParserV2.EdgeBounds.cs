@@ -19,18 +19,18 @@ internal static partial class GRepParserV2
             || Math.Abs(Dot(plane.X, cylinder.Z)) > 1e-10
             || Math.Abs(Dot(plane.Y, cylinder.Z)) > 1e-10) return null;
         var source = new List<EdgeUV> { edge.Start }; source.AddRange(edge.Interior); source.Add(edge.EndP);
-        double U(EdgeUV p) => cylinderA ? p.UA : p.UB;
-        double V(EdgeUV p) => cylinderA ? p.VA : p.VB;
-        double first = U(source[0]), last = U(source[^1]), height = V(source[0]);
+        double first = U(cylinderA, source[0]), last = U(cylinderA, source[^1]), height = V(cylinderA, source[0]);
         if (!double.IsFinite(first) || !double.IsFinite(last) || !double.IsFinite(height)
-            || Math.Abs(last - first) > 2 * Math.PI || first == last
-            || source.Any(p => !double.IsFinite(U(p)) || !double.IsFinite(V(p)) || Math.Abs(V(p) - height) > 1e-10)) return null;
+            || Math.Abs(last - first) > 2 * Math.PI || first == last) return null;
+        // Called for every circular edge of a model: no closure, so nothing is allocated for the many edges that return early.
+        foreach (var p in source)
+            if (!double.IsFinite(U(cylinderA, p)) || !double.IsFinite(V(cylinderA, p)) || Math.Abs(V(cylinderA, p) - height) > 1e-10) return null;
         for (int i = 1; i < source.Count; i++)
-            if ((U(source[i]) - U(source[i - 1])) * (last - first) < 0) return null;
+            if ((U(cylinderA, source[i]) - U(cylinderA, source[i - 1])) * (last - first) < 0) return null;
         double radius = Math.Abs(cylinder.R);
         if (!double.IsFinite(radius) || radius <= 0) return null;
         var circle = new Arc(
-            Enumerable.Range(0, 3).Select(k => cylinder.O[k] + height * cylinder.Z[k]).ToArray(),
+            [cylinder.O[0] + height * cylinder.Z[0], cylinder.O[1] + height * cylinder.Z[1], cylinder.O[2] + height * cylinder.Z[2]],
             (double[])cylinder.X.Clone(), (double[])cylinder.Y.Clone(), cylinder.R, first, last, edge.Handle);
         if (!resample) return circle;
         // Native Low LOD surfaceTolerance is halved before the arc sample points are appended.
@@ -51,9 +51,13 @@ internal static partial class GRepParserV2
         for (int i = 0; i <= (int)count; i++)
         {
             double u = first + (last - first) * i / count;
-            var world = Enumerable.Range(0, 3).Select(k => cylinder.O[k]
-                + cylinder.R * (Math.Cos(u) * cylinder.X[k] + Math.Sin(u) * cylinder.Y[k])
-                + height * cylinder.Z[k] - plane.O[k]).ToArray();
+            double cos = Math.Cos(u), sin = Math.Sin(u);
+            double[] world =
+            [
+                cylinder.O[0] + cylinder.R * (cos * cylinder.X[0] + sin * cylinder.Y[0]) + height * cylinder.Z[0] - plane.O[0],
+                cylinder.O[1] + cylinder.R * (cos * cylinder.X[1] + sin * cylinder.Y[1]) + height * cylinder.Z[1] - plane.O[1],
+                cylinder.O[2] + cylinder.R * (cos * cylinder.X[2] + sin * cylinder.Y[2]) + height * cylinder.Z[2] - plane.O[2],
+            ];
             double px = Dot(world, plane.X), py = Dot(world, plane.Y);
             double pu = (px * yy - py * xy) / determinant, pv = (py * xx - px * xy) / determinant;
             if (!double.IsFinite(pu) || !double.IsFinite(pv)) return circle;
@@ -61,42 +65,57 @@ internal static partial class GRepParserV2
                 : new() { UA = pu, VA = pv, UB = u, VB = height });
         }
         edge.AuthoredStart ??= edge.Start; edge.AuthoredEndP ??= edge.EndP; edge.AuthoredInterior ??= edge.Interior;
-        edge.Start = sampled[0]; edge.EndP = sampled[^1]; edge.Interior = sampled.Skip(1).SkipLast(1).ToList();
+        edge.Start = sampled[0]; edge.EndP = sampled[^1]; edge.Interior = sampled.GetRange(1, sampled.Count - 2);
         return circle;
+        static double U(bool cylinderA, EdgeUV p) => cylinderA ? p.UA : p.UB;
+        static double V(bool cylinderA, EdgeUV p) => cylinderA ? p.VA : p.VB;
         static double Dot(double[] x, double[] y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
     }
 
     // The bounding box of a geometry is computed per face: only authored Edge samples,
     // evaluated on the Edge's first active Face; neither a surface envelope nor analytic extrema.
-    private static Dictionary<uint, double[]> ReadFaceEdgeBounds(Cur c)
+    private static Dictionary<uint, double[]> ReadFaceEdgeBounds(Cur c, Dictionary<uint, List<int>> loops,
+        Dictionary<uint, EdgeRec?> edges)
     {
         var result = new Dictionary<uint, double[]>();
-        var edges = EdgesByHandle(c);
-        foreach (var (face, indices) in CompleteFaceLoops(c))
+        foreach (var (face, indices) in loops)
         {
             var faceEdges = TryGetFaceLoopEdges(c, face, indices, edges);
             if (faceEdges == null) continue;
-            var points = new List<double[]>();
+            double[] bounds = [double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity,
+                double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity];
+            void Include(double x, double y, double z)
+            {
+                if (x < bounds[0]) bounds[0] = x;
+                if (y < bounds[1]) bounds[1] = y;
+                if (z < bounds[2]) bounds[2] = z;
+                if (x > bounds[3]) bounds[3] = x;
+                if (y > bounds[4]) bounds[4] = y;
+                if (z > bounds[5]) bounds[5] = z;
+            }
+            Action<double, double, double> includePoint = Include;
             bool complete = true;
             foreach (var edge in faceEdges)
             {
-                if (TryGetEdgePoints(c, edge) is not { } samples)
+                if (GetEdgeSurface(c, edge, out bool useA) is not { } surface
+                    || !VisitEdgePoints(edge, useA, surface, includePoint))
                 { complete = false; break; }
-                points.AddRange(samples);
             }
-            if (complete && points.Count > 0)
-                result[face] = [points.Min(p => p[0]), points.Min(p => p[1]), points.Min(p => p[2]),
-                    points.Max(p => p[0]), points.Max(p => p[1]), points.Max(p => p[2])];
+            if (complete && double.IsFinite(bounds[0]))
+                result[face] = bounds;
         }
         return result;
     }
 
     private static List<double[]>? TryGetEdgePoints(Cur c, EdgeRec edge)
+        => GetEdgeSurface(c, edge, out bool useA) is { } surface ? EvaluateEdgePoints(edge, useA, surface) : null;
+
+    private static SurfaceRec? GetEdgeSurface(Cur c, EdgeRec edge, out bool useA)
     {
+        useA = false;
         if (!TryIsActive(edge.FaceA, out bool activeA) || !TryIsActive(edge.FaceB, out bool activeB)) return null;
-        bool useA = edge.FaceA != 0 && (activeA || edge.FaceB == 0 || !activeB);
-        return c.DirectSurfaceByFace.TryGetValue(useA ? edge.FaceA : edge.FaceB, out var surface)
-            ? EvaluateEdgePoints(edge, useA, surface) : null;
+        useA = edge.FaceA != 0 && (activeA || edge.FaceB == 0 || !activeB);
+        return c.DirectSurfaceByFace.TryGetValue(useA ? edge.FaceA : edge.FaceB, out var surface) ? surface : null;
         bool TryIsActive(uint handle, out bool active)
         {
             active = false;
@@ -132,12 +151,17 @@ internal static partial class GRepParserV2
 
     internal static List<double[]>? EvaluateEdgePoints(EdgeRec edge, bool useA, SurfaceRec surface)
     {
-        if (surface.Kind is not (SurfKind.Plane or SurfKind.Cylinder) || !edge.HasEndpoints) return null;
         var points = new List<double[]>();
-        if ((edge.Flags & 2) != 0 && !Add(edge.Start)) return null;
-        foreach (var point in edge.Interior) if (!Add(point)) return null;
-        if ((edge.Flags & 4) != 0 && !Add(edge.EndP)) return null;
-        return points;
+        return VisitEdgePoints(edge, useA, surface, (x, y, z) => points.Add([x, y, z])) ? points : null;
+    }
+
+    private static bool VisitEdgePoints(EdgeRec edge, bool useA, SurfaceRec surface, Action<double, double, double> visit)
+    {
+        if (surface.Kind is not (SurfKind.Plane or SurfKind.Cylinder) || !edge.HasEndpoints) return false;
+        if ((edge.Flags & 2) != 0 && !Add(edge.Start)) return false;
+        foreach (var point in edge.Interior) if (!Add(point)) return false;
+        if ((edge.Flags & 4) != 0 && !Add(edge.EndP)) return false;
+        return true;
 
         bool Add(EdgeUV point)
         {
@@ -145,10 +169,10 @@ internal static partial class GRepParserV2
             double x = surface.Kind == SurfKind.Cylinder ? surface.R * Math.Cos(u) : u;
             double y = surface.Kind == SurfKind.Cylinder ? surface.R * Math.Sin(u) : v;
             double z = surface.Kind == SurfKind.Cylinder ? v : 0;
-            var world = Enumerable.Range(0, 3).Select(k => surface.O[k]
-                + x * surface.X[k] + y * surface.Y[k] + z * surface.Z[k]).ToArray();
-            if (world.Any(value => !double.IsFinite(value))) return false;
-            points.Add(world);
+            double Coordinate(int k) => surface.O[k] + x * surface.X[k] + y * surface.Y[k] + z * surface.Z[k];
+            double wx = Coordinate(0), wy = Coordinate(1), wz = Coordinate(2);
+            if (!double.IsFinite(wx) || !double.IsFinite(wy) || !double.IsFinite(wz)) return false;
+            visit(wx, wy, wz);
             return true;
         }
     }

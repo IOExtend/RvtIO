@@ -1,6 +1,7 @@
 using RvtIO.Compact;
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using RvtIO.Pdf;
 
 namespace RvtIO.Print;
@@ -23,7 +24,7 @@ public static partial class SitePrinter
         {
             if (hidden?.Contains(label.ElementId) == true || hidden?.Contains(label.SurfaceId) == true) continue;
             double level = label.Position[2];
-            string? text = CompactValueFormatter.Format(level, IfcNumericUnitPlan.LengthSpecName, formatting);
+            string? text = CompactValueFormatter.Format(level, ProjectLengthUnits.LengthSpecName, formatting);
             if (string.IsNullOrEmpty(text)) continue;
             var (x, y) = Project(label.Position);
             var (dx, dy) = Project(label.Direction);

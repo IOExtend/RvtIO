@@ -31,7 +31,7 @@ internal static partial class ElementBuilder
             if (!(Math.Abs(x) < 1_000_000 && Math.Abs(y) < 1_000_000) || !(width is > 0 and < 20)
                 || !(height is > 0 and < 20) || !(padding is >= 0 and < 1) || category <= 0) continue;
             double arrowSize = 0, arrowAngle = 0;
-            var arrowId = style.ElementIds.Find(entry => entry.ParamId == (int)BuiltInParameter.LEADER_ARROWHEAD).Value;
+            var arrowId = style.ElementIds.FirstOrDefault(entry => entry.ParamId == (int)BuiltInParameter.LEADER_ARROWHEAD).Value;
             if (arrowId > 0 && state.NativeParams.TryGetValue((uint)arrowId, out var arrow)
                 && arrow.Fields.GetValueOrDefault("2295:m_tickType") == 8)
             {

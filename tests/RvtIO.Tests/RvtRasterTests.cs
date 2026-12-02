@@ -1,12 +1,12 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
-using RvtIO.Print;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>The raster reader (src/RvtIO/Print/RvtRaster): a PNG decoded to the RGB raster the PDF writer embeds.
+/// <summary>The raster reader decodes PNG data to RGB pixels.
 /// </summary>
 public class RvtRasterTests
 {
@@ -122,7 +122,7 @@ public class RvtRasterTests
             11, 21, 31, 13, 24, 35,
             9, 14, 19, 15, 23, 31,
             9, 14, 19, 15, 23, 31,
-        ], image!.Rgb);
+        ], image!.Value.Rgb);
     }
 
     [Fact]
@@ -130,11 +130,11 @@ public class RvtRasterTests
     {
         // Left 100, above 10, upper left 10: the estimate equals the left neighbour.
         var left = RvtRaster.DecodePng(RawPng(3, 2, [0, 10, 10, 10, 4, 90, 0, 0], colorType: 0));
-        Assert.Equal([.. Enumerable.Repeat((byte)10, 9), .. Enumerable.Repeat((byte)100, 9)], left!.Rgb);
+        Assert.Equal([.. Enumerable.Repeat((byte)10, 9), .. Enumerable.Repeat((byte)100, 9)], left!.Value.Rgb);
 
         // Second pixel: left 100, above 0, upper left 50: the estimate equals the upper left neighbour.
         var upperLeft = RvtRaster.DecodePng(RawPng(2, 2, [0, 50, 0, 4, 50, 7], colorType: 0));
-        Assert.Equal([50, 50, 50, 0, 0, 0, 100, 100, 100, 57, 57, 57], upperLeft!.Rgb);
+        Assert.Equal([50, 50, 50, 0, 0, 0, 100, 100, 100, 57, 57, 57], upperLeft!.Value.Rgb);
     }
 
     [Fact]
@@ -144,12 +144,12 @@ public class RvtRasterTests
         // and the one above is 20 away, so the left one wins. The first pixel of the second row is its above neighbour
         // (Paeth with the left and upper left at 0), which the stored sample raises to the left neighbour wanted.
         var left = RvtRaster.DecodePng(RawPng(2, 2, [0, 10, 0, 4, 20, 5], colorType: 0));
-        Assert.Equal([10, 10, 10, 0, 0, 0, 30, 30, 30, 35, 35, 35], left!.Rgb);
+        Assert.Equal([10, 10, 10, 0, 0, 0, 30, 30, 30, 35, 35, 35], left!.Value.Rgb);
 
         // Left 10, above 40, upper left 20: the estimate is 30, the one above and the upper left neighbours are both 10
         // away and the left one is 20 away, so the one above wins.
         var above = RvtRaster.DecodePng(RawPng(2, 2, [0, 20, 40, 4, 246, 5], colorType: 0));
-        Assert.Equal([20, 20, 20, 40, 40, 40, 10, 10, 10, 45, 45, 45], above!.Rgb);
+        Assert.Equal([20, 20, 20, 40, 40, 40, 10, 10, 10, 45, 45, 45], above!.Value.Rgb);
     }
 
     [Fact]
@@ -257,15 +257,15 @@ public class RvtRasterTests
     {
         // RGBA: a transparent pixel becomes white, an opaque one keeps its colour, half transparent black is mid grey.
         var rgba = RvtRaster.DecodePng(RawPng(3, 1, [0, 9, 9, 9, 0, 100, 50, 0, 255, 0, 0, 0, 128], colorType: 6));
-        Assert.Equal([255, 255, 255, 100, 50, 0, 127, 127, 127], rgba!.Rgb);
+        Assert.Equal([255, 255, 255, 100, 50, 0, 127, 127, 127], rgba!.Value.Rgb);
 
         var grey = RvtRaster.DecodePng(RawPng(2, 1, [0, 7, 200], colorType: 0));
-        Assert.Equal([7, 7, 7, 200, 200, 200], grey!.Rgb);
+        Assert.Equal([7, 7, 7, 200, 200, 200], grey!.Value.Rgb);
 
         // Palette: entry 0 is half transparent red, entry 1 has no alpha entry and stays opaque blue.
         byte[] palette = [255, 0, 0, 0, 0, 255];
         var indexed = RvtRaster.DecodePng(RawPng(2, 1, [0, 0, 1], colorType: 3, palette: palette, transparency: [128]));
-        Assert.Equal([255, 127, 127, 0, 0, 255], indexed!.Rgb);
+        Assert.Equal([255, 127, 127, 0, 0, 255], indexed!.Value.Rgb);
     }
 
     [Fact]
@@ -285,9 +285,10 @@ public class RvtRasterTests
         var image = RvtRaster.DecodePng(png);
 
         Assert.NotNull(image);
-        Assert.Equal(2, image!.Width);
-        Assert.Equal(1, image.Height);
-        Assert.Equal([255, 0, 0, 0, 0, 255], image.Rgb);
+        var (width, height, rgb) = image.Value;
+        Assert.Equal(2, width);
+        Assert.Equal(1, height);
+        Assert.Equal([255, 0, 0, 0, 0, 255], rgb);
     }
 
     [Fact]

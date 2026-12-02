@@ -18,6 +18,19 @@ public class SystemTypeIdentityTests
         Assert.Equal(500, TfBlockDeserializer.ExtractSystemOccurrenceTypeId(block, 0, Size(block), (ushort)classId));
     }
 
+    [Fact]
+    public void CompleteOwnRootKeepsTypeLinkWhenDeferredParameterStoreIsTruncated()
+    {
+        const ushort classId = 3524;
+        byte[] block = Block(classId, "truncated_store");
+        var parameters = TfBlockDeserializer.ExtractParams(block, 0, Size(block), classId);
+
+        Assert.NotNull(parameters);
+        Assert.False(parameters.RootParameterStoresComplete);
+        Assert.Equal(parameters.Fields["m_WallAttributesId"],
+            TfBlockDeserializer.ExtractSystemOccurrenceTypeId(block, 0, Size(block), classId));
+    }
+
     [Theory]
     [InlineData("footer")] [InlineData("size")] [InlineData("class")]
     [InlineData("owner")] [InlineData("zero_owner")] [InlineData("zero_type")]
@@ -45,6 +58,39 @@ public class SystemTypeIdentityTests
         byte[] block = Block(3524);
         RvtFileReader.RecordSystemOccurrenceTypeId(state, block, 0, Size(block), 3524, 100);
         Assert.Equal((1, (ushort)3524, (int?)500), state.SystemOccurrenceTypeIds[100]);
+    }
+
+    [Theory]
+    [InlineData(2, 512, false, true)]
+    [InlineData(3, 512, false, false)]
+    [InlineData(2, 2559, false, false)]
+    [InlineData(2, 512, true, false)]
+    [InlineData(null, 512, false, true)]
+    [InlineData(null, 512, true, false)]
+    public void UniqueCurrentBasicWall_RecoversItsOwnTypedRootBeyondTheSequentialScan(
+        int? route, ushort typeClass, bool duplicate, bool recovered)
+    {
+        byte[] block = Block(3524);
+        var frame = new PartitionFraming.Framed([block], [new(102, 100, 0, block.Length)], 4, 2);
+        var state = new ParsingState
+        {
+            AllKnownIds = [100, 500],
+            ElemRecOwningElementIds = new() { [100] = -1 },
+            FramedPartitions = duplicate ? [frame, frame with { Partition = 3 }] : [frame],
+            IncrementRoutedPartitions = route is int partition ? new Dictionary<ulong, int> { [100] = partition } : null,
+            StaleCopiesRemoved = true,
+        };
+        state.SystemTypeRoots[500] = (1, typeClass, null);
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(recovered, state.NativeParamsFromRootClass.Contains(100));
+        if (recovered)
+        {
+            Assert.Equal(500, NativeTypePointers.Of(3524, state.NativeParams[100]));
+            Assert.Equal((1, (ushort)3524, (int?)500), state.SystemOccurrenceTypeIds[100]);
+        }
+        else Assert.False(state.SystemOccurrenceTypeIds.ContainsKey(100));
     }
 
     [Fact]
@@ -240,7 +286,14 @@ public class SystemTypeIdentityTests
         writer.Write(100); writer.Write(0u); writer.Write(0u); writer.Write(cls);
         foreach (var field in TfBlockDeserializer.SerializationFields(cls)!)
         {
+            if (field.Declaring == 37 && field.Name == "m_docAccess") { writer.Write(1u); continue; }
             if (field.Declaring == 37 && field.Name == "m_id") { writer.Write(100); continue; }
+            if (mutation == "truncated_store" && field is { Declaring: 37, Name: "m_pParamValueSetDouble" })
+            {
+                writer.Write(uint.MaxValue);
+                writer.Write((ushort)0xB47);
+                continue;
+            }
             if (field.Name is "m_WallAttributesId" or "m_floorAttributesId" or "m_ceilingAttributesId")
             {
                 if (mutation == "truncated") break;
@@ -249,6 +302,7 @@ public class SystemTypeIdentityTests
             }
             WriteDefault(field);
         }
+        if (mutation == "truncated_store") writer.Write(1u);
         writer.Write(0u);
         byte[] block = stream.ToArray(); uint size = (uint)block.Length - 16;
         BitConverter.GetBytes(size).CopyTo(block, 8); BitConverter.GetBytes(size).CopyTo(block, block.Length - 4);

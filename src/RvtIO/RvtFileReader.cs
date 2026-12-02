@@ -10,6 +10,9 @@ public partial class RvtFileReader
 {
     private readonly RvtReaderOptions _options;
 
+    static partial void ReadCompactLookupText(RevitFileInfo info);
+    static partial void ReadCompactFormatSettings(RevitFileInfo info, ParsingState state);
+
     /// <summary>Creates a reader with the given options; null uses the defaults.</summary>
     public RvtFileReader(RvtReaderOptions? options = null)
     {
@@ -22,6 +25,19 @@ public partial class RvtFileReader
     /// Never read by production export code.</summary>
     internal ParsingState? LastParsingState { get; private set; }
 
+    // Export consumers keep the decoded legacy model and named maps. Diagnostic
+    // readers and the second wide-layout read can still need the original partitions.
+    internal bool ReleaseExportPartitions { get; init; }
+
+    // The public option asks for the release that the Compact JSON export turns on for itself.
+    private bool ReleasesPartitions => ReleaseExportPartitions || _options.ReleasePartitions;
+
+    // A file read by its own class schema is released only for the public option and only after the rewrite into the Revit 2022
+    // layout: the Compact JSON export reads such a file a second time, the values read from wide frames need them when there is
+    // no rewrite, and the wide model that PreserveWideLayout keeps shares the original streams.
+    private bool ReleasesPartitionsOf(FileSchema? wideSchema, bool r22View) =>
+        wideSchema == null ? ReleasesPartitions : r22View && _options.ReleasePartitions && !_options.PreserveWideLayout;
+
     /// <summary>The wide-schema model when <see cref="RvtReaderOptions.PreserveWideLayout"/> was requested.</summary>
     internal RevitFileInfo? WideModel { get; private set; }
 
@@ -30,18 +46,48 @@ public partial class RvtFileReader
 
     /// <summary>Read and parse a Revit file, returning structured element data.</summary>
     /// <exception cref="RvtInputException">The file cannot be read: missing, empty, not a compound file, cut or damaged.</exception>
-    /// <exception cref="RvtLimitException">A stream is longer than one array can hold.</exception>
+    /// <exception cref="RvtLimitException">A stream is longer than one array can hold, or a file with no project
+    /// partitions contains a source element ID above the range of document-local keys.</exception>
     public RevitFileInfo Read(string rvtPath)
     {
         RvtContainerCheck.Verify(rvtPath);
+        using var root = RootStorage.OpenRead(rvtPath);
+        return ReadCore(root);
+    }
+
+    /// <summary>Reads a Revit compound file from the beginning of a readable, seekable stream, whatever its position.
+    /// The stream is only read: it is never written to, shortened or closed, also when it is writable, and its position may change.</summary>
+    /// <remarks>A failure of the stream itself, such as an <see cref="IOException"/>, a cancellation or a stream closed while it is read,
+    /// is thrown as the stream threw it; it is not reported as a file that is cut or damaged. A stream that ends early is.
+    /// The result carries no file path: a document made from it with <see cref="RvtDocument.FromInfo"/> has no
+    /// <see cref="RvtDocument.SourcePath"/>, so <see cref="RvtDocument.SaveAs"/> throws <see cref="InvalidOperationException"/> for it
+    /// and printing cannot read the images it takes from the file.</remarks>
+    /// <param name="stream">The Revit file, which the caller keeps.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="stream"/> is not readable or not seekable, or is closed.</exception>
+    /// <exception cref="RvtInputException">The stream is empty, is not a compound file, or is cut or damaged.</exception>
+    /// <exception cref="RvtLimitException">A stream is longer than one array can hold, or a file with no project
+    /// partitions contains a source element ID above the range of document-local keys.</exception>
+    public RevitFileInfo ReadStream(Stream stream)
+    {
+        using var root = RvtContainerCheck.OpenVerified(stream, "Revit input stream", out var view);
+        var info = ReadCore(root);
+        // The decoders absorb a read that fails and go on with less data; such a result is not returned.
+        view.ThrowStreamFailure();
+        return info;
+    }
+
+    private RevitFileInfo ReadCore(RootStorage root)
+    {
+        var progress = _options.Progress;
+        progress?.Report(new("metadata"));
         var diag = _options.DiagnosticOutput;
         using var diagnosticScope = DiagnosticSink.Use(diag);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
-        using var root = RootStorage.OpenRead(rvtPath);
-
-        var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact,
+        var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var ids,
+            allowWideIds: root.TryOpenStorage("Partitions", out _),
             ElemTableRecover.Limits(_options.RaiseLimits), _options.Diagnostics);
         diag?.WriteLine($"ElemTable: {elemTable.Count} elements");
 
@@ -50,6 +96,8 @@ public partial class RvtFileReader
 
         var projectInfo = ProjectInfoReader.Read(root);
         diag?.WriteLine($"ProjectInfo: {projectInfo.Count} fields");
+        bool isStandaloneFamily = root.TryOpenStream("PartAtom", out var partAtom);
+        partAtom?.Dispose();
 
         var transmissionData = TransmissionDataReader.Read(root);
         diag?.WriteLine($"TransmissionData: {transmissionData?.ExternalReferences.Count ?? 0} external refs");
@@ -60,7 +108,7 @@ public partial class RvtFileReader
 
         Dictionary<string, TfClassRegistry.TfClassDef>? tfSchemas = null;
         LogPhase("Decompressing partitions...");
-        var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var incrementRoutedPartitions);
+        var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var routing, collectFamilyStorage: true, progress);
         var fmtChunks = DecompressStorage(root, "Formats", diag);
         if (fmtChunks.Count > 0)
         {
@@ -77,26 +125,32 @@ public partial class RvtFileReader
         var globalChunks = DecompressStorage(root, "Global", diag);
         if (globalChunks.Count > 0) chunks.AddRange(globalChunks);
 
+        progress?.Report(new("class-schema"));
         // Episode GUID table: nested stream Global/History (there is no top-level "History" storage).
-        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root);
+        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root, ids);
         LogRelease(root, fileMetadata, wideSchema, diag);
         var episodeTable = ReadEpisodeTable(root, diag, wideSchema);
         if (wideSchema != null && _options.R22Layout && _options.PreserveWideLayout)
         {
+            // Parsed without progress: its phases would repeat in the model read below.
+            progress?.Report(new("wide-model"));
             var (wideInfo, wideState) = ParseModel(root, chunks, framedStreams, partitionStreams.Sum(s => s.Count),
                 r22View: false, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
                 projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-                staleCopiesRemoved, incrementRoutedPartitions, elemTableIsExact, previewBase64, previewMime, diag, LogPhase);
+                staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids);
+            wideInfo.IsStandaloneFamily = isStandaloneFamily;
             WideModel = wideInfo;
             WideState = wideState;
         }
 
         bool r22View = false;
-        IReadOnlyList<PartitionFraming.Framed?> readFrames = framedStreams;
+        List<PartitionFraming.Framed?> readFrames = framedStreams;
+        List<byte[]>? chunksOfTheFile = null;
         int partitionChunkCount = partitionStreams.Sum(s => s.Count);
         if (wideSchema != null && _options.R22Layout
-            && RewriteToR22Layout(root, wideSchema, chunks, partitionStreams, framedStreams, diag) is { } r22)
+            && RewriteToR22Layout(root, wideSchema, chunks, partitionStreams, framedStreams, diag, ids, progress) is { } r22)
         {
+            chunksOfTheFile = chunks;
             (chunks, partitionChunkCount, var r22Frames) = r22;
             readFrames = r22Frames;
             r22View = true;
@@ -104,22 +158,66 @@ public partial class RvtFileReader
         diag?.WriteLine($"ElemRec histories: {(elemRecHistories != null ? $"{elemRecHistories.Count} (exact)" : "unavailable")}");
 
         LogPhase("Decompression done");
+        bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
+        // The read works on the rewritten chunks; the streams of the file are read by their own lists. Emptied, not just
+        // dropped: see ReleaseStreams.
+        if (releasePartitions) chunksOfTheFile?.Clear();
+        var storage = releasePartitions ? ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams) : null;
         var (rvtInfo, state) = ParseModel(root, chunks, readFrames, partitionChunkCount,
             r22View, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
             projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-            staleCopiesRemoved, incrementRoutedPartitions, elemTableIsExact, previewBase64, previewMime, diag, LogPhase);
+            staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, progress);
+        rvtInfo.IsStandaloneFamily = isStandaloneFamily;
+        if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
+        storage?.Apply(rvtInfo);
+        ElementBuilder.ReportUndrawnFacesBuiltAgain(state, diag);
         LastParsingState = state;
+        progress?.Report(new("complete", 1, 1));
         return rvtInfo;
+    }
+
+    /// <summary>Waits for the background tasks of a read. A single failure keeps its type; two surface together instead of one
+    /// hiding the other.</summary>
+    /// <remarks>A method of its own, called from a finally block: the browser runtime compiles ahead of time no method that
+    /// catches inside a finally block, and runs the whole of it in its interpreter.</remarks>
+    private static void JoinBackgroundTasks(Task? blockGeometry, Task? stringScan)
+    {
+        try { Task.WaitAll(new Task?[] { blockGeometry, stringScan }.OfType<Task>().ToArray()); }
+        catch (AggregateException failure) when (failure.InnerExceptions.Count == 1)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure.InnerExceptions[0]).Throw();
+        }
+    }
+
+    /// <summary>Lets the chunks of partition streams go: empties the list of chunks of every stream and of every frame, and
+    /// the lists of streams and frames themselves.</summary>
+    /// <remarks>Emptying the outer lists alone is enough where the collector knows exactly what is still referred to. The
+    /// browser runtime scans the stack conservatively: a list of chunks that an abandoned slot of the stack still points at
+    /// would keep every chunk of its stream, hundreds of megabytes, until the read is over.</remarks>
+    private static void ReleaseStreams(List<IReadOnlyList<byte[]>>? streams, List<PartitionFraming.Framed?> frames)
+    {
+        if (streams != null)
+        {
+            foreach (var stream in streams) (stream as List<byte[]>)?.Clear();
+            streams.Clear();
+        }
+        foreach (var frame in frames)
+        {
+            if (frame == null) continue;
+            (frame.Segments as List<byte[]>)?.Clear();
+            frame.Items.Clear();
+        }
+        frames.Clear();
     }
 
     private (RevitFileInfo Info, ParsingState State) ParseModel(
         RootStorage root,
         List<byte[]> chunks,
-        IReadOnlyList<PartitionFraming.Framed?> readFrames,
+        List<PartitionFraming.Framed?> readFrames,
         int partitionChunkCount,
         bool r22View,
-        IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams,
-        IReadOnlyList<PartitionFraming.Framed?> framedStreams,
+        List<IReadOnlyList<byte[]>> partitionStreams,
+        List<PartitionFraming.Framed?> framedStreams,
         FileSchema? wideSchema,
         Dictionary<uint, uint> elemTable,
         Dictionary<uint, uint> elemWorksets,
@@ -132,17 +230,32 @@ public partial class RvtFileReader
         Dictionary<string, TfClassRegistry.TfClassDef>? tfSchemas,
         Dictionary<uint, OwnPartitionParts.WallParts>? ownPartitionWallParts,
         bool staleCopiesRemoved,
-        IReadOnlyDictionary<ulong, int>? incrementRoutedPartitions,
+        (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions) routing,
         bool elemTableIsExact,
         string? previewBase64,
         string? previewMime,
         TextWriter? diag,
-        Action<string> LogPhase)
+        Action<string> LogPhase,
+        ElementIdMap? ids,
+        IProgress<RvtReadProgress>? progress = null)
     {
+        if (ids != null && !r22View)
+        {
+            // The native index reads these partitions. A legacy scan could attach a wide owner's low bits to another element.
+            chunks = chunks.Skip(partitionChunkCount).ToList();
+            partitionChunkCount = 0;
+        }
         var state = new ParsingState
         {
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
+            PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
+            ShareEqualVertices = _options.ShareEqualVertices,
+            KeepBlockSources = _options.UndrawnFacesOnDemand,
+            // Without the measures at the other detail levels nothing but the placements reads a block again.
+            UndrawnFaces = _options.UndrawnFacesOnDemand ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
+            CollectBlockClassInventory = false,
             ElemTable = elemTable,
+            ElementIds = ids,
             ElemWorksets = elemWorksets,
             AllKnownIds = new HashSet<uint>(elemTable.Keys),
             Chunks = chunks,
@@ -158,40 +271,87 @@ public partial class RvtFileReader
             R22View = r22View,
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
-            IncrementRoutedPartitions = incrementRoutedPartitions,
+            IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
             PartitionChunkCount = partitionChunkCount,
         };
+        progress?.Report(new("element-records"));
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
         ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
+        // A rewritten file: from here on the read works on the rewritten streams, and the streams of the file itself are
+        // read once more, for the type references of their records. With those prepared now the streams of the file go
+        // before the blocks are decoded, instead of lying beside the rewritten ones until the model is built.
+        FramedElementTypes? typesOfTheFileStreams = null;
+        bool fileStreamsReleased = false;
+        if (wideSchema != null && r22View && ReleasesPartitionsOf(wideSchema, r22View)
+            && (wideSchema.Document ?? TfSchemaReader.Read(root)) is { } schemaOfTheFile
+            && FramedElementTypes.TryPrepareBeforeTheWalk(schemaOfTheFile, EntitySchemaReader.Read(root, schemaOfTheFile), framedStreams,
+                state, routing.UnroutedTypePartitions, !_options.ResolveCurrentCopies, out typesOfTheFileStreams))
+        {
+            fileStreamsReleased = state.FileStreamsReleasedBeforeBlocks = true;
+            ReleaseStreams(partitionStreams, framedStreams);
+        }
         ClassifyAndParseRecords(chunks, state, diag);
         LogPhase("Records parsed");
 
-        ParseBlocks(state, diag);
-        LogPhase("Blocks parsed");
-
-        // Continuous-stream anchored walk: blocks cross chunk boundaries, so this sees many more blocks than the
-        // per-chunk walk. Extracts native parameter stores and re-runs the key block-driven signals at full coverage.
-        RunTfStreamWalk(state);
+        // With the option, the geometry of a record outside an exact element table waits until something kept refers to it.
+        if (_options.ProjectElementsOnly && elemTableIsExact && state.WideSchema == null)
+            state.RecordsNotReferredTo = state.Records.Keys.Where(id => !state.ElemTable.ContainsKey(id)).ToHashSet();
+        var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
+        var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
+            overlapGeometry: progress == null && unreadableGReps != null
+                && !OperatingSystem.IsBrowser() && (state.WideSchema == null || state.R22View));
+        // ParseBlocks has finished adding record/block-only IDs. The scalar walk and
+        // geometry recovery only read that set; neither consumes the scanned strings.
+        // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
+        bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
+        var scanIds = new HashSet<uint>(state.AllKnownIds);
+        var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
+        // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
+        try
+        {
+            LogPhase("Blocks parsed");
+            progress?.Report(new("parameter-stream"));
+            RunTfStreamWalk(state, progress, unreadableGReps, blockGeometry);
+        }
+        finally
+        {
+            JoinBackgroundTasks(blockGeometry, stringScan);
+        }
+        unreadableGReps = null;
+        blockGeometry = null;
         if (state.WideSchema == null) ReadOwnDocumentUnits(root, state, diag);
+        if (wideSchema == null && state.ElemClassIdx.Values.Any(id => id is 2108 or 2111))
+            ReadNarrowGridAxes(root, state, diag);
         LogPhase("Tf stream walked");
         diag?.WriteLine($"Grid datums: {state.GridDatums.Count}");
 
-        // Scan all chunks for element name strings in parallel. Store each result at its
-        // source chunk index so task completion order cannot change first-match name resolution.
-        var partialResults = new Dictionary<uint, List<string>>?[chunks.Count];
-        Parallel.For(0, chunks.Count, chunkIndex =>
+        progress?.Report(new("element-properties"));
+        // The catalog reads finalized native captures. The string scan writes only its name candidates.
+        UserParameterCatalog? userParameters = null;
+        if (stringScan != null)
+            userParameters = UserParameterCatalog.Build(state);
+        else if (OperatingSystem.IsBrowser() || progress != null)
         {
-            var localStrings = new Dictionary<uint, List<string>>();
-            StringScanner.ScanChunk(chunks[chunkIndex], state.AllKnownIds, localStrings);
-            if (localStrings.Count > 0) partialResults[chunkIndex] = localStrings;
-        });
-        MergeElemScanStringsInChunkOrder(partialResults, state.ElemScanStrings);
+            ScanElementStrings();
+            userParameters = UserParameterCatalog.Build(state);
+        }
+        else Parallel.Invoke(ScanElementStrings, () => userParameters = UserParameterCatalog.Build(state));
+
+        void ScanElementStrings()
+        {
+            var partialResults = new Dictionary<uint, List<string>>?[chunks.Count];
+            Parallel.For(0, chunks.Count, chunkIndex =>
+            {
+                var localStrings = new Dictionary<uint, List<string>>();
+                StringScanner.ScanChunk(chunks[chunkIndex], scanIds, localStrings, namesAndCaptionsOnly: releasePartitions);
+                if (localStrings.Count > 0) partialResults[chunkIndex] = localStrings;
+            });
+            MergeElemScanStringsInChunkOrder(partialResults, state.ElemScanStrings, namesAndCaptionsOnly: releasePartitions);
+        }
         LogPhase("Strings scanned");
         diag?.WriteLine($"Elements with BIP doubles: {state.ElemBipDoubles.Count}");
 
-        WallWidthExtractor.ExtractFromBlocks(state);
-        WallWidthExtractor.ExtractFromGrid(state);
-        WallWidthExtractor.ExtractFromBlockGrid(state);
+        WallWidthExtractor.Extract(state);
 
         // Optional text dump of the model
         if (_options.ExternalDumpPath != null)
@@ -212,16 +372,15 @@ public partial class RvtFileReader
 
         byte[] forgeMarker = System.Text.Encoding.Unicode.GetBytes("autodesk.parameter.aec.revit.");
         var forgeIdHits = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>();
-        for (int ci = 0; ci < state.Chunks.Count; ci++)
+        var forgeHitsByChunk = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>?[state.Chunks.Count];
+        Parallel.For(0, state.Chunks.Count, ci =>
         {
             var chunk = state.Chunks[ci];
             for (int j = 5; j + forgeMarker.Length <= chunk.Length; j++)
             {
-                if (chunk[j] != 0x61 || chunk[j + 1] != 0x00) continue; // 'a'
-                bool m2 = true;
-                for (int x = 0; x < forgeMarker.Length && m2; x++)
-                    if (chunk[j + x] != forgeMarker[x]) m2 = false;
-                if (!m2) continue;
+                int next = chunk.AsSpan(j).IndexOf(forgeMarker);
+                if (next < 0) break;
+                j += next;
 
                 var sb = new System.Text.StringBuilder();
                 for (int k = 0; j + k * 2 + 1 < chunk.Length; k++)
@@ -250,10 +409,12 @@ public partial class RvtFileReader
                     var part = fid.Split("family:").LastOrDefault()?.Split('-').FirstOrDefault();
                     if (part != null) uint.TryParse(part, out parsedId);
                 }
-                forgeIdHits.Add((ci, sLenOff, fid, parsedId));
+                (forgeHitsByChunk[ci] ??= new()).Add((ci, sLenOff, fid, parsedId));
                 j += fid.Length * 2;
             }
-        }
+        });
+        foreach (var hits in forgeHitsByChunk)
+            if (hits != null) forgeIdHits.AddRange(hits);
         int familyHits = forgeIdHits.Count(h => h.forgeId.Contains("family:"));
         int externalHits = forgeIdHits.Count(h => h.forgeId.Contains("external."));
         diag?.WriteLine($"  ForgeId scan: {forgeIdHits.Count} ({familyHits} family, {externalHits} external)");
@@ -388,18 +549,18 @@ public partial class RvtFileReader
             if (!state.IsParameterElement(eid)) continue;
             if (state.ForgeParamDefs.TryGetValue(eid, out var existing) && existing.DisplayName != null) continue;
             if (!state.Records.TryGetValue(eid, out var rec)) continue;
-            var body = rec.Body;
+            var body = rec.Body.Span;
             int famId = -1;
             for (int p = 2; p + 2 <= body.Length - 10; p += 14)
             {
-                ushort classId = BitConverter.ToUInt16(body, p + 10);
+                ushort classId = BitConverter.ToUInt16(body[(p + 10)..]);
                 if (classId == 0xFFFF || classId == 0)
                 {
                     // Tf base fields start here: [assocLevelId:4][famId:4]
                     int tfStart = p + 14; // after sentinel entry
                     if (tfStart + 8 <= body.Length)
                     {
-                        famId = BitConverter.ToInt32(body, tfStart + 4);
+                        famId = BitConverter.ToInt32(body[(tfStart + 4)..]);
                     }
                     break;
                 }
@@ -495,7 +656,7 @@ public partial class RvtFileReader
             if (!state.IsParameterElement(eid)) continue;
             if (state.ForgeParamDefs.TryGetValue(eid, out var ex4) && ex4.DisplayName != null) continue;
             if (!state.Records.TryGetValue(eid, out var rec)) continue;
-            var body = rec.Body;
+            var body = rec.Body.Span;
             if (body.Length <= 87) continue; // minimal body has no strings
 
             for (int j = 10; j + 40 <= body.Length; j++)
@@ -517,7 +678,7 @@ public partial class RvtFileReader
                 for (int back = forgeOff - 2; back >= Math.Max(0, forgeOff - 500); back--)
                 {
                     if (back + 4 > body.Length) continue;
-                    uint capLen = BitConverter.ToUInt32(body, back);
+                    uint capLen = BitConverter.ToUInt32(body[back..]);
                     if (capLen < 1 || capLen > 200) continue;
                     int capEnd = back + 4 + (int)capLen * 2;
                     int gap = forgeOff - capEnd;
@@ -527,7 +688,7 @@ public partial class RvtFileReader
                     {
                         int tryBack = back + lenTry;
                         if (tryBack < 0 || tryBack + 4 > body.Length) continue;
-                        uint tryLen = BitConverter.ToUInt32(body, tryBack);
+                        uint tryLen = BitConverter.ToUInt32(body[tryBack..]);
                         if (tryLen < 1 || tryLen > 200) continue;
                         int tryEnd = tryBack + 4 + (int)tryLen * 2;
                         int tryGap = forgeOff - tryEnd;
@@ -653,6 +814,60 @@ public partial class RvtFileReader
             if (cdrMapped > 0) diag?.WriteLine($"  0x0725 family to ParamElem pairing: {cdrMapped} names");
         }
 
+        FramedElementTypes? retainedTypes = null;
+        using var locationLog = releasePartitions && diag != null ? new StringWriter(diag.FormatProvider) : null;
+        (ActiveProjectLocation? Location, double[]? Transform) ReadLocation(TextWriter? writer)
+        {
+            var location = ResolveActiveProjectLocation(state, writer);
+            return (location, location?.SharedTransform ?? FindSharedTransform(
+                state.Chunks, state.BasePointCoordinates, state.Records, writer));
+        }
+        var earlyLocation = releasePartitions ? ReadLocation(locationLog) : default;
+        if (diag != null)
+        {
+            int withFields = 0, compact = 0;
+            long fields = 0;
+            foreach (var native in state.NativeParams.Values)
+            {
+                if (native.Fields.Count == 0) continue;
+                withFields++;
+                fields += native.Fields.Count;
+                if (native.Fields.IsCompact) compact++;
+            }
+            diag.WriteLine($"Named fields of the stored records: {withFields} records, {fields} fields; "
+                + $"{compact} records share {state.NativeFieldLayouts.Count} key layouts, {withFields - compact} keep a dictionary");
+        }
+        // The blocks are all decoded and the streams their bytes lie in are still held.
+        if (state.UndrawnFaces != null) ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact);
+        bool hasTypeSchema = false;
+        if (releasePartitions)
+        {
+            ExtractWallFunctions(state);
+            // The schema the type references are read by without the release: the file's own one when it has one.
+            if (fileStreamsReleased)
+            {
+                hasTypeSchema = true;
+                retainedTypes = typesOfTheFileStreams;
+            }
+            else if ((wideSchema?.Document ?? TfSchemaReader.Read(root)) is { } schema)
+            {
+                hasTypeSchema = true;
+                retainedTypes = FramedElementTypes.Prepare(schema, EntitySchemaReader.Read(root, schema), framedStreams,
+                    state, routing.UnroutedTypePartitions, !_options.ResolveCurrentCopies);
+            }
+
+            foreach (var record in state.Records.Values) record.Body = default;
+            state.RecordChunks.Clear();
+            state.NonRecordChunks.Clear();
+            chunks.Clear();
+            ReleaseStreams(partitionStreams, framedStreams);
+            // After a rewrite these are the frames of the rewritten streams, a list of their own.
+            ReleaseStreams(null, readFrames);
+            state.FramedPartitions = null;
+            state.PartitionChunkCount = 0;
+        }
+
+        progress?.Report(new("build-model"));
         LogPhase("Building output");
         var rvtInfo = new RevitFileInfo
         {
@@ -705,12 +920,36 @@ public partial class RvtFileReader
             .Where(k => !state.ElemTable.ContainsKey(k))
             .OrderBy(k => k).ToList();
 
-        foreach (var (elemId, typeId) in state.ElemTable.OrderBy(x => x.Key))
-            ElementBuilder.BuildElemTableElement(elemId, typeId, state, rvtInfo);
+        state.SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance);
+        state.ReaderParameterDefinitions = ElementBuilder.ReaderParameterDefinitions(state);
+        // With the option, the elements of the table that are content of a family document wait with the records outside it.
+        var familyContent = state.FamilyDocumentElements;
+        var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
+        BuildOrderedElements(tableEntries.Length, rvtInfo.Elements, (index, parameterIds) =>
+            ElementBuilder.CreateElemTableElement(tableEntries[index].Key, tableEntries[index].Value, state, parameterIds));
 
         LogPhase("Elements built");
-        foreach (var eid in extraRecordIds)
-            ElementBuilder.BuildDiscoveredElement(eid, state, rvtInfo);
+        // With the option and an exact element table, a record outside the table is not an element of the project (the content
+        // of a loaded family document, or a record no longer in the document) unless a built element refers to it, and neither
+        // is an element of the table that belongs to a family document; only those referred to are built.
+        HashSet<uint>? leftOut = null;
+        if (_options.ProjectElementsOnly && elemTableIsExact && (extraRecordIds.Count > 0 || familyContent is { Count: > 0 }))
+        {
+            leftOut = BuildReferredToOutsideTheTable(state, rvtInfo.Elements, [.. extraRecordIds, .. (IEnumerable<uint>?)familyContent?.Keys ?? []], ids =>
+            {
+                var built = new List<Element>();
+                BuildOrderedElements(ids.Count, built, (index, parameterIds) => state.ElemTable.TryGetValue(ids[index], out uint row)
+                    ? ElementBuilder.CreateElemTableElement(ids[index], row, state, parameterIds)
+                    : ElementBuilder.CreateDiscoveredElement(ids[index], state, parameterIds));
+                return built;
+            });
+            // The geometry was decoded for the records the reader state refers to; an element can refer to one more.
+            if (state.RecordsNotReferredTo is { } undecoded)
+                state.BuiltWithoutDecodedGeometry = undecoded.Count(id => !leftOut.Contains(id));
+        }
+        else
+            BuildOrderedElements(extraRecordIds.Count, rvtInfo.Elements,
+                (index, parameterIds) => ElementBuilder.CreateDiscoveredElement(extraRecordIds[index], state, parameterIds));
         LogPhase("Discovered elements built");
 
         // GRep blocks discovered by the stream walk / targeted scan that no index knows:
@@ -724,7 +963,7 @@ public partial class RvtFileReader
             foreach (var instance in g.Instances)
                 if (instance.SymbolElemId > 0) referencedSyms.Add((uint)instance.SymbolElemId);
         foreach (var kv in state.GrepBlocks)
-            if ((state.WideSchema == null || state.R22View) && (kv.Value.Faces.Count >= 4 || referencedSyms.Contains(kv.Key))
+            if ((state.WideSchema == null || state.R22View) && (kv.Value.FaceCount >= 4 || referencedSyms.Contains(kv.Key))
                 && !state.ElemTable.ContainsKey(kv.Key)
                 && !state.Records.ContainsKey(kv.Key))
                 state.BlockOnlyIds.Add(kv.Key);
@@ -740,23 +979,85 @@ public partial class RvtFileReader
                 && !state.Records.ContainsKey(familySymbolId))
                 state.BlockOnlyIds.Add(familySymbolId);
 
+        var parameterIds = new HashSet<int>();
         foreach (var bid in state.BlockOnlyIds)
-            ElementBuilder.BuildBlockOnlyElement(bid, state, rvtInfo);
+            ElementBuilder.BuildBlockOnlyElement(bid, state, rvtInfo, parameterIds);
+        // A caller of the public option keeps only the model, so the state of the read goes at its last reader. The Compact JSON
+        // export and the command line tool read the state after the read and keep all of it.
+        bool releaseReaderState = _options.ReleasePartitions && !ReleaseExportPartitions;
+        if (leftOut != null)
+        {
+            // Nothing reads the decoded geometry of an element that was not built.
+            foreach (uint id in leftOut) state.GrepBlocks.Remove(id);
+            if (releaseReaderState)
+            {
+                int dropped = ReleaseRecordsLeftOut(state, leftOut, rvtInfo.Elements);
+                diag?.WriteLine($"Records not built: {leftOut.Count}, parsed parameters dropped for {dropped}");
+            }
+        }
+        if (releasePartitions) state.ElemScanStrings = [];
+        // The faces left to demand are built again from their own blocks alone: the state of the read is not held for them.
+        state.PlacedFaces?.Detach(state);
+        if (state.UndrawnFaces is { } undrawn)
+        {
+            // Each element holds the bytes of its own block; those copied for an element that was not built go here.
+            undrawn.Blocks.Clear();
+            undrawn.NeverDrawn = null;
+            diag?.WriteLine($"Faces of elements that are never drawn left to demand: {undrawn.Left.Value} elements, {undrawn.LeftFaces.Value} faces; "
+                + $"blocks left to demand: {undrawn.BlocksLeft.Value}, of them as soon as decoded: {undrawn.BlocksLeftAtDecode.Value}; "
+                + $"geometries made for them and not taken: {undrawn.Prebuilt.Count}");
+            undrawn.Prebuilt.Clear();
+        }
+        if (releaseReaderState)
+        {
+            // Only the construction of the elements above reads these maps of one entry per element.
+            state.ElemBipDoubles.Clear();
+            state.ElemBipDoubles.TrimExcess();
+            state.ElemBipInts.Clear();
+            state.ElemBipInts.TrimExcess();
+            state.ElemParamStrings.Clear();
+            state.ElemParamStrings.TrimExcess();
+            state.ElemBaseFields.Clear();
+            state.ElemBaseFields.TrimExcess();
+            // Without the quantity pass of the finalization, the elements built above were also the last readers of the decoded
+            // geometry blocks and of the cache of placed symbols.
+            if (!_options.DetailLevelQuantities)
+            {
+                state.SymbolPlacementGeometry = null;
+                state.ReleaseDecodedGeometry();
+            }
+        }
 
         // Wall function extraction: scan all chunks for classIdx=0x00012100 blocks
-        ExtractWallFunctions(state);
+        if (!releasePartitions) ExtractWallFunctions(state);
         diag?.WriteLine($"Wall type functions: {state.WallTypeFunctions.Count} entries");
 
         LogPhase("Block-only elements built");
-        ElementBuilder.PostProcess(rvtInfo, state, diag);
+        // BasicFileInfo "Worksharing: Not enabled | Local | Central"; any other text is not decided.
+        rvtInfo.SerializedIsWorkshared = fileMetadata.GetValueOrDefault("Worksharing") switch
+        {
+            "Not enabled" => false,
+            "Local" or "Central" => true,
+            _ => null,
+        };
+        var elementsById = ElementBuilder.PostProcess(rvtInfo, state, diag, releaseExportData: releasePartitions,
+            releaseDecodedGeometry: releaseReaderState, detailLevelQuantities: _options.DetailLevelQuantities);
         ReadFamilyAnnotations(rvtInfo, state, readFrames);
         ReadCircularAnnotations(rvtInfo, state, readFrames);
+        state.ReaderParameterDefinitions = null;
+        state.SymbolPlacementGeometry = null;
+        if (state.GridAxes is { } axes)
+        {
+            rvtInfo.CurvedGridAxes = axes.Paths;
+            rvtInfo.GridChainMemberIds = axes.Members;
+        }
+        progress?.Report(new("finalize-model"));
         LogPhase("Post-processed");
-        ElementBuilder.ApplyValidatedStairComponentTypeNames(rvtInfo.Elements, state);
-        ElementBuilder.ApplyValidatedCorniceTypeNames(rvtInfo.Elements, state);
-        ElementBuilder.ApplyValidatedDuctTypeNames(rvtInfo.Elements, state);
-        ElementBuilder.ApplyValidatedMepTypeNames(rvtInfo.Elements, state);
-        ElementBuilder.ApplyMepCurveTypeLinks(rvtInfo.Elements, state);
+        ElementBuilder.ApplyValidatedStairComponentTypeNames(rvtInfo.Elements, state, elementsById);
+        ElementBuilder.ApplyValidatedCorniceTypeNames(rvtInfo.Elements, state, elementsById);
+        ElementBuilder.ApplyValidatedDuctTypeNames(rvtInfo.Elements, state, elementsById);
+        ElementBuilder.ApplyValidatedMepTypeNames(rvtInfo.Elements, state, elementsById);
+        ElementBuilder.ApplyMepCurveTypeLinks(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"MEP curve types: occurrences with an exact type link={rvtInfo.Elements.Count(e => e.SerializedMepCurveTypeId != null)}, "
             + $"link differs from the general type={rvtInfo.Elements.Count(e => e.SerializedMepCurveTypeId != null && e.SerializedMepCurveTypeId != e.FamilyTypeId)}, "
             + $"types with an own name={rvtInfo.Elements.Count(e => e.ValidatedMepTypeName != null)}");
@@ -768,27 +1069,25 @@ public partial class RvtFileReader
         // reader without a requested locale (the legacy profile) is unchanged
         var familyNames = systemFamilyNames
             ?? Lookup.RevitSystemFamilyNames.LoadPreviousReleaseFamilies(rvtInfo.Metadata.RevitVersion, systemFamilyLocale, _options.SystemFamilyNameLocale);
-        int systemFamilyTypes = ElementBuilder.ApplyValidatedSystemFamilyNames(rvtInfo.Elements, state, familyNames);
-        // the stored lookup entries are in the language the file was saved in, whatever locale the exported names use
-        rvtInfo.SerializedLookupNoneText = Lookup.RevitSystemFamilyNames.Load(
-            rvtInfo.Metadata.RevitVersion, rvtInfo.Metadata.SavedLocale)?.Get(Lookup.RevitUiText.LookupNone);
-        ElementBuilder.ApplyValidatedStairOccurrenceNames(rvtInfo.Elements, familyNames);
-        ElementBuilder.ApplyHostLabels(rvtInfo, systemFamilyNames, state.ElemClassIdx);
+        int systemFamilyTypes = ElementBuilder.ApplyValidatedSystemFamilyNames(rvtInfo.Elements, state, familyNames, elementsById);
+        ReadCompactLookupText(rvtInfo);
+        ElementBuilder.ApplyValidatedStairOccurrenceNames(rvtInfo.Elements, familyNames, elementsById);
+        ElementBuilder.ApplyHostLabels(rvtInfo, systemFamilyNames, state.ElemClassIdx, elementsById);
         ElementBuilder.ApplyWorkPlaneLabels(rvtInfo, systemFamilyNames);
         ElementBuilder.ApplyColumnLocationMarks(rvtInfo, state.OwnDocumentUnitOptions?.Value, state.ElemClassIdx);
         ElementBuilder.ApplyMepSystemParams(rvtInfo, state, systemFamilyNames);
         ElementBuilder.ApplyConnectorGraph(rvtInfo, state);
-        ElementBuilder.ApplyStairNameParameterScopes(rvtInfo.Elements, state);
+        ElementBuilder.ApplyStairNameParameterScopes(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"System family names: locale={rvtInfo.Metadata.SavedLocale ?? "?"}, " +
             $"resources={(systemFamilyNames != null ? "loaded" : "unavailable")}, types={systemFamilyTypes}");
         LogPhase("Names and parameters applied");
-        int wallTopAttachments = ElementBuilder.ApplyWallJoinedToTop(rvtInfo.Elements, state);
+        int wallTopAttachments = ElementBuilder.ApplyWallJoinedToTop(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"Wall top attachment: roots={state.WallJoinedToTop.Count}, "
             + $"duplicate={state.WallJoinedToTop.Values.Count(v => v.BlockCount != 1)}, "
             + $"unread={state.WallJoinedToTop.Values.Count(v => v.BlockCount == 1 && v.JoinedToTop == null)}, "
             + $"top={state.WallJoinedToTop.Values.Count(v => v.BlockCount == 1 && v.JoinedToTop == true)}, "
             + $"walls={wallTopAttachments}");
-        int wallEndJoins = ElementBuilder.ApplyWallEndJoins(rvtInfo.Elements, state);
+        int wallEndJoins = ElementBuilder.ApplyWallEndJoins(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"Wall end joins: roots={state.WallEndJoins.Count}, "
             + $"duplicate={state.WallEndJoins.Values.Count(v => v.BlockCount != 1)}, "
             + $"unread={state.WallEndJoins.Values.Count(v => v.BlockCount == 1 && v.Joins == null)}, walls={wallEndJoins}"
@@ -796,30 +1095,37 @@ public partial class RvtFileReader
                 ? "; unread by reason: " + string.Join(", ", state.WallEndJoinFailures
                     .OrderByDescending(entry => entry.Value).Take(8).Select(entry => $"{entry.Key}={entry.Value}"))
                 : ""));
-        var (namedMaterials, ceilingTypes) = ElementBuilder.ApplyCeilingFinishSource(rvtInfo.Elements, state);
+        var (namedMaterials, ceilingTypes) = ElementBuilder.ApplyCeilingFinishSource(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"Ceiling finish source: materials={namedMaterials}/{state.MaterialNames.Count}, "
             + $"ceiling types={ceilingTypes}/{state.CeilingCompoundStructureLayerSource.Count}");
-        int hostLayerTypes = ElementBuilder.ApplyHostTypeCompoundStructures(rvtInfo.Elements, state);
+        int hostLayerTypes = ElementBuilder.ApplyHostTypeCompoundStructures(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"Host type compound structures: types={hostLayerTypes}/{state.HostTypeCompoundStructures.Count}");
-        int ceilingThicknessTypes = ElementBuilder.ApplyCompoundCeilingTypeThickness(rvtInfo.Elements, state);
+        int ceilingThicknessTypes = ElementBuilder.ApplyCompoundCeilingTypeThickness(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"Own computed ceiling thickness: types={ceilingThicknessTypes}/{state.CompoundCeilingTypeThicknessFeet.Count}");
-        int wallThicknessOccurrences = ElementBuilder.ApplyBasicWallTypeThickness(rvtInfo.Elements, state);
+        int wallThicknessOccurrences = ElementBuilder.ApplyBasicWallTypeThickness(rvtInfo.Elements, state, elementsById);
         diag?.WriteLine($"Own computed wall thickness: occurrences={wallThicknessOccurrences}/{state.BasicWallTypeThicknessFeet.Count}");
         rvtInfo.SerializedDocumentGuid = state.DocumentDetachGuid;
-        rvtInfo.SerializedFormatSettings = Compact.CompactFormatSettings.Create(
-            state.OwnDocumentUnitOptions, state.OwnDocumentUnitConversions, state.OwnDocumentSchemas);
+        ReadCompactFormatSettings(rvtInfo, state);
         var lengthOptions = state.OwnDocumentLengthUnitOptions(out string? lengthUnitIssue);
         rvtInfo.SerializedLengthUnit = state.WideLengthUnit
-            ?? (lengthOptions == null ? null : Ifc.IfcLengthUnitChoice.StoredLengthUnit(lengthOptions.Value, out lengthUnitIssue));
+            ?? (lengthOptions == null ? null : ProjectLengthUnits.StoredLengthUnit(lengthOptions.Value, out lengthUnitIssue));
         if (rvtInfo.SerializedLengthUnit == null)
             rvtInfo.SerializedLengthUnitIssue = state.WideLengthUnitIssue ?? lengthUnitIssue;
-        // BasicFileInfo "Worksharing: Not enabled | Local | Central"; any other text is not decided.
-        rvtInfo.SerializedIsWorkshared = fileMetadata.GetValueOrDefault("Worksharing") switch
+        if (releasePartitions)
         {
-            "Not enabled" => false,
-            "Local" or "Central" => true,
-            _ => null,
-        };
+            int typeLinks = retainedTypes?.Apply(state, rvtInfo.Elements, routing.UnroutedTypePartitions, !_options.ResolveCurrentCopies) ?? 0;
+            if (hasTypeSchema) diag?.WriteLine($"Framed type references: {typeLinks} corrected");
+        }
+        else if ((wideSchema?.Release != 2027 || r22View)
+            && (wideSchema?.Document ?? TfSchemaReader.Read(root)) is { } typeSchema)
+        {
+            int typeLinks = FramedElementTypes.Apply(typeSchema, EntitySchemaReader.Read(root, typeSchema),
+                framedStreams, state, rvtInfo.Elements, routing.UnroutedTypePartitions,
+                recoverUnanchoredTypes: !_options.ResolveCurrentCopies);
+            diag?.WriteLine($"Framed type references: {typeLinks} corrected");
+        }
+        rvtInfo.ElementIds = ids;
+        rvtInfo.AttachSourceElementIds();
         var (exportIds, replacedUniqueIds) = ElementBuilder.ApplyExportIds(rvtInfo.Elements, state);
         diag?.WriteLine($"Element export ids: episodes={state.HistoryEpisodeGuids.Count}/{state.EpisodeTableX?.ToString() ?? "?"}, "
             + $"records={state.ElemRecHistories?.Count.ToString() ?? "unavailable"}, elements={exportIds}, "
@@ -827,16 +1133,19 @@ public partial class RvtFileReader
         diag?.WriteLine($"Wall height overrides: {ElementBuilder.WallHeightOverrides}, skipped-no-elev: {ElementBuilder.WallHeightSkippedNoElev}; level-elev candidates: {state.LevelElevCandidates.Count}");
 
         LogPhase("Export ids applied");
-        ResolveParameterUnits(rvtInfo, state);
-        Parameter.ResolveZeroElementIds(rvtInfo, state);
+        FinalizeParameterValues(rvtInfo, state);
 
         // Shared-coordinates / true-north placement: the project may be modelled
         // axis-aligned but exported (by Revit) rotated+offset into shared coords. The exact
         // source is the active project location; the survey-point / rotation-vote search
         // stays only as the fallback for files whose active location cannot be read.
-        var projectLocation = ResolveActiveProjectLocation(state, diag);
-        rvtInfo.SharedTransform = projectLocation?.SharedTransform ?? FindSharedTransform(
-            state.Chunks, state.BasePointCoordinates, state.Records, diag);
+        if (locationLog != null)
+        {
+            using var lines = new StringReader(locationLog.ToString());
+            while (lines.ReadLine() is { } line) diag!.WriteLine(line);
+        }
+        var (projectLocation, sharedTransform) = releasePartitions ? earlyLocation : ReadLocation(diag);
+        rvtInfo.SharedTransform = sharedTransform;
         if (projectLocation != null)
         {
             rvtInfo.SharedTransformIsActiveLocation = true;
@@ -858,32 +1167,52 @@ public partial class RvtFileReader
             diag?.WriteLine($"Sketch topology: {sketchOwners} owners, " +
                 $"{rvtInfo.Elements.Where(e => e.SketchLoops != null).Sum(e => e.SketchLoops!.Count)} loops");
 
-        rvtInfo.UserParameters = UserParameterCatalog.Build(state);
+        rvtInfo.UserParameters = userParameters;
         rvtInfo.LeftOutByView.Clear();
         rvtInfo.PhaseGroups = null;
         return (rvtInfo, state);
     }
 
+    /// <summary>Builds <paramref name="count"/> elements on several threads and appends them in the order of their indexes.</summary>
+    private static void BuildOrderedElements(int count, List<Element> output, Func<int, HashSet<int>, Element> build)
+    {
+        if (count == 0) return;
+        var elements = new Element[count];
+        Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, count), range =>
+        {
+            var parameterIds = new HashSet<int>();
+            for (int index = range.Item1; index < range.Item2; index++)
+                elements[index] = build(index, parameterIds);
+        });
+        output.AddRange(elements);
+    }
+
     internal static void MergeElemScanStringsInChunkOrder(
-        IReadOnlyList<Dictionary<uint, List<string>>?> partialResults,
-        Dictionary<uint, List<string>> elemScanStrings)
+        Dictionary<uint, List<string>>?[] partialResults,
+        Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false)
     {
         // HashSet-backed dedupe: rebar-heavy models attribute thousands of strings per
         // element, and List.Contains per insert made this merge quadratic.
         var mergeSeen = new Dictionary<uint, HashSet<string>>();
-        for (int chunkIndex = 0; chunkIndex < partialResults.Count; chunkIndex++)
+        for (int chunkIndex = 0; chunkIndex < partialResults.Length; chunkIndex++)
         {
             var partial = partialResults[chunkIndex];
+            partialResults[chunkIndex] = null;
             if (partial == null) continue;
 
             foreach (var (eid, strings) in partial)
             {
-                if (!elemScanStrings.TryGetValue(eid, out var list))
-                    elemScanStrings[eid] = list = new List<string>();
-                if (!mergeSeen.TryGetValue(eid, out var seen))
-                    mergeSeen[eid] = seen = new HashSet<string>(list);
+                // ScanChunk has already deduplicated each local list. Transfer the first
+                // one; only owners seen in another chunk need a cross-chunk membership set.
+                if (elemScanStrings.TryAdd(eid, strings)) continue;
+                var list = elemScanStrings[eid];
+                mergeSeen.TryGetValue(eid, out var seen);
                 foreach (var s in strings)
+                {
+                    if (namesAndCaptionsOnly && list.Count > 0 && !StringScanner.UsedForParameterCaption(s)) continue;
+                    if (seen == null) mergeSeen[eid] = seen = new HashSet<string>(list);
                     if (seen.Add(s)) list.Add(s);
+                }
             }
         }
     }
@@ -898,7 +1227,8 @@ public partial class RvtFileReader
 
         using var root = RootStorage.OpenRead(rvtPath);
 
-        var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact,
+        var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var ids,
+            allowWideIds: root.TryOpenStorage("Partitions", out _),
             ElemTableRecover.Limits(_options.RaiseLimits), _options.Diagnostics);
         var fileMetadata = BasicFileInfoReader.Read(root);
         var projectInfo = ProjectInfoReader.Read(root);
@@ -906,26 +1236,32 @@ public partial class RvtFileReader
         var (previewBase64, previewMime) = PreviewImageReader.Read(root);
 
         LogPhase("Decompressing partitions...");
-        var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var incrementRoutedPartitions);
+        var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var routing);
 
         // Episode GUID table: nested stream Global/History (see Read() above).
-        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root);
+        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root, ids);
         var episodeTable = ReadEpisodeTable(root, diag, wideSchema);
         bool r22View = false;
         IReadOnlyList<PartitionFraming.Framed?> readFrames = framedStreams;
         int partitionChunkCount = partitionStreams.Sum(s => s.Count);
         if (wideSchema != null && _options.R22Layout
-            && RewriteToR22Layout(root, wideSchema, chunks, partitionStreams, framedStreams, diag) is { } r22)
+            && RewriteToR22Layout(root, wideSchema, chunks, partitionStreams, framedStreams, diag, ids) is { } r22)
         {
             (chunks, partitionChunkCount, var r22Frames) = r22;
             readFrames = r22Frames;
             r22View = true;
+        }
+        if (ids != null && !r22View)
+        {
+            chunks = chunks.Skip(partitionChunkCount).ToList();
+            partitionChunkCount = 0;
         }
 
         var state = new ParsingState
         {
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
             ElemTable = elemTable,
+            ElementIds = ids,
             ElemWorksets = elemWorksets,
             AllKnownIds = new HashSet<uint>(elemTable.Keys),
             Chunks = chunks,
@@ -939,14 +1275,15 @@ public partial class RvtFileReader
             R22View = r22View,
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
-            IncrementRoutedPartitions = incrementRoutedPartitions,
+            IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
             PartitionChunkCount = partitionChunkCount,
         };
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
         ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
         ClassifyAndParseRecords(chunks, state, diag);
-        ParseBlocks(state, diag);
-        RunTfStreamWalk(state);
+        var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
+        ParseBlocks(state, diag, unreadable: unreadableGReps);
+        RunTfStreamWalk(state, unreadable: unreadableGReps);
         if (state.WideSchema == null) ReadOwnDocumentUnits(root, state, diag);
         diag?.WriteLine($"Grid datums: {state.GridDatums.Count}");
 
@@ -997,17 +1334,36 @@ public partial class RvtFileReader
     /// <summary>Element table records of the file: the Revit 2022 layout (shipped schema tables) or, when that does not
     /// apply, the 64-bit layout declared by the file's own schema, in which case the schema is returned too.</summary>
     private static (Dictionary<uint, ElemRecHistory>? Histories, Dictionary<uint, int>? Owners, FileSchema? WideSchema)
-        ReadElemRecs(RootStorage root)
+        ReadElemRecs(RootStorage root, ElementIdMap? ids)
     {
         if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } bytes) return (null, null, null);
         var schema = FileSchema.Read(root);
         // the layout shipped for Revit 2022 applies to a file whose release in force (SchemaRelease.Of) is 2022 or unknown
         if (SchemaRelease.AllowsShipped(schema?.Release ?? SchemaRelease.Of(root, null), 2022)
             && ElementExportIds.ParseElemTable(bytes, out var owners) is { } histories) return (histories, owners, null);
-        if (schema != null && WideElementRecords.ParseElemTable(bytes, schema) is { } wide)
-            return (wide.Histories, wide.OwningElementIds, schema);
+        if (schema != null && WideElementRecords.ParseElemTable(bytes, schema) is { } rows)
+        {
+            var wideHistories = new Dictionary<uint, ElemRecHistory>(rows.Count);
+            var wideOwners = new Dictionary<uint, int>(rows.Count);
+            foreach (var row in rows)
+            {
+                if (ids == null && row.Id > int.MaxValue) continue;
+                uint id = ids == null ? (uint)row.Id : (uint)ids.Key(row.Id);
+                wideHistories[id] = new ElemRecHistory(row.OriginalId, row.CreationDate);
+                if (ids != null)
+                    wideOwners[id] = ids.Key(row.OwningId);
+                else if (row.OwningId is >= int.MinValue and <= int.MaxValue)
+                    wideOwners[id] = (int)row.OwningId;
+            }
+            return (wideHistories, wideOwners, schema);
+        }
         return (null, null, null);
     }
+
+    private static IReadOnlyDictionary<ulong, int>? LocalPartitionRoutes(IReadOnlyDictionary<ulong, int>? routes, ElementIdMap? ids)
+        => routes == null || ids == null ? routes
+            : routes.Where(route => route.Key <= long.MaxValue)
+                .ToDictionary(route => (ulong)ids.Key((long)route.Key), route => route.Value);
 
     /// <summary>The bars of the reinforcement elements and the beam systems (<see cref="RebarReader"/>), by the file's own class schema in every layout.</summary>
     private static void ReadRebarBars(RootStorage root, ParsingState state,
@@ -1015,8 +1371,9 @@ public partial class RvtFileReader
     {
         if ((wideSchema ?? FileSchema.Read(root)) is not { } schema) return;
         var reinforcement = RebarReader.Read(partitionStreams, schema, state.AllKnownIds, EntitySchemaReader.Read(root, schema.Document), passUnknownEntities: true,
-            framed: framedStreams);
+            framed: framedStreams, ids: state.ElementIds);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
+        foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
         foreach (var (id, joist) in reinforcement.Joists) state.JoistSystems[id] = joist;
     }
 
@@ -1026,27 +1383,40 @@ public partial class RvtFileReader
     {
         if (schema == null) return;
         state.WideSchema = schema;
+        var ids = state.ElementIds;
         // the field walk of the root blocks (schema by class and field name); a file whose schema table does not parse a second time has none
         WideNativeParams? fields = null;
+        GridAxisReader? gridReader = null;
         SchemaDocument? schemaDocument = null;
         if (PagedGzipStream.Read(root, "Formats", "Latest") is { } schemaBytes)
         {
             try
             {
-                fields = new WideNativeParams(schemaDocument = TfSchemaReader.Parse(schemaBytes));
+                fields = new WideNativeParams(schemaDocument = TfSchemaReader.Parse(schemaBytes), ids);
                 // the values of an extensible storage entity are read by its schema, so the objects behind them are read in place
-                fields.Walker.UseEntitySchemas(EntitySchemaReader.Read(root, schemaDocument), passUnknown: true);
+                var publicEntityNames = new Dictionary<Guid, string>();
+                var entitySchemas = EntitySchemaReader.Read(root, schemaDocument, publicEntityNames);
+                fields.Walker.UseEntitySchemas(entitySchemas, passUnknown: true, publicEntityNames: publicEntityNames);
+                gridReader = new GridAxisReader(schemaDocument, entitySchemas, ids);
             }
             catch (FormatException) { diag?.WriteLine("Wide element records: Formats/Latest does not parse for the field walk"); }
         }
         var walks = new Dictionary<uint, List<(WideBlockWalker.Walk Walk, int Class, int? Partition)>>();
+        var gridBlocks = new Dictionary<uint, (byte[] Data, int Offset, int Size)>();
         var drivers = new Dictionary<uint, List<CurveDriverData>>();
         var wallShim = new Dictionary<uint, ElementRecord>();
-        var index = WideElementRecords.BuildIndexWithPartitions(partitionStreams, schema, state.AllKnownIds,
-            fields == null ? null : (id, data, offset, size, cls, partition) =>
+        uint Key(long sourceId) => ids == null ? (uint)sourceId : (uint)ids.Key(sourceId);
+        long SourceId(uint key) => ids == null ? key : ids.SourceId((int)key);
+        var index = WideElementRecords.BuildIndexWithPartitions(partitionStreams, schema,
+            id => ids == null ? id is >= 0 and <= uint.MaxValue && state.AllKnownIds.Contains((uint)id)
+                : ids.TryGetKey(id, out int key) && state.AllKnownIds.Contains((uint)key),
+            fields == null ? null : (sourceId, data, offset, size, cls, partition) =>
             {
+                uint id = Key(sourceId);
                 if (!walks.TryGetValue(id, out var list)) walks[id] = list = [];
                 list.Add((fields.Walker.Run(data, offset, size, cls), cls, partition));
+                if (list.Count == 1 && gridReader?.IsGrid(cls) == true)
+                    gridBlocks.Add(id, (data, offset, size));
                 // the roots of a straight or an arc wall: the block of the drive curve (the classes the Revit 2022 reader names)
                 if (state.StaleCopiesRemoved && fields.R22Id(cls) is 3524 or 361)
                 {
@@ -1060,17 +1430,19 @@ public partial class RvtFileReader
             diag?.WriteLine("Wide element records: the file's schema does not declare the expected ElementHeader");
             return;
         }
-        foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[id] = category;
-        foreach (var (id, option) in index.HeaderDesignOptions) state.HeaderDesignOptions[id] = option;
-        foreach (var (id, box) in index.HeaderBoundingBoxes) state.HeaderBoundingBoxes[id] = box;
-        foreach (var (id, classId) in index.RootClasses) state.NativeRootClassNames[id] = schema.Get(classId)!.Name;
+        foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[Key(id)] = category;
+        foreach (var (id, option) in index.HeaderDesignOptions)
+            state.HeaderDesignOptions[Key(id)] = option is long value && ids != null ? ids.Key(value)
+                : option is >= int.MinValue and <= int.MaxValue ? (int)option : null;
+        foreach (var (id, box) in index.HeaderBoundingBoxes) state.HeaderBoundingBoxes[Key(id)] = box;
+        foreach (var (id, classId) in index.RootClasses) state.NativeRootClassNames[Key(id)] = schema.Get(classId)!.Name;
         int walked = 0, exact = 0;
         var walkFailures = new Dictionary<string, int>();
         if (fields != null)
             foreach (var (id, list) in walks)
             {
                 if (list.Count > 1
-                    && index.RootClasses.TryGetValue(id, out int multiRootClass)
+                    && index.RootClasses.TryGetValue(SourceId(id), out int multiRootClass)
                     && state.IncrementRoutedPartitions != null
                     && state.IncrementRoutedPartitions.TryGetValue(id, out int routedPartition)
                     && list.Where(w => w.Partition == routedPartition).ToList() is [{ } routed]
@@ -1082,16 +1454,23 @@ public partial class RvtFileReader
                     continue;
                 }
                 // a copy of the element in two streams is decoded only when it is one record
-                if (list.Count != 1 || !index.RootClasses.TryGetValue(id, out int rootClass) || list[0].Class != rootClass) continue;
+                if (list.Count != 1 || !index.RootClasses.TryGetValue(SourceId(id), out int rootClass) || list[0].Class != rootClass) continue;
+                if (gridBlocks.TryGetValue(id, out var grid))
+                    gridReader!.Read(id, grid.Data, grid.Offset, grid.Size, rootClass);
                 if (drivers.TryGetValue(id, out var exactDrivers) && exactDrivers.Count > 0) state.ExactCurveDrivers[id] = exactDrivers;
                 var np = fields.Build(list[0].Walk, rootClass);
                 if (np == null) continue;
+                if (np.Fields.TryGetValue("m_id", out int entityOwner) && entityOwner == (int)id)
+                    np.ExtensibleStorage = list[0].Walk.OwnPublicEntities();
                 if (fields.LevelElevation(list[0].Walk, rootClass) is double levelElevation)
                 {
                     np.Fields["__isLevel"] = 1;
                     np.DoubleFields["__levelElevation"] = levelElevation;
                 }
                 if (fields.OwnName(list[0].Walk, rootClass) is { } ownName) state.WideNames[id] = ownName;
+                if (!state.R22View && np.Fields.TryGetValue("m_id", out int layerOwner) && layerOwner == (int)id
+                    && fields.HostTypeLayers(list[0].Walk, rootClass) is { } layers)
+                    state.CompoundLayers[id] = layers;
                 if (fields.ProjectPhaseOrder(list[0].Walk, rootClass) is { } phaseOrder)
                 {
                     var priorOrder = state.ProjectPhaseOrderSource;
@@ -1106,7 +1485,7 @@ public partial class RvtFileReader
                     var key = schema.Get(rootClass)!.Name + ": " + (list[0].Walk.Error ?? "no error, short of the payload end");
                     walkFailures[key] = walkFailures.GetValueOrDefault(key) + 1;
                 }
-                state.NativeParams[id] = np;
+                state.NativeParams[id] = np.Stored(state.NativeFieldLayouts);
                 state.NativeParamsFromRootClass.Add(id);
                 if (fields.R22Id(rootClass) is > 0 and <= ushort.MaxValue and int r22)
                 {
@@ -1134,8 +1513,48 @@ public partial class RvtFileReader
         foreach (var (reason, count) in walkFailures.OrderByDescending(f => f.Value).Take(15))
             diag?.WriteLine($"  walk stopped x{count}: {reason}");
         if (fields != null && schemaDocument != null) ReadWideDocumentUnits(root, state, schemaDocument, fields, walks, diag);
+        if (gridBlocks.Count > 0) state.GridAxes = gridReader!.Build();
         diag?.WriteLine($"Wide element records: {index.Records} headers, {index.Blocks} blocks, "
             + $"categories={index.HeaderCategories.Count}, root classes={index.RootClasses.Count} of {state.AllKnownIds.Count} elements");
+    }
+
+    private static void ReadNarrowGridAxes(RootStorage root, ParsingState state, TextWriter? diag)
+    {
+        if (PagedGzipStream.Read(root, "Formats", "Latest") is not { } schemaBytes) return;
+        GridAxisReader reader;
+        try
+        {
+            var schema = TfSchemaReader.Parse(schemaBytes);
+            reader = new GridAxisReader(schema, EntitySchemaReader.Read(root, schema));
+        }
+        catch (FormatException)
+        {
+            diag?.WriteLine("Grid paths: Formats/Latest does not parse for the datum field walk");
+            return;
+        }
+        var blocks = new Dictionary<uint, (byte[] Data, int Offset, int Size, ushort Class)?>();
+        void Collect(byte[] data, int start, uint size, ushort classId, uint owner)
+        {
+            if (size < 4 || !state.AllKnownIds.Contains(owner) || !reader.IsGrid(classId)) return;
+            if (!blocks.TryAdd(owner, (data, start + 12, (int)size, classId))) blocks[owner] = null;
+        }
+        if (state.ReadsFramedRecords)
+        {
+            foreach (var frame in state.FramedPartitions!)
+                foreach (var record in frame!.Items)
+                {
+                    if (record.Channel != 102 || record.Length < 20 || record.Owner > int.MaxValue) continue;
+                    var (data, start, _) = frame.Bytes(record);
+                    Collect(data, start, (uint)(record.Length - 16), BitConverter.ToUInt16(data, start + 12), (uint)record.Owner);
+                }
+        }
+        else
+            TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, (data, start, size, cls, owner) =>
+                Collect(data, start, (uint)size, cls, owner));
+        foreach (var (id, block) in blocks)
+            if (block is { } b)
+                reader.Read(id, b.Data, b.Offset, b.Size, b.Class);
+        state.GridAxes = reader.Build();
     }
 
     /// <summary>The document units of a file read by the schema walk: the units element named by Global/Latest, its FormatOptions and the
@@ -1186,7 +1605,7 @@ public partial class RvtFileReader
         }
         // kept apart from OwnUnitOptions, which the continuous walk revokes for these files (it counts the block a second time)
         string? issue = "the UnitsElem is not document accessible";
-        if (access == 1) state.WideLengthUnit = Ifc.IfcLengthUnitChoice.StoredLengthUnit(options, out issue);
+        if (access == 1) state.WideLengthUnit = ProjectLengthUnits.StoredLengthUnit(options, out issue);
         if (state.WideLengthUnit == null) state.WideLengthUnitIssue = issue;
         state.OwnUnitOptions[document.UnitsElemId] = (1, new TfBlockDeserializer.UnitsElemOptions(document.UnitsElemId, family, access, 0, 0, options));
         diag?.WriteLine($"Wide document units: UnitsElem {document.UnitsElemId}, {options.Options.Length} format options, unit schemas {document.Units.Entries.Length}");
@@ -1195,7 +1614,9 @@ public partial class RvtFileReader
     private List<byte[]> DecompressPartitions(RootStorage root, TextWriter? diag,
         out Dictionary<uint, OwnPartitionParts.WallParts>? ownPartitionWallParts,
         out List<IReadOnlyList<byte[]>> partitionStreams, out List<PartitionFraming.Framed?> framedStreams,
-        out bool staleCopiesRemoved, out IReadOnlyDictionary<ulong, int>? incrementRoutedPartitions)
+        out bool staleCopiesRemoved,
+        out (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions) routes,
+        bool collectFamilyStorage = false, IProgress<RvtReadProgress>? progress = null)
     {
         staleCopiesRemoved = false;
         var partStor = root.OpenStorage("Partitions");
@@ -1204,6 +1625,7 @@ public partial class RvtFileReader
             .OrderByDescending(e => e.Length)
             .ToList();
         if (partEntries.Count == 0) throw new InvalidOperationException("No stream found in Partitions storage");
+        progress?.Report(new("partitions", 0, partEntries.Count));
 
         var decompressor = new ChunkDecompressor();
         var allChunks = new List<byte[]>();
@@ -1211,13 +1633,18 @@ public partial class RvtFileReader
         framedStreams = [];
         ownPartitionWallParts = null;
         var routing = partEntries.Count > 1
-            ? PlanRecordRouting(root, partStor, partEntries.Select(e => e.Name).ToList(), _options.ResolveCurrentCopies ? diag : null)
+            ? PlanRecordRouting(root, partStor, partEntries.Select(e => e.Name).ToList(), _options.ResolveCurrentCopies ? diag : null,
+                recoverTypeIds: collectFamilyStorage)
             : null;
-        incrementRoutedPartitions = routing?.Current;
+        routes = (routing?.Current, routing?.UnroutedTypePartitions);
         // the exact framing of the partition streams (PartitionFraming), when the class table names its marker classes and the id width is known
-        var framing = FormatsSchema.TryRead(root) is { } formats && PartitionFraming.TagsOf(formats) is { } framingTags
+        var formats = FormatsSchema.TryRead(root);
+        var framing = formats != null && PartitionFraming.TagsOf(formats) is { } framingTags
             && SchemaRelease.IdWidth(SchemaRelease.Effective(SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")),
                 SchemaRelease.FromSchema(formats))) is int framingIdWidth ? (Tags: framingTags, IdWidth: framingIdWidth) : ((PartitionFraming.Tags Tags, int IdWidth)?)null;
+
+        ushort? entityCellTag = collectFamilyStorage && framing != null && formats?.IdOf("ESEntityCell") is > 0 and <= ushort.MaxValue and int cell
+            ? (ushort)cell : null;
 
         foreach (var partEntry in partEntries)
         {
@@ -1226,19 +1653,29 @@ public partial class RvtFileReader
             var raw = new byte[partStream.Length];
             partStream.ReadExactly(raw);
 
-            // shortcut: saved format9 with one partition stream; multi-stream scope needs its own load validation.
-            if (partEntries.Count == 1 && partEntry.Name == "0")
+            // Saved format 9 with a single partition. Reuse the walk when both readers use the same framing.
+            bool readWallParts = partEntries.Count == 1 && partEntry.Name == "0";
+            string? wallFailure = null;
+            OwnPartitionParts.Collector? wallCollector = null;
+            if (readWallParts)
             {
-                var framingSchema = FormatsSchema.TryRead(root);
-                var wallClasses = framingSchema == null ? null : OwnPartitionParts.ClassesOf(framingSchema);
-                string? failure;
-                ownPartitionWallParts = wallClasses != null && ElemTableLayout.IdWidth(framingSchema!) is int framingWidth
-                    ? OwnPartitionParts.Read(raw, wallClasses, framingWidth, out failure)
-                    : Fail("the schema lacks the framing or wall classes", out failure);
-                diag?.WriteLine($"  Own partition wall parts: {ownPartitionWallParts?.Count.ToString() ?? "unavailable"} ({failure ?? "exact"})");
+                var wallClasses = formats == null ? null : OwnPartitionParts.ClassesOf(formats);
+                if (wallClasses == null || ElemTableLayout.IdWidth(formats!) is not int framingWidth)
+                    wallFailure = "the schema lacks the framing or wall classes";
+                else if (framing == (wallClasses.Tags, framingWidth))
+                    wallCollector = new OwnPartitionParts.Collector(wallClasses, framingWidth);
+                else
+                    ownPartitionWallParts = OwnPartitionParts.Read(raw, wallClasses, framingWidth, out wallFailure);
             }
 
-            var chunks = CutPartition(raw, framing, decompressor, out var stats, out string? framingFailure, out var framed);
+            var chunks = CutPartition(raw, framing, decompressor, out var stats, out string? framingFailure, out var framed, entityCellTag, wallCollector);
+            if (wallCollector != null)
+            {
+                wallFailure = wallCollector.Failure ?? framingFailure;
+                if (framed != null) ownPartitionWallParts = wallCollector.Finish();
+            }
+            if (readWallParts)
+                diag?.WriteLine($"  Own partition wall parts: {ownPartitionWallParts?.Count.ToString() ?? "unavailable"} ({wallFailure ?? "exact"})");
             int? partitionNumber = int.TryParse(partEntry.Name, out int parsedPartition) ? parsedPartition : null;
             if (framed != null && partitionNumber is int partNum)
                 framed = framed with { Partition = partNum };
@@ -1249,49 +1686,65 @@ public partial class RvtFileReader
             if (_options.ResolveCurrentCopies && routing != null && partitionNumber is int pruningPartition
                 && RecordRouting.Stale(routing.Census, routing.Current, pruningPartition) is { Count: > 0 } stale)
             {
+                // the records of the framing leave out the copies that are not current (both walks give the same offsets)
+                if (framed != null) RecordRouting.Drop(framed.Items, stale);
                 if (RecordRouting.Prune(chunks, routing.Census.SegmentLengths[pruningPartition], stale) is { } pruned)
                 {
+                    // The framing reads its records from the pruned chunks too: the stream is then held once, not as its
+                    // segments and as the chunks cut from them.
+                    if (framed != null && ReferenceEquals(framed.Segments, chunks)) framed = RecordRouting.OnPruned(framed, pruned, stale);
                     chunks = pruned;
                     staleCopiesRemoved = true;
                     diag?.WriteLine($"  Record routing: {stale.Count} records of {partEntry.Name} are not the current copy and were removed");
                 }
                 else diag?.WriteLine($"  Record routing: the chunks of {partEntry.Name} are not the framed segments; {stale.Count} stale records kept");
-                // the records of the framing leave out the copies that are not current (both walks give the same offsets)
-                if (framed != null) RecordRouting.Drop(framed.Items, stale);
             }
             allChunks.AddRange(chunks);
             partitionStreams.Add(chunks);
             framedStreams.Add(framed);
+            progress?.Report(new("partitions", partitionStreams.Count, partEntries.Count));
         }
 
         diag?.WriteLine($"Total chunks: {allChunks.Count} decompressed");
         return allChunks;
     }
 
-    private static Dictionary<uint, OwnPartitionParts.WallParts>? Fail(string reason, out string? failure) { failure = reason; return null; }
-
     /// <summary>The chunks of a partition stream: when its framing holds (<see cref="PartitionFraming"/>), the output of each segment, every one a
     /// gzip member checked by its CRC and length, and <paramref name="framingFailure"/> null; otherwise the members a search for gzip headers
     /// finds, with the recovery of damaged ones (<see cref="ChunkDecompressor"/>), and the reason the framing does not hold.</summary>
     internal static List<byte[]> CutPartition(byte[] raw, (PartitionFraming.Tags Tags, int IdWidth)? framing, ChunkDecompressor decompressor,
-        out (int Members, int Decoded, int Failed, int Recovered, int Unverified) stats, out string? framingFailure, out PartitionFraming.Framed? framed)
+        out (int Members, int Decoded, int Failed, int Recovered, int Unverified) stats, out string? framingFailure, out PartitionFraming.Framed? framed,
+        ushort? familyEntityCellTag = null, OwnPartitionParts.Collector? wallCollector = null)
     {
         var segments = new List<byte[]>();
         var items = new List<PartitionFraming.ProjectItem>();
         var familyAnnotations = new List<(string Key, PartitionFraming.ProjectItem Item)>();
+        var familyItems = new List<PartitionFraming.FamilyItem>();
+        var familyKeys = familyEntityCellTag.HasValue ? new HashSet<string>(StringComparer.Ordinal) : null;
+        byte[]? cellTagBytes = familyEntityCellTag is ushort tag ? BitConverter.GetBytes(tag) : null;
         framed = null;
         framingFailure = "the class table names no framing classes or the id width is not known";
         if (framing is var (tags, idWidth) && PartitionFraming.Walk(raw, tags, idWidth, r =>
             {
+                wallCollector?.Observe(r);
                 if (r.Block == 0 && r.Owner != (idWidth == 8 ? ulong.MaxValue : uint.MaxValue))
                     items.Add(new(r.Channel, r.Owner, r.Offset, r.Item.Length));
-                else if (r.Block != 0 && r.Channel == 102 && idWidth == 4 && r.Body.Length >= 2
+                else if (familyKeys != null && r.Key.Length != 0 && r.Channel == 102)
+                {
+                    familyKeys.Add(r.Key);
+                    if (r.Body.Span.IndexOf(cellTagBytes!) >= 0)
+                        familyItems.Add(new(r.Key, new(r.Channel, r.Owner, r.Offset, r.Item.Length)));
+                }
+                if (r.Block != 0 && r.Channel == 102 && idWidth == 4 && r.Body.Length >= 2
                     && BitConverter.ToUInt16(r.Body.Span) is 838 or 1860 or 1862 or 2050 or 3927)
                     familyAnnotations.Add((r.Key, new(r.Channel, r.Owner, r.Offset, r.Item.Length)));
             }, out framingFailure, out _, null, segments))
         {
             stats = (segments.Count, segments.Count, 0, 0, 0);
-            framed = new PartitionFraming.Framed(segments, items, idWidth) { FamilyAnnotationItems = familyAnnotations };
+            framed = new PartitionFraming.Framed(segments, items, idWidth)
+            {
+                FamilyEntityCandidates = familyItems, FamilyKeys = familyKeys, FamilyAnnotationItems = familyAnnotations,
+            };
             return segments;
         }
         var chunks = decompressor.DecompressAll(raw);
@@ -1299,11 +1752,13 @@ public partial class RvtFileReader
         return chunks;
     }
 
-    private sealed record RoutingPlan(RecordRouting.Census Census, Dictionary<ulong, int> Current);
+    private sealed record RoutingPlan(RecordRouting.Census Census, Dictionary<ulong, int> Current,
+        IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions);
 
     /// <summary>The current copy of every element that several partition streams hold (<see cref="RecordRouting"/>), or null with the
     /// reason in the diagnostics when the framing, the element table or the increment table does not decode.</summary>
-    private static RoutingPlan? PlanRecordRouting(RootStorage root, Storage partStor, IReadOnlyList<string> names, TextWriter? diag)
+    private static RoutingPlan? PlanRecordRouting(RootStorage root, Storage partStor, IReadOnlyList<string> names, TextWriter? diag,
+        bool recoverTypeIds)
     {
         var schema = FormatsSchema.TryRead(root);
         var census = RecordRouting.Begin(schema, out var failure);
@@ -1324,7 +1779,9 @@ public partial class RvtFileReader
         }
         var current = RecordRouting.Current(census, rows, table);
         diag?.WriteLine($"Record routing: {current.Count} elements are held by several partitions; {census.KeyedRecords} keyed-block records are not project elements");
-        return new RoutingPlan(census, current);
+        return new RoutingPlan(census, current, recoverTypeIds
+            ? FramedElementTypes.TypePartitionsWithoutRoutedCopy(census.Holders, rows, table, current)
+            : null);
     }
 
     private void RecordStream(string name, long rawBytes, int members, int decoded, int failed, int recovered, int unverified, long unpackedBytes = 0)
@@ -1600,17 +2057,20 @@ public partial class RvtFileReader
 
     private static void ClassifyAndParseRecords(List<byte[]> chunks, ParsingState state, TextWriter? diag)
     {
-        foreach (var chunk in chunks)
+        var formats = new byte[chunks.Count];
+        Parallel.For(0, chunks.Count, index =>
         {
-            bool hasRecords = RecordParser.ContainsAnchoredR22Record(
-                chunk, state.AllKnownIds);
-            bool isR25 = !hasRecords && RecordParser.ContainsAnchoredR25Record(
-                chunk, state.AllKnownIds);
-            hasRecords |= isR25;
-            if (hasRecords)
+            var chunk = chunks[index];
+            if (RecordParser.ContainsAnchoredR22Record(chunk, state.AllKnownIds)) formats[index] = 22;
+            else if (RecordParser.ContainsAnchoredR25Record(chunk, state.AllKnownIds)) formats[index] = 25;
+        });
+        for (int index = 0; index < chunks.Count; index++)
+        {
+            var chunk = chunks[index];
+            if (formats[index] != 0)
             {
                 state.RecordChunks.Add(chunk);
-                if (isR25)
+                if (formats[index] == 25)
                     RecordParser.ParseChunkR25(chunk, state);
                 else
                     RecordParser.ParseChunk(chunk, state);
@@ -1746,9 +2206,10 @@ public partial class RvtFileReader
     }
 
     internal static void RecordFamilySymbolReferenceSource(
-        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner,
+        TfBlockDeserializer.WallCompleteInputRead? complete = null)
     {
-        RecordOwnFamilyCutoutInputs(state, data, start, size, classId, owner);
+        RecordOwnFamilyCutoutInputs(state, data, start, size, classId, owner, complete);
         bool ownerMatches = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
         if (TfBlockDeserializer.IsSubclassOf(classId, 1794))
         {
@@ -2377,7 +2838,8 @@ public partial class RvtFileReader
     }
 
     internal static void RecordWallLocationLine(
-        ParsingState state, byte[] segment, int start, uint size, ushort classId, uint owner)
+        ParsingState state, byte[] segment, int start, uint size, ushort classId, uint owner,
+        TfBlockDeserializer.WallCompleteInputRead? complete = null)
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 37)) return;
         if (!state.OwnedElementClassRoots.TryGetValue(owner, out var root)
@@ -2386,20 +2848,22 @@ public partial class RvtFileReader
         if (classId is not (3524 or 361)) return;
         var line = (!state.CurveDriverCandidates.TryGetValue(owner, out var candidates) || candidates.Count == 0)
             && start >= 0 && start <= segment.Length - 4 && BitConverter.ToUInt32(segment, start) == owner
-            ? TfBlockDeserializer.ExtractOwnWallLocationLine(segment, start, size, classId, out _) : null;
+            ? TfBlockDeserializer.ExtractOwnWallLocationLine(segment, start, size, classId, out _,
+                complete ?? new(segment, start, size, classId)) : null;
         if (line != null) state.OwnWallLocationLines[owner] = line;
     }
 
     /// <summary>Records the panel order of a wall's curtain grid (<see cref="TfBlockDeserializer.ExtractCurtainGridPanelIds"/>).
     /// Every wall root counts: a second root of the same id makes the order ambiguous.</summary>
     internal static void RecordCurtainPanelOrder(
-        ParsingState state, byte[] segment, int start, uint size, ushort classId, uint owner)
+        ParsingState state, byte[] segment, int start, uint size, ushort classId, uint owner,
+        TfBlockDeserializer.WallCompleteInputRead? complete = null)
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 362)) return;
-        var ids = start >= 0 && start <= segment.Length - 4 && BitConverter.ToUInt32(segment, start) == owner
-            ? TfBlockDeserializer.ExtractCurtainGridPanelIds(segment, start, size, classId) : null;
         state.CurtainPanelOrders[owner] = state.CurtainPanelOrders.TryGetValue(owner, out var old)
-            ? (old.BlockCount + 1, null) : (1, ids);
+            ? (old.BlockCount + 1, null)
+            : (1, start >= 0 && start <= segment.Length - 4 && BitConverter.ToUInt32(segment, start) == owner
+                ? TfBlockDeserializer.ExtractCurtainGridPanelIds(segment, start, size, classId, complete) : null);
     }
 
     /// <summary>The drive curve of a family instance in a file with its own schema: the field walk of the root block names no pointer
@@ -2416,7 +2880,8 @@ public partial class RvtFileReader
     /// element in its current copy, instead of every block the stream walk meets: the walk also meets the copies of an id in the documents
     /// of loaded families and byte runs inside other items, and each one counted as a second root of the element. The location line of a
     /// wall (<see cref="RecordWallLocationLine"/>) is read from its root record once every root is counted.</summary>
-    internal static void RecordFramedRoots(ParsingState state)
+    internal static void RecordFramedRoots(ParsingState state,
+        List<(byte[] Data, int Start, uint Size, ushort Class, uint Owner)>? unanchoredTypeRoots = null)
     {
         var roots = new List<(byte[] Data, int Start, uint Size, ushort Class, uint Owner, int? Partition)>();
         foreach (var frame in state.FramedPartitions!)
@@ -2439,6 +2904,26 @@ public partial class RvtFileReader
         foreach (var (data, start, size, classId, owner, partition) in roots)
         {
             StairComponentSource.Record(state, data, start, size, classId, owner);
+            if (classId == 1012 && state.WideSchema == null
+                || state.StaleCopiesRemoved && (classId is 2335 or 3971
+                || classId is 1005 or 3524 && partition is int partWithType
+                    && (state.IncrementRoutedPartitions?.TryGetValue(owner, out int currentTypePartition) != true
+                        || partWithType == currentTypePartition)))
+                unanchoredTypeRoots?.Add((data, start, size, classId, owner));
+            if (classId == 3471)
+            {
+                RecordRoomNameSource(state, data, start, size, classId, owner);
+                if (state.StaleCopiesRemoved && partition is int partWithRoom
+                    && state.IncrementRoutedPartitions?.TryGetValue(owner, out int currentRoomPartition) == true
+                    && partWithRoom == currentRoomPartition
+                    && !state.NativeParamsFromRootClass.Contains(owner)
+                    && TfBlockDeserializer.ExtractParams(data, start, size, classId) is { Count: > 0 } roomParams
+                    && roomParams.Fields.TryGetValue("m_id", out int roomId) && (uint)roomId == owner)
+                {
+                    state.NativeParams[owner] = roomParams.Stored(state.NativeFieldLayouts);
+                    state.NativeParamsFromRootClass.Add(owner);
+                }
+            }
             if (state.WideSchema == null && classId == 187
                 && (state.IncrementRoutedPartitions == null
                     || partition is not int part
@@ -2448,22 +2933,66 @@ public partial class RvtFileReader
         }
         foreach (var (data, start, size, classId, owner, _) in roots)
             if (classId is 3524 or 361) RecordWallLocationLine(state, data, start, size, classId, owner);
+
+        if (!state.StaleCopiesRemoved) return;
+        foreach (var frame in state.FramedPartitions)
+            foreach (var record in frame!.Items)
+            {
+                if (record.Channel != 101 || record.Owner > uint.MaxValue) continue;
+                uint owner = (uint)record.Owner;
+                if (state.WalkedElementClassRoots.GetValueOrDefault(owner) is not { BlockCount: 1, ClassId: 1794 or 3061 } own
+                    || state.IncrementRoutedPartitions?.TryGetValue(owner, out int currentPartition) == true
+                        && frame.Partition != currentPartition)
+                    continue;
+                var (data, start, _) = frame.Bytes(record);
+                int? category = ElementHeaderCategory.Read(data, start);
+                // These categories are carried by the header of the occurrence, independently of the type.
+                if (!(own.ClassId == 1794 && category is -2000150 or -2002000
+                    || own.ClassId == 3061 && category == -2003101))
+                    category = null;
+                if (!state.CurrentFramedCategories.TryAdd(owner, category)
+                    && state.CurrentFramedCategories[owner] != category)
+                    state.CurrentFramedCategories[owner] = null;
+            }
+        if (unanchoredTypeRoots != null)
+            foreach (var (data, start, size, classId, owner, partition) in roots)
+                if (classId == 1794 && state.CurrentFramedCategories.GetValueOrDefault(owner) == -2000150
+                    && (state.IncrementRoutedPartitions?.TryGetValue(owner, out int currentPartition) != true
+                        || partition == currentPartition))
+                    unanchoredTypeRoots.Add((data, start, size, classId, owner));
     }
 
     /// <summary>Hands <see cref="BlockParser.ParseBlock"/> the channel-102 and 103 records of the project's own block (the root objects and the
     /// geometry of the elements, in their current copy) instead of the blocks a scan of the partition chunks finds: the scan also takes the blocks
     /// of the documents of loaded families, whose ids repeat project ids, and it stops or jumps at a header-like byte run and at a block that runs
     /// into the next chunk.</summary>
-    internal static void ParseFramedBlocks(ParsingState state, bool collectBlockOnlyIds, List<BlockParser.PendingGRep> pending)
+    internal static void ParseFramedBlocks(ParsingState state, bool collectBlockOnlyIds, List<BlockParser.PendingGRep> pending,
+        bool repeatOfFirstPass = false)
     {
+        byte[] geometryBuffer = [];
+        byte[]? BorrowGeometryBuffer(ReadOnlySpan<byte> prefix, int length)
+        {
+            if (prefix.Length < 16) return null;
+            uint cls = BitConverter.ToUInt32(prefix[12..]);
+            // Ordinary GReps are scanned within the declared record length. A crossing GRep
+            // is removed from the deferred geometry queue before the next record can reuse its bytes.
+            if ((cls & 0xFFFF) is not (0x07D7 or 0x07D6) || cls >> 16 == 0xFFFF) return null;
+            if (geometryBuffer.Length < length) geometryBuffer = new byte[length];
+            return geometryBuffer;
+        }
+        PartitionFraming.CrossingRecordBuffer borrow = BorrowGeometryBuffer;
         foreach (var frame in state.FramedPartitions!)
             foreach (var record in frame!.Items)
             {
                 if (record.Channel == 101 || record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
-                var (data, start, copied) = frame.Bytes(record);
+                var (data, start, copied) = frame.Bytes(record, borrow);
                 uint eid = (uint)record.Owner;
                 int queued = pending.Count;
-                BlockParser.ParseBlock(data, start, eid, (uint)(record.Length - 16), state.AllKnownIds.Contains(eid), state, collectBlockOnlyIds, pending);
+                // Replaying a frame visits identical byte ranges. Text extraction only appends unique
+                // strings and the first view name. Only owners added between the passes still need it.
+                bool textAlreadyScanned = repeatOfFirstPass && !state.BlockOnlyIds.Contains(eid);
+                BlockParser.ParseBlock(data, start, eid, (uint)(record.Length - 16), state.AllKnownIds.Contains(eid),
+                    state, collectBlockOnlyIds, pending, textAlreadyScanned);
                 // shortcut: the geometry of a record that runs into the next segment or is over the size limit of the scan is not decoded (the
                 // scan never reached such a block, and the decoder takes minutes on some of them: 28 to 180 s each for ten 0.7 to 0.9 MB geometry
                 // records of one model, none of which changed the output); decode it once the geometry decoder is linear in the block size.
@@ -2471,10 +3000,48 @@ public partial class RvtFileReader
                     pending.RemoveRange(queued, pending.Count - queued);
             }
     }
+    private static void RecoverFramedScheduleTypes(ParsingState state,
+        List<(byte[] Data, int Start, uint Size, ushort Class, uint Owner)> roots)
+    {
+        const string typeField = "m_dbViewTypeId";
+        foreach (var schedule in roots.Where(root => root.Class == 1012).GroupBy(root => root.Owner))
+        {
+            uint owner = schedule.Key;
+            state.NativeParams.TryGetValue(owner, out var native);
+            if (state.ElemClassIdx.GetValueOrDefault(owner) != 1012
+                || (native?.Fields.GetValueOrDefault(typeField) ?? 0) > 0
+                || state.WalkedElementClassRoots.GetValueOrDefault(owner)?.BlockCount != schedule.Count())
+                continue;
+
+            // Without pruning, the remaining project copies must agree on the stored reference.
+            int typeId = 0;
+            foreach (var (data, start, size, classId, _) in schedule)
+            {
+                if (!TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int ownId)
+                    || ownId != owner
+                    || TfBlockDeserializer.ExtractParams(data, start, size, classId) is not { } fields
+                    || !fields.Fields.TryGetValue(typeField, out int value) || value <= 0
+                    || typeId != 0 && typeId != value)
+                {
+                    typeId = 0;
+                    break;
+                }
+                typeId = value;
+            }
+            if (typeId <= 0
+                || state.WalkedElementClassRoots.GetValueOrDefault((uint)typeId) is not { BlockCount: 1, ClassId: 1020 })
+                continue;
+            if (native == null) state.NativeParams.Add(owner, native = new());
+            native.Fields[typeField] = typeId;
+            native.Stored(state.NativeFieldLayouts);
+        }
+    }
+
     /// <summary>Continuous-stream anchored block walk (see TfStreamWalker): native param
     /// stores + full-coverage re-run of block-driven signals (curve owners, node owners,
     /// registry categories, sketch/detail curves).</summary>
-    internal static void RunTfStreamWalk(ParsingState state)
+    internal static void RunTfStreamWalk(ParsingState state, IProgress<RvtReadProgress>? progress = null,
+        HashSet<BlockParser.GRepRange>? unreadable = null, Task? blockGeometry = null)
     {
         // The walk reads 4-byte ids and Revit 2022 class numbers; a 64-bit-id file is decoded by WideElementRecords.
         if (state.WideSchema != null && !state.R22View) return;
@@ -2484,11 +3051,34 @@ public partial class RvtFileReader
         if (dumpGrepEnv != null)
             foreach (var part in dumpGrepEnv.Split(','))
                 if (uint.TryParse(part, out uint dge)) dumpGrepEids.Add(dge);
-        var walkGReps = new List<(byte[] Segment, int Start, uint Size, uint Eid)>();
+        var wallGeometryCandidates = new List<(byte[] Data, int Start, uint Size, ushort Cls, uint Owner)>();
+        var segmentSources = new TfStreamWalker.SegmentSources();
+        var nativeBlocks = new TfNativeBlocks(state, segmentSources);
         // the roots the class and stair sources count: the records of the project's block when every stream is read by its framing
         bool framedRoots = state.ReadsFramedRecords;
-        if (framedRoots) RecordFramedRoots(state);
-        TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, (seg, bs, ds, cls, eid) =>
+        List<(byte[] Data, int Start, uint Size, ushort Class, uint Owner)>? unanchoredTypeRoots =
+            framedRoots ? [] : null;
+        if (framedRoots) RecordFramedRoots(state, unanchoredTypeRoots);
+        // The walk in windows needs no buffer of a whole stream, with an observer of the progress as well. The progress is
+        // reported once a window, so an observed walk takes smaller windows.
+        if (dumpGrepEids.Count == 0 && !TfBlockDeserializer.CaptureAllFields)
+        {
+            if (progress is null)
+                TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds, VisitBlock, VisitRecord, segmentSources);
+            else
+                TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds, VisitBlock, VisitRecord, segmentSources,
+                    windowSize: 8 * 1024 * 1024,
+                    progress: (completed, total) => progress.Report(new("parameter-stream", completed, total)));
+        }
+        else
+            TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, VisitBlock, VisitRecord,
+                progress is null ? null : (completed, total) => progress.Report(new("parameter-stream", completed, total)),
+                sources: segmentSources);
+        nativeBlocks.Flush();
+
+        void VisitRecord(byte[] segment, int start, uint id) => ElementHeaderCategory.Record(state, segment, start, id);
+
+        void VisitBlock(byte[] seg, int bs, uint ds, ushort cls, uint eid)
         {
             uint fullClassIdx = BitConverter.ToUInt32(seg, bs + 12);
             if (fullClassIdx is 0xFFFF0200 or 0xFFFF077B or 0xFFFF0286)
@@ -2522,13 +3112,15 @@ public partial class RvtFileReader
                 state.RailingQuantityInputs[eid] = (prior.BlockCount + 1,
                     TfBlockDeserializer.ExtractOwnRailingQuantityInput(seg, bs, (uint)ds, cls));
             }
-            if (!framedRoots) RecordWallLocationLine(state, seg, bs, (uint)ds, cls, eid);
-            RecordCurtainPanelOrder(state, seg, bs, (uint)ds, cls, eid);
+            var completeWall = TfBlockDeserializer.IsSubclassOf(cls, 362)
+                ? new TfBlockDeserializer.WallCompleteInputRead(seg, bs, ds, cls) : null;
+            if (!framedRoots) RecordWallLocationLine(state, seg, bs, ds, cls, eid, completeWall);
+            RecordCurtainPanelOrder(state, seg, bs, ds, cls, eid, completeWall);
             if (TfBlockDeserializer.IsSubclassOf(cls, 1794))
                 RecordCurtainFamilyHost(state, seg, bs, ds, cls, eid);
             if (cls is 3681 or 3742)
                 RecordStairRootSource(state, seg, bs, (uint)ds, cls, eid);
-            if (cls == 3471)
+            if (!framedRoots && cls == 3471)
                 RecordRoomNameSource(state, seg, bs, ds, cls, eid);
             if (cls == 2306)
                 RecordRoomPlanSource(state, seg, bs, ds, cls, eid);
@@ -2542,7 +3134,7 @@ public partial class RvtFileReader
                 RecordBasicWallTypeName(state, seg, bs, ds, cls, eid);
             RecordGroupMembers(state, seg, bs, (uint)ds, cls, eid);
             RecordWallSweepReferenceSource(state, seg, bs, ds, cls, eid);
-            RecordFamilySymbolReferenceSource(state, seg, bs, ds, cls, eid);
+            RecordFamilySymbolReferenceSource(state, seg, bs, ds, cls, eid, completeWall);
             RecordRoofOrRailingReferenceSource(state, seg, bs, ds, cls, eid);
             RecordSystemTypeRoot(state, seg, bs, ds, cls, eid);
             RecordHostTypeCompoundStructure(state, seg, bs, ds, cls, eid);
@@ -2592,45 +3184,7 @@ public partial class RvtFileReader
             // The element's own root block (its ElemTable class) wins over an earlier block of another class
             // (e.g. a FamilySymbol's geometry GRep decoded first).
             bool rootClassBlock = state.ElemClassIdx.TryGetValue(eid, out var rootClass) && rootClass == cls;
-            if (!state.NativeParams.ContainsKey(eid) || cls is 2299 or 0x083C // Datum subclasses own their exact names/geometry
-                || (rootClassBlock && !state.NativeParamsFromRootClass.Contains(eid)))
-            {
-                var np = TfBlockDeserializer.ExtractParams(seg, bs, (uint)ds, cls);
-                if (rootClassBlock && np is { Count: > 0 }) state.NativeParamsFromRootClass.Add(eid);
-                if (cls == 2299)
-                {
-                    np ??= new TfBlockDeserializer.NativeParams();
-                    np.Fields["__isLevel"] = 1;
-                    var levelName = TfBlockDeserializer.ExtractLevelName(
-                        seg, bs, (uint)ds, cls);
-                    if (!string.IsNullOrWhiteSpace(levelName))
-                        np.StringFields["m_text"] = levelName;
-                    if (TfBlockDeserializer.ExtractLevelElevation(
-                        seg, bs, (uint)ds, cls) is double levelElevation)
-                        np.DoubleFields["__levelElevation"] = levelElevation;
-                }
-                if (np is { Count: > 0 }) state.NativeParams[eid] = np;
-                if (np is { PlanViewRangeOffsets: { Length: 5 } viewOffsets, PlanViewRangeLevelIds: { Length: 5 } viewLevels })
-                    state.PlanViewRanges[eid] = state.PlanViewRanges.TryGetValue(eid, out var oldRange)
-                        ? (oldRange.BlockCount + 1, oldRange.Offsets ?? viewOffsets, oldRange.LevelIds ?? viewLevels)
-                        : (1, viewOffsets, viewLevels);
-                if (cls == 0x083C
-                    && TfBlockDeserializer.ExtractGridDatum(seg, bs, (uint)ds, cls)
-                        is { } gridDatum)
-                {
-                    state.GridDatums[eid] = new GridDatumData(
-                        gridDatum.Name, gridDatum.StartPoint,
-                        gridDatum.EndPoint, gridDatum.CutVector, gridDatum.LevelInterval, gridDatum.XVector, gridDatum.Envelope,
-                        gridDatum.Origin, gridDatum.YVector);
-                }
-            }
-            else if (state.R22View && rootClassBlock && TfBlockDeserializer.IsSubclassOf(cls, 1794) && state.NativeParams.TryGetValue(eid, out var fieldNp))
-                AddDriveCurveFromRewrittenBlock(fieldNp, TfBlockDeserializer.ExtractParams(seg, bs, (uint)ds, cls));
-            if ((cls == 1005 || TfBlockDeserializer.IsSubclassOf(cls, 1005))
-                && !state.PlanViewRanges.ContainsKey(eid)
-                && TfBlockDeserializer.TryScanPlanViewRange(seg, bs, (uint)ds,
-                    out var scannedOffsets, out var scannedLevels))
-                state.PlanViewRanges[eid] = (1, scannedOffsets, scannedLevels);
+            nativeBlocks.Add(seg, bs, ds, cls, eid, rootClassBlock);
             if (cls == 480) // BasePoint: internal + shared positions
             {
                 var coordinates = TfBlockDeserializer.ExtractBasePointCoordinates(
@@ -2671,9 +3225,8 @@ public partial class RvtFileReader
             // ref) over whatever the chunk scan stored.
             if ((cls & 0xFFFF) is 0x07D7 or 0x07D6)
             {
-                // Decoded in parallel after the walk; the first decodable block of an element wins, as before.
-                if (!state.GrepBlocks.ContainsKey(eid))
-                    walkGReps.Add((seg, bs, (uint)ds, eid));
+                var (data, start) = segmentSources.Retain(seg, bs, (int)ds + 16);
+                wallGeometryCandidates.Add((data, start, ds, cls, eid));
             }
             // Sketch/detail curves at full coverage (safe: extraction has strict filters).
             if (cls == 0x0346 && !state.SketchCurves.ContainsKey(eid))
@@ -2688,9 +3241,72 @@ public partial class RvtFileReader
             }
             // Deliberately NOT expanded here: CurveBlockOwners (uncategorized owners were mislabeled OST_Lines),
             // AnalyticalNodeOwners, registry category assignment.
-        }, (seg, recordStart, eid) => ElementHeaderCategory.Record(state, seg, recordStart, eid));
+        }
 
-        ApplyFirstDecodableGReps(state, walkGReps);
+        progress?.Report(new("recover-geometry"));
+        if (unanchoredTypeRoots != null)
+        {
+            RecoverFramedScheduleTypes(state, unanchoredTypeRoots);
+            // Pruning can leave an element's own record where the sequential scan cannot anchor.
+            foreach (var (data, start, size, classId, owner) in unanchoredTypeRoots)
+            {
+                if (classId == 1012 || state.NativeParamsFromRootClass.Contains(owner)
+                    || !state.WalkedElementClassRoots.TryGetValue(owner, out var root)
+                    || root.BlockCount != 1 || root.ClassId != classId
+                    || TfBlockDeserializer.ExtractParams(data, start, size, classId) is not { } parameters
+                    || NativeTypePointers.Of(classId, parameters) is not int typeId || !state.AllKnownIds.Contains((uint)typeId))
+                    continue;
+                if (classId == 3524)
+                {
+                    if (TfBlockDeserializer.ExtractSystemOccurrenceTypeId(data, start, size, classId) != typeId
+                        || state.SystemTypeRoots.GetValueOrDefault((uint)typeId) is not { BlockCount: 1, ClassId: 512 })
+                        continue;
+                    state.SystemOccurrenceTypeIds[owner] = (1, classId, typeId);
+                }
+                if (classId == 1005
+                    && state.WalkedElementClassRoots.GetValueOrDefault((uint)typeId) is not { BlockCount: 1, ClassId: 1020 })
+                    continue;
+                if (classId == 1794
+                    && (TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, start, size, classId) != typeId
+                        || state.WalkedElementClassRoots.GetValueOrDefault((uint)typeId) is not { BlockCount: 1, ClassId: 1829 }))
+                    continue;
+                state.NativeParams[owner] = parameters.Stored(state.NativeFieldLayouts);
+                state.NativeParamsFromRootClass.Add(owner);
+            }
+        }
+
+        // The scalar walk only records candidates. Decide which owners are missing after
+        // the earlier block passes have committed their geometry in stream order.
+        if (blockGeometry != null)
+        {
+            blockGeometry.GetAwaiter().GetResult();
+            DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
+        }
+        // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
+        var notReferredTo = state.RecordsNotReferredTo;
+        if (notReferredTo != null)
+        {
+            // The walk has read the family id of every element. An element of the table that belongs to the document of a
+            // loaded family is no element of the project: it waits like a record outside the table. The blocks the block scan
+            // collected are decoded now, for the owners that do not wait.
+            state.FamilyDocumentElements = FamilyDocumentElementsOf(state);
+            notReferredTo.UnionWith(state.FamilyDocumentElements.Keys);
+            // The owners that are never drawn are known from here on, before a block of theirs is decoded.
+            if (state.UndrawnFaces is { LeaveBlocks: true }) ElementBuilder.LeaveBlocksAtDecode(state);
+            foreach (var pass in state.CollectedGReps ?? [])
+                BlockParser.ApplyPendingGReps(state, pass, unreadable, owner => !notReferredTo.Contains(owner));
+            DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements; {state.FamilyDocumentElements.Count} elements of family documents wait");
+        }
+        DecodeWalkCandidates(owner => notReferredTo?.Contains(owner) != true);
+
+        void DecodeWalkCandidates(Func<uint, bool> ofOwner)
+        {
+            var walkGReps = new List<(byte[] Segment, int Start, uint Size, uint Eid)>();
+            foreach (var candidate in wallGeometryCandidates)
+                if (!state.GrepBlocks.ContainsKey(candidate.Owner) && ofOwner(candidate.Owner))
+                    walkGReps.Add((candidate.Data, candidate.Start, candidate.Size, candidate.Owner));
+            ApplyFirstDecodableGReps(state, walkGReps, unreadable);
+        }
 
         // Second pass: geometry blocks the anchored walk missed. Family symbols live in
         // the family doc's own id space (absent from ElemTable), so whole symbol regions
@@ -2712,15 +3328,65 @@ public partial class RvtFileReader
             if (!state.GrepBlocks.ContainsKey(id)) missingIds.Add(id);
         // Referenced-but-recordless ids too: sketch-profile lines are often known ONLY via
         // their owner's reference list.
-        foreach (var rec in state.Records.Values)
-            if (rec.References != null)
+        foreach (var (owner, rec) in state.Records)
+            if (rec.References != null && notReferredTo?.Contains(owner) != true)
                 foreach (var r in rec.References)
                     if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missingIds.Add((uint)r);
-        if (missingIds.Count > 0)
+        if (notReferredTo != null) missingIds.ExceptWith(notReferredTo);
+        ScanForMissing(missingIds);
+        // The scan counts the blocks of a room it meets: an id is a target of one scan only.
+        var scanned = missingIds;
+
+        // What the kept ids refer to is kept in its turn, wave by wave, and gets its geometry by the same three steps in the
+        // same order: the collected blocks, the candidates of the walk, the targeted scan.
+        if (notReferredTo is { Count: > 0 })
         {
+            var reached = new HashSet<uint>();
+            var followed = new HashSet<uint>();
+            while (true)
+            {
+                var kept = state.ElemTable.Keys.Concat(state.Records.Keys).Where(id => !notReferredTo.Contains(id))
+                    .Concat(state.GrepBlocks.Keys).Where(followed.Add).ToList();
+                var wave = ReachOutsideTheElementTable(state, [], reached, kept).Where(notReferredTo.Contains).ToHashSet();
+                if (wave.Count == 0) break;
+                notReferredTo.ExceptWith(wave);
+                foreach (var pass in state.CollectedGReps ?? [])
+                    BlockParser.ApplyPendingGReps(state, pass, unreadable, wave.Contains);
+                DecodeWalkCandidates(wave.Contains);
+                var missing = new HashSet<uint>();
+                foreach (uint id in wave)
+                {
+                    if (!state.GrepBlocks.TryGetValue(id, out var block)) missing.Add(id);
+                    else
+                        foreach (var instance in block.Instances)
+                            if (instance.SymbolElemId > 0 && !state.GrepBlocks.ContainsKey((uint)instance.SymbolElemId))
+                                missing.Add((uint)instance.SymbolElemId);
+                    if (state.Records.TryGetValue(id, out var rec) && rec.References != null)
+                        foreach (var r in rec.References)
+                            if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missing.Add((uint)r);
+                    if (state.RoomNameSource.ContainsKey(id)) missing.Add(id);
+                }
+                missing.ExceptWith(notReferredTo);
+                missing.ExceptWith(scanned);
+                ScanForMissing(missing);
+                scanned.UnionWith(missing);
+            }
+        }
+        state.CollectedGReps = null;
+        ReadOwnWallPlanarBodies(state, wallGeometryCandidates);
+
+        void ScanForMissing(HashSet<uint> missingIds)
+        {
+            if (missingIds.Count == 0) return;
             int foundSketch = 0;
             var scanGReps = new List<(byte[] Segment, int Start, uint Size, uint Eid)>();
-            TfStreamWalker.ScanBlocks(state.Chunks, missingIds, (seg, bs, ds, cls, eid) =>
+            bool scanSlices = dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
+            if (scanSlices) TfStreamWalker.ScanBlockSlices(state.Chunks, missingIds, VisitTarget);
+            else TfStreamWalker.ScanBlocks(state.Chunks, missingIds, VisitTarget, segmentSources);
+            int found = ApplyFirstDecodableGReps(state, scanGReps, unreadable);
+            DiagnosticSink.WriteLine($"  [gscan] targeted scan recovered {found} G-blocks + {foundSketch} sketch curves for {missingIds.Count} candidate ids");
+
+            void VisitTarget(byte[] seg, int bs, uint ds, ushort cls, uint eid)
             {
                 if (dumpGrepEids.Count > 0 && dumpGrepEids.Contains(eid))
                 {
@@ -2757,122 +3423,156 @@ public partial class RvtFileReader
                 if (state.RoomNameSource.ContainsKey(eid))
                     RecordSpaceBoundarySource(state, seg, bs, ds, cls, eid);
                 if (state.GrepBlocks.ContainsKey(eid)) return;
-                scanGReps.Add((seg, bs, ds, eid));
-            });
-            int found = ApplyFirstDecodableGReps(state, scanGReps);
-            DiagnosticSink.WriteLine($"  [gscan] targeted scan recovered {found} G-blocks + {foundSketch} sketch curves for {missingIds.Count} candidate ids");
+                var (data, start) = scanSlices ? (seg, bs) : segmentSources.Retain(seg, bs, (int)ds + 16);
+                scanGReps.Add((data, start, ds, eid));
+            }
         }
-        ReadOwnWallPlanarBodies(state);
     }
 
     /// <summary>Decodes collected GRep blocks in parallel and stores, in collection order, the first decodable block of
     /// each element that has none yet. Returns the number stored.</summary>
     private static int ApplyFirstDecodableGReps(
-        ParsingState state, List<(byte[] Segment, int Start, uint Size, uint Eid)> jobs)
+        ParsingState state, List<(byte[] Segment, int Start, uint Size, uint Eid)> jobs,
+        HashSet<BlockParser.GRepRange>? unreadable)
     {
+        // Previous passes already rejected these exact byte ranges. Group only candidates that can be tried.
+        if (unreadable is { Count: > 0 })
+            jobs.RemoveAll(job => unreadable.Contains(new(job.Segment, job.Start, job.Size)));
         if (jobs.Count == 0) return 0;
-        var decoded = new GRepData?[jobs.Count];
         var planFixtures = new PlanFixtureGraphics?[jobs.Count];
         bool slowDiag = Environment.GetEnvironmentVariable("RVTIO_GREP_SLOW") is { Length: > 0 };
-        Parallel.For(0, jobs.Count, index =>
+        if (OperatingSystem.IsBrowser() || unreadable == null || slowDiag)
         {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            decoded[index] = GRepParserV2.Parse(jobs[index].Segment, jobs[index].Start, jobs[index].Size,
-                collectPlanFixtures: graphics => planFixtures[index] = graphics);
-            if (slowDiag && (clock.ElapsedMilliseconds > 2000 || decoded[index]?.Faces.Count > 100000))
-                DiagnosticSink.WriteLine($"slow GRep eid={jobs[index].Eid} ms={clock.ElapsedMilliseconds} faces={decoded[index]?.Faces.Count}");
+            int count = 0;
+            BlockParser.DecodeGRepBlocksInOrder(jobs.Count, Decode,
+                (index, geometry) =>
+                {
+                    var job = jobs[index];
+                    if (planFixtures[index] is { } graphics)
+                        state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
+                    if (geometry == null) unreadable?.Add(new(job.Segment, job.Start, job.Size));
+                    if (StoreFirstDecodableGRep(state, job.Eid, geometry)) count++;
+                });
+            return count;
+        }
+
+        var decoded = new GRepData?[jobs.Count];
+        var failed = new bool[jobs.Count];
+        var candidates = Enumerable.Range(0, jobs.Count).ToLookup(index => jobs[index].Eid);
+        Parallel.ForEach(candidates, elementJobs =>
+        {
+            foreach (int index in elementJobs)
+            {
+                var job = jobs[index];
+                var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
+                    collectPlanFixtures: graphics => planFixtures[index] = graphics);
+                if (geometry == null)
+                {
+                    failed[index] = true;
+                    continue;
+                }
+                // the first block that decodes is the one its owner keeps
+                ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Segment, job.Start, job.Size, onlyBlock: true);
+                decoded[index] = geometry;
+                break;
+            }
         });
         int stored = 0;
         for (int index = 0; index < jobs.Count; index++)
         {
             if (planFixtures[index] is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(jobs[index].Eid, graphics);
-            if (decoded[index] is { } geometry && !state.GrepBlocks.ContainsKey(jobs[index].Eid))
+            if (failed[index])
             {
-                state.GrepBlocks[jobs[index].Eid] = geometry;
-                stored++;
+                var job = jobs[index];
+                unreadable.Add(new(job.Segment, job.Start, job.Size));
             }
+            if (StoreFirstDecodableGRep(state, jobs[index].Eid, decoded[index])) stored++;
             decoded[index] = null;
         }
         return stored;
+
+        GRepData? Decode(int index)
+        {
+            var job = jobs[index];
+            var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
+            var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
+                collectPlanFixtures: graphics => planFixtures[index] = graphics);
+            if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
+                DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
+            return geometry;
+        }
     }
 
-    internal static void ParseBlocks(ParsingState state, TextWriter? diag)
+    /// <summary>Stores the first geometry the reader can decode for this element.</summary>
+    internal static bool StoreFirstDecodableGRep(ParsingState state, uint eid, GRepData? geometry) =>
+        geometry != null && state.GrepBlocks.TryAdd(eid, geometry);
+
+    internal static Task? ParseBlocks(ParsingState state, TextWriter? diag, IProgress<RvtReadProgress>? progress = null,
+        HashSet<BlockParser.GRepRange>? unreadable = null, bool overlapGeometry = false)
     {
+        const int passCount = 8;
+        int completedPasses = 0;
+        progress?.Report(new("element-blocks", 0, passCount));
         var lap = System.Diagnostics.Stopwatch.StartNew();
-        void Lap(string name) { diag?.WriteLine($"Timing: {name} {lap.Elapsed.TotalSeconds:F1}s"); lap.Restart(); }
+        void Lap(string name)
+        {
+            diag?.WriteLine($"Timing: {name} {lap.Elapsed.TotalSeconds:F1}s");
+            lap.Restart();
+            progress?.Report(new("element-blocks", ++completedPasses, passCount));
+        }
         // Expand known IDs with discovered record IDs
         foreach (var eid in state.Records.Keys)
             state.AllKnownIds.Add(eid);
 
-        // Name-table scan: authoritative element names + symbol-to-family chain
-        foreach (var chunk in state.NonRecordChunks)
-            NameTableScanner.Scan(chunk, state);
-        foreach (var chunk in state.RecordChunks)
-            NameTableScanner.Scan(chunk, state);
+        // Each scan owns its result maps and keeps the original order of its input chunks.
+        var scans = new (string Name, Action Scan)[]
+        {
+            ("name table", () => ScanChunks(chunk => NameTableScanner.Scan(chunk, state))),
+            ("shading entries", () => ScanChunks(chunk => BlockParser.CollectShadingEntries(chunk, state.ShadingEntries))),
+            ("hvac tables", () => ScanChunks(chunk => BlockParser.CollectHvacTables(
+                chunk, state.AllKnownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs))),
+            ("level elevations", () => ScanChunks(chunk => BlockParser.CollectLevelElevations(chunk, state))),
+            ("bip strings", () => ScanChunks(chunk => BlockParser.CollectBipStrings(chunk, state))),
+            ("view planes", ScanTextNotesAndPlanes),
+        };
+        var scanTimes = new TimeSpan[scans.Length];
+        Parallel.For(0, scans.Length, index =>
+        {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            scans[index].Scan();
+            scanTimes[index] = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        });
         diag?.WriteLine($"Name table: {state.ElementNameTable.Count} entries, {state.NameHolderTarget.Count} holders");
+        for (int index = 0; index < scans.Length; index++)
+        {
+            diag?.WriteLine($"Timing: {scans[index].Name} {scanTimes[index].TotalSeconds:F1}s");
+            progress?.Report(new("element-blocks", ++completedPasses, passCount));
+        }
+        lap.Restart();
 
-        Lap("name table");
-        // Global shading-entry scan (holder id to color/shininess votes): fallback source for
-        // material colors when the material's own 0x09B6 block is not decodable.
-        foreach (var chunk in state.NonRecordChunks)
-            BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);
-        foreach (var chunk in state.RecordChunks)
-            BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);
+        void ScanChunks(Action<byte[]> scan)
+        {
+            foreach (var chunk in state.NonRecordChunks) scan(chunk);
+            foreach (var chunk in state.RecordChunks) scan(chunk);
+        }
 
-        Lap("shading entries");
-        // Chunk-level HVAC load-type scan (classIdx- and block-walk-independent).
-        foreach (var chunk in state.NonRecordChunks)
-            BlockParser.CollectHvacTables(chunk, state.AllKnownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
-        foreach (var chunk in state.RecordChunks)
-            BlockParser.CollectHvacTables(chunk, state.AllKnownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
-
-        Lap("hvac tables");
-        // Level-elevation candidates (gated to OST_Levels at application time).
-        foreach (var chunk in state.NonRecordChunks)
-            BlockParser.CollectLevelElevations(chunk, state);
-        foreach (var chunk in state.RecordChunks)
-            BlockParser.CollectLevelElevations(chunk, state);
-
-        Lap("level elevations");
-        // BIP-keyed strings (per-element marks/descriptions/comments/keynotes).
-        foreach (var chunk in state.NonRecordChunks)
-            BlockParser.CollectBipStrings(chunk, state);
-        foreach (var chunk in state.RecordChunks)
-            BlockParser.CollectBipStrings(chunk, state);
-
-        Lap("bip strings");
-        // Text notes: their own block holds the text and its position; the block walk of the project's own block does
-        // not reach every note, so every chunk is scanned for the class bytes.
-        foreach (var chunk in state.NonRecordChunks)
-            BlockParser.CollectTextNotes(chunk, state);
-        foreach (var chunk in state.RecordChunks)
-            BlockParser.CollectTextNotes(chunk, state);
-
-        foreach (var chunk in state.NonRecordChunks)
-            BlockParser.CollectImageSizes(chunk, state);
-        foreach (var chunk in state.RecordChunks)
-            BlockParser.CollectImageSizes(chunk, state);
-
-        foreach (var chunk in state.NonRecordChunks)
-            BlockParser.CollectViewPlanes(chunk, state);
-        foreach (var chunk in state.RecordChunks)
-            BlockParser.CollectViewPlanes(chunk, state);
-        // The blocks of some views (a detail section, a wall section) sit in chunks that are neither a record nor a
-        // data chunk of the classified lists: every remaining chunk is scanned too, so their planes are found.
-        var planeChunks = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
-        foreach (var chunk in state.NonRecordChunks) planeChunks.Add(chunk);
-        foreach (var chunk in state.RecordChunks) planeChunks.Add(chunk);
-        foreach (var chunk in state.Chunks)
-            if (planeChunks.Add(chunk))
-                BlockParser.CollectViewPlanes(chunk, state);
-
-        Lap("view planes");
-        // Viewer crop boxes (m_boundedSpace): the crop rectangle each viewport draws, with the basis of its view.
-        foreach (var chunk in state.Chunks)
-            BlockParser.CollectViewCrops(chunk, state);
-
-        Lap("view crops");
+        void ScanTextNotesAndPlanes()
+        {
+            ScanChunks(chunk => BlockParser.CollectTextNotes(chunk, state));
+            var planeChunks = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+            ScanChunks(chunk =>
+            {
+                BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
+                planeChunks.Add(chunk);
+            });
+            // Some view blocks only appear in the unclassified chunks.
+            foreach (var chunk in state.Chunks)
+                if (planeChunks.Add(chunk)) BlockParser.CollectViewPlanes(chunk, state);
+            // Viewer crop boxes (m_boundedSpace): the crop rectangle each viewport draws, with the basis of its view.
+            foreach (var chunk in state.Chunks)
+                BlockParser.CollectViewCrops(chunk, state);
+        }
         // a file read by its framing or an unrewritten 64-bit file: skip the legacy 32-bit partition chunk scan
         bool framedBlocks = state.ReadsFramedRecords;
         bool skipPartitionScan = framedBlocks
@@ -2887,25 +3587,31 @@ public partial class RvtFileReader
             BlockParser.ParseChunk(chunk, state, collectBlockOnlyIds: true, deferred: firstPassGReps);
         foreach (var chunk in state.RecordChunks.Where(Scanned))
             BlockParser.ParseChunk(chunk, state, collectBlockOnlyIds: true, deferred: firstPassGReps);
-        BlockParser.ApplyPendingGReps(state, firstPassGReps);
+        // With ProjectElementsOnly no block is decoded here: which owners are elements of the project is known when the walk
+        // has read their family ids, and the walk decodes the collected blocks of those in this order.
+        bool decodedByTheWalk = state.RecordsNotReferredTo != null;
+        if (!overlapGeometry && !decodedByTheWalk) BlockParser.ApplyPendingGReps(state, firstPassGReps, unreadable);
         diag?.WriteLine($"Block-only elements: {state.BlockOnlyIds.Count}");
 
         Lap("first parse pass");
         // Second pass: re-parse for block-only elements
+        var secondPassGReps = new List<BlockParser.PendingGRep>();
         if (state.BlockOnlyIds.Count > 0)
         {
             foreach (var bid in state.BlockOnlyIds)
                 state.AllKnownIds.Add(bid);
-            var secondPassGReps = new List<BlockParser.PendingGRep>();
-            if (framedBlocks) ParseFramedBlocks(state, collectBlockOnlyIds: false, secondPassGReps);
+            if (framedBlocks) ParseFramedBlocks(state, collectBlockOnlyIds: false, secondPassGReps, repeatOfFirstPass: true);
             foreach (var chunk in state.NonRecordChunks.Where(Scanned))
                 BlockParser.ParseChunk(chunk, state, deferred: secondPassGReps);
             foreach (var chunk in state.RecordChunks.Where(Scanned))
                 BlockParser.ParseChunk(chunk, state, deferred: secondPassGReps);
-            BlockParser.ApplyPendingGReps(state, secondPassGReps);
+            BlockParser.SkipRepeatedFirstGReps(firstPassGReps, secondPassGReps);
+            if (!overlapGeometry && !decodedByTheWalk) BlockParser.ApplyPendingGReps(state, secondPassGReps, unreadable);
         }
+        if (decodedByTheWalk) state.CollectedGReps = [firstPassGReps, secondPassGReps];
         Lap("second parse pass");
-        diag?.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
+        bool deferGeometry = overlapGeometry && (firstPassGReps.Count > 0 || secondPassGReps.Count > 0);
+        if (!deferGeometry) diag?.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
         diag?.WriteLine($"FamilyInstance transforms: {state.FamilyInstanceTransforms.Count} elements");
         diag?.WriteLine($"Dimensions/constraints (0x091F+0x009D): {state.Dimensions.Count} elements");
         diag?.WriteLine($"Sketch-line curves (0x0346): {state.SketchCurves.Count} elements");
@@ -2915,7 +3621,12 @@ public partial class RvtFileReader
             diag?.WriteLine($"ForgeTypeId spec registry: {state.ForgeSpecRegistry.Count} entries");
         if (state.ForgeParamSpecs.Count > 0)
             diag?.WriteLine($"ForgeId to spec mappings: {state.ForgeParamSpecs.Count} params");
-
+        // a finished task where the walk decodes: the caller overlaps its other work with the walk all the same
+        return !deferGeometry ? null : decodedByTheWalk ? Task.CompletedTask : Task.Run(() =>
+        {
+            BlockParser.ApplyPendingGReps(state, firstPassGReps, unreadable);
+            BlockParser.ApplyPendingGReps(state, secondPassGReps, unreadable);
+        });
     }
 
     /// <summary>
@@ -2925,16 +3636,17 @@ public partial class RvtFileReader
     private static void ExtractWallFunctions(ParsingState state)
     {
         // classIdx bytes: 00 21 01 00 (little-endian 0x00012100)
-        byte[] classIdxPattern = [0x00, 0x21, 0x01, 0x00];
+        ReadOnlySpan<byte> classIdxPattern = [0x00, 0x21, 0x01, 0x00];
 
         foreach (var chunk in state.NonRecordChunks.Concat(state.RecordChunks))
         {
             // Scan for the classIdx pattern at offset +12 from a potential block header
-            for (int i = 0; i + 16 + 0x1C <= chunk.Length; i++)
+            int lastStart = chunk.Length - 16 - 0x1C;
+            for (int i = 0; i <= lastStart; i++)
             {
-                if (chunk[i + 12] != classIdxPattern[0] || chunk[i + 13] != classIdxPattern[1]
-                    || chunk[i + 14] != classIdxPattern[2] || chunk[i + 15] != classIdxPattern[3])
-                    continue;
+                int next = chunk.AsSpan(i + 12, lastStart - i + classIdxPattern.Length).IndexOf(classIdxPattern);
+                if (next < 0) break;
+                i += next;
 
                 uint eid = BitConverter.ToUInt32(chunk, i);
                 if (eid == 0 || !state.AllKnownIds.Contains(eid)) continue;
@@ -2944,11 +3656,9 @@ public partial class RvtFileReader
 
                 // Read function enum at data offset 0x18 (block header is 16 bytes)
                 int dataStart = i + 16;
-                if (dataStart + 0x1C > chunk.Length) continue;
-
                 int funcVal = BitConverter.ToInt32(chunk, dataStart + 0x18);
-                if (funcVal >= 0 && funcVal <= 5 && !state.WallTypeFunctions.ContainsKey(eid))
-                    state.WallTypeFunctions[eid] = funcVal;
+                if (funcVal >= 0 && funcVal <= 5)
+                    state.WallTypeFunctions.TryAdd(eid, funcVal);
             }
         }
     }
@@ -3003,11 +3713,21 @@ public partial class RvtFileReader
     {
         // Scan all chunks for [FFFFFFFF][header][GUID:16][00 00][nameLen:4][caption]
         var guidToCaption = new Dictionary<Guid, string>();
-        foreach (var chunk in state.Chunks)
+        var byChunk = new Dictionary<Guid, string>?[state.Chunks.Count];
+        Parallel.For(0, byChunk.Length, index => byChunk[index] = ScanCaptionChunk(state.Chunks[index]));
+        foreach (var captions in byChunk)
+            if (captions != null)
+                foreach (var (guid, caption) in captions) guidToCaption.TryAdd(guid, caption);
+
+        static Dictionary<Guid, string>? ScanCaptionChunk(byte[] chunk)
         {
+            ReadOnlySpan<byte> sentinel = [0xFF, 0xFF, 0xFF, 0xFF];
+            Dictionary<Guid, string>? captions = null;
             for (int s = 0; s + 40 <= chunk.Length; s++)
             {
-                if (BitConverter.ToUInt32(chunk, s) != 0xFFFFFFFF) continue;
+                int next = chunk.AsSpan(s, chunk.Length - s - 36).IndexOf(sentinel);
+                if (next < 0) break;
+                s += next;
                 for (int hdrOff = 4; hdrOff <= 14; hdrOff += 2)
                 {
                     int guidOff = s + hdrOff;
@@ -3023,8 +3743,7 @@ public partial class RvtFileReader
                     bool isCyrillic = nhi == 0x04;
                     bool isAsciiLetter = nhi == 0x00 && ((nlo2 >= 'A' && nlo2 <= 'Z') || (nlo2 >= 'a' && nlo2 <= 'z'));
                     if (!isPrefix && !isCyrillic && !isAsciiLetter) continue;
-                    var guidBytes = new byte[16];
-                    Array.Copy(chunk, guidOff, guidBytes, 0, 16);
+                    var guidBytes = chunk.AsSpan(guidOff, 16);
                     var guid = new Guid(guidBytes);
                     if (guid == Guid.Empty) continue;
                     int ff = 0, zz = 0;
@@ -3038,11 +3757,11 @@ public partial class RvtFileReader
                     }
                     string rawName = sb.ToString().Trim();
                     if (rawName.Length > 0 && (rawName[0] == '\u2026' || rawName[0] == '&')) rawName = rawName[1..];
-                    if (!string.IsNullOrEmpty(rawName) && !guidToCaption.ContainsKey(guid))
-                        guidToCaption[guid] = rawName;
+                    if (!string.IsNullOrEmpty(rawName)) (captions ??= new()).TryAdd(guid, rawName);
                     break;
                 }
             }
+            return captions;
         }
         // Resolve GUID to elemId via record chunk table [GUID:16][elemId:4]
         var guidToElemId = new Dictionary<Guid, uint>();
@@ -3054,8 +3773,16 @@ public partial class RvtFileReader
             if (g.HasValue) guidToElemId.TryAdd(g.Value, eid);
         }
         var captionPrefixes = BuildGuidPrefixSet(guidToCaption.Keys);
-        foreach (var chunk in state.RecordChunks)
-            MapRecordChunkGuids(chunk, guidToCaption, captionPrefixes, state.AllKnownIds, guidToElemId);
+        var idsByChunk = new Dictionary<Guid, uint>?[state.RecordChunks.Count];
+        Parallel.For(0, idsByChunk.Length, index =>
+        {
+            var ids = new Dictionary<Guid, uint>();
+            MapRecordChunkGuids(state.RecordChunks[index], guidToCaption, captionPrefixes, state.AllKnownIds, ids);
+            if (ids.Count > 0) idsByChunk[index] = ids;
+        });
+        foreach (var ids in idsByChunk)
+            if (ids != null)
+                foreach (var (guid, eid) in ids) guidToElemId[guid] = eid;
         int guidApplied = 0;
         foreach (var (guid, caption) in guidToCaption)
         {
@@ -3268,7 +3995,7 @@ public partial class RvtFileReader
     /// <summary>Recover the active project-location transform. The dominant repeated
     /// Z-rotation is true north; the survey BasePoint stores matching internal and shared
     /// positions, from which the translation follows exactly.</summary>
-    private static double[]? FindSharedTransform(
+    internal static double[]? FindSharedTransform(
         IReadOnlyList<byte[]> chunks,
         IReadOnlyDictionary<uint, (double[] Internal, double[] Shared)> basePoints,
         IReadOnlyDictionary<uint, ElementRecord> records,
@@ -3282,15 +4009,17 @@ public partial class RvtFileReader
         static bool Unit(double v) => !double.IsNaN(v) && Math.Abs(v) <= 1.0000001;
         static bool AxisAligned(double s) =>
             Math.Abs(s) < 1e-4 || Math.Abs(Math.Abs(s) - 1) < 1e-4;
-        var votes = new Dictionary<long, int>(); // angle (micro-radians) -> occurrences
-        var representatives = new Dictionary<long, (double C, double S)>();
-        foreach (var chunk in chunks)
+        var votes = new Dictionary<long, (int Count, int Chunk, int Offset, double C, double S)>();
+        for (int chunkIndex = 0; chunkIndex < chunks.Count; chunkIndex++)
         {
-            // Block payloads are not guaranteed to be 8-byte aligned. Walk all eight
-            // alignments so transforms shifted by strings or pointers are still found.
-            for (int alignment = 0; alignment < 8; alignment++)
-            for (int off = alignment; off + 72 <= chunk.Length; off += 8)
+            var chunk = chunks[chunkIndex];
+            // For 1e-4 <= |c01| <= 1.0000001, its high byte is 0x3F or 0xBF.
+            int limit = chunk.Length - 71;
+            for (int off = 0; off < limit; off++)
             {
+                int next = chunk.AsSpan(off + 15, limit - off).IndexOfAny((byte)0x3F, (byte)0xBF);
+                if (next < 0) break;
+                off += next;
                 double c00 = BitConverter.ToDouble(chunk, off);
                 double c01 = BitConverter.ToDouble(chunk, off + 8);
                 if (!Unit(c00) || !Unit(c01) || AxisAligned(c01)) continue;
@@ -3306,38 +4035,43 @@ public partial class RvtFileReader
                 if (Math.Abs(c00 * c00 + c01 * c01 - 1) > 1e-9) continue;
                 if (Math.Abs(c10 + c01) > 1e-9 || Math.Abs(c11 - c00) > 1e-9) continue;
                 long key = (long)Math.Round(Math.Atan2(c01, c00) * 1e6);
-                votes.TryGetValue(key, out int count);
-                votes[key] = count + 1;
-                representatives.TryAdd(key, (c00, c01));
+                if (!votes.TryGetValue(key, out var vote))
+                    votes[key] = (1, chunkIndex, off, c00, c01);
+                // Keep the first matrix in the original alignment-first order.
+                else if (vote.Chunk == chunkIndex && (off & 7) < (vote.Offset & 7))
+                    votes[key] = (vote.Count + 1, chunkIndex, off, c00, c01);
+                else
+                    votes[key] = (vote.Count + 1, vote.Chunk, vote.Offset, vote.C, vote.S);
             }
         }
 
         double cc = 1, ss = 0;
         bool foundRotation = false;
-        var ranked = votes.OrderByDescending(v => v.Value).ToList();
-        int top = ranked.Count > 0 ? ranked[0].Value : 0;
-        int runner = ranked.Count > 1 ? ranked[1].Value : 0;
+        var ranked = votes.Values.OrderByDescending(v => v.Count)
+            .ThenBy(v => v.Chunk).ThenBy(v => v.Offset & 7).ThenBy(v => v.Offset).Take(2).ToList();
+        int top = ranked.Count > 0 ? ranked[0].Count : 0;
+        int runner = ranked.Count > 1 ? ranked[1].Count : 0;
         diag?.WriteLine($"Shared transform signals: basePoints={basePoints.Count}, rotations={votes.Count}, top={top}, runner={runner}");
         // Require a clear, well-supported winner: the shared north is carried by many
         // records; a stray furniture angle is not (and does not clear a 2.5x runner-up).
         if (top >= 8 && top * 2 >= runner * 5)
         {
-            (cc, ss) = representatives[ranked[0].Key];
+            (cc, ss) = (ranked[0].C, ranked[0].S);
             foundRotation = true;
         }
         diag?.WriteLine($"SharedTransform diag: foundRotation={foundRotation} cc={cc:R} ss={ss:R} "
             + $"angleRad={Math.Atan2(ss, cc):R} votes={votes.Count} top={top} runner={runner}");
         if (diag != null && ranked.Count > 0)
         {
-            var (topC, topS) = representatives[ranked[0].Key];
+            var (_, _, _, topC, topS) = ranked[0];
             diag.WriteLine($"SharedTransform diag: topWinner(rawVote) angleRad={Math.Atan2(topS, topC):R} "
-                + $"c={topC:R} s={topS:R} count={ranked[0].Value}");
+                + $"c={topC:R} s={topS:R} count={top}");
         }
         if (diag != null && ranked.Count > 1)
         {
-            var (runnerC, runnerS) = representatives[ranked[1].Key];
+            var (_, _, _, runnerC, runnerS) = ranked[1];
             diag.WriteLine($"SharedTransform diag: runnerUp angleRad={Math.Atan2(runnerS, runnerC):R} "
-                + $"c={runnerC:R} s={runnerS:R} count={ranked[1].Value}");
+                + $"c={runnerC:R} s={runnerS:R} count={runner}");
         }
 
         if (diag != null)
@@ -3446,35 +4180,32 @@ public partial class RvtFileReader
             placeName, timeZoneHours);
     }
 
-    private static void ResolveParameterUnits(RevitFileInfo rvtInfo, ParsingState state)
+    private static void FinalizeParameterValues(RevitFileInfo rvtInfo, ParsingState state)
     {
-        int resolved = 0;
-        foreach (var elem in rvtInfo.Elements)
+        var bySource = new System.Collections.Concurrent.ConcurrentDictionary<
+            (string? ForgeId, string? Name), Parameter.Metadata?>();
+        var (hasZeroPhase, hasZeroDimStyle) = Parameter.ResolveZeroElementIdDomains(rvtInfo, state);
+        Parallel.For(0, rvtInfo.Elements.Count, index =>
         {
+            var elem = rvtInfo.Elements[index];
             foreach (var param in elem.Parameters)
             {
+                param.ResolveZeroElementId(elem, hasZeroPhase, hasZeroDimStyle);
                 if (param.StorageType != StorageType.Double) continue;
-
-                string? specType = null;
-
-                // Try the ForgeId spec mapping (from 0x0B3A blocks)
-                if (param.ForgeId != null && state.ForgeParamSpecs.TryGetValue(param.ForgeId, out var spec))
-                    specType = spec;
-
-                // 2. Resolve unit category from spec type or BIP name
-                string? unitCat = specType != null ? GetUnitCategory(specType) : null;
-                if (unitCat == null && param.Definition?.Name != null)
-                    unitCat = GetUnitCategoryFromBipName(param.Definition.Name);
-
-                if (unitCat == null) continue;
-
-                param.SpecType = specType;
-                var (symbol, factor) = GetUnitDisplay(unitCat);
-                param.UnitSymbol = symbol;
-                param.ConversionFactor = factor;
-                resolved++;
+                var key = (param.ForgeId, Name: param.DefinitionName);
+                var units = bySource.GetOrAdd(key, static (source, parsingState) =>
+                {
+                    string? specType = source.ForgeId == null ? null : parsingState.ForgeParamSpecs.GetValueOrDefault(source.ForgeId);
+                    string? unitCat = specType != null ? GetUnitCategory(specType) : null;
+                    if (unitCat == null && source.Name is { } bipName)
+                        unitCat = GetUnitCategoryFromBipName(bipName);
+                    if (unitCat == null) return null;
+                    var (symbol, factor) = GetUnitDisplay(unitCat);
+                    return new Parameter.Metadata(SpecType: specType, Symbol: symbol, Factor: factor);
+                }, state);
+                if (units != null) param.SetDisplayUnits(units);
             }
-        }
+        });
     }
 
     /// <summary>Extract unit category from spec type URN.</summary>
@@ -3596,8 +4327,9 @@ public partial class RvtFileReader
         diag?.WriteLine($"Family param maps: {state.FamilyParamMaps.Count} symbols; remapped {remappedStrings} strings, {remappedDoubles} doubles ({droppedNoMap} unmapped)");
     }
 
-    private static void PrePropagateBipDoubles(ParsingState state, TextWriter? diag)
+    internal static void PrePropagateBipDoubles(ParsingState state, TextWriter? diag)
     {
+        var filtered = new Dictionary<Dictionary<int, double>, Dictionary<int, double>>(ReferenceEqualityComparer.Instance);
         int propagated = 0;
         for (int pass = 0; pass < 3; pass++)
         {
@@ -3607,16 +4339,29 @@ public partial class RvtFileReader
                 if (state.ElemBipDoubles.ContainsKey(eid)) continue;
                 if (rec.References.Count == 0) continue;
                 Dictionary<int, double>? inherited = null;
+                bool ownsMap = false;
                 foreach (var refId in rec.References)
                 {
                     if (refId == eid) continue;
                     if (!state.ElemBipDoubles.TryGetValue(refId, out var refDbls)) continue;
-                    inherited ??= new Dictionary<int, double>();
+                    if (inherited == null)
+                    {
+                        var builtIns = BuiltInsOf(refDbls);
+                        if (builtIns.Count > 0) inherited = builtIns;
+                        continue;
+                    }
+                    if (ReferenceEquals(inherited, refDbls)) continue;
                     foreach (var (k, v) in refDbls)
                     {
                         // Only propagate BuiltInParameter keys (negative), not user params (positive IDs)
-                        if (k < 0)
-                            inherited.TryAdd(k, v);
+                        if (k >= 0) continue;
+                        if (!ownsMap)
+                        {
+                            if (inherited.ContainsKey(k)) continue;
+                            inherited = new Dictionary<int, double>(inherited);
+                            ownsMap = true;
+                        }
+                        inherited.TryAdd(k, v);
                     }
                 }
                 if (inherited != null && inherited.Count > 0)
@@ -3641,8 +4386,10 @@ public partial class RvtFileReader
                 if (refId == eid) continue;
                 if (state.WallTypeWidths.TryGetValue(refId, out var tw))
                 {
-                    if (bd == null) state.ElemBipDoubles[eid] = bd = new Dictionary<int, double>();
+                    // The old map can also be the inherited snapshot of another record.
+                    bd = bd == null ? new Dictionary<int, double>() : new Dictionary<int, double>(bd);
                     bd[-1001000] = tw;
+                    state.ElemBipDoubles[eid] = bd;
                     wallWidthPropagated++;
                     break;
                 }
@@ -3650,6 +4397,21 @@ public partial class RvtFileReader
         }
         if (wallWidthPropagated > 0)
             diag?.WriteLine($"Wall width propagated to {wallWidthPropagated} additional instances");
+
+        Dictionary<int, double> BuiltInsOf(Dictionary<int, double> source)
+        {
+            if (filtered.TryGetValue(source, out var builtIns)) return builtIns;
+            foreach (int key in source.Keys)
+            {
+                if (key < 0) continue;
+                builtIns = new Dictionary<int, double>();
+                foreach (var (id, value) in source)
+                    if (id < 0) builtIns.Add(id, value);
+                filtered.Add(source, builtIns);
+                return builtIns;
+            }
+            return source;
+        }
     }
 
     /// <summary>

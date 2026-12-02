@@ -22,9 +22,12 @@ public class PlanAnnotationReaderTests
 
     private static void Parameter(ParsingState state, uint id, BuiltInParameter parameter, double? value)
     {
-        var doubles = Item(state, id).Doubles;
-        doubles.RemoveAll(entry => entry.ParamId == (int)parameter);
+        var item = Item(state, id);
+        var doubles = new TfBlockDeserializer.NativeRows<(int ParamId, double Value)>();
+        foreach (var entry in item.Doubles)
+            if (entry.ParamId != (int)parameter) doubles.Add(entry);
         if (value != null) doubles.Add(((int)parameter, value.Value));
+        item.Doubles = doubles;
     }
 
     public static IEnumerable<object[]> Names(IEnumerable<string> names) => names.Select(name => new[] { name });
@@ -278,7 +281,7 @@ public class PlanAnnotationReaderTests
     {
         foreach (var defect in new Action<ParsingState>[]
         {
-            s => Item(s, NoteStyle).ElementIds.Clear(),
+            s => Item(s, NoteStyle).ElementIds = default,
             s => Int(s, LeaderArrow, "2295:m_tickType", 7),
             s => Parameter(s, LeaderArrow, BuiltInParameter.ARROW_SIZE, 1),
             s => Parameter(s, LeaderArrow, BuiltInParameter.LEADER_ARROW_WIDTH, Math.PI),

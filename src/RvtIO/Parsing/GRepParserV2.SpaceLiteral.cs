@@ -1,3 +1,4 @@
+using RvtIO.Geometry;
 using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
@@ -30,7 +31,7 @@ internal static partial class GRepParserV2
             //
             int outer = 0;
             for (int index = 1; index < rings.Count; index++)
-                if (!Enumerable.Range(0, index).Any(earlier => Ifc.IfcExporter.AllVerticesStrictlyInside(rings[index], rings[earlier]))) outer = index;
+                if (!Enumerable.Range(0, index).Any(earlier => GeometryValidation.AllVerticesStrictlyInside(rings[index], rings[earlier]))) outer = index;
             var (normal, _) = NewellNormalArea(rings[outer]);
             faces.Add(new GRepFace
             {
@@ -68,7 +69,9 @@ internal static partial class GRepParserV2
             // two Faces of an Edge may store ends that differ by the 0.36 mm of a gap
             if (!c.DirectSurfaceByFace.TryGetValue(edge.FaceA, out var edgeSurface) || edgeSurface.Kind != SurfKind.Plane) return null;
             var edgePlane = ToPlane(edgeSurface);
-            var points = edge.AuthoredPoints().Select(point => (U: point.UA, V: point.VA)).ToList();
+            var samples = edge.AuthoredView();
+            var points = new List<(double U, double V)>(samples.Count);
+            for (int k = 0; k < samples.Count; k++) points.Add((samples[k].UA, samples[k].VA));
             // The edge flip flag, turned over for the second Face of the Edge
             if ((edge.Flags & 1) != (secondFace ? 1 : 0)) points.Reverse();
             for (int i = 0; i + 1 < points.Count; i++)

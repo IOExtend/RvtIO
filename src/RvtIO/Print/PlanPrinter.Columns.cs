@@ -78,7 +78,7 @@ public static partial class PlanPrinter
                 page.DrawFilledCircle(toX(circle.X), toY(circle.Y), circle.Radius / scale, cutWidth, white, new PdfColor(0, 0, 0));
                 if (clip != null) page.EndClip();
             }
-            else DrawClippedOutline(page, profile.Ring, toX, toY, cutWidth, white, clip);
+            else DrawClippedOutline(new PdfPlanCanvas(page), profile.Ring, toX, toY, cutWidth, white, clip);
 
             if (document == null || DetailAnnotations.CutGrids(document, profile.MaterialId) is not { } grids)
                 continue;

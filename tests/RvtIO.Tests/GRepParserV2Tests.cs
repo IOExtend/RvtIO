@@ -1,3 +1,4 @@
+using System.Reflection;
 using RvtIO.Parsing;
 using RvtIO.Internal;
 using Xunit;
@@ -6,6 +7,134 @@ namespace RvtIO.Tests;
 
 public class GRepParserV2Tests
 {
+    [Fact]
+    public void AFaceOfABlock_MakesItsDefaultsWhenFirstRead_AndKeepsThem()
+    {
+        var face = new GRepFace();
+        var made = typeof(GRepFace).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Where(field => field.Name is "_origin" or "_xVector" or "_rare").ToList();
+        Assert.Equal(3, made.Count);
+        Assert.All(made, field => Assert.Null(field.GetValue(face)));
+
+        Assert.Equal(new double[3], face.Origin);
+        Assert.Equal(new double[3], face.XVector);
+        Assert.Equal(new double[3], face.YVector);
+        Assert.Empty(face.InnerLoops);
+        Assert.Same(face.Origin, face.Origin);
+        Assert.Same(face.XVector, face.XVector);
+        Assert.Same(face.YVector, face.YVector);
+        face.InnerLoops.Add([0, 0, 1, 1]);
+        Assert.Single(face.InnerLoops);
+
+        double[] origin = [1, 2, 3], normal = [0, 0, 1], y = [0, 1, 0];
+        List<double[]> loops = [[0, 0, 1, 1]];
+        var set = new GRepFace { Origin = origin, XVector = normal, YVector = y, InnerLoops = loops };
+        Assert.Same(origin, set.Origin);
+        Assert.Same(normal, set.XVector);
+        Assert.Same(y, set.YVector);
+        Assert.Same(loops, set.InnerLoops);
+    }
+
+    /// <summary>The elements built in parallel read the faces of one symbol: whoever reads a default first, all get that one.</summary>
+    [Fact]
+    public void AFaceOfABlock_GivesEveryReaderTheSameDefaults()
+    {
+        const int Readers = 4, Rounds = 5000;
+        var faces = Enumerable.Range(0, Rounds).Select(_ => new GRepFace()).ToArray();
+        var seen = Enumerable.Range(0, Readers).Select(_ => new object[Rounds][]).ToArray();
+        using var barrier = new Barrier(Readers);
+        var threads = Enumerable.Range(0, Readers).Select(reader => new Thread(() =>
+        {
+            for (int round = 0; round < Rounds; round++)
+            {
+                barrier.SignalAndWait();
+                var face = faces[round];
+                seen[reader][round] = [face.Origin, face.XVector, face.YVector, face.InnerLoops];
+            }
+        })).ToList();
+        threads.ForEach(thread => thread.Start());
+        threads.ForEach(thread => thread.Join());
+
+        for (int round = 0; round < Rounds; round++)
+            for (int reader = 1; reader < Readers; reader++)
+                for (int member = 0; member < 4; member++)
+                    Assert.Same(seen[0][round][member], seen[reader][round][member]);
+    }
+
+    /// <summary>A face added to a block carries the handle, the flags and the tag of its serialized Face, and every entry of
+    /// the list is a face of its own: the decoder completes the face it is given, it does not copy it.</summary>
+    [Fact]
+    public void FacesOfABlock_CarryTheHandleAndTheGInfoOfTheirSerializedFace_EachAFaceOfItsOwn()
+    {
+        var parsed = ParseCutCylinderBesideMappedInstance();
+
+        Assert.NotEmpty(parsed.Faces);
+        Assert.Equal(parsed.Faces.Count, parsed.Faces.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.All(parsed.Faces, face =>
+        {
+            Assert.InRange(face.SourceFace, 10u, 14u);
+            Assert.Equal(face.SourceFace == 13 ? 0x00008204u : 0x00088204u, face.GInfoFlags);
+            Assert.Equal(0, face.GInfoTag);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ResyncRestoresTrialStateBeforeReturningAnAnchor(bool truncate, bool invalidCategory)
+    {
+        // One Face with a surface pointer, followed by five GNodes with only GInfo.
+        const int anchor = 1;
+        bool completeTrial = !truncate && !invalidCategory;
+        byte[] data = new byte[anchor + 50 + 5 * 16 - (truncate ? 8 : 0)];
+        BitConverter.GetBytes(5).CopyTo(data, anchor);
+        BitConverter.GetBytes(-1).CopyTo(data, anchor + 8);
+        BitConverter.GetBytes(0x80004).CopyTo(data, anchor + 12);
+        BitConverter.GetBytes(17).CopyTo(data, anchor + 44);
+        BitConverter.GetBytes((ushort)522).CopyTo(data, anchor + 48);
+        if (invalidCategory)
+            BitConverter.GetBytes(-3_000_001).CopyTo(data, anchor + 50 + 4 * 16 + 8);
+
+        var parser = typeof(GRepParserV2);
+        var cursorType = parser.GetNestedType("Cur", BindingFlags.NonPublic)!;
+        var cursor = Activator.CreateInstance(cursorType, nonPublic: true)!;
+        void Set(string name, object value) => cursorType.GetField(name)!.SetValue(cursor, value);
+        T Get<T>(string name) => (T)cursorType.GetField(name)!.GetValue(cursor)!;
+
+        Set("D", data);
+        Set("End", data.Length);
+        Set("BlockEnd", data.Length);
+        Set("Debug", true);
+        List<(ushort Cls, int V)> queue = [(1589, 41), (1246, 42), (1246, 43), (1246, 44), (1246, 45), (1246, 46)];
+        List<(int ParentQueueIndex, string Field)> links =
+            [(-1, "root"), (0, "existing"), (-1, "root"), (-1, "root"), (-1, "root"), (-1, "root")];
+        Set("Queue", queue);
+        Set("QueueLinks", links);
+        Get<Dictionary<int, List<int>>>("QueueChildren").Add(0, [1]);
+        Get<Dictionary<ushort, int>>("ClassWalked").Add(1589, 3);
+        Get<Dictionary<ushort, int>>("TagBase").Add(1589, 99);
+        Get<Dictionary<uint, uint>>("SurfaceOwnerByHandle").Add(17, 99);
+        Get<Dictionary<uint, bool>>("FaceHasFirstLoop").Add(41, true);
+
+        object?[] arguments = [cursor, 0];
+        var resync = parser.GetMethod("TryResync", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Equal(completeTrial, (bool)resync.Invoke(null, arguments)!);
+
+        Assert.Equal(completeTrial ? anchor : 0, Get<int>("Pos"));
+        Assert.Equal(completeTrial ? -1 : 0, (int)arguments[1]!);
+        Assert.Equal(6, queue.Count);
+        Assert.Equal(6, links.Count);
+        Assert.Equal([1], Get<Dictionary<int, List<int>>>("QueueChildren")[0]);
+        Assert.Equal(new KeyValuePair<ushort, int>(1589, 3), Assert.Single(Get<Dictionary<ushort, int>>("ClassWalked")));
+        Assert.Equal(new KeyValuePair<ushort, int>(1589, 99), Assert.Single(Get<Dictionary<ushort, int>>("TagBase")));
+        Assert.Equal(new KeyValuePair<uint, uint>(17, 99), Assert.Single(Get<Dictionary<uint, uint>>("SurfaceOwnerByHandle")));
+        Assert.Empty(Get<Dictionary<int, uint>>("SurfaceOwnerByQueueIndex"));
+        Assert.True(Get<Dictionary<uint, bool>>("FaceHasFirstLoop")[41]);
+        Assert.Empty(Get<List<uint>>("FaceOrder"));
+        Assert.Equal(5, Get<Dictionary<int, (int Tag, int Control, int Category, uint Flags)>>("ObjectGInfo")[41].Tag);
+    }
+
     [Fact]
     public void ThinSamples_KeepsShortListsAndThinsLongOnesKeepingTheEndsAndKnots()
     {
@@ -366,6 +495,19 @@ public class GRepParserV2Tests
     }
 
     [Fact]
+    public void PeriodicSurfaceEdges_KeepFirstPathAndSkipNonfiniteEdges()
+    {
+        List<(double U1, double V1, double U2, double V2)> edges =
+        [
+            (0, 0, 2, 1), (0, 0, -2, 2), (0, 0, 0, 0),
+            (2, 1, 3, 3), (-2, 2, 3, 3), (double.NaN, 0, 1, 0), (10, 4, 11, 5),
+        ];
+        var normalized = GRepParserV2.NormalizePeriodicEdges(edges, 2 * Math.PI);
+        // Reaching (3,3) through (-2,2) first would unwrap it to 3 - 2*pi.
+        Assert.Equal(edges.Where(edge => double.IsFinite(edge.U1)).ToArray(), normalized.ToArray());
+    }
+
+    [Fact]
     public void RevolutionTrim_ClosesAtSerializedZeroRadiusPole()
     {
         var profile = new GRepParserV2.ArcRec
@@ -572,6 +714,21 @@ public class GRepParserV2Tests
     }
 
     [Fact]
+    public void TrimTriangulation_ClipsARingWhoseVertexCountSquaredExceedsInt32()
+    {
+        // The parabola and its closing chord form a convex ring with no collinear vertices to simplify.
+        const int count = 46_341;
+        var ring = Enumerable.Range(0, count).Select(index => new[] { (double)index, (double)index * index }).ToList();
+
+        var polygons = GRepParserV2.TriangulateTrimRegions([ring], out bool outOfBudget);
+
+        Assert.False(outOfBudget);
+        Assert.NotNull(polygons);
+        Assert.Equal(count - 2, polygons.Count);
+        Assert.Equal(PolygonArea(ring), polygons.Sum(PolygonArea));
+    }
+
+    [Fact]
     public void TrimTriangulation_TellsARunOutBudgetApartFromLoopsThatDoNotTriangulate()
     {
         var rings = PerforatedTrimRings();
@@ -674,6 +831,31 @@ public class GRepParserV2Tests
 
         Assert.True(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5]));
         Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4]));
+
+        // an index that is no face makes the shell open, wherever it stands
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5, 6]));
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [-1, 0, 1, 2, 3, 4, 5]));
+        // a face with no ring adds no edge
+        faces.Add(new GRepFace());
+        Assert.True(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5, 6]));
+        // a ring of two points makes the shell open
+        faces.Add(new GRepFace { Vertices = [p[0], p[1], p[2]], InnerVertices = [[p[4], p[5]]] });
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 1, 2, 3, 4, 5, 7]));
+    }
+
+    [Fact]
+    public void ExactClosedShell_CountsTheEdgesOfTheHoles()
+    {
+        double[] a = [0, 0, 0], b = [4, 0, 0], c = [4, 4, 0], d = [0, 4, 0], e = [1, 1, 0], f = [2, 1, 0], g = [1, 2, 0];
+        var faces = new List<GRepFace>
+        {
+            new() { Vertices = [a, b, c, d], InnerVertices = [[e, g, f]] },
+            new() { Vertices = [d, c, b, a], InnerVertices = [[f, g, e]] },
+            new() { Vertices = [d, c, b, a] },
+        };
+
+        Assert.True(GRepParserV2.IsExactClosedShell(faces, [0, 1]));
+        Assert.False(GRepParserV2.IsExactClosedShell(faces, [0, 2]));
     }
 
     [Fact]
@@ -711,6 +893,37 @@ public class GRepParserV2Tests
 
         Assert.Equal(2, solids.Count);
         Assert.All(solids, solid => Assert.True(solid.IsClosed));
+    }
+
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(99u)]
+    [InlineData(uint.MaxValue)]
+    public void SerializedFaceTopology_AnEdgeToAMissingOrInvalidFaceOpensOnlyItsOwnSolid(uint missing)
+    {
+        var faces = Enumerable.Range(0, 8).Select(_ => new GRepFace()).ToList();
+        var solids = GRepParserV2.BuildTopologicalSolids(faces,
+            [1, 2, 3, 4, 11, 12, 13, 14],
+            [(1u, 2u), (2u, 3u), (3u, 4u), (4u, 1u), (missing, 4u),
+             (11u, 12u), (12u, 13u), (13u, 14u), (14u, 11u)]);
+
+        Assert.Collection(solids,
+            open => { Assert.Equal([0, 1, 2, 3], open.FaceIndices); Assert.False(open.IsClosed); },
+            closed => { Assert.Equal([4, 5, 6, 7], closed.FaceIndices); Assert.True(closed.IsClosed); });
+    }
+
+    [Fact]
+    public void SerializedFaceTopology_HandlesALongChainOfFaceUnions()
+    {
+        const int count = 8192;
+        uint[] handles = Enumerable.Range(1, count).Select(i => (uint)i).ToArray();
+        GRepFace[] faces = Enumerable.Range(0, count).Select(_ => new GRepFace()).ToArray();
+        var edges = handles.Zip(handles.Skip(1), (first, second) => (second, first));
+
+        var solid = Assert.Single(GRepParserV2.BuildTopologicalSolids(faces, handles, edges));
+
+        Assert.True(solid.IsClosed);
+        Assert.Equal(Enumerable.Range(0, count), solid.FaceIndices);
     }
 
     [Theory]
@@ -936,5 +1149,387 @@ public class GRepParserV2Tests
             twiceArea += a[0] * b[1] - b[0] * a[1];
         }
         return Math.Abs(twiceArea) / 2;
+    }
+
+    [Fact]
+    public void CurvedFaceWithCompleteLoops_IgnoresDetachedPreCutEdgesBesideMappedInstance()
+    {
+        var parsed = ParseCutCylinderBesideMappedInstance();
+
+        Assert.Empty(parsed.Instances);
+        Assert.NotNull(parsed.NodeMeasures);
+        var measure = Assert.Single(parsed.NodeMeasures);
+        Assert.Equal(2, measure.Node);
+        Assert.InRange(measure.Volume, 6.2, 6.3);
+        var meshNode = Assert.Single(parsed.MeshNodes!);
+        Assert.NotNull(meshNode.SourceMeasures);
+    }
+
+    // The two caps wind opposite ways here, whatever the flags say; the flags alone decide which one faces down.
+    [Theory]
+    [InlineData(0u, 0u, 3, 7)]   // as the surfaces are laid: face 10 faces down, face 11 up
+    [InlineData(2u, 2u, 7, 3)]   // both faces flipped against their surfaces
+    public void HorizontalCapsFaceTheWayTheirFlagsSayWhateverTheirRingsWind(
+        uint flags10, uint flags11, double bottom, double top)
+    {
+        var parsed = ParseCutCylinderBesideMappedInstance(new() { [10] = flags10, [11] = flags11 });
+        // an area of its own marks each cap
+        var marked = parsed with
+        {
+            Faces = parsed.Faces.Select(face => face.SourceFace == 10 ? face with { QuadratureArea = 3 }
+                : face.SourceFace == 11 ? face with { QuadratureArea = 7 } : face).ToList(),
+        };
+
+        Assert.Equal(bottom, WideSolidQuantities.HorizontalArea(marked, bottom: true));
+        Assert.Equal(top, WideSolidQuantities.HorizontalArea(marked, bottom: false));
+    }
+
+    private static GRepData ParseCutCylinderBesideMappedInstance(Dictionary<uint, uint>? faceFlags = null)
+    {
+        var parser = typeof(GRepParserV2);
+        var curType = parser.GetNestedType("Cur", BindingFlags.NonPublic)!;
+        var edgeType = parser.GetNestedType("EdgeRec", BindingFlags.NonPublic)!;
+        var uvType = parser.GetNestedType("EdgeUV", BindingFlags.NonPublic)!;
+        var surfType = parser.GetNestedType("SurfaceRec", BindingFlags.NonPublic)!;
+        var surfKindType = parser.GetNestedType("SurfKind", BindingFlags.NonPublic)!;
+        var instType = parser.GetNestedType("InstanceRec", BindingFlags.NonPublic)!;
+        var loopType = parser.GetNestedType("SpaceEdgeLoopRec", BindingFlags.NonPublic)!;
+
+        object cur = Activator.CreateInstance(curType, nonPublic: true)!;
+        void Set(object target, string field, object? value) =>
+            target.GetType().GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(target, value);
+        T Get<T>(string field) => (T)curType.GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(cur)!;
+
+        object MakeUv(double ua, double va, double ub, double vb)
+        {
+            object uv = Activator.CreateInstance(uvType)!;
+            Set(uv, "UA", ua); Set(uv, "VA", va);
+            Set(uv, "UB", ub); Set(uv, "VB", vb);
+            return uv;
+        }
+
+        object MakeSurface(string kind, double z, double r, byte orient)
+        {
+            object s = Activator.CreateInstance(surfType)!;
+            Set(s, "Kind", Enum.Parse(surfKindType, kind));
+            Set(s, "O", new[] { 0.0, 0.0, z });
+            Set(s, "X", new[] { 1.0, 0.0, 0.0 });
+            Set(s, "Y", new[] { 0.0, 1.0, 0.0 });
+            Set(s, "Z", new[] { 0.0, 0.0, 1.0 });
+            Set(s, "R", r);
+            Set(s, "Orient", orient);
+            Set(s, "Env", kind == "Cylinder" ? new[] { 0.0, 0.0, 2 * Math.PI, 2.0 } : new[] { -1.0, -1.0, 1.0, 1.0 });
+            return s;
+        }
+
+        object MakeEdge(uint handle, uint faceA, uint faceB, uint nextA, uint prevA, uint nextB, uint prevB,
+            double uStart, double uEnd, double vConst)
+        {
+            object e = Activator.CreateInstance(edgeType)!;
+            Set(e, "Handle", handle);
+            Set(e, "FaceA", faceA); Set(e, "FaceB", faceB);
+            Set(e, "NextA", nextA); Set(e, "PrevA", prevA);
+            Set(e, "NextB", nextB); Set(e, "PrevB", prevB);
+            Set(e, "Flags", (byte)6);
+            Set(e, "HasEndpoints", true);
+            const int segs = 4;
+            // A cap edge (FaceB 10 or 11) runs on the unit circle of that plane; the detached edge keeps its cylinder UVs.
+            var pts = Enumerable.Range(0, segs + 1).Select(i =>
+            {
+                double u = uStart + (uEnd - uStart) * i / segs;
+                return faceB is 10 or 11 ? MakeUv(u, vConst, Math.Cos(u), Math.Sin(u)) : MakeUv(u, vConst, u, vConst);
+            }).ToList();
+            Set(e, "Start", pts[0]);
+            Set(e, "EndP", pts[^1]);
+            var interior = (System.Collections.IList)e.GetType().GetField("Interior")!.GetValue(e)!;
+            for (int i = 1; i < pts.Count - 1; i++) interior.Add(pts[i]);
+            return e;
+        }
+
+        void AddLoop(int qIdx, uint face, uint nextEdge, uint prevEdge)
+        {
+            object loop = Activator.CreateInstance(loopType, nonPublic: true)!;
+            Set(loop, "Face", face);
+            Set(loop, "Next", nextEdge);
+            Set(loop, "Prev", prevEdge);
+            Set(loop, "Open", (byte)0);
+            var dict = (System.Collections.IDictionary)curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!;
+            dict.Add(qIdx, loop);
+        }
+
+        // A cylinder cut from height 2.5 to 2: two half faces (12, 14) between the caps (10, 11). The edges of the saved loops end at 2;
+        // the detached edges of the surface before the cut stay in the block, both whole sides among them.
+        object MakeSide(uint handle, uint faceA, uint faceB, uint nextA, uint prevA, uint nextB, uint prevB,
+            double uA, double uB, double vStart, double vEnd)
+        {
+            object e = MakeEdge(handle, faceA, faceB, nextA, prevA, nextB, prevB, uA, uA, vStart);
+            Set(e, "Start", MakeUv(uA, vStart, uB, vStart));
+            Set(e, "EndP", MakeUv(uA, vEnd, uB, vEnd));
+            ((System.Collections.IList)e.GetType().GetField("Interior")!.GetValue(e)!).Clear();
+            return e;
+        }
+
+        Set(cur, "RootTightBoundingBox", new[] { -1.0, -1.0, 0.0, 1.0, 1.0, 2.0 });
+        var queue = Get<List<(ushort Cls, int V)>>("Queue");
+        var links = Get<List<(int ParentQueueIndex, string Field)>>("QueueLinks");
+        queue.AddRange([
+            (1976, 3),   // 0: root GInstance
+            (2092, 7),   // 1: Geometry node 7
+            (1589, 10),  // 2: bottom plane
+            (1589, 11),  // 3: top plane
+            (1589, 12),  // 4: cylinder half 0..pi
+            (1589, 14),  // 5: cylinder half pi..2pi
+            (1589, 13),  // 6: dead cut-off face
+            (1254, 101), // 7: loop bottom
+            (1254, 102), // 8: loop top
+            (1254, 103), // 9: loop of face 12
+            (1254, 104), // 10: loop of face 14
+        ]);
+        links.AddRange([
+            (-1, "m_subNodes"),
+            (-1, "m_subNodes"),
+            (1, "m_pFaces"),
+            (1, "m_pFaces"),
+            (1, "m_pFaces"),
+            (1, "m_pFaces"),
+            (1, "m_pFaces"),
+            (2, "m_pFirstLoop"),
+            (3, "m_pFirstLoop"),
+            (4, "m_pFirstLoop"),
+            (5, "m_pFirstLoop"),
+        ]);
+
+        var ginfo = Get<Dictionary<int, (int, int, int, uint)>>("ObjectGInfo");
+        ginfo[3] = (0, 0, -1, 0x00088004u);
+        ginfo[7] = (0, 0, -1, 0x0008C004u);
+        foreach (int f in new[] { 10, 11, 12, 14 }) ginfo[f] = (0, 0, -1, 0x00088204u);
+        ginfo[13] = (0, 0, -1, 0x00008204u);
+
+        Get<List<uint>>("FaceOrder").AddRange([10u, 11u, 12u, 14u, 13u]);
+        var direct = (System.Collections.IDictionary)curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!;
+        direct.Add(10u, MakeSurface("Plane", 0.0, 0.0, 0));
+        direct.Add(11u, MakeSurface("Plane", 2.0, 0.0, 1));
+        direct.Add(12u, MakeSurface("Cylinder", 0.0, 1.0, 1));
+        direct.Add(14u, MakeSurface("Cylinder", 0.0, 1.0, 1));
+        direct.Add(13u, MakeSurface("Plane", 10.0, 0.0, 1));
+
+        var hasFirst = Get<Dictionary<uint, bool>>("FaceHasFirstLoop");
+        foreach (uint f in new uint[] { 10, 11, 12, 14 }) hasFirst[f] = true;
+        hasFirst[13] = false;
+        Get<HashSet<int>>("LastLoops").UnionWith([7, 8, 9, 10]);
+        AddLoop(7, 10, 202, 201);
+        AddLoop(8, 11, 204, 203);
+        AddLoop(9, 12, 201, 206);
+        AddLoop(10, 14, 202, 205);
+
+        var edges = (System.Collections.IList)curType.GetField("Edges")!.GetValue(cur)!;
+        edges.Add(MakeEdge(201, 12, 10, 205, 103, 101, 202, 0, Math.PI, 0.0));
+        edges.Add(MakeEdge(202, 14, 10, 206, 104, 201, 101, Math.PI, 2 * Math.PI, 0.0));
+        edges.Add(MakeEdge(203, 14, 11, 205, 206, 102, 204, 2 * Math.PI, Math.PI, 2.0));
+        edges.Add(MakeEdge(204, 12, 11, 206, 205, 203, 102, Math.PI, 0.0, 2.0));
+        edges.Add(MakeSide(205, 12, 14, 204, 201, 104, 203, Math.PI, Math.PI, 0.0, 2.0));
+        edges.Add(MakeSide(206, 14, 12, 203, 202, 103, 204, 2 * Math.PI, 0.0, 0.0, 2.0));
+        // Before the cut: two top circles per half, the whole sides and their cut-off ends. None is linked into a loop.
+        foreach (uint handle in new uint[] { 301, 302 }) edges.Add(MakeEdge(handle, 12, 13, 0, 0, 0, 0, 0, Math.PI, 2.5));
+        foreach (uint handle in new uint[] { 303, 304 }) edges.Add(MakeEdge(handle, 14, 13, 0, 0, 0, 0, Math.PI, 2 * Math.PI, 2.5));
+        edges.Add(MakeSide(305, 12, 14, 0, 0, 0, 0, 0.0, 2 * Math.PI, 0.0, 2.5));
+        edges.Add(MakeSide(306, 12, 14, 0, 0, 0, 0, Math.PI, Math.PI, 2.5, 0.0));
+        edges.Add(MakeSide(307, 12, 14, 0, 0, 0, 0, 0.0, 2 * Math.PI, 2.0, 2.5));
+        edges.Add(MakeSide(308, 12, 14, 0, 0, 0, 0, Math.PI, Math.PI, 2.5, 2.0));
+
+        var instances = (System.Collections.IList)curType.GetField("Instances")!.GetValue(cur)!;
+        instances.Add(Activator.CreateInstance(instType,
+            999, new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }, 0)!);
+
+        foreach (var (face, flags) in faceFlags ?? [])
+            Get<Dictionary<uint, uint>>("FaceFlagsV9")[face] = flags;
+
+        var build = parser.GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
+        return Assert.IsType<GRepData>(build.Invoke(null, [cur, false, false, false, false, Enum.ToObject(parser.GetNestedType("BodyMeasure", BindingFlags.NonPublic)!, 0)]));
+    }
+
+    [Fact]
+    public void RuledClosedSolid_MeasuresVolumeWithoutMeasureSourceNodesAndIgnoresDetachedEdges()
+    {
+        var parser = typeof(GRepParserV2);
+        var curType = parser.GetNestedType("Cur", BindingFlags.NonPublic)!;
+        var edgeType = parser.GetNestedType("EdgeRec", BindingFlags.NonPublic)!;
+        var uvType = parser.GetNestedType("EdgeUV", BindingFlags.NonPublic)!;
+        var surfType = parser.GetNestedType("SurfaceRec", BindingFlags.NonPublic)!;
+        var surfKindType = parser.GetNestedType("SurfKind", BindingFlags.NonPublic)!;
+        var arcType = parser.GetNestedType("ArcRec", BindingFlags.NonPublic)!;
+        var loopType = parser.GetNestedType("SpaceEdgeLoopRec", BindingFlags.NonPublic)!;
+
+        object cur = Activator.CreateInstance(curType, nonPublic: true)!;
+        void Set(object target, string field, object? value) =>
+            target.GetType().GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(target, value);
+        T Get<T>(string field) => (T)curType.GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(cur)!;
+
+        object MakeUv(double ua, double va, double ub, double vb)
+        {
+            object uv = Activator.CreateInstance(uvType)!;
+            Set(uv, "UA", ua); Set(uv, "VA", va);
+            Set(uv, "UB", ub); Set(uv, "VB", vb);
+            return uv;
+        }
+
+        object MakePlane(double z, byte orient)
+        {
+            object s = Activator.CreateInstance(surfType)!;
+            Set(s, "Kind", Enum.Parse(surfKindType, "Plane"));
+            Set(s, "O", new[] { 0.0, 0.0, z });
+            Set(s, "X", new[] { 1.0, 0.0, 0.0 });
+            Set(s, "Y", new[] { 0.0, 1.0, 0.0 });
+            Set(s, "Z", new[] { 0.0, 0.0, 1.0 });
+            Set(s, "Orient", orient);
+            Set(s, "Env", new[] { -1.0, -1.0, 1.0, 1.0 });
+            return s;
+        }
+
+        object MakeRuled(uint p1, uint p2)
+        {
+            object s = Activator.CreateInstance(surfType)!;
+            Set(s, "Kind", Enum.Parse(surfKindType, "Ruled"));
+            Set(s, "O", new[] { 0.0, 0.0, 0.0 });
+            Set(s, "X", new[] { 1.0, 0.0, 0.0 });
+            Set(s, "Y", new[] { 0.0, 1.0, 0.0 });
+            Set(s, "Z", new[] { 0.0, 0.0, 1.0 });
+            Set(s, "Orient", (byte)1);
+            Set(s, "ProfileHandle", p1);
+            Set(s, "ProfileHandle2", p2);
+            Set(s, "Env", new[] { 0.0, 0.0, 1.0, 1.0 });
+            return s;
+        }
+
+        object MakeArc(double z, double t0, double t1)
+        {
+            object a = Activator.CreateInstance(arcType)!;
+            Set(a, "C", new[] { 0.0, 0.0, z });
+            Set(a, "X", new[] { 1.0, 0.0, 0.0 });
+            Set(a, "Y", new[] { 0.0, 1.0, 0.0 });
+            Set(a, "R", 1.0);
+            Set(a, "RY", 1.0);
+            Set(a, "T0", t0);
+            Set(a, "T1", t1);
+            return a;
+        }
+
+        object MakeArcEdge(uint handle, uint faceA, uint faceB, uint nextA, uint prevA, uint nextB, uint prevB,
+            double uA0, double uA1, double vA, double theta0, double theta1)
+        {
+            object e = Activator.CreateInstance(edgeType)!;
+            Set(e, "Handle", handle);
+            Set(e, "FaceA", faceA); Set(e, "FaceB", faceB);
+            Set(e, "NextA", nextA); Set(e, "PrevA", prevA);
+            Set(e, "NextB", nextB); Set(e, "PrevB", prevB);
+            Set(e, "Flags", (byte)6);
+            Set(e, "HasEndpoints", true);
+            const int segs = 16;
+            var pts = Enumerable.Range(0, segs + 1).Select(i =>
+            {
+                double f = (double)i / segs;
+                double t = theta0 + (theta1 - theta0) * f;
+                return MakeUv(uA0 + (uA1 - uA0) * f, vA, Math.Cos(t), Math.Sin(t));
+            }).ToList();
+            Set(e, "Start", pts[0]);
+            Set(e, "EndP", pts[^1]);
+            var interior = (System.Collections.IList)e.GetType().GetField("Interior")!.GetValue(e)!;
+            for (int i = 1; i < pts.Count - 1; i++) interior.Add(pts[i]);
+            return e;
+        }
+
+        object MakeSeamEdge(uint handle, uint faceA, uint faceB, uint nextA, uint prevA, uint nextB, uint prevB,
+            double uA, double vA0, double vA1, double uB, double vB0, double vB1)
+        {
+            object e = Activator.CreateInstance(edgeType)!;
+            Set(e, "Handle", handle);
+            Set(e, "FaceA", faceA); Set(e, "FaceB", faceB);
+            Set(e, "NextA", nextA); Set(e, "PrevA", prevA);
+            Set(e, "NextB", nextB); Set(e, "PrevB", prevB);
+            Set(e, "Flags", (byte)6);
+            Set(e, "HasEndpoints", true);
+            Set(e, "Start", MakeUv(uA, vA0, uB, vB0));
+            Set(e, "EndP", MakeUv(uA, vA1, uB, vB1));
+            return e;
+        }
+
+        void AddLoop(int qIdx, uint face, uint nextEdge, uint prevEdge)
+        {
+            object loop = Activator.CreateInstance(loopType, nonPublic: true)!;
+            Set(loop, "Face", face);
+            Set(loop, "Next", nextEdge);
+            Set(loop, "Prev", prevEdge);
+            Set(loop, "Open", (byte)0);
+            ((System.Collections.IDictionary)curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!).Add(qIdx, loop);
+        }
+
+        Set(cur, "RootTightBoundingBox", new[] { -1.0, -1.0, 0.0, 1.0, 1.0, 2.0 });
+        var queue = Get<List<(ushort Cls, int V)>>("Queue");
+        var links = Get<List<(int ParentQueueIndex, string Field)>>("QueueLinks");
+        queue.AddRange([
+            (2092, 7),   // 0: the Geometry node of the faces
+            (1589, 10),  // 1: bottom plane
+            (1589, 11),  // 2: top plane
+            (1589, 12),  // 3: ruled half 1
+            (1589, 13),  // 4: ruled half 2
+            (1254, 101), // 5: loop bottom
+            (1254, 102), // 6: loop top
+            (1254, 103), // 7: loop ruled 1
+            (1254, 104), // 8: loop ruled 2
+        ]);
+        links.AddRange([
+            (-1, "m_subNodes"),
+            (0, "m_pFaces"),
+            (0, "m_pFaces"),
+            (0, "m_pFaces"),
+            (0, "m_pFaces"),
+            (1, "m_pFirstLoop"),
+            (2, "m_pFirstLoop"),
+            (3, "m_pFirstLoop"),
+            (4, "m_pFirstLoop"),
+        ]);
+
+        var ginfo = Get<Dictionary<int, (int, int, int, uint)>>("ObjectGInfo");
+        ginfo[7] = (0, 0, -1, 0x0008C004u);
+        foreach (int f in new[] { 10, 11, 12, 13 }) ginfo[f] = (0, 0, -1, 0x00088204u);
+
+        Get<List<uint>>("FaceOrder").AddRange([10u, 11u, 12u, 13u]);
+        var curves = (System.Collections.IDictionary)curType.GetField("Curves")!.GetValue(cur)!;
+        curves.Add(1001u, MakeArc(0.0, 0.0, Math.PI));
+        curves.Add(1002u, MakeArc(2.0, 0.0, Math.PI));
+        curves.Add(1003u, MakeArc(0.0, Math.PI, 2 * Math.PI));
+        curves.Add(1004u, MakeArc(2.0, Math.PI, 2 * Math.PI));
+
+        var direct = (System.Collections.IDictionary)curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!;
+        direct.Add(10u, MakePlane(0.0, 0));
+        direct.Add(11u, MakePlane(2.0, 1));
+        direct.Add(12u, MakeRuled(1001u, 1002u));
+        direct.Add(13u, MakeRuled(1003u, 1004u));
+
+        var hasFirst = Get<Dictionary<uint, bool>>("FaceHasFirstLoop");
+        hasFirst[10] = true; hasFirst[11] = true; hasFirst[12] = true; hasFirst[13] = true;
+        Get<HashSet<int>>("LastLoops").UnionWith([5, 6, 7, 8]);
+        AddLoop(5, 10, 202, 201);
+        AddLoop(6, 11, 204, 203);
+        AddLoop(7, 12, 201, 206);
+        AddLoop(8, 13, 202, 205);
+
+        var edges = (System.Collections.IList)curType.GetField("Edges")!.GetValue(cur)!;
+        edges.Add(MakeArcEdge(201, 12, 10, 205, 103, 101, 202, 0.0, 1.0, 0.0, 0.0, Math.PI));
+        edges.Add(MakeArcEdge(202, 13, 10, 206, 104, 201, 101, 0.0, 1.0, 0.0, Math.PI, 2 * Math.PI));
+        edges.Add(MakeArcEdge(203, 12, 11, 206, 205, 102, 204, 1.0, 0.0, 1.0, Math.PI, 0.0));
+        edges.Add(MakeArcEdge(204, 13, 11, 205, 206, 203, 102, 1.0, 0.0, 1.0, 2 * Math.PI, Math.PI));
+        edges.Add(MakeSeamEdge(205, 12, 13, 203, 201, 104, 204, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0));
+        edges.Add(MakeSeamEdge(206, 12, 13, 103, 203, 204, 202, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0));
+        // A detached pre-cut edge still names face 99, which the cut removed from the node; it must not open the solid.
+        edges.Add(MakeSeamEdge(299, 12, 99, 0, 0, 0, 0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0));
+
+        var build = parser.GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var parsed = Assert.IsType<GRepData>(build.Invoke(null, [cur, false, false, false, false, Enum.ToObject(parser.GetNestedType("BodyMeasure", BindingFlags.NonPublic)!, 0)]));
+
+        Assert.NotNull(parsed.NodeMeasures);
+        var measure = Assert.Single(parsed.NodeMeasures);
+        Assert.Equal(1, measure.Node);
+        Assert.InRange(measure.Volume, 2 * Math.PI - 0.02, 2 * Math.PI + 0.02);
     }
 }

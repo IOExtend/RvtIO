@@ -6657,7 +6657,13 @@ public class ElevationPrinterTests
     [Theory]
     [InlineData(true, 2)]
     [InlineData(false, 5)]
-    public void Collect_InksOnlyTheSilhouetteOfATessellatedCylinder(bool cylinder, int jambs)
+    // The pile as the element's own geometry: the patches of its cylinder carry the face they were cut from, no mesh marker.
+    // Those of a pile or a column are drawn, as the facets of a placed symbol were; those of any other category stay out.
+    [InlineData(true, 2, BuiltInCategory.OST_StructuralFoundation, true)]
+    [InlineData(true, 2, BuiltInCategory.OST_StructuralColumns, true)]
+    [InlineData(true, 0, BuiltInCategory.OST_GenericModel, true)]
+    public void Collect_InksOnlyTheSilhouetteOfATessellatedCylinder(bool cylinder, int jambs,
+        BuiltInCategory category = BuiltInCategory.OST_GenericModel, bool ownFaces = false)
     {
         // The side of a round pile: two halves of one cylinder, each in flat facets, meeting in front of the viewer.
         // The facet joints and the joint of the halves are no edges of the model; a prism of the same shape has them.
@@ -6665,12 +6671,24 @@ public class ElevationPrinterTests
         const double radius = 1, x = -5, y = 5;
         double[] At(double degrees, double z) =>
             [x + radius * Math.Cos(degrees * Math.PI / 180), y + radius * Math.Sin(degrees * Math.PI / 180), z];
-        GeoFace Facet(double from, uint marker) => new()
+        GeoFace Facet(double from, uint marker)
         {
-            OuterVertices = [At(from, 0), At(from + 36, 0), At(from + 36, 4), At(from, 4)],
-            Normal = [Math.Cos((from + 18) * Math.PI / 180), Math.Sin((from + 18) * Math.PI / 180), 0],
-            GeometryNode = 16, MeshMarker = marker,
-        };
+            var facet = new GeoFace
+            {
+                OuterVertices = [At(from, 0), At(from + 36, 0), At(from + 36, 4), At(from, 4)],
+                Normal = [Math.Cos((from + 18) * Math.PI / 180), Math.Sin((from + 18) * Math.PI / 180), 0],
+                GeometryNode = 16, MeshMarker = marker,
+            };
+            if (!ownFaces) return facet;
+            facet.MeshMarker = 0;
+            facet.SourceFace = marker;
+            facet.CurvedSurface = true;
+            facet.AnalyticCylinderOrigin = [x, y, 0];
+            facet.AnalyticCylinderAxis = [0, 0, 1];
+            facet.AnalyticCylinderReferenceDirection = [1, 0, 0];
+            facet.AnalyticCylinderRadius = radius;
+            return facet;
+        }
         var geometry = new GeometryData
         {
             Faces = [Facet(-108, 20), Facet(-72, 20), Facet(-36, 20), Facet(0, 19), Facet(36, 19), Facet(72, 19)],
@@ -6685,11 +6703,12 @@ public class ElevationPrinterTests
             },
         };
         if (cylinder) geometry.MeshNodes = [new GeometryNode(16, 0, [Half(19, 0), Half(20, Math.PI)], 5)];
-        var pile = new Element { Id = 901, CategoryId = (int)BuiltInCategory.OST_GenericModel, Geometry = geometry };
+        var pile = new Element { Id = 901, CategoryId = (int)category, Geometry = geometry };
 
-        var content = ElevationPrinter.Collect(Document(view, pile), "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(Document(view, pile), "section", planeView: view);
 
-        Assert.Equal(jambs, content.Edges.Count(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6));
+        if (jambs == 0) { Assert.Null(content); return; }
+        Assert.Equal(jambs, content!.Edges.Count(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6));
     }
 
     private static Element DatumLevel(int id, string name, double elevationFeet, double[] envelope)

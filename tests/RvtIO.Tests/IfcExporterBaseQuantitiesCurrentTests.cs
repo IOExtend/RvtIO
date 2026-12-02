@@ -1,3 +1,4 @@
+using RvtIO.Geometry;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Parsing;
 using System.Globalization;
@@ -47,8 +48,147 @@ public class IfcExporterBaseQuantitiesCurrentTests
         BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }],
     };
 
-    private static IfcExporter.ShellInfo SoleShell(GeometryData geometry) => Assert.Single(IfcExporter.ShellsOfCurrent(geometry));
+    private static BrepMeasures.ShellInfo SoleShell(GeometryData geometry) => Assert.Single(BrepMeasures.ShellsOfCurrent(geometry));
 
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void FloorQuantities_UseTheMeasuredClosedBodyWithItsThroughOpening(bool hasCutStep, bool validMeasure)
+    {
+        var geometry = Box(4, 4, 1);
+        var opening = Box(1, 1, 1);
+        foreach (var face in opening.Faces)
+        {
+            foreach (var corner in face.OuterVertices!)
+            {
+                corner[0]++;
+                corner[1]++;
+            }
+            face.OuterVertices!.Reverse();
+        }
+        geometry.Faces[0].InnerVertices = [opening.Faces[0].OuterVertices!];
+        geometry.Faces[1].InnerVertices = [opening.Faces[1].OuterVertices!];
+        geometry.Faces.AddRange(opening.Faces.Skip(2));
+        geometry.BrepSolids![0].FaceIndices.AddRange(Enumerable.Range(6, 4));
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new(1, 50, validMeasure ? 15 : 16)];
+        var floor = new Element
+        {
+            CategoryId = -2000032, NativeRootClassName = "Floor", SerializedSystemTypeId = 20, Geometry = geometry,
+            CutOutSteps = [(4137, 30, hasCutStep)],
+        };
+
+        ElementBuilder.ApplyCutFloorQuantities(floor);
+        ElementBuilder.ApplyCutFloorQuantities(floor);
+
+        if (hasCutStep && validMeasure)
+        {
+            Assert.Equal(new[] { 15d, 15d }, floor.Parameters.Select(p => Assert.IsType<double>(p.Value)));
+            Assert.Equal(new[] { -1012805, -1012806 }, floor.Parameters.Select(p => p.Id));
+        }
+        else Assert.Empty(floor.Parameters);
+    }
+
+    [Theory]
+    [InlineData(true, 12, false, true)]
+    [InlineData(false, 12, false, false)]
+    [InlineData(true, 40, false, false)]
+    [InlineData(true, 12, true, false)]
+    public void FloorAreaWithoutASketch_RequiresAMeasuredClosedPrismWithoutCutters(
+        bool closed, double measuredVolume, bool cut, bool recover)
+    {
+        var geometry = Box(4, 3, 1);
+        geometry.BrepSolids![0].IsClosed = closed;
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new(1, 38, measuredVolume)];
+        var floor = new Element
+        {
+            CategoryId = -2000032, NativeRootClassName = "Floor", SerializedSystemTypeId = 20, Geometry = geometry,
+            CuttingElementIds = cut ? [30] : [],
+        };
+
+        ElementBuilder.ApplyUnsketchedFloorArea(floor);
+        ElementBuilder.ApplyUnsketchedFloorArea(floor);
+
+        if (recover)
+        {
+            var parameter = Assert.Single(floor.Parameters);
+            Assert.Equal(-1012805, parameter.Id);
+            Assert.Equal(12, Assert.IsType<double>(parameter.Value));
+        }
+        else Assert.Empty(floor.Parameters);
+    }
+
+    [Theory]
+    [InlineData(true, 12, 1, false, true, true)]
+    [InlineData(true, 12, 2, false, true, false)]
+    [InlineData(true, 12, 1, true, true, false)]
+    [InlineData(false, 12, 1, false, false, false)]
+    [InlineData(true, 99, 1, false, false, false)]
+    public void FacetedBasicWall_ExportsOnlyTheSupportedMeasuredQuantities(
+        bool closed, double volume, double typeWidth, bool wide, bool writesVolume, bool writesArea)
+    {
+        var geometry = Box(6, 1, 2);
+        geometry.BrepSolids![0].IsClosed = closed;
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new(1, 40, volume)];
+        var wall = new Element
+        {
+            Id = 10, CategoryId = -2000011, NativeRootClassName = wide ? "SWall" : null, SerializedOwnElementClassId = 3524,
+            SerializedSystemTypeId = 20, ValidatedWallTypeThicknessFeet = typeWidth, Geometry = geometry,
+        };
+        var type = new Element { Id = 20, CategoryId = -2000011, SerializedSystemTypeClassId = 512 };
+        var w = new StepWriter();
+        int owner = w.Add("IFCOWNERHISTORY", "$,$,$,.ADDED.,$,$,$,0");
+        int wallProduct = AddProduct(w, "IFCWALL", "1ZGD7y6S5209$mGLi_sPlj", owner, placement: 0);
+
+        Assert.Equal(writesVolume ? 1 : 0, Apply(w, owner, new() { [10] = wall, [20] = type }, new() { [wallProduct] = 10 }));
+        if (writesArea) AssertQuantities(Quantities(w, "IFCQUANTITYAREA"), ("NetSideArea", 12 * SquareFeet));
+        else Assert.Empty(Quantities(w, "IFCQUANTITYAREA"));
+        if (writesVolume) AssertQuantities(Quantities(w, "IFCQUANTITYVOLUME"), ("NetVolume", 12 * CubicFeet));
+        else Assert.Empty(Quantities(w, "IFCQUANTITYVOLUME"));
+    }
+
+    [Theory]
+    [InlineData(4137, 30, 12, false, 1, true)]
+    [InlineData(4137, 31, 12, false, 1, false)]
+    [InlineData(977, 30, 12, false, 1, false)]
+    [InlineData(4137, 30, 99, false, 1, false)]
+    [InlineData(4137, 30, 12.3, true, 1, true)]
+    [InlineData(4137, 30, 12.5, true, 1, false)]
+    [InlineData(4137, 30, 12.3, true, 2, false)]
+    public void FacetedCutWall_RequiresTheRecordedCutsAndMatchingVolume(
+        ushort cutterClass, int cutterId, double volume, bool slopedCut, double typeWidth, bool writesQuantities)
+    {
+        var geometry = Box(6, 1, 2);
+        foreach (var face in geometry.Faces)
+        {
+            face.GeometryNode = 1;
+            if (!slopedCut) continue;
+            foreach (var vertex in face.OuterVertices!)
+                if (vertex[1] == 1 && vertex[2] == 2) vertex[2] = 2.1;
+        }
+        geometry.NodeMeasures = [new(1, 40, volume)];
+        var wall = new Element
+        {
+            Id = 10, CategoryId = -2000011, SerializedOwnElementClassId = 3524, SerializedSystemTypeId = 20,
+            ValidatedWallTypeThicknessFeet = typeWidth, Geometry = geometry,
+            CuttingElementIds = [30], CutOutSteps = [(cutterClass, cutterId, true)],
+        };
+        var type = new Element { Id = 20, CategoryId = -2000011, SerializedSystemTypeClassId = 512 };
+        var w = new StepWriter();
+        int owner = w.Add("IFCOWNERHISTORY", "$,$,$,.ADDED.,$,$,$,0");
+        int wallProduct = AddProduct(w, "IFCWALL", "1ZGD7y6S5209$mGLi_sPlj", owner, placement: 0);
+
+        Assert.Equal(writesQuantities ? 1 : 0, Apply(w, owner, new() { [10] = wall, [20] = type }, new() { [wallProduct] = 10 }));
+        if (writesQuantities)
+        {
+            AssertQuantities(Quantities(w, "IFCQUANTITYAREA"), ("NetSideArea", (slopedCut ? 12.6 : 12) * SquareFeet));
+            AssertQuantities(Quantities(w, "IFCQUANTITYVOLUME"), ("NetVolume", volume * CubicFeet));
+        }
+    }
 
     [Fact]
     public void Shells_Box_HaveTheVolumeAndTheSurfaceOfTheBox()
@@ -91,7 +231,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
         // A square hole of 1 ft2 in the top face: the face keeps 15 ft2 of its 16.
         geometry.Faces[1].InnerVertices = [[[1, 1, 1], [2, 1, 1], [2, 2, 1], [1, 2, 1]]];
 
-        Assert.Equal(15, IfcExporter.NetFaceArea(geometry.Faces[1])!.Value, 9);
+        Assert.Equal(15, BrepMeasures.NetFaceArea(geometry.Faces[1])!.Value, 9);
         Assert.Equal(16 + 15 + 16, SoleShell(geometry).Area, 9);
     }
 
@@ -108,13 +248,13 @@ public class IfcExporterBaseQuantitiesCurrentTests
     }
 
     [Fact]
-    public void Shells_NoFaces_NoShells() => Assert.Empty(IfcExporter.ShellsOfCurrent(new GeometryData()));
+    public void Shells_NoFaces_NoShells() => Assert.Empty(BrepMeasures.ShellsOfCurrent(new GeometryData()));
 
 
     [Fact]
     public void Prism_Box_IsExtrudedAlongItsLongAxis()
     {
-        var prism = IfcExporter.FindPrismCurrent(SoleShell(Box(1, 2, 5)));
+        var prism = BrepMeasures.FindPrismCurrent(SoleShell(Box(1, 2, 5)));
 
         Assert.NotNull(prism);
         Assert.Equal(5, prism!.Value.Depth, 9);
@@ -127,8 +267,8 @@ public class IfcExporterBaseQuantitiesCurrentTests
     {
         var shell = SoleShell(Box(5, 2, 1));
 
-        var any = IfcExporter.FindPrismCurrent(shell);
-        var vertical = IfcExporter.FindPrismCurrent(shell, verticalOnly: true);
+        var any = BrepMeasures.FindPrismCurrent(shell);
+        var vertical = BrepMeasures.FindPrismCurrent(shell, verticalOnly: true);
 
         Assert.Equal(5, any!.Value.Depth, 9);
         Assert.False(any.Value.Vertical);
@@ -155,7 +295,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
             BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3] }],
         };
 
-        Assert.Null(IfcExporter.FindPrismCurrent(SoleShell(geometry)));
+        Assert.Null(BrepMeasures.FindPrismCurrent(SoleShell(geometry)));
     }
 
     [Fact]
@@ -174,7 +314,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
             BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4] }],
         };
 
-        var prism = IfcExporter.FindPrismCurrent(SoleShell(geometry));
+        var prism = BrepMeasures.FindPrismCurrent(SoleShell(geometry));
 
         Assert.Equal(2, prism!.Value.Depth, 9);
         Assert.Equal(1, prism.Value.ProfileArea, 9);
@@ -186,7 +326,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
         var geometry = Box(1, 2, 3);
         geometry.Faces[2] = new GeoFace { OuterVertices = geometry.Faces[2].OuterVertices, CurvedSurface = true };
 
-        Assert.Null(IfcExporter.FindPrismCurrent(SoleShell(geometry)));
+        Assert.Null(BrepMeasures.FindPrismCurrent(SoleShell(geometry)));
     }
 
 
@@ -1055,6 +1195,26 @@ public class IfcExporterBaseQuantitiesCurrentTests
         AssertQuantities(Quantities(w, "IFCQUANTITYAREA"), ("GrossArea", 2 * Math.Sqrt(5) * SquareFeet), ("NetArea", 2 * Math.Sqrt(5) * SquareFeet));
         AssertQuantities(Quantities(w, "IFCQUANTITYVOLUME"), ("NetVolume", 2 * CubicFeet));
         Assert.Empty(Quantities(w, "IFCQUANTITYLENGTH"));
+    }
+
+    [Theory]
+    [InlineData(false, 16)] // open shell: the node's surface integrals
+    [InlineData(true, 16)] // closed shell: its own volume, not the node's
+    public void SlabNetVolume_UsesTheNodeMeasureOnlyForAnOpenPolygonShell(bool closed, double expected)
+    {
+        var (w, owner, placement) = NewWriter();
+        int slab = AddProduct(w, "IFCSLAB", "MZGD7y6S5209$mGLi_sPlj", owner, placement);
+        var geometry = Box(4, 4, 1);
+        // Away from the origin, as models are: a gap in the shell then dominates the sum over its polygons.
+        foreach (var corner in geometry.Faces.SelectMany(face => face.OuterVertices!)) corner[0] += 100;
+        if (!closed) geometry.Faces.RemoveAt(5);
+        geometry.BrepSolids = [new GeoBrepSolid { IsClosed = closed, FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList() }];
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new(1, 48, closed ? 15 : 16)];
+
+        Apply(w, owner, new() { [21] = new Element { Id = 21, Geometry = geometry } }, new() { [slab] = 21 });
+
+        Assert.Equal(expected * CubicFeet, Quantities(w, "IFCQUANTITYVOLUME").Single(q => q.Name == "NetVolume").Value, 9);
     }
 
     [Fact]
@@ -2673,7 +2833,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
         var geometry = TakenAndUntakenBoxes(taken, untaken);
         geometry.NodeMeasures = [new RvtIO.Parsing.MeshNodeMeasure(taken, 40, 7)];
 
-        var totals = IfcExporter.NodeSolidTotalsCurrent(geometry);
+        var totals = BrepMeasures.NodeSolidTotalsCurrent(geometry);
 
         Assert.Equal(7 * CubicFeet, totals!.Value.Volume, 12);
         Assert.Equal(40 * SquareFeet, totals.Value.Area, 12);
@@ -2685,8 +2845,8 @@ public class IfcExporterBaseQuantitiesCurrentTests
         var geometry = TakenAndUntakenBoxes(3, -4);
         geometry.NodeMeasures = [new RvtIO.Parsing.MeshNodeMeasure(9, 40, 7)];
 
-        Assert.Null(IfcExporter.NodeSolidTotalsCurrent(geometry));
-        Assert.Null(IfcExporter.NodeSolidTotalsCurrent(TakenAndUntakenBoxes(3, -4)));
+        Assert.Null(BrepMeasures.NodeSolidTotalsCurrent(geometry));
+        Assert.Null(BrepMeasures.NodeSolidTotalsCurrent(TakenAndUntakenBoxes(3, -4)));
     }
 
     [Theory]
@@ -2769,7 +2929,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
     [InlineData(12, 5)]
     public void NodeSolidTotals_LeaveOutTheCuttingNodes(int taken, int cutting)
     {
-        var totals = IfcExporter.NodeSolidTotalsCurrent(BoxesInNodes(taken, cutting));
+        var totals = BrepMeasures.NodeSolidTotalsCurrent(BoxesInNodes(taken, cutting));
 
         Assert.Equal(7 * CubicFeet, totals!.Value.Volume, 12);
         Assert.Equal(40 * SquareFeet, totals.Value.Area, 12);
@@ -2781,7 +2941,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
         var geometry = TakenAndUntakenBoxes(3, 4);
         geometry.NodeMeasures = [new RvtIO.Parsing.MeshNodeMeasure(3, 100, -9), new RvtIO.Parsing.MeshNodeMeasure(4, 100, -9)];
 
-        Assert.Null(IfcExporter.NodeSolidTotalsCurrent(geometry));
+        Assert.Null(BrepMeasures.NodeSolidTotalsCurrent(geometry));
     }
 
     [Fact]

@@ -131,7 +131,7 @@ public static partial class PlanPrinter
         foreach (var ring in holes.Prepend(outer))
         {
             var occupied = new HashSet<int>();
-            foreach (var run in IfcExporter.FindArcRunsCurrent(ring, arcs))
+            foreach (var run in Geometry.ArcRuns.FindArcRunsCurrent(ring, arcs))
             {
                 for (int i = 0; i < run.Steps; i++)
                     if (!occupied.Add((run.First + i) % ring.Count)) return (outer, holes);

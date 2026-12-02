@@ -181,7 +181,7 @@ public class ViewPhaseVisibilityTests
         {
             if (value == null) return;
             Add(view, parameter, StorageType.ElementId, value);
-            view.NativeStoredParameterIds!.Add((int)parameter);
+            view.NativeStoredParameterIds = [.. view.NativeStoredParameterIds!, (int)parameter];
         }
     }
 

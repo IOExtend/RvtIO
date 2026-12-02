@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
 namespace RvtIO.Model
@@ -9,9 +10,66 @@ namespace RvtIO.Model
     /// </summary>
     public class Parameter
     {
+        // Most parameters have neither external IDs nor display units. Readers share these
+        // immutable records until a parameter needs a different combination.
+        internal sealed record Metadata(string? ForgeId = null, Guid? Guid = null, long? SourceElementId = null,
+            string? SpecType = null, string? Symbol = null, double? Factor = null);
+
+        internal sealed class DefinitionData(int id, string? name, string? builtInParameter = null, Guid? guid = null, string? forgeId = null)
+        {
+            internal int Id { get; } = id;
+            internal string? Name { get; } = name;
+            internal string? BuiltInParameter { get; } = builtInParameter;
+            internal Metadata? External { get; } = forgeId == null && guid == null ? null : new(forgeId, guid);
+
+            internal Definition ToDefinition() => new() { Id = Id, Name = Name, BuiltInParameter = BuiltInParameter };
+        }
+        private static readonly Metadata EmptyMetadata = new();
+        private static readonly DefinitionData EmptyDefinition = new(0, null);
+        private object? _definition;
+        private Metadata? _metadata;
+
+        /// <summary>Creates a parameter with its own empty definition.</summary>
+        public Parameter() => _definition = EmptyDefinition;
+
+        internal Parameter(Definition definition) => _definition = definition;
+        internal Parameter(DefinitionData definition)
+        {
+            _definition = definition;
+            _metadata = definition.External;
+        }
+
+        internal void SetDefinitionData(DefinitionData definition) => Volatile.Write(ref _definition, definition);
+
+        internal void FillMissingExternalIds(DefinitionData definition)
+        {
+            if (definition.External is not { } ids) return;
+            UpdateMetadata(ids, static (old, incoming) =>
+            {
+                if (ReferenceEquals(old, EmptyMetadata)) return incoming;
+                if ((old.ForgeId != null || incoming.ForgeId == null) && (old.Guid != null || incoming.Guid == null))
+                    return old;
+                return old with { ForgeId = old.ForgeId ?? incoming.ForgeId, Guid = old.Guid ?? incoming.Guid };
+            });
+        }
+
+        private void UpdateMetadata<T>(T value, Func<Metadata, T, Metadata> update)
+        {
+            Metadata? old;
+            Metadata next;
+            do
+            {
+                old = Volatile.Read(ref _metadata);
+                var current = old ?? EmptyMetadata;
+                next = update(current, value);
+                if (ReferenceEquals(current, next)) return;
+            } while (!ReferenceEquals(Interlocked.CompareExchange(ref _metadata, next, old), old));
+        }
+
         /// <summary>A copy of this parameter with another value.</summary>
         internal Parameter ShallowCopy(object? value)
         {
+            _ = Definition; // Shallow copies share the same mutable definition.
             var copy = (Parameter)MemberwiseClone();
             if (!Equals(copy._value, value))
                 copy.HasResolvedZeroElementId = false;
@@ -21,10 +79,59 @@ namespace RvtIO.Model
 
         private object? _value;
 
+        // The storage type (low byte) and the flags share one word. With the three references and the id that is 48 bytes for an
+        // object on a 64-bit runtime instead of 56, and a read holds one parameter per value of every element.
+        private int _bits;
+        private const int StorageTypeMask = 0xFF;
+        private const int ReadOnlyFlag = 1 << 8, ApproximateFlag = 1 << 9, NativeFieldsFlag = 1 << 10,
+            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool Has(int flag) => (_bits & flag) != 0;
+
+        // Atomic: two writers of different flags of one parameter keep each other's bit, as they did with a field per flag.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void Set(int flag, bool value)
+        {
+            if (Has(flag) == value) return;
+            if (value) Interlocked.Or(ref _bits, flag);
+            else Interlocked.And(ref _bits, ~flag);
+        }
+
+        private static readonly object[] SmallIntegers = [-1, 0, 1, 2, 3];
+        private static readonly object DoubleZero = 0.0;
+        private static readonly object DoubleOne = 1.0;
+
+        // The reader produces many identical scalar values. Pool only the exact numeric types and bits.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static object? BoxParsedValue<T>(T value)
+        {
+            if (typeof(T) == typeof(int))
+            {
+                int number = Unsafe.As<T, int>(ref value);
+                return number is >= -1 and <= 3 ? SmallIntegers[number + 1] : number;
+            }
+            if (typeof(T) == typeof(double))
+            {
+                double number = Unsafe.As<T, double>(ref value);
+                return BitConverter.DoubleToInt64Bits(number) switch
+                {
+                    0 => DoubleZero,
+                    0x3ff0_0000_0000_0000L => DoubleOne,
+                    _ => number,
+                };
+            }
+            return value;
+        }
+
         /// <summary>GUID of shared/external parameters (parsed from ForgeId). Null for built-in params.
         /// Invariant per definition id - serialized once in the document's ParameterDefinitions table.</summary>
         [JsonIgnore]
-        public Guid? Guid { get; set; }
+        public Guid? Guid
+        {
+            get => _metadata?.Guid;
+            set => UpdateMetadata(value, static (old, guid) => old.Guid == guid ? old : old with { Guid = guid });
+        }
 
         /// <summary>
         /// For built-in params: the BIP enum int value (same as Definition.Id, negative).
@@ -36,11 +143,57 @@ namespace RvtIO.Model
         /// <summary>Definition (name/BIP). Invariant per <see cref="Id"/>; hoisted into the
         /// document-level ParameterDefinitions table for JSON, so it is not serialized inline.</summary>
         [JsonIgnore]
-        public Definition Definition { get; set; } = new();
+        public Definition Definition
+        {
+            get
+            {
+                var state = Volatile.Read(ref _definition);
+                while (state is DefinitionData stored)
+                {
+                    var definition = stored.ToDefinition();
+                    var previous = Interlocked.CompareExchange(ref _definition, definition, stored);
+                    if (ReferenceEquals(previous, stored)) return definition;
+                    state = previous;
+                }
+                return (Definition)state!;
+            }
+            set => Volatile.Write(ref _definition, value);
+        }
+
+        internal string? DefinitionName => Volatile.Read(ref _definition) switch
+        {
+            DefinitionData stored => stored.Name,
+            Definition definition => definition.Name,
+            _ => null,
+        };
+
+        internal string? DefinitionBuiltIn => Volatile.Read(ref _definition) switch
+        {
+            DefinitionData stored => stored.BuiltInParameter,
+            Definition definition => definition.BuiltInParameter,
+            _ => null,
+        };
+
+        internal int? DefinitionId => Volatile.Read(ref _definition) switch
+        {
+            DefinitionData stored => stored.Id,
+            Definition definition => definition.Id,
+            _ => null,
+        };
 
         /// <summary>Storage type. Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
-        public StorageType StorageType { get; set; }
+        public StorageType StorageType
+        {
+            get => (StorageType)(_bits & StorageTypeMask);
+            set
+            {
+                int type = (int)value & StorageTypeMask, old;
+                do old = Volatile.Read(ref _bits);
+                while ((old & StorageTypeMask) != type
+                    && Interlocked.CompareExchange(ref _bits, (old & ~StorageTypeMask) | type, old) != old);
+            }
+        }
 
         /// <summary>
         /// Typed value: double, int, string, or int (ElementId).
@@ -61,49 +214,69 @@ namespace RvtIO.Model
         /// <summary>True if the parameter is read-only (computed, system-generated, etc.).
         /// Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
-        public bool IsReadOnly { get; set; }
+        public bool IsReadOnly { get => Has(ReadOnlyFlag); set => Set(ReadOnlyFlag, value); }
 
         /// <summary>Forge TypeId string for user-defined/shared params (e.g. "autodesk.parameter.aec.revit.external.-1:GUID-1.0.0").
         /// Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
-        public string? ForgeId { get; set; }
+        public string? ForgeId
+        {
+            get => _metadata?.ForgeId;
+            set => UpdateMetadata(value, static (old, id) => ReferenceEquals(old.ForgeId, id) ? old : old with { ForgeId = id });
+        }
 
         /// <summary>Measurement spec type (e.g. "autodesk.spec.aec:length-2.0.0").
         /// Resolved from ForgeId via 0x0B3A blocks, or from BIP name heuristics.</summary>
         [JsonIgnore]
-        public string? SpecType { get; set; }
+        public string? SpecType
+        {
+            get => _metadata?.SpecType;
+            set => UpdateMetadata(value, static (old, spec) => old with { SpecType = spec });
+        }
 
         /// <summary>Display unit symbol (e.g. "mm", "m^2", "degC").
         /// Resolved from SpecType via 0x0FBD ForgeTypeId spec registry.
         /// Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
-        public string? UnitSymbol { get; set; }
+        public string? UnitSymbol
+        {
+            get => _metadata?.Symbol;
+            set => UpdateMetadata(value, static (old, symbol) => old with { Symbol = symbol });
+        }
 
         /// <summary>Conversion factor from Revit internal units to display units.
         /// E.g. for length: feet -> mm = 304.8.</summary>
         [JsonIgnore]
-        public double? ConversionFactor { get; set; }
+        public double? ConversionFactor
+        {
+            get => _metadata?.Factor;
+            set => UpdateMetadata(value, static (old, factor) => old with { Factor = factor });
+        }
+
+        internal void SetDisplayUnits(Metadata units) => UpdateMetadata(units, static (old, display) =>
+            old.ForgeId == null && old.Guid == null && old.SourceElementId == null ? display :
+            old with { SpecType = display.SpecType, Symbol = display.Symbol, Factor = display.Factor });
 
         /// <summary>True when this parameter's value came from an approximate fallback
         /// (e.g. dominant bounding-box dimension) rather than an exact decoded source (e.g.
         /// the element's serialized location curve). Per-instance, like <see cref="Value"/> - not invariant
         /// per definition id. Defaults to false (exact).</summary>
         [JsonIgnore]
-        public bool IsApproximate { get; set; }
+        public bool IsApproximate { get => Has(ApproximateFlag); set => Set(ApproximateFlag, value); }
 
         /// <summary>The value was set by <c>ApplyNativeParams</c>: a parameter store of the element or a rule over decoded fields.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
-        internal bool FromNativeFields { get; set; }
+        internal bool FromNativeFields { get => Has(NativeFieldsFlag); set => Set(NativeFieldsFlag, value); }
 
         /// <summary>True when the parameter slot exists on the element with a synthesized default or
         /// unset sentinel, rather than a value stored or computed in Revit.</summary>
         [JsonIgnore]
-        internal bool HasNoRevitValue { get; set; }
+        internal bool HasNoRevitValue { get => Has(NoRevitValueFlag); set => Set(NoRevitValueFlag, value); }
 
         /// <summary>True when a zero <see cref="StorageType.ElementId"/> value resolves to an actual
         /// target element with id <c>0</c> in this parameter's reference domain (such as project phase <c>0</c>).</summary>
         [JsonIgnore]
-        internal bool HasResolvedZeroElementId { get; set; }
+        internal bool HasResolvedZeroElementId { get => Has(ResolvedZeroElementIdFlag); set => Set(ResolvedZeroElementIdFlag, value); }
 
         /// <summary>True when <paramref name="parameterId"/> stores a reference to a <c>ProjectPhase</c> element.</summary>
         internal static bool IsPhaseElementIdParameter(int parameterId) =>
@@ -189,6 +362,15 @@ namespace RvtIO.Model
         /// value resolves to a real target element with id <c>0</c> in its domain.</summary>
         internal static void ResolveZeroElementIds(RevitFileInfo info, RvtIO.Internal.ParsingState? state = null)
         {
+            var (hasZeroPhase, hasZeroDimStyle) = ResolveZeroElementIdDomains(info, state);
+            foreach (var element in info.Elements)
+                foreach (var parameter in element.Parameters)
+                    parameter.ResolveZeroElementId(element, hasZeroPhase, hasZeroDimStyle);
+        }
+
+        internal static (bool Phase, bool DimensionStyle) ResolveZeroElementIdDomains(
+            RevitFileInfo info, RvtIO.Internal.ParsingState? state)
+        {
             bool hasZeroPhase = HasZeroProjectPhase(info, state);
             bool hasZeroDimStyle = HasZeroDimensionStyle(info, state);
             if (state != null)
@@ -196,21 +378,15 @@ namespace RvtIO.Model
                 info.SerializedHasZeroProjectPhase = hasZeroPhase;
                 info.SerializedHasZeroDimensionStyle = hasZeroDimStyle;
             }
-            foreach (var element in info.Elements)
-            {
-                foreach (var parameter in element.Parameters)
-                {
-                    if (parameter.StorageType == StorageType.ElementId && parameter.Value is int eid && eid == 0)
-                    {
-                        parameter.HasResolvedZeroElementId =
-                            IsValidZeroElementIdTarget(element, parameter.Id, hasZeroPhase, hasZeroDimStyle);
-                    }
-                    else if (parameter.HasResolvedZeroElementId)
-                    {
-                        parameter.HasResolvedZeroElementId = false;
-                    }
-                }
-            }
+            return (hasZeroPhase, hasZeroDimStyle);
+        }
+
+        internal void ResolveZeroElementId(Element owner, bool hasZeroPhase, bool hasZeroDimStyle)
+        {
+            if (StorageType == StorageType.ElementId && Value is int eid && eid == 0)
+                HasResolvedZeroElementId = IsValidZeroElementIdTarget(owner, Id, hasZeroPhase, hasZeroDimStyle);
+            else if (HasResolvedZeroElementId)
+                HasResolvedZeroElementId = false;
         }
 
         private static bool IsProjectPhaseElement(Element element) =>
@@ -286,11 +462,25 @@ namespace RvtIO.Model
             return Value?.ToString();
         }
 
-        /// <summary>Get the value as ElementId (int). Returns -1 (InvalidElementId) if not an ElementId parameter.</summary>
+        /// <summary>Returns the legacy document-local element key. Use <see cref="AsElementId64"/> for the source ID.</summary>
         public int AsElementId()
         {
             if (Value is int i) return i;
             return -1;
+        }
+
+        /// <summary>The exact element reference, or -1 if the parameter holds no element ID.</summary>
+        public long AsElementId64() =>
+            StorageType == StorageType.ElementId && Value is int key ? NativeElementId ?? key : -1;
+
+        /// <summary>The source reference as decimal text when it differs from the local key.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? SourceElementId => NativeElementId?.ToString(CultureInfo.InvariantCulture);
+
+        internal long? NativeElementId
+        {
+            get => _metadata?.SourceElementId;
+            set => UpdateMetadata(value, static (old, id) => old.SourceElementId == id ? old : old with { SourceElementId = id });
         }
 
         /// <summary>
@@ -322,7 +512,7 @@ namespace RvtIO.Model
                 {
                     return catName;
                 }
-                return elemId.ToString(CultureInfo.InvariantCulture);
+                return AsElementId64().ToString(CultureInfo.InvariantCulture);
             }
             if (Value is double d)
             {
@@ -353,8 +543,8 @@ namespace RvtIO.Model
                 }
 
                 // Fallback: heuristic based on parameter or BIP name tokens
-                string? name = Definition?.Name;
-                string? bip = Definition?.BuiltInParameter;
+                string? name = DefinitionName;
+                string? bip = DefinitionBuiltIn;
 
                 // Dimensionless coefficients, scales, ratios, and factors must not be inferred as dimensional lengths/areas/volumes
                 if (HasWordToken(name, bip, ScalarKeywords))

@@ -1,10 +1,14 @@
 namespace RvtIO.Model
 {
     /// <summary>Everything the reader decodes from one Revit file.</summary>
-    public class RevitFileInfo
+    public partial class RevitFileInfo
     {
         /// <summary>A copy that shares all members with this instance; the caller replaces what it changes.</summary>
         internal RevitFileInfo ShallowCopy() => (RevitFileInfo)MemberwiseClone();
+
+        internal IReadOnlyList<GridAxis> CurvedGridAxes { get; set; } = [];
+        internal IReadOnlySet<int>? GridChainMemberIds { get; set; }
+        internal bool IsStandaloneFamily { get; set; }
 
         /// <summary>The basic file information.</summary>
         public FileMetadata Metadata { get; set; } = new();
@@ -25,6 +29,38 @@ namespace RvtIO.Model
 
         /// <summary>All elements of the file.</summary>
         public List<Element> Elements { get; set; } = new();
+
+        /// <summary>Public Extensible Storage on elements of loaded family documents, outside the main element collection.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<EmbeddedFamilyElementStorage>? EmbeddedFamilyExtensibleStorage { get; internal set; }
+
+        internal Parsing.ElementIdMap? ElementIds { get; set; }
+
+        /// <summary>Resolves any document-local element key to its original signed 64-bit ID.</summary>
+        public long GetSourceElementId(int key) => ElementIds?.SourceId(key) ?? key;
+
+        /// <summary>Exact decimal source IDs for keys remapped while reading the model.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyDictionary<int, string>? SourceElementIds => ElementIds?.SourceIdsAsText();
+
+        internal void AttachSourceElementIds()
+        {
+            if (ElementIds is not { } ids) return;
+            long? WhenRemapped(int key)
+            {
+                long sourceId = ids.SourceId(key);
+                return key == sourceId ? null : sourceId;
+            }
+            foreach (var element in Elements)
+            {
+                element.NativeId = WhenRemapped(element.Id);
+                element.NativeTypeId = WhenRemapped(element.TypeId);
+                element.NativeHostId = element.HostId is int host ? WhenRemapped(host) : null;
+                foreach (var parameter in element.Parameters)
+                    if (parameter.StorageType == StorageType.ElementId && parameter.Value is int key)
+                        parameter.NativeElementId = WhenRemapped(key);
+            }
+        }
 
         /// <summary>The whole ElemTable was decoded and verified, so a parsed record without a row is a
         /// record the exporter never iterates (a deleted or embedded element), not an element lost to a damaged stream.</summary>
@@ -231,7 +267,7 @@ namespace RvtIO.Model
         internal Parsing.UserParameterCatalog? UserParameters { get; set; }
 
         /// <summary>Last authored project phase, when the unique ordered source is known.
-        /// The phase of the command line option <c>--ifc-phase last</c>; the exporter's own default is the last phase that is a phase element (<see cref="Ifc.IfcExporter.ExportPhaseId"/>).</summary>
+        /// The phase of the command line option <c>--ifc-phase last</c>. The exporter's default instead selects the last phase element.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal int? SerializedDefaultExportPhaseId { get; set; }
 
@@ -248,13 +284,6 @@ namespace RvtIO.Model
         /// is combined with project-level ids and level ids to form export ids.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal Guid? SerializedDocumentGuid { get; set; }
-
-        /// <summary>The document's unit format options per spec with the decimal and digit grouping
-        /// symbols, the numeric unit conversions and the unit symbol labels: what the display-value
-        /// formatter (<c>Compact.CompactValueFormatter</c>) needs. Null when the document's own units element or
-        /// persisted unit schemas could not be read completely.</summary>
-        [System.Text.Json.Serialization.JsonIgnore]
-        internal Compact.CompactFormatSettings? SerializedFormatSettings { get; set; }
 
         /// <summary>The unit id of the document's stored Length format option (for example "autodesk.unit.unit:feetFractionalInches-1.0.1");
         /// null when the units element has no single, non-default Length option.</summary>
@@ -282,10 +311,6 @@ namespace RvtIO.Model
 
         /// <summary>True when <see cref="SharedTransform"/> is the exactly resolved active project location (not the older fallback).</summary>
         internal bool SharedTransformIsActiveLocation { get; set; }
-
-        /// <summary>The text of the empty lookup table entry ("&lt;None&gt;") in the locale the file was saved in; null when the
-        /// Revit resources of that locale are not available.</summary>
-        internal string? SerializedLookupNoneText { get; set; }
 
         /// <summary>Latitude and longitude (radians) of the GeoSite of the active project location;
         /// null when the file has no readable active location.</summary>
@@ -320,8 +345,8 @@ namespace RvtIO.Model
                     {
                         table[p.Id] = new ParameterDefinition
                         {
-                            Name = p.Definition?.Name,
-                            BuiltInParameter = p.Definition?.BuiltInParameter,
+                            Name = p.DefinitionName,
+                            BuiltInParameter = p.DefinitionBuiltIn,
                             StorageType = p.StorageType,
                             IsReadOnly = p.IsReadOnly,
                             ForgeId = p.ForgeId,
@@ -332,8 +357,8 @@ namespace RvtIO.Model
                     else
                     {
                         // Fill nullable fields that a later instance resolved but an earlier one missed.
-                        def.Name ??= p.Definition?.Name;
-                        def.BuiltInParameter ??= p.Definition?.BuiltInParameter;
+                        def.Name ??= p.DefinitionName;
+                        def.BuiltInParameter ??= p.DefinitionBuiltIn;
                         def.ForgeId ??= p.ForgeId;
                         def.UnitSymbol ??= p.UnitSymbol;
                         def.Guid ??= p.Guid;

@@ -1,4 +1,5 @@
 using RvtIO.Internal;
+using Pt3 = RvtIO.Geometry.Meshing.Pt3;
 
 namespace RvtIO.Parsing;
 
@@ -26,11 +27,12 @@ internal static partial class GRepParserV2
     private static double ChordTolerance => TessellationChordToleranceFeet * (t_coarseTessellation ? 16 : 1);
 
     private sealed class DecodeStop : Exception { }
-    private static readonly DecodeStop Stop = new();
+    // A new object for every throw, for the reason given at TfBlockDeserializer.Fail.
+    private static DecodeStop Stop => new();
 
     /// <summary>
     /// Serialized class ids of the Face and Edge objects whose per-block counts feed <see
-    /// cref="GRepData.QueueClassCounts"/>.
+    /// cref="GRepData.QueueSummary"/>.
     /// </summary>
     internal const ushort GFaceClass = 1589;
     internal const ushort EdgeClass = 1243;
@@ -53,9 +55,13 @@ internal static partial class GRepParserV2
         public bool IncludeNonVisible;
         public bool SawDetailCondition; // a node was judged below a detail-level condition
         public List<SheetImagePlacement>? SheetImages;
+        public Dictionary<int, ModelFilter>? ModelFilters;
+        public bool? HasRootMappedSource;
         public int BlockStart, BlockEnd; // this block's payload bounds (plane scan)
         public int LastEdgeEnd; // pos after the last decoded Edge
         public List<(ushort Cls, int V)> Queue = new();
+        private RingGraph? ringGraph;
+        public RingGraph RingGraph => ringGraph ??= new();
 
         // Collected geometry.
         public int FaceCount; // faces seen (schema-walked)
@@ -105,6 +111,7 @@ internal static partial class GRepParserV2
         public Dictionary<ushort, int> ClassWalked = new();
         public Dictionary<ushort, int> TagBase = new();
         public List<int> DebugItemStarts = new();
+        public ResyncUndo? ProbeUndo;
 
         // Grammar-first tail harvest: face-handle -> surface pairs recovered from unwalked regions
         // (post-gap objects belong to queue entries that never got enqueued).
@@ -192,7 +199,21 @@ internal static partial class GRepParserV2
     /// <summary>A point's UV in both adjacent faces: (uA,vA) and (uB,vB).</summary>
     internal struct EdgeUV { public double UA, VA, UB, VB; }
 
-    internal struct PlaneRec { public double[] O = new double[3], X = new double[3], Y = new double[3]; public PlaneRec() { } }
+    /// <summary>The points of an edge in order (start, interior points, end) without a copy of the list.</summary>
+    internal readonly struct EdgePointView(EdgeUV start, List<EdgeUV> interior, EdgeUV end)
+    {
+        public int Count => interior.Count + 2;
+        public EdgeUV this[int index] => index == 0 ? start : index == interior.Count + 1 ? end : interior[index - 1];
+        public List<EdgeUV> ToList()
+        {
+            var points = new List<EdgeUV>(interior.Count + 2) { start };
+            points.AddRange(interior);
+            points.Add(end);
+            return points;
+        }
+    }
+
+    private readonly record struct PlaneRec(double[] O, double[] X, double[] Y);
 
     internal enum SurfKind { Unknown, Plane, Cylinder, Cone, Rev, Ruled, Hermite }
 
@@ -344,31 +365,29 @@ internal static partial class GRepParserV2
         /// free form faces (see <see cref="FreeformPoints"/>).
         /// </summary>
         public bool FreeformShared;
+        public bool HasAuthoredInterior => (MeshRawEdgePoints && RawInterior != null && !FreeformShared
+            ? RawInterior : FreeformInterior).Count > 0;
+        private List<EdgeUV> FreeformInterior => MeshStoredEdgePoints ? AuthoredInterior ?? Interior : Interior;
         /// <summary>
         /// The points of the edge for the Revit decoder in order: start, interior points, end.
         /// </summary>
-        public List<EdgeUV> AuthoredPoints()
-        {
-            if (MeshRawEdgePoints && RawInterior != null && !FreeformShared)
-            {
-                var raw = new List<EdgeUV>(RawInterior.Count + 2) { RawStart };
-                raw.AddRange(RawInterior);
-                raw.Add(RawEndP);
-                return raw;
-            }
-            return FreeformPoints();
-        }
+        public List<EdgeUV> AuthoredPoints() => AuthoredView().ToList();
+        /// <summary>
+        /// The points of <see cref="AuthoredPoints"/> read in place, for a caller that only reads
+        /// them before the edge changes.
+        /// </summary>
+        public EdgePointView AuthoredView() =>
+            MeshRawEdgePoints && RawInterior != null && !FreeformShared
+                ? new EdgePointView(RawStart, RawInterior, RawEndP)
+                : FreeformView();
         /// <summary>
         /// The points the free form track works on: a shared edge is sampled once and refined with
         /// the grids of the free form faces next to it.
         /// </summary>
-        public List<EdgeUV> FreeformPoints()
-        {
-            var points = new List<EdgeUV>(Interior.Count + 2) { MeshStoredEdgePoints ? AuthoredStart ?? Start : Start };
-            points.AddRange(MeshStoredEdgePoints ? AuthoredInterior ?? Interior : Interior);
-            points.Add(MeshStoredEdgePoints ? AuthoredEndP ?? EndP : EndP);
-            return points;
-        }
+        public List<EdgeUV> FreeformPoints() => FreeformView().ToList();
+        /// <summary>The points of <see cref="FreeformPoints"/> read in place.</summary>
+        public EdgePointView FreeformView() =>
+            new(MeshStoredEdgePoints ? AuthoredStart ?? Start : Start, FreeformInterior, MeshStoredEdgePoints ? AuthoredEndP ?? EndP : EndP);
         public EdgeUV StoredStart => MeshRawEdgePoints && RawInterior != null && !FreeformShared ? RawStart : MeshStoredEdgePoints ? AuthoredStart ?? Start : Start;
         public EdgeUV StoredEndP => MeshRawEdgePoints && RawInterior != null && !FreeformShared ? RawEndP : MeshStoredEdgePoints ? AuthoredEndP ?? EndP : EndP;
     }
@@ -470,10 +489,16 @@ internal static partial class GRepParserV2
             // (a cache of planes only is the planar reader's)
             if (curved && !faces.Any(entry => c.DirectSurfaceByFace[(uint)entry.item.V].Kind == SurfKind.Cylinder))
                 return null;
-            if (c.Edges.Any(edge => !edge.HasEndpoints || edge.FaceA == edge.FaceB
+            var edgeCounts = new Dictionary<uint, int>(faceHandles.Count);
+            foreach (var edge in c.Edges)
+            {
+                if (!edge.HasEndpoints || edge.FaceA == edge.FaceB
                     || !faceHandles.Contains(edge.FaceA) || !faceHandles.Contains(edge.FaceB))
-                || faceHandles.Any(handle => c.Edges.Count(edge =>
-                    edge.FaceA == handle || edge.FaceB == handle) < 3))
+                    return null;
+                edgeCounts[edge.FaceA] = edgeCounts.GetValueOrDefault(edge.FaceA) + 1;
+                edgeCounts[edge.FaceB] = edgeCounts.GetValueOrDefault(edge.FaceB) + 1;
+            }
+            if (edgeCounts.Count != faceHandles.Count || edgeCounts.Values.Any(count => count < 3))
                 return null;
             if (literal) return BuildLiteralSpaceBoundary(c);
             if (weldFeet > 0) RegisterSpaceWeldPoints(c);
@@ -606,7 +631,7 @@ internal static partial class GRepParserV2
                 if (c.WeldFeet > 0 && segments.SelectMany(s => new[] { s.A, s.B })
                         .Select(point => (point[0], point[1], point[2])).Distinct().Count() < 3)
                     continue;
-                var found = OrderRingsW(segments);
+                var found = c.RingGraph.OrderRings(segments);
                 if (found.Count != 1 || !HasExactPlanarTrimCoverage(segments,
                     [new GRepFace { Vertices = found[0] }])) return null;
                 rings.Add(found[0]);
@@ -702,7 +727,7 @@ internal static partial class GRepParserV2
     /// Boundary rings of a planar Face from its serialized EdgeLoops: each loop is the doubly
     /// linked list Loop.m_next, Edge.m_next[side]... back to the loop, so the Edges that name the
     /// Face as a neighbour but belong to no loop of it (leftovers of a cut) never reach the ring
-    /// search.
+    /// search. The caller discards the collected segments if a loop fails validation.
     /// </summary>
     private static List<List<double[]>>? TryOrderLoopRings(Cur c, uint face, List<int> loopIndices,
         Dictionary<uint, EdgeRec?> edges, PlaneRec plane, List<(double[] A, double[] B)> allSegments,
@@ -711,104 +736,165 @@ internal static partial class GRepParserV2
         const double Tol = 1e-5 / 0.3048; // the OrderRingsW lattice
         static (long X, long Y, long Z) Key(double[] p) =>
             ((long)Math.Round(p[0] / Tol), (long)Math.Round(p[1] / Tol), (long)Math.Round(p[2] / Tol));
-        var rings = new List<List<double[]>>();
+        var rings = new List<List<double[]>>(loopIndices.Count);
         var used = new HashSet<uint>();
+        var edgeEnds = new List<int>();
         foreach (int index in loopIndices)
         {
             var loop = c.SpaceEdgeLoops[index];
             uint sentinel = (uint)c.Queue[index].V;
             uint previous = sentinel, current = loop.Next;
-            var segments = new List<(double[] A, double[] B)>();
-            var lines = new List<List<double[]>>();
+            int loopStart = allSegments.Count;
+            edgeEnds.Clear();
             while (current != sentinel)
             {
                 if (!edges.TryGetValue(current, out var edge) || edge == null || !used.Add(current)
                     || edge.FaceA == edge.FaceB || edge.FaceA != face && edge.FaceB != face) return null;
                 bool sideA = edge.FaceA == face;
                 if ((sideA ? edge.PrevA : edge.PrevB) != previous) return null;
-                var points = new List<EdgeUV>(edge.Interior.Count + 2) { edge.Start };
-                points.AddRange(edge.Interior);
-                points.Add(edge.EndP);
-                var line = new List<double[]>(points.Count);
-                for (int pointIndex = 0; pointIndex < points.Count; pointIndex++)
+                int pointCount = edge.Interior.Count + 2;
+                var shared = edge.SharedBoundaryPoints;
+                double[]? last = null;
+                for (int pointIndex = 0; pointIndex < pointCount; pointIndex++)
                 {
-                    var point = points[pointIndex];
-                    var world = edge.SharedBoundaryPoints is { } shared && shared.Count == points.Count
-                        ? shared[pointIndex]
-                        : sideA ? World(plane, point.UA, point.VA) : World(plane, point.UB, point.VB);
+                    double[]? world;
+                    if (shared != null && shared.Count == pointCount) world = shared[pointIndex];
+                    else
+                    {
+                        var point = pointIndex == 0 ? edge.Start
+                            : pointIndex == pointCount - 1 ? edge.EndP : edge.Interior[pointIndex - 1];
+                        world = sideA ? World(plane, point.UA, point.VA) : World(plane, point.UB, point.VB);
+                    }
                     if (world == null) return null;
-                    line.Add(c.WeldFeet > 0 ? c.Weld(world) : world);
+                    if (c.WeldFeet > 0) world = c.Weld(world);
+                    if (last != null) allSegments.Add((last, world));
+                    last = world;
                 }
-                for (int i = 0; i + 1 < line.Count; i++) segments.Add((line[i], line[i + 1]));
-                lines.Add(line);
+                edgeEnds.Add(allSegments.Count);
                 previous = current;
                 current = sideA ? edge.NextA : edge.NextB;
             }
-            if (previous != loop.Prev || !TryJoinLoopEdges(lines, out var ring)) return null;
-            var distinct = new HashSet<((long, long, long), (long, long, long))>();
-            for (int i = 0; i < ring.Count; i++)
+            if (previous != loop.Prev) return null;
+            var ring = JoinLoopEdges(allSegments, loopStart, edgeEnds);
+            if (ring == null) return null;
+            // Consecutive lattice vertices already differ, including across the closing side.
+            // A triangle therefore has three distinct sides. A quad repeats a side only at a folded corner.
+            if (ring.Count == 4 && (Key(ring[0]) == Key(ring[2]) || Key(ring[1]) == Key(ring[3]))) return null;
+            if (ring.Count > 4)
             {
-                var ka = Key(ring[i]); var kb = Key(ring[(i + 1) % ring.Count]);
-                distinct.Add(ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka));
+                var distinct = new HashSet<((long, long, long), (long, long, long))>(ring.Count);
+                var ka = Key(ring[^1]);
+                foreach (var point in ring)
+                {
+                    var kb = Key(point);
+                    if (!distinct.Add(ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka))) return null;
+                    ka = kb;
+                }
             }
-            if (distinct.Count != ring.Count) return null; // a spur or a repeated side: not one simple cycle
             rings.Add(ring);
-            allSegments.AddRange(segments);
         }
         loopEdges.UnionWith(used);
         return rings;
 
         // Points of one OrderRingsW lattice bin that follow each other collapse into one vertex; a
         // ring needs three.
-        static bool TryJoinLoopEdges(List<List<double[]>> lines, out List<double[]> ring)
+        static List<double[]>? JoinLoopEdges(List<(double[] A, double[] B)> segments, int start, List<int> ends)
         {
-            ring = [];
             static double Distance(double[] a, double[] b) => Math.Sqrt((a[0] - b[0]) * (a[0] - b[0])
                 + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
-            if (lines.Count == 0 || lines.Any(line => line.Count < 2)) return false;
-            var first = lines[0];
-            if (lines.Count > 1)
+            if (ends.Count == 0) return null;
+            bool reverse = false;
+            if (ends.Count > 1)
             {
-                // The first Edge ends where the second one starts or ends.
-                var next = lines[1];
-                double Reach(double[] point) => Math.Min(Distance(point, next[0]), Distance(point, next[^1]));
-                if (Reach(first[0]) < Reach(first[^1])) first = Enumerable.Reverse(first).ToList();
+                var nextStart = segments[ends[0]].A;
+                var nextEnd = segments[ends[1] - 1].B;
+                double Reach(double[] point) => Math.Min(Distance(point, nextStart), Distance(point, nextEnd));
+                reverse = Reach(segments[start].A) < Reach(segments[ends[0] - 1].B);
             }
-            var joined = new List<double[]>(first);
-            for (int i = 1; i < lines.Count; i++)
+            var first = reverse ? segments[ends[0] - 1].B : segments[start].A;
+            var ring = new List<double[]>(ends[^1] - start) { first };
+            var lastKey = Key(first);
+            var last = first;
+            for (int i = 0; i < ends.Count; i++)
             {
-                var line = lines[i];
-                double toStart = Distance(joined[^1], line[0]), toEnd = Distance(joined[^1], line[^1]);
-                if (Math.Min(toStart, toEnd) > LoopVertexTolerance) return false;
-                if (toEnd < toStart) line = Enumerable.Reverse(line).ToList();
-                joined.AddRange(line.Skip(1));
+                int end = ends[i];
+                if (i != 0)
+                {
+                    double toStart = Distance(last, segments[start].A), toEnd = Distance(last, segments[end - 1].B);
+                    if (Math.Min(toStart, toEnd) > LoopVertexTolerance) return null;
+                    reverse = toEnd < toStart;
+                }
+                for (int offset = 0; offset < end - start; offset++)
+                {
+                    last = reverse ? segments[end - 1 - offset].A : segments[start + offset].B;
+                    if (i == ends.Count - 1 && offset == end - start - 1) break; // closing point
+                    var key = Key(last);
+                    if (key != lastKey) ring.Add(last);
+                    lastKey = key;
+                }
+                start = end;
             }
-            if (Distance(joined[^1], joined[0]) > LoopVertexTolerance) return false;
-            joined.RemoveAt(joined.Count - 1);
-            foreach (var point in joined)
-                if (ring.Count == 0 || Key(point) != Key(ring[^1])) ring.Add(point);
-            if (ring.Count > 1 && Key(ring[0]) == Key(ring[^1])) ring.RemoveAt(ring.Count - 1);
-            return ring.Count >= 3;
+            if (Distance(last, first) > LoopVertexTolerance) return null;
+            if (ring.Count > 1 && Key(first) == lastKey) ring.RemoveAt(ring.Count - 1);
+            return ring.Count >= 3 ? ring : null;
         }
     }
+
+    internal enum BodyMeasure { None, VisibleVolume, RawBodies, DirectionalRawSurface }
 
     /// <summary>
     /// Decodes a GRep block at the Fine detail level, and also at the Coarse level when the block
     /// holds detail-level alternatives that differ (<see cref="GRepData.Coarse"/>).
     /// </summary>
     /// <param name="nativeWallBody">Use native Low edge sampling only after confirming a unique own wall root and GRep.</param>
-    public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false,
+    /// <param name="shareEqualVertices">Make the equal vertices of the block one array (<see cref="ShareEqualVertices"/>).</param>
+    /// <param name="keepSource">Remember on the block where its bytes lie (<see cref="GRepData.Source"/>).</param>
+    /// <param name="collectPlanFixtures">Receives the plan graphics of a fixture block that was walked to its end.</param>
+    public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false, bool requireCompleteWalk = false,
+        bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None,
+        bool shareEqualVertices = false, bool keepSource = false, Action<PlanFixtureGraphics>? collectPlanFixtures = null)
+    {
+        var block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
+            measureFills, bodyMeasure, collectPlanFixtures);
+        if (shareEqualVertices && block != null) ShareEqualVertices(block);
+        if (keepSource && block != null) block.Source = (d, blockStart, dataSize);
+        return block;
+    }
+
+    /// <summary>A copy of the bytes a block is decoded from: decoded at offset 0 with the same size it gives the same block. The
+    /// copy goes a little beyond the block where the array does: the decoder reads the fixed head of an object before it tests
+    /// that the object lies inside the block, and so can look at the bytes that follow.</summary>
+    internal static byte[] BlockBytes(byte[] d, int blockStart, uint dataSize) =>
+        d.AsSpan(blockStart, Math.Min(BlockLength(d, blockStart, dataSize) + BytesReadBeyondABlock, d.Length - blockStart)).ToArray();
+
+    private const int BytesReadBeyondABlock = 256;
+
+    /// <summary>The number of bytes a block is decoded from: its header and data, as far as the array goes.</summary>
+    internal static int BlockLength(byte[] d, int blockStart, uint dataSize) => (int)Math.Min((long)blockStart + 16 + dataSize, d.Length) - blockStart;
+
+    private static GRepData? ParseLevels(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool requireCompleteWalk,
+        bool measureSourceNodes, bool measureLighting, bool measureFills, BodyMeasure bodyMeasure,
         Action<PlanFixtureGraphics>? collectPlanFixtures = null)
     {
-        var fine = ParseCore(d, blockStart, dataSize, nativeWallBody, collectPlanFixtures: collectPlanFixtures);
+        if (!requireCompleteWalk && !measureSourceNodes && !measureLighting && !measureFills && bodyMeasure == BodyMeasure.None)
+            return ParseCore(d, blockStart, dataSize, nativeWallBody, includeDetailLevels: true, collectPlanFixtures: collectPlanFixtures);
+        var fine = ParseCore(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk: requireCompleteWalk, measureSourceNodes: measureSourceNodes,
+            measureLighting: measureLighting, measureFills: measureFills, bodyMeasure: bodyMeasure,
+            collectPlanFixtures: collectPlanFixtures);
         if (fine is not { HasDetailLevelAlternatives: true }) return fine;
         try
         {
             t_detailLevel = CoarseDetailLevel;
-            var coarse = ParseCore(d, blockStart, dataSize, nativeWallBody) ?? new GRepData();
+            var coarse = ParseCore(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk: requireCompleteWalk, measureSourceNodes: measureSourceNodes,
+                measureLighting: measureLighting, measureFills: measureFills, bodyMeasure: bodyMeasure);
+            if (coarse == null && requireCompleteWalk) return null;
+            coarse ??= new GRepData();
             if (!IsSameDetailLevelGeometry(fine, coarse)) fine.Coarse = coarse;
             t_detailLevel = 2;
-            var medium = ParseCore(d, blockStart, dataSize, nativeWallBody) ?? new GRepData();
+            var medium = ParseCore(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk: requireCompleteWalk, measureSourceNodes: measureSourceNodes,
+                measureLighting: measureLighting, measureFills: measureFills, bodyMeasure: bodyMeasure);
+            if (medium == null && requireCompleteWalk) return null;
+            medium ??= new GRepData();
             if (!IsSameDetailLevelGeometry(fine, medium)) fine.Medium = medium;
         }
         finally { t_detailLevel = 0; }
@@ -830,7 +916,11 @@ internal static partial class GRepParserV2
     /// Coarse level need not be kept.
     /// </summary>
     internal static bool IsSameDetailLevelGeometry(GRepData fine, GRepData coarse) =>
-        fine.Faces.Count == coarse.Faces.Count
+        fine.LightingBodyMeasures == coarse.LightingBodyMeasures
+        && fine.SourceBodyMeasures == coarse.SourceBodyMeasures && fine.SourceCapAreas == coarse.SourceCapAreas
+        && fine.TrimmedBodyMeasures == coarse.TrimmedBodyMeasures
+        && fine.FilledArea == coarse.FilledArea
+        && fine.Faces.Count == coarse.Faces.Count
         && fine.Faces.Zip(coarse.Faces).All(pair => SameVertices(pair.First.Vertices, pair.Second.Vertices))
         && fine.Instances.Count == coarse.Instances.Count
         && fine.Instances.Zip(coarse.Instances).All(pair => pair.First.SymbolElemId == pair.Second.SymbolElemId
@@ -846,7 +936,28 @@ internal static partial class GRepParserV2
         return images;
     }
 
+    internal static GRepData? ParseNativeWallBodyCandidate(byte[] data, int start, uint size)
+        => ParseCore(data, start, size, nativeWallBody: true, includeDetailLevels: true, requireCylinderEdgeBounds: true);
+
+    /// <summary>
+    /// The deferred decode of the quantity view of a block. It is made here and not inside <see cref="ParseCore"/>: a lambda
+    /// written there shares its closure with the others of that method and would keep the whole parse context of the block,
+    /// the decompressed partition included, alive for as long as the block is.
+    /// </summary>
+    internal static Func<GRepData?> CoarseQuantityFactory(byte[] source, uint dataSize, bool nativeWallBody) => () =>
+    {
+        int previousDetailLevel = t_detailLevel;
+        try
+        {
+            t_detailLevel = CoarseDetailLevel;
+            return ParseCore(source, 0, dataSize, nativeWallBody, includeNonVisible: true);
+        }
+        finally { t_detailLevel = previousDetailLevel; }
+    };
+
     private static GRepData? ParseCore(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool includeNonVisible = false,
+        bool requireCompleteWalk = false, bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,
+        BodyMeasure bodyMeasure = BodyMeasure.None, bool includeDetailLevels = false, bool requireCylinderEdgeBounds = false,
         List<SheetImagePlacement>? sheetImages = null, Action<PlanFixtureGraphics>? collectPlanFixtures = null)
     {
         int payloadStart = blockStart + 14;
@@ -896,6 +1007,7 @@ internal static partial class GRepParserV2
                 }
                 catch (DecodeStop)
                 {
+                    if (requireCompleteWalk) return null;
                     if (dbg)
                     {
                         var failed = qi < c.Queue.Count ? c.Queue[qi] : default;
@@ -918,9 +1030,11 @@ internal static partial class GRepParserV2
                 }
             }
         }
-        catch (DecodeStop) { if (dbg) DiagnosticSink.WriteLine($"  V2 stop at pos={c.Pos}/{c.End} faces={c.FaceCount} edges={c.Edges.Count} queue={c.Queue.Count}"); }
-        catch (Exception ex) { if (dbg) DiagnosticSink.WriteLine($"  V2 exc {ex.GetType().Name}: {ex.Message} at pos={c.Pos} faces={c.FaceCount} edges={c.Edges.Count}"); }
+        catch (DecodeStop) { if (requireCompleteWalk) return null; if (dbg) DiagnosticSink.WriteLine($"  V2 stop at pos={c.Pos}/{c.End} faces={c.FaceCount} edges={c.Edges.Count} queue={c.Queue.Count}"); }
+        catch (Exception ex) { if (requireCompleteWalk) return null; if (dbg) DiagnosticSink.WriteLine($"  V2 exc {ex.GetType().Name}: {ex.Message} at pos={c.Pos} faces={c.FaceCount} edges={c.Edges.Count}"); }
         if (sheetImages != null && c.Pos != c.End) sheetImages.Clear();
+
+        if (requireCompleteWalk && c.Pos != c.End) return null;
 
         // Grammar-first harvest of a large unwalked tail: post-gap objects belong to queue entries
         // whose parents were never walked (never enqueued) - the queue can't reach them, but the
@@ -1027,44 +1141,113 @@ internal static partial class GRepParserV2
                 }
             }
         }
+        // BuildGeometry computes MeshEdgeBounds only when a directly decoded cylinder is present.
+        // The wall candidate must have these bounds on every face.
+        if (requireCylinderEdgeBounds && !c.DirectSurfaceByFace.Values.Any(surface => surface.Kind == SurfKind.Cylinder)
+            && !IsDecodeTracingEnabled())
+            return null;
         if (collectPlanFixtures != null && c.Pos == c.End && resyncs == 0
             && ReadPlanFixtureGraphics(c) is { } planGraphics)
             collectPlanFixtures(planGraphics);
-        var built = BuildGeometry(c);
-        if (built != null)
+        var built = BuildRepresentation(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
+        if (built != null && c.Pos == c.End)
         {
-            if (c.Pos == c.End)
-            {
-                built.ViewFacingLines = ReadViewFacingLines(c);
-                if (resyncs == 0) built.DoorPlanSymbols = ReadDoorPlanSymbols(c);
-            }
-            built.QueueClassCounts = c.Queue.GroupBy(item => item.Cls).ToDictionary(group => group.Key, group => group.Count());
-            built.HasDetailLevelAlternatives = c.SawDetailCondition;
-            built.RootBoundingBox = ValidBox(c.RootBoundingBox) ? c.RootBoundingBox : null;
+            built.ViewFacingLines = ReadViewFacingLines(c);
+            if (resyncs == 0) built.DoorPlanSymbols = ReadDoorPlanSymbols(c);
         }
         if (built != null && !includeNonVisible && t_detailLevel == 0
             && c.Queue.Any(node => (node.Cls == SolidClass || ShouldAttachSymbolGeometry(node.Cls))
                 && c.ObjectGInfo.TryGetValue(node.V, out var info) && IsHiddenInstanceVariant(info.Flags)))
         {
             // Retain only this block, not the decompressed partition; decode quantities only when a consumer needs them.
-            var source = d.AsSpan(blockStart, payloadEnd - blockStart).ToArray();
-            built.SetCoarseQuantityFactory(() =>
-            {
-                int previousDetailLevel = t_detailLevel;
-                try
-                {
-                    t_detailLevel = CoarseDetailLevel;
-                    return ParseCore(source, 0, dataSize, nativeWallBody, includeNonVisible: true);
-                }
-                finally { t_detailLevel = previousDetailLevel; }
-            });
+            built.SetCoarseQuantityFactory(
+                CoarseQuantityFactory(d.AsSpan(blockStart, payloadEnd - blockStart).ToArray(), dataSize, nativeWallBody));
         }
         if (MeshDiagPath != null) WriteMeshDiag(c, built, payloadEnd - blockStart);
+        if (includeDetailLevels && built is { HasDetailLevelAlternatives: true })
+        {
+            // Detail conditions filter the decoded graph during geometry building.
+            // Full diagnostics also report the field walk for each representation.
+            bool replayDiagnostics = c.Debug || MeshDiagPath != null
+                || Environment.GetEnvironmentVariable("RVTIO_TOPO") is { Length: > 0 };
+            try
+            {
+                var coarse = BuildAtLevel(CoarseDetailLevel);
+                if (!ReferenceEquals(built, coarse) && !IsSameDetailLevelGeometry(built, coarse)) built.Coarse = coarse;
+                var medium = BuildAtLevel(2);
+                if (!ReferenceEquals(built, medium) && !IsSameDetailLevelGeometry(built, medium)) built.Medium = medium;
+            }
+            finally { t_detailLevel = 0; }
+
+            GRepData BuildAtLevel(int level)
+            {
+                // A walk can first diverge only at a filter it already reached at Fine.
+                if (!replayDiagnostics && c.ModelFilters != null
+                    && c.ModelFilters.Values.All(filter => filter.Allows(FineDetailLevel) == filter.Allows(level)))
+                    return built!;
+                t_detailLevel = level;
+                c.SawDetailCondition = false;
+                if (!replayDiagnostics)
+                    foreach (var edge in c.Edges)
+                        if (edge.RawInterior is { } raw)
+                        {
+                            // Tessellation rewrites the working points and their cached samples.
+                            edge.Start = edge.RawStart;
+                            edge.EndP = edge.RawEndP;
+                            edge.Interior = raw;
+                            edge.AuthoredStart = edge.AuthoredEndP = null;
+                            edge.AuthoredInterior = null;
+                            edge.SharedBoundaryPoints = null;
+                            edge.FreeformShared = false;
+                        }
+                return (replayDiagnostics ? ParseCore(d, blockStart, dataSize, nativeWallBody) : BuildRepresentation(c))
+                    ?? new GRepData();
+            }
+        }
         return built;
     }
 
+    private static GRepData? BuildRepresentation(Cur c, bool requireCompleteWalk = false,
+        bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,
+        BodyMeasure bodyMeasure = BodyMeasure.None)
+    {
+        var built = BuildGeometry(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
+        if (built == null) return null;
+        int faces = 0, edges = 0, solids = 0;
+        var counts = KeepStoredClassCounts ? new Dictionary<ushort, int>() : null;
+        foreach (var (cls, _) in c.Queue)
+        {
+            switch (cls)
+            {
+                case GFaceClass: faces++; break;
+                case EdgeClass: edges++; break;
+                case SolidClass: solids++; break;
+            }
+            if (counts != null) counts[cls] = counts.GetValueOrDefault(cls) + 1;
+        }
+        built.QueueSummary = (faces, edges, solids);
+        built.QueueClassCounts = counts;
+        if (faces == 0)
+        {
+            if (measureLighting) built.LightingBodyMeasures = (0, 0, 0);
+            if (bodyMeasure != BodyMeasure.None) built.SourceBodyMeasures = (0, 0, 0);
+        }
+        built.HasDetailLevelAlternatives = c.SawDetailCondition;
+        built.RootBoundingBox = ValidBox(c.RootBoundingBox) ? c.RootBoundingBox : null;
+        return built;
+    }
+
+    /// <summary>Keep per-class object counts for the IFC type key diagnostics.</summary>
+    private static readonly bool KeepStoredClassCounts = Environment.GetEnvironmentVariable("RVTIO_TYPEKEY_DIAG") is { Length: > 0 };
+
     private static readonly string? MeshDiagPath =
         Environment.GetEnvironmentVariable("RVTIO_MESH_DIAG") is { Length: > 0 } meshDiag ? meshDiag : null;
+
+    internal static bool IsDecodeTracingEnabled() => MeshDiagPath != null
+        || Environment.GetEnvironmentVariable("RVTIO_GREPV2_DBG") == "1"
+        || Environment.GetEnvironmentVariable("RVTIO_GREPV2_DBG_ID") is { Length: > 0 }
+        || Environment.GetEnvironmentVariable("RVTIO_TOPO") is { Length: > 0 }
+        || Environment.GetEnvironmentVariable("RVTIO_GREP_SLOW") is { Length: > 0 };
     private static readonly object MeshDiagLock = new();
     private static readonly HashSet<string> MeshDiagSeen = new();
     private static readonly HashSet<ushort> FacetedTopologyClasses = MeshDiagPath == null ? []
@@ -1345,6 +1528,11 @@ internal static partial class GRepParserV2
 
     private static void WalkQueueItem(Cur c, int qi)
     {
+        if (!TryWalkQueueItem(c, qi)) throw Stop;
+    }
+
+    private static bool TryWalkQueueItem(Cur c, int qi)
+    {
                 var (cls, v) = c.Queue[qi];
                 c.CurrentQueueIndex = qi;
                 c.CurrentObjectHandle = v;
@@ -1354,14 +1542,17 @@ internal static partial class GRepParserV2
                 if (cls == 2197 && c.SheetImages != null && c.QueueLinks[qi] is (int parent, "m_imageInfo")
                     && parent >= 0 && c.Queue[parent].Cls == 2022)
                     ReadSheetImage(c);
-                // Blob-headed items: refresh the class's tag base (tag = base + ordinal).
-                if (qf.Count > 0 && qf[0].Name == "m_GInfo" && c.CanRead(16))
+                if (c.ProbeUndo is null or { TrackTagBase: true })
                 {
-                    int tag0 = BitConverter.ToInt32(c.D, c.Pos);
-                    if (tag0 >= 0 && tag0 < 0x100000)
-                        c.TagBase[cls] = tag0 - c.ClassWalked.GetValueOrDefault(cls);
+                    // Blob-headed items: refresh the class's tag base (tag = base + ordinal).
+                    if (qf.Count > 0 && qf[0].Name == "m_GInfo" && c.CanRead(16))
+                    {
+                        int tag0 = BitConverter.ToInt32(c.D, c.Pos);
+                        if (tag0 >= 0 && tag0 < 0x100000)
+                            c.TagBase[cls] = tag0 - c.ClassWalked.GetValueOrDefault(cls);
+                    }
+                    SetProbeValue(c.ClassWalked, cls, c.ClassWalked.GetValueOrDefault(cls) + 1, c.ProbeUndo?.ClassWalked);
                 }
-                c.ClassWalked[cls] = c.ClassWalked.GetValueOrDefault(cls) + 1;
                 if (MeshDiagPath != null && FacetedTopologyClasses.Contains(cls))
                     c.FtWalked[cls] = c.FtWalked.GetValueOrDefault(cls) + 1;
                 if (cls == 1589) // Face -> walk schema, record handle + surface class
@@ -1373,7 +1564,7 @@ internal static partial class GRepParserV2
                             c.FaceRenderStyle[(uint)v] = BitConverter.ToInt32(c.D, c.Pos);
                         if (sf.Name == "m_faceFlags_v9" && sf.Type == 5 && c.CanRead(4))
                             c.FaceFlagsV9[(uint)v] = BitConverter.ToUInt32(c.D, c.Pos);
-                        ReadField(c, sf, 1);
+                        if (!TryReadField(c, sf, 1)) return false;
                     }
                     c.FaceCount++;
                     c.FaceOrder.Add((uint)v);
@@ -1383,16 +1574,18 @@ internal static partial class GRepParserV2
                         if (c.Queue[k].Cls is 522 or 983 or 763 or 3489 or 3881 or 2158 or 3576 or 2602 or 3954)
                         {
                             surf = c.Queue[k].Cls;
-                            c.SurfaceOwnerByQueueIndex[k] = (uint)v;
-                            c.SurfaceOwnerByHandle[(uint)c.Queue[k].V] = (uint)v;
+                            SetProbeValue(c.SurfaceOwnerByQueueIndex, k, (uint)v, c.ProbeUndo?.SurfaceOwnerByQueueIndex);
+                            SetProbeValue(c.SurfaceOwnerByHandle, (uint)c.Queue[k].V, (uint)v, c.ProbeUndo?.SurfaceOwnerByHandle);
                             break;
                         }
                     c.SurfClasses.Add(surf);
                 }
                 else if (cls == 1243) // Edge -> capture endpoints via schema walk
                 {
+                    if (EdgeHasFixedLayout.Value && TryReadCompleteEdge(c, (uint)v, qi)) return true;
                     c.CapEdge = new EdgeRec { Handle = (uint)v, QueueIndex = qi };
-                    foreach (var sf in qf) ReadField(c, sf, 1);
+                    foreach (var sf in qf)
+                        if (!TryReadField(c, sf, 1)) return false;
                     if (c.CapEdge.HasEndpoints) c.Edges.Add(c.CapEdge);
                     c.CapEdge = null;
                     c.LastEdgeEnd = c.Pos; // surfaces are laid out after the edges
@@ -1565,7 +1758,7 @@ internal static partial class GRepParserV2
                 {
                     // Treating those 32-byte records as four-byte handles leaves the cursor in the
                     // middle of the spline.
-                    ReadField(c, qf[0], 1); // GNode.m_GInfo
+                    if (!TryReadField(c, qf[0], 1)) return false; // GNode.m_GInfo
                     if (!TryDecodeNurbSplinePayload(c.D, c.Pos, c.End,
                             out var curve, out int consumed))
                         throw Stop;
@@ -1613,7 +1806,7 @@ internal static partial class GRepParserV2
                         HermiteNodes = new List<HermiteNode>(),
                     };
                     uint count = BitConverter.ToUInt32(c.D, c.Pos + 33);
-                    if (count == 0xFFFFFFFF) { c.Take(37); return; }
+                    if (count == 0xFFFFFFFF) { c.Take(37); return true; }
                     if (count > 1_000_000 || !c.CanRead(37 + 56 * (int)count)) throw Stop;
                     int nodePos = c.Pos + 37;
                     bool valid = true;
@@ -1754,8 +1947,63 @@ internal static partial class GRepParserV2
                 }
                 else
                 {
-                    foreach (var sf in qf) ReadField(c, sf, 1);
+                    foreach (var sf in qf)
+                        if (!TryReadField(c, sf, 1)) return false;
                 }
+        return true;
+    }
+
+    private static readonly Lazy<bool> EdgeHasFixedLayout = new(() => TfBlockDeserializer.SerializationFields(EdgeClass) is
+        [{ Declaring: 1246, Name: "m_GInfo", Type: 14, Mods: 0 },
+         { Declaring: 1244, Name: "m_pFace", Type: 14, Mods: 19, Cnt: 2 },
+         { Declaring: 1244, Name: "m_next", Type: 14, Mods: 19, Cnt: 2 },
+         { Declaring: 1244, Name: "m_prev", Type: 14, Mods: 19, Cnt: 2 },
+         { Declaring: 1244, Name: "m_interiorEdgePnts", Type: 14, Mods: 80 },
+         { Declaring: 1244, Name: "m_firstAndLastEdgePnts", Type: 14, Mods: 16, Cnt: 2, Ref: 1248 },
+         { Declaring: 1244, Name: "m_flags", Type: 2, Mods: 0 }]);
+
+    // GNode.m_GInfo, the three handle pairs, the counted UV samples, two endpoints and flags.
+    // Fall back before consuming anything on a short or invalid item: the recovery walk
+    // uses the exact position and partial state at which the field reader stops.
+    private static bool TryReadCompleteEdge(Cur c, uint handle, int queueIndex)
+    {
+        const int prefix = 44, sampleSize = 32, tail = 2 * sampleSize + 1;
+        int start = c.Pos;
+        if (c.End - start < prefix + tail) return false;
+        var bytes = c.D.AsSpan(start, c.End - start);
+        int category = BitConverter.ToInt32(bytes[8..]);
+        if (category < -3_000_000) return false;
+        uint count = BitConverter.ToUInt32(bytes[40..]);
+        if (count == uint.MaxValue) count = 0;
+        if (count > 100_000 || count > (bytes.Length - prefix - tail) / sampleSize) return false;
+        int endPoints = prefix + (int)count * sampleSize;
+        if (handle != 0)
+            c.ObjectGInfo[(int)handle] = (BitConverter.ToInt32(bytes), BitConverter.ToInt32(bytes[4..]),
+                category, BitConverter.ToUInt32(bytes[12..]));
+        // Dry runs discard the entire edge; its fields do not enqueue any children.
+        if (c.ProbeUndo == null)
+        {
+            var edge = new EdgeRec
+            {
+                Handle = handle, QueueIndex = queueIndex, HasEndpoints = true,
+                FaceA = BitConverter.ToUInt32(bytes[16..]), FaceB = BitConverter.ToUInt32(bytes[20..]),
+                NextA = BitConverter.ToUInt32(bytes[24..]), NextB = BitConverter.ToUInt32(bytes[28..]),
+                PrevA = BitConverter.ToUInt32(bytes[32..]), PrevB = BitConverter.ToUInt32(bytes[36..]),
+                Start = System.Runtime.InteropServices.MemoryMarshal.Read<EdgeUV>(bytes[endPoints..]),
+                EndP = System.Runtime.InteropServices.MemoryMarshal.Read<EdgeUV>(bytes[(endPoints + sampleSize)..]),
+                Flags = bytes[endPoints + 2 * sampleSize],
+            };
+            if (count > 0)
+            {
+                System.Runtime.InteropServices.CollectionsMarshal.SetCount(edge.Interior, (int)count);
+                System.Runtime.InteropServices.MemoryMarshal.Cast<byte, EdgeUV>(bytes[prefix..endPoints])
+                    .CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(edge.Interior));
+            }
+            c.Edges.Add(edge);
+        }
+        c.LastEdgeEnd = c.Pos = start + endPoints + tail;
+        c.CapEdge = null;
+        return true;
     }
 
     /// <summary>
@@ -2245,7 +2493,53 @@ internal static partial class GRepParserV2
         if (surface.Kind == SurfKind.Unknown) return;
         if (c.SurfaceOwnerByQueueIndex.TryGetValue(queueIndex, out uint faceHandle)
             || c.SurfaceOwnerByHandle.TryGetValue(surfaceHandle, out faceHandle))
-            c.DirectSurfaceByFace[faceHandle] = surface;
+            SetProbeValue(c.DirectSurfaceByFace, faceHandle, surface, c.ProbeUndo?.DirectSurfaceByFace);
+    }
+
+    internal sealed class ResyncUndo
+    {
+        public bool TrackTagBase;
+        public readonly List<(ushort Key, int Previous, bool Existed)> ClassWalked = [];
+        public readonly List<(uint Key, uint Previous, bool Existed)> SurfaceOwnerByHandle = [];
+        public readonly List<(int Key, uint Previous, bool Existed)> SurfaceOwnerByQueueIndex = [];
+        public readonly List<(uint Key, SurfaceRec Previous, bool Existed)> DirectSurfaceByFace = [];
+        public readonly List<(uint Key, bool Previous, bool Existed)> FaceHasFirstLoop = [];
+        public readonly List<int> LastLoops = [];
+
+        public void Restore(Cur c)
+        {
+            RestoreProbeValues(c.ClassWalked, ClassWalked);
+            RestoreProbeValues(c.SurfaceOwnerByHandle, SurfaceOwnerByHandle);
+            RestoreProbeValues(c.SurfaceOwnerByQueueIndex, SurfaceOwnerByQueueIndex);
+            RestoreProbeValues(c.DirectSurfaceByFace, DirectSurfaceByFace);
+            RestoreProbeValues(c.FaceHasFirstLoop, FaceHasFirstLoop);
+            for (int i = LastLoops.Count - 1; i >= 0; i--)
+                c.LastLoops.Remove(LastLoops[i]);
+            LastLoops.Clear();
+        }
+    }
+
+    private static void SetProbeValue<TKey, TValue>(Dictionary<TKey, TValue> map, TKey key, TValue value,
+        List<(TKey Key, TValue Previous, bool Existed)>? writes) where TKey : notnull
+    {
+        if (writes != null)
+        {
+            bool existed = map.TryGetValue(key, out var previous);
+            writes.Add((key, previous!, existed));
+        }
+        map[key] = value;
+    }
+
+    private static void RestoreProbeValues<TKey, TValue>(Dictionary<TKey, TValue> map,
+        List<(TKey Key, TValue Previous, bool Existed)> writes) where TKey : notnull
+    {
+        for (int i = writes.Count - 1; i >= 0; i--)
+        {
+            var (key, previous, existed) = writes[i];
+            if (existed) map[key] = previous;
+            else map.Remove(key);
+        }
+        writes.Clear();
     }
 
     /// <summary>
@@ -2261,48 +2555,52 @@ internal static partial class GRepParserV2
             if (!byClass.TryGetValue(c.Queue[i].Cls, out var l)) byClass[c.Queue[i].Cls] = l = new();
             l.Add(i);
         }
+        ResyncUndo? undo = null;
 
-        bool DryRun(int off, int qj)
+        bool DryRun(int off, int qj, bool preserveTagJumpMap = false)
         {
             var snap = (Pos: c.Pos, Q: c.Queue.Count, FO: c.FaceOrder.Count, SC: c.SurfClasses.Count,
                 E: c.Edges.Count, PM: c.PolyMeshes.Count, WS: c.WalkedSurfaces.Count, FC: c.FaceCount,
-                Sym: c.SymbolId, Trf: c.InstTrf, LE: c.LastEdgeEnd,
-                Ins: new List<InstanceRec>(c.Instances),
-                CW: new Dictionary<ushort, int>(c.ClassWalked), TB: new Dictionary<ushort, int>(c.TagBase),
-                SO: new Dictionary<uint, uint>(c.SurfaceOwnerByHandle),
-                SQ: new Dictionary<int, uint>(c.SurfaceOwnerByQueueIndex),
-                DS: new Dictionary<uint, SurfaceRec>(c.DirectSurfaceByFace),
-                FL: new Dictionary<uint, bool>(c.FaceHasFirstLoop), LL: new HashSet<int>(c.LastLoops));
+                Sym: c.SymbolId, Trf: c.InstTrf, LE: c.LastEdgeEnd, Ins: c.Instances.Count);
+            // Preserve the active tag-jump enumerator. The remaining probes only validate the payload.
+            var savedTagBase = preserveTagJumpMap ? new Dictionary<ushort, int>(c.TagBase) : null;
+            c.ProbeUndo = undo ??= new ResyncUndo();
+            undo.TrackTagBase = preserveTagJumpMap;
             c.Pos = off;
             bool ok = true;
             int want = Math.Min(10, c.Queue.Count - qj);
-            try { for (int k = 0; k < want; k++) WalkQueueItem(c, qj + k); }
+            try
+            {
+                for (int k = 0; k < want; k++)
+                    if (!TryWalkQueueItem(c, qj + k)) { ok = false; break; }
+            }
             catch (DecodeStop) { ok = false; }
+            finally { c.ProbeUndo = null; }
             // Roll the dry run back - the caller's loop re-walks for real.
             c.Pos = snap.Pos;
+            // Only existing queue entries were visited. Their new children are the appended suffix.
+            for (int i = c.QueueLinks.Count - 1; i >= snap.Q; i--)
+            {
+                var (parent, field) = c.QueueLinks[i];
+                if (parent >= 0 && (c.Debug || field == "m_oConditions"))
+                {
+                    var children = c.QueueChildren[parent];
+                    children.RemoveAt(children.Count - 1);
+                }
+            }
             c.Queue.RemoveRange(snap.Q, c.Queue.Count - snap.Q);
             if (c.QueueLinks.Count > snap.Q)
                 c.QueueLinks.RemoveRange(snap.Q, c.QueueLinks.Count - snap.Q);
-            foreach (int key in c.QueueChildren.Keys.Where(key => key >= snap.Q).ToArray())
-                c.QueueChildren.Remove(key);
-            foreach (var children in c.QueueChildren.Values)
-                children.RemoveAll(child => child >= snap.Q);
-            foreach (int key in c.QueueInts.Keys.Where(key => key >= snap.Q).ToArray()) c.QueueInts.Remove(key);
-            foreach (int key in c.QueueDoubles.Keys.Where(key => key >= snap.Q).ToArray()) c.QueueDoubles.Remove(key);
-            foreach (int key in c.QueueBytes.Keys.Where(key => key >= snap.Q).ToArray()) c.QueueBytes.Remove(key);
             c.FaceOrder.RemoveRange(snap.FO, c.FaceOrder.Count - snap.FO);
             c.SurfClasses.RemoveRange(snap.SC, c.SurfClasses.Count - snap.SC);
             c.Edges.RemoveRange(snap.E, c.Edges.Count - snap.E);
             c.PolyMeshes.RemoveRange(snap.PM, c.PolyMeshes.Count - snap.PM);
             c.WalkedSurfaces.RemoveRange(snap.WS, c.WalkedSurfaces.Count - snap.WS);
             c.FaceCount = snap.FC; c.SymbolId = snap.Sym; c.InstTrf = snap.Trf;
-            c.Instances = snap.Ins;
+            c.Instances.RemoveRange(snap.Ins, c.Instances.Count - snap.Ins);
             c.LastEdgeEnd = snap.LE; c.CapEdge = null;
-            c.ClassWalked = snap.CW; c.TagBase = snap.TB;
-            c.SurfaceOwnerByHandle = snap.SO; c.DirectSurfaceByFace = snap.DS;
-            c.SurfaceOwnerByQueueIndex = snap.SQ;
-            c.FaceHasFirstLoop = snap.FL; c.LastLoops = snap.LL;
-            foreach (int key in c.SpaceEdgeLoops.Keys.Where(key => key >= snap.Q).ToArray()) c.SpaceEdgeLoops.Remove(key);
+            if (savedTagBase != null) c.TagBase = savedTagBase;
+            undo.Restore(c);
             return ok && want >= 6;
         }
 
@@ -2310,6 +2608,13 @@ internal static partial class GRepParserV2
         int anchorCap = Math.Max(160, (c.BlockEnd - c.BlockStart) / 1024);
         for (int off = c.Pos + 1; off + 16 <= c.BlockEnd && anchorsTried < anchorCap; off++)
         {
+            // Every accepted anchor flag ends in 04, at the first flag byte on disk.
+            if (BitConverter.IsLittleEndian)
+            {
+                int skip = c.D.AsSpan(off + 12, c.BlockEnd - off - 15).IndexOf((byte)0x04);
+                if (skip < 0) break;
+                off += skip;
+            }
             // GInfoBlob anchor: [tag][ctrl=0][gstyle][known flags].
             if (BitConverter.ToInt32(c.D, off + 4) != 0) continue;
             uint fl = BitConverter.ToUInt32(c.D, off + 12);
@@ -2322,7 +2627,9 @@ internal static partial class GRepParserV2
 
             // Tag-jump first: the anchor's tag maps to a queue ordinal per class.
             if (tag >= 0)
-                foreach (var (cls, baseT) in c.TagBase)
+            {
+                var tagJumpMap = c.TagBase;
+                foreach (var (cls, baseT) in tagJumpMap)
                 {
                     if (!byClass.TryGetValue(cls, out var lst)) continue;
                     int ord = tag - baseT;
@@ -2331,10 +2638,12 @@ internal static partial class GRepParserV2
                     if (ord >= 0 && ord < lst.Count)
                     {
                         int qj = lst[ord];
-                        if (qj > qi && qj < c.Queue.Count && DryRun(off, qj))
+                        if (qj > qi && qj < c.Queue.Count
+                            && DryRun(off, qj, ReferenceEquals(tagJumpMap, c.TagBase)))
                         { c.Pos = off; qi = qj - 1; return true; }
                     }
                 }
+            }
 
             // Fallback: window scan over the next pending items - near anchors only (distant
             // windows produced wrong relocks; distant recovery is tag-jump's job).
@@ -2351,6 +2660,13 @@ internal static partial class GRepParserV2
 
     private static void ReadField(Cur c, TfBlockDeserializer.TfField f, int depth)
     {
+        if (!TryReadField(c, f, depth)) throw Stop;
+    }
+
+    // Recovery tests many candidate offsets. Report the common category and count
+    // mismatches at the consumed position so DryRun can roll back without unwinding.
+    private static bool TryReadField(Cur c, TfBlockDeserializer.TfField f, int depth)
+    {
         if (depth > 48) throw Stop;
 
         if (f.Name == "m_GInfo")
@@ -2361,10 +2677,10 @@ internal static partial class GRepParserV2
             int control = c.U32();
             int categoryId = c.U32();
             uint flags = (uint)c.U32();
-            if (categoryId < -3_000_000) throw Stop;
+            if (categoryId < -3_000_000) return false;
             if (c.CurrentObjectHandle != 0)
                 c.ObjectGInfo[c.CurrentObjectHandle] = (tag, control, categoryId, flags);
-            return;
+            return true;
         }
 
         // GRep.m_bBox / m_tightbBox are two inline XYZ points. Capture them only on the root
@@ -2381,22 +2697,22 @@ internal static partial class GRepParserV2
                 if (f.Name == "m_tightbBox") c.RootTightBoundingBox = box;
                 else c.RootBoundingBox = box;
             }
-            return;
+            return true;
         }
 
         // Surface(523).m_Envelope has NO ref in the schema but is serialized INLINE as Envelope = 2
         // uv corners x 16 bytes = 32.
-        if (f.Name == "m_Envelope" && f.Declaring == 523) { c.Take(32); return; }
+        if (f.Name == "m_Envelope" && f.Declaring == 523) { c.Take(32); return true; }
 
         // FamilyDB serializes these POD entries as int[2], as in the exact Tf reader.
         if (c.RootClass == 1829 && f is { Declaring: 1829, Name: "m_dummyHostInsertionFaceTags",
                 Type: 13, Mods: 80, Ref: null, Cnt: null })
         {
             uint count = (uint)c.U32();
-            if (count == uint.MaxValue) return;
+            if (count == uint.MaxValue) return true;
             if (count > 1_000_000 || count > (c.End - c.Pos) / 8) throw Stop;
             c.Take((int)count * 8);
-            return;
+            return true;
         }
         if (c.RootClass == 1829 && f is { Declaring: 1763, Name: "second", Type: 14, Mods: 0, Ref: 1763 })
         {
@@ -2408,59 +2724,59 @@ internal static partial class GRepParserV2
 
         // FamilySymbol's embedded complex-cut BRep reaches the geometry walker through
         // FamSymHandleMgr.
-        if (f.Declaring == 140 && f.Name == "m_foreignElemIdRef") { c.Take(4); return; }
+        if (f.Declaring == 140 && f.Name == "m_foreignElemIdRef") { c.Take(4); return true; }
         if (f.Declaring == 1729 && f.Name == "m_handleMap")
         {
             uint count = (uint)c.U32();
-            if (count == 0xFFFFFFFF) return;
+            if (count == 0xFFFFFFFF) return true;
             if (count > 100_000) throw Stop;
             var fields = TfBlockDeserializer.SerializationFields(1730) ?? throw Stop;
             for (uint index = 0; index < count; index++)
                 foreach (var field in fields) ReadField(c, field, depth + 1);
-            return;
+            return true;
         }
         if (f.Declaring == 1730 && f.Name == "second")
         {
             var fields = TfBlockDeserializer.SerializationFields(1727) ?? throw Stop;
             foreach (var field in fields) ReadField(c, field, depth + 1);
-            return;
+            return true;
         }
-        if (f.Declaring == 1758 && f.Name == "m_flags") { c.Take(3); return; }
-        if (f.Declaring == 322 && f.Name == "second") { c.Take(4); return; }
+        if (f.Declaring == 1758 && f.Name == "m_flags") { c.Take(3); return true; }
+        if (f.Declaring == 322 && f.Name == "second") { c.Take(4); return true; }
         if (f.Declaring == 714 && f.Name == "m_params")
         {
             ReadInlineContainer(c, 715, depth);
-            return;
+            return true;
         }
         if (f.Declaring == 714 && f.Name == "m_geomRefHandles")
         {
             ReadInlineStruct(c, 716, depth);
-            return;
+            return true;
         }
         if (f.Declaring == 716 && f.Name == "m_offsetGeomMap")
         {
             ReadInlineContainer(c, 717, depth);
-            return;
+            return true;
         }
         if (f.Declaring == 496 && f.Name == "m_PatternPositionMap")
         {
             ReadInlineContainer(c, 497, depth);
-            return;
+            return true;
         }
         if (f.Declaring == 496 && f.Name == "m_substituteFaceMap")
         {
             ReadInlineContainer(c, 498, depth);
-            return;
+            return true;
         }
         if (f.Declaring == 497 && f.Name == "second")
         {
             ReadInlineStruct(c, 78, depth);
-            return;
+            return true;
         }
         if (f.Declaring == 498 && f.Name == "second")
         {
             ReadInlineStruct(c, 91, depth);
-            return;
+            return true;
         }
 
         // GHermiteSpline stores its nodes inline. One node is a 3D point, a 3D tangent and a curve
@@ -2469,10 +2785,10 @@ internal static partial class GRepParserV2
         if (f.Declaring == 2020 && f.Name == "m_NodeArray")
         {
             uint n = (uint)c.U32();
-            if (n == 0xFFFFFFFF) return;
-            if (n > 1_000_000) throw Stop;
+            if (n == 0xFFFFFFFF) return true;
+            if (n > 1_000_000) return false;
             c.Take(56 * (int)n);
-            return;
+            return true;
         }
 
         // GeomGenerator history entries have class-declared fixed widths: FaceHistEntry=16,
@@ -2481,7 +2797,7 @@ internal static partial class GRepParserV2
             or "m_edgeHistTable" or "m_edgeHistTableReverse")
         {
             uint n = (uint)c.U32();
-            if (n == 0xFFFFFFFF) return;
+            if (n == 0xFFFFFFFF) return true;
             if (n > 100000) throw Stop;
             int recordSize = f.Name switch
             {
@@ -2490,7 +2806,7 @@ internal static partial class GRepParserV2
                 _ => 20,
             };
             c.Take(recordSize * (int)n);
-            return;
+            return true;
         }
         // Exact spatial fallback also needs the sentinel's own face/first/last/open contract, not
         // only the back-references found on adjacent Edge objects.
@@ -2508,32 +2824,39 @@ internal static partial class GRepParserV2
                     if (!c.CanRead(1)) throw Stop;
                     loop.Open = c.D[c.Pos++]; break;
             }
-            return;
+            return true;
         }
         // Edge back-references to its two adjacent faces (2xu32 fixed array).
         if (f.Name == "m_pFace" && c.CapEdge != null)
         {
             uint a = (uint)c.U32(), b = (uint)c.U32();
             c.CapEdge.FaceA = a; c.CapEdge.FaceB = b;
-            return;
+            return true;
         }
         if (f.Name == "m_next" && c.CapEdge != null)
         {
             c.CapEdge.NextA = (uint)c.U32();
             c.CapEdge.NextB = (uint)c.U32();
-            return;
+            return true;
         }
         if (f.Name == "m_prev" && c.CapEdge != null)
         {
             c.CapEdge.PrevA = (uint)c.U32();
             c.CapEdge.PrevB = (uint)c.U32();
-            return;
+            return true;
         }
         if (f.Name == "m_interiorEdgePnts")
         {
             uint n = (uint)c.U32();
-            if (n == 0xFFFFFFFF) return;
+            if (n == 0xFFFFFFFF) return true;
             if (n > 100000) throw Stop;
+            // A probe rolls its edge back. UV samples have fixed width and no value-dependent validation.
+            if (c.ProbeUndo != null)
+            {
+                if (32L * n > c.End - c.Pos) throw Stop;
+                c.Pos += (int)n * 32;
+                return true;
+            }
             // Each EdgePnt contains the UV coordinates in both adjacent faces. Every sample is part
             // of the serialized trim polyline; dropping them collapses a closed circular edge to a
             // zero-length chord.
@@ -2542,39 +2865,40 @@ internal static partial class GRepParserV2
                 var point = ReadUV(c);
                 c.CapEdge?.Interior.Add(point);
             }
-            return;
+            return true;
         }
         if (f.Name == "m_firstAndLastEdgePnts")
         {
             var s = ReadUV(c);
             var e = ReadUV(c);
             if (c.CapEdge != null) { c.CapEdge.Start = s; c.CapEdge.EndP = e; c.CapEdge.HasEndpoints = true; }
-            return;
+            return true;
         }
         if (f.Name == "m_flags" && c.CapEdge != null)
         {
             if (!c.CanRead(1)) throw Stop;
             c.CapEdge.Flags = c.D[c.Pos++];
-            return;
+            return true;
         }
 
         int hi = f.Mods >> 4;
-        if (hi == 6) { ReadString(c); return; }
+        if (hi == 6) { ReadString(c); return true; }
         if (hi == 1)
         {
             int n = f.Cnt ?? 0;
             for (int i = 0; i < n; i++) ReadScalar(c, f, depth);
-            return;
+            return true;
         }
         if (hi == 5)
         {
             uint n = (uint)c.U32();
-            if (n == 0xFFFFFFFF) return;
-            if (n > 1_000_000) throw Stop;
+            if (n == 0xFFFFFFFF) return true;
+            if (n > 1_000_000) return false;
             for (uint i = 0; i < n; i++) ReadScalar(c, f, depth);
-            return;
+            return true;
         }
         ReadScalar(c, f, depth);
+        return true;
     }
 
     private static void ReadInlineContainer(Cur c, int classId, int depth)
@@ -2695,9 +3019,12 @@ internal static partial class GRepParserV2
     {
         int v = c.U32();
         if (field == "m_pFirstLoop" && c.CurrentObjectClass == 1589)
-            c.FaceHasFirstLoop[(uint)c.CurrentObjectHandle] = v != 0;
+            SetProbeValue(c.FaceHasFirstLoop, (uint)c.CurrentObjectHandle, v != 0, c.ProbeUndo?.FaceHasFirstLoop);
         else if (field == "m_nextLoop" && v == 0 && c.CurrentObjectClass is 1254 or 1257 && c.CurrentQueueIndex >= 0)
-            c.LastLoops.Add(c.CurrentQueueIndex);
+        {
+            if (c.LastLoops.Add(c.CurrentQueueIndex))
+                c.ProbeUndo?.LastLoops.Add(c.CurrentQueueIndex);
+        }
         if (v == 0) return;
         if (!c.CanRead(2)) throw Stop;
         ushort cls = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
@@ -2772,14 +3099,15 @@ internal static partial class GRepParserV2
         && box[0] <= box[3] && box[1] <= box[4] && box[2] <= box[5];
 
 
-    private static GRepData? BuildGeometry(Cur c)
+    private static GRepData? BuildGeometry(Cur c, bool requireCompleteWalk = false, bool measureSourceNodes = false, bool measureLighting = false,
+        bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None)
     {
         t_coarseTessellation = false;
         int enclosingUntriangulated = t_untriangulatedFaces;
         t_untriangulatedFaces = 0;
         try
         {
-            var geometry = BuildGeometryCore(c);
+            var geometry = BuildGeometryCore(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
             if (geometry != null) geometry.UntriangulatedFaces = t_untriangulatedFaces;
             return geometry;
         }
@@ -2790,7 +3118,8 @@ internal static partial class GRepParserV2
         }
     }
 
-    private static GRepData? BuildGeometryCore(Cur c)
+    private static GRepData? BuildGeometryCore(Cur c, bool requireCompleteWalk, bool measureSourceNodes, bool measureLighting, bool measureFills,
+        BodyMeasure bodyMeasure)
     {
         if (c.Edges.Count == 0 || (c.FaceOrder.Count == 0 && c.HarvestSurf.Count == 0))
             return PolyMeshGeometry(c) ?? (c.Instances.Count > 0 ? InstanceGeometry(c) : null);
@@ -2852,18 +3181,32 @@ internal static partial class GRepParserV2
             }
         }
 
-        foreach (var rawEdge in c.Edges) { rawEdge.RawStart = rawEdge.Start; rawEdge.RawEndP = rawEdge.EndP; rawEdge.RawInterior = rawEdge.Interior.ToList(); }
+        foreach (var rawEdge in c.Edges) { rawEdge.RawStart = rawEdge.Start; rawEdge.RawEndP = rawEdge.EndP; rawEdge.RawInterior = rawEdge.Interior; }
         // Per face handle: collect its edge UV segments (in that face's own surface frame).
         var byFace = new Dictionary<uint, List<(double U1, double V1, double U2, double V2)>>();
         var cylinderLoopEdges = new Dictionary<uint, HashSet<uint>>();
+        var curvedLoopEdges = new Dictionary<uint, HashSet<uint>>();
         var sourceEdgesByHandle = EdgesByHandle(c);
-        foreach (var (face, indices) in CompleteFaceLoops(c))
-            if (c.NativeWallBody && c.DirectSurfaceByFace.TryGetValue(face, out var sourceSurface) && sourceSurface.Kind == SurfKind.Cylinder
-                && TryGetFaceLoopEdges(c, face, indices, sourceEdgesByHandle) is { } sourceLoopEdges)
-                cylinderLoopEdges[face] = sourceLoopEdges.Select(edge => edge.Handle).ToHashSet();
+        var completeLoops = CompleteFaceLoops(c);
+        // A cut leaves the edges of the former surface in the block, linked into no loop. They can repeat a whole side, which loses the
+        // face in tessellation; the body then counts as incomplete and gets a second copy from its type.
+        foreach (var (face, indices) in completeLoops)
+        {
+            if (!handleToSurf.TryGetValue(face, out var sourceSurface)) continue;
+            if ((sourceSurface.Kind != SurfKind.Plane && !c.ExactPlanarSpaceBoundary
+                    || c.NativeWallBody && sourceSurface.Kind == SurfKind.Cylinder)
+                && TryGetFaceLoopEdges(c, face, indices, sourceEdgesByHandle) is { Count: > 0 } sourceLoopEdges)
+            {
+                var loopEdgeHandles = sourceLoopEdges.Select(edge => edge.Handle).ToHashSet();
+                curvedLoopEdges[face] = loopEdgeHandles;
+                if (c.NativeWallBody && c.DirectSurfaceByFace.TryGetValue(face, out var directSurface)
+                    && directSurface.Kind == SurfKind.Cylinder)
+                    cylinderLoopEdges[face] = loopEdgeHandles;
+            }
+        }
         var sharedCylinderEdges = cylinderLoopEdges.Values.SelectMany(handles => handles).ToHashSet();
         var meshEdgeBounds = c.DirectSurfaceByFace.Values.Any(surface => surface.Kind == SurfKind.Cylinder)
-            ? ReadFaceEdgeBounds(c) : new Dictionary<uint, double[]>();
+            ? ReadFaceEdgeBounds(c, completeLoops, sourceEdgesByHandle) : new Dictionary<uint, double[]>();
         var meshArcsByFace = new Dictionary<uint, List<Arc>>();
         var arcEdges = new HashSet<uint>();
         void SampleCircularEdge(EdgeRec edge, SurfaceRec firstSurface, SurfaceRec secondSurface, bool resample)
@@ -2906,27 +3249,32 @@ internal static partial class GRepParserV2
                 }
             }
         }
-        void CollectFaceSegments(bool captureWorld = false)
+        void CollectFaceSegments(bool captureWorld = false, HashSet<uint>? changedFaces = null)
         {
             foreach (var e in c.Edges)
             {
-                var points = new List<EdgeUV>(e.Interior.Count + 2) { e.Start };
-                points.AddRange(e.Interior);
-                points.Add(e.EndP);
-                for (int i = 0; i + 1 < points.Count; i++)
+                bool firstFace = (changedFaces == null || changedFaces.Contains(e.FaceA))
+                    && (!curvedLoopEdges.TryGetValue(e.FaceA, out var firstLoopEdges) || firstLoopEdges.Contains(e.Handle));
+                bool secondFace = (changedFaces == null || changedFaces.Contains(e.FaceB))
+                    && (!curvedLoopEdges.TryGetValue(e.FaceB, out var secondLoopEdges) || secondLoopEdges.Contains(e.Handle));
+                if (!firstFace && !secondFace) continue;
+                var a = e.Start;
+                for (int i = 0; i <= e.Interior.Count; i++)
                 {
-                    var a = points[i];
-                    var b = points[i + 1];
-                    if (!cylinderLoopEdges.TryGetValue(e.FaceA, out var firstLoopEdges) || firstLoopEdges.Contains(e.Handle))
+                    var b = i < e.Interior.Count ? e.Interior[i] : e.EndP;
+                    if (firstFace)
                         Add(e.FaceA, a.UA, a.VA, b.UA, b.VA, e, i, captureWorld);
-                    if (!cylinderLoopEdges.TryGetValue(e.FaceB, out var secondLoopEdges) || secondLoopEdges.Contains(e.Handle))
+                    if (secondFace)
                         Add(e.FaceB, a.UB, a.VB, b.UB, b.VB, e, i, captureWorld);
+                    a = b;
                 }
             }
         }
         CollectFaceSegments(captureWorld: true);
-        var authoredSamplingEdges = byFace.ToDictionary(pair => pair.Key,
-            pair => pair.Value.ToList());
+        var authoredSamplingEdges = byFace;
+        // Refinement builds a new byFace map. Keep each periodic face's authored sampling
+        // in its normalized frame for both the grid and the later tessellation.
+        var periodicSamplingEdges = new Dictionary<uint, List<(double U1, double V1, double U2, double V2)>>();
 
         // Analytic face tessellation uses the U/V coordinates of every serialized trim vertex as
         // its interior grid. A grid line can intersect another topological edge between two
@@ -2960,12 +3308,15 @@ internal static partial class GRepParserV2
             if (surface.Kind == SurfKind.Rev
                 && c.Curves.TryGetValue(surface.ProfileHandle, out var profile))
                 normalized = CloseRevolutionPoleEdges(normalized, profile);
+            periodicSamplingEdges.Add(handle, normalized);
             if (!TryEdgeParameterBounds(normalized,
                     out double uMin, out double vMin, out double uMax, out double vMax))
                 continue;
-            var uvSegments = normalized.Select(edge =>
-                (new[] { edge.U1, edge.V1, 0d }, new[] { edge.U2, edge.V2, 0d })).ToList();
-            int ringCount = OrderRingsW(uvSegments).Count;
+            bool splitV = surface.Kind == SurfKind.Rev;
+            if (!splitV)
+            {
+                splitV = c.RingGraph.OrderUvRings(normalized).Count == 1;
+            }
             List<double> uSamples;
             List<double> vSamples;
             if (surface.Kind == SurfKind.Rev
@@ -2980,22 +3331,27 @@ internal static partial class GRepParserV2
                 uSamples = ParameterSamples(normalized, true, uMin, uMax);
                 vSamples = ParameterSamples(normalized, false, vMin, vMax);
             }
-            trimGrids[handle] = (
-                uSamples,
-                vSamples,
-                surface.Kind == SurfKind.Rev || ringCount == 1,
-                true);
+            trimGrids[handle] = (uSamples, vSamples, splitV, true);
         }
 
+        List<double>? splitFractions = null;
+        HashSet<uint>? changedFaces = null;
         foreach (var edge in c.Edges)
         {
-            var points = new List<EdgeUV>(edge.Interior.Count + 2) { edge.Start };
-            points.AddRange(edge.Interior);
-            points.Add(edge.EndP);
             bool periodicA = handleToSurf.TryGetValue(edge.FaceA, out var surfaceA)
                 && surfaceA.Kind is SurfKind.Cylinder or SurfKind.Cone or SurfKind.Rev;
             bool periodicB = handleToSurf.TryGetValue(edge.FaceB, out var surfaceB)
                 && surfaceB.Kind is SurfKind.Cylinder or SurfKind.Cone or SurfKind.Rev;
+            bool splitA = trimGrids.TryGetValue(edge.FaceA, out var gridA);
+            bool splitB = trimGrids.TryGetValue(edge.FaceB, out var gridB);
+            if (!periodicA && !periodicB && !splitA && !splitB
+                && (edge.SharedBoundaryPoints == null || edge.SharedBoundaryPoints.Count == edge.Interior.Count + 2))
+                continue;
+
+            var points = new List<EdgeUV>(edge.Interior.Count + 2) { edge.Start };
+            points.AddRange(edge.Interior);
+            points.Add(edge.EndP);
+            bool unwrapped = false;
             if (periodicA || periodicB)
             {
                 for (int index = 1; index < points.Count; index++)
@@ -3008,18 +3364,22 @@ internal static partial class GRepParserV2
                     if (periodicB)
                         point.UB += Math.Round((previous.UB - point.UB) / (2 * Math.PI))
                             * (2 * Math.PI);
+                    unwrapped |= BitConverter.DoubleToInt64Bits(point.UA) != BitConverter.DoubleToInt64Bits(points[index].UA)
+                        || BitConverter.DoubleToInt64Bits(point.UB) != BitConverter.DoubleToInt64Bits(points[index].UB);
                     points[index] = point;
                 }
             }
 
-            var refined = new List<EdgeUV> { points[0] };
-            var sharedRefined = edge.SharedBoundaryPoints is { } sourceShared && sourceShared.Count == points.Count
-                ? new List<double[]> { sourceShared[0] } : null;
+            List<EdgeUV>? refined = null;
+            List<double[]>? sharedRefined = null;
+            var sharedPoints = edge.SharedBoundaryPoints;
+            if (sharedPoints?.Count != points.Count) sharedPoints = null;
+            var fractions = splitFractions ??= new();
             for (int index = 0; index + 1 < points.Count; index++)
             {
                 var first = points[index];
                 var second = points[index + 1];
-                var fractions = new SortedSet<double>();
+                fractions.Clear();
                 void AddFractions(double start, double end,
                     IReadOnlyList<double> samples, bool periodic)
                 {
@@ -3040,20 +3400,29 @@ internal static partial class GRepParserV2
                         }
                     }
                 }
-                if (trimGrids.TryGetValue(edge.FaceA, out var gridA))
+                if (splitA)
                 {
                     AddFractions(first.UA, second.UA, gridA.U, gridA.PeriodicU);
                     if (gridA.SplitV)
                         AddFractions(first.VA, second.VA, gridA.V, periodic: false);
                 }
-                if (trimGrids.TryGetValue(edge.FaceB, out var gridB))
+                if (splitB)
                 {
                     AddFractions(first.UB, second.UB, gridB.U, gridB.PeriodicU);
                     if (gridB.SplitV)
                         AddFractions(first.VB, second.VB, gridB.V, periodic: false);
                 }
+                fractions.Sort();
+                double previousFraction = 0;
                 foreach (double fraction in fractions)
                 {
+                    if (fraction == previousFraction) continue;
+                    previousFraction = fraction;
+                    if (refined == null)
+                    {
+                        refined = points.GetRange(0, index + 1);
+                        sharedRefined = sharedPoints?.GetRange(0, index + 1);
+                    }
                     refined.Add(new EdgeUV
                     {
                         UA = first.UA + (second.UA - first.UA) * fraction,
@@ -3069,17 +3438,28 @@ internal static partial class GRepParserV2
                             .Select(axis => firstPoint[axis] + (secondPoint[axis] - firstPoint[axis]) * fraction).ToArray());
                     }
                 }
-                refined.Add(second);
+                refined?.Add(second);
                 if (sharedRefined != null) sharedRefined.Add(edge.SharedBoundaryPoints![index + 1]);
             }
-            edge.Start = refined[0];
-            edge.EndP = refined[^1];
-            edge.Interior = refined.Skip(1).SkipLast(1).ToList();
-            edge.SharedBoundaryPoints = sharedRefined;
+            edge.SharedBoundaryPoints = refined == null ? sharedPoints : sharedRefined;
+            if (refined == null && !unwrapped) continue;
+            var updated = refined ?? points;
+            edge.Start = updated[0];
+            edge.EndP = updated[^1];
+            edge.Interior = updated.GetRange(1, updated.Count - 2);
+            changedFaces ??= [];
+            changedFaces.Add(edge.FaceA);
+            changedFaces.Add(edge.FaceB);
         }
 
-        byFace.Clear();
-        CollectFaceSegments();
+        if (changedFaces != null)
+        {
+            // Preserve face order and the authored sampling lists for edges that did not change.
+            byFace = new(authoredSamplingEdges);
+            foreach (uint handle in changedFaces)
+                if (byFace.ContainsKey(handle)) byFace[handle] = [];
+            CollectFaceSegments(changedFaces: changedFaces);
+        }
 
         var gd = new GRepData
         {
@@ -3094,6 +3474,7 @@ internal static partial class GRepParserV2
         // faces that only the display-surface bit keeps out of the body (see
         // GRepData.DisplayOnlyNodes)
         var displayFaceHandles = new HashSet<uint>();
+        var lightingFaceHandles = measureLighting || bodyMeasure == BodyMeasure.DirectionalRawSurface ? new HashSet<uint>() : null;
         var regionFaces = new HashSet<uint>();
         var walkedFaceHandles = c.FaceOrder.ToHashSet();
         var complexCutGeometryIndices = c.RootClass == 1829
@@ -3137,24 +3518,50 @@ internal static partial class GRepParserV2
             if (body) bodyFaceHandles.Add((uint)item.V);
             else if (IsPhysicalModelBranch(c, faceQueueIndex, allowDisplaySurface: true))
                 displayFaceHandles.Add((uint)item.V);
+            if (lightingFaceHandles != null && (body || IsPhysicalModelBranch(c, faceQueueIndex, forLightingQuantity: true)))
+                lightingFaceHandles.Add((uint)item.V);
         }
         var inactiveBodyFaceHandles = bodyFaceHandles.Where(deadFaces.Contains).ToArray();
         bodyFaceHandles.ExceptWith(deadFaces);
         displayFaceHandles.ExceptWith(deadFaces);
-        var loopsByFace = c.ExactPlanarSpaceBoundary && !c.CurvedSpaceBoundary ? new Dictionary<uint, List<int>>() : CompleteFaceLoops(c);
+        var loopsByFace = c.ExactPlanarSpaceBoundary && !c.CurvedSpaceBoundary ? new Dictionary<uint, List<int>>() : completeLoops;
+        if (bodyMeasure != BodyMeasure.None)
+        {
+            var selected = lightingFaceHandles ?? bodyFaceHandles;
+            if (lightingFaceHandles == null)
+            {
+                var nodes = ResolveGeometryNodes(c.Queue, c.QueueLinks, c.ObjectGInfo);
+                selected.RemoveWhere(face => nodes.TryGetValue(face, out var node) && node.Node < 0);
+            }
+            else selected.ExceptWith(deadFaces);
+            gd.SourceBodyMeasures = selected.Count == 0 ? (0, 0, 0)
+                : MeasureClosedSourceBodies(c, selected, handleToSurf, loopsByFace,
+                    volumeOnly: bodyMeasure == BodyMeasure.VisibleVolume, rawCoedges: bodyMeasure != BodyMeasure.VisibleVolume);
+            AttachInstances(gd, c, selected.Count != 0);
+            return gd;
+        }
+        if (measureFills) gd.FilledArea = MeasureFilledFaces(c, handleToSurf, loopsByFace);
         // The rings of an exact space boundary come from its segment graph; its serialized loops
         // only name the bounds of the IfcFace Revit writes for each Face (one bound per
         // loop, however many disjoint regions the Face owns).
-        var spaceLoopsByFace = c.ExactPlanarSpaceBoundary && !c.CurvedSpaceBoundary ? CompleteFaceLoops(c) : null;
+        var spaceLoopsByFace = c.ExactPlanarSpaceBoundary && !c.CurvedSpaceBoundary ? completeLoops : null;
         if (Environment.GetEnvironmentVariable("RVTIO_TOPO") is { Length: > 0 } topologyPath
             && (Environment.GetEnvironmentVariable("RVTIO_TOPO_EID") is not { Length: > 0 } topologyEids
                 || topologyEids.Split(',').Contains(c.ElementId.ToString())))
             DumpTopology(c, handleToSurf, bodyFaceHandles, spaceLoopsByFace ?? loopsByFace, topologyPath);
-        Dictionary<uint, EdgeRec?>? edgeByHandle = null;
         var chainFaces = new HashSet<uint>();
         var chainEdges = new HashSet<uint>();
         if (c.Debug)
             DiagnosticSink.WriteLine($"  V2 eid={c.ElementId} body-selection={bodyFaceHandles.Count}/{c.FaceOrder.Count} faces dead={deadFaces.Count} loop-lists={loopsByFace.Count}");
+        if (lightingFaceHandles != null)
+        {
+            lightingFaceHandles.ExceptWith(deadFaces);
+            gd.LightingBodyMeasures = lightingFaceHandles.Count == 0 ? (0, 0, 0)
+                : MeasureClosedSourceBodies(c, lightingFaceHandles, handleToSurf, loopsByFace);
+            // A directional quantity with no nested instances needs only the source integral.
+            if (gd.LightingBodyMeasures.HasValue && c.Instances.Count == 0 && !c.ExactPlanarSpaceBoundary)
+                return gd;
+        }
 
         // Revit's solid is a Geometry node, whatever number of disjoint shells it holds,
         // and a node it does not take is marked with a negative id (the faces stay in the geometry
@@ -3200,7 +3607,8 @@ internal static partial class GRepParserV2
                 : displayFaceHandles.Where(handle => geometryNodeByFace.TryGetValue(handle, out var owner) && displayNodeSet.Contains(owner.Node)).ToHashSet();
             var nodeMeasures = new List<MeshNodeMeasure>();
             gd.MeshNodes = BuildNodes(c, handleToSurf, displayFaces.Count > 0 ? bodyFaceHandles.Concat(displayFaces).ToHashSet() : bodyFaceHandles,
-                inactiveBodyFaceHandles, loopsByFace, geometryNodeByFace, nodeOrders, displayFaces.Count > 0 ? displayOnlyNodes : null, nodeMeasures);
+                inactiveBodyFaceHandles, loopsByFace, sourceEdgesByHandle, geometryNodeByFace, nodeOrders,
+                displayFaces.Count > 0 ? displayOnlyNodes : null, nodeMeasures, measureSourceNodes);
             if (nodeMeasures.Count > 0) gd.NodeMeasures = nodeMeasures;
         }
         if (displayOnlyNodes.Count > 0) gd.DisplayOnlyNodes = displayOnlyNodes;
@@ -3241,56 +3649,47 @@ internal static partial class GRepParserV2
             }
             if (!ReferenceEquals(boundedFace, face)) rejectedFaceHandles.Add(handle);
             var (faceNode, faceStyle) = geometryNodeByFace.GetValueOrDefault(handle, (0, -1));
-            face = boundedFace with
+            bool hasFaceGInfo = c.ObjectGInfo.TryGetValue((int)handle, out var faceGInfo);
+            // Every caller hands over a face it has just made, and the clip returns that face or a new one: nothing else
+            // holds it, so it is completed in place and not copied.
+            face = boundedFace;
+            face.SourceFace = handle;
+            face.GeometryNode = faceNode;
+            face.NodeOrder = faceNode != 0 ? nodeOrders.GetValueOrDefault(Math.Abs(faceNode) - 1) : 0;
+            face.GeometryStyle = faceStyle;
+            face.ExcludedFromTopPlan = excludedFromTopPlan.Contains(faceNode);
+            face.ModelPattern = PlacedFacePattern(c, handle);
+            face.GInfoFlags = hasFaceGInfo ? faceGInfo.Flags : null;
+            face.GInfoTag = hasFaceGInfo ? faceGInfo.Tag : null;
+            face.MeshEdgeBounds = meshEdgeBounds.GetValueOrDefault(handle);
+            // (the circular Edges of the loops the face was built from; the others are
+            // leftovers of an earlier state of the join)
+            List<Arc>? liveArcs = null;
+            if (meshArcsByFace.GetValueOrDefault(handle) is { } faceArcs)
             {
-                SourceFace = handle, GeometryNode = faceNode,
-                ExcludedFromTopPlan = excludedFromTopPlan.Contains(faceNode),
-                NodeOrder = faceNode != 0 ? nodeOrders.GetValueOrDefault(Math.Abs(faceNode) - 1) : 0,
-                GeometryStyle = faceStyle,
-                GInfoFlags = c.ObjectGInfo.TryGetValue((int)handle, out var faceGInfo) ? faceGInfo.Flags : null,
-                ModelPattern = PlacedFacePattern(c, handle),
-                MeshEdgeBounds = meshEdgeBounds.GetValueOrDefault(handle),
-                // (the circular Edges of the loops the face was built from; the others are
-                // leftovers of an earlier state of the join)
-                MeshArcs = meshArcsByFace.GetValueOrDefault(handle) is { } faceArcs
-                    && faceArcs.Where(arc => !chainFaces.Contains(handle) || chainEdges.Contains(arc.Edge)).ToList() is { Count: > 0 } liveArcs
-                    ? liveArcs : null,
-                QuadratureArea = meshFaceAreas.TryGetValue(handle, out double meshFaceArea) ? meshFaceArea : null,
-                MeshPlaneEnvelopeCorners = c.DirectSurfaceByFace.TryGetValue(handle, out var sourcePlane)
-                    && sourcePlane.Kind == SurfKind.Plane && sourcePlane.Env is { Length: 4 } sourceEnv
-                    && World(ToPlane(sourcePlane), sourceEnv[0], sourceEnv[1]) is { } minCorner
-                    && World(ToPlane(sourcePlane), sourceEnv[2], sourceEnv[3]) is { } maxCorner
-                    ? [.. minCorner, .. maxCorner] : null,
-            };
+                bool ofAChain = chainFaces.Contains(handle);
+                foreach (var arc in faceArcs)
+                    if (!ofAChain || chainEdges.Contains(arc.Edge)) (liveArcs ??= new()).Add(arc);
+            }
+            face.MeshArcs = liveArcs;
+            face.QuadratureArea = meshFaceAreas.TryGetValue(handle, out double meshFaceArea) ? meshFaceArea : null;
+            face.MeshPlaneEnvelopeCorners = c.DirectSurfaceByFace.TryGetValue(handle, out var sourcePlane)
+                && sourcePlane.Kind == SurfKind.Plane && sourcePlane.Env is { Length: 4 } sourceEnv
+                && World(ToPlane(sourcePlane), sourceEnv[0], sourceEnv[1]) is { } minCorner
+                && World(ToPlane(sourcePlane), sourceEnv[2], sourceEnv[3]) is { } maxCorner
+                ? [.. minCorner, .. maxCorner] : null;
             int index = gd.Faces.Count;
-            if (c.FaceRenderStyle.TryGetValue(handle, out int renderStyleId) && face.RenderStyleId != renderStyleId)
-                face = face with { RenderStyleId = renderStyleId };
+            if (c.FaceRenderStyle.TryGetValue(handle, out int renderStyleId)) face.RenderStyleId = renderStyleId;
             gd.Faces.Add(face);
             faceHandleByIndex.Add(handle);
             if (!faceIndicesByHandle.TryGetValue(handle, out var indices))
                 faceIndicesByHandle[handle] = indices = new();
             indices.Add(index);
-            foreach (var p in face.Vertices ?? []) Bump(p);
-            foreach (var ring in face.InnerVertices ?? []) foreach (var p in ring) Bump(p);
-        }
-        static GRepFace CylindricalPatchFace(
-            SurfaceRec surface, List<double[]> vertices, double[] normal)
-        {
-            var face = new GRepFace
-            {
-                Vertices = vertices,
-                Origin = vertices[0],
-                XVector = normal,
-                CurvedSurface = true,
-            };
-            if (surface.Kind == SurfKind.Cylinder)
-            {
-                face.AnalyticCylinderOrigin = (double[])surface.O.Clone();
-                face.AnalyticCylinderAxis = (double[])surface.Z.Clone();
-                face.AnalyticCylinderReferenceDirection = (double[])surface.X.Clone();
-                face.AnalyticCylinderRadius = Math.Abs(surface.R);
-            }
-            return face;
+            if (face.Vertices is { } outer)
+                foreach (var p in outer) Bump(p);
+            if (face.InnerVertices is { } holes)
+                foreach (var hole in holes)
+                    foreach (var p in hole) Bump(p);
         }
         double minx = double.MaxValue, miny = double.MaxValue, minz = double.MaxValue;
         double maxx = double.MinValue, maxy = double.MinValue, maxz = double.MinValue;
@@ -3306,8 +3705,10 @@ internal static partial class GRepParserV2
             if (deadFaces.Contains(kv.Key) || regionFaces.Contains(kv.Key)) continue;
             t_coarseTessellation = gd.Faces.Count >= CoarseTessellationFaceBudget;
             var surf = handleToSurf[kv.Key];
+            bool emitPolygons = c.Debug || kindDiag || bodyFaceHandles.Contains(kv.Key) || !walkedFaceHandles.Contains(kv.Key);
             if (surf.Kind == SurfKind.Hermite)
             {
+                if (!emitPolygons) continue;
                 foreach (var quad in TessellateHermiteSurface(surf, kv.Value))
                 {
                     var (n, _) = NewellNormalArea(quad);
@@ -3319,8 +3720,10 @@ internal static partial class GRepParserV2
             {
                 if (c.Curves.TryGetValue(surf.ProfileHandle, out var arc))
                 {
-                    foreach (var quad in TessellateRevolution(surf, arc, kv.Value,
-                                 authoredSamplingEdges.GetValueOrDefault(kv.Key)))
+                    var sampling = periodicSamplingEdges[kv.Key];
+                    var trim = ReferenceEquals(kv.Value, authoredSamplingEdges[kv.Key]) ? sampling
+                        : CloseRevolutionPoleEdges(NormalizePeriodicEdges(kv.Value, 2 * Math.PI), arc);
+                    foreach (var quad in TessellateRevolution(c.RingGraph, surf, arc, trim, sampling, kv.Value.Count >= 3, emitPolygons))
                     {
                         var (n, _) = NewellNormalArea(quad);
                         AddFace(kv.Key, new GRepFace { Vertices = quad, Origin = quad[0], XVector = n, CurvedSurface = true });
@@ -3330,8 +3733,8 @@ internal static partial class GRepParserV2
             }
             if (surf.Kind == SurfKind.Ruled)
             {
-                foreach (var quad in TessellateRuled(surf, c.Curves, kv.Value,
-                             authoredSamplingEdges.GetValueOrDefault(kv.Key)))
+                foreach (var quad in TessellateRuled(c.RingGraph, surf, c.Curves, kv.Value,
+                             authoredSamplingEdges.GetValueOrDefault(kv.Key), emitPolygons))
                 {
                     var (n, _) = NewellNormalArea(quad);
                     AddFace(kv.Key, new GRepFace { Vertices = quad, Origin = quad[0], XVector = n, CurvedSurface = true });
@@ -3341,12 +3744,11 @@ internal static partial class GRepParserV2
             if (surf.IsCyl)
             {
                 // Cylindrical face: tessellate over the u(angle)/v(axial) span of its edges.
+                var normalizedSamples = periodicSamplingEdges[kv.Key];
+                var normalizedEdges = ReferenceEquals(kv.Value, authoredSamplingEdges[kv.Key]) ? normalizedSamples
+                    : NormalizePeriodicEdges(kv.Value, 2 * Math.PI);
                 if (c.Debug)
                 {
-                    var normalizedEdges = NormalizePeriodicEdges(kv.Value, 2 * Math.PI);
-                    var normalizedSamples = NormalizePeriodicEdges(
-                        authoredSamplingEdges.GetValueOrDefault(kv.Key) ?? kv.Value,
-                        2 * Math.PI);
                     if (TryEdgeParameterBounds(normalizedEdges,
                             out double diagnosticUMin, out double diagnosticVMin,
                             out double diagnosticUMax, out double diagnosticVMax))
@@ -3388,19 +3790,20 @@ internal static partial class GRepParserV2
                             + $"initial-grid-aspect={initialGridAspect?.ToString("G8") ?? "n/a"}");
                     }
                 }
-                IEnumerable<List<double[]>> cylinderPatches = TessellateCylinder(surf, kv.Value,
-                    authoredSamplingEdges.GetValueOrDefault(kv.Key),
-                    incompleteWorldEdges.Contains(kv.Key) ? null : authoredWorldEdges.GetValueOrDefault(kv.Key));
+                IEnumerable<List<double[]>> cylinderPatches = TessellateCylinder(c.RingGraph, surf, normalizedEdges,
+                    normalizedSamples, kv.Value.Count >= 3,
+                    incompleteWorldEdges.Contains(kv.Key) ? null : authoredWorldEdges.GetValueOrDefault(kv.Key), emitPolygons);
                 if (c.Debug)
                 {
                     var materializedPatches = cylinderPatches.ToList();
                     DiagnosticSink.WriteLine($"    trim-grid face={kv.Key} patches={materializedPatches.Count}");
                     cylinderPatches = materializedPatches;
                 }
+                var cylinder = AnalyticCylinder(surf);
                 foreach (var quad in cylinderPatches)
                 {
                     var (n, _) = NewellNormalArea(quad);
-                    AddFace(kv.Key, CylindricalPatchFace(surf, quad, n));
+                    AddFace(kv.Key, CylindricalPatchFace(surf, cylinder, quad, n));
                 }
                 continue;
             }
@@ -3409,10 +3812,12 @@ internal static partial class GRepParserV2
             List<List<double[]>>? loopRings = null;
             if (loopsByFace.TryGetValue(kv.Key, out var faceLoops))
             {
-                edgeByHandle ??= EdgesByHandle(c);
-                loopRings = TryOrderLoopRings(c, kv.Key, faceLoops, edgeByHandle, ToPlane(surf), segs, chainEdges);
+                loopRings = TryOrderLoopRings(c, kv.Key, faceLoops, sourceEdgesByHandle, ToPlane(surf), segs, chainEdges);
                 if (loopRings == null) segs.Clear(); else chainFaces.Add(kv.Key);
             }
+            // The loop walk above records shared edges even for a filtered face. Its polygons
+            // are discarded by AddFace. Welding and diagnostics still need the original walk.
+            if (!emitPolygons && c.WeldFeet == 0) continue;
             if (loopRings == null)
                 foreach (var s in kv.Value)
                 {
@@ -3422,7 +3827,7 @@ internal static partial class GRepParserV2
                         segs.Add(c.WeldFeet > 0 ? (c.Weld(a), c.Weld(b)) : (a, b));
                 }
             if (segs.Count < 3) continue;
-            var rings = (loopRings ?? OrderRingsW(segs))
+            var rings = (loopRings ?? c.RingGraph.OrderRings(segs))
                 .Select(r => (Ring: r, Shape: NewellNormalArea(r)))
                 .Where(x => x.Shape.Area >= 1e-6)
                 .OrderByDescending(x => x.Shape.Area)
@@ -3431,7 +3836,7 @@ internal static partial class GRepParserV2
                 DiagnosticSink.WriteLine($"    face {kv.Key}: segments={segs.Count}, rings={rings.Count}, loops=[{string.Join(',', rings.Select(r => $"{r.Ring.Count}:{r.Shape.Area:G6}"))}]");
             if (rings.Count == 0) continue;
 
-            var alternativeOuter = OrderRingsW(segs, includeContainingCycles: true)
+            var alternativeOuter = c.RingGraph.OrderRings(segs, includeContainingCycles: true)
                 .Select(ring => (Ring: ring, Shape: NewellNormalArea(ring)))
                 .Where(candidate => candidate.Shape.Area > rings[0].Shape.Area)
                 .OrderByDescending(candidate => candidate.Shape.Area)
@@ -3441,8 +3846,7 @@ internal static partial class GRepParserV2
             List<List<double[]>>? spaceSourceLoops = null;
             if (spaceLoopsByFace != null && spaceLoopsByFace.TryGetValue(kv.Key, out var spaceFaceLoops))
             {
-                edgeByHandle ??= EdgesByHandle(c);
-                spaceSourceLoops = TryOrderLoopRings(c, kv.Key, spaceFaceLoops, edgeByHandle, ToPlane(surf), [], []);
+                spaceSourceLoops = TryOrderLoopRings(c, kv.Key, spaceFaceLoops, sourceEdgesByHandle, ToPlane(surf), [], []);
             }
 
             // One serialized Face handle can own several disconnected coplanar regions. Only a
@@ -3464,6 +3868,8 @@ internal static partial class GRepParserV2
                     FirstSourceLoop = loopRings?[0],
                     SourceLoops = loopRings ?? spaceSourceLoops,
                     PlaneSurface = surf.Kind == SurfKind.Plane,
+                    FileNormalZ = surf.Kind == SurfKind.Plane && c.FaceFlagsV9.ContainsKey(kv.Key)
+                        ? MeshCross(surf.X, surf.Y)[2] * (MeshFlipped(c, kv.Key, surf) ? -1 : 1) : null,
                 });
         }
 
@@ -3515,11 +3921,12 @@ internal static partial class GRepParserV2
             }
             else if (s.IsCyl)
             {
-                foreach (var quad in TessellateCylinder(s, new List<(double, double, double, double)>()))
+                var cylinder = AnalyticCylinder(s);
+                foreach (var quad in TessellateCylinder(c.RingGraph, s, [], [], hasAuthoredTrim: false))
                 {
                     if (!Pass(quad)) continue;
                     var (n, _) = NewellNormalArea(quad);
-                    AddFace(kv.Key, CylindricalPatchFace(s, quad, n));
+                    AddFace(kv.Key, CylindricalPatchFace(s, cylinder, quad, n));
                 }
             }
             else if (s.Kind == SurfKind.Hermite)
@@ -3533,7 +3940,7 @@ internal static partial class GRepParserV2
             }
             else if (s.Kind == SurfKind.Rev && c.Curves.TryGetValue(s.ProfileHandle, out var arc))
             {
-                foreach (var quad in TessellateRevolution(s, arc, new List<(double, double, double, double)>()))
+                foreach (var quad in TessellateRevolution(c.RingGraph, s, arc, [], [], hasAuthoredTrim: false))
                 {
                     if (!Pass(quad)) continue;
                     var (n, _) = NewellNormalArea(quad);
@@ -3542,7 +3949,7 @@ internal static partial class GRepParserV2
             }
             else if (s.Kind == SurfKind.Ruled)
             {
-                foreach (var quad in TessellateRuled(s, c.Curves, new List<(double, double, double, double)>()))
+                foreach (var quad in TessellateRuled(c.RingGraph, s, c.Curves, new List<(double, double, double, double)>()))
                 {
                     if (!Pass(quad)) continue;
                     var (n, _) = NewellNormalArea(quad);
@@ -3551,7 +3958,16 @@ internal static partial class GRepParserV2
             }
         }
 
-        if (gd.Faces.Count == 0)
+        if (requireCompleteWalk && gd.LightingBodyMeasures == null && !bodyFaceHandles.SetEquals(faceIndicesByHandle.Keys))
+        {
+            // The display bounds can clip a complete body, including the ends of circular piles.
+            if (!measureSourceNodes || MeasureClosedSourceBodies(c, bodyFaceHandles, handleToSurf, loopsByFace) is not { } measures) return null;
+            gd.SourceBodyMeasures = measures;
+            gd.SourceCapAreas = MeasureHorizontalCaps(c, bodyFaceHandles, handleToSurf, loopsByFace);
+        }
+
+        if (gd.Faces.Count == 0 && gd.LightingBodyMeasures == null && gd.SourceBodyMeasures == null
+            && !(requireCompleteWalk && bodyFaceHandles.Count == 0))
             return PolyMeshGeometry(c) ?? (c.Instances.Count > 0 ? InstanceGeometry(c) : null);
 
         if (c.ExactPlanarSpaceBoundary)
@@ -3609,9 +4025,7 @@ internal static partial class GRepParserV2
                     if (surface.Kind == SurfKind.Rev
                         && c.Curves.TryGetValue(surface.ProfileHandle, out var profile))
                         diagnosticEdges = CloseRevolutionPoleEdges(diagnosticEdges, profile);
-                    var uvSegments = diagnosticEdges.Select(e =>
-                        (new[] { e.U1, e.V1, 0d }, new[] { e.U2, e.V2, 0d })).ToList();
-                    var rings = OrderRingsW(uvSegments);
+                    var rings = c.RingGraph.OrderUvRings(diagnosticEdges);
                     return (Kind: handleToSurf[kv.Key].Kind,
                         Segments: kv.Value.Count, Rings: rings.Count);
                 })
@@ -3648,10 +4062,19 @@ internal static partial class GRepParserV2
                         && !regionFaces.Contains(edge.FaceA) && !regionFaces.Contains(edge.FaceB)
                         && !chainFaces.Contains(edge.FaceA) && !chainFaces.Contains(edge.FaceB))
                 .Select(edge => (edge.FaceA, edge.FaceB))));
+        if (measureSourceNodes && gd.Solids.Count > 1)
+        {
+            // The saved framing cut keeps the trimmed body's faces and the detached pieces in separate shells.
+            var keptFaces = bodyFaceHandles.Where(face => (c.ObjectGInfo.GetValueOrDefault((int)face).Flags & 0x00080000u) != 0).ToHashSet();
+            if (keptFaces.Count > 0 && keptFaces.Count < bodyFaceHandles.Count
+                && gd.Solids.Any(solid => solid.IsClosed && keptFaces.SetEquals(solid.FaceIndices.Select(index => gd.Faces[index].SourceFace))))
+                gd.TrimmedBodyMeasures = MeasureAnalyticSolid(c, c.FaceOrder.Where(keptFaces.Contains), handleToSurf, loopsByFace, EdgesByHandle(c), true);
+        }
 
         // Paint regions carry material and trim loops. Keep them with the parent without adding shell faces.
         if (regionFaces.Count > 0)
         {
+            Dictionary<uint, EdgeRec?>? edgeByHandle = null;
             for (int index = 0; index < c.QueueLinks.Count; index++)
             {
                 if (c.QueueLinks[index] is not (>= 0 and int parentIndex, "m_faceRegions")
@@ -3681,7 +4104,7 @@ internal static partial class GRepParserV2
             ? (double[])authoritativeBounds.Clone()
             : GeometryBounds(gd.Faces) ?? new[] { minx, miny, minz, maxx, maxy, maxz };
         bool hasCompleteResolvedBody = bodyFaceHandles.Count > 0
-            && bodyFaceHandles.All(faceIndicesByHandle.ContainsKey)
+            && (gd.SourceBodyMeasures.HasValue || bodyFaceHandles.All(faceIndicesByHandle.ContainsKey))
             && polyMeshFaceCount == 0;
         AttachInstances(gd, c, hasCompleteResolvedBody);
         System.Threading.Interlocked.Increment(ref DbgWorldElems);
@@ -3719,8 +4142,9 @@ internal static partial class GRepParserV2
             }
             return (bins[0], bins[1], bins[2]);
         }
-        var edges = new HashSet<((long, long, long) A, (long, long, long) B)>();
-        var degrees = new Dictionary<(long, long, long), int>();
+        // Each segment adds at most one edge and two vertices, so neither table grows while it is filled.
+        var edges = new HashSet<((long, long, long) A, (long, long, long) B)>(source.Count);
+        var degrees = new Dictionary<(long, long, long), int>(2 * source.Count);
         foreach (var (start, end) in source)
         {
             if (Key(start) is not { } a || Key(end) is not { } b || a == b)
@@ -3761,15 +4185,21 @@ internal static partial class GRepParserV2
         if (faces.Count != faceHandles.Count)
             throw new ArgumentException("Every emitted face must have a serialized Face handle.");
 
-        var edges = serializedEdges.ToList();
         var indicesByHandle = Enumerable.Range(0, faceHandles.Count)
             .GroupBy(index => faceHandles[index])
             .ToDictionary(group => group.Key, group => group.ToList());
         var parent = Enumerable.Range(0, faces.Count).ToArray();
         int Find(int index)
         {
-            if (parent[index] != index) parent[index] = Find(parent[index]);
-            return parent[index];
+            int root = index;
+            while (parent[root] != root) root = parent[root];
+            while (index != root)
+            {
+                int next = parent[index];
+                parent[index] = root;
+                index = next;
+            }
+            return root;
         }
         void Union(int first, int second)
         {
@@ -3782,28 +4212,34 @@ internal static partial class GRepParserV2
                 Union(indices[0], index);
 
         static bool ValidHandle(uint handle) => handle != 0 && handle != 0xFFFFFFFF;
-        foreach (var edge in edges)
+        var connected = new HashSet<uint>();
+        var dangling = new HashSet<uint>();
+        foreach (var edge in serializedEdges)
         {
-            if (!ValidHandle(edge.FaceA) || !ValidHandle(edge.FaceB)
-                || !indicesByHandle.TryGetValue(edge.FaceA, out var first)
-                || !indicesByHandle.TryGetValue(edge.FaceB, out var second))
-                continue;
-            Union(first[0], second[0]);
+            indicesByHandle.TryGetValue(edge.FaceA, out var first);
+            indicesByHandle.TryGetValue(edge.FaceB, out var second);
+            if (first != null && second != null && ValidHandle(edge.FaceA) && ValidHandle(edge.FaceB))
+            {
+                Union(first[0], second[0]);
+                connected.Add(edge.FaceA);
+                connected.Add(edge.FaceB);
+            }
+            else
+            {
+                if (first != null) dangling.Add(edge.FaceA);
+                if (second != null) dangling.Add(edge.FaceB);
+            }
         }
 
         var solids = new List<GRepSolid>();
         foreach (var component in Enumerable.Range(0, faces.Count).GroupBy(Find))
         {
-            var faceIndices = component.OrderBy(index => index).ToList();
+            var faceIndices = component.ToList();
             if (faceIndices.Count < 4) continue;
 
-            var handles = faceIndices.Select(index => faceHandles[index]).ToHashSet();
-            bool hasTopology = handles.All(handle => edges.Any(edge =>
-                edge.FaceA == handle || edge.FaceB == handle));
-            bool topologicallyClosed = hasTopology && edges
-                .Where(edge => handles.Contains(edge.FaceA) || handles.Contains(edge.FaceB))
-                .All(edge => ValidHandle(edge.FaceA) && ValidHandle(edge.FaceB)
-                    && handles.Contains(edge.FaceA) && handles.Contains(edge.FaceB));
+            // Every valid edge between emitted faces joined their components above.
+            bool topologicallyClosed = faceIndices.All(index =>
+                connected.Contains(faceHandles[index]) && !dangling.Contains(faceHandles[index]));
             bool closed = topologicallyClosed || IsExactClosedShell(faces, faceIndices);
             solids.Add(new GRepSolid { FaceIndices = faceIndices, IsClosed = closed });
         }
@@ -3825,9 +4261,21 @@ internal static partial class GRepParserV2
             (long X, long Y, long Z) a, (long X, long Y, long Z) b)
             => a.CompareTo(b) <= 0 ? (a, b) : (b, a);
 
+        // A closed shell has half as many edges as ring corners. The count only sizes the table, so a face that the
+        // loop below rejects may stop it early.
+        int corners = 0;
+        foreach (int faceIndex in faceIndices)
+        {
+            if ((uint)faceIndex >= faces.Count) break;
+            var counted = faces[faceIndex];
+            if (counted.Vertices is not { Count: >= 3 } countedOuter) continue;
+            corners += countedOuter.Count;
+            if (counted.InnerVertices is { } countedHoles)
+                foreach (var hole in countedHoles) corners += hole.Count;
+        }
         var edgeUses = new Dictionary<
             ((long X, long Y, long Z) A, (long X, long Y, long Z) B),
-            (int Count, int DirectionBalance)>();
+            (int Count, int DirectionBalance)>(corners / 2);
         foreach (int faceIndex in faceIndices)
         {
             if ((uint)faceIndex >= faces.Count) return false;
@@ -3950,8 +4398,51 @@ internal static partial class GRepParserV2
     internal static uint NodeSurfaceFlags(int nodeClass, bool exactPlanarSpaceBoundary, uint flags)
         => exactPlanarSpaceBoundary && nodeClass == 1589 || nodeClass == 2038 ? flags & ~0x40000000u : flags;
 
+    internal readonly record struct ModelFilter(int DetailLevels, bool HasDetail, bool HasDirection, bool AllEvaluated)
+    {
+        public bool Allows(int detail) => (DetailLevels & (1 << detail)) != 0;
+    }
+
+    private static ModelFilter ReadModelFilter(Cur c, int parent)
+    {
+        int allowed = (1 << CoarseDetailLevel) | (1 << 2) | (1 << FineDetailLevel);
+        bool hasDetail = false, hasDirection = false, allEvaluated = true;
+        if (c.QueueChildren.TryGetValue(parent, out var children))
+            foreach (int child in children)
+            {
+                if (child < 0 || child >= c.Queue.Count || child >= c.QueueLinks.Count
+                    || c.QueueLinks[child].Field != "m_oConditions") continue;
+                bool? negated = c.QueueBytes.TryGetValue(child, out var values)
+                    && values.TryGetValue("m_negateDirCondition", out var bytes)
+                    && bytes.Count > 0 ? bytes[0] != 0 : null;
+                c.QueueInts.TryGetValue(child, out var intValues);
+                int? IntField(string name) => intValues != null && intValues.TryGetValue(name, out int value) ? value : null;
+                var condition = new SerializedModelCondition(c.Queue[child].Cls, negated,
+                    IntField("m_comp"), IntField("m_param"), IntField("m_value"));
+                hasDetail |= IsDetailCondition(condition);
+                hasDirection |= condition.Class == 1996;
+                allEvaluated &= IsEvaluatedModelCondition(condition);
+                for (int detail = CoarseDetailLevel; detail <= FineDetailLevel; detail++)
+                    if (!AllowsUncutModelCondition(condition, detail)) allowed &= ~(1 << detail);
+            }
+        return new ModelFilter(allowed, hasDetail, hasDirection, allEvaluated);
+    }
+
+    private static bool HasRootMappedSource(Cur c)
+    {
+        foreach (var instance in c.Instances)
+        {
+            int owner = instance.OwnerQueueIndex;
+            if (owner >= 0 && owner < c.QueueLinks.Count && owner < c.Queue.Count
+                && c.QueueLinks[owner].ParentQueueIndex < 0
+                && (!c.ObjectGInfo.TryGetValue(c.Queue[owner].V, out var info) || IsPhysicalBodySurface(info.Flags)))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>Evaluate the serialized ownership path of a drawable GNode.</summary>
-    private static bool IsPhysicalModelBranch(Cur c, int nodeQueueIndex, bool allowDisplaySurface = false)
+    private static bool IsPhysicalModelBranch(Cur c, int nodeQueueIndex, bool allowDisplaySurface = false, bool forLightingQuantity = false)
     {
         // (a display surface is taken only below filters whose every condition is one this decoder
         // evaluates)
@@ -3962,7 +4453,7 @@ internal static partial class GRepParserV2
         var node = c.Queue[nodeQueueIndex];
         if (c.ObjectGInfo.TryGetValue(node.V, out var nodeInfo)
             && !IsPhysicalBodySurface(NodeSurfaceFlags(node.Cls, c.ExactPlanarSpaceBoundary, nodeInfo.Flags)
-                & (allowDisplaySurface ? ~DisplaySurfaceBit : ~0u)))
+                & (allowDisplaySurface ? ~DisplaySurfaceBit : ~0u) & (forLightingQuantity ? ~0x40000000u : ~0u)))
             return false;
 
         bool body = true;
@@ -3980,43 +4471,19 @@ internal static partial class GRepParserV2
                 if (c.ObjectGInfo.TryGetValue(ancestorItem.V, out var geometryInfo))
                 {
                     graphicalGeometryState = (geometryInfo.Flags & 0x000000E0u) != 0;
-                    body = IsPhysicalBodyGeometry(geometryInfo.Flags, c.IncludeNonVisible);
+                    body = forLightingQuantity || IsPhysicalBodyGeometry(geometryInfo.Flags, c.IncludeNonVisible);
                 }
             }
             if (ancestorItem.Cls != 2015) continue;
 
-            var conditions = (c.QueueChildren.GetValueOrDefault(ancestor) ?? [])
-                .Where(child => child >= 0 && child < c.Queue.Count
-                    && child < c.QueueLinks.Count
-                    && c.QueueLinks[child].Field == "m_oConditions")
-                .Select(child =>
-                {
-                    bool? negated = c.QueueBytes.TryGetValue(child, out var values)
-                        && values.TryGetValue("m_negateDirCondition", out var bytes)
-                        && bytes.Count > 0 ? bytes[0] != 0 : null;
-                    int? IntField(string name) =>
-                        c.QueueInts.TryGetValue(child, out var intValues)
-                        && intValues.TryGetValue(name, out int value)
-                            ? value : null;
-                    return new SerializedModelCondition(
-                        c.Queue[child].Cls, negated,
-                        IntField("m_comp"), IntField("m_param"),
-                        IntField("m_value"));
-                }).ToList();
-            if (conditions.Any(condition => condition.Class is 1999 or 2002 && condition.Parameter == 3))
-                c.SawDetailCondition = true;
-            bool hasRootMappedSource = c.Instances.Any(instance =>
-                instance.OwnerQueueIndex >= 0
-                && instance.OwnerQueueIndex < c.QueueLinks.Count
-                && instance.OwnerQueueIndex < c.Queue.Count
-                && c.QueueLinks[instance.OwnerQueueIndex].ParentQueueIndex < 0
-                && (!c.ObjectGInfo.TryGetValue(
-                        c.Queue[instance.OwnerQueueIndex].V, out var instanceInfo)
-                    || IsPhysicalBodySurface(instanceInfo.Flags)));
-            body = IsPhysicalBodyGeometryState(
-                    graphicalGeometryState, hasRootMappedSource, conditions)
-                && AllowsFineUncutModelBranch(conditions)
-                && (!allowDisplaySurface || conditions.All(IsEvaluatedModelCondition));
+            var filters = c.ModelFilters ??= new();
+            if (!filters.TryGetValue(ancestor, out var filter))
+                filters.Add(ancestor, filter = ReadModelFilter(c, ancestor));
+            c.SawDetailCondition |= filter.HasDetail;
+            bool hasRootMappedSource = c.HasRootMappedSource ??= HasRootMappedSource(c);
+            body = (forLightingQuantity || IsPhysicalBodyGeometryState(graphicalGeometryState, hasRootMappedSource, filter.HasDirection, filter.HasDetail))
+                && filter.Allows(t_detailLevel == 0 ? FineDetailLevel : t_detailLevel)
+                && (!allowDisplaySurface || filter.AllEvaluated);
         }
         return body;
     }
@@ -4045,14 +4512,20 @@ internal static partial class GRepParserV2
     internal static bool IsPhysicalBodyGeometryState(
         bool graphicalState, bool hasRootMappedSource,
         IReadOnlyCollection<SerializedModelCondition> conditions)
-        => !(conditions.Any(condition => condition.Class == 1996)
-                && (graphicalState || hasRootMappedSource))
-            && (!graphicalState || !conditions.Any(condition =>
-                (condition.Class is 1999 or 2002) && condition.Parameter == 3));
+        => IsPhysicalBodyGeometryState(graphicalState, hasRootMappedSource,
+            conditions.Any(condition => condition.Class == 1996), conditions.Any(IsDetailCondition));
+
+    private static bool IsPhysicalBodyGeometryState(bool graphicalState, bool hasRootMappedSource,
+        bool hasDirectionCondition, bool hasDetailCondition)
+        => !(hasDirectionCondition && (graphicalState || hasRootMappedSource))
+            && !(hasDetailCondition && graphicalState);
 
     /// <summary>A condition of a serialized model: class, negation, comparison, parameter and value.</summary>
     internal readonly record struct SerializedModelCondition(
         ushort Class, bool? Negated, int? Comparison, int? Parameter, int? Value);
+
+    private static bool IsDetailCondition(SerializedModelCondition condition)
+        => condition.Class is 1999 or 2002 && condition.Parameter == 3;
 
     /// <summary>
     /// IFC is exported as an uncut three-dimensional model at Revit's Fine detail level. Revit
@@ -4060,15 +4533,18 @@ internal static partial class GRepParserV2
     /// </summary>
     internal static bool AllowsFineUncutModelBranch(
         IEnumerable<SerializedModelCondition> conditions)
-        => conditions.All(condition => condition.Class switch
+        => conditions.All(condition => AllowsUncutModelCondition(condition, FineDetailLevel));
+
+    private static bool AllowsUncutModelCondition(SerializedModelCondition condition, int detail)
+        => condition.Class switch
         {
             1995 => condition.Negated == true,
             1999 or 2002 when condition.Parameter == 3
                 && condition.Comparison is int comparison
                 && condition.Value is int value
-                => CompareSerializedInteger(t_detailLevel == 0 ? FineDetailLevel : t_detailLevel, comparison, value),
+                => CompareSerializedInteger(detail, comparison, value),
             _ => true,
-        });
+        };
 
     /// <summary>
     /// The detail-level values a GConditionInt on parameter 3 compares against: Coarse 1, Medium 2,
@@ -4104,13 +4580,23 @@ internal static partial class GRepParserV2
     {
         if (bounds is not { Length: >= 6 }) return true;
         const double MachineEpsilon = 2.2204460492503131e-16;
-        double scale = Math.Max(1.0, bounds.Take(6).Select(Math.Abs).Max());
+        double scale = Math.Max(1.0, MaxAbsIgnoringNaN(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]));
         double roundoff = 64 * MachineEpsilon * scale;
-        return (face.Vertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(x => x))
-            .All(point => point.Length >= 3
-                && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
-                && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
-                && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff);
+        // Asked of every face of every block: plain loops over the outer ring and then the holes, the order the points
+        // were tested in, without the iterators and the empty lists a query would make for each face.
+        if (face.Vertices is { } outer)
+            foreach (var point in outer)
+                if (!Within(point)) return false;
+        if (face.InnerVertices is { } holes)
+            foreach (var hole in holes)
+                foreach (var point in hole)
+                    if (!Within(point)) return false;
+        return true;
+
+        bool Within(double[] point) => point.Length >= 3
+            && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
+            && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
+            && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff;
     }
 
     /// <summary>
@@ -4345,12 +4831,7 @@ internal static partial class GRepParserV2
         return new[] { x, y, z };
     }
 
-    private static PlaneRec ToPlane(SurfaceRec s)
-    {
-        var pr = new PlaneRec();
-        Array.Copy(s.O, pr.O, 3); Array.Copy(s.X, pr.X, 3); Array.Copy(s.Y, pr.Y, 3);
-        return pr;
-    }
+    private static PlaneRec ToPlane(in SurfaceRec surface) => new(surface.O, surface.X, surface.Y);
 
     /// <summary>
     /// Find the face surfaces guided by the EXPECTED class sequence from the queue: for each
@@ -4362,50 +4843,46 @@ internal static partial class GRepParserV2
     {
         var res = new List<SurfaceRec>();
         int lim = Math.Min(end, d.Length);
-        static double[] V(byte[] b, int p) => new[] { BitConverter.ToDouble(b, p), BitConverter.ToDouble(b, p + 8), BitConverter.ToDouble(b, p + 16) };
-        static double Len(double[] v) => Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        static bool Unit(double[] v) => Math.Abs(Len(v) - 1) < 1e-9;
-        static bool Fin3(double[] v) => IsFinite(v[0]) && IsFinite(v[1]) && IsFinite(v[2]);
+        static Pt3 V(byte[] b, int p) => new(BitConverter.ToDouble(b, p), BitConverter.ToDouble(b, p + 8), BitConverter.ToDouble(b, p + 16));
+        static bool Unit(Pt3 v) => Math.Abs(v.Norm - 1) < 1e-9;
+        static bool Fin3(Pt3 v) => IsFinite(v.X) && IsFinite(v.Y) && IsFinite(v.Z);
 
         // Surface payload = base Surface(523) fields FIRST: [m_Envelope: 4xf64 uv bounds]
         // [m_orientFlag: u8 in {0,1}], then the surface's own frame.
-        bool HasSurfPrefix(int p, out double[] env)
+        bool HasSurfPrefix(int p)
         {
-            env = new double[4];
             if (p < 33) return false;
-            for (int k = 0; k < 4; k++)
-            {
-                env[k] = BitConverter.ToDouble(d, p - 33 + 8 * k);
-                if (!IsFinite(env[k])) return false;
-            }
-            byte orient = d[p - 1];
-            return orient <= 1 && env[0] < env[2] && env[1] < env[3];
+            double uMin = BitConverter.ToDouble(d, p - 33), vMin = BitConverter.ToDouble(d, p - 25);
+            double uMax = BitConverter.ToDouble(d, p - 17), vMax = BitConverter.ToDouble(d, p - 9);
+            return IsFinite(uMin) && IsFinite(vMin) && IsFinite(uMax) && IsFinite(vMax)
+                && d[p - 1] <= 1 && uMin < uMax && vMin < vMax;
         }
+
+        double[] ReadEnvelope(int p) => [BitConverter.ToDouble(d, p - 33), BitConverter.ToDouble(d, p - 25),
+            BitConverter.ToDouble(d, p - 17), BitConverter.ToDouble(d, p - 9)];
 
         bool TryPlane(int p, out SurfaceRec sr)
         {
             sr = default;
-            if (p + 72 > lim || !HasSurfPrefix(p, out var env)) return false;
+            if (p + 72 > lim || !HasSurfPrefix(p)) return false;
             var o = V(d, p); var x = V(d, p + 24); var y = V(d, p + 48);
-            if (!(Fin3(o) && Fin3(x) && Fin3(y) && Unit(x) && Unit(y) && Math.Abs(Dot(x, y)) < 1e-9)) return false;
-            sr = new SurfaceRec { Kind = SurfKind.Plane, O = o, X = x, Y = y, Env = env, Orient = d[p - 1] };
+            if (!(Fin3(o) && Fin3(x) && Fin3(y) && Unit(x) && Unit(y) && Math.Abs(x.Dot(y)) < 1e-9)) return false;
+            sr = new SurfaceRec { Kind = SurfKind.Plane, O = o.ToArray(), X = x.ToArray(), Y = y.ToArray(), Env = ReadEnvelope(p), Orient = d[p - 1] };
             return true;
         }
         bool TryFrame(int p, SurfKind kind, out SurfaceRec sr)
         {
             sr = default;
-            if (p + 104 > lim || !HasSurfPrefix(p, out var env)) return false;
+            if (p + 104 > lim || !HasSurfPrefix(p)) return false;
             var o = V(d, p); var x = V(d, p + 24); var y = V(d, p + 48); var z = V(d, p + 72);
             double r = BitConverter.ToDouble(d, p + 96);
             if (!(Fin3(o) && Fin3(x) && Fin3(y) && Fin3(z) && IsFinite(r))) return false;
             if (!(Unit(x) && Unit(y) && Unit(z))) return false;
-            if (Math.Abs(Dot(x, y)) > 1e-9 || Math.Abs(Dot(x, z)) > 1e-9 || Math.Abs(Dot(y, z)) > 1e-9) return false;
-            var cross = new[] { x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0] };
-            if (Math.Abs(Math.Abs(Dot(z, cross)) - 1) > 1e-6) return false;
+            if (Math.Abs(x.Dot(y)) > 1e-9 || Math.Abs(x.Dot(z)) > 1e-9 || Math.Abs(y.Dot(z)) > 1e-9) return false;
+            if (Math.Abs(Math.Abs(z.Dot(Pt3.Cross(x, y))) - 1) > 1e-6) return false;
             if (kind == SurfKind.Cylinder && !(Math.Abs(r) > 1e-4 && Math.Abs(r) < 1e5)) return false;
             if (kind == SurfKind.Cone && !(Math.Abs(r) > 1e-4 && Math.Abs(r) < 1.56)) return false;
-            sr = new SurfaceRec { Kind = kind, O = o, X = x, Y = y, Z = z, R = r, Env = env, Orient = d[p - 1] };
+            sr = new SurfaceRec { Kind = kind, O = o.ToArray(), X = x.ToArray(), Y = y.ToArray(), Z = z.ToArray(), R = r, Env = ReadEnvelope(p), Orient = d[p - 1] };
             return true;
         }
 
@@ -4415,33 +4892,32 @@ internal static partial class GRepParserV2
         bool TryRev(int p, out SurfaceRec sr)
         {
             sr = default;
-            if (p + 102 > lim || !HasSurfPrefix(p, out var env)) return false;
+            if (p + 102 > lim || !HasSurfPrefix(p)) return false;
             var o = V(d, p); var x = V(d, p + 24); var y = V(d, p + 48); var z = V(d, p + 72);
             if (!(Fin3(o) && Fin3(x) && Fin3(y) && Fin3(z))) return false;
             if (!(Unit(x) && Unit(y) && Unit(z))) return false;
-            if (Math.Abs(Dot(x, y)) > 1e-9 || Math.Abs(Dot(x, z)) > 1e-9 || Math.Abs(Dot(y, z)) > 1e-9) return false;
+            if (Math.Abs(x.Dot(y)) > 1e-9 || Math.Abs(x.Dot(z)) > 1e-9 || Math.Abs(y.Dot(z)) > 1e-9) return false;
             uint pv = BitConverter.ToUInt32(d, p + 96);
             ushort pcls = BitConverter.ToUInt16(d, p + 100);
             if (pcls != 1974 && pcls != 1736) return false;
-            sr = new SurfaceRec { Kind = SurfKind.Rev, O = o, X = x, Y = y, Z = z, Env = env, ProfileHandle = pv, Orient = d[p - 1] };
+            sr = new SurfaceRec { Kind = SurfKind.Rev, O = o.ToArray(), X = x.ToArray(), Y = y.ToArray(), Z = z.ToArray(), Env = ReadEnvelope(p), ProfileHandle = pv, Orient = d[p - 1] };
             return true;
         }
         bool FindArcAfter(int p, SurfaceRec rev, out ArcRec arc)
         {
             arc = default;
+            var axis = Pt3.From(rev.Z);
             int stop = Math.Min(lim - 112, p + 8192);
             for (int q = p; q < stop; q++)
             {
                 var x = V(d, q); var y = V(d, q + 24);
-                if (!(Fin3(x) && Fin3(y) && Unit(x) && Unit(y) && Math.Abs(Dot(x, y)) < 1e-9)) continue;
+                if (!(Fin3(x) && Fin3(y) && Unit(x) && Unit(y) && Math.Abs(x.Dot(y)) < 1e-9)) continue;
                 double r = BitConverter.ToDouble(d, q + 48);
                 var cc = V(d, q + 56);
                 if (!(IsFinite(r) && Math.Abs(r) > 1e-6 && Math.Abs(r) < 1e4 && Fin3(cc))) continue;
                 // Meridian plane: the arc plane's normal must be perpendicular the revolution axis.
-                var n = new[] { x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0] };
-                if (Math.Abs(Dot(n, rev.Z)) > 0.05) continue;
-                arc = new ArcRec { R = r };
-                Array.Copy(x, arc.X, 3); Array.Copy(y, arc.Y, 3); Array.Copy(cc, arc.C, 3);
+                if (Math.Abs(Pt3.Cross(x, y).Dot(axis)) > 0.05) continue;
+                arc = new ArcRec { R = r, X = x.ToArray(), Y = y.ToArray(), C = cc.ToArray() };
                 arc.T0 = BitConverter.ToDouble(d, q - 16); arc.T1 = BitConverter.ToDouble(d, q - 8);
                 return true;
             }
@@ -4487,9 +4963,9 @@ internal static partial class GRepParserV2
             for (int p = Math.Max(0, start); p + 72 <= lim && res.Count < expected.Count;)
             {
                 var o = V(d, p); var x = V(d, p + 24); var y = V(d, p + 48);
-                if (Fin3(o) && Fin3(x) && Fin3(y) && Unit(x) && Unit(y) && Math.Abs(Dot(x, y)) < 1e-9)
+                if (Fin3(o) && Fin3(x) && Fin3(y) && Unit(x) && Unit(y) && Math.Abs(x.Dot(y)) < 1e-9)
                 {
-                    res.Add(new SurfaceRec { Kind = SurfKind.Plane, O = o, X = x, Y = y });
+                    res.Add(new SurfaceRec { Kind = SurfKind.Plane, O = o.ToArray(), X = x.ToArray(), Y = y.ToArray() });
                     p += 72;
                     continue;
                 }
@@ -4542,8 +5018,9 @@ internal static partial class GRepParserV2
         int MaxHermiteGridLines = t_coarseTessellation ? 24 : 200;
         uSamples = ThinSamples(uSamples, uKnots, MaxHermiteGridLines);
         vSamples = ThinSamples(vSamples, vKnots, MaxHermiteGridLines);
+        if (uSamples.Count < 2 || vSamples.Count < 2) yield break;
 
-        static double[] Hermite(double[] p0, double[] p1, double[] d0, double[] d1,
+        static Pt3 Hermite(Pt3 p0, Pt3 p1, Pt3 d0, Pt3 d1,
             double t, double parameterSpan)
         {
             double t2 = t * t, t3 = t2 * t;
@@ -4551,14 +5028,12 @@ internal static partial class GRepParserV2
             double h10 = t3 - 2 * t2 + t;
             double h01 = -2 * t3 + 3 * t2;
             double h11 = t3 - t2;
-            return new[]
-            {
-                h00 * p0[0] + h10 * parameterSpan * d0[0] + h01 * p1[0] + h11 * parameterSpan * d1[0],
-                h00 * p0[1] + h10 * parameterSpan * d0[1] + h01 * p1[1] + h11 * parameterSpan * d1[1],
-                h00 * p0[2] + h10 * parameterSpan * d0[2] + h01 * p1[2] + h11 * parameterSpan * d1[2],
-            };
+            return new Pt3(
+                h00 * p0.X + h10 * parameterSpan * d0.X + h01 * p1.X + h11 * parameterSpan * d1.X,
+                h00 * p0.Y + h10 * parameterSpan * d0.Y + h01 * p1.Y + h11 * parameterSpan * d1.Y,
+                h00 * p0.Z + h10 * parameterSpan * d0.Z + h01 * p1.Z + h11 * parameterSpan * d1.Z);
         }
-        double[] Eval(double u, double v)
+        Pt3 Eval(double u, double v)
         {
             int ui = Array.BinarySearch(uKnots, u);
             if (ui < 0) ui = ~ui - 1;
@@ -4574,23 +5049,33 @@ internal static partial class GRepParserV2
             var n10 = nodes[vi * uKnots.Length + ui + 1];
             var n01 = nodes[(vi + 1) * uKnots.Length + ui];
             var n11 = nodes[(vi + 1) * uKnots.Length + ui + 1];
-            var p0 = Hermite(n00.Point, n10.Point, n00.Du, n10.Du, tu, du);
-            var p1 = Hermite(n01.Point, n11.Point, n01.Du, n11.Du, tu, du);
-            var dv0 = Hermite(n00.Dv, n10.Dv, n00.Duv, n10.Duv, tu, du);
-            var dv1 = Hermite(n01.Dv, n11.Dv, n01.Duv, n11.Duv, tu, du);
+            var p0 = Hermite(Pt3.From(n00.Point), Pt3.From(n10.Point), Pt3.From(n00.Du), Pt3.From(n10.Du), tu, du);
+            var p1 = Hermite(Pt3.From(n01.Point), Pt3.From(n11.Point), Pt3.From(n01.Du), Pt3.From(n11.Du), tu, du);
+            var dv0 = Hermite(Pt3.From(n00.Dv), Pt3.From(n10.Dv), Pt3.From(n00.Duv), Pt3.From(n10.Duv), tu, du);
+            var dv1 = Hermite(Pt3.From(n01.Dv), Pt3.From(n11.Dv), Pt3.From(n01.Duv), Pt3.From(n11.Duv), tu, du);
             return Hermite(p0, p1, dv0, dv1, tv, dv);
         }
 
+        static bool ValidPoint(Pt3 point) => IsFinite(point.X) && IsFinite(point.Y) && IsFinite(point.Z);
+
+        // Reuse sampled coordinates across neighboring cells. Each face still owns its vertices.
+        var currentRow = new Pt3[vSamples.Count];
+        var nextRow = new Pt3[vSamples.Count];
+        for (int j = 0; j < vSamples.Count; j++) currentRow[j] = Eval(uSamples[0], vSamples[j]);
         for (int i = 0; i + 1 < uSamples.Count; i++)
+        {
+            for (int j = 0; j < vSamples.Count; j++) nextRow[j] = Eval(uSamples[i + 1], vSamples[j]);
             for (int j = 0; j + 1 < vSamples.Count; j++)
             {
-                var quad = new List<double[]>
-                {
-                    Eval(uSamples[i], vSamples[j]), Eval(uSamples[i + 1], vSamples[j]),
-                    Eval(uSamples[i + 1], vSamples[j + 1]), Eval(uSamples[i], vSamples[j + 1]),
-                };
-                if (quad.All(p => p.All(IsFinite))) yield return quad;
+                var a = currentRow[j];
+                var b = nextRow[j];
+                var c = nextRow[j + 1];
+                var d = currentRow[j + 1];
+                if (ValidPoint(a) && ValidPoint(b) && ValidPoint(c) && ValidPoint(d))
+                    yield return [a.ToArray(), b.ToArray(), c.ToArray(), d.ToArray()];
             }
+            (currentRow, nextRow) = (nextRow, currentRow);
+        }
     }
 
     /// <summary>
@@ -4610,15 +5095,11 @@ internal static partial class GRepParserV2
         return kept.ToList();
     }
 
-    private static IEnumerable<List<double[]>> TessellateCylinder(SurfaceRec s,
+    private static IEnumerable<List<double[]>> TessellateCylinder(RingGraph ringGraph, SurfaceRec s,
         List<(double U1, double V1, double U2, double V2)> edges,
-        List<(double U1, double V1, double U2, double V2)>? samplingEdges = null,
-        IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null)
+        List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim,
+        IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null, bool emitPolygons = true)
     {
-        bool hasAuthoredTrim = edges.Count >= 3;
-        edges = NormalizePeriodicEdges(edges, 2 * Math.PI);
-        samplingEdges = samplingEdges == null
-            ? edges : NormalizePeriodicEdges(samplingEdges, 2 * Math.PI);
         if (worldBoundary?.Count != samplingEdges.Count) worldBoundary = null;
         double uMin, uMax, vMin, vMax;
         if (!TryEdgeParameterBounds(edges, out uMin, out vMin, out uMax, out vMax))
@@ -4651,10 +5132,10 @@ internal static partial class GRepParserV2
                 s.O[2] + radial * (Math.Cos(u) * s.X[2] + Math.Sin(u) * s.Y[2]) + axial * s.Z[2],
             };
         }
-        double[] TrimPoint(double u, double v) => EvaluateTrimBoundaryChord(
-            u, v, samplingEdges, P, worldBoundary);
+        var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, P, worldBoundary) : null;
         var trimmed = TessellateTrimmedGrid(
-            edges, uSamples, vSamples, TrimPoint, refineV: false);
+            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: false);
+        if (trimPoint == null) yield break;
         if (trimmed != null)
         {
             foreach (var polygon in trimmed) yield return polygon;
@@ -4679,16 +5160,10 @@ internal static partial class GRepParserV2
     /// around the axis (surface O, Z). u = revolution angle, v = profile arc parameter (radians).
     /// Pipe elbows are the common case (torus patch).
     /// </summary>
-    private static IEnumerable<List<double[]>> TessellateRevolution(SurfaceRec s, ArcRec arc,
+    private static IEnumerable<List<double[]>> TessellateRevolution(RingGraph ringGraph, SurfaceRec s, ArcRec arc,
         List<(double U1, double V1, double U2, double V2)> edges,
-        List<(double U1, double V1, double U2, double V2)>? samplingEdges = null)
+        List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim, bool emitPolygons = true)
     {
-        bool hasAuthoredTrim = edges.Count >= 3;
-        edges = NormalizePeriodicEdges(edges, 2 * Math.PI);
-        edges = CloseRevolutionPoleEdges(edges, arc);
-        samplingEdges = samplingEdges == null
-            ? edges : CloseRevolutionPoleEdges(
-                NormalizePeriodicEdges(samplingEdges, 2 * Math.PI), arc);
         double uMin, uMax, vMin, vMax;
         if (!TryEdgeParameterBounds(edges, out uMin, out vMin, out uMax, out vMax))
         {
@@ -4756,10 +5231,10 @@ internal static partial class GRepParserV2
                         Math.Max(Math.Abs(arc.R), Math.Abs(arc.RY)));
             }
         }
-        double[] TrimPoint(double u, double v) => EvaluateTrimBoundaryChord(
-            u, v, samplingEdges, Point);
+        var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, Point) : null;
         var trimmed = TessellateTrimmedGrid(
-            edges, uSamples, vSamples, TrimPoint, refineV: true);
+            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: true);
+        if (trimPoint == null) yield break;
         if (trimmed != null)
         {
             foreach (var polygon in trimmed) yield return polygon;
@@ -4784,7 +5259,8 @@ internal static partial class GRepParserV2
         bool useU, double min, double max)
     {
         double eps = Math.Max(1e-10, Math.Abs(max - min) * 1e-10);
-        var values = new List<double> { min, max };
+        // At most two values per edge are added, so the list never grows while it is filled.
+        var values = new List<double>(2 + 2 * edges.Count) { min, max };
         foreach (var edge in edges)
         {
             double a = useU ? edge.U1 : edge.V1;
@@ -4793,7 +5269,7 @@ internal static partial class GRepParserV2
             if (IsFinite(b) && b >= min - eps && b <= max + eps) values.Add(Math.Clamp(b, min, max));
         }
         values.Sort();
-        var result = new List<double>();
+        var result = new List<double>(values.Count);
         foreach (double value in values)
             if (result.Count == 0 || value - result[^1] > eps)
                 result.Add(value);
@@ -4809,7 +5285,8 @@ internal static partial class GRepParserV2
         ArcRec curve, double min, double max)
     {
         if (!IsFinite(min) || !IsFinite(max) || max <= min) return [min, max];
-        var samples = new List<double> { min, max };
+        // The knots and the Hermite parameters are filtered, never repeated: that is the most that can be added.
+        var samples = new List<double>(2 + (curve.NurbKnots?.Length ?? 0) + (curve.HermiteNodes?.Count ?? 0)) { min, max };
         if (curve.NurbKnots is { Length: > 0 } knots)
             samples.AddRange(knots.Where(value => value > min && value < max));
         if (curve.HermiteNodes is { Count: > 0 } nodes)
@@ -4887,14 +5364,19 @@ internal static partial class GRepParserV2
         List<(double U1, double V1, double U2, double V2)> edges, double period)
     {
         if (edges.Count == 0 || !IsFinite(period) || period <= 0) return edges;
-        edges = edges.Where(edge => IsFinite(edge.U1) && IsFinite(edge.V1)
-            && IsFinite(edge.U2) && IsFinite(edge.V2)).ToList();
-        if (edges.Count == 0) return edges;
+        static bool FiniteEdge((double U1, double V1, double U2, double V2) edge) =>
+            IsFinite(edge.U1) && IsFinite(edge.V1) && IsFinite(edge.U2) && IsFinite(edge.V2);
+        if (edges.Exists(static edge => !FiniteEdge(edge)))
+        {
+            edges = edges.Where(FiniteEdge).ToList();
+            if (edges.Count == 0) return edges;
+        }
 
         const double keyResolution = 1e-9;
         static long Key(double value) => (long)Math.Round(value / keyResolution);
-        var nodeByKey = new Dictionary<(long Cos, long Sin, long V), int>();
-        var raw = new List<(double U, double V)>();
+        // A closed trim loop has one node per edge; a loop of another shape only grows the tables, as before.
+        var nodeByKey = new Dictionary<(long Cos, long Sin, long V), int>(edges.Count);
+        var raw = new List<(double U, double V)>(edges.Count);
         int Node(double u, double v)
         {
             double angle = u * (2 * Math.PI / period);
@@ -4906,29 +5388,43 @@ internal static partial class GRepParserV2
             return index;
         }
 
-        var graphEdges = edges.Select(edge =>
-            (A: Node(edge.U1, edge.V1), B: Node(edge.U2, edge.V2))).ToList();
-        var adjacent = Enumerable.Range(0, raw.Count)
-            .Select(_ => new List<(int Edge, int Other)>()).ToArray();
-        for (int edgeIndex = 0; edgeIndex < graphEdges.Count; edgeIndex++)
+        var graphEdges = new (int A, int B)[edges.Count];
+        for (int i = 0; i < edges.Count; i++)
         {
-            var edge = graphEdges[edgeIndex];
-            adjacent[edge.A].Add((edgeIndex, edge.B));
-            adjacent[edge.B].Add((edgeIndex, edge.A));
+            var e = edges[i];
+            graphEdges[i] = (Node(e.U1, e.V1), Node(e.U2, e.V2));
         }
 
-        var unwrapped = Enumerable.Repeat(double.NaN, raw.Count).ToArray();
+        // Accumulate the end of each adjacency list, then fill backward so that BFS
+        // sees both endpoints' neighbors in the original edge insertion order.
+        var offsets = new int[raw.Count + 1];
+        foreach (var edge in graphEdges)
+        {
+            offsets[edge.A]++;
+            offsets[edge.B]++;
+        }
+        for (int i = 1; i < offsets.Length; i++) offsets[i] += offsets[i - 1];
+        var neighbors = new int[offsets[^1]];
+        for (int i = graphEdges.Length - 1; i >= 0; i--)
+        {
+            var edge = graphEdges[i];
+            neighbors[--offsets[edge.B]] = edge.A;
+            neighbors[--offsets[edge.A]] = edge.B;
+        }
+        var unwrapped = new double[raw.Count];
+        Array.Fill(unwrapped, double.NaN);
+        var queue = new Queue<int>();
         for (int seed = 0; seed < raw.Count; seed++)
         {
             if (!double.IsNaN(unwrapped[seed])) continue;
             unwrapped[seed] = raw[seed].U;
-            var queue = new Queue<int>();
             queue.Enqueue(seed);
             while (queue.Count > 0)
             {
                 int current = queue.Dequeue();
-                foreach (var (_, other) in adjacent[current])
+                for (int i = offsets[current]; i < offsets[current + 1]; i++)
                 {
+                    int other = neighbors[i];
                     if (!double.IsNaN(unwrapped[other])) continue;
                     double delta = raw[other].U - raw[current].U;
                     delta -= Math.Round(delta / period) * period;
@@ -4939,7 +5435,7 @@ internal static partial class GRepParserV2
         }
 
         var result = new List<(double U1, double V1, double U2, double V2)>(edges.Count);
-        for (int edgeIndex = 0; edgeIndex < graphEdges.Count; edgeIndex++)
+        for (int edgeIndex = 0; edgeIndex < graphEdges.Length; edgeIndex++)
         {
             var edge = graphEdges[edgeIndex];
             result.Add((unwrapped[edge.A], raw[edge.A].V,
@@ -4961,7 +5457,8 @@ internal static partial class GRepParserV2
         static (long U, long V) Key(double u, double v) =>
             ((long)Math.Round(u / endpointResolution), (long)Math.Round(v / endpointResolution));
 
-        var nodes = new Dictionary<(long U, long V), (int Degree, double U, double V)>();
+        // Two ends per edge, and one node per end of a closed loop: the table is not regrown while it is filled.
+        var nodes = new Dictionary<(long U, long V), (int Degree, double U, double V)>(edges.Count);
         void Add(double u, double v)
         {
             var key = Key(u, v);
@@ -5005,8 +5502,9 @@ internal static partial class GRepParserV2
         uMax = vMax = double.MinValue;
         foreach (var edge in edges)
         {
-            foreach (var (u, v) in new[] { (edge.U1, edge.V1), (edge.U2, edge.V2) })
+            for (int endpoint = 0; endpoint < 2; endpoint++)
             {
+                var (u, v) = endpoint == 0 ? (edge.U1, edge.V1) : (edge.U2, edge.V2);
                 if (!IsFinite(u) || !IsFinite(v)) continue;
                 uMin = Math.Min(uMin, u); uMax = Math.Max(uMax, u);
                 vMin = Math.Min(vMin, v); vMax = Math.Max(vMax, v);
@@ -5032,26 +5530,45 @@ internal static partial class GRepParserV2
         return value;
     }
 
-    private static double[] EvaluateTrimBoundaryChord(double u, double v,
+    internal static Func<double, double, double[]> TrimBoundaryEvaluator(
         IReadOnlyList<(double U1, double V1, double U2, double V2)> authoredEdges,
         Func<double, double, double[]> evaluate,
         IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null)
     {
-        const double machineEpsilon = 2.2204460492503131e-16;
+        double edgeScale = 1.0;
+        foreach (var edge in authoredEdges)
+            edgeScale = Math.Max(edgeScale, MaxAbsIgnoringNaN(edge.U1, edge.V1, edge.U2, edge.V2, 0, 0));
+        // The two ends of a trim edge are the same two points for every vertex that lies on the edge, and a strip of a pipe
+        // has every corner of every cell on one: each end is evaluated when it is first asked for, and only read after.
+        var ends = worldBoundary == null ? new (double[]? First, double[]? Second)[authoredEdges.Count] : null;
+        return (u, v) => EvaluateTrimBoundaryChord(u, v, authoredEdges, evaluate, worldBoundary, edgeScale, ends);
+    }
+
+    private static double[] EvaluateTrimBoundaryChord(double u, double v,
+        IReadOnlyList<(double U1, double V1, double U2, double V2)> authoredEdges,
+        Func<double, double, double[]> evaluate, IReadOnlyList<(double[] First, double[] Second)>? worldBoundary,
+        double edgeScale, (double[]? First, double[]? Second)[]? ends)
+    {
+        const double toleranceFactor = 128 * 2.2204460492503131e-16;
+        double scale = Math.Max(edgeScale, Math.Max(Math.Abs(u), Math.Abs(v)));
+        bool useBounds = IsFinite(scale);
+        double maxTolerance = toleranceFactor * scale;
+        double maxDistanceSquared = maxTolerance * maxTolerance;
         int bestEdge = -1;
-        double bestFraction = 0;
         double bestDistanceSquared = double.PositiveInfinity;
         for (int edgeIndex = 0; edgeIndex < authoredEdges.Count; edgeIndex++)
         {
             var edge = authoredEdges[edgeIndex];
             double du = edge.U2 - edge.U1, dv = edge.V2 - edge.V1;
+            if (useBounds && (Outside(u, edge.U1, du, maxDistanceSquared) || Outside(v, edge.V1, dv, maxDistanceSquared)))
+                continue;
             double lengthSquared = du * du + dv * dv;
             if (lengthSquared == 0 || !IsFinite(lengthSquared)) continue;
             double fraction = ((u - edge.U1) * du + (v - edge.V1) * dv)
                 / lengthSquared;
             double parameterScale = Math.Max(1,
                 MaxAbsIgnoringNaN(u, v, edge.U1, edge.V1, edge.U2, edge.V2));
-            double parameterTolerance = 128 * machineEpsilon * parameterScale;
+            double parameterTolerance = toleranceFactor * parameterScale;
             if (fraction < -parameterTolerance || fraction > 1 + parameterTolerance)
                 continue;
             fraction = Math.Clamp(fraction, 0, 1);
@@ -5063,7 +5580,6 @@ internal static partial class GRepParserV2
                 || distanceSquared >= bestDistanceSquared)
                 continue;
             bestEdge = edgeIndex;
-            bestFraction = fraction;
             bestDistanceSquared = distanceSquared;
         }
         if (bestEdge < 0) return evaluate(u, v);
@@ -5073,18 +5589,31 @@ internal static partial class GRepParserV2
         // Orthogonal projection mixes both rounded coordinates; two adjacent clipping cells can
         // then produce fractions separated by one floating-point bit for the same topological
         // point.
-        bestFraction = Math.Abs(boundaryDu) >= Math.Abs(boundaryDv)
+        double bestFraction = Math.Abs(boundaryDu) >= Math.Abs(boundaryDv)
             ? (u - boundary.U1) / boundaryDu
             : (v - boundary.V1) / boundaryDv;
         bestFraction = Math.Clamp(bestFraction, 0, 1);
-        var first = worldBoundary == null ? evaluate(boundary.U1, boundary.V1) : worldBoundary[bestEdge].First;
-        var second = worldBoundary == null ? evaluate(boundary.U2, boundary.V2) : worldBoundary[bestEdge].Second;
+        double[] first, second;
+        if (ends == null) (first, second) = worldBoundary![bestEdge];
+        else
+        {
+            first = ends[bestEdge].First ??= evaluate(boundary.U1, boundary.V1);
+            second = ends[bestEdge].Second ??= evaluate(boundary.U2, boundary.V2);
+        }
         return
         [
             first[0] + (second[0] - first[0]) * bestFraction,
             first[1] + (second[1] - first[1]) * bestFraction,
             first[2] + (second[2] - first[2]) * bestFraction,
         ];
+
+        static bool Outside(double point, double start, double direction, double limitSquared)
+        {
+            // Use the rounded projection endpoints to bound the same arithmetic as the exact test.
+            double end = start + direction;
+            double distance = Math.Max(Math.Min(start, end) - point, point - Math.Max(start, end));
+            return distance > 0 && distance * distance > limitSquared;
+        }
     }
 
 
@@ -5344,8 +5873,8 @@ internal static partial class GRepParserV2
                 (previous[1] + current[1] + next[1]) / 3 };
             return InsideRegion(centroid);
         }
-        int guard = polygon.Count * polygon.Count;
-        while (count > 3 && guard-- > 0)
+        // Each iteration removes one vertex or returns; the trim budget limits the search for ears.
+        while (count > 3)
         {
             int ear;
             while ((ear = NextCandidate()) >= 0 && !IsEar(ear)) { }
@@ -5549,10 +6078,10 @@ internal static partial class GRepParserV2
     /// Face; the EdgeLoop is authoritative. Null when the loops do not triangulate (the caller then draws the untrimmed grid);
     /// empty, with the face counted as untriangulated, when their triangulation ran out of its work budget.
     /// </summary>
-    private static List<List<double[]>>? TessellateTrimmedGrid(
+    private static List<List<double[]>>? TessellateTrimmedGrid(RingGraph ringGraph,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<double> uSamples, List<double> vSamples,
-        Func<double, double, double[]> evaluate, bool refineV)
+        Func<double, double, double[]>? evaluate, bool refineV)
     {
         if (edges.Count < 3 || uSamples.Count < 2 || vSamples.Count < 2) return null;
         // Every trim vertex is a grid line in both directions, so the cell count is the product of
@@ -5566,14 +6095,13 @@ internal static partial class GRepParserV2
             uSamples = ThinSamples(uSamples, [], Math.Max(2, (int)((uSamples.Count - 1) * scale) + 1));
             vSamples = ThinSamples(vSamples, [], Math.Max(2, (int)((vSamples.Count - 1) * scale) + 1));
         }
-        var uvSegments = edges.Select(edge =>
-            (new[] { edge.U1, edge.V1, 0d }, new[] { edge.U2, edge.V2, 0d })).ToList();
-        var rings = OrderRingsW(uvSegments);
+        var rings = ringGraph.OrderUvRings(edges);
         if (rings.Count == 0 || rings.Any(ring => ring.Count < 3)) return null;
 
         List<List<double[]>>? sourcePolygons;
         if (rings.Count == 1)
         {
+            if (evaluate == null) return null;
             sourcePolygons =
             [
                 rings[0].Select(point => new[] { point[0], point[1] }).ToList(),
@@ -5594,7 +6122,9 @@ internal static partial class GRepParserV2
                 return [];
             }
         }
-        if (sourcePolygons == null || sourcePolygons.Count == 0) return null;
+        // Filtered faces still contribute failures of the trim triangulation to the model.
+        // Clipping its successful result to a grid only produces render polygons.
+        if (evaluate == null || sourcePolygons == null || sourcePolygons.Count == 0) return null;
 
         return ClipGridCells(sourcePolygons, uSamples, vSamples, rings.Count == 1 || refineV, evaluate);
     }
@@ -5634,6 +6164,7 @@ internal static partial class GRepParserV2
                 {
                     int uTempCount = ClipFlat(buffers.Source, sourceCount, 0, uSamples[uIndex], true, ref buffers.UTemp);
                     int uCount = ClipFlat(buffers.UTemp, uTempCount, 0, uSamples[uIndex + 1], false, ref buffers.UClipped);
+                    if (uCount == 0) continue;
                     int vCellCount = allVCells ? vSamples.Count - 1 : 1;
                     for (int vIndex = 0; vIndex < vCellCount; vIndex++)
                     {
@@ -5794,7 +6325,7 @@ internal static partial class GRepParserV2
         return value;
     }
 
-    private static List<double> RefineAngularSamples(List<double> source, double radius)
+    internal static List<double> RefineAngularSamples(List<double> source, double radius)
     {
         if (source.Count < 2 || !IsFinite(radius) || radius <= 1e-12) return source;
         double cosine = Math.Clamp(1 - ChordTolerance / radius, -1, 1);
@@ -5804,11 +6335,17 @@ internal static partial class GRepParserV2
         maxStep = Math.Min(maxStep, Math.PI / 2);
         if (!IsFinite(maxStep) || maxStep <= 1e-12) return source;
 
-        var refined = new List<double> { source[0] };
+        static int Segments(double a, double b, double maxStep) =>
+            Math.Max(1, (int)Math.Ceiling(Math.Abs(b - a) / maxStep));
+        // The exact length of the result: the first sample and every segment of every pair.
+        long total = 1;
+        for (int i = 0; i + 1 < source.Count; i++)
+            total += Segments(source[i], source[i + 1], maxStep);
+        var refined = new List<double>((int)Math.Min(total, Array.MaxLength)) { source[0] };
         for (int i = 0; i + 1 < source.Count; i++)
         {
             double a = source[i], b = source[i + 1];
-            int segments = Math.Max(1, (int)Math.Ceiling(Math.Abs(b - a) / maxStep));
+            int segments = Segments(a, b, maxStep);
             for (int j = 1; j <= segments; j++)
                 refined.Add(a + (b - a) * j / segments);
         }
@@ -5912,10 +6449,10 @@ internal static partial class GRepParserV2
     /// degenerates to its apex point). u = curve parameter, v = ruling parameter normalized to the
     /// envelope.
     /// </summary>
-    private static IEnumerable<List<double[]>> TessellateRuled(SurfaceRec s,
+    private static IEnumerable<List<double[]>> TessellateRuled(RingGraph ringGraph, SurfaceRec s,
         Dictionary<uint, ArcRec> curves,
         List<(double U1, double V1, double U2, double V2)> edges,
-        List<(double U1, double V1, double U2, double V2)>? samplingEdges = null)
+        List<(double U1, double V1, double U2, double V2)>? samplingEdges = null, bool emitPolygons = true)
     {
         ArcRec? a1 = curves.TryGetValue(s.ProfileHandle, out var t1) ? t1 : null;
         ArcRec? a2 = curves.TryGetValue(s.ProfileHandle2, out var t2) ? t2 : null;
@@ -5945,12 +6482,12 @@ internal static partial class GRepParserV2
                 (1 - v) * p1[2] + v * p2[2],
             };
         }
-        double[] TrimPoint(double u, double v) => EvaluateTrimBoundaryChord(
-            u, v, samplingEdges, Point);
+        var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, Point) : null;
 
         // Clip the frozen interior grid by the refined trim loop.
-        var trimmed = TessellateTrimmedGrid(edges, uSamples,
-            [vMin, vMax], TrimPoint, refineV: false);
+        var trimmed = TessellateTrimmedGrid(ringGraph, edges, uSamples,
+            [vMin, vMax], trimPoint, refineV: false);
+        if (trimPoint == null) yield break;
         if (trimmed != null)
         {
             foreach (var polygon in trimmed) yield return polygon;
@@ -5962,8 +6499,8 @@ internal static partial class GRepParserV2
             double ua = uSamples[i], ub = uSamples[i + 1];
             var quad = new List<double[]>
             {
-                TrimPoint(ua, vMin), TrimPoint(ub, vMin),
-                TrimPoint(ub, vMax), TrimPoint(ua, vMax),
+                trimPoint(ua, vMin), trimPoint(ub, vMin),
+                trimPoint(ub, vMax), trimPoint(ua, vMax),
             };
             bool ok = true;
             foreach (var q in quad) if (!IsFinite(q[0]) || !IsFinite(q[1]) || !IsFinite(q[2])) { ok = false; break; }
@@ -5971,17 +6508,69 @@ internal static partial class GRepParserV2
         }
     }
 
+    // Each decoder reuses these buffers across faces. Returned rings own their lists and point references.
+    internal sealed class RingGraph
+    {
+        private readonly Dictionary<(long, long, long), int> nodeByKey = new();
+        private readonly HashSet<(int, int)> seenEdges = new();
+        public readonly List<double[]> Points = new();
+        public readonly List<(int A, int B)> Edges = new();
+        public int[] AdjacentStart = [];
+        public int[] AdjacentEdges = [];
+
+        public List<List<double[]>> OrderRings(List<(double[] A, double[] B)> edges,
+            bool includeContainingCycles = false, bool preferLargestCyclePerComponent = false)
+        {
+            Clear();
+            foreach (var (a, b) in edges)
+                Add(Node(a[0], a[1], a[2], a), Node(b[0], b[1], b[2], b));
+            return FindRings(this, includeContainingCycles, preferLargestCyclePerComponent);
+        }
+
+        public List<List<double[]>> OrderUvRings(List<(double U1, double V1, double U2, double V2)> edges)
+        {
+            Clear();
+            foreach (var e in edges)
+                Add(Node(e.U1, e.V1, 0, null), Node(e.U2, e.V2, 0, null));
+            return FindRings(this, false, false);
+        }
+
+        private int Node(double x, double y, double z, double[]? point)
+        {
+            // Keep the first representative of each bin on the IFC writer's 0.01 mm lattice.
+            const double Tol = 1e-5 / 0.3048;
+            var key = ((long)Math.Round(x / Tol), (long)Math.Round(y / Tol), (long)Math.Round(z / Tol));
+            ref int n = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(nodeByKey, key, out bool exists);
+            if (!exists)
+            {
+                n = Points.Count;
+                Points.Add(point ?? [x, y, z]);
+            }
+            return n;
+        }
+
+        private void Add(int a, int b)
+        {
+            if (a != b && seenEdges.Add(a < b ? (a, b) : (b, a))) Edges.Add((a, b));
+        }
+
+        private void Clear()
+        {
+            nodeByKey.Clear();
+            seenEdges.Clear();
+            Points.Clear();
+            Edges.Clear();
+        }
+    }
+
     internal static List<List<double[]>> OrderRingsW(
         List<(double[] A, double[] B)> edges, bool includeContainingCycles = false,
-        bool preferLargestCyclePerComponent = false)
-    {
-        // The IFC writer uses a 0.01 mm coordinate lattice. Vertices in different lattice bins must
-        // remain separate here; merging them can remove a shared boundary sample from a planar cap
-        // while the adjacent analytic face retains it.
-        const double Tol = 1e-5 / 0.3048;
-        static (long X, long Y, long Z) Key(double[] p) =>
-            ((long)Math.Round(p[0] / Tol), (long)Math.Round(p[1] / Tol), (long)Math.Round(p[2] / Tol));
+        bool preferLargestCyclePerComponent = false) =>
+        new RingGraph().OrderRings(edges, includeContainingCycles, preferLargestCyclePerComponent);
 
+    private static List<List<double[]>> FindRings(RingGraph graph,
+        bool includeContainingCycles, bool preferLargestCyclePerComponent)
+    {
         // The key of an edge set: its sorted indices joined by commas.
         static string SortedKey(HashSet<int> edgeSet)
         {
@@ -5991,46 +6580,67 @@ internal static partial class GRepParserV2
             return string.Join(',', (IEnumerable<int>)sorted);
         }
 
-        // Build a geometric, undirected edge graph. The GRep can repeat the same segment through
-        // several topology records; collapsing those duplicates prevents a valid loop from being
-        // consumed by an arbitrary parallel copy.
-        var nodeByKey = new Dictionary<(long, long, long), int>();
-        var points = new List<double[]>();
-        int Node(double[] p)
-        {
-            var key = Key(p);
-            if (nodeByKey.TryGetValue(key, out int n)) return n;
-            n = points.Count;
-            nodeByKey[key] = n;
-            points.Add(p);
-            return n;
-        }
-
-        var graphEdges = new List<(int A, int B)>();
-        var seenEdges = new HashSet<(int, int)>();
-        foreach (var edge in edges)
-        {
-            int a = Node(edge.A), b = Node(edge.B);
-            if (a == b) continue;
-            var ek = a < b ? (a, b) : (b, a);
-            if (seenEdges.Add(ek)) graphEdges.Add((a, b));
-        }
+        var points = graph.Points;
+        var graphEdges = graph.Edges;
         if (graphEdges.Count < 3) return new();
 
         // The edges of node n are adjacentEdges[adjacentStart[n] .. adjacentStart[n + 1]), in ascending edge index.
-        var adjacentStart = new int[points.Count + 1];
-        foreach (var graphEdge in graphEdges)
+        if (graph.AdjacentStart.Length <= points.Count) graph.AdjacentStart = new int[points.Count + 1];
+        var adjacentStart = graph.AdjacentStart;
+        Array.Clear(adjacentStart, 0, points.Count);
+        foreach (var edge in graphEdges)
         {
-            adjacentStart[graphEdge.A + 1]++;
-            adjacentStart[graphEdge.B + 1]++;
+            adjacentStart[edge.A]++;
+            adjacentStart[edge.B]++;
         }
-        for (int i = 0; i < points.Count; i++) adjacentStart[i + 1] += adjacentStart[i];
-        var adjacentEdges = new int[adjacentStart[points.Count]];
-        var adjacentFilled = new int[points.Count];
-        for (int i = 0; i < graphEdges.Count; i++)
+        bool degreeTwo = graphEdges.Count == points.Count;
+        int end = 0;
+        for (int i = 0; i < points.Count; i++)
         {
-            adjacentEdges[adjacentStart[graphEdges[i].A] + adjacentFilled[graphEdges[i].A]++] = i;
-            adjacentEdges[adjacentStart[graphEdges[i].B] + adjacentFilled[graphEdges[i].B]++] = i;
+            int degreeOfNode = adjacentStart[i];
+            degreeTwo &= degreeOfNode == 2;
+            end += degreeOfNode;
+            adjacentStart[i] = end;
+        }
+        adjacentStart[points.Count] = end;
+        if (graph.AdjacentEdges.Length < end) graph.AdjacentEdges = new int[end];
+        var adjacentEdges = graph.AdjacentEdges;
+        // Fill backwards from each node's end offset. This leaves its start offset and keeps edge order.
+        for (int i = graphEdges.Count - 1; i >= 0; i--)
+        {
+            var edge = graphEdges[i];
+            adjacentEdges[--adjacentStart[edge.A]] = i;
+            adjacentEdges[--adjacentStart[edge.B]] = i;
+        }
+
+        if (degreeTwo)
+        {
+            var ring = TraceSimpleRing(0, null);
+            if (ring.Count == points.Count)
+                return NewellNormalArea(ring).Area >= 1e-8 ? [ring] : [];
+        }
+
+        // In a degree-two component, the first surviving edge fixes the start and the
+        // alternate path between its ends fixes the direction, including after peeling.
+        List<double[]> TraceSimpleRing(int firstEdge, bool[]? surviving)
+        {
+            var target = graphEdges[firstEdge];
+            int previous = firstEdge, node = target.A;
+            // A ring visits each point at most once, and the unmasked call is the degree-two case where it visits them all.
+            var ring = surviving == null ? new List<double[]>(points.Count) : new List<double[]>();
+            ring.Add(points[node]);
+            while (node != target.B)
+                for (int slot = adjacentStart[node]; slot < adjacentStart[node + 1]; slot++)
+                {
+                    int next = adjacentEdges[slot];
+                    if (next == previous || surviving != null && !surviving[next]) continue;
+                    var edge = graphEdges[next];
+                    node = edge.A == node ? edge.B : edge.A;
+                    ring.Add(points[node]);
+                    previous = next;
+                    break;
+                }
+            return ring;
         }
 
         // Peel open chains. They are common after a recovered stream gap, but can never participate
@@ -6055,16 +6665,19 @@ internal static partial class GRepParserV2
         }
 
         var componentByNode = Enumerable.Repeat(-1, points.Count).ToArray();
-        int componentCount = 0;
+        var branchedComponents = new List<bool>();
         for (int seed = 0; seed < points.Count; seed++)
         {
             if (degree[seed] < 2 || componentByNode[seed] >= 0) continue;
+            int component = branchedComponents.Count;
+            bool branched = false;
             var queue = new Queue<int>();
-            componentByNode[seed] = componentCount;
+            componentByNode[seed] = component;
             queue.Enqueue(seed);
             while (queue.Count > 0)
             {
                 int node = queue.Dequeue();
+                branched |= degree[node] > 2;
                 for (int slot = adjacentStart[node]; slot < adjacentStart[node + 1]; slot++)
                 {
                     int edgeIndex = adjacentEdges[slot];
@@ -6072,27 +6685,39 @@ internal static partial class GRepParserV2
                     var edge = graphEdges[edgeIndex];
                     int other = edge.A == node ? edge.B : edge.A;
                     if (componentByNode[other] >= 0) continue;
-                    componentByNode[other] = componentCount;
+                    componentByNode[other] = component;
                     queue.Enqueue(other);
                 }
             }
-            componentCount++;
+            branchedComponents.Add(branched);
         }
+        int componentCount = branchedComponents.Count;
 
         // For every surviving edge, find the shortest alternate path between its ends. Together
-        // they form the smallest cycle containing that edge. Dedup by edge set; on ordinary
-        // degree-2 loops every edge discovers the exact same boundary.
-        var candidates = new List<(List<double[]> Ring, HashSet<int> Edges, double Area, int Component)>();
+        // they form the smallest cycle containing that edge. In a degree-2 component only the
+        // first edge needs a search, and it fixes the original order and direction of the loop.
+        var candidates = new List<(List<double[]> Ring, HashSet<int>? Edges, double Area, int Component)>();
         var seenCycles = new HashSet<string>();
-        var pathPrevNode = new int[points.Count];
-        var pathPrevEdge = new int[points.Count];
+        var visitedSimpleLoops = new bool[componentCount];
+        bool hasBranches = branchedComponents.Contains(true);
+        var pathPrevNode = hasBranches ? new int[points.Count] : [];
+        var pathPrevEdge = hasBranches ? new int[points.Count] : [];
         var pathQueue = new Queue<int>();
         for (int excluded = 0; excluded < graphEdges.Count; excluded++)
         {
             if (!active[excluded]) continue;
             var target = graphEdges[excluded];
+            int component = componentByNode[target.A];
+            if (!branchedComponents[component])
+            {
+                if (visitedSimpleLoops[component]) continue;
+                visitedSimpleLoops[component] = true;
+                var simpleRing = TraceSimpleRing(excluded, active);
+                double simpleArea = NewellNormalArea(simpleRing).Area;
+                if (simpleArea >= 1e-8) candidates.Add((simpleRing, null, simpleArea, component));
+                continue;
+            }
             Array.Fill(pathPrevNode, -1);
-            Array.Fill(pathPrevEdge, -1);
             pathQueue.Clear();
             pathPrevNode[target.A] = target.A;
             pathQueue.Enqueue(target.A);
@@ -6127,13 +6752,13 @@ internal static partial class GRepParserV2
             if (!seenCycles.Add(cycleKey)) continue;
             var ring = cycleNodes.Select(i => points[i]).ToList();
             double area = NewellNormalArea(ring).Area;
-            if (area >= 1e-8) candidates.Add((ring, cycleEdges, area, componentByNode[target.A]));
+            if (area >= 1e-8) candidates.Add((ring, cycleEdges, area, component));
         }
 
         // Shortest paths can prefer a collinear zero-area shortcut and never expose the real inner
         // cycle (roof reveals are a common example).
         int activeEdgeCount = active.Count(x => x);
-        if (points.Count <= 48 && activeEdgeCount <= 64)
+        if (hasBranches && points.Count <= 48 && activeEdgeCount <= 64)
         {
             int cycleBudget = 4096;
             var visited = new bool[points.Count];
@@ -6174,7 +6799,8 @@ internal static partial class GRepParserV2
 
             for (int start = 0; start < points.Count && cycleBudget > 0; start++)
             {
-                if (componentByNode[start] < 0) continue;
+                int component = componentByNode[start];
+                if (component < 0 || !branchedComponents[component]) continue;
                 visited[start] = true;
                 SearchCycles(start, start, new List<int> { start }, new List<int>());
                 visited[start] = false;
@@ -6213,12 +6839,17 @@ internal static partial class GRepParserV2
         }
         foreach (var component in candidates.GroupBy(c => c.Component).OrderBy(g => g.Key))
         {
+            if (!branchedComponents[component.Key])
+            {
+                result.Add(component.First().Ring);
+                continue;
+            }
             var cycles = component.OrderBy(c => c.Area)
                 .ThenBy(c => ExtentScore(c.Ring))
                 .ThenBy(c => c.Ring.Count).ToList();
             var primary = cycles[0];
             var outerMatch = cycles.Skip(1)
-                .Where(cycle => !cycle.Edges.Overlaps(primary.Edges))
+                .Where(cycle => !cycle.Edges!.Overlaps(primary.Edges!))
                 .Select(cycle =>
                 {
                     bool contains = RingContains(cycle.Ring, primary.Ring, out bool touchesBoundary);
@@ -6240,11 +6871,11 @@ internal static partial class GRepParserV2
             // describes a notch/opening cut and must not become an IfcFaceBound.
             if (!outerMatch.TouchesBoundary) result.Add(primary.Ring);
             var selectedEdges = new HashSet<int>();
-            selectedEdges.UnionWith(outer.Edges);
-            selectedEdges.UnionWith(primary.Edges);
+            selectedEdges.UnionWith(outer.Edges!);
+            selectedEdges.UnionWith(primary.Edges!);
             foreach (var cycle in cycles)
             {
-                if (cycle.Edges.Overlaps(selectedEdges)
+                if (cycle.Edges!.Overlaps(selectedEdges)
                     || !RingContains(outer.Ring, cycle.Ring, out bool touchesBoundary)
                     || touchesBoundary) continue;
                 result.Add(cycle.Ring);

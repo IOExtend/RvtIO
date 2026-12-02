@@ -13,7 +13,7 @@ public sealed class PlanPrintOptions
     /// <summary>The paper size; null chooses the smallest of A4 to A0 that holds the drawing at the view scale.</summary>
     public PdfPageSize? PaperSize { get; set; }
 
-    /// <summary>The margin around the drawing, in millimetres.</summary>
+    /// <summary>The non-negative, finite margin around the drawing, in millimetres.</summary>
     public double MarginMillimetres { get; set; } = 10;
 
     /// <summary>The width in millimetres a wall is drawn with when neither the wall nor its type stores one.</summary>
@@ -27,7 +27,12 @@ public sealed class PlanPrintOptions
 /// <param name="LevelId">The element id of the level.</param>
 /// <param name="Name">The level name, when the reader decoded one.</param>
 /// <param name="ElevationFeet">The stored elevation in feet, null when the reader did not decode it.</param>
-public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet);
+public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet)
+{
+    /// <summary>Lossless decimal native 64-bit Revit element ID when the file renumbered it to fit <see cref="LevelId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceElementId { get; init; }
+}
 
 /// <summary>A view a plan can be printed for: a named plan view whose name or stored elevation matches a printable
 /// level. The scale is the view's own view scale.</summary>
@@ -35,7 +40,16 @@ public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet)
 /// <param name="Name">The view name.</param>
 /// <param name="LevelId">The level the plan of the view is drawn from.</param>
 /// <param name="Scale">The view scale denominator, 100 for 1:100.</param>
-public sealed record PlanView(int ViewId, string Name, int LevelId, int Scale);
+public sealed record PlanView(int ViewId, string Name, int LevelId, int Scale)
+{
+    /// <summary>Lossless decimal native 64-bit Revit element ID when the file renumbered it to fit <see cref="ViewId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceElementId { get; init; }
+
+    /// <summary>Lossless decimal native 64-bit Revit element ID of the plan's level when renumbered to fit <see cref="LevelId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceLevelId { get; init; }
+}
 
 /// <summary>
 /// Prints plans to PDF pages from the data the reader decodes: walls as their location line with the stored thickness,
@@ -212,7 +226,10 @@ public static partial class PlanPrinter
         {
             if (!byId.TryGetValue(levelId, out var level)) continue;
             double? elevation = level.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double value ? value : null;
-            levels.Add(new PlanLevel(levelId, level.Name, elevation));
+            levels.Add(new PlanLevel(levelId, level.Name, elevation)
+            {
+                SourceElementId = RvtIO.Sheets.SheetCatalog.SourceIdText(document.RawData, levelId, level),
+            });
         }
         levels.Sort((left, right) =>
         {
@@ -237,9 +254,15 @@ public static partial class PlanPrinter
             if (element.LookupParameter(BuiltInParameter.VIEW_NAME)?.Value is not string name || name.Length == 0)
                 continue;
             int? levelId = null;
+            string? sourceLevelId = null;
             foreach (var level in levels)
             {
-                if (string.Equals(level.Name, name, StringComparison.OrdinalIgnoreCase)) { levelId = level.LevelId; break; }
+                if (string.Equals(level.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    levelId = level.LevelId;
+                    sourceLevelId = level.SourceElementId;
+                    break;
+                }
             }
             // The elevation fallback is for a level plan named differently from its level ("Level 1 - Plan"); a site
             // view, a section or a 3D view shares the level elevation but is not the plan of that level.
@@ -251,6 +274,7 @@ public static partial class PlanPrinter
                     if (level.ElevationFeet is double levelElevation && Math.Abs(levelElevation - elevation) < 1e-6)
                     {
                         levelId = level.LevelId;
+                        sourceLevelId = level.SourceElementId;
                         break;
                     }
                 }
@@ -260,7 +284,11 @@ public static partial class PlanPrinter
             // A detail view of a plan is also a DBViewPlan and carries the plan's name; it is drawn at 1:2 to 1:24 and
             // is not the plan of the level.
             if (scale < 50) continue;
-            views.Add(new PlanView(element.Id, name, levelId.Value, scale));
+            views.Add(new PlanView(element.Id, name, levelId.Value, scale)
+            {
+                SourceElementId = RvtIO.Sheets.SheetCatalog.SourceIdText(document.RawData, element.Id, element),
+                SourceLevelId = sourceLevelId,
+            });
         }
         views.Sort((left, right) =>
         {
@@ -278,6 +306,7 @@ public static partial class PlanPrinter
     /// <param name="options">The paper and margin; null uses the defaults.</param>
     /// <exception cref="InvalidOperationException">The document has no level with a wall or column, or the level has
     /// nothing with a location line to draw.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scale is not positive, or the paper and margin cannot fit the plan.</exception>
     public static PdfDocument Render(RvtDocument document, int? levelId = null, int scale = 100,
         PlanPrintOptions? options = null)
     {
@@ -285,26 +314,89 @@ public static partial class PlanPrinter
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scale);
         options ??= new PlanPrintOptions();
 
-        if (levelId == null)
-        {
-            int? best = null;
-            int bestCount = 0;
-            var counts = new Dictionary<int, int>();
-            var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, null);
-            foreach (var element in document.Elements)
-            {
-                if (!IsWallOrColumn(element) || !HasDrawableGeometry(element) || leftOut.Contains(element.Id)) continue;
-                if (LevelOf(element) is not int level) continue;
-                counts[level] = counts.TryGetValue(level, out int count) ? count + 1 : 1;
-                if (counts[level] > bestCount) { best = level; bestCount = counts[level]; }
-            }
-            if (best == null) throw new InvalidOperationException("The document has no level with a wall or column.");
-            levelId = best;
-        }
-
+        int resolvedLevelId = ResolveLevelId(document, levelId);
         var pdf = new PdfDocument { Font = PdfFonts.TryFind(out _), Compress = true };
-        AddPlanPage(pdf, document, levelId.Value, scale, document.GetElement(levelId.Value)?.Name, options);
+        AddPlanPage(pdf, document, resolvedLevelId, scale, document.GetElement(resolvedLevelId)?.Name, options);
         return pdf;
+    }
+
+    /// <summary>Prints the plan of a level to a UTF-8 SVG document sharing the geometry, layout, and scale rules of
+    /// <see cref="Render"/>.</summary>
+    /// <param name="document">The opened document.</param>
+    /// <param name="levelId">The level to print; null prints the level with the most walls and columns.</param>
+    /// <param name="scale">The view scale denominator: 100 prints 1:100, one model metre to ten millimetres of paper.</param>
+    /// <param name="options">The paper and margin; null uses the defaults.</param>
+    /// <exception cref="InvalidOperationException">The document has no level with a wall or column, or the level has
+    /// nothing with a location line to draw.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scale is not positive, or the paper and margin cannot fit the plan.</exception>
+    public static string RenderSvg(RvtDocument document, int? levelId = null, int scale = 100,
+        PlanPrintOptions? options = null)
+    {
+        using var stream = new MemoryStream();
+        WriteSvg(document, stream, levelId, scale, options);
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>Prints the plan of a level as UTF-8 SVG XML to <paramref name="output"/> (leaving the stream open).</summary>
+    /// <param name="document">The opened document.</param>
+    /// <param name="output">Writable destination stream.</param>
+    /// <param name="levelId">The level to print; null prints the level with the most walls and columns.</param>
+    /// <param name="scale">The view scale denominator: 100 prints 1:100, one model metre to ten millimetres of paper.</param>
+    /// <param name="options">The paper and margin; null uses the defaults.</param>
+    /// <exception cref="InvalidOperationException">The document has no level with a wall or column, or the level has
+    /// nothing with a location line to draw.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scale is not positive, or the paper and margin cannot fit the plan.</exception>
+    public static void WriteSvg(RvtDocument document, Stream output, int? levelId = null, int scale = 100,
+        PlanPrintOptions? options = null) =>
+        WriteSvg(document, output, levelId, scale, options, out _, out _);
+
+    internal static void WriteSvg(RvtDocument document, Stream output, int? levelId, int scale,
+        PlanPrintOptions? options, out PdfPageSize paper, out double effectiveScale)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scale);
+        options ??= new PlanPrintOptions();
+
+        int resolvedLevelId = ResolveLevelId(document, levelId);
+        string? title = document.GetElement(resolvedLevelId)?.Name;
+        var layout = ComputePageLayout(document, resolvedLevelId, scale, options);
+        paper = layout.Paper;
+        effectiveScale = layout.EffectiveScale;
+
+        using var svg = new SvgPlanCanvas(
+            output,
+            layout.Paper,
+            resolvedLevelId,
+            title,
+            scale,
+            layout.EffectiveScale,
+            options.MarginMillimetres,
+            layout.OffsetX,
+            layout.OffsetY,
+            layout.Content.MinX,
+            layout.Content.MinY,
+            layout.Content.MaxX,
+            layout.Content.MaxY);
+        DrawPlanSurface(svg, document, layout, title, options);
+    }
+
+    private static int ResolveLevelId(RvtDocument document, int? levelId)
+    {
+        if (levelId.HasValue) return levelId.Value;
+
+        int? best = null;
+        int bestCount = 0;
+        var counts = new Dictionary<int, int>();
+        var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, null);
+        foreach (var element in document.Elements)
+        {
+            if (!IsWallOrColumn(element) || !HasDrawableGeometry(element) || leftOut.Contains(element.Id)) continue;
+            if (LevelOf(element) is not int level) continue;
+            counts[level] = counts.TryGetValue(level, out int count) ? count + 1 : 1;
+            if (counts[level] > bestCount) { best = level; bestCount = counts[level]; }
+        }
+        return best ?? throw new InvalidOperationException("The document has no level with a wall or column.");
     }
 
     /// <summary>Prints one view to a one-page PDF document, at the view's own scale.</summary>
@@ -338,6 +430,88 @@ public static partial class PlanPrinter
         return pdf;
     }
 
+    /// <summary>Shortens the ends of walls that stop at a joined wall, drawing them flat at the partner's near face
+    /// instead of through it (rvt-rs #1474 and RE-488): a butt join (JoinType 0, m_wallJoinType) whose end is not shared
+    /// with the partner's own end (a T stop, not an L corner both walls end at), on a wall with no top attachment and a
+    /// partner drawn on the same level with a straight location line. Only orthogonal joins move, only the overshoot past
+    /// the near face is taken back (never extended), and at most to a stub of the wall's own width. Mitre joins and
+    /// ambiguous ends (no single butt join, a partner off the level or without a line) keep the stored location line.</summary>
+    internal static List<(int Id, double X1, double Y1, double X2, double Y2, double Width)> CutBackJoinedEnds(
+        List<(int Id, double X1, double Y1, double X2, double Y2, double Width)> walls,
+        IReadOnlyDictionary<int, Element> elements)
+    {
+        if (walls.Count == 0) return walls;
+        var byId = new Dictionary<int, int>();
+        for (int i = 0; i < walls.Count; i++) byId[walls[i].Id] = i;
+        var result = walls.ToList();
+        for (int i = 0; i < result.Count; i++)
+        {
+            var wall = result[i];
+            if (!elements.TryGetValue(wall.Id, out var element)) continue;
+            if (element.SerializedWallJoinedToTop == true) continue;
+            if (element.SerializedWallEndJoins is not { Count: > 0 } joins) continue;
+            double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
+            double length = Math.Sqrt(dx * dx + dy * dy);
+            if (length < 1e-6) continue;
+            double ux = dx / length, uy = dy / length;
+            for (int end = 0; end < 2; end++)
+            {
+                var candidates = joins.Where(join => join.End == end && join.JoinType == 0).ToList();
+                if (candidates.Count != 1) continue;
+                var join = candidates[0];
+                if (!byId.TryGetValue(join.ElementId, out int partnerIndex) || partnerIndex == i) continue;
+                var partner = result[partnerIndex];
+                if (!elements.TryGetValue(partner.Id, out var partnerElement)) continue;
+                double pdx = partner.X2 - partner.X1, pdy = partner.Y2 - partner.Y1;
+                double partnerLength = Math.Sqrt(pdx * pdx + pdy * pdy);
+                if (partnerLength < 1e-6) continue;
+                double vx = pdx / partnerLength, vy = pdy / partnerLength;
+                // Orthogonal butt joins only: an angled join keeps the stored line.
+                if (Math.Abs(ux * vx + uy * vy) > 0.02) continue;
+                // An L corner both walls end at keeps the overlap: the partner names this wall back at one of its ends.
+                bool mutualEnd = partnerElement.SerializedWallEndJoins?.Any(partnerJoin =>
+                    partnerJoin.ElementId == wall.Id && partnerJoin.JoinedEnd is 0 or 1 && partnerJoin.JoinType == 0) == true;
+                if (mutualEnd && join.JoinedEnd is 0 or 1) continue;
+                // The near face of the partner on the side the wall comes from: travelling along
+                // the wall into the join first meets that face. For the end (tip in +u) the wall
+                // approaches along +u, so the retained interior lies behind (-denom side); for the
+                // start the wall leaves along +u, so the interior lies ahead (+denom side). A probe
+                // just inside the tip fails once the tip has crossed the partner axis, choosing the
+                // far face instead.
+                double nx = -vy, ny = vx;
+                double ex = end == 0 ? wall.X1 : wall.X2, ey = end == 0 ? wall.Y1 : wall.Y2;
+                double s = (ex - partner.X1) * nx + (ey - partner.Y1) * ny;
+                double denom = ux * nx + uy * ny;
+                if (Math.Abs(denom) < 0.98) continue;
+                double side = end == 0 ? Math.Sign(denom) : -Math.Sign(denom);
+                if (side == 0) continue;
+                double facing = side * partner.Width / 2;
+                // Displacement along +u that plants the tip on the face. The start moves forward
+                // (+t shortens), the end moves back (-t shortens); only an overshoot past the face
+                // is taken back, never an extension, and at least a millimetre.
+                double t = (facing - s) / denom;
+                // The tip must stand on the partner's span, and only an overshoot past the face
+                // is taken back, never an extension, and at least a millimetre.
+                double along = (ex - partner.X1) * vx + (ey - partner.Y1) * vy;
+                if (along < -partner.Width / 2 - 1 || along > partnerLength + partner.Width / 2 + 1) continue;
+                bool overshoot = end == 0 ? t >= 1 : t <= -1;
+                if (!overshoot) continue;
+                double newLength = end == 0 ? length - t : length + t;
+                if (newLength < Math.Max(wall.Width, 10)) continue;
+                double newX = ex + ux * t;
+                double newY = ey + uy * t;
+                result[i] = end == 0 ? (wall.Id, newX, newY, wall.X2, wall.Y2, wall.Width)
+                    : (wall.Id, wall.X1, wall.Y1, newX, newY, wall.Width);
+                wall = result[i];
+                dx = wall.X2 - wall.X1; dy = wall.Y2 - wall.Y1;
+                length = Math.Sqrt(dx * dx + dy * dy);
+                if (length < 1e-6) break;
+                ux = dx / length; uy = dy / length;
+            }
+        }
+        return result;
+    }
+
     /// <summary>Collects what the plan of a level draws: its walls (cut at the openings of their doors and windows),
     /// columns and grids, and the extents they span in model millimetres. Null when the level has nothing to draw.
     /// <paramref name="viewId"/> adds the view's own view range, so elements below the level that the range shows
@@ -347,6 +521,7 @@ public static partial class PlanPrinter
         int? phaseViewId = null)
     {
         var walls = new List<(int Id, double X1, double Y1, double X2, double Y2, double Width)>();
+        var wallElements = new Dictionary<int, Element>();
         var columns = new List<(double X, double Y, double Width, double Height)>();
         Dictionary<int, ColumnProfile>? columnProfiles = null;
         double? cutHeight = viewId is int cutView ? PlanCutHeight(document, cutView) : null;
@@ -376,7 +551,7 @@ public static partial class PlanPrinter
                 double x2 = line.EndPoint[0] * FeetToMillimetres, y2 = line.EndPoint[1] * FeetToMillimetres;
                 double width = WidthOf(element) ?? 100;
                 walls.Add((element.Id, x1, y1, x2, y2, width));
-                Grow(x1, y1); Grow(x2, y2);
+                wallElements[element.Id] = element;
                 continue;
             }
 
@@ -389,9 +564,13 @@ public static partial class PlanPrinter
                 if (cutHeight is double cut && CutColumnProfile(document, element, cut) is { } profile)
                     (columnProfiles ??= []).Add(columns.Count, profile);
                 columns.Add((x, y, width, height));
-                Grow(x, y); Grow(x + width, y + height);
             }
         }
+
+        walls = CutBackJoinedEnds(walls, wallElements);
+        foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
+        foreach (var column in columns) { Grow(column.X, column.Y); Grow(column.X + column.Width, column.Y + column.Height); }
+
 
         // shortcut: a plan whose view hides every wall and column has no extent to frame, so its viewport stays empty
         // although its floors, rooms and doors are visible; draw those with their own bounds if such a view turns up.
@@ -951,27 +1130,66 @@ public static partial class PlanPrinter
     /// prims do not score), the edges as separately clipped strokes, so no line inks along the crop boundary
     /// the way the reference cuts linework at the viewport frame. Without a clip rectangle the outline draws
     /// filled and stroked at once, as before.</summary>
-    private static void DrawClippedOutline(PdfPage page, List<(double X, double Y)> polygon,
+    private static void DrawClippedOutline(IPlanCanvas canvas, List<(double X, double Y)> polygon,
         Func<double, double> toX, Func<double, double> toY,
         double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect)
     {
         if (clipRect is not { } clip)
         {
-            page.DrawPolyline(polygon.Select(point => (toX(point.X), toY(point.Y))).ToList(),
+            canvas.DrawPolyline(polygon.Select(point => (toX(point.X), toY(point.Y))).ToList(),
                 widthMillimetres, true, fill);
             return;
         }
         var clipped = ElevationPrinter.ClipToWindow(polygon, clip.X0, clip.X1, clip.Y0, clip.Y1);
         if (clipped.Count >= 3)
-            page.DrawPolyline(clipped.Select(point => (toX(point.X), toY(point.Y))).ToList(), 0, true, fill);
+            canvas.DrawPolyline(clipped.Select(point => (toX(point.X), toY(point.Y))).ToList(), 0, true, fill);
         for (int i = 0; i < polygon.Count; i++)
         {
             var a = polygon[i];
             var b = polygon[(i + 1) % polygon.Count];
             if (ElevationPrinter.ClipSegment(a.X, a.Y, b.X, b.Y, clip.X0, clip.Y0, clip.X1, clip.Y1,
                 out double cx0, out double cy0, out double cx1, out double cy1))
-                page.DrawLine(toX(cx0), toY(cy0), toX(cx1), toY(cy1), widthMillimetres);
+                canvas.DrawLine(toX(cx0), toY(cy0), toX(cx1), toY(cy1), widthMillimetres);
         }
+    }
+
+    internal sealed record PlanLayout(
+        PlanContent Content,
+        PdfPageSize Paper,
+        double EffectiveScale,
+        double OffsetX,
+        double OffsetY);
+
+    internal static PlanLayout ComputePageLayout(RvtDocument document, int levelId, int scale, PlanPrintOptions options,
+        int? phaseViewId = null, PlanContent? collected = null)
+    {
+        double margin = options.MarginMillimetres;
+        if (!double.IsFinite(margin) || margin < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The plan margin must be finite and non-negative.");
+
+        PlanContent content = collected ?? CollectLevel(document, levelId, phaseViewId: phaseViewId)
+            ?? throw new InvalidOperationException("The level has no wall or column with a location line to draw.");
+        double contentWidth = (content.MaxX - content.MinX) / scale;
+        double contentHeight = (content.MaxY - content.MinY) / scale;
+        PdfPageSize paper = options.PaperSize ?? SmallestPaper(contentWidth + 2 * margin, contentHeight + 2 * margin);
+        double usableWidth = paper.WidthMillimetres - 2 * margin;
+        double usableHeight = paper.HeightMillimetres - 2 * margin;
+        if (!double.IsFinite(usableWidth) || !double.IsFinite(usableHeight) || usableWidth <= 0 || usableHeight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The paper must leave a positive, finite area inside the margins.");
+
+        double effectiveScale = scale;
+        if (contentWidth > usableWidth || contentHeight > usableHeight)
+        {
+            double factor = Math.Min(usableWidth / Math.Max(contentWidth, 1e-9),
+                                     usableHeight / Math.Max(contentHeight, 1e-9));
+            effectiveScale = scale / factor;
+        }
+        if (!double.IsFinite(effectiveScale))
+            throw new ArgumentOutOfRangeException(nameof(options), "The plan cannot fit on the paper at a finite scale.");
+
+        double offsetX = (paper.WidthMillimetres - (content.MaxX - content.MinX) / effectiveScale) / 2;
+        double offsetY = (paper.HeightMillimetres - (content.MaxY - content.MinY) / effectiveScale) / 2;
+        return new PlanLayout(content, paper, effectiveScale, offsetX, offsetY);
     }
 
     internal static void DrawContent(PdfPage page, PlanContent content, double scale, double originX,
@@ -980,8 +1198,22 @@ public static partial class PlanPrinter
         RvtDocument? document = null,
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
+        bool drawFallbackDimensions = true, int? planViewId = null) =>
+        DrawContent(new PdfPlanCanvas(page), content, scale, originX, originY, floorFill, sectionMarks, document, frame,
+            clipRect, drawGrids, drawFallbackDimensions, planViewId);
+
+    /// <summary>Draws a plan on a canvas. Dashes, clipping to <paramref name="clipRect"/>, hatches, filled furniture and
+    /// the tags and symbols that need the PDF writer are drawn on a PDF canvas only; an SVG canvas gets the plain
+    /// geometry, labels and dimensions.</summary>
+    internal static void DrawContent(IPlanCanvas canvas, PlanContent content, double scale, double originX,
+        double originY, double floorFill = 0.9,
+        IReadOnlyList<SectionMark>? sectionMarks = null,
+        RvtDocument? document = null,
+        (double X0, double Y0, double X1, double Y1)? frame = null,
+        (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
         bool drawFallbackDimensions = true, int? planViewId = null)
     {
+        PdfPage? page = (canvas as PdfPlanCanvas)?.Page;
         double ToX(double x) => (x - content.MinX) / scale + originX;
         double ToY(double y) => (y - content.MinY) / scale + originY;
 
@@ -1000,18 +1232,19 @@ public static partial class PlanPrinter
         }
 
         foreach (var floor in content.FloorLoops)
-            page.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
+            canvas.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
 
         foreach (var room in content.Rooms)
-            page.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
+            canvas.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
                 RoomFill(room.Name, content.RoomColors));
 
         // A room's floor material may name a surface pattern (the sunken living room's carpet names "Sand"):
         // the reference prints that hatch inside the room's colour fill, and both the material and the pattern
         // are the file's own records.
-        foreach (var pattern in content.RoomPatterns ?? [])
-            FillHatch.Draw(page, pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(),
-                pattern.Grids, ToX(0), ToY(0), 0.1);
+        if (page != null)
+            foreach (var pattern in content.RoomPatterns ?? [])
+                FillHatch.Draw(page, pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(),
+                    pattern.Grids, ToX(0), ToY(0), 0.1);
 
         // Plan grids dash with the file's center-segment pattern like elevation grids do (the reference
         // draws dashed centerlines, not solids; a solid fills the dash gaps with unscored extras while the
@@ -1024,15 +1257,15 @@ public static partial class PlanPrinter
             // Grids run past the crop to their bubbles (the reference draws them to the bubble row, like
             // rvt-prt growing the crop by the type end length): cutting them at the crop edge loses the
             // bubble zone, so they stay unclipped while walls and furniture clip.
-            if (gridDashes != null) page.SetDashPoints(gridDashes);
-            page.DrawLine(ToX(grid.X1), ToY(grid.Y1), ToX(grid.X2), ToY(grid.Y2), gridLine, 0.45);
-            if (gridDashes != null) page.ResetDash();
-            if (page.Owner.Font == null || grid.Name.Length == 0) continue;
-            Bubble(page, ToX(grid.X1), ToY(grid.Y1), grid.Name, gridLine);
-            Bubble(page, ToX(grid.X2), ToY(grid.Y2), grid.Name, gridLine);
+            if (gridDashes != null) page?.SetDashPoints(gridDashes);
+            canvas.DrawLine(ToX(grid.X1), ToY(grid.Y1), ToX(grid.X2), ToY(grid.Y2), gridLine, 0.45);
+            if (gridDashes != null) page?.ResetDash();
+            if (!canvas.CanDrawText || grid.Name.Length == 0) continue;
+            Bubble(canvas, ToX(grid.X1), ToY(grid.Y1), grid.Name, gridLine);
+            Bubble(canvas, ToX(grid.X2), ToY(grid.Y2), grid.Name, gridLine);
         }
 
-        if (content.FurnitureFillRings is { Count: > 0 } furnitureFill)
+        if (page != null && content.FurnitureFillRings is { Count: > 0 } furnitureFill)
         {
             if (clipRect is { } clip)
                 page.BeginClip(ToX(clip.X0), ToY(clip.Y0), ToX(clip.X1) - ToX(clip.X0), ToY(clip.Y1) - ToY(clip.Y0));
@@ -1056,7 +1289,7 @@ public static partial class PlanPrinter
             if (wallCuts.ContainsKey(wall.Id)) continue;
             if (content.ProjectedWallTops?.TryGetValue(wall.Id, out var top) == true)
             {
-                DrawClippedOutline(page, top, ToX, ToY, wallProjectionLine, wallFill, clipRect);
+                DrawClippedOutline(canvas, top, ToX, ToY, wallProjectionLine, wallFill, clipRect);
                 continue;
             }
             double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
@@ -1069,14 +1302,14 @@ public static partial class PlanPrinter
                 double ax = wall.X1 + ux * from, ay = wall.Y1 + uy * from;
                 double bx = wall.X1 + ux * to, by = wall.Y1 + uy * to;
                 // The wall fill masks the plan geometry underneath before its cut edges are inked.
-                DrawClippedOutline(page,
+                DrawClippedOutline(canvas,
                 [
                     (ax + nx, ay + ny), (bx + nx, by + ny),
                     (bx - nx, by - ny), (ax - nx, ay - ny),
                 ], ToX, ToY, wallLine, wallFill, clipRect);
             }
         }
-        DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect);
+        if (page != null) DrawWallCuts(page, wallCuts, ToX, ToY, wallLine, clipRect);
         if (document != null && content.CurtainProfiles is { Count: > 0 } curtainProfiles)
         {
             foreach (var style in curtainProfiles.GroupBy(profile => (profile.IsCut, profile.CategoryId))
@@ -1085,7 +1318,7 @@ public static partial class PlanPrinter
                 double width = PenWidths.TryGetWidth(document, style.Key.CategoryId, style.Key.IsCut,
                     scaleDenominator, out double savedWidth) ? savedWidth : wallLine;
                 foreach (var profile in style)
-                    DrawClippedOutline(page, profile.Ring, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect);
+                    DrawClippedOutline(canvas, profile.Ring, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect);
             }
         }
 
@@ -1097,12 +1330,12 @@ public static partial class PlanPrinter
             double length = Math.Sqrt(dx * dx + dy * dy);
             if (length < 1e-6) continue;
             double ux = dx / length, uy = dy / length;
-            page.DrawLine(ToX(wall.X1 + ux * from), ToY(wall.Y1 + uy * from),
+            canvas.DrawLine(ToX(wall.X1 + ux * from), ToY(wall.Y1 + uy * from),
                 ToX(wall.X1 + ux * to), ToY(wall.Y1 + uy * to), 0.15, 0.35);
         }
 
         // A level-only print has no owning view and keeps the footprint-based room labels.
-        if (page.Owner.Font != null && !DrawPlanRoomTags(page, document, planViewId, ToX, ToY))
+        if (canvas.CanDrawText && !(page != null && DrawPlanRoomTags(page, document, planViewId, ToX, ToY)))
         {
             foreach (var room in content.Rooms)
             {
@@ -1115,17 +1348,17 @@ public static partial class PlanPrinter
                 // The room tag of the reference plan: the number and the area in a rounded white box at the middle of
                 // the room (the legend carries the names).
                 double boxWidth = 16, boxHeight = 5.2;
-                page.DrawPolyline(RoundedBox(pageX - boxWidth / 2, pageY - boxHeight / 2, boxWidth, boxHeight, 1.2),
+                canvas.DrawPolyline(RoundedBox(pageX - boxWidth / 2, pageY - boxHeight / 2, boxWidth, boxHeight, 1.2),
                     0.18, true, 1);
-                page.DrawText(room.Number, pageX - boxWidth / 2 + 2, pageY - 1.1, 2.4);
+                canvas.DrawText(room.Number, pageX - boxWidth / 2 + 2, pageY - 1.1, 2.4);
                 if (room.AreaSquareFeet > 0)
-                    page.DrawText(LocalizeRoomArea($"{room.AreaSquareFeet * 0.092903:0} m²"), pageX + boxWidth / 2 - 2, pageY - 1,
+                    canvas.DrawText(LocalizeRoomArea($"{room.AreaSquareFeet * 0.092903:0} m²"), pageX + boxWidth / 2 - 2, pageY - 1,
                         2, PdfTextAlignment.Right);
             }
         }
 
         foreach (var outline in content.Furniture)
-            DrawClippedOutline(page, outline, ToX, ToY, furnitureLine, new PdfColor(0.55, 0.55, 0.55), clipRect);
+            DrawClippedOutline(canvas, outline, ToX, ToY, furnitureLine, new PdfColor(0.55, 0.55, 0.55), clipRect);
 
         // A stair of the level, as the tread courses its horizontal faces outline in plan; both plans of a flight
         // draw it (base level going up, top level arriving), as the reference does.
@@ -1136,10 +1369,10 @@ public static partial class PlanPrinter
                 if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
                     stairClip.X0, stairClip.Y0, stairClip.X1, stairClip.Y1,
                     out double sx0, out double sy0, out double sx1, out double sy1)) continue;
-                page.DrawLine(ToX(sx0), ToY(sy0), ToX(sx1), ToY(sy1), furnitureLine, 0.35);
+                canvas.DrawLine(ToX(sx0), ToY(sy0), ToX(sx1), ToY(sy1), furnitureLine, 0.35);
             }
             else
-                page.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.35);
+                canvas.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.35);
         }
         foreach (var line in content.FurnitureLines ?? [])
         {
@@ -1148,10 +1381,10 @@ public static partial class PlanPrinter
                 if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
                     silhouetteClip.X0, silhouetteClip.Y0, silhouetteClip.X1, silhouetteClip.Y1,
                     out double fx0, out double fy0, out double fx1, out double fy1)) continue;
-                page.DrawLine(ToX(fx0), ToY(fy0), ToX(fx1), ToY(fy1), furnitureLine);
+                canvas.DrawLine(ToX(fx0), ToY(fy0), ToX(fx1), ToY(fy1), furnitureLine);
             }
             else
-                page.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine);
+                canvas.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine);
         }
         if (content.GenericModelLines is { Count: > 0 } genericModelLines)
         {
@@ -1164,23 +1397,23 @@ public static partial class PlanPrinter
                     var (x0, y0, x1, y1, _) = line;
                     if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
                         clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
-                    page.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
+                    canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
                 }
             }
         }
-        if (content.FixtureLines is { Count: > 0 } fixtureLines)
+        if (page != null && content.FixtureLines is { Count: > 0 } fixtureLines)
             DrawFixtureLines(page, document, fixtureLines, scale, furnitureLine, ToX, ToY, clipRect);
 
         if (content.DetailCircles is { Count: > 0 } circles)
         {
             if (clipRect is { } clip)
-                page.BeginClip(ToX(clip.X0), ToY(clip.Y0),
+                page?.BeginClip(ToX(clip.X0), ToY(clip.Y0),
                     ToX(clip.X1) - ToX(clip.X0), ToY(clip.Y1) - ToY(clip.Y0));
             double width = document != null && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Lines,
                 false, scaleDenominator, out double savedWidth) ? savedWidth : 0.1;
             foreach (var circle in circles)
-                page.DrawArc(ToX(circle.X), ToY(circle.Y), circle.Radius / scale, 0, 360, width);
-            if (clipRect != null) page.EndClip();
+                canvas.DrawArc(ToX(circle.X), ToY(circle.Y), circle.Radius / scale, 0, 360, width);
+            if (clipRect != null) page?.EndClip();
         }
 
         foreach (var line in content.RailLines ?? [])
@@ -1190,10 +1423,10 @@ public static partial class PlanPrinter
                 if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
                     railClip.X0, railClip.Y0, railClip.X1, railClip.Y1,
                     out double rx0, out double ry0, out double rx1, out double ry1)) continue;
-                page.DrawLine(ToX(rx0), ToY(ry0), ToX(rx1), ToY(ry1), furnitureLine, 0.3);
+                canvas.DrawLine(ToX(rx0), ToY(ry0), ToX(rx1), ToY(ry1), furnitureLine, 0.3);
             }
             else
-                page.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.3);
+                canvas.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.3);
         }
 
         // A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the
@@ -1201,7 +1434,7 @@ public static partial class PlanPrinter
         double centerX = (content.MinX + content.MaxX) / 2, centerY = (content.MinY + content.MaxY) / 2;
 
         // A generated level has no owning view for its opening marks.
-        if (page.Owner.Font != null && !DrawPlanOpeningTags(page, document, planViewId, ToX, ToY))
+        if (canvas.CanDrawText && !(page != null && DrawPlanOpeningTags(page, document, planViewId, ToX, ToY)))
         {
             foreach (var tag in content.Tags)
             {
@@ -1211,7 +1444,7 @@ public static partial class PlanPrinter
                 double tagY = ToY(tag.MidY + tag.Ny * side * distance);
                 // A door is tagged with its mark in a circle, a window with its type mark in a hexagon, a leader line
                 // from the opening to the tag, as a plan draws them.
-                page.DrawLine(ToX(tag.MidX), ToY(tag.MidY), tagX, tagY, 0.1, 0.5);
+                canvas.DrawLine(ToX(tag.MidX), ToY(tag.MidY), tagX, tagY, 0.1, 0.5);
                 var shape = new List<(double X, double Y)>(6);
                 double radius = tag.IsWindow ? 2.6 : 2.2;
                 for (int i = 0; i < (tag.IsWindow ? 6 : 20); i++)
@@ -1221,12 +1454,12 @@ public static partial class PlanPrinter
                         : i * Math.PI * 2 / 20;
                     shape.Add((tagX + radius * Math.Cos(angle), tagY + radius * Math.Sin(angle)));
                 }
-                page.DrawPolyline(shape, 0.12, true, 1);
-                page.DrawText(tag.Text, tagX, tagY - 0.9, tag.IsWindow ? 1.6 : 1.8, PdfTextAlignment.Center);
+                canvas.DrawPolyline(shape, 0.12, true, 1);
+                canvas.DrawText(tag.Text, tagX, tagY - 0.9, tag.IsWindow ? 1.6 : 1.8, PdfTextAlignment.Center);
             }
         }
 
-        if (content.DoorSymbols is { Count: > 0 } savedDoors)
+        if (page != null && content.DoorSymbols is { Count: > 0 } savedDoors)
             foreach (var saved in savedDoors)
                 DrawDoorPlanSymbol(page, saved.Symbol, saved.Transform, scale, ToX, ToY, clipRect);
 
@@ -1248,23 +1481,26 @@ public static partial class PlanPrinter
             double ex0 = hx, ey0 = hy, ex1 = tipX, ey1 = tipY;
             if (clipRect is { } doorClip && !ElevationPrinter.ClipSegment(ex0, ey0, ex1, ey1,
                 doorClip.X0, doorClip.Y0, doorClip.X1, doorClip.Y1, out ex0, out ey0, out ex1, out ey1)) continue;
-            page.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), 0.18);
+            canvas.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), 0.18);
             double a0 = Math.Atan2(tipY - hy, tipX - hx) * 180 / Math.PI;
             double a1 = Math.Atan2(ey - hy, ex - hx) * 180 / Math.PI;
             while (a1 < a0) a1 += 360;
             if (a1 - a0 > 270) a1 -= 360;
-            page.DrawArc(ToX(hx), ToY(hy), width / scale, a0, a1, 0.15, 0.4);
+            canvas.DrawArc(ToX(hx), ToY(hy), width / scale, a0, a1, 0.15, 0.4);
         }
 
-        if (drawFallbackDimensions) DimChains(page, content, ToX, ToY, clipRect);
+        if (drawFallbackDimensions) DimChains(canvas, content, ToX, ToY, clipRect);
 
         foreach (var opening in content.OpeningLoops)
-            DrawClippedOutline(page, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
+            DrawClippedOutline(canvas, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
 
-        DrawColumns(page, document, content, scale, columnLine, ToX, ToY, clipRect);
+        if (page != null) DrawColumns(page, document, content, scale, columnLine, ToX, ToY, clipRect);
+        else
+            foreach (var column in content.Columns)
+                canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2, 1);
 
         if (sectionMarks is { Count: > 0 })
-            DrawSectionMarks(page, content, scale, originX, originY, sectionMarks, frame, document, planViewId);
+            DrawSectionMarks(canvas, content, scale, originX, originY, sectionMarks, frame, document, planViewId);
     }
 
     /// <summary>Draws the plan of a level as one page of the document.</summary>
@@ -1282,44 +1518,33 @@ public static partial class PlanPrinter
                 return;
             }
         }
-        PlanContent content = collected
-            ?? throw new InvalidOperationException("The level has no wall or column with a location line to draw.");
-        double contentWidth = (content.MaxX - content.MinX) / scale;
-        double contentHeight = (content.MaxY - content.MinY) / scale;
-        PdfPageSize paper = options.PaperSize ?? SmallestPaper(contentWidth + 2 * options.MarginMillimetres,
-            contentHeight + 2 * options.MarginMillimetres);
-        double usableWidth = paper.WidthMillimetres - 2 * options.MarginMillimetres;
-        double usableHeight = paper.HeightMillimetres - 2 * options.MarginMillimetres;
-        double effectiveScale = scale;
-        if (contentWidth > usableWidth || contentHeight > usableHeight)
-        {
-            double factor = Math.Min(usableWidth / Math.Max(contentWidth, 1e-9),
-                                     usableHeight / Math.Max(contentHeight, 1e-9));
-            effectiveScale = scale / factor;
-        }
-        double offsetX = (paper.WidthMillimetres - (content.MaxX - content.MinX) / effectiveScale) / 2;
-        double offsetY = (paper.HeightMillimetres - (content.MaxY - content.MinY) / effectiveScale) / 2;
+        var layout = ComputePageLayout(document, levelId, scale, options, phaseViewId, collected);
+        PdfPage page = pdf.AddPage(layout.Paper);
+        DrawPlanSurface(new PdfPlanCanvas(page), document, layout, title, options);
+    }
 
-        PdfPage page = pdf.AddPage(paper);
-        if (!string.IsNullOrEmpty(title)) page.OutlineTitle = title;
+    private static void DrawPlanSurface(IPlanCanvas canvas, RvtDocument document, PlanLayout layout, string? title,
+        PlanPrintOptions options)
+    {
+        if (canvas is PdfPlanCanvas pdfCanvas && !string.IsNullOrEmpty(title)) pdfCanvas.Page.OutlineTitle = title;
         if (options.DrawFrame)
         {
             double m = options.MarginMillimetres;
-            page.DrawRectangle(m, m, paper.WidthMillimetres - 2 * m, paper.HeightMillimetres - 2 * m, 0.25);
+            canvas.DrawRectangle(m, m, layout.Paper.WidthMillimetres - 2 * m, layout.Paper.HeightMillimetres - 2 * m, 0.25);
         }
 
-        DrawContent(page, content, effectiveScale, offsetX, offsetY, 0.9, null, document);
+        DrawContent(canvas, layout.Content, layout.EffectiveScale, layout.OffsetX, layout.OffsetY, 0.9, null, document);
 
         // A title inside the frame: the level or view name and the scale. Drawn only when a font with the name's
-        // characters was found; the standard font cannot write Cyrillic.
-        if (pdf.Font != null && !string.IsNullOrEmpty(title))
+        // characters was found; the standard PDF font cannot write Cyrillic.
+        if (canvas.CanDrawText && !string.IsNullOrEmpty(title))
         {
             double margin = options.MarginMillimetres;
-            page.DrawText(title, margin + 3, paper.HeightMillimetres - margin - 8, 4.5);
+            canvas.DrawText(title, margin + 3, layout.Paper.HeightMillimetres - margin - 8, 4.5);
             // The scale the drawing is printed at: a plan reduced to fit a small page no longer prints at its nominal
             // scale, and the title must not claim it does.
-            int printedScale = (int)Math.Round(effectiveScale);
-            page.DrawText($"1:{printedScale}", margin + 3, paper.HeightMillimetres - margin - 15, 3.5,
+            int printedScale = (int)Math.Round(layout.EffectiveScale);
+            canvas.DrawText($"1:{printedScale}", margin + 3, layout.Paper.HeightMillimetres - margin - 15, 3.5,
                 PdfTextAlignment.Left, 0.35);
         }
     }
@@ -1364,7 +1589,7 @@ public static partial class PlanPrinter
 
     /// <summary>Draws the section marks of a plan: the trace of each section plane across the drawing, a tick at both
     /// ends and a bubble with the letter of the view, as a plan shows where it is cut.</summary>
-    internal static void DrawSectionMarks(PdfPage page, PlanContent content, double scale, double originX,
+    internal static void DrawSectionMarks(IPlanCanvas canvas, PlanContent content, double scale, double originX,
         double originY, IReadOnlyList<SectionMark> marks,
         (double X0, double Y0, double X1, double Y1)? frame, RvtDocument? document, int? planViewId)
     {
@@ -1417,7 +1642,8 @@ public static partial class PlanPrinter
             if (line.Count < 2) continue;
             if (document != null && planViewId is int planId && mark.Bounded
                 && (line.Count == 2 || mark.UsesPlanExtent)
-                && TryDrawFilledSectionMark(page, document, planId, mark.ViewId, line, frame, sectionLine))
+                && canvas is PdfPlanCanvas pdfSection
+                && TryDrawFilledSectionMark(pdfSection.Page, document, planId, mark.ViewId, line, frame, sectionLine))
                 continue;
             // The scorer counts vectors, not the page clip: cut every leg to the viewport frame at generation,
             // so nothing is inked outside the drawn frame. Legs clipped apart stay apart (no connectors).
@@ -1443,7 +1669,7 @@ public static partial class PlanPrinter
             if (runs.Count == 0) continue;
             foreach (var run in runs)
                 for (int i = 0; i + 1 < run.Count; i++)
-                    page.DrawLine(run[i].X, run[i].Y, run[i + 1].X, run[i + 1].Y, sectionLine, 0.2);
+                    canvas.DrawLine(run[i].X, run[i].Y, run[i + 1].X, run[i + 1].Y, sectionLine, 0.2);
             index++;
             string label = mark.Name.Length > 0 ? mark.Name[..1].ToUpperInvariant() : index.ToString();
             // A short tick across the trace and the bubble at each end, square to the leg it sits on.
@@ -1456,14 +1682,14 @@ public static partial class PlanPrinter
             {
                 double angle = Math.Atan2(y - otherY, x - otherX);
                 // A short tick across the trace and the bubble at its end.
-                page.DrawLine(x - Math.Sin(angle) * 1.4, y + Math.Cos(angle) * 1.4, x + Math.Sin(angle) * 1.4,
+                canvas.DrawLine(x - Math.Sin(angle) * 1.4, y + Math.Cos(angle) * 1.4, x + Math.Sin(angle) * 1.4,
                     y - Math.Cos(angle) * 1.4, sectionLine, 0.2);
-                Bubble(page, x, y, label, sectionLine);
+                Bubble(canvas, x, y, label, sectionLine);
             }
         }
     }
 
-    private static void Bubble(PdfPage page, double x, double y, string name, double widthMillimetres)
+    private static void Bubble(IPlanCanvas canvas, double x, double y, string name, double widthMillimetres)
     {
         const double radius = 3.5;
         var points = new List<(double X, double Y)>(24);
@@ -1472,16 +1698,16 @@ public static partial class PlanPrinter
             double angle = i * Math.PI * 2 / 24;
             points.Add((x + radius * Math.Cos(angle), y + radius * Math.Sin(angle)));
         }
-        page.DrawPolyline(points, widthMillimetres, true, 1);
-        page.DrawText(name, x, y - 1.4, 3, PdfTextAlignment.Center);
+        canvas.DrawPolyline(points, widthMillimetres, true, 1);
+        canvas.DrawText(name, x, y - 1.4, 3, PdfTextAlignment.Center);
     }
 
     /// <summary>Draws the dimension chains between the grid lines: a horizontal chain across the top of the plan and a
     /// vertical chain down its right side, each between neighbouring grids with the distance in millimetres.</summary>
-    private static void DimChains(PdfPage page, PlanContent content, Func<double, double> toX,
+    private static void DimChains(IPlanCanvas canvas, PlanContent content, Func<double, double> toX,
         Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clipRect = null)
     {
-        if (page.Owner.Font == null) return;
+        if (!canvas.CanDrawText) return;
         var xs = new List<double>();
         foreach (var grid in content.Grids)
         {
@@ -1531,14 +1757,14 @@ public static partial class PlanPrinter
         double top = toY(faceMaxY + DimChainOffsetMillimetres);
         if (xs.Count >= 2)
         {
-            page.DrawLine(toX(xs[0]), top, toX(xs[^1]), top, 0.15, 0.3);
+            canvas.DrawLine(toX(xs[0]), top, toX(xs[^1]), top, 0.15, 0.3);
             for (int i = 0; i < xs.Count; i++)
             {
                 double x = toX(xs[i]);
-                page.DrawLine(x - 1.5, top - 1.5, x + 1.5, top + 1.5, 0.15, 0.3);
+                canvas.DrawLine(x - 1.5, top - 1.5, x + 1.5, top + 1.5, 0.15, 0.3);
                 if (i == 0) continue;
                 double millimetres = xs[i] - xs[i - 1];
-                page.DrawText($"{millimetres:0}", (x + toX(xs[i - 1])) / 2, top + 1.2, 2.2,
+                canvas.DrawText($"{millimetres:0}", (x + toX(xs[i - 1])) / 2, top + 1.2, 2.2,
                     PdfTextAlignment.Center, 0.25);
             }
         }

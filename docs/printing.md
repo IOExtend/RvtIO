@@ -1,6 +1,6 @@
 # Printing a plan
 
-`rvtio print` renders the plan of one level of a Revit project to a PDF page without Revit. This is the first view
+`rvtio print` renders the plan of one level of a Revit project to a PDF page or an SVG drawing without Revit. This is the first view
 renderer of the sheet printing work described in [issue #18](https://github.com/IOExtend/RvtIO/issues/18): it draws the
 model geometry the reader decodes, not the linework Revit generates for a view. It is a working drawing of the level,
 not yet a printed sheet.
@@ -14,12 +14,22 @@ rvtio print project.rvt --list-levels
 # the plan of one level at 1:100 on the smallest paper that holds it
 rvtio print project.rvt plan.pdf --level 355 --scale 100
 
+# the same level plan exported as SVG (1 user unit = 1 mm, UTF-8 XML with scale and sheet metadata)
+rvtio print project.rvt plan.svg --level 355 --scale 100
+
 # a fixed paper size
 rvtio print project.rvt plan.pdf --level "Уровень 1" --scale 200 --paper A3
 ```
 
-`--level` takes the element id or the exact level name (case-insensitive). Without it the level with the most walls and
-columns is printed. `--scale` is the view scale denominator: 100 prints 1:100, one model metre to ten millimetres of
+`--level` takes the document-local element id, the original 64-bit Revit element id (or `source:<id>` / `native:<id>`),
+or the exact level name (case-insensitive). `--view` and `--sheet` accept the same local and 64-bit native ID
+selectors as well as view names / sheet numbers. When an element in a Revit 2024+ file was renumbered from a wide
+64-bit native ID into a distinct 32-bit document-local ID, `--list-levels`, `--list-views`, and `--list-sheets` keep the
+local ID in the first column for compatibility and append `source=<id>` with the lossless decimal 64-bit Revit ID
+(the same value exposed by `PlanLevel.SourceElementId`, `PlanView.SourceElementId`, `ElevationView.SourceElementId`,
+`PrintableSheet.SourceElementId`, and `ComposedSheet.SourceElementId`). In `--list-views` a plan whose level was
+renumbered also appends `level-source=<id>` (`PlanView.SourceLevelId`); the `level <local id>` column is unchanged.
+Without `--level`, the level with the most walls and columns is printed. `--scale` is the view scale denominator: 100 prints 1:100, one model metre to ten millimetres of
 paper. `--paper` takes A4, A3, A2, A1 or A0; without it the smallest landscape paper that holds the drawing at the scale
 is chosen, and a drawing larger than A0 is scaled down to fit. Exit codes: 0 written, 1 usage error or an unwritable
 output path (also a level or view that is not printable), 2 the file cannot be read, 3 a reader limit cut a stream, 4
@@ -44,8 +54,11 @@ of its level. A plan view is a `DBViewPlan` of the
 file whose name matches a printable level (or whose stored elevation equals the level's); a section or an elevation is
 left out until its renderer exists.
 
-The library API is `RvtIO.Print.PlanPrinter`: `Levels(document)` returns the printable levels, and
-`Render(document, levelId, scale, options)` returns a `PdfDocument` with one page.
+The library API is `RvtIO.Print.PlanPrinter`: `Levels(document)` returns the printable levels,
+`Render(document, levelId, scale, options)` returns a `PdfDocument` with one page, and
+`RenderSvg(document, levelId, scale, options)` returns the level plan as SVG text.
+`WriteSvg(document, output, levelId, scale, options)` writes the same SVG as UTF-8 and leaves the destination stream open.
+PDF and SVG share geometry, scale, and paper layout. Use finite, non-negative margins that leave a positive area on the paper.
 
 Axis-aligned floor plans on sheets print the supported circular elevation marker with one attached view.
 The marker's position and body and pointer families come from the RVT. The pointer follows the view direction,
@@ -83,6 +96,10 @@ The title block family's logo is read from the file: Revit keeps the placed imag
 reader decodes the PNG to an RGB raster and the PDF writer embeds it with Flate compression. The renderer follows the
 title block symbol's GImage to its ImageSymbol and image holder, and uses the stored origin, dimensions and scale
 for axis-aligned placements. The constructed title block strip keeps its existing logo fallback.
+
+The images are read from the file at `RvtDocument.SourcePath`. A document opened from a stream (`RvtDocument.OpenStream`) has
+no path, so the logo is left out of the title block strip, a rendering view placed on a sheet draws no image, and a rendering
+view printed on its own is drawn as the isometric massing of the model, as a 3D view is.
 
 ## 3D views
 
@@ -200,6 +217,9 @@ other edge is drawn once, and what nearer mass hides of it is left out too (see 
 project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a farther
 one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the model
 (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
+The curved patches of an element's own cylinders are not projected, except those of piles and columns: the
+face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed facet does, so a pile
+inks as the two silhouettes of its cylinder.
 On a sheet, the projected model of an elevation or section viewport leaves out the categories its view hides, as
 saved in the file: their elements neither print nor hide other lines. Levels and grids are drawn separately and
 follow only the view's hidden elements. Printing an elevation on its own, with `--view` or `--all-views`, reads
@@ -771,7 +791,7 @@ Limits:
 
 | Content | Source |
 |---|---|
-| Walls | the stored location line, drawn as two sides its stored width apart, the stretch between them poche (filled grey) with end caps (`WALL_ATTR_WIDTH_PARAM` of the wall or its type; 100 mm when neither stores one) |
+| Walls | the stored location line, drawn as two sides its stored width apart, the stretch between them poche (filled grey) with end caps (`WALL_ATTR_WIDTH_PARAM` of the wall or its type; 100 mm when neither stores one); a stopping end joined to another wall (butt join) is cut back flat at the partner's near face instead of running through it, as in rvt-rs #1474 and RE-488 (orthogonal joins only; mutual end-to-end L corners, mitre joins, roof-joined walls and ambiguous ends keep the stored line) |
 | Openings | the cut loop of a hosted door or window, transformed to the model, leaves its stretch of wall out; the wall is drawn in the pieces between its openings, with a jamb at every cut, and a window gets a light line across the opening |
 | Columns | the stored bounding box footprint, as a filled rectangle |
 | Grids | the stored location lines, clipped to the extent of the level (a grid line can run far beyond the building), drawn dashed with the file's center-segment pattern like elevation grids, with a white bubble and the grid name at both ends |
@@ -823,8 +843,9 @@ triangulated in its local projection.
 A plan viewport whose view decoded an axis-aligned crop frame draws only that rectangle at generation time, the way elevations do (the scorer counts vectors, not the page clip): walls, furniture and opening frames outside it are dropped, their crossing edges cut without inking the crop boundary, like the reference cuts linework at the viewport frame. Grids keep running past the crop to their bubbles, as the reference draws them to the bubble row.
 
 The page is white with a frame at the margin, and the drawing is centred. Lines print with the weights of the document's Object Styles at the view scale (walls and columns cut with the Walls cut pen, section faces with the cut pen, elevation faces with the projection pen, grids and furniture with their own pens); without a decoded table the previous fixed widths stay. The title (the level name and the scale) is
-written with an embedded TrueType font found on the machine (Arial, Segoe UI or Tahoma on Windows, DejaVu Sans on Linux,
-Arial or Helvetica Neue on macOS); without such a font the page is drawn without a title, because the standard PDF font
+written with an embedded TrueType font found on the machine (Arial or its metric-compatible substitutes
+Liberation Sans and Arimo on Linux, Arial on macOS, Arial, Segoe UI or Tahoma on Windows; `RVTIO_FONTS` names extra
+folders searched first, `:` on Linux/macOS and `;` on Windows, as in rvt-prt's `RVT_PRT_FONTS`); without such a font the page is drawn without a title, because the standard PDF font
 holds no Cyrillic. Elements are selected by their level
 (`LEVEL_PARAM`); a wall without a location line or a column without a footprint is left out and counted by neither
 selection nor drawing.

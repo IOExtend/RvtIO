@@ -114,6 +114,8 @@ public class GElementLoopTopologyTests
         var loop = Read(Replace(Graph(), 2, Weak(1244, "m_next", 5, 0))).Faces[0].Loops[0];
         Assert.Equal(100001, loop.Edges.Count); Assert.All(loop.Edges, e => Assert.Equal(2, e.EdgeQueueIndex));
         Assert.Equal("increment-limit", loop.EndOutcome); Assert.Equal("advanced", loop.Edges[99999].Outcome);
+        Assert.Same(loop.Edges[0].FirstAndLastPoints, loop.Edges[^1].FirstAndLastPoints);
+        Assert.Same(loop.Edges[0].InteriorPoints, loop.Edges[^1].InteriorPoints);
     }
 
     [Fact]
@@ -171,6 +173,20 @@ public class GElementLoopTopologyTests
         var value = SelectOwnGElementLoopTopology(graph, out var failure); Assert.Null(failure);
         return Assert.IsType<OwnGElementFreshLoopTopology>(value);
     }
+
+    [Fact]
+    public void ReusesReadOnlyTopologyForEachGraphInstance()
+    {
+        var graph = Graph();
+        var topology = Read(graph);
+        Assert.Same(topology, Read(graph));
+        var invalid = graph with { OwnerId = 0 };
+        Assert.Null(SelectOwnGElementLoopTopology(invalid, out var firstFailure));
+        Assert.Equal("archive-reference-graph", firstFailure);
+        Assert.Null(SelectOwnGElementLoopTopology(invalid, out var repeatedFailure));
+        Assert.Equal(firstFailure, repeatedFailure);
+        Assert.Same(topology, Read(graph));
+    }
     private static OwnGElementGeometryGraph Graph() => new(1000, 0,
         [Node(-1, 2007, 1000), Node(0, 1589, 3, Owned(1590, "m_pFirstLoop", (1, (ushort)1254, 4u))),
          Node(1, 1254, 4, Owned(1255, "m_nextLoop", (4, (ushort)1257, 7u)), Weak(1255, "m_pFace", 3),
@@ -186,7 +202,7 @@ public class GElementLoopTopologyTests
         Scalar(1244, "m_flags", 7), Endpoints(), Interior(0));
     private static OwnGElementGeometryGraph Replace(OwnGElementGeometryGraph graph, int q, params GElementGraphField[] fields)
         => graph with { Nodes = graph.Nodes.Select(n => n.QueueIndex != q ? n : n with
-            { Fields = n.Fields.Select(f => fields.SingleOrDefault(x => x.Declaring == f.Declaring && x.Name == f.Name) ?? f).ToArray() }).ToArray() };
+            { Fields = n.Fields.Select(f => fields.Where(x => x.Declaring == f.Declaring && x.Name == f.Name).DefaultIfEmpty(f).Single()).ToArray() }).ToArray() };
     private static GElementGraphField Weak(int cls, string name, params uint[] keys)
         => new(cls, name, keys.Length == 2 ? 2u : null, 100, 100 + keys.Length * 4,
             keys.Select((k, i) => new GElementGraphItem(100 + i * 4, 104 + i * 4, [k], null, [])).ToArray());
