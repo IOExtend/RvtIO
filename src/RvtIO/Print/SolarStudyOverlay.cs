@@ -235,7 +235,7 @@ internal sealed class SolarStudyOverlay
     private static bool SameCalendarDay(DateTime a, DateTime b) => a.Month == b.Month && a.Day == b.Day;
 
     internal void Paint(byte[] rgb, int columns, int rows, double left, double top, double dx, double dy,
-        double[]? modelDepth = null)
+        double[]? modelDepth = null, bool[]? surfaceShadows = null, double shadowMultiplier = 1)
     {
         double determinant = _right.X * _up.Y - _right.Y * _up.X;
         double sinLat = Math.Sin(_latitude), cosLat = Math.Cos(_latitude);
@@ -285,8 +285,10 @@ internal sealed class SolarStudyOverlay
                     // shortcut: native single-surface tint, until overlapping band layers are verified.
                     double highlight = incidence > 0 ? Math.Max(0, Vector3.Dot(_domeHalfVector, direction)) : 0;
                     double light = lightFloor + Math.Max(0, incidence) + 0.5 * Math.Pow(highlight, 64);
-                    Blend(pixel, (int)Math.Min(254, Math.Round(255 * light)),
-                        (int)Math.Min(254, Math.Round(160 * light)), 0, 0.75);
+                    // Match the receiver's cast-shadow tone without reducing the transmitted background twice.
+                    double tone = surfaceShadows is not null && surfaceShadows[pixel / 3] ? shadowMultiplier : 1;
+                    Blend(pixel, (int)Math.Round(Math.Min(254, 255 * light) * tone),
+                        (int)Math.Round(Math.Min(254, 160 * light) * tone), 0, 0.75);
                     continue;
                 }
                 bool unlitBackground = front && !hasModel && incidence <= 0;

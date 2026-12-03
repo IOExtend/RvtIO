@@ -34,6 +34,20 @@ public static partial class ElevationPrinter
     private const double FeetToMillimetres = 304.8;
     internal const double ModelCropDatumMarginFeetOnPaper = 43d / 512;
 
+    internal static (List<Element> Panels, bool Complete)? ResolveCurtainPanels(RvtDocument document, Element host)
+    {
+        if (host.CategoryId != (int)BuiltInCategory.OST_Walls
+            || host.SerializedCurtainPanelOrder is not { Length: > 0 } order
+            || document.GetElement(host.TypeId)?.RootClassIs("NewCurtainWallType") != true) return null;
+
+        var panels = order.Select(document.GetElement).OfType<Element>().Where(panel => panel is
+            { IsDiscovered: false, Geometry: { } panelGeometry }
+            && panel.SerializedHostId == host.Id && panel.NativeIsSymbol != true
+            && panel.SerializedUnplacedOwnerId is not > 0
+            && panelGeometry.Faces.Any(face => !face.CurvedSurface && face.OuterVertices is { Count: >= 3 })).ToList();
+        return (panels, panels.Count == order.Length);
+    }
+
     /// <summary>The elevation views of the document: named North, South, East or West, by name.</summary>
     /// <param name="document">The opened document.</param>
     public static IReadOnlyList<ElevationView> Views(RvtDocument document)
@@ -773,17 +787,11 @@ public static partial class ElevationPrinter
             var ductCap = electricalDucts?.Caps.GetValueOrDefault(element.Id);
             if ((ductCap ?? element.Geometry) is not { Faces.Count: > 0 } geometry) continue;
             List<List<(double X, double Y)>>? curtainOpenings = null;
-            if (element.CategoryId == (int)BuiltInCategory.OST_Walls
-                && element.SerializedCurtainPanelOrder is { Length: > 0 } panelOrder
-                && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") == true)
+            if (ResolveCurtainPanels(document, element) is { } curtain)
             {
-                var panels = panelOrder.Select(document.GetElement).OfType<Element>().Where(panel => panel is
-                    { IsDiscovered: false, Geometry: { } panelGeometry }
-                    && panel.SerializedHostId == element.Id && panel.NativeIsSymbol != true
-                    && panel.SerializedUnplacedOwnerId is not > 0
-                    && panelGeometry.Faces.Any(face => !face.CurvedSurface && face.OuterVertices is { Count: >= 3 })).ToList();
+                var (panels, complete) = curtain;
                 // A fully decoded curtain assembly prints its own panels and mullions.
-                if (panels.Count == panelOrder.Length) continue;
+                if (complete) continue;
                 if (fineSection && showSurfacePatterns && window == null)
                 {
                     curtainOpenings = [];

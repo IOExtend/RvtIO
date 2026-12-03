@@ -153,6 +153,13 @@ public class SolarStudyOverlayTests
             Assert.Equal(40, background[1] - terrain[1]);
             Assert.Equal(48, background[2] - terrain[2]);
             Assert.InRange(background[0], unlit ? 103 : 245, unlit ? 115 : 254);
+
+            byte[] inShadow = [255, 255, 255];
+            overlay.Paint(inShadow, 1, 1, overlay.X + east * overlay.Radius - 0.5,
+                overlay.Y + 0.1 * overlay.Radius + 0.5, 1, 1, surfaceShadows: [true], shadowMultiplier: 0.5);
+            // A quarter of the paper colour still transmits through the overlay.
+            double expectedRed = 255 * 0.25 + (background[0] - 255 * 0.25) * 0.5;
+            Assert.InRange((double)inShadow[0], expectedRed - 1, expectedRed + 1);
         }
         else if (unlit)
             Assert.Equal(new byte[] { 135, 105, 62 }, background);

@@ -16,7 +16,7 @@ internal sealed class ViewportShadows
     private readonly (double X, double Y, double Z) _direction, _right, _up;
     private readonly ViewCropFrame _camera;
     private readonly List<Caster> _casters = [];
-    private readonly double _shade;
+    internal double ShadowMultiplier { get; }
     private readonly double? _ground;
     private double _left = double.PositiveInfinity, _bottom = double.PositiveInfinity;
     private double _rightEdge = double.NegativeInfinity, _top = double.NegativeInfinity;
@@ -33,7 +33,7 @@ internal sealed class ViewportShadows
         _right = horizontal > 0 ? (-y / horizontal, x / horizontal, 0) : (1, 0, 0);
         _up = (-_direction.Z * _right.Y, _direction.Z * _right.X,
             _direction.X * _right.Y - _direction.Y * _right.X);
-        _shade = 1 - intensity / 100d;
+        ShadowMultiplier = 1 - intensity / 100d;
         if (groundElevation is double elevation && double.IsFinite(elevation) && _direction.Z > 0
             && Math.Abs(camera.Look[2]) > 1e-8)
             _ground = elevation - camera.OriginZ;
@@ -76,18 +76,19 @@ internal sealed class ViewportShadows
         }
     }
 
-    internal void Apply(byte[] rgb, double[] depth, Receiver[] receivers, int columns, int rows,
+    // Return the same depth-aware shadow test for transparent surfaces composited after the opaque pass.
+    internal Func<double, double, double, bool>? Apply(byte[] rgb, double[] depth, Receiver[] receivers, int columns, int rows,
         double left, double top, double stepX, double stepY, double anchorX, double anchorY, double scale,
-        Func<double, double, double, bool>? containsGroundPoint = null)
+        Func<double, double, double, bool>? containsGroundPoint = null, bool[]? shadedPixels = null)
     {
         // Approximate the tone of surfaces facing away from the active sun with the saved shadow strength.
         for (int pixel = 0; pixel < depth.Length; pixel++)
             if (receivers[pixel] == Receiver.FacingAway && double.IsFinite(depth[pixel]))
                 Shade(pixel);
-        if (_casters.Count == 0) return;
+        if (_casters.Count == 0) return null;
         double minX = _casters.Min(p => p.MinX), maxX = _casters.Max(p => p.MaxX);
         double minY = _casters.Min(p => p.MinY), maxY = _casters.Max(p => p.MaxY);
-        if (!(maxX > minX && maxY > minY)) return;
+        if (!(maxX > minX && maxY > minY)) return null;
         double cellX = (maxX - minX) / GridSize, cellY = (maxY - minY) / GridSize;
         int GridX(double x) => Math.Clamp((int)((x - minX) / cellX), 0, GridSize - 1);
         int GridY(double y) => Math.Clamp((int)((y - minY) / cellY), 0, GridSize - 1);
@@ -116,35 +117,46 @@ internal sealed class ViewportShadows
                     if (x < _left || x > _rightEdge || y < _bottom || y > _top) continue;
                     z = (_ground!.Value - x * _camera.Right[2] - y * _camera.Up[2]) / _camera.Look[2];
                 }
-                double wx = x * _camera.Right[0] + y * _camera.Up[0] + z * _camera.Look[0];
-                double wy = x * _camera.Right[1] + y * _camera.Up[1] + z * _camera.Look[1];
-                double wz = x * _camera.Right[2] + y * _camera.Up[2] + z * _camera.Look[2];
-                if (groundPixel && containsGroundPoint?.Invoke(wx + _camera.OriginX, wy + _camera.OriginY,
-                    wz + _camera.OriginZ) == false) continue;
-                double lx = Dot(wx, wy, wz, _right), ly = Dot(wx, wy, wz, _up);
-                if (lx < minX || lx > maxX || ly < minY || ly > maxY
-                    || grid[GridY(ly) * GridSize + GridX(lx)] is not { } candidates) continue;
-                double receiver = Dot(wx, wy, wz, _direction);
-                foreach (var caster in candidates)
-                {
-                    if (lx < caster.MinX || lx > caster.MaxX || ly < caster.MinY || ly > caster.MaxY) continue;
-                    var first = caster.Rings[0][0];
-                    double blocker = caster.Z + (lx - first.X) * caster.SlopeX + (ly - first.Y) * caster.SlopeY;
-                    if (!(blocker - receiver > 1e-6)) continue;
-                    bool hit = false;
-                    foreach (var polygon in caster.Rings)
-                        if (PlanPrinter.PointInPolygon(lx, ly, polygon)) hit = !hit;
-                    if (!hit) continue;
-                    Shade(pixel);
-                    break;
-                }
+                var point = WorldPoint(x, y, z);
+                if (groundPixel && containsGroundPoint?.Invoke(point.X + _camera.OriginX, point.Y + _camera.OriginY,
+                    point.Z + _camera.OriginZ) == false) continue;
+                if (Occluded(point)) Shade(pixel);
             }
+        }
+
+        return (x, y, z) => Occluded(WorldPoint((x - anchorX) / scale, (y - anchorY) / scale, z));
+
+        (double X, double Y, double Z) WorldPoint(double x, double y, double z) =>
+            (x * _camera.Right[0] + y * _camera.Up[0] + z * _camera.Look[0],
+             x * _camera.Right[1] + y * _camera.Up[1] + z * _camera.Look[1],
+             x * _camera.Right[2] + y * _camera.Up[2] + z * _camera.Look[2]);
+
+        bool Occluded((double X, double Y, double Z) point)
+        {
+            var (wx, wy, wz) = point;
+            double lx = Dot(wx, wy, wz, _right), ly = Dot(wx, wy, wz, _up);
+            if (lx < minX || lx > maxX || ly < minY || ly > maxY
+                || grid[GridY(ly) * GridSize + GridX(lx)] is not { } candidates) return false;
+            double receiver = Dot(wx, wy, wz, _direction);
+            foreach (var caster in candidates)
+            {
+                if (lx < caster.MinX || lx > caster.MaxX || ly < caster.MinY || ly > caster.MaxY) continue;
+                var first = caster.Rings[0][0];
+                double blocker = caster.Z + (lx - first.X) * caster.SlopeX + (ly - first.Y) * caster.SlopeY;
+                if (!(blocker - receiver > 1e-6)) continue;
+                bool hit = false;
+                foreach (var polygon in caster.Rings)
+                    if (PlanPrinter.PointInPolygon(lx, ly, polygon)) hit = !hit;
+                if (hit) return true;
+            }
+            return false;
         }
 
         void Shade(int pixel)
         {
+            if (shadedPixels != null) shadedPixels[pixel] = true;
             for (int channel = 0; channel < 3; channel++)
-                rgb[3 * pixel + channel] = (byte)Math.Round(rgb[3 * pixel + channel] * _shade);
+                rgb[3 * pixel + channel] = (byte)Math.Round(rgb[3 * pixel + channel] * ShadowMultiplier);
         }
     }
 

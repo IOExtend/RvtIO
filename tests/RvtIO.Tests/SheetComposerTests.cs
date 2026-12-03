@@ -1620,6 +1620,48 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(true, 128)]
+    [InlineData(false, 255)]
+    public void ShadedViewport_UsesResolvedCurtainPanelsInPlaceOfTheHost(bool complete, byte expected)
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]);
+        var glass = new Element { Id = 501, SerializedMaterialTransparency = 0.5 };
+        Add(glass, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0);
+        var backing = new Element { Id = 502 };
+        Add(backing, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x0000ff);
+        var curtainType = new Element { Id = 503, SerializedOwnElementClassId = 2559 };
+        GeoFace Face(int material, double height) => new()
+        {
+            RenderStyleId = material,
+            Normal = [0, 0, 1],
+            OuterVertices = [[-2, -2, height], [2, -2, height], [2, 2, height], [-2, 2, height]],
+        };
+        var panel = new Element
+        {
+            Id = 401, CategoryId = (int)BuiltInCategory.OST_CurtainWallPanels, SerializedHostId = 400,
+            Geometry = new() { Faces = [Face(glass.Id, 1)] },
+        };
+        var curtain = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Walls, TypeId = curtainType.Id,
+            SerializedCurtainPanelOrder = complete ? [panel.Id] : [panel.Id, 402],
+            Geometry = new() { Faces = [Face(backing.Id, 2)] },
+        };
+        var document = Document(view, curtain, panel, curtainType, glass, backing);
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+
+        Assert.NotNull(ShadedViewport.Render(page, document, view, 100, 100, 100));
+
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        int center = 3 * (image.Width * (image.Height / 2) + image.Width / 2);
+        Assert.Equal(expected, image.Rgb[center]);
+        Assert.Equal(complete ? expected : (byte)0, image.Rgb[center + 1]);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ShadedViewport_CompositesShapeBarThroughTheElementOverrideUnlessTheViewWantsSolid(bool solid)
@@ -2050,13 +2092,15 @@ public class SheetComposerTests
     [InlineData(0, 0, 77)]
     [InlineData(0, 50, 109)]
     [InlineData(0, 100, 141)]
-    public void ShadedViewport_UsesSavedSmoothnessForLitOpaqueFaces(int? sunlightIntensity, int smoothness, byte expected)
+    [InlineData(0, 50, 182, true)]
+    public void ShadedViewport_UsesSavedSmoothnessForSolarFaces(
+        int? sunlightIntensity, int smoothness, byte expected, bool transparent = false)
     {
         var view = View(300, "Solar Analysis", 0);
         view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
         view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]);
-        var material = new Element { Id = 501 };
+        var material = new Element { Id = 501, SerializedMaterialTransparency = transparent ? 0.5 : 0 };
         Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x404040);
         Add(material, BuiltInParameter.MATERIAL_PARAM_SHININESS, StorageType.Integer, 0);
         Add(material, BuiltInParameter.MATERIAL_PARAM_SMOOTHNESS, StorageType.Integer, smoothness);

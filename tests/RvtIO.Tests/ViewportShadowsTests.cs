@@ -33,10 +33,14 @@ public class ViewportShadowsTests
         ], [0, 0, 1]);
         var rgb = Enumerable.Repeat((byte)128, 18).ToArray();
 
-        shadows.Apply(rgb, [10, 10, 10, 10, 8, 10], Enumerable.Repeat(Receiver.FacingSun, 6).ToArray(),
+        var shadedAt = shadows.Apply(rgb, [10, 10, 10, 10, 8, 10], Enumerable.Repeat(Receiver.FacingSun, 6).ToArray(),
             6, 1, -3, 0.5, 1, 1, 0, 0, 1);
 
         Assert.Equal(new byte[] { 128, 64, 128, 128, 128, 128 }, rgb.Where((_, i) => i % 3 == 0));
+        Assert.NotNull(shadedAt);
+        Assert.True(shadedAt(-1.5, 0, 10));
+        Assert.False(shadedAt(-1.5, 0, 8));
+        Assert.False(shadedAt(-0.5, 0, 10));
     }
 
     [Fact]

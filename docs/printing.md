@@ -341,8 +341,10 @@ with the model or paper background using the same transmission.
 When the view enables lighting and cast shadows, opaque geometry casts shadows on model faces, terrain and the
 saved ground plane at the active hour using the saved shadow intensity. The section box also clips shadows on
 the saved ground plane. The solar annotation can be hidden independently.
-Graphics transparency is composited at each pixel in depth order over the lit geometry behind the panes. Surfaces
-facing away from the active sun use the saved shadow strength as an approximation for their light level.
+Graphics transparency is composited at each pixel in depth order over the lit geometry behind the panes.
+Panes use the saved material tint under solar lighting and receive cast shadows at their own depth. The front
+solar band tint follows the model or ground receiver's shadow tone. A curtain wall with all its saved panels
+resolved draws the panels and mullions. Solar studies use a 300 dpi raster with a maximum of 3072 pixels per axis.
 The view's surface-pattern switch controls continuous and dashed model grids anchored to their saved face placement.
 The edge switch adds saved planar boundary loops. Solar studies also draw saved primary and secondary
 contours on visible opaque terrain faces and the outline of terrain cut by the section box. These markings

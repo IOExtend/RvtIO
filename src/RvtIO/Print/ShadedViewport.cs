@@ -18,7 +18,7 @@ internal static class ShadedViewport
         double Transmission, ViewportSurfacePattern? Pattern, ViewportSurfaceEdges? Edges, TerrainContourEdges? Contours = null);
     private readonly record struct Pane(Surface Surface, int Order, int FirstRow, int LastRow);
     private readonly record struct PaneSpan(Pane Pane, int Start, int End);
-    private readonly record struct PaneHit(Pane Pane, double Depth, double PatternInk, double EdgeInk);
+    private readonly record struct PaneHit(Pane Pane, double Depth, double PatternInk, double EdgeInk, double ShadowFactor);
 
     // Flat Colors and Realistic use the stored material colors. Appearance textures are not decoded here.
     internal static bool SupportsSavedModelView(Element view) => view is
@@ -375,6 +375,7 @@ internal static class ShadedViewport
                 continue;
             }
             if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
+            if (ElevationPrinter.ResolveCurtainPanels(document, element) is { Complete: true }) continue;
             Element? rpcType = category == (int)BuiltInCategory.OST_Planting && document.GetElement(element.TypeId) is { } type
                 && type.LookupParameter(BuiltInParameter.RENDER_RPC_FILENAME)?.Value is string { Length: > 0 } ? type : null;
             if (rpcType != null && ClipsRpcOutline(element, rpcType)) continue;
@@ -440,7 +441,7 @@ internal static class ShadedViewport
                     pattern = null;
                 }
                 double transmission = transparency is > 0 and int percent ? percent / 100d : material.Transmission;
-                if (transmission == 0 && sceneLight is { } light)
+                if (sceneLight is { } light)
                 {
                     if (materialId <= 0) surfaceColor = 0x808080;
                     surfaceColor = ShadeColor(surfaceColor, SolarFaceLight(normal, light.Sun, lightHalf,
@@ -545,9 +546,12 @@ internal static class ShadedViewport
         double width = right - left, height = top - bottom;
         if (!(width > 0 && height > 0)) return null;
 
-        double pixelsPerMillimetre = (rebarPainted || analytical.Count > 0 ? 288 : 144) / 25.4;
-        int columns = (int)Math.Clamp(Math.Ceiling(width * pixelsPerMillimetre), 1, 2048);
-        int rows = (int)Math.Clamp(Math.Ceiling(height * pixelsPerMillimetre), 1, 2048);
+        bool solarGraphics = annotation != null || sceneLight.HasValue;
+        int rasterDpi = solarGraphics ? 300 : (rebarPainted || analytical.Count > 0 ? 288 : 144);
+        double pixelsPerMillimetre = rasterDpi / 25.4;
+        int limit = solarGraphics ? 3072 : 2048;
+        int columns = (int)Math.Clamp(Math.Ceiling(width * pixelsPerMillimetre), 1, limit);
+        int rows = (int)Math.Clamp(Math.Ceiling(height * pixelsPerMillimetre), 1, limit);
         var depth = new double[columns * rows];
         var rgbBytes = new byte[depth.Length * 3];
         var shadowReceivers = shadows != null ? new ShadowReceiver[depth.Length] : null;
@@ -604,11 +608,15 @@ internal static class ShadedViewport
                 }
             }
         }
+        bool[]? solarShadows = annotation != null && sceneLight.HasValue && shadows != null
+            ? new bool[depth.Length] : null;
+        Func<double, double, double, bool>? shadedAt = null;
         if (shadows != null && shadowReceivers != null)
-            shadows.Apply(rgbBytes, depth, shadowReceivers, columns, rows, left, top, stepX, stepY, anchorX, anchorY,
-                factor, InsideModelBox);
+            shadedAt = shadows.Apply(rgbBytes, depth, shadowReceivers, columns, rows, left, top, stepX, stepY,
+                anchorX, anchorY, factor, InsideModelBox, solarShadows);
         CompositePanes();
-        annotation?.Paint(rgbBytes, columns, rows, left, top, stepX, stepY, depth);
+        annotation?.Paint(rgbBytes, columns, rows, left, top, stepX, stepY, depth, solarShadows,
+            shadows?.ShadowMultiplier ?? 1);
         page.DrawImage(new PdfRasterImage(columns, rows, rgbBytes) { TransparentWhite = true }, left, bottom, width, height);
         if (annotation != null)
         {
@@ -673,8 +681,12 @@ internal static class ShadedViewport
                         var surface = span.Pane.Surface;
                         var origin = surface.Rings[0][0];
                         double z = origin.Depth + (x - origin.X) * surface.DepthX + (y - origin.Y) * surface.DepthY;
-                        if (z < depth[pixel]) hits.Add(new(span.Pane, z, surface.Pattern?.Coverage(x, y, stepX, stepY) ?? 0,
-                            surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0));
+                        if (!(z < depth[pixel])) continue;
+                        double light = sceneLight.HasValue && shadows != null
+                            && (surface.Receiver == ShadowReceiver.FacingAway || shadedAt?.Invoke(x, y, z) == true)
+                            ? shadows.ShadowMultiplier : 1;
+                        hits.Add(new(span.Pane, z, surface.Pattern?.Coverage(x, y, stepX, stepY) ?? 0,
+                            surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0, light));
                     }
                     if (hits.Count == 0) continue;
                     // Surfaces can cross in the view. Sort where each output ray actually meets them.
@@ -686,7 +698,7 @@ internal static class ShadedViewport
                         foreach (var hit in hits)
                         {
                             var surface = hit.Pane.Surface;
-                            int tint = (surface.Rgb >> (channel * 8)) & 255;
+                            double tint = ((surface.Rgb >> (channel * 8)) & 255) * hit.ShadowFactor;
                             color = tint * (1 - surface.Transmission) + color * surface.Transmission;
                             color = ApplyInk(surface, channel, color, hit.PatternInk, hit.EdgeInk);
                         }
