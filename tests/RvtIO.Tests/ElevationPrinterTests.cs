@@ -2765,6 +2765,9 @@ public class ElevationPrinterTests
             && Math.Abs(edge.X1) < 1e-6 && Math.Abs(edge.X2) < 1e-6);
         Assert.Equal(!covered, edges.Any(edge => edge.SilhouetteOwnerId == furniture.Id
             && Math.Abs(edge.X1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - FeetToMillimetres) < 1e-6));
+        double facetJoint = profile[3].Y * FeetToMillimetres;
+        Assert.DoesNotContain(edges, edge => Math.Abs(edge.X1 - facetJoint) < 1e-6
+            && Math.Abs(edge.X2 - facetJoint) < 1e-6);
     }
 
     [Theory]

@@ -982,6 +982,8 @@ the same contour for a placed furniture family instance that would otherwise ink
 facets all project under the sliver area; furniture with lines of its own keeps them.
 Regular opaque Fine sections also retain the visible portions of the outline along verified cylindrical faces.
 The contour joins the ordinary model edges after applying the section's depth limits and nearer faces.
+Shared model edges between same-facing facets of one cylinder are suppressed before projection filters
+can discard either facet.
 Placed furniture assemblies with closed mesh geometry also print their visible outer contours in
 opaque overview sections when a cylindrical tube shares its two circular ends with revolved bends.
 This restores thin frames such as bent chair tubing alongside their existing face edges.

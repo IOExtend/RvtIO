@@ -1053,6 +1053,8 @@ public static partial class ElevationPrinter
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool shadedRoundService = fineShadedElectricalSection && IsRoundService(categoryId);
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
+            var furnitureFacetEdges = fineFurnitureCurves && meshSilhouette != null && smoothSurfaces != null
+                ? CylinderFacetEdges(geometry, smoothSurfaces, D) : null;
             foreach (var (face, projectedSilhouette) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
                 maxElevationTubeDiameter, elevationTubeEdges, farClipDepth))
@@ -1159,7 +1161,7 @@ public static partial class ElevationPrinter
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
                 }
-                bool[]? incomingEdges = null;
+                bool[]? incomingEdges = furnitureFacetEdges?.GetValueOrDefault(face);
                 double? openFarCut = null;
                 if (farClipDepth is double faceBound && corners.Any(corner => Project(corner, D, 1) > faceBound))
                 {

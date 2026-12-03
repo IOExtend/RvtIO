@@ -26,6 +26,66 @@ public static partial class ElevationPrinter
         return surfaces;
     }
 
+    private static Dictionary<GeoFace, bool[]> CylinderFacetEdges(GeometryData geometry,
+        IReadOnlyDictionary<(int Node, uint Marker), SmoothSurface> surfaces, double[] direction)
+    {
+        // Identify joints in the placed mesh before the projection discards narrow or edge-on facets.
+        var incidence = new Dictionary<((long X, long Y, long Z) A, (long X, long Y, long Z) B),
+            List<(GeoFace Face, int Incoming, bool Forward)>>();
+        foreach (var face in geometry.Faces)
+        {
+            var vertices = face.OuterVertices!;
+            var first = Vertex(vertices[^1]);
+            for (int i = 0; i < vertices.Count; i++)
+            {
+                var second = Vertex(vertices[i]);
+                int order = first.CompareTo(second);
+                if (order != 0)
+                {
+                    bool forward = order < 0;
+                    var key = forward ? (first, second) : (second, first);
+                    if (!incidence.TryGetValue(key, out var used)) incidence[key] = used = [];
+                    used.Add((face, i, forward));
+                }
+                first = second;
+            }
+        }
+
+        var edgeFlags = new Dictionary<GeoFace, bool[]>();
+        foreach (var uses in incidence.Values)
+        {
+            if (uses is not [var first, var second] || first.Forward == second.Forward
+                || first.Face.PlaneSurface || second.Face.PlaneSurface
+                || !surfaces.TryGetValue((first.Face.GeometryNode, first.Face.MeshMarker), out var surface)
+                || surface.Radius <= 0
+                || !surfaces.TryGetValue((second.Face.GeometryNode, second.Face.MeshMarker), out var adjacent)
+                || surface != adjacent)
+                continue;
+            double a = Facing(first.Face), b = Facing(second.Face);
+            if (a > 0.001 && b > 0.001 || a < -0.001 && b < -0.001)
+            {
+                Omit(first.Face, first.Incoming);
+                Omit(second.Face, second.Incoming);
+            }
+        }
+        return edgeFlags;
+
+        double Facing(GeoFace face) => Project(face.Normal, direction, 1)
+            / Math.Sqrt(Project(face.Normal, face.Normal, 1));
+
+        void Omit(GeoFace face, int incoming)
+        {
+            if (!edgeFlags.TryGetValue(face, out var flags))
+                edgeFlags.Add(face, flags = Enumerable.Repeat(true, face.OuterVertices!.Count).ToArray());
+            flags[incoming] = false;
+        }
+
+        // Round placement noise in each coordinate at the tolerance used to match smooth facet vertices.
+        static (long X, long Y, long Z) Vertex(double[] point) =>
+            ((long)Math.Round(point[0] * FeetToMillimetres * 100), (long)Math.Round(point[1] * FeetToMillimetres * 100),
+             (long)Math.Round(point[2] * FeetToMillimetres * 100));
+    }
+
     private static List<CollectedEdge>? ProjectSectionMeshSilhouette(GeometryData geometry,
         double[] horizontal, double[] vertical, double[] direction, double planeDepth, int elementId, int category,
         bool multipleRevolvedNodes, bool cylindricalFurniture, bool furnitureCurvesOnly = false, double? farDepth = null)
