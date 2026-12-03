@@ -1397,30 +1397,37 @@ public class ElevationPrinterTests
         Assert.Contains(content!.Edges, edge => edge.CategoryId == (int)BuiltInCategory.OST_InsulationLines);
     }
 
-    [SkippableFact]
-    public void SampleFile_RoofDetailContinuesWallLayersAtTheSavedCutPair()
+    [SkippableTheory]
+    [InlineData(958303, 428588, -2953.406021, 5830, 5860)]
+    [InlineData(771513, 428588, 2953.406021, 5841.83, 5842.03)]
+    [InlineData(771513, 428745, -3356.593979, 5853.68, 5853.88)]
+    public void SampleFile_FineSectionContinuesWallLayersAtTheSavedCutPair(
+        int viewId, int wallId, double layerX, double minCoreY, double maxCoreY)
     {
         const string file = "rac_basic_sample_project.rvt";
         var document = RvtDocument.Open(TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file));
-        var view = Assert.IsType<Element>(document.GetElement(958303));
-        var wall = Assert.IsType<Element>(document.GetElement(428588));
+        var view = Assert.IsType<Element>(document.GetElement(viewId));
+        var wall = Assert.IsType<Element>(document.GetElement(wallId));
         var roof = Assert.IsType<Element>(document.GetElement(243274));
         Assert.Equal((2, 1), document.GetElement(wall.TypeId)!.SerializedHostTypeShellLayers);
         Assert.Equal((0, 2), document.GetElement(roof.TypeId)!.SerializedHostTypeShellLayers);
         Assert.Contains(wall.CutOutSteps!, step => step == (977, roof.Id, false));
-        var crop = SheetComposer.CropContentRect(Assert.IsType<ViewCropFrame>(view.ViewCrop));
+        bool detail = viewId == 958303;
+        (double X0, double Y0, double X1, double Y1)? crop = detail
+            ? SheetComposer.CropContentRect(Assert.IsType<ViewCropFrame>(view.ViewCrop)) : null;
 
         Assert.Contains(Collect().Edges, ReachesCore);
         wall.CutOutSteps = null;
         Assert.DoesNotContain(Collect().Edges, ReachesCore);
 
         ElevationPrinter.ElevationContent Collect() => Assert.IsType<ElevationPrinter.ElevationContent>(
-            ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true, cropWindow: crop, viewportScale: 10));
+            ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+                cropWindow: crop, viewportScale: detail ? 10 : 50));
 
-        static bool ReachesCore(ElevationPrinter.CollectedEdge edge) =>
+        bool ReachesCore(ElevationPrinter.CollectedEdge edge) =>
             edge.CategoryId == (int)BuiltInCategory.OST_Walls && !edge.IsCut
-            && Math.Abs(edge.X1 + 2953.406021) < 0.01 && Math.Abs(edge.X2 + 2953.406021) < 0.01
-            && Math.Max(edge.Y1, edge.Y2) is > 5830 and < 5860;
+            && Math.Abs(edge.X1 - layerX) < 0.01 && Math.Abs(edge.X2 - layerX) < 0.01
+            && Math.Max(edge.Y1, edge.Y2) > minCoreY && Math.Max(edge.Y1, edge.Y2) < maxCoreY;
     }
 
     [SkippableFact]

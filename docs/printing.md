@@ -758,6 +758,8 @@ In opaque fine section callouts, verified closed wall cuts also cover projected 
 The cut draws the boundaries of supported saved wall layers. Regular opaque sections with the saved
 Fine detail level use the same layer boundaries for verified closed wall cuts. When a through opening
 divides the wall section into disjoint closed cuts, the layer boundaries stop at the opening.
+At a saved roof cut pair, the wall and roof core junction uses the closed wall profile that shares the
+cut seam with the roof. Other closed profiles of the same wall keep their own layer boundaries.
 With ambient shadows enabled, upright opaque slab sides parallel to the view plane print at the neutral
 projection tone. These faces still contribute to ambient shading on nearby surfaces.
 In fine section callouts with ambient shadows, a view-aligned wall face uses its saved graphics colour

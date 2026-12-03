@@ -451,7 +451,9 @@ public static partial class ElevationPrinter
         var terrainForeground = new List<List<(double X, double Y)>>();
         var terrainSectionMasks = new List<List<(double X, double Y)>>();
         List<List<(double X, double Y)>>? detailRoofCuts = paintDetailCuts ? [] : null;
-        Dictionary<int, List<(double X, double Y)>>? detailJointRings = paintDetailCuts ? [] : null;
+        bool joinSectionCores = regularFineSection && viewDetail == 3;
+        Dictionary<int, List<List<(double X, double Y)>>>? jointRings = paintDetailCuts || joinSectionCores
+            ? [] : null;
         List<List<(double X, double Y)>>? detailWallCuts = paintDetailCuts ? [] : null;
         var sectionWallFaces = new Dictionary<int, (int TypeId, int MaterialId, double Depth)>();
         var detailWallOccluders = paintDetailCuts ? new List<(List<(double X, double Y)> Points, double Depth)>() : null;
@@ -946,7 +948,7 @@ public static partial class ElevationPrinter
                     if (categoryId == (int)BuiltInCategory.OST_Roofs) detailRoofCuts!.AddRange(rings);
                     if (categoryId == (int)BuiltInCategory.OST_Walls) detailWallCuts!.AddRange(rings);
                     if (rings is [var jointRing] && categoryId is (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Walls)
-                        detailJointRings!.TryAdd(element.Id, jointRing);
+                        jointRings!.TryAdd(element.Id, [jointRing]);
                 }
                 foreach (var ring in rings)
                 {
@@ -1651,7 +1653,13 @@ public static partial class ElevationPrinter
                         document, roofHatches, planeView?.ViewOrigin))
                     AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
                         document, roofHatches, planeView?.ViewOrigin, element.Id);
-                if (layerBoundaries.Count > prior) modelSectionMasks?.AddRange(roofCutRings);
+                if (layerBoundaries.Count > prior)
+                {
+                    modelSectionMasks?.AddRange(roofCutRings);
+                    if (joinSectionCores && geometry.BrepSolids is [{ IsClosed: true } jointRoof]
+                        && jointRoof.FaceIndices.Count == geometry.Faces.Count)
+                        jointRings!.TryAdd(element.Id, roofCutRings);
+                }
             }
             bool overviewWallCut = overviewWallHatches && categoryId == (int)BuiltInCategory.OST_Walls;
             if (layerHatches != null && (!cut || sectionCrop != null || overviewWallCut) && rawChords.Count > firstChord
@@ -1679,7 +1687,10 @@ public static partial class ElevationPrinter
                         paintDetailCuts || drawCalloutWallLayers || drawSectionWallLayers || floorCutRings != null
                             ? layerBoundaries : null, wallCutRings ?? floorCutRings);
                 if (layerBoundaries?.Count > priorBoundaries)
+                {
+                    if (drawSectionWallLayers) jointRings!.TryAdd(element.Id, wallCutRings!);
                     for (int i = firstChord; i < rawChords.Count; i++) sectionedLayerChords.Add(i);
+                }
             }
             if (planeOrigin.Length == 3 && firstFace < faces.Count
                 && isInsert
@@ -1769,9 +1780,9 @@ public static partial class ElevationPrinter
                 cutChords.Add(edge);
             }
         }
-        var joinedCoreSeams = detailJointRings is { Count: > 1 } && layerBoundaries is { Count: > 0 }
+        var joinedCores = jointRings is { Count: > 1 } && layerBoundaries is { Count: > 0 }
             && layerHatches != null && planeView?.ViewOrigin is { Length: 3 } jointOrigin
-            ? ContinueJoinedRoofWallCores(document, detailJointRings, layerBoundaries, layerHatches,
+            ? ContinueJoinedRoofWallCores(document, jointRings, layerBoundaries, layerHatches,
                 H, V, jointOrigin, viewPlaneDepth) : [];
         // Layer boundaries share the exact material bands and keep any spans left by an authored cut edge.
         List<CollectedEdge>? modelLayerEdges = null;
@@ -1963,7 +1974,11 @@ public static partial class ElevationPrinter
                 sectionPenScale, out double width) ? width : wallCutWidth;
         if (detailRoofCuts is { Count: > 0 } && detailWallCuts is { Count: > 0 })
             occluded = ResolveRoofWallCutJoins(occluded, detailRoofCuts, detailWallCuts,
-                viewPlaneDepth, (pnx, pny, pnz, poff), joinedCoreSeams);
+                viewPlaneDepth, (pnx, pny, pnz, poff), joinedCores.Select(core => core.Seam).ToList());
+        else if (joinSectionCores)
+            foreach (var core in joinedCores)
+                occluded = ResolveRoofWallCutJoins(occluded, [core.RoofRing], [core.WallRing],
+                    viewPlaneDepth, (pnx, pny, pnz, poff), [core.Seam]);
         List<CollectedEdge> edges = MergeOverlaps(occluded, CutWidth);
         // Every visible edge inks, horizontals included: the reference prints the wall top, the slab and roof
         // outlines and the ground line. (An earlier rule dropped model horizontals because the reference's vector

@@ -5,15 +5,18 @@ namespace RvtIO.Print;
 
 public static partial class ElevationPrinter
 {
-    private static List<CollectedEdge> ContinueJoinedRoofWallCores(RvtDocument document,
-        Dictionary<int, List<(double X, double Y)>> rings, List<DetailAnnotations.LayerBoundary> layers,
+    private sealed record JoinedRoofWallCore(List<(double X, double Y)> RoofRing,
+        List<(double X, double Y)> WallRing, CollectedEdge Seam);
+
+    private static List<JoinedRoofWallCore> ContinueJoinedRoofWallCores(RvtDocument document,
+        Dictionary<int, List<List<(double X, double Y)>>> rings, List<DetailAnnotations.LayerBoundary> layers,
         List<DetailAnnotations.LayerHatch> hatches, double[] right, double[] up, double[] viewOrigin, double depth)
     {
         const int wallCategory = (int)BuiltInCategory.OST_Walls;
         const int roofCategory = (int)BuiltInCategory.OST_Roofs;
         const double tolerance = 1e-5;
-        var seams = new List<CollectedEdge>();
-        foreach (var (id, wallRing) in rings)
+        var joins = new List<JoinedRoofWallCore>();
+        foreach (var (id, wallRing) in rings.SelectMany(entry => entry.Value.Select(ring => (entry.Key, ring))))
         {
             if (document.GetElement(id) is not { CategoryId: wallCategory, CutOutSteps: { } steps } wall
                 || document.GetElement(wall.TypeId) is not
@@ -29,6 +32,7 @@ public static partial class ElevationPrinter
             var roofs = steps.Where(step => step is { ClassId: 977, Cutout: false } && rings.ContainsKey(step.ElementId)
                 && document.GetElement(step.ElementId)?.CategoryId == roofCategory).ToArray();
             if (roofs is not [var pair] || document.GetElement(pair.ElementId) is not { } roof
+                || rings[roof.Id] is not [var roofRing]
                 || document.GetElement(roof.TypeId) is not
                 {
                     SerializedHostTypeLayers.Length: var roofCount,
@@ -37,8 +41,11 @@ public static partial class ElevationPrinter
                 continue;
             int roofCoreEnd = roofCount - roofInside - 1;
 
+            bool splitWall = rings[id].Count > 1;
             var wallLayers = layers.Where(layer => layer.HostId == wall.Id
-                && layer.LayerIndex >= outside - 1 && layer.LayerIndex <= wallCoreEnd).ToArray();
+                && layer.LayerIndex >= outside - 1 && layer.LayerIndex <= wallCoreEnd
+                && (!splitWall || DistToPolygon(layer.Start.X, layer.Start.Y, wallRing) <= tolerance
+                    && DistToPolygon(layer.End.X, layer.End.Y, wallRing) <= tolerance)).ToArray();
             if (wallLayers.Length != wallCoreEnd - outside + 2
                 || wallLayers.Any(layer => Math.Abs(layer.End.X - layer.Start.X) > tolerance)
                 || wallLayers.Where(layer => layer.LayerIndex == outside - 1 || layer.LayerIndex == wallCoreEnd)
@@ -46,7 +53,6 @@ public static partial class ElevationPrinter
 
             double lo = first.Start.X, hi = last.Start.X;
             if (!(hi - lo > tolerance)) continue;
-            var roofRing = rings[roof.Id];
             var roofEdges = RingEdges(roofRing).Where(edge => Covers(edge, lo, hi)).ToArray();
             var common = RingEdges(wallRing).Where(edge => Covers(edge, lo, hi)
                 && roofEdges.Any(other => Direction(edge, other) < 0
@@ -73,7 +79,7 @@ public static partial class ElevationPrinter
             var bottomRight = (hi, YAt(seam, hi));
             var topLeft = (lo, YAt(top, lo));
             var topRight = (hi, YAt(top, hi));
-            seams.Add(Edge(bottomLeft, bottomRight));
+            joins.Add(new(roofRing, wallRing, Edge(bottomLeft, bottomRight)));
             foreach (var (layer, edge) in lowerLayers)
             {
                 layers.Remove(layer);
@@ -91,7 +97,7 @@ public static partial class ElevationPrinter
                 RingEdges(wallRing).Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)),
                 right, up, viewOrigin, cutSections: [[bottomLeft, bottomRight, topRight, topLeft]]);
         }
-        return seams;
+        return joins;
 
         IEnumerable<CollectedEdge> RingEdges(List<(double X, double Y)> ring)
         {

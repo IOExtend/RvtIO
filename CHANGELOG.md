@@ -10,7 +10,7 @@ API between minor releases.
 
 - Print saved family outlines, preview labels and supported solid fills in placed sheet legends.
 - Print span-direction legend symbols with their saved dimensions and family type visibility.
-- Continue saved wall and roof core layers across supported joined cuts in construction details.
+- Continue saved wall and roof core layers across supported joined cuts in construction details and opaque Fine sections.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
