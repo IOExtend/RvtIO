@@ -155,7 +155,9 @@ internal static partial class TfBlockDeserializer
                 if (field.Declaring != cls) continue;
                 if (field is { Name: "m_stairsId", Type: 14, Mods: 0, Ref: 20 } && cursor.Pos - offset == 4)
                     stair = BitConverter.ToInt32(data, offset);
-                if (field is { Name: "m_stairsIncomplete" or "m_stairsBadRiserTread", Type: 1, Mods: 0 }
+                // The owning stair is checked for completeness before pairing. A saved symbol may
+                // still carry its incomplete flag even when its riser and boundary sources are valid.
+                if (field is { Name: "m_stairsBadRiserTread", Type: 1, Mods: 0 }
                     && (cursor.Pos - offset != 1 || data[offset] != 0)) return null;
                 if (field is { Name: "m_leftBoundaryGRepHeights" or "m_rightBoundaryGRepHeights", Type: 7, Mods: 80 }
                     && cursor.Pos - offset >= 4)

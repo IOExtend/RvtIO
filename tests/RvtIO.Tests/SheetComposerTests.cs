@@ -674,11 +674,22 @@ public class SheetComposerTests
         var document = Document(Sheet(100, "A101", "Plans"), TitleBlockType(300), TitleBlock(301, 100, 300),
             view, Level(500, "Level 1"), Wall(600, 500, 3000, 2000, 7000, 2000),
             Viewport(700, 100, 400, 300, 300));
+        document.RawData.PlanNotes = new Dictionary<int, List<RevitFileInfo.PlanNote>>
+        {
+            [view.Id] = [new("Canopy", 10, 3400 / FeetToMillimetres, 3000 / FeetToMillimetres,
+                0.1, 0.04, false, false, false, 0, (int)BuiltInCategory.OST_TextNotes, false,
+                [new([3000 / FeetToMillimetres, 3000 / FeetToMillimetres, 0],
+                    [3200 / FeetToMillimetres, 3000 / FeetToMillimetres, 0],
+                    [3400 / FeetToMillimetres, 3000 / FeetToMillimetres, 0])], 0, 0, 800)],
+        };
 
-        string content = Assert.Single(SheetComposer.Render(document, 100).Pages).Content;
+        var pdf = SheetComposer.Render(document, 100);
+        string content = Assert.Single(pdf.Pages).Content;
 
         // The wall's top edge runs from (300, 301) to (340, 301) mm on the sheet.
         Assert.Contains("850.3937 853.2283 m 963.7795 853.2283 l", content);
+        if (pdf.Font != null)
+            Assert.Contains("850.3937 878.7402 m 856.063 878.7402 l", content);
     }
 
     [Fact]

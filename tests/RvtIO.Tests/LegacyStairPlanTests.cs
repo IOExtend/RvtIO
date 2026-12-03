@@ -11,11 +11,14 @@ namespace RvtIO.Tests;
 public class LegacyStairPlanTests
 {
     [Theory]
-    [InlineData(42, true, false, true)]
-    [InlineData(999, true, false, false)]
-    [InlineData(42, false, false, false)]
-    [InlineData(42, true, true, false)]
-    public void ReadsOnlyReciprocallyOwnedStairSketchLines(int owner, bool validLines, bool duplicate, bool expected)
+    [InlineData(42, true, false, false, false, true)]
+    [InlineData(999, true, false, false, false, false)]
+    [InlineData(42, false, false, false, false, false)]
+    [InlineData(42, true, true, false, false, false)]
+    [InlineData(42, true, false, false, true, true)]
+    [InlineData(42, true, false, true, true, false)]
+    public void ReadsOnlyReciprocallyOwnedStairSketchLines(int owner, bool validLines, bool duplicate,
+        bool incompleteStair, bool incompleteSymbol, bool expected)
     {
         var state = new ParsingState();
         Record(3111, 42);
@@ -46,7 +49,7 @@ public class LegacyStairPlanTests
 
         void Record(ushort cls, int id)
         {
-            var data = Frame(cls, id, owner, validLines);
+            var data = Frame(cls, id, owner, validLines, incomplete: cls == 3111 ? incompleteStair : incompleteSymbol);
             StairComponentSource.RecordLegacyPlan(state, data, 0, (uint)(data.Length - 16), cls, (uint)id);
         }
     }
@@ -218,7 +221,8 @@ public class LegacyStairPlanTests
         else Assert.Empty(arrows);
     }
 
-    private static byte[] Frame(ushort cls, int id, int owner, bool validLines, int arrow = 1, int label = 1, bool moved = false)
+    private static byte[] Frame(ushort cls, int id, int owner, bool validLines, int arrow = 1, int label = 1,
+        bool moved = false, bool incomplete = false)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -255,6 +259,7 @@ public class LegacyStairPlanTests
                     break;
                 case "m_stairsSymbolId": writer.Write(43); break;
                 case "m_stairsId": writer.Write(owner); break;
+                case "m_stairsIncomplete": writer.Write(incomplete); break;
                 case "m_orderedRisers":
                     writer.Write(1u);
                     foreach (var child in TfBlockDeserializer.SerializationFields(2241)!)

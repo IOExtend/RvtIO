@@ -413,8 +413,8 @@ public static partial class SheetComposer
                     if (planGrids != null)
                         PlanPrinter.DrawPlanGrids(page2, document, planGrids, content, drawScale, drawOriginX, drawOriginY);
                     PlanPrinter.DrawPlanDimensions(page2, planDimensions, content, drawScale, drawOriginX, drawOriginY);
-                    if (cropped && planCrop != null)
-                        PlanPrinter.DrawPlanNotes(page2, document, viewId, planCrop, content, drawScale, drawOriginX, drawOriginY);
+                    if (view?.ViewCrop is { } noteFrame && noteFrame.Active == cropped)
+                        PlanPrinter.DrawPlanNotes(page2, document, viewId, noteFrame, content, drawScale, drawOriginX, drawOriginY);
                     if (cropped && planCrop != null && view != null)
                         PlanElevationMarks.Draw(page2, document, view, planCrop, drawScale, centerX, centerY);
                     effectiveScale = (int)Math.Round(drawScale);

@@ -157,6 +157,8 @@ A legacy sketched stair on its saved top level prints the straight riser curves 
 from its owned stair symbol. The upper Hidden Line plan uses the stored level association even
 when the run extends below the plan's view depth. The view's visibility and wall cuts apply to
 the resulting projection.
+The owning stair determines completeness. Its uniquely linked symbol can retain the incomplete
+flag and still supply validated riser and boundary curves.
 
 On the saved base level, a straight initial flight uses the first riser's saved elevation, the
 riser height and the view cut elevation to place the diagonal break. The lower plan draws the
@@ -167,6 +169,9 @@ with its original placement prints at paper size over the first riser. A straigh
 supplies the up arrow's axis and tread spacing. On the first flight the tip ends on the last
 whole tread position at least half a tread short of the diagonal. A matching returning flight
 above the break prints the full authored axis.
+
+An uncropped, axis-aligned plan prints its saved horizontal notes and leaders through the same
+viewport transform as the plan geometry.
 
 Cropped Hidden Line engineering sections support the horizontal boundaries of single-space HVAC
 zones whose rectangular section covers the full crop width. The section intersects the saved space
