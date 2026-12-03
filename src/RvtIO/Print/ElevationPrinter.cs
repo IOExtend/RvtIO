@@ -395,6 +395,7 @@ public static partial class ElevationPrinter
             && SheetComposer.ViewBasisMatches(planeView, sectionTerrainViewCrop)
             ? SheetComposer.CropContentRect(sectionTerrainViewCrop)
             : ((double X0, double Y0, double X1, double Y1)?)null;
+        bool overviewWallHatches = sectionTerrainCrop.HasValue && viewDetail == 3;
         var sectionTerrain = sectionTerrainCrop.HasValue ? new ElevationShadows.TerrainOcclusion(H, V, D) : null;
         var terrainOcclusion = shadowTerrainCrop != null ? shadows!.Terrain : sectionTerrain;
         var terrainFillCrop = shadowTerrainCrop ?? sectionTerrainCrop;
@@ -468,6 +469,7 @@ public static partial class ElevationPrinter
         TerrainHatch? groundHatch = null;
         List<DetailAnnotations.LayerHatch>? layerHatches = sectionCrop != null && (isDetail || fineSection && window == null)
             || roofSectionCrop != null && window == null || towardViewer != null && showSurfacePatterns
+            || overviewWallHatches
             ? [] : null;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         double maxElevationTubeDiameter = 0;
@@ -1611,16 +1613,18 @@ public static partial class ElevationPrinter
                         document, roofHatches, planeView?.ViewOrigin);
                 if (layerBoundaries.Count > prior) modelSectionMasks?.AddRange(roofCutRings);
             }
-            if (layerHatches != null && (!cut || sectionCrop != null) && rawChords.Count > firstChord
+            bool overviewWallCut = overviewWallHatches && categoryId == (int)BuiltInCategory.OST_Walls;
+            if (layerHatches != null && (!cut || sectionCrop != null || overviewWallCut) && rawChords.Count > firstChord
                 && planeView?.ViewOrigin is { Length: 3 } viewOrigin)
             {
-                if (!isDetail && opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Walls)
+                if (overviewWallCut || !isDetail && opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Walls)
                     wallCutRings = ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V);
 
                 int priorBoundaries = layerBoundaries?.Count ?? 0;
-                DetailAnnotations.AddLayerHatches(layerHatches, document, element,
-                    rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
-                    paintDetailCuts ? layerBoundaries : null, wallCutRings);
+                if (!overviewWallCut || wallCutRings != null)
+                    DetailAnnotations.AddLayerHatches(layerHatches, document, element,
+                        rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
+                        paintDetailCuts ? layerBoundaries : null, wallCutRings);
                 if (layerBoundaries?.Count > priorBoundaries)
                     for (int i = firstChord; i < rawChords.Count; i++) sectionedLayerChords.Add(i);
             }

@@ -624,7 +624,9 @@ In opaque hidden-line construction sections, closed wall, floor, foundation, pad
 profiles use a white base. The base covers projected surfaces and clips the spans of model edges behind the cut.
 Material patterns and cut edges print above it. Faces with decoded openings preserve the projection through
 the opening when the cut rings close. In aligned opaque fine sections, wall material hatches follow
-those rings around junctions and openings. A perpendicular cut shows the stored roof layer boundaries
+those rings around junctions and openings. At 1:100 and smaller, a saved Fine overview section with
+patterns enabled also draws the wall layer hatches where the cut rings close.
+A perpendicular cut shows the stored roof layer boundaries
 when the opposing faces match the total layer thickness. Two slopes that share a ridge join at the
 intersection of their offset planes. The verified roof section supplies the white base and the bounds
 of each layer's drafting cut pattern. A saved Fine view with an aligned model crop also enables these

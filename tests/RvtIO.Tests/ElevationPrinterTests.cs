@@ -2969,6 +2969,65 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(3, true, true, true)]
+    [InlineData(2, true, true, false)]
+    [InlineData(3, false, true, false)]
+    [InlineData(3, true, false, false)]
+    public void Collect_UsesClosedWallMaterialHatchesInFineOverviewSections(
+        int detail, bool patterns, bool closed, bool drawsHatch)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -3, -1, 3, 5, true);
+        var wall = QuadWall(901, [[9, 0, 0], [11, 0, 0], [11, 0, 3], [9, 0, 3]], [0, -1, 0]);
+        wall.TypeId = 902;
+        wall.SerializedWallFlipped = true;
+        wall.Location = new LocationCurve { StartPoint = [9, 0.5, 0], EndPoint = [11, 0.5, 0], Direction = [1, 0, 0] };
+        wall.BoundingBox = [9, 0, 0, 11, 1, 3];
+        var faces = wall.Geometry!.Faces;
+        faces.Add(new() { OuterVertices = [[9, 1, 0], [9, 1, 3], [11, 1, 3], [11, 1, 0]], Normal = [0, 1, 0] });
+        faces.Add(new() { OuterVertices = [[9, 0, 0], [9, 1, 0], [11, 1, 0], [11, 0, 0]], Normal = [0, 0, -1] });
+        faces.Add(new() { OuterVertices = [[9, 0, 0], [9, 0, 3], [9, 1, 3], [9, 1, 0]], Normal = [-1, 0, 0] });
+        faces.Add(new() { OuterVertices = [[11, 0, 0], [11, 1, 0], [11, 1, 3], [11, 0, 3]], Normal = [1, 0, 0] });
+        if (closed)
+            faces.Add(new() { OuterVertices = [[9, 0, 3], [11, 0, 3], [11, 1, 3], [9, 1, 3]], Normal = [0, 0, 1] });
+
+        var type = new Element
+        {
+            Id = wall.TypeId,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.25), 1, -1, 10, -1, 0, 1),
+                new(BitConverter.DoubleToInt64Bits(0.75), 1, -1, 20, -1, 1, 1),
+            ],
+        };
+        var document = Document(view, wall, type);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (patterns)
+            document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        var grid = new TfBlockDeserializer.PatternGrid(Math.PI / 4, 0, 0, 0, 0.01, [], 0);
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [10] = (100, -1, null) };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [100] = ("Cut", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 100));
+        if (!drawsHatch)
+        {
+            Assert.Empty(content.LayerHatches ?? []);
+            return;
+        }
+        var hatch = Assert.Single(content.LayerHatches!);
+        Assert.Same(grid, Assert.Single(hatch.Grids));
+        Assert.Equal(0, hatch.Polygon.Min(p => p.X), 6);
+        Assert.Equal(0.25 * FeetToMillimetres, hatch.Polygon.Max(p => p.X), 6);
+        Assert.Equal(0, hatch.Polygon.Min(p => p.Y), 6);
+        Assert.Equal(3 * FeetToMillimetres, hatch.Polygon.Max(p => p.Y), 6);
+    }
+
+    [Theory]
     [InlineData(false, 1.6, 0.75)]
     [InlineData(true, 0.4, 1.25)]
     public void Collect_UsesTheWallMaterialBandsAndKeepsTheSpansBetweenCutEdges(
