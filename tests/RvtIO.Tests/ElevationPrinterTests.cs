@@ -4361,6 +4361,29 @@ public class ElevationPrinterTests
         Assert.Equal((slope < 0 ? -0.5 : -1) * FeetToMillimetres, ring.Max(point => point.X), 6);
     }
 
+    [Theory]
+    [InlineData(4, 4)]
+    [InlineData(-4, 0)]
+    public void Collect_InksTheEdgesOfAVisibleInclinedWallTop(double slope, int edgeCount)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        double normal = 1 / Math.Sqrt(1 + slope * slope);
+        var wall = QuadWall(600, [[0, 16, 0], [5, 16, 0], [5, 16 + 3 * slope, 3], [0, 16 + 3 * slope, 3]],
+            [0, -normal, slope * normal]);
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+
+        var content = ElevationPrinter.Collect(Document(view, wall), "south", planeView: view)!;
+
+        Assert.Single(content.Faces);
+        Assert.Equal(edgeCount, content.Edges.Count);
+        Assert.Equal(edgeCount / 2, content.Edges.Count(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - 3 * FeetToMillimetres) < 1e-6));
+    }
+
     [Fact]
     public void Collect_ProjectsShadowsOntoAnInclinedWallTop()
     {

@@ -1210,7 +1210,10 @@ public static partial class ElevationPrinter
                     && surfacePattern.Grids.Count > 0
                     && surfacePattern.Grids.All(grid => grid is { Target: 0, Orientation: 0, Segments.Length: > 0 }))
                     dashedSurfacePatterns.Add(points, surfacePattern.Grids);
-                bool outline = ductCap == null && (facing > 0.5 || fineFace || dashedSurfacePatterns.ContainsKey(points));
+                bool inclinedWallTop = !cut && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
+                    && face.Normal[2] > 1e-9 && Project(face.Normal, D, 1) < -1e-9;
+                bool outline = ductCap == null
+                    && (facing > 0.5 || fineFace || inclinedWallTop || dashedSurfacePatterns.ContainsKey(points));
                 if (roundShaft) roundShaftFaces.Add(faces.Count);
                 faces.Add((points, depth, outline));
                 PdfColor? solidInk = structuralPatterns && sectionSurfacePatterns && face.PlaneSurface
