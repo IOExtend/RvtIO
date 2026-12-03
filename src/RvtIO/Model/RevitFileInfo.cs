@@ -204,6 +204,7 @@ namespace RvtIO.Model
             double TickSizeFeet)
         {
             internal bool CurvedLeaderForMovedText { get; init; }
+            internal Parsing.TfBlockDeserializer.UnitFormatOption? AlternateFormatBelow { get; init; }
         }
 
         internal IReadOnlyDictionary<int, List<CircularAnnotation>>? CircularAnnotations { get; set; }

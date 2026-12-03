@@ -120,6 +120,7 @@ public class SheetComposerTests
     [InlineData("unsupported", false, false, true)]
     [InlineData("saved", true, true, false)]
     [InlineData("saved", false, true, false)]
+    [InlineData("alternate-below", false, true, false)]
     [InlineData("moved", false, true, false)]
     [InlineData("moved-without-leader", false, true, false)]
     public void Render_UsesThePlacedPlansDimensions(string mode, bool cropped, bool nativeDimension, bool fallback)
@@ -160,10 +161,20 @@ public class SheetComposerTests
                 } : null,
             PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
             {
-                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, 0.01) { CurvedLeaderForMovedText = true },
+                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, 0.01)
+                {
+                    CurvedLeaderForMovedText = true,
+                    AlternateFormatBelow = mode == "alternate-below"
+                        ? new("", "", "autodesk.unit.unit:feetFractionalInches-1.0.0", 1d / 12, 0, 0, 0, 0, 0, 0, 0)
+                        : null,
+                },
             },
             SerializedFormatSettings = new Compact.CompactFormatSettings(new([length], 1, 0, 1, 1),
-                UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, Compact.CompactSymbolLabel>()),
+                UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, Compact.CompactSymbolLabel>
+                {
+                    ["autodesk.unit.symbol:footSingleQuote-1.0.1"] = new("'", false, false),
+                    ["autodesk.unit.symbol:inchDoubleQuote-1.0.1"] = new("\"", false, false),
+                }),
         });
 
         var pdf = SheetComposer.Render(document, sheet.Id);
@@ -171,6 +182,13 @@ public class SheetComposerTests
         var content = Assert.Single(pdf.Pages).Content;
         Assert.Equal(nativeDimension, content.Contains("292.1046 374.7175 m 361.2246 374.7175 l S", StringComparison.Ordinal));
         Assert.Equal(fallback, content.Contains("0.4252 w\n0.3 G\n", StringComparison.Ordinal));
+        if (mode == "alternate-below")
+        {
+            var font = pdf.Font ?? throw new SkipException("No TrueType font was found on this machine.");
+            string Encoded(string value) => string.Concat(value.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+            Assert.Contains($"<{Encoded("2438")}> Tj", content);
+            Assert.Contains($"<{Encoded("8' - 0\"")}> Tj", content);
+        }
         if (moved)
         {
             var font = pdf.Font ?? throw new SkipException("No TrueType font was found on this machine.");

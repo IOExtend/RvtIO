@@ -113,6 +113,7 @@ internal static partial class TfBlockDeserializer
         internal Dictionary<int, RevitFileInfo.PlanDimensionLabel>? DimensionLabels { get; set; }
         internal Dictionary<int, double>? DimensionWitnessGaps { get; set; }
         internal (double[] Origin, double[] Direction)? DimensionLine { get; set; }
+        internal UnitFormatOption? DimensionAlternateFormat { get; set; }
         internal (string Text, double? FontSizePoints)? PlanNoteText { get; set; }
         internal bool PlanNoteUnderlined { get; set; }
         internal List<PlanNoteLeader>? PlanNoteLeaders { get; set; }
@@ -805,7 +806,7 @@ internal static partial class TfBlockDeserializer
         cur.RootQueue = queue;
         var res = new NativeParams();
         int breakFaces = -1, breakPlanes = -1;
-        int propertyCurve = -1, dimensionLine = -1, linearFormat = -1;
+        int propertyCurve = -1, dimensionLine = -1, linearFormat = -1, alternateLinearFormat = -1;
         int noteRtf = -1, noteLeaderStart = -1, noteLeaderEnd = -1;
         int viewHiddenElements = -1, viewHiddenCategories = -1, viewDisplay = -1, planRange = -1, viewDesignOptions = -1;
         int contourLabels = -1;
@@ -839,9 +840,12 @@ internal static partial class TfBlockDeserializer
                     if (classId == 2335 && f is { Declaring: 158, Name: "m_pDimLine", Type: 14, Mods: 2 }
                         && queue.Count == next + 1 && queue[next].Cls == 1736)
                         dimensionLine = next;
-                    if (classId == 174 && f is { Declaring: 174, Name: "m_oLinFormatOptions", Type: 14, Mods: 2 }
+                    if (classId == 174 && f is { Declaring: 174, Type: 14, Mods: 2 }
                         && queue.Count == next + 1 && queue[next].Cls == 84)
-                        linearFormat = next;
+                    {
+                        if (f.Name == "m_oLinFormatOptions") linearFormat = next;
+                        if (f.Name == "m_oLinFormatOptionsAlternate") alternateLinearFormat = next;
+                    }
                     if (classId is 3971 or 3927 && f is { Declaring: 3928, Name: "m_oSavedRtfData", Type: 14, Mods: 1 }
                         && queue.Count == next + 1 && queue[next].Cls == 3487)
                         noteRtf = next;
@@ -1031,6 +1035,14 @@ internal static partial class TfBlockDeserializer
                         {
                             ReadDimensionBelowText(cur, qf, queue, res, segment);
                             cur.DimensionTextQueue.Remove(qi);
+                            continue;
+                        }
+                        if (qi == alternateLinearFormat)
+                        {
+                            int start = cur.Pos;
+                            foreach (var field in qf) ReadField(cur, field, queue, 1, null);
+                            var option = ReadUnitFormatOption(cur.D, ref start, cur.Pos, "");
+                            if (start == cur.Pos) res.DimensionAlternateFormat = option;
                             continue;
                         }
                         if (qi == linearFormat)

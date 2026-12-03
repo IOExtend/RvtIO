@@ -984,6 +984,8 @@ coordinates when the geometry included in the print changes. Supported saved lin
 at their authored positions in both cropped and uncropped axis-aligned plans. The dimension uses the
 saved segment text offsets and plain text below the value. Supported moved labels draw a curved
 leader when enabled, and a straight witness line uses its saved gap where one was edited.
+Continuous dimensions can print an explicitly formatted alternate unit below the line, including
+fractional feet and inches. The upper row uses the project length format.
 A sheet plan without visible dimension elements omits the generated grid chain. The grid approximation remains available
 when only unsupported dimensions are visible, and in standalone level plans.
 

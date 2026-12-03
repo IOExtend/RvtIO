@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print the saved alternate unit on the second row of supported linear dimensions.
 - PDF print uses the saved Shading with Edges settings in bounded Fine electrical sections.
   Architectural context prints in halftone. Pipe, fitting and flexible duct surfaces retain their
   projected profiles, and supported HVAC zone boundaries use their saved spaces.

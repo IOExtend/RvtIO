@@ -185,6 +185,39 @@ public class PlanAnnotationReaderTests
     }
 
     [Fact]
+    public void Dimension_UsesTheExplicitAlternateFormatBelow()
+    {
+        var state = Dimensions();
+        var nativeStyle = Item(state, DimensionStyle);
+        var alternate = new TfBlockDeserializer.UnitFormatOption("", "", "autodesk.unit.unit:feetFractionalInches-1.0.0",
+            1d / 12, 0, 0, 0, 0, 0, 0, 0);
+        nativeStyle.DimensionAlternateFormat = alternate;
+        nativeStyle.Fields["174:m_alternateUnits"] = 2;
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        Assert.Single(info.PlanDimensions![(int)View]);
+        Assert.Equal(alternate, Assert.Single(info.PlanDimensionStyles!).Value.AlternateFormatBelow);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    public void Dimension_RequiresSupportedAlternatePlacementAndExplicitFormat(int placement, byte useDefault)
+    {
+        var state = Dimensions();
+        Int(state, DimensionStyle, "174:m_alternateUnits", placement);
+        Item(state, DimensionStyle).DimensionAlternateFormat = new("", "", "autodesk.unit.unit:feetFractionalInches-1.0.0",
+            1d / 12, 0, 0, 0, 0, useDefault, 0, 0);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        Assert.Empty(info.PlanDimensions!);
+    }
+
+    [Fact]
     public void Dimensions_ShareOneStyleAndKeepTheirViews()
     {
         var state = Dimensions();

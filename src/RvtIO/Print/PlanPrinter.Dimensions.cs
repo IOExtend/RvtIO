@@ -10,7 +10,7 @@ namespace RvtIO.Print;
 public static partial class PlanPrinter
 {
     internal sealed record PrintedDimension(RevitFileInfo.PlanDimension Dimension,
-        RevitFileInfo.PlanDimensionStyle Style, string[] Labels, double LineWidth, double TickWidth);
+        RevitFileInfo.PlanDimensionStyle Style, string[] Labels, string[]? AlternateLabels, double LineWidth, double TickWidth);
 
     private static bool PlanDimensionCategoryHidden(RevitFileInfo data, int viewId) =>
         data.ViewHiddenCategories?.GetValueOrDefault(viewId)?.Contains((int)BuiltInCategory.OST_Dimensions) == true;
@@ -42,11 +42,20 @@ public static partial class PlanPrinter
                 || !data.PlanDimensionStyles.TryGetValue(saved.StyleId, out var style))
                 continue;
             string?[] labels;
+            string[]? alternateLabels = null;
             if (saved.EqualityText is { } equal)
                 labels = Enumerable.Repeat(equal, saved.Values.Count).ToArray();
             else if (data.SerializedFormatSettings is { } formatting)
+            {
                 labels = saved.Values.Select(value =>
                     CompactValueFormatter.Format(value, ProjectLengthUnits.LengthSpecName, formatting)).ToArray();
+                if (style.AlternateFormatBelow is { } option)
+                {
+                    var formatted = saved.Values.Select(value => CompactValueFormatter.Format(value, option, formatting)).ToArray();
+                    if (formatted.Any(string.IsNullOrEmpty)) continue;
+                    alternateLabels = formatted.Select(label => label!).ToArray();
+                }
+            }
             else continue;
             if (labels.Any(string.IsNullOrEmpty)) continue;
             var dimension = projection == null ? saved : saved with
@@ -54,7 +63,7 @@ public static partial class PlanPrinter
                 Direction = d, Origin = Project(saved.Origin, projection),
                 References = saved.References.Select(point => Project(point, projection)).ToArray(),
             };
-            result.Add(new(dimension, style, labels.Select(label => label!).ToArray(),
+            result.Add(new(dimension, style, labels.Select(label => label!).ToArray(), alternateLabels,
                 PlanAnnotationWidth(document, style.LineCategory, 0.1), PlanAnnotationWidth(document, style.TickCategory, 0.5)));
         }
         return result;
@@ -96,7 +105,7 @@ public static partial class PlanPrinter
         double Y(double feet) => feet * modelToPaper - minY / scale + originY;
         foreach (var printed in dimensions)
         {
-            var (dimension, style, labels, lineWidth, tickWidth) = printed;
+            var (dimension, style, labels, alternateLabels, lineWidth, tickWidth) = printed;
             double dx = dimension.Direction[0], dy = dimension.Direction[1];
             double ox = dimension.Origin[0], oy = dimension.Origin[1];
             var along = dimension.References.Select(point => ((point[0] - ox) * dx + (point[1] - oy) * dy)
@@ -122,7 +131,7 @@ public static partial class PlanPrinter
             if (page.Owner.Font is not { } font) continue;
             double inkHeight = style.TextHeightFeet * FeetToMillimetres;
             double textHeight = inkHeight / (font.CapHeight > 0 ? (double)font.CapHeight / font.UnitsPerEm : 0.7);
-            if (dimension.EqualityText != null && font.CapHeight > 0
+            if ((dimension.EqualityText != null || alternateLabels != null) && font.CapHeight > 0
                 && SheetComposer.SymbolLabelTextSize(font, inkHeight, style.TextHeightFeet) is > 0 and double roundedSize)
                 textHeight = roundedSize;
             double textGap = style.TextGapFeet * FeetToMillimetres - textHeight * font.Descent / font.UnitsPerEm;
@@ -150,7 +159,7 @@ public static partial class PlanPrinter
                         lineWidth);
                 }
                 Text(labels[i], labelX, labelY);
-                if (placement.Below is { Length: > 0 } below)
+                if ((alternateLabels?[i] ?? placement.Below) is { Length: > 0 } below)
                     Text(below, labelX, normalOffset - textSide * (textGap + inkHeight));
             }
 

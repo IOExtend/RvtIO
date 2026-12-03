@@ -36,13 +36,13 @@ internal static partial class ElementBuilder
                 if (references.Count < 3 || string.IsNullOrWhiteSpace(equalityText) || equalityText.Contains('\n') || equalityText.Contains('\r')
                     || nativeStyle.Fields.GetValueOrDefault("174:m_equalityWitnessDisplay", -1) != 0) continue;
             }
-            else if (nativeStyle.Fields.GetValueOrDefault("174:m_alternateUnits", -1) != 0) continue;
-            if (!styles.ContainsKey(style))
-            {
-                var decoded = ReadStyle(nativeStyle);
-                if (decoded == null) continue;
-                styles.Add(style, decoded);
-            }
+
+            if (!styles.TryGetValue(style, out var decoded)) decoded = ReadStyle(nativeStyle);
+            if (decoded == null) continue;
+            if (equalityText == null && nativeStyle.Fields.GetValueOrDefault("174:m_alternateUnits", -1) != 0
+                && (decoded.AlternateFormatBelow == null
+                    || saved.DimensionLabels?.Values.Any(label => !string.IsNullOrEmpty(label.Below)) == true)) continue;
+            styles.TryAdd(style, decoded);
 
             if (!byView.TryGetValue(view, out var dimensions)) byView.Add(view, dimensions = new());
             dimensions.Add(new((int)id, style, line.Origin, line.Direction, references, values)
@@ -63,7 +63,7 @@ internal static partial class ElementBuilder
             int tickId = fields.GetValueOrDefault("174:m_arrowHeadStyleId");
             int category = fields.GetValueOrDefault("625:m_categoryId");
             int tickCategory = fields.GetValueOrDefault("174:m_tickCategoryId");
-            // shortcut: continuous dimensions with one diagonal tick and the project length format.
+            // Continuous dimensions with one diagonal tick and the project length format.
             if (fields.GetValueOrDefault("174:m_dimensionStyleType", -1) != 0
                 || fields.GetValueOrDefault("174:m_linearDimType") != 1
                 || fields.GetValueOrDefault("174:m_textAlignment") != 1
@@ -87,6 +87,11 @@ internal static partial class ElementBuilder
                     && witness is >= 0 and < 1 && gap is >= 0 and < 1 && textGap is >= 0 and < 1
                 ? new(height, category, tickCategory, extension, witness, gap, textGap, size)
                 {
+                    AlternateFormatBelow = fields.GetValueOrDefault("174:m_alternateUnits") == 2
+                        && style.DimensionAlternateFormat is { UseDefault: 0, Unit.Length: > 0, Accuracy: > 0 and < double.PositiveInfinity } alternate
+                        && string.IsNullOrEmpty(style.StringFields.GetValueOrDefault("174:m_alternateUnitsPrefix"))
+                        && string.IsNullOrEmpty(style.StringFields.GetValueOrDefault("174:m_alternateUnitsSuffix"))
+                        ? alternate : null,
                     CurvedLeaderForMovedText = fields.GetValueOrDefault("174:m_leaderType") == 1
                         && fields.GetValueOrDefault("174:m_leaderDisplayCondition") == 1
                         && fields.GetValueOrDefault("174:m_leaderTextLocation", -1) == 0,
