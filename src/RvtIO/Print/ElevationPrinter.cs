@@ -821,16 +821,21 @@ public static partial class ElevationPrinter
                 && element.RootClassIs("FamilyInstance");
             bool fineFurnitureMesh = calloutFurnitureMeshes && categoryId == (int)BuiltInCategory.OST_Furniture
                 && element.RootClassIs("FamilyInstance");
+            bool fineFurnitureCurves = regularFineSection && categoryId == (int)BuiltInCategory.OST_Furniture
+                && element.RootClassIs("FamilyInstance")
+                && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories));
             // The sliver filter can erase furniture of small mesh facets from an overview section altogether.
             bool overviewFurnitureMesh = !calloutFurnitureMeshes && overviewSection && opaqueSection
                 && categoryId == (int)BuiltInCategory.OST_Furniture && element.RootClassIs("FamilyInstance");
-            var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurnitureMesh
+            var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurnitureMesh || fineFurnitureCurves
                 || overviewFurnitureMesh
                 || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
                 ? ProjectSectionMeshSilhouette(geometry, H, V, D, viewPlaneDepth, element.Id, categoryId,
                     multipleRevolvedNodes: fineEquipmentMesh,
-                    cylindricalFurniture: fineFurnitureMesh || overviewFurnitureMesh)
+                    cylindricalFurniture: fineFurnitureMesh || fineFurnitureCurves || overviewFurnitureMesh,
+                    furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves ? farClipDepth : null)
                 : null;
+            if (meshSilhouette != null && fineFurnitureCurves) supplementalSilhouettes.Add(element.Id);
             if (overviewSection && opaqueSection && (overviewFurnitureMesh || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
                 && PlacedSiteElement(element) && ProjectAdditionalSilhouette(document, element, geometry, H, V, D,
                     viewPlaneDepth, farClipDepth, hiddenCategories) is { } additional)

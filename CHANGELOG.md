@@ -16,6 +16,7 @@ API between minor releases.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.
 - Print visible outlines of individual furniture components below the cut in opaque plans.
+- Restore cylindrical furniture outlines alongside their visible model edges in opaque Fine sections.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls

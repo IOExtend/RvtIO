@@ -2709,6 +2709,65 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_AddsFurnitureRoundoverToFineSectionOnlyWhereVisible(bool covered)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -2, 15, 5, true);
+        (double X, double Y)[] profile = [(6, 0), (8.2, 0), (8.2, 0.6),
+            (8, 0.6 + Math.Sqrt(3) / 5), (7.8, 1), (6, 1)];
+        var faces = profile.Zip(profile.Skip(1).Append(profile[0]), (a, b) =>
+        {
+            double dx = b.X - a.X, dy = b.Y - a.Y;
+            double length = Math.Sqrt(dx * dx + dy * dy);
+            return new GeoFace
+            {
+                OuterVertices = [[a.X, a.Y, 0], [b.X, b.Y, 0], [b.X, b.Y, 2], [a.X, a.Y, 2]],
+                Normal = [dy / length, -dx / length, 0],
+                PlaneSurface = a.Y < 0.6 || a.X <= 7.8,
+                GeometryNode = 11, MeshMarker = 1,
+            };
+        }).ToList();
+        faces.Add(new() { Normal = [0, 0, -1], PlaneSurface = true,
+            OuterVertices = Enumerable.Reverse(profile).Select(p => new double[] { p.X, p.Y, 0 }).ToList() });
+        faces.Add(new() { Normal = [0, 0, 1], PlaneSurface = true,
+            OuterVertices = profile.Select(p => new double[] { p.X, p.Y, 2 }).ToList() });
+        var furniture = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_Furniture,
+            NativeRootClassName = "FamilyInstance", NativeRootClassChain = ["FamilyInstance"],
+            Geometry = new()
+            {
+                Faces = faces,
+                BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }],
+                MeshNodes = [new GeometryNode(11, 0,
+                [
+                    new BrFace
+                    {
+                        Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+                        Cylinder = new() { Radius = 0.4, Origin = [7.8, 0.6, 0], Axis = [0, 0, 1],
+                            Ref = [1, 0, 0], UScale = 1, HeightLo = 0, HeightHi = 2,
+                            AngleLo = 0, AngleHi = Math.PI / 2 },
+                    },
+                ], 1)],
+            },
+        };
+        var cover = QuadWall(902, [[9, 0.8, -1], [9, 1.2, -1], [9, 1.2, 3], [9, 0.8, 3]], [1, 0, 0]);
+        cover.Geometry!.Faces[0].PlaneSurface = true;
+        var document = covered ? Document(view, furniture, cover) : Document(view, furniture);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var edges = content.Edges.Where(edge => edge.CategoryId == furniture.CategoryId).ToList();
+        Assert.Contains(edges, edge => !edge.SilhouetteOwnerId.HasValue
+            && Math.Abs(edge.X1) < 1e-6 && Math.Abs(edge.X2) < 1e-6);
+        Assert.Equal(!covered, edges.Any(edge => edge.SilhouetteOwnerId == furniture.Id
+            && Math.Abs(edge.X1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - FeetToMillimetres) < 1e-6));
+    }
+
+    [Theory]
     [InlineData(true, 5.0, true)]
     [InlineData(false, 5.0, false)]
     [InlineData(true, 3.0, false)]

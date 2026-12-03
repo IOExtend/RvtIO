@@ -28,7 +28,7 @@ public static partial class ElevationPrinter
 
     private static List<CollectedEdge>? ProjectSectionMeshSilhouette(GeometryData geometry,
         double[] horizontal, double[] vertical, double[] direction, double planeDepth, int elementId, int category,
-        bool multipleRevolvedNodes, bool cylindricalFurniture)
+        bool multipleRevolvedNodes, bool cylindricalFurniture, bool furnitureCurvesOnly = false, double? farDepth = null)
     {
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0, MeshNodes: { Count: > 0 } nodes }
@@ -42,14 +42,19 @@ public static partial class ElevationPrinter
             return null;
 
         var curvedKind = cylindricalFurniture ? SurfaceKind.Cylinder : SurfaceKind.Revolved;
-        var curvedMarkers = nodes.SelectMany(node => node.Faces.Where(face => face.SurfaceKind == curvedKind)
+        var curvedMarkers = nodes.SelectMany(node => node.Faces.Where(face => face.SurfaceKind == curvedKind
+                && (!furnitureCurvesOnly || face.Cylinder is { Radius: > 0, ConeHalfAngle: 0 }))
             .Select(face => (node.Node, (uint)face.Marker))).ToHashSet();
-        if (!geometry.Faces.Any(face => !face.PlaneSurface
-                && curvedMarkers.Contains((face.GeometryNode, face.MeshMarker))))
-            return null;
+        bool IsCurvedFacet(GeoFace face) => !face.PlaneSurface
+            && curvedMarkers.Contains((face.GeometryNode, face.MeshMarker));
+        if (!geometry.Faces.Any(IsCurvedFacet)) return null;
 
-        return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, null, elementId, category,
-            allowEdgeOnOpenings: cylindricalFurniture, allowUnassignedEdgeOnFaces: multipleRevolvedNodes);
+        // The rest of the solid participates in the outline, while the section already draws its ordinary edges.
+        var outlineFaces = furnitureCurvesOnly
+            ? Enumerable.Range(0, geometry.Faces.Count).Where(i => IsCurvedFacet(geometry.Faces[i])).ToHashSet()
+            : null;
+        return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth, elementId, category,
+            allowEdgeOnOpenings: cylindricalFurniture, allowUnassignedEdgeOnFaces: multipleRevolvedNodes, outlineFaces);
     }
 
     private static List<CollectedEdge>? ProjectAdditionalSilhouette(RvtDocument document, Element element,
