@@ -6,7 +6,8 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
-    internal sealed record WallCut(int TypeId, List<List<(double X, double Y)>> Rings);
+    internal sealed record WallCut(int TypeId, List<List<(double X, double Y)>> Rings,
+        (double X, double Y)? Exterior);
 
     private static readonly double[] WallCutNormal = [0, 0, 1], WallCutRight = [1, 0, 0], WallCutUp = [0, 1, 0];
 
@@ -123,7 +124,12 @@ public static partial class PlanPrinter
         if (rings.Count == 0) return null;
         foreach (var ring in rings)
             if (SignedArea(ring) < 0) ring.Reverse();
-        return new(wall.TypeId, rings);
+        (double X, double Y)? exterior = null;
+        if (wall.Location is { CurveType: "Line", Direction: [var dx, var dy, var dz] }
+            && wall.SerializedWallFlipped is bool flipped && Math.Abs(dz) < 1e-6
+            && Math.Abs(dx * dx + dy * dy - 1) < 1e-6)
+            exterior = flipped ? (dy, -dx) : (-dy, dx);
+        return new(wall.TypeId, rings, exterior);
     }
 
     private static bool UsableWallRing(List<double[]>? ring) =>
@@ -152,7 +158,8 @@ public static partial class PlanPrinter
 
     private static void DrawWallCuts(PdfPage page, RvtDocument document, IEnumerable<WallCut> cuts,
         Func<double, double> toX, Func<double, double> toY, double width,
-        (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink, bool drawCutPatterns)
+        (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink, bool drawCutPatterns,
+        bool drawLayerBoundaries, bool drawLayerPatterns)
     {
         foreach (var ring in cuts.SelectMany(cut => cut.Rings))
         {
@@ -169,6 +176,9 @@ public static partial class PlanPrinter
                 && document.RawData.MaterialPatterns?.GetValueOrDefault(layer.RawMaterialId) is { CutPatternId: > 0 } material
                 && document.RawData.MaterialCutPatternColors?.TryGetValue(layer.RawMaterialId, out int rgb) == true)
                 DrawPlanDraftingHatch(page, document, material.CutPatternId, rgb, rings, toX, toY, clip, halftone: true);
+            if (drawLayerBoundaries)
+                foreach (var cut in sameType)
+                    DrawWallLayers(page, document, cut, toX, toY, clip, ink, drawLayerPatterns);
             foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, (int)BuiltInCategory.OST_Walls,
                 coverOppositeEdges: true))
             {
@@ -179,5 +189,60 @@ public static partial class PlanPrinter
                 else page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), width);
             }
         }
+    }
+
+    private static void DrawWallLayers(PdfPage page, RvtDocument document, WallCut cut,
+        Func<double, double> toX, Func<double, double> toY,
+        (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink, bool drawPatterns)
+    {
+        if (cut.Exterior is not { } normal
+            || document.GetElement(cut.TypeId)?.SerializedHostTypeLayers is not { Length: > 1 } layers
+            || ElevationPrinter.HasNestedSectionRings(cut.Rings)) return;
+
+        var widths = layers.Select(layer => BitConverter.Int64BitsToDouble(layer.LayerWidthBits)
+            * FeetToMillimetres).ToArray();
+        if (widths.Any(width => !(width is >= 0 and < 10000)) || widths.Count(width => width > 0) < 2) return;
+
+        var localRings = cut.Rings.Select(ring => ring.Select(p =>
+            (X: p.X * normal.X + p.Y * normal.Y, Y: p.Y * normal.X - p.X * normal.Y)).ToList()).ToList();
+        double interior = localRings.Min(ring => ring.Min(p => p.X));
+        double exterior = localRings.Max(ring => ring.Max(p => p.X));
+        if (Math.Abs(exterior - interior - widths.Sum()) > 0.1) return;
+
+        double pen = PenWidths.TryAnnotationWidth(document, 1, out double width) ? width : 0.1;
+        double high = exterior;
+        for (int i = 0; i < widths.Length; i++)
+        {
+            if (widths[i] == 0) continue;
+            double low = high - widths[i];
+            int materialId = layers[i].RawMaterialId;
+            if (drawPatterns && document.RawData.MaterialPatterns?.GetValueOrDefault(materialId) is { CutPatternId: > 0 } material)
+            {
+                int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(materialId) ?? 0;
+                var bands = localRings.Select(ring => ElevationPrinter.ClipToWindow(ring, low, high,
+                        double.NegativeInfinity, double.PositiveInfinity))
+                    .Where(band => band.Count >= 3)
+                    .Select(band => band.Select(p => ToPlan(p.X, p.Y)).ToList());
+                DrawPlanDraftingHatch(page, document, material.CutPatternId, rgb, bands, toX, toY, clip);
+            }
+            if (low > interior + 0.1)
+            {
+                foreach (var ring in localRings)
+                foreach (var (a, b) in ElevationPrinter.CutChords(
+                    ring.Select(p => new[] { p.X, p.Y, 0d }).ToList(), [low, 0, 0], [1, 0, 0]))
+                {
+                    var (x0, y0) = ToPlan(low, a[1]);
+                    var (x1, y1) = ToPlan(low, b[1]);
+                    if (clip is { } frame && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                        frame.X0, frame.Y0, frame.X1, frame.Y1, out x0, out y0, out x1, out y1)) continue;
+                    if (ink is PdfColor color) page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), pen, color);
+                    else page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), pen);
+                }
+            }
+            high = low;
+        }
+
+        (double X, double Y) ToPlan(double across, double along) =>
+            (across * normal.X - along * normal.Y, across * normal.Y + along * normal.X);
     }
 }

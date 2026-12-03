@@ -180,6 +180,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Use the saved top plane to exclude upper-storey wall openings from a plan.
+- Print material boundaries and drafting hatches in supported compound wall cuts in Medium and Fine architectural plans.
 - Draw pipe axes and connected fittings in Medium electrical plans using their saved annotation size.
 - Restore circular grid and level heads from saved family graphics, and clip model datum ends in cropped elevations.
 - Draw supported straight grids at their saved model extents when the plan crop is disabled.

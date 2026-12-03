@@ -152,6 +152,16 @@ patches define the same radius and axis.
 In Hidden Line plans, a visible wall from another level contributes its closed body section when
 its height spans the saved cut plane. The section keeps the breaks for openings at that height.
 Curtain panels and mullions supply their own profiles.
+The saved top plane excludes a hosted opening whose cut loop lies entirely above the view.
+This keeps the windows of upper storeys from cutting a continuous wall in a lower plan.
+
+Medium and Fine architectural Hidden Line plans draw the boundaries of saved compound wall layers.
+For a closed cut of a straight wall, the saved flip determines which side is exterior and the
+saved layer widths must match the thickness of the cut. Material drafting grids and colors fill the
+corresponding bands at paper scale. The cut profile and viewport crop keep both the boundaries and the
+pattern inside the wall, including at openings. Hiding the wall cut pattern category hides the
+pattern strokes while keeping the boundaries. Layer wrapping at openings and joins is still unresolved.
+
 An opaque plan shows the full projection of a generic model above the cut plane when its
 lowest point is at or below the saved top plane. The projected edges use the category's projection pen.
 

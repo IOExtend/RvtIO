@@ -614,6 +614,70 @@ public class PlanPrinterTests
         Assert.InRange(xs.Max(), pageRight - 0.01, pageRight + 0.01);
     }
 
+    [Theory]
+    [InlineData(2, false, false, true)]
+    [InlineData(3, true, false, true)]
+    [InlineData(2, false, true, true)]
+    [InlineData(1, false, false, false)]
+    public void DrawContent_ClipsWallLayersAtTheOpeningAndUsesTheSavedExterior(
+        int detail, bool flipped, bool hidePattern, bool drawsLayers)
+    {
+        const int viewId = 30, materialId = 50, patternId = 60;
+        var (model, originalWall, _) = WallWithHostedOpening();
+        var wall = model.GetElement(originalWall.Id)!;
+        wall.Location!.Direction = [1, 0, 0];
+        wall.SerializedWallFlipped = flipped;
+        var info = model.RawData;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        info.Elements.Add(view);
+        info.Elements.Add(new Element
+        {
+            Id = wall.TypeId,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.25), 4, -1, materialId, -1, 0, 0),
+                new(0, 100, -1, -1, -1, 1, 0),
+                new(BitConverter.DoubleToInt64Bits(0.75), 1, -1, -1, -1, 2, 0),
+            ],
+        });
+        info.ViewHiddenCategories = hidePattern
+            ? new Dictionary<int, HashSet<int>> { [viewId] = [(int)BuiltInCategory.OST_WallsCutPattern] } : null;
+        info.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [materialId] = (patternId, -1, null) };
+        info.MaterialCutPatternColors = new Dictionary<int, int> { [materialId] = 0xff0000 };
+        info.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+        {
+            [patternId] = ("Cut", [new(0, 0, 0.00125, 0, 0.0075, [], Target: 0, Orientation: 0)]),
+        };
+        var document = RvtDocument.FromInfo(info);
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 10, viewId));
+        content.Gaps[wall.Id] = [(3.5 * 304.8, 6.5 * 304.8)];
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            clipRect: (2 * 304.8, 0.05 * 304.8, 10 * 304.8, 0.95 * 304.8), drawFallbackDimensions: false);
+
+        double boundary = flipped ? 0.25 : 0.75;
+        Assert.Equal(drawsLayers, HasStroke(2, 4, boundary));
+        Assert.Equal(drawsLayers, HasStroke(7, 10, boundary));
+        Assert.False(HasStroke(2, 10, boundary));
+        const string blue = "0 0 1 RG\n";
+        Assert.Equal(drawsLayers && !hidePattern, page.Content.Contains(blue, StringComparison.Ordinal));
+        if (drawsLayers && !hidePattern)
+        {
+            double hatch = flipped ? 0.125 : 0.875;
+            Assert.Contains(blue + Stroke(2, 4, hatch), page.Content);
+            Assert.Contains(blue + Stroke(7, 10, hatch), page.Content);
+            Assert.DoesNotContain(blue + Stroke(2, 10, hatch), page.Content);
+        }
+
+        bool HasStroke(double a, double b, double y) => page.Content.Contains(Stroke(a, b, y), StringComparison.Ordinal)
+            || page.Content.Contains(Stroke(b, a, y), StringComparison.Ordinal);
+        string Stroke(double a, double b, double y) => $"{Point(a, y)} m {Point(b, y)} l S";
+        string Point(double x, double y) => FormattableString.Invariant(
+            $"{(20 + (x * 304.8 - content.MinX) / 100) * 72 / 25.4:0.####} {(20 + (y * 304.8 - content.MinY) / 100) * 72 / 25.4:0.####}");
+    }
+
     [SkippableFact]
     public void SampleFile_PlanElevationMarksUseTheirSavedViewsAndCrop()
     {
@@ -2663,6 +2727,29 @@ public class PlanPrinterTests
         };
         Add(opening, BuiltInParameter.ALL_MODEL_MARK, StorageType.String, mark);
         return opening;
+    }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(6, true)]
+    [InlineData(7, false)]
+    public void CollectLevel_UsesTheSavedTopPlaneForHostedWallOpenings(double sill, bool visible)
+    {
+        const int viewId = 30;
+        var window = MarkedOpening(200, BuiltInCategory.OST_Windows, 2, 4, "W1");
+        window.OwnSingleFamilyCutout!.Value.Transform[11] = sill;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), Level(2, "Second", 10), Wall(100, 1, 0, 0, 10, 0), window],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, -4, 0], [1, 2, 1]) },
+        });
+
+        var plan = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 1, viewId));
+
+        Assert.Equal(visible, plan.Gaps.ContainsKey(100));
+        Assert.Equal(visible, plan.WindowGaps.Count > 0);
+        Assert.Equal(visible, plan.OpeningLoops.Count > 0);
+        Assert.Equal(visible, plan.Tags.Count > 0);
     }
 
     // A saved tag of the view's own, or none, over a wall with a door D1 and a window W1; counts the texts drawn. The door

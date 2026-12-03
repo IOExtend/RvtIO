@@ -201,7 +201,11 @@ public static partial class PlanPrinter
             return line with { From = a, To = b };
         }).ToList();
         var otherLevelWallCuts = content.OtherLevelWallCuts?.Select(cut =>
-            cut with { Rings = cut.Rings.Select(MapPolygon).ToList() }).ToList();
+            cut with
+            {
+                Rings = cut.Rings.Select(MapPolygon).ToList(),
+                Exterior = cut.Exterior is { } side ? Map(side.X, side.Y) : null,
+            }).ToList();
         foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? [])
             .Concat(rebarPaths?.Select(path => path.Points) ?? [])
             .Concat(wireframeWalls?.Select(wall => wall.Ring) ?? [])
@@ -691,6 +695,9 @@ public static partial class PlanPrinter
             if (insert.OwnSingleFamilyCutout is not { } cutout || cutout.Transform is not { Length: 12 } matrix) continue;
             // shortcut: a door whose host wall the view hides keeps its saved leaf but gets no approximated swing or mark.
             if (!wallById.TryGetValue(cutout.HostId, out var wall)) continue;
+            // A single wall can host windows on several levels; only openings inside the view can break its outline.
+            if (planRange is { } openingRange
+                && cutout.Loop.Vertices.All(vertex => OpeningElevation(matrix, vertex) > openingRange.Top)) continue;
             double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
             double length = Math.Sqrt(dx * dx + dy * dy);
             if (length < 1e-6) continue;
@@ -869,14 +876,17 @@ public static partial class PlanPrinter
                     * FeetToMillimetres;
                 double wy = (matrix[3] * vertex[0] + matrix[4] * vertex[1] + matrix[5] * vertex[2] + matrix[10])
                     * FeetToMillimetres;
-                double z = matrix[6] * vertex[0] + matrix[7] * vertex[1] + matrix[8] * vertex[2] + matrix[11];
+                double z = OpeningElevation(matrix, vertex);
                 low = Math.Min(low, z);
                 high = Math.Max(high, z);
                 points.Add((wx, wy));
             }
-            if (roofOpening && planRange is { } range && (high < range.Bottom || low > range.Top)) continue;
+            if (planRange is { } range && (low > range.Top || roofOpening && high < range.Bottom)) continue;
             if (points.Count >= 3) openingLoops.Add(points);
         }
+
+        static double OpeningElevation(double[] matrix, double[] vertex) =>
+            matrix[6] * vertex[0] + matrix[7] * vertex[1] + matrix[8] * vertex[2] + matrix[11];
 
         // The furniture, casework and plumbing of the level, as the silhouette of the model seen from above: the
         // outline of the union of every face's projection, which keeps the non-convex plan shape (a chair back, the
@@ -1544,10 +1554,12 @@ public static partial class PlanPrinter
         if (page != null && document != null && planViewId is int wallView
             && (wallCuts.Count > 0 || content.OtherLevelWallCuts is { Count: > 0 }))
         {
-            bool drawCutPatterns = mediumEngineeringPlan
-                && document.RawData.ViewHiddenCategories?.GetValueOrDefault(wallView)
-                    ?.Contains((int)BuiltInCategory.OST_WallsCutPattern) != true;
-            DrawWallCuts(page, document, cutProfiles, ToX, ToY, wallLine, clipRect, cutWallInk, drawCutPatterns);
+            bool patternsVisible = document.RawData.ViewHiddenCategories?.GetValueOrDefault(wallView)
+                ?.Contains((int)BuiltInCategory.OST_WallsCutPattern) != true;
+            bool drawLayerBoundaries = planView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1
+                && planView.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2 or 3;
+            DrawWallCuts(page, document, cutProfiles, ToX, ToY, wallLine, clipRect, cutWallInk,
+                mediumEngineeringPlan && patternsVisible, drawLayerBoundaries, patternsVisible);
         }
         if (content.WireframeWalls is { Count: > 0 } wireframeWalls)
             DrawWireframeWalls(canvas, document, wireframeWalls, scaleDenominator, ToX, ToY, clipRect);
