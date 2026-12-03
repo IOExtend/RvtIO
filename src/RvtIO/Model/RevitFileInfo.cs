@@ -186,6 +186,7 @@ namespace RvtIO.Model
         /// exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, int>? GridCenterCategories { get; set; }
+        // An empty map records a decoded view without a room color scheme.
         internal IReadOnlyDictionary<int, IReadOnlyDictionary<string, uint>>? ViewRoomColors { get; set; }
         internal IReadOnlyDictionary<int, List<PlanDimension>>? PlanDimensions { get; set; }
 

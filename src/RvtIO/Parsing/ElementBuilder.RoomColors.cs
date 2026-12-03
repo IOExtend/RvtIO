@@ -10,11 +10,16 @@ internal static partial class ElementBuilder
         ParsingState state)
     {
         var result = new Dictionary<int, IReadOnlyDictionary<string, uint>>();
-        if (info.FillPatterns == null) return result;
         foreach (var (viewId, view) in state.NativeParams)
         {
-            if (view.Fields.GetValueOrDefault("693:m_bBackground") != 1
-                || !view.Fields.TryGetValue("693:m_roomColorScheme", out int schemeId) || schemeId <= 0
+            if (!view.Fields.TryGetValue("693:m_roomColorScheme", out int schemeId)) continue;
+            if (schemeId == -1)
+            {
+                result.Add((int)viewId, System.Collections.ObjectModel.ReadOnlyDictionary<string, uint>.Empty);
+                continue;
+            }
+            if (info.FillPatterns == null || schemeId <= 0
+                || view.Fields.GetValueOrDefault("693:m_bBackground") != 1
                 || !state.NativeParams.TryGetValue((uint)schemeId, out var scheme)
                 || scheme.RoomColors is not { Count: > 0 } entries
                 || scheme.Fields.GetValueOrDefault("690:m_categoryId") != (int)BuiltInCategory.OST_Rooms

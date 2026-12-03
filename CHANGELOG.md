@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Respect an explicitly unassigned room color scheme and the saved room legend on printed plans.
 - Use the saved top plane to exclude upper-storey wall openings from a plan.
 - Print material boundaries and drafting hatches in supported compound wall cuts in Medium and Fine architectural plans.
 - Draw pipe axes and connected fittings in Medium electrical plans using their saved annotation size.

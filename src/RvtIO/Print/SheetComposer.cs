@@ -17,8 +17,8 @@ public sealed class SheetComposeOptions
     /// <summary>True (the default) writes the name and scale of every placed view under its frame.</summary>
     public bool DrawViewLabels { get; set; } = true;
 
-    /// <summary>True (the default) writes the room legend of a plan under its frame: a colour swatch and the room name
-    /// for every kind of room on the plan.</summary>
+    /// <summary>True (the default) writes a plan's saved room legend. A document with an incomplete element
+    /// table can still use the fallback swatches below the plan.</summary>
     public bool DrawRoomLegend { get; set; } = true;
 
     /// <summary>The margin around a view frame that its content may still be drawn in, in millimetres.</summary>
@@ -418,18 +418,23 @@ public static partial class SheetComposer
                     if (cropped && planCrop != null && view != null)
                         PlanElevationMarks.Draw(page2, document, view, planCrop, drawScale, centerX, centerY);
                     effectiveScale = (int)Math.Round(drawScale);
-                    if (options.DrawRoomLegend && pdf.Font != null && content.Rooms.Count > 0)
+                    bool exactElements = document.RawData.ElemTableIsExact;
+                    if (options.DrawRoomLegend && pdf.Font != null && content.Rooms.Count > 0
+                        && document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId)
+                            ?.Contains((int)BuiltInCategory.OST_ColorFillLegends) != true)
                     {
-                        var legend = document.Elements.FirstOrDefault(e => e.OwnerViewId == viewId && e.RoomLegendOrigin.HasValue);
+                        var legend = document.Elements.FirstOrDefault(e => e.OwnerViewId == viewId
+                            && e.RoomLegendOrigin.HasValue && (!exactElements || !e.IsDiscovered));
+                        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
                         var names = content.Rooms.Select(room => room.Name);
-                        if (legend?.RoomLegendOrigin is { } anchor)
+                        if (legend?.RoomLegendOrigin is { } anchor && hidden?.Contains(legend.Id) != true)
                         {
                             double x = drawOriginX + (anchor.X * FeetToMillimetres - content.MinX) / drawScale;
                             double y = drawOriginY + (anchor.Y * FeetToMillimetres - content.MinY) / drawScale;
                             var swatch = document.GetElement(legend.TypeId)?.ColorLegendSwatch;
                             DrawRoomLegend(page2, names, x, y, swatch, content.RoomColors);
                         }
-                        else if (drawFallbackRoomGraphics)
+                        else if (legend == null && !exactElements && drawFallbackRoomGraphics)
                         {
                             DrawRoomLegend(page2, names, Math.Max(frameX, 8), frameY - 16, null, content.RoomColors);
                         }

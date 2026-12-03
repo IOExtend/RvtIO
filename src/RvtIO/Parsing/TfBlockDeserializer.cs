@@ -7872,12 +7872,14 @@ internal static partial class TfBlockDeserializer
                 uint count = ReadU32(c);
                 if (count == uint.MaxValue) return true;
                 if (count > 10_000) throw Fail;
+                int roomScheme = -1;
                 for (uint i = 0; i < count; i++)
                 {
                     int category = ReadI32(c), scheme = ReadI32(c);
                     if (category == -2000160)
-                        capture.Fields["693:m_roomColorScheme"] = scheme;
+                        roomScheme = scheme;
                 }
+                capture.Fields["693:m_roomColorScheme"] = roomScheme;
                 return true;
             }
             // An attribute symbol's line-and-text attributes are an inline LineAndTextAttr struct (font id,

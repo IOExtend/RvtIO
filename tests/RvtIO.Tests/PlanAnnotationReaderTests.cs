@@ -858,6 +858,19 @@ public class PlanAnnotationReaderTests
         Assert.Empty(ElementBuilder.BuildViewRoomColors(info, state));
     }
 
+    [Fact]
+    public void RoomColors_DistinguishAnUnassignedSchemeFromAnUndecodedView()
+    {
+        var (info, state) = Colors();
+        info.FillPatterns = null;
+        Int(state, ColorView, "693:m_roomColorScheme", -1);
+        Int(state, ColorView + 1, "693:m_bBackground", 1);
+
+        var view = Assert.Single(ElementBuilder.BuildViewRoomColors(info, state));
+        Assert.Equal((int)ColorView, view.Key);
+        Assert.Empty(view.Value);
+    }
+
     [Theory]
     [MemberData(nameof(ColorSchemeDefects))]
     public void RoomColors_OfAnotherSchemeAreLeftOut(string defect)

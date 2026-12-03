@@ -665,6 +665,46 @@ public class SheetComposerTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData(false, false, false, false, true)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(true, true, false, false, true)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(false, true, false, true, false)]
+    public void Render_RoomLegendRespectsTheSavedInstanceAndVisibility(
+        bool exact, bool saved, bool hideElement, bool hideCategory, bool expected)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
+        var room = new Element
+        {
+            Id = 800, Name = "Office", CategoryId = (int)BuiltInCategory.OST_Rooms,
+            SerializedSpaceBoundary = new GeometryData
+            {
+                Faces = [new() { Normal = [0, 0, 1], OuterVertices = [[1, 1, 0], [5, 1, 0], [5, 5, 0], [1, 5, 0]] }],
+            },
+        };
+        Add(room, BuiltInParameter.ROOM_LEVEL_ID, StorageType.ElementId, 500);
+        var legend = new Element
+        {
+            Id = 801, CategoryId = (int)BuiltInCategory.OST_ColorFillLegends, SerializedOwnerDbViewId = 400,
+            RoomLegendOrigin = saved ? (7, 7) : null,
+        };
+        var document = Document(Sheet(100, "A101", "Plans"), View(400, "Level 1", 500), Level(500, "Level 1"),
+            Wall(600, 500, 0, 0, 10000, 0), Wall(601, 500, 0, 0, 0, 8000),
+            Viewport(700, 100, 400, 150, 150), room, legend);
+        document.RawData.ElemTableIsExact = exact;
+        if (hideElement)
+            document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [400] = [801] };
+        if (hideCategory)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [400] = [(int)BuiltInCategory.OST_ColorFillLegends] };
+
+        var page = Assert.Single(SheetComposer.Render(document, 100).Pages);
+
+        string glyphs = string.Concat("Room Legend".Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        Assert.Equal(expected, page.Content.Contains($"<{glyphs}> Tj ET", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Render_PlacesAnUncroppedPlanAtItsStoredOriginAndScale()
     {

@@ -1450,15 +1450,15 @@ public static partial class PlanPrinter
                 DrawClippedOutline(canvas, outline, ToX, ToY, width, (PdfColor?)null, clipRect);
         }
 
-        if (drawFallbackRoomGraphics || content.RoomColors != null)
-            foreach (var room in content.Rooms)
+        foreach (var room in content.Rooms)
+            if (content.RoomColors?.ContainsKey(room.Name) ?? drawFallbackRoomGraphics)
                 canvas.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
                     RoomFill(room.Name, content.RoomColors));
 
         // A room's floor material may name a surface pattern (the sunken living room's carpet names "Sand"):
         // the reference prints that hatch inside the room's colour fill, and both the material and the pattern
         // are the file's own records.
-        if (page != null && (drawFallbackRoomGraphics || content.RoomColors != null))
+        if (page != null && (drawFallbackRoomGraphics || content.RoomColors is { Count: > 0 }))
             foreach (var pattern in content.RoomPatterns ?? [])
                 FillHatch.Draw(page, pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(),
                     pattern.Grids, ToX(0), ToY(0), 0.1);

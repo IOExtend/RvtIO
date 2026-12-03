@@ -1116,7 +1116,10 @@ Limits:
 | Furniture | the horizontal faces of the furniture, casework, plumbing fixtures, specialty equipment, stairs and railings of the level, seen from above as light outlines (a stair names its base level, STAIRS_BASE_LEVEL_PARAM, not a level) |
 | Door and window marks | a door's Mark in a circle beside the opening, a window's type mark in a hexagon, each on a leader line from the opening |
 | Dimensions | a chain between neighbouring grid lines on all four sides of the building, with the distance in millimetres, as the reference plan dimensions it |
-| Room legend | the stored room legend instance anchors the first swatch, and its type sets the swatch dimensions. The printer sets text spacing relative to that size. Plans without a decoded legend keep the swatches below the plan |
+| Room legend | the stored room legend instance anchors the first swatch, and its type sets the swatch dimensions. The printer sets text spacing relative to that size and follows view visibility. An incomplete element table can use fallback swatches below the plan |
+
+An explicitly unassigned room color scheme leaves the rooms unfilled. For supported solid room-name schemes,
+the plan fills rooms that have a matching entry. Floor surface patterns and room tags remain available.
 
 Doors draw saved leaf lines and circular swing arcs using the computed family variant and its
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
