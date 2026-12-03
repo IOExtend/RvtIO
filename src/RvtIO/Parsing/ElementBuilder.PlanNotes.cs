@@ -31,7 +31,7 @@ internal static partial class ElementBuilder
             bool horizontal = (bx, by, ux, uy) == (1d, 0d, 0d, 1d);
             (double Angle, bool Centered, bool Bottom)? draftingLayout = null;
             bool centered = false, bold = false;
-            if (viewClass == "DBView3d")
+            if (viewClass is "DBView3d" or "DBViewSection")
             {
                 // The two saved top-anchor note layouts use left and right alignment, respectively.
                 if (flags is not (0x2240 or 0x2302)

@@ -469,7 +469,7 @@ internal static class ShadedViewport
             page.EndClip();
         }
         if (display != null && !camera.Active)
-            PlanPrinter.DrawSpatialNotes(page, document, view, camera, point =>
+            PlanPrinter.DrawSpatialNotes(page, document, view, camera.Right, camera.Up, point =>
             {
                 var p = Project(point);
                 return (p.X, p.Y);

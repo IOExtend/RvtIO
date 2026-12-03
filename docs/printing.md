@@ -780,6 +780,9 @@ Nested round balusters use the paired cylinder surfaces of their placed mesh nod
 same plane, the projected silhouettes meet without gaps. A baluster nearer the viewer still masks
 the part of a tube it covers. The railing occurrence projects its linked generated symbol once.
 The tube profiles share the section cut, view crop and hidden-line pass used by the rest of the model.
+Plain text notes owned by a section use their saved 3D origins and text axes. Their frame and text
+stay at paper size while the leader points project at the view scale. Sheet viewports apply the
+annotation crop to these notes and preserve spaces inside wrapped lines.
 Section and elevation views print supported filled regions from the line loops stored inside their
 sketches. Drafting patterns use paper spacing and start at the saved view origin. The region type
 supplies its colors and whether it masks the model behind it. The viewport crop and detail break

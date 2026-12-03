@@ -6,7 +6,30 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
-    internal static void DrawSpatialNotes(PdfPage page, RvtDocument document, Element view, ViewCropFrame camera,
+    internal static void DrawSectionNotes(PdfPage page, RvtDocument document, Element? view, double scale,
+        double originX, double originY, double minX, double minY, ViewCropFrame? crop = null)
+    {
+        if (view?.RootClassName != "DBViewSection"
+            || view.ViewHorizontalDirection is not { Length: 3 } right
+            || view.ViewVerticalDirection is not { Length: 3 } up
+            || document.RawData.PlanNotes?.GetValueOrDefault(view.Id) is not { Count: > 0 })
+            return;
+
+        var clip = SheetComposer.ViewportAnnotationRect(view, crop, ToX, ToY);
+        if (clip.HasValue)
+        {
+            var (x0, y0, x1, y1) = clip.Value;
+            page.BeginClip(x0, y0, x1 - x0, y1 - y0);
+        }
+        DrawSpatialNotes(page, document, view, right, up, point =>
+            (ToX(Dot(point, right) * FeetToMillimetres), ToY(Dot(point, up) * FeetToMillimetres)));
+        if (clip.HasValue) page.EndClip();
+
+        double ToX(double x) => (x - minX) / scale + originX;
+        double ToY(double y) => (y - minY) / scale + originY;
+    }
+
+    internal static void DrawSpatialNotes(PdfPage page, RvtDocument document, Element view, double[] right, double[] up,
         Func<double[], (double X, double Y)> project)
     {
         if (page.Owner.Font is not { } font
@@ -20,8 +43,8 @@ public static partial class PlanPrinter
         {
             if (note.SpatialLayout is not { } layout || hidden?.Contains(note.ElementId) == true
                 || hiddenCategories?.Contains(note.CategoryId) == true) continue;
-            double bx = Dot(layout.Base, camera.Right), by = Dot(layout.Base, camera.Up);
-            double ux = Dot(layout.Up, camera.Right), uy = Dot(layout.Up, camera.Up);
+            double bx = Dot(layout.Base, right), by = Dot(layout.Base, up);
+            double ux = Dot(layout.Up, right), uy = Dot(layout.Up, up);
             if (!(Math.Abs(bx * bx + by * by - 1) <= 1e-8
                 && Math.Abs(ux + by) <= 1e-8 && Math.Abs(uy - bx) <= 1e-8)) continue;
 
@@ -40,7 +63,9 @@ public static partial class PlanPrinter
                     Shift(topLeft, width, -height), Shift(topLeft, 0, -height)], 0, true, 1);
 
             double size = note.FontPoints * 25.4 / 72;
-            var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap, breakLongWords: true);
+            var lines = note.Wrap && view.RootClassName == "DBViewSection"
+                ? WrapDraftingNoteText(note.Text, width, text => page.MeasureText(text, size))
+                : WrapPlanNoteText(page, note.Text, size, width, note.Wrap, breakLongWords: true);
             double baseline = size * font.Ascent / font.UnitsPerEm;
             double pitch = height / lines.Count;
             for (int i = 0; i < lines.Count; i++)

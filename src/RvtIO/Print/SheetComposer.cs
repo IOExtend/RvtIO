@@ -661,6 +661,8 @@ public static partial class SheetComposer
                             scale, cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
                         PlanPrinter.DrawSectionDimensions(page2, document, viewElement, crop,
                             scale, cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
+                        PlanPrinter.DrawSectionNotes(page2, document, viewElement, scale, cropOriginX, cropOriginY,
+                            elevation.MinX, elevation.MinY, crop);
                     }
                     if (direction == "section" && viewElement != null)
                         DetailAnnotations.DrawCallouts(page2, document, viewElement, crop, scale,
@@ -692,6 +694,8 @@ public static partial class SheetComposer
                             direction == "section" ? 0.82 : 1, document,
                             unshadedHiddenLine: unshadedHiddenLine, annotationView: viewElement);
                         page2.EndClip();
+                        PlanPrinter.DrawSectionNotes(page2, document, viewElement, drawScale, frameX, frameY,
+                            elevation.MinX, elevation.MinY);
                         placedRects.Add((frameX, frameY, frameWidth, frameHeight));
                     }
                     else
@@ -769,6 +773,8 @@ public static partial class SheetComposer
                         direction == "section" ? 0.82 : 1, document,
                         unshadedHiddenLine: unshadedHiddenLine, annotationView: viewElement);
                     page2.EndClip();
+                    PlanPrinter.DrawSectionNotes(page2, document, viewElement, drawScale, frameX, frameY,
+                        elevation.MinX, elevation.MinY);
                     placedRects.Add((frameX, frameY, frameWidth, frameHeight));
                     }
                 }

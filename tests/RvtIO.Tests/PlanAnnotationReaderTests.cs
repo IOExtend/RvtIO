@@ -389,12 +389,14 @@ public class PlanAnnotationReaderTests
     }
 
     [Theory]
-    [InlineData(0x2240, false)]
-    [InlineData(0x2302, true)]
-    public void Note_OrthographicKeepsItsSpatialBasisAndLeader(int flags, bool rightAligned)
+    [InlineData("DBView3d", 0x2240, false)]
+    [InlineData("DBView3d", 0x2302, true)]
+    [InlineData("DBViewSection", 0x2240, false)]
+    [InlineData("DBViewSection", 0x2302, true)]
+    public void Note_SpatialViewKeepsItsBasisAndLeader(string viewClass, int flags, bool rightAligned)
     {
         var state = Notes();
-        state.NativeRootClassNames[View] = "DBView3d";
+        state.NativeRootClassNames[View] = viewClass;
         Int(state, Note, "3928:m_flags", flags);
         Real(state, Note, "3928:m_baseVec@2", 0);
         Real(state, Note, "3928:m_upVec@1", 0);

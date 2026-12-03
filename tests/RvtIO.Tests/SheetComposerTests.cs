@@ -390,6 +390,35 @@ public class SheetComposerTests
     }
 
     [SkippableFact]
+    public void Render_SectionNoteProjectsSavedLeaderOutsideTheModelCrop()
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var view = View(30, "Section", 0);
+        view.NativeRootClassName = "DBViewSection";
+        view.ViewHorizontalDirection = [0, -1, 0];
+        view.ViewVerticalDirection = [0, 0, 1];
+        view.ViewAnnotationCropActive = true;
+        view.ViewAnnotationCrop = (0, 2 / FeetToMillimetres, 0, 0);
+        var crop = new ViewCropFrame(0, 0, 0, [0, -1, 0], [0, 0, 1], [1, 0, 0], 0, 0, 3, 6, true);
+        var note = new RevitFileInfo.PlanNote("Note", 10, 0, -4, 0.01, 0.01, false, false, false, 0, 71,
+            false, [new([0, -2, 2], [0, -3, 3], [0, -4, 3])], 0, 0, 100)
+            { SpatialLayout = new([0, -4, 5], [0, -1, 0], [0, 0, 1], false) };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            PlanNotes = new Dictionary<int, List<RevitFileInfo.PlanNote>> { [view.Id] = [note] },
+        });
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        PlanPrinter.DrawSectionNotes(page, document, view, FeetToMillimetres, 0, 0, 0, 0, crop);
+
+        Assert.Contains("0 0 14.1732 17.0079 re W n", page.Content);
+        Assert.Contains("5.6693 5.6693 m 8.5039 8.5039 l S", page.Content);
+        Assert.Contains("8.5039 8.5039 m 11.3386 8.5039 l S", page.Content);
+        Assert.Contains("BT", page.Content);
+        Assert.EndsWith("Q\n", page.Content);
+    }
+
+    [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {
         if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");

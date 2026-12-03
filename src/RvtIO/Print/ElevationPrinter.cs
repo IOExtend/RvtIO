@@ -4038,6 +4038,8 @@ public static partial class ElevationPrinter
         DrawContent(page, content, scale, offsetX, offsetY, view.Direction == "section" ? 0.82 : 1, document,
             unshadedHiddenLine: document.RawData.UnshadedHiddenLineViews?.Contains(view.ViewId) == true,
             annotationView: document.GetElement(view.ViewId));
+        PlanPrinter.DrawSectionNotes(page, document, document.GetElement(view.ViewId), scale, offsetX, offsetY,
+            content.MinX, content.MinY);
         if (pdf.Font != null)
         {
             page.DrawText(view.Name, options.MarginMillimetres + 2, paper.HeightMillimetres - options.MarginMillimetres - 6, 4);
