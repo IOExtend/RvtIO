@@ -341,8 +341,10 @@ the saved ground plane. The solar annotation can be hidden independently.
 Graphics transparency is composited at each pixel in depth order over the lit geometry behind the panes. Surfaces
 facing away from the active sun use the saved shadow strength as an approximation for their light level.
 The view's surface-pattern switch controls continuous and dashed model grids anchored to their saved face placement.
-The edge switch adds saved planar boundary loops. These markings follow the painted faces, so openings, foreground
-geometry and the model section box hide the corresponding parts.
+The edge switch adds saved planar boundary loops. Solar studies also draw saved primary and secondary
+contours on visible opaque terrain faces and the outline of terrain cut by the section box. These markings
+use the projection pens and follow the painted faces,
+so openings, foreground geometry and the model section box hide the corresponding parts.
 To include Revit's full rendered study, export and crop the viewport image above its title, then supply the image
 and its sheet bounds to the composer.
 

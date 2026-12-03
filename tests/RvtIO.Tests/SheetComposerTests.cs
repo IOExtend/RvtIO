@@ -1708,6 +1708,64 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ShadedViewport_PrintsVisibleSavedTerrainContoursInSolarStudies(bool showEdges, bool hideSecondary)
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [5, -5, 2, -2, 6, -1], [true, true, true, true, true, true]);
+        view.SolarStudy = new([-4, -4, 0, 4, 4, 5], 150, 0, 0, 0, 0, 0, 0, ShowEdges: showEdges);
+        double[][] corners = [[-4, -4, 0], [4, -4, 4], [4, 4, 4], [-4, 4, 0]];
+        double[] normal = [-1 / Math.Sqrt(5), 0, 2 / Math.Sqrt(5)];
+        var terrain = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Topography, Geometry = new()
+            {
+                Faces = [new() { Normal = normal, OuterVertices = [corners[0], corners[1], corners[2]] },
+                    new() { Normal = normal, OuterVertices = [corners[0], corners[2], corners[3]] }],
+            },
+        };
+        var cover = new Element
+        {
+            Id = 401, CategoryId = (int)BuiltInCategory.OST_Roofs, Geometry = new()
+            {
+                Faces = [new() { Normal = [0, 0, 1], OuterVertices =
+                    [[-2.5, -0.5, 5], [-1.5, -0.5, 5], [-1.5, 0.5, 5], [-2.5, 0.5, 5]] }],
+            },
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = [view, terrain, cover],
+            SiteContours = new Dictionary<int, List<TfBlockDeserializer.SiteContour>>
+            {
+                [terrain.Id] = [new(1, true, [[(-2, -4), (-2, 4)], [(0, -4), (0, 4)]]),
+                    new(3, false, [[(2, -4), (2, 4)]])],
+            },
+        };
+        if (hideSecondary)
+            info.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [view.Id] = [(int)BuiltInCategory.OST_SecondaryTopographyContours] };
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        var frame = ShadedViewport.Render(page, RvtDocument.FromInfo(info), view, 100, 100, 100)!.Value;
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        byte InkAt(double x, double y)
+        {
+            int col = (int)((100 + x * 3.048 - frame.X) / frame.Width * image.Width);
+            int row = (int)((frame.Y + frame.Height - 100 - y * 3.048) / frame.Height * image.Height);
+            return Enumerable.Range(col - 1, 3).Min(column => image.Rgb[3 * (row * image.Width + column)]);
+        }
+
+        Assert.Equal(showEdges, InkAt(-2, -1.5) < 180);
+        Assert.Equal(showEdges, InkAt(-2, 1.5) < 180);
+        Assert.Equal(showEdges && !hideSecondary, InkAt(2, 1.5) < 180);
+        Assert.Equal((byte)192, InkAt(-2, 0));
+        Assert.Equal((byte)192, InkAt(0, 1.5));
+    }
+
+    [Theory]
     [InlineData(50, 0.04, false, 4.19921875, false, true)]
     [InlineData(75, 0.145, false, 6.298828125, false, true)]
     [InlineData(125, 0.04, false, 10, false, true)]
@@ -1985,6 +2043,47 @@ public class SheetComposerTests
         Assert.Equal(60 + 0.6 * 3.048 - 8 * 3.048, bounds.Y, 8);
         var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
         Assert.Equal(new byte[] { (byte)expectedColor, (byte)(expectedColor >> 8), (byte)(expectedColor >> 16) }, image.Rgb[^3..]);
+    }
+
+    [Fact]
+    public void ShadedViewport_StrokesTheTerrainBoxWithoutInkingCapSeams()
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 0.6, 0.8], [0, 0.8, -0.6], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 1, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [4, 0, 3, 0, 4, 0], [true, true, true, true, true, true]);
+        var terrain = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Topography, Geometry = new()
+            {
+                Faces = [
+                    new() { Normal = [0, 0, 1], OuterVertices = [[0, 0, 2], [2, 0, 2], [2, 4, 2], [0, 4, 2]] },
+                    new() { Normal = [0, 0, 1], OuterVertices = [[2, 0, 2], [4, 0, 2], [4, 4, 2], [2, 4, 2]] },
+                ],
+            },
+        };
+        var soil = new Element { Id = 501 };
+        Add(soil, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x808080);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [view, terrain, soil], SiteCutGraphics = (-10, soil.Id) });
+        var plain = Render(showEdges: false);
+        var inked = Render(showEdges: true);
+        Assert.Equal(plain.Width, inked.Width);
+        Assert.Equal(plain.Height, inked.Height);
+        int capHeight = (int)Math.Round(2 * 0.8 * 3.048 * 144 / 25.4);
+        int topRow = plain.Height - capHeight;
+        Assert.Contains(Enumerable.Range(topRow - 1, 3), row => Color(inked, row) < Color(plain, row));
+        Assert.Contains(Enumerable.Range(plain.Height - 2, 2), row => Color(inked, row) < Color(plain, row));
+        Assert.All(Enumerable.Range(topRow + 2, capHeight - 4), row => Assert.Equal(Color(plain, row), Color(inked, row)));
+
+        static byte Color(PdfRasterImage image, int row) => image.Rgb[(row * image.Width + image.Width / 2) * 3];
+
+        PdfRasterImage Render(bool showEdges)
+        {
+            view.SolarStudy = new([0, 0, 0, 4, 4, 4], 100, 0, 0, 0, 0, 0, 0, ShowEdges: showEdges);
+            var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+            ShadedViewport.Render(page, document, view, 50, 60, 100);
+            return Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        }
     }
 
     [Fact]

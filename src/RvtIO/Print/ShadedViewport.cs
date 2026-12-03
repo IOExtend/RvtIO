@@ -12,8 +12,10 @@ internal static class ShadedViewport
 {
     private readonly record struct Point(double X, double Y, double Depth);
     private readonly record struct AnalyticalStroke(Point From, Point To, double Width, int Color);
+    private readonly record struct TerrainStroke(double[] Start, double[] End, Point From, Point To, bool Primary);
+    private sealed record TerrainContourEdges(ViewportSurfaceEdges? Primary, ViewportSurfaceEdges? Secondary);
     private sealed record Surface(Point[][] Rings, double DepthX, double DepthY, int Rgb, ShadowReceiver Receiver,
-        double Transmission, ViewportSurfacePattern? Pattern, ViewportSurfaceEdges? Edges);
+        double Transmission, ViewportSurfacePattern? Pattern, ViewportSurfaceEdges? Edges, TerrainContourEdges? Contours = null);
     private readonly record struct Pane(Surface Surface, int Order, int FirstRow, int LastRow);
     private readonly record struct PaneSpan(Pane Pane, int Start, int End);
     private readonly record struct PaneHit(Pane Pane, double Depth, double PatternInk, double EdgeInk);
@@ -158,12 +160,14 @@ internal static class ShadedViewport
         double bottom = double.PositiveInfinity, top = double.NegativeInfinity;
         bool rebarPainted = false;
         void AddSurface(Point[][] rings, double[] normal, double facing, int rgb, double transmission = 0,
-            ViewportSurfacePattern? pattern = null, ViewportSurfaceEdges? edges = null, bool prelit = false)
+            ViewportSurfacePattern? pattern = null, ViewportSurfaceEdges? edges = null, bool prelit = false,
+            TerrainContourEdges? contours = null)
         {
             var receiver = prelit ? ShadowReceiver.Prelit
                 : shadows?.FacesLight(normal) == true ? ShadowReceiver.FacingSun : ShadowReceiver.FacingAway;
             AddProjectedSurface(new(rings, -Dot(normal[0], normal[1], normal[2], camera.Right) / (factor * facing),
-                -Dot(normal[0], normal[1], normal[2], camera.Up) / (factor * facing), rgb, receiver, transmission, pattern, edges));
+                -Dot(normal[0], normal[1], normal[2], camera.Up) / (factor * facing), rgb, receiver, transmission, pattern, edges,
+                contours));
         }
 
         void AddProjectedSurface(Surface surface)
@@ -250,6 +254,58 @@ internal static class ShadedViewport
                 rise * dx / length, rise * dy / length, color, ShadowReceiver.Prelit, 0, null, null));
         }
 
+        List<TerrainStroke> ProjectContours(IReadOnlyList<TfBlockDeserializer.SiteContour> contours)
+        {
+            var strokes = new List<TerrainStroke>();
+            foreach (var contour in contours)
+            {
+                int category = (int)(contour.Primary ? BuiltInCategory.OST_TopographyContours
+                    : BuiltInCategory.OST_SecondaryTopographyContours);
+                if (hiddenCategories?.Contains(category) == true) continue;
+                foreach (var line in contour.Lines)
+                {
+                    if (line.Count < 2) continue;
+                    var start = new[] { line[0].X, line[0].Y, contour.Elevation };
+                    for (int i = 1; i < line.Count; i++)
+                    {
+                        var end = new[] { line[i].X, line[i].Y, contour.Elevation };
+                        if (ProjectLine(start, end) is { } projected)
+                            strokes.Add(new(start, end, projected.From, projected.To, contour.Primary));
+                        start = end;
+                    }
+                }
+            }
+            return strokes;
+        }
+
+        TerrainContourEdges? ContoursOnFace(List<TerrainStroke> strokes, double[][] ring, double[] normal)
+        {
+            // A contour belongs to the mesh faces in its plane. Paint it with those faces so it cannot
+            // bleed through nearer geometry, including another part of the same terrain surface.
+            const double tolerance = 0.01 / 304.8;
+            var corner = ring[0];
+            double left = ring.Min(p => p[0]), right = ring.Max(p => p[0]);
+            double bottom = ring.Min(p => p[1]), top = ring.Max(p => p[1]);
+            double PlaneGap(double[] p) => Dot(p[0] - corner[0], p[1] - corner[1], p[2] - corner[2], normal);
+            var lines = strokes.Where(stroke => Math.Max(stroke.Start[0], stroke.End[0]) >= left - tolerance
+                && Math.Min(stroke.Start[0], stroke.End[0]) <= right + tolerance
+                && Math.Max(stroke.Start[1], stroke.End[1]) >= bottom - tolerance
+                && Math.Min(stroke.Start[1], stroke.End[1]) <= top + tolerance
+                && Math.Abs(PlaneGap(stroke.Start)) <= tolerance && Math.Abs(PlaneGap(stroke.End)) <= tolerance).ToArray();
+            if (lines.Length == 0) return null;
+            var groups = lines.ToLookup(stroke => stroke.Primary);
+            return new(Edges(true, BuiltInCategory.OST_TopographyContours),
+                Edges(false, BuiltInCategory.OST_SecondaryTopographyContours));
+
+            ViewportSurfaceEdges? Edges(bool primary, BuiltInCategory category)
+            {
+                if (!groups.Contains(primary)) return null;
+                var (width, color) = Pen((int)category);
+                return new(groups[primary].Select(stroke => ((stroke.From.X, stroke.From.Y), (stroke.To.X, stroke.To.Y))),
+                    width, color);
+            }
+        }
+
         double terrainBase = box == null ? 0 : box.Origin[2] + box.Offsets[5];
         int cutMaterial = document.RawData.SiteCutGraphics?.MaterialId ?? -1;
         var terrainSides = box != null && box.Active[5] && box.Axes[2][2] > 1 - 1e-8 && cutMaterial > 0
@@ -269,7 +325,7 @@ internal static class ShadedViewport
                         var v = ProjectVector([0, 0, scale]);
                         pattern = ViewportSurfacePattern.CreateDraftingCut(document, cutMaterial, (origin.X, origin.Y), u, v, 0.1);
                     }
-                    return (side.Outward, side.Offset, Color: color, Pattern: pattern);
+                    return (side.Index, side.Outward, side.Offset, Color: color, Pattern: pattern);
                 }).ToArray()
             : [];
         foreach (var element in document.Elements)
@@ -314,6 +370,10 @@ internal static class ShadedViewport
             int? transparency = display?.ElementTransparency?.GetValueOrDefault(element.Id)
                 is > 0 and int elementPercent ? elementPercent
                 : display?.CategoryTransparency?.GetValueOrDefault(category);
+            List<TerrainStroke> terrainContours = showEdges && view.SolarStudy != null
+                && category == (int)BuiltInCategory.OST_Topography
+                && document.RawData.SiteContours?.TryGetValue(element.Id, out var contours) == true
+                ? ProjectContours(contours) : [];
             foreach (var face in geometry.Faces)
             {
                 if (face.OuterVertices is not { Count: >= 3 } ring
@@ -375,25 +435,48 @@ internal static class ShadedViewport
                     surfaceColor = ShadeColor(0x808080, SolarStudyOverlay.LightFloor(light.Sun, light.Intensity) + diffuse);
                 }
                 AddSurface(rings.Select(loop => loop.Select(Project).ToArray()).ToArray(), normal, facing,
-                    surfaceColor, transparency is > 0 and int percent ? percent / 100d : material.Transmission, pattern, edges);
+                    surfaceColor, transparency is > 0 and int percent ? percent / 100d : material.Transmission, pattern, edges,
+                    contours: terrainContours.Count > 0 && normal[2] > 0
+                        ? ContoursOnFace(terrainContours, rings[0], normal) : null);
                 if (terrainSides.Length == 0 || element.CategoryId != (int)BuiltInCategory.OST_Topography
                     || normal[2] <= 0) continue;
                 for (int i = 0; i < clipped.Count; i++)
                 {
                     var a = clipped[i].Point;
                     var b = clipped[(i + 1) % clipped.Count].Point;
-                    foreach (var (outward, offset, color, cutPattern) in terrainSides)
+                    foreach (var (side, outward, offset, color, cutPattern) in terrainSides)
                     {
                         if (Math.Abs(Distance(a, outward, offset)) >= 1e-7
                             || Math.Abs(Distance(b, outward, offset)) >= 1e-7) continue;
-                        AddSurface([[Project(a), Project(b), Project([b[0], b[1], terrainBase]),
-                            Project([a[0], a[1], terrainBase])]], outward,
+                        var first = Project(a);
+                        var last = Project(b);
+                        var firstBase = Project([a[0], a[1], terrainBase]);
+                        var lastBase = Project([b[0], b[1], terrainBase]);
+                        ViewportSurfaceEdges? cutEdges = null;
+                        if (showEdges && view.SolarStudy != null)
+                        {
+                            var lines = new List<((double X, double Y) Start, (double X, double Y) End)>
+                            {
+                                ((first.X, first.Y), (last.X, last.Y)),
+                                ((firstBase.X, firstBase.Y), (lastBase.X, lastBase.Y)),
+                            };
+                            // The cap is assembled from clipped mesh faces. Only the box corners, where
+                            // two side planes meet, have a vertical section-box edge.
+                            if (AtBoxCorner(a, side)) lines.Add(((first.X, first.Y), (firstBase.X, firstBase.Y)));
+                            if (AtBoxCorner(b, side)) lines.Add(((last.X, last.Y), (lastBase.X, lastBase.Y)));
+                            var (penWidth, penColor) = Pen(category);
+                            cutEdges = new(lines, penWidth, penColor);
+                        }
+                        AddSurface([[first, last, lastBase, firstBase]], outward,
                             Dot(outward[0], outward[1], outward[2], camera.Look), color,
-                            pattern: cutPattern, prelit: sceneLight.HasValue);
+                            pattern: cutPattern, edges: cutEdges, prelit: sceneLight.HasValue);
                     }
                 }
             }
         }
+        bool AtBoxCorner(double[] point, int side) => planes.Any(plane => plane.Index < 4
+            && plane.Index / 2 != side / 2 && Math.Abs(Distance(point, plane.Outward, plane.Offset)) < 1e-7);
+
         double clipLeft = camera.Active ? Math.Max(0, anchorX + camera.X0 * factor) : 0;
         double clipRight = camera.Active ? Math.Min(page.Size.WidthMillimetres, anchorX + camera.X1 * factor) : page.Size.WidthMillimetres;
         double clipBottom = camera.Active ? Math.Max(0, anchorY + camera.Y0 * factor) : 0;
@@ -484,7 +567,7 @@ internal static class ShadedViewport
                         if (!(z < depth[pixel])) continue;
                         depth[pixel] = z;
                         if (shadowReceivers != null) shadowReceivers[pixel] = surface.Receiver;
-                        if (surface.Pattern == null && surface.Edges == null)
+                        if (surface.Pattern == null && surface.Edges == null && surface.Contours == null)
                         {
                             rgbBytes[3 * pixel] = (byte)surface.Rgb;
                             rgbBytes[3 * pixel + 1] = (byte)(surface.Rgb >> 8);
@@ -493,10 +576,17 @@ internal static class ShadedViewport
                         }
                         double patternInk = surface.Pattern?.Coverage(x, y, stepX, stepY) ?? 0;
                         double edgeInk = surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0;
+                        var primary = surface.Contours?.Primary;
+                        var secondary = surface.Contours?.Secondary;
+                        double primaryInk = primary?.Coverage(x, y, stepX, stepY) ?? 0;
+                        double secondaryInk = secondary?.Coverage(x, y, stepX, stepY) ?? 0;
                         for (int channel = 0; channel < 3; channel++)
                         {
                             int tint = (surface.Rgb >> (channel * 8)) & 255;
-                            rgbBytes[3 * pixel + channel] = (byte)Math.Round(ApplyInk(surface, channel, tint, patternInk, edgeInk));
+                            double inked = ApplyInk(surface, channel, tint, patternInk, edgeInk);
+                            if (secondary != null) inked += (((secondary.Color >> (channel * 8)) & 255) - inked) * secondaryInk;
+                            if (primary != null) inked += (((primary.Color >> (channel * 8)) & 255) - inked) * primaryInk;
+                            rgbBytes[3 * pixel + channel] = (byte)Math.Round(inked);
                         }
                     }
                 }
