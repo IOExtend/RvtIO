@@ -1794,6 +1794,7 @@ public class PlanPrinterTests
     [InlineData(true, false, BuiltInCategory.OST_PlumbingFixtures)]
     [InlineData(false, true, BuiltInCategory.OST_PlumbingFixtures)]
     [InlineData(false, false, BuiltInCategory.OST_Casework)]
+    [InlineData(false, false, BuiltInCategory.OST_Furniture)]
     public void CollectLevel_KeepsVisibleFixtureComponentsAndClipsTheirHiddenSpans(
         bool foldedSide, bool sharedFace, BuiltInCategory category)
     {
@@ -1803,6 +1804,15 @@ public class PlanPrinterTests
         AddSolid(1, 2, [(2, 2), (6, 2), (6, 6), (2, 6)], [(3, 3), (3, 5), (5, 5), (5, 3)]);
         AddSolid(2, 3, [(4, 1.75), (5, 1.75), (5, 2.25), (4, 2.25)], folded: foldedSide);
         AddSolid(0.25, 0.75, [(2, 0.75), (3, 0.75), (3, 1.25), (2, 1.25)]);
+        bool furniture = category == BuiltInCategory.OST_Furniture;
+        if (furniture)
+        {
+            int first = geometry.Faces.Count;
+            AddSolid(2, 3, [(7, 2), (8, 2), (8, 4), (7, 4)]);
+            foreach (var face in geometry.Faces.Skip(first)) face.ExcludedFromTopPlan = true;
+            // A visible vertical side contributes no area to the plan.
+            geometry.Faces[first + 2].ExcludedFromTopPlan = false;
+        }
         if (sharedFace)
         {
             AddSolid(0, 0.5, [(1, 1), (7, 1), (7, 7), (1, 7)]);
@@ -1812,7 +1822,8 @@ public class PlanPrinterTests
         var fixture = new Element
         {
             Id = 800, CategoryId = (int)category,
-            NativeRootClassName = "FamilyInstance", BoundingBox = [1, 0.75, 0, 7, 7, 3], Geometry = geometry,
+            NativeRootClassName = "FamilyInstance", BoundingBox = [1, 0.75, 0, furniture ? 8 : 7, 7, 3],
+            Geometry = geometry,
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
@@ -1829,6 +1840,8 @@ public class PlanPrinterTests
         Assert.Contains(lines, line => Horizontal(line, 1, 7, 1));
         Assert.Contains(lines, line => Horizontal(line, 2, 3, 0.75));
         Assert.DoesNotContain(lines, line => Horizontal(line, 2, 3, 1.25));
+        if (furniture)
+            Assert.DoesNotContain(lines, line => Math.Max(line.X1, line.X2) > 7 * 304.8 + 1e-5);
 
         static bool Horizontal((double X1, double Y1, double X2, double Y2) line, double first, double last, double y)
             => Near(line.X1, first) && Near(line.X2, last) && Near(line.Y1, y) && Near(line.Y2, y);

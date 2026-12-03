@@ -73,7 +73,8 @@ wall's plan projection. The outline uses the Walls projection pen.
 Opaque plans also retain the visible outlines of supported closed fixture components below the cut, even
 when the same saved face belongs to more than one component. A rigid instance placement carries the
 saved circular arcs into the view. Matching runs on horizontal face boundaries use the arc samples for
-projection and occlusion.
+projection and occlusion. Furniture profiles honor saved top-plan face visibility and clip component
+outlines where higher visible faces cover them.
 Opaque plans clip supported closed generic-model instances between the saved bottom and cut planes.
 The visible projection has a white mask, and the closed section uses the category's cut pen. Shared
 projection spans use the cut pen once. Open geometry and nested cut rings are outside this path.

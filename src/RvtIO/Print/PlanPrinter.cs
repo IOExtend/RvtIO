@@ -1041,7 +1041,8 @@ public static partial class PlanPrinter
                     framingDrawn = true;
                     continue;
                 }
-                var faces = opaqueFurniture && element.CategoryId == (int)BuiltInCategory.OST_Furniture
+                bool planFurniture = opaqueFurniture && element.CategoryId == (int)BuiltInCategory.OST_Furniture;
+                var faces = planFurniture
                     ? FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan)) : null;
                 // A direction filter can replace the entire model with a symbol. Until that
                 // symbol is decoded, retain the model silhouette when no faces can project.
@@ -1049,7 +1050,8 @@ public static partial class PlanPrinter
                 bool containedFixture = opaqueFurniture && planRange is { } fixtureRange
                     && element.BoundingBox is { Length: 6 } fixtureBounds
                     && fixtureBounds[2] >= fixtureRange.Bottom && fixtureBounds[5] <= fixtureRange.Cut
-                    && (element.CategoryId is (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_GenericModel
+                    && (planFurniture || element.CategoryId is (int)BuiltInCategory.OST_PlumbingFixtures
+                            or (int)BuiltInCategory.OST_GenericModel
                         || element.CategoryId == (int)BuiltInCategory.OST_Casework
                             && geometry.Faces.All(face => !face.ExcludedFromTopPlan));
                 // A long diagonal member spans more than the 5 mm grid covers (about 10 m2): its cell grows with it.
@@ -1057,7 +1059,9 @@ public static partial class PlanPrinter
                     ? Math.Max(5.0, Math.Sqrt((faces.Max(f => f.MaxX) - faces.Min(f => f.MinX))
                         * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
                     : 5.0;
-                var outline = (containedFixture ? FixtureProfiles(geometry) : null) ?? SilhouetteLines(faces, cell);
+                var outline = (containedFixture
+                    ? FixtureProfiles(geometry, respectTopPlanVisibility: planFurniture) : null)
+                    ?? SilhouetteLines(faces, cell);
                 if (outline.Count == 0) continue;
                 double sMinX = outline.Min(s => Math.Min(s.X1, s.X2));
                 double sMaxX = outline.Max(s => Math.Max(s.X1, s.X2));

@@ -10,43 +10,54 @@ public static partial class PlanPrinter
     private sealed record FixtureFacet(List<double[]> World, List<(double X, double Y)> Ring,
         double Left, double Bottom, double Right, double Top, double MaxZ);
 
-    private static List<(double X1, double Y1, double X2, double Y2)>? FixtureProfiles(GeometryData geometry)
+    private static List<(double X1, double Y1, double X2, double Y2)>? FixtureProfiles(
+        GeometryData geometry, bool respectTopPlanVisibility = false)
     {
         if (geometry is not { BrepSolids.Count: > 1, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
             || geometry.BrepSolids.Any(solid => !solid.IsClosed || solid.FaceIndices.Count == 0))
             return null;
 
-        var groups = new List<List<FixtureFacet>>();
+        var groups = new List<(List<FixtureFacet> Facets, List<int> FaceIndices)>();
         var faces = geometry.Faces;
         var assigned = new HashSet<int>();
         foreach (var solid in geometry.BrepSolids)
         {
             var facets = new List<FixtureFacet>();
             var members = new HashSet<int>();
+            var visibleFaces = new List<int>();
             bool decoded = true;
             foreach (int index in solid.FaceIndices)
             {
                 if ((uint)index >= faces.Count || !members.Add(index)) return null;
                 // The reader can deduplicate an identical face referenced by different closed solids.
                 assigned.Add(index);
+                if (respectTopPlanVisibility && faces[index].ExcludedFromTopPlan) continue;
+                visibleFaces.Add(index);
                 if (decoded) decoded = AddFacets(faces[index], facets);
             }
+            if (visibleFaces.Count == 0) continue;
             if (!decoded)
             {
                 facets.Clear();
-                if (!MeshFixtureSolid(geometry, solid, facets)) return null;
+                // Meshing the entire solid would bring back faces excluded by the family.
+                if (visibleFaces.Count != members.Count || !MeshFixtureSolid(geometry, solid, facets)) return null;
             }
-            if (facets.Count == 0) return null;
-            groups.Add(facets);
+            if (facets.Count == 0)
+            {
+                // The remaining faces of a partly hidden solid can all project edge-on.
+                if (visibleFaces.Count < members.Count) continue;
+                return null;
+            }
+            groups.Add((facets, visibleFaces));
         }
         if (assigned.Count != faces.Count) return null;
 
         var segments = new List<ElevationPrinter.CollectedEdge>();
         for (int i = 0; i < groups.Count; i++)
         {
-            var group = groups[i];
-            var otherFacets = groups.Where((_, index) => index != i).SelectMany(part => part).ToList();
+            var (group, faceIndices) = groups[i];
+            var otherFacets = groups.Where((_, index) => index != i).SelectMany(part => part.Facets).ToList();
             var rings = group.Select(facet => facet.Ring).ToList();
             var sources = group.SelectMany(facet => Enumerable.Range(0, facet.Ring.Count).Select(vertex =>
             {
@@ -69,9 +80,9 @@ public static partial class PlanPrinter
                     AddVisible(edge, source.Start, source.End, otherFacets);
             }
 
-            double height = geometry.BrepSolids[i].FaceIndices.Max(index =>
+            double height = faceIndices.Max(index =>
                 faces[index].OuterVertices!.Max(point => point[2]));
-            foreach (int index in geometry.BrepSolids[i].FaceIndices)
+            foreach (int index in faceIndices)
             {
                 // An upward cap with a hole defines the visible rims of the vessel.
                 if (faces[index] is not { PlaneSurface: true, Normal: [_, _, > 0.999999],
