@@ -839,6 +839,9 @@ has decoded openings.
 Placed structural columns cast shadows from their planar faces when the face material does not declare transparency.
 The saved intensity controls the fill. Face openings and the visible terrain cut clip it, and model edges
 and surface patterns print over it.
+In patterned overview elevations without active cast shadows, verified round structural column shafts use the
+placed symbol's analytic cylinder and the saved drafting surface pattern. Nearer opaque faces clip those
+outlines, and their openings leave the exposed portions visible.
 Patterned overview elevations draw the outline of a placed vertical cylinder, such as a flue, when its
 paired native cylindrical faces match the placed facets and both rims span the projected tangents.
 Wholly nearer opaque faces clip the covered lengths of the flue outline. Their decoded openings leave the

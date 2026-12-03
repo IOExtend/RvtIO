@@ -1025,9 +1025,11 @@ public static partial class ElevationPrinter
             int? roofHostId = hostId is int host
                 && document.GetElement(host)?.CategoryId == (int)BuiltInCategory.OST_Roofs ? host : null;
             bool roofInsert = roofHostId.HasValue && (fineSection || !cut && HasEdgeOnRoofGlazing(geometry.Faces));
+            // Lit elevations need the structural column's original faces for cast shadows.
             bool projectRoundShafts = showSurfacePatterns && PlacedSiteElement(element)
-                && (regularOpaqueSection && categoryId == (int)BuiltInCategory.OST_StructuralColumns
-                    || roundElevationShafts && categoryId == (int)BuiltInCategory.OST_GenericModel);
+                && (roundElevationShafts && categoryId == (int)BuiltInCategory.OST_GenericModel
+                    || categoryId == (int)BuiltInCategory.OST_StructuralColumns
+                        && (regularOpaqueSection || roundElevationShafts && shadows == null));
             bool shadeStair = ambient != null && IsStairBodyCategory(categoryId);
             var outwardStairFaces = shadeStair ? OutwardConvexStairFaces(geometry) : null;
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);

@@ -594,9 +594,13 @@ public class ElevationPrinterTests
     [InlineData(100, true, false, false, false, false, false, false, 3.5)]
     [InlineData(100, true, false, true, false, false, false, false, 3.5)]
     [InlineData(100, true, false, false, false, false, false, true, 3.5)]
+    [InlineData(100, true, false, false, false, false, false, true, 0, true)]
+    [InlineData(100, true, false, false, false, true, true, false, 0, true)]
+    [InlineData(100, false, false, false, false, false, false, false, 0, true)]
+    [InlineData(100, true, false, false, false, false, false, false, 0, true, true)]
     public void Collect_ProjectsAVerifiedRoundShaftWithItsSurfacePattern(int scale, bool matchingPlacement,
         bool backingWall, bool genericModel, bool missingTangent, bool foregroundWall = false, bool opening = false,
-        bool placed = false, double farClip = 0)
+        bool placed = false, double farClip = 0, bool elevation = false, bool sunlit = false)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
@@ -655,19 +659,22 @@ public class ElevationPrinterTests
         var document = backingWall || foregroundWall ? Document(view, symbol, column, material, wall) : Document(view, symbol, column, material);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        if (sunlit)
+            document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+                { [view.Id] = (Math.PI, Math.PI / 4, 1, 60) };
         var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.001, 0.01], Target: 0, Orientation: 0);
         document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material.Id] = (-1, 904, 0) };
         document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
             { [904] = ("Surface", [grid]) };
 
-        var content = ElevationPrinter.Collect(document, genericModel ? "east" : "section", planeView: view)!;
-        if (matchingPlacement && !missingTangent)
+        var content = ElevationPrinter.Collect(document, genericModel || elevation ? "east" : "section", planeView: view)!;
+        if (matchingPlacement && !missingTangent && !sunlit)
         {
             var face = Assert.Single(content.Faces, face => content.Hatch!.DashedFaces.ContainsKey(face.Points));
             Assert.Equal((centreAcross - halfWidth) * FeetToMillimetres, face.Points.Min(point => point.X), 5);
             Assert.Equal((centreAcross + halfWidth) * FeetToMillimetres, face.Points.Max(point => point.X), 5);
             Assert.Same(grid, Assert.Single(Assert.Single(content.Hatch!.DashedFaces).Value));
-            if (genericModel)
+            if (genericModel || elevation)
             {
                 var outline = content.Edges.Where(edge => edge.CategoryId == column.CategoryId
                     && Math.Abs(edge.X1 - edge.X2) < 1e-6).ToList();
