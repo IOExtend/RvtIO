@@ -19,6 +19,23 @@ public class SolarStudyOverlayTests
         Assert.False(SolarStudyOverlay.TryDecodeDate(Packed(2024, 2, 29, 23, 60), out _));
     }
 
+    [Theory]
+    [InlineData(2012, 2, 28, -8.17786)]
+    [InlineData(2012, 2, 29, -8.17786)]
+    [InlineData(2012, 3, 1, -7.79989)]
+    [InlineData(2013, 2, 28, -8.26903)]
+    [InlineData(2013, 3, 1, -7.51215)]
+    [InlineData(2014, 3, 1, -7.60437)]
+    [InlineData(2013, 8, 11, 15.20693)]
+    [InlineData(2013, 12, 30, -23.15110)]
+    [InlineData(2013, 12, 31, -23.15110)]
+    [InlineData(2024, 12, 31, -23.19681)]
+    public void DayGuideDeclinationFollowsNativeCalendarDates(int year, int month, int day, double expected)
+    {
+        double degrees = SolarStudyOverlay.GuideDeclination(new DateTime(year, month, day)) * 180 / Math.PI;
+        Assert.InRange(degrees, expected - 0.01, expected + 0.01);
+    }
+
     [Fact]
     public void DrawsTheSavedMultiDayStudyWithTheActiveFrameDate()
     {

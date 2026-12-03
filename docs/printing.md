@@ -331,8 +331,10 @@ time range and active frame. The compass follows true north from the active proj
 opaque gray and half-transparent white in 15-degree sectors, with the first gray sector beginning at azimuth 359 degrees.
 The latitude, longitude and time zone drive the solar band and dates. Hourly studies show the active sun and its time,
 and shade the exposed side of the solar band that faces away from the active sun.
-The start and end dates mark the daily guides. The saved clock times and the geometric horizon form the
-time boundaries of the study area. The active date supplies its geometric sunrise and sunset labels.
+The start and end dates mark separate daily guides when their full dates differ, including studies that
+start and end on the same month and day in different years. Daily guides use a fixed daily declination
+and include atmospheric refraction above the geometric horizon. The orange guide strokes are 0.25 mm on paper.
+The saved clock times and the geometric horizon form the time boundaries of the study area. The active date supplies its geometric sunrise and sunset labels.
 Opaque model geometry hides the compass ring and ticks where they lie behind the model on the saved ground plane.
 In the supported shaded lighting mode, the exposed single layer of the solar band blends its sunlit tint
 with the model or paper background using the same transmission.

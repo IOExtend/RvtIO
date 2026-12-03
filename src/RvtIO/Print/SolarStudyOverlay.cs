@@ -9,6 +9,8 @@ namespace RvtIO.Print;
 internal sealed class SolarStudyOverlay
 {
     private const double CompassOutside = 1.05;
+    private const double GuideWidthMm = 0.25;
+    private const int GuideRed = 255, GuideGreen = 162, GuideBlue = 4;
     private const int DeclinationSteps = 2048;
     private const double Radians = Math.PI / 180;
     private readonly Vector3 _right, _up, _look;
@@ -149,9 +151,12 @@ internal sealed class SolarStudyOverlay
         ((minutes + equation - 60 * zone) / 4 - 180) * Radians + longitude;
 
     // Apparent solar longitude and obliquity from NOAA's Meeus-based solar calculator.
-    private (double Declination, double Equation) StudyEphemeris(DateTime date, double hour)
+    private (double Declination, double Equation) StudyEphemeris(DateTime date, double hour) =>
+        SolarEphemeris(date, hour - _zone);
+
+    private static (double Declination, double Equation) SolarEphemeris(DateTime date, double utcHour)
     {
-        double t = ((date.Date - new DateTime(2000, 1, 1, 12, 0, 0)).TotalDays + (hour - _zone) / 24) / 36525;
+        double t = ((date.Date - new DateTime(2000, 1, 1, 12, 0, 0)).TotalDays + utcHour / 24) / 36525;
         double longitude = (280.46646 + t * (36000.76983 + 0.0003032 * t)) % 360 * Radians;
         double anomaly = (357.52911 + t * (35999.05029 - 0.0001537 * t)) * Radians;
         double eccentricity = 0.016708634 - t * (0.000042037 + 0.0000001267 * t);
@@ -167,6 +172,16 @@ internal sealed class SolarStudyOverlay
             + 4 * eccentricity * y * Math.Sin(anomaly) * Math.Cos(2 * longitude)
             - 0.5 * y * y * Math.Sin(4 * longitude) - 1.25 * eccentricity * eccentricity * Math.Sin(2 * anomaly);
         return (Math.Asin(Math.Sin(obliquity) * Math.Sin(apparentLongitude)), 4 * equation / Radians);
+    }
+
+    internal static double GuideDeclination(DateTime date)
+    {
+        // Native frame exports repeat December 30 on December 31 and February 28 on February 29.
+        if ((date.Month, date.Day) is (12, 31) or (2, 29)) date = date.AddDays(-1);
+        // The native ephemeris lags by one day in March-based leap years and samples near 06:00 UTC.
+        int calendarYear = date.Month <= 2 ? date.Year - 1 : date.Year;
+        if (calendarYear > 0 && DateTime.IsLeapYear(calendarYear)) date = date.AddDays(-1);
+        return SolarEphemeris(date, 6).Declination;
     }
 
     private ((double Start, double End)[][] Hours, double Min, double Max) StudyHours()
@@ -288,12 +303,15 @@ internal sealed class SolarStudyOverlay
         }
         if (_hours != null)
         {
-            PaintGuide(TimeBoundary(_start.TimeOfDay.TotalMinutes));
-            PaintGuide(TimeBoundary(_end.TimeOfDay.TotalMinutes));
-            PaintGuide(HorizonBoundary(-1));
-            PaintGuide(HorizonBoundary(1));
-            PaintGuide(DayGuide(_start));
-            if (!SameCalendarDay(_start, _end)) PaintGuide(DayGuide(_end));
+            var ink = new byte[columns * rows];
+            PaintGuide(TimeBoundary(_start.TimeOfDay.TotalMinutes), ink);
+            PaintGuide(TimeBoundary(_end.TimeOfDay.TotalMinutes), ink);
+            PaintGuide(HorizonBoundary(-1), ink);
+            PaintGuide(HorizonBoundary(1), ink);
+            PaintGuide(DayGuide(_start), ink);
+            if (_start.Date != _end.Date) PaintGuide(DayGuide(_end), ink);
+            for (int pixel = 0; pixel < ink.Length; pixel++)
+                if (ink[pixel] != 0) Blend(3 * pixel, GuideRed, GuideGreen, GuideBlue, ink[pixel] / 255d);
             if (_sun is Vector3 sun)
             {
                 var center = Project(sun.X, sun.Y, sun.Z);
@@ -316,12 +334,12 @@ internal sealed class SolarStudyOverlay
 
         IEnumerable<Vector3?> DayGuide(DateTime day)
         {
-            var (dec, _) = StudyEphemeris(day, 12);
+            double dec = GuideDeclination(day);
             var horizon = Horizon(dec, 0);
             if (horizon <= 0) yield break;
             int samples = (int)Math.Ceiling(4 * horizon / Radians);
             for (int i = 0; i <= samples; ++i)
-                yield return SunVector(dec, horizon * (2.0 * i / samples - 1));
+                yield return ApparentSun(SunVector(dec, horizon * (2.0 * i / samples - 1)));
         }
 
         IEnumerable<Vector3?> TimeBoundary(double minutes)
@@ -344,10 +362,9 @@ internal sealed class SolarStudyOverlay
             }
         }
 
-        void PaintGuide(IEnumerable<Vector3?> vertices)
+        void PaintGuide(IEnumerable<Vector3?> vertices, byte[] ink)
         {
             Vector3? previous = null;
-            int previousPixel = -1;
             foreach (var vertex in vertices)
             {
                 if (previous is Vector3 a && vertex is Vector3 b && Math.Max(a.Z, b.Z) >= -1e-7f)
@@ -360,21 +377,39 @@ internal sealed class SolarStudyOverlay
                     }
                     var from = Project(a.X, a.Y, a.Z);
                     var to = Project(b.X, b.Y, b.Z);
-                    double vx = (to.X - from.X) / dx, vy = (from.Y - to.Y) / dy;
-                    double x = (from.X - left) / dx, y = (top - from.Y) / dy;
-                    int samples = (int)Math.Clamp(Math.Ceiling(2 * Math.Max(Math.Abs(vx), Math.Abs(vy))), 1, 30_000);
-                    for (int i = 0; i <= samples; i++)
-                    {
-                        double t = i / (double)samples;
-                        int col = (int)Math.Floor(x + t * vx), row = (int)Math.Floor(y + t * vy);
-                        if (col < 0 || col >= columns || row < 0 || row >= rows) continue;
-                        int pixel = 3 * (row * columns + col);
-                        if (pixel == previousPixel) continue;
-                        Blend(pixel, 238, 147, 12, 0.85);
-                        previousPixel = pixel;
-                    }
+                    PaintGuideSegment(from, to, ink);
                 }
                 previous = vertex;
+            }
+        }
+
+        void PaintGuideSegment((double X, double Y) from, (double X, double Y) to, byte[] ink)
+        {
+            const double halfWidth = GuideWidthMm / 2;
+            double vx = to.X - from.X, vy = to.Y - from.Y;
+            double squared = vx * vx + vy * vy;
+            if (squared <= 1e-12) return;
+            double footprint = (Math.Abs(vy) * dx + Math.Abs(vx) * dy) / Math.Sqrt(squared);
+            double margin = halfWidth + footprint / 2;
+            int fromCol = Math.Max(0, (int)Math.Ceiling((Math.Min(from.X, to.X) - margin - left) / dx - 0.5));
+            int toCol = Math.Min(columns - 1, (int)Math.Floor((Math.Max(from.X, to.X) + margin - left) / dx - 0.5));
+            int fromRow = Math.Max(0, (int)Math.Ceiling((top - Math.Max(from.Y, to.Y) - margin) / dy - 0.5));
+            int toRow = Math.Min(rows - 1, (int)Math.Floor((top - Math.Min(from.Y, to.Y) + margin) / dy - 0.5));
+            for (int row = fromRow; row <= toRow; row++)
+            {
+                double y = top - (row + 0.5) * dy - from.Y;
+                for (int col = fromCol; col <= toCol; col++)
+                {
+                    double x = left + (col + 0.5) * dx - from.X;
+                    double along = Math.Clamp((x * vx + y * vy) / squared, 0, 1);
+                    double u = x - along * vx, v = y - along * vy;
+                    double distance = Math.Sqrt(u * u + v * v);
+                    double lower = Math.Max(distance - footprint / 2, -halfWidth);
+                    double upper = Math.Min(distance + footprint / 2, halfWidth);
+                    if (upper <= lower) continue;
+                    int pixel = row * columns + col;
+                    ink[pixel] = Math.Max(ink[pixel], (byte)Math.Round(255 * (upper - lower) / footprint));
+                }
             }
         }
 
@@ -384,6 +419,22 @@ internal sealed class SolarStudyOverlay
             rgb[p + 1] = (byte)Math.Min(254, Math.Round(rgb[p + 1] + (g - rgb[p + 1]) * opacity));
             rgb[p + 2] = (byte)Math.Min(254, Math.Round(rgb[p + 2] + (b - rgb[p + 2]) * opacity));
         }
+    }
+
+    private static Vector3 ApparentSun(Vector3 geometric)
+    {
+        // NOAA's atmospheric refraction correction for directions on or above the geometric horizon.
+        double altitude = Math.Asin(Math.Clamp(geometric.Z, 0, 1));
+        double degrees = altitude / Radians;
+        if (degrees > 85) return geometric;
+        double inverseTan = degrees > 5 ? 1 / Math.Tan(altitude) : 0;
+        double inverseTanSquared = inverseTan * inverseTan;
+        double seconds = degrees > 5
+            ? inverseTan * (58.1 + inverseTanSquared * (-0.07 + 0.000086 * inverseTanSquared))
+            : 1735 + degrees * (-518.2 + degrees * (103.4 + degrees * (-12.79 + 0.711 * degrees)));
+        double apparent = altitude + seconds * Radians / 3600;
+        double scale = Math.Cos(apparent) / Math.Cos(altitude);
+        return new((float)(geometric.X * scale), (float)(geometric.Y * scale), (float)Math.Sin(apparent));
     }
 
     private bool InBand(double u, double v, double depth, double sinLat, double cosLat, out Vector3 direction)
