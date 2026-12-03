@@ -180,6 +180,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Restore the saved openings and rims of planar furniture faces in opaque overview sections.
+
 - Project the rounded edges and top crease of supported wall sweeps in opaque building sections.
 - Draw the visible silhouette of a roof slope clipped by the far plane of an opaque building section.
 - Print visible shallow roof ridges with the saved roof interior edge pen in building sections.

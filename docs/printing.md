@@ -696,6 +696,9 @@ Horizontal tread edges also use the sampled depth of oblique vertical stair face
 assembly. The serialized owner connects the parent stair with its placed runs and tread components.
 Opaque overview sections draw the projected silhouette of supported placed assemblies with one native revolved
 mesh and closed solids wholly behind the cutting plane. Nearer opaque faces and cut masks clip the silhouette.
+Planar furniture faces in opaque overview sections use their saved inner rings as openings in both the fill
+and the occlusion mask. The model's opening rims use the projection pen and remain subject to foreground
+occlusion.
 Regular fine sections outline placed specialty equipment made of multiple native revolved meshes when the
 decoded shells are closed and lie behind the cutting plane. Edge-on auxiliary faces are allowed. Nearer faces
 clip the outline, and the individual facets of the equipment do not add seams.

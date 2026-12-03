@@ -1336,6 +1336,12 @@ public static partial class ElevationPrinter
                     if (hatchGrids != null)
                         modelHatches.Add(points, new ModelHatch(hatchGrids, ProjectOpenings(face).ToList(), wallPatternInk));
                 }
+                // A saved opening is both a paint hole and a source of projection edges.
+                var furnitureOpenings = overviewFurnitureMesh && PlacedSiteElement(element) && outline
+                    && face.PlaneSurface && face.InnerVertices is { Count: > 0 } furnitureHoles
+                    ? ProjectFurnitureOpenings(furnitureHoles).ToList() : null;
+                if (furnitureOpenings is { Count: > 0 })
+                    paintOpenings.Add(points, furnitureOpenings.Select(opening => opening.Points).ToList());
                 bool hasPaintOpenings = face.PlaneSurface && face.InnerVertices is { Count: > 0 }
                     && (categoryId == (int)BuiltInCategory.OST_Walls || !cut && isInsert);
                 if (hasPaintOpenings)
@@ -1498,7 +1504,16 @@ public static partial class ElevationPrinter
                             && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
                             ? surface : null,
                     };
-                    if (inkFace) edgeFaces.Add(projectedFace);
+                    if (inkFace)
+                    {
+                        edgeFaces.Add(projectedFace);
+                        if (furnitureOpenings != null)
+                            foreach (var (ring, opening, openingEdges) in furnitureOpenings)
+                                edgeFaces.Add(projectedFace with
+                                {
+                                    Ring = ring, Points = opening, IncomingEdges = openingEdges,
+                                });
+                    }
                     if (ridgeSlope) roofSlopes!.Add(new(projectedFace with { IncomingEdges = incomingEdges }, slopeFacing));
                     if (railBoundary != null)
                     {
@@ -2576,6 +2591,26 @@ public static partial class ElevationPrinter
             }
         }
 
+        IEnumerable<(List<double[]> Ring, List<(double X, double Y)> Points, bool[] IncomingEdges)>
+            ProjectFurnitureOpenings(List<List<double[]>> holes)
+        {
+            foreach (var hole in holes)
+            {
+                if (hole.Count < 3 || hole.Any(point => point.Length != 3 || !point.All(double.IsFinite))) continue;
+                var clips = hole.Select(point => (Point: point.Select(value => value * FeetToMillimetres).ToArray(), IncomingEdge: true))
+                    .ToList();
+                if (cut && planeOrigin.Length == 3)
+                    clips = ClipHalfPlane3(clips, point => Project(point, D, 1) - viewPlaneDepth);
+                if (farClipDepth is double far)
+                    clips = ClipHalfPlane3(clips, point => far - Project(point, D, 1));
+                var ring = clips.Select(vertex => vertex.Point).ToList();
+                var incoming = clips.Select(vertex => vertex.IncomingEdge).ToArray();
+                var projected = ring.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
+                if (projected.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(projected)) > 1e-6)
+                    yield return (ring, projected, incoming);
+            }
+        }
+
         void OrderRoofLayerPaint(List<(int Index, GeoFace Face)> roofLayers)
         {
             foreach (var (index, exterior) in roofLayers)
@@ -3175,7 +3210,8 @@ public static partial class ElevationPrinter
                     sloped = plane;
                 }
                 if (categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Windows
-                    or (int)BuiltInCategory.OST_Doors && plane?.Openings is { Count: > 0 } openings)
+                    or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Furniture
+                    && plane?.Openings is { Count: > 0 } openings)
                 {
                     if (openings.Any(hole => PointInPolygon(x, y, hole))) return false;
                     sloped = plane;

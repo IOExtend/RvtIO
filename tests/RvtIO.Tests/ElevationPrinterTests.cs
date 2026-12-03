@@ -2601,6 +2601,45 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Collect_ProjectsFurnitureOpeningRimsAndRevealsEdgesBeyondThem(bool opening, bool covered)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var furniture = QuadWall(901, [[8, 0, 0], [8, 4, 0], [8, 4, 3], [8, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Furniture);
+        furniture.NativeRootClassName = "FamilyInstance";
+        furniture.NativeRootClassChain = ["FamilyInstance"];
+        var face = furniture.Geometry!.Faces[0];
+        face.PlaneSurface = true;
+        if (opening)
+            face.InnerVertices = [[[8, 1, 0.5], [8, 1, 1.5], [8, 3, 1.5], [8, 3, 0.5]]];
+        var backing = QuadWall(902, [[7, 0, 1], [7, 4, 1], [7, 4, 2.5], [7, 0, 2.5]], [1, 0, 0]);
+        var cover = QuadWall(903, [[9, 0, 0], [9, 4, 0], [9, 4, 3], [9, 0, 3]], [1, 0, 0]);
+        var document = covered ? Document(view, furniture, backing, cover) : Document(view, furniture, backing);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var rims = content.Edges.Where(edge => edge.CategoryId == furniture.CategoryId
+            && new[] { edge.X1, edge.X2 }.All(x => x >= FeetToMillimetres - 1e-6 && x <= 3 * FeetToMillimetres + 1e-6)
+            && new[] { edge.Y1, edge.Y2 }.All(y => y >= 0.5 * FeetToMillimetres - 1e-6 && y <= 1.5 * FeetToMillimetres + 1e-6));
+        Assert.Equal(opening && !covered ? 4 : 0, rims.Count());
+        Assert.Equal(opening, content.FaceOpenings is { Count: 1 });
+        var visibleBacking = content.Edges.Where(edge => edge.CategoryId == backing.CategoryId
+            && Math.Abs(edge.Y1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - FeetToMillimetres) < 1e-6);
+        if (opening && !covered)
+        {
+            var edge = Assert.Single(visibleBacking);
+            Assert.Equal(FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
+            Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
+        }
+        else Assert.Empty(visibleBacking);
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Walls, false)]
     [InlineData(BuiltInCategory.OST_StructuralFoundation, true)]
     public void Collect_ClipsAGroundTrimmedProjectionAgainstNearerOpaqueFaces(BuiltInCategory category, bool opening)
