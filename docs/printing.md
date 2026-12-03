@@ -180,8 +180,14 @@ The type enables the zigzag in the break mark, with the same paper dimensions at
 Paired closed side stringers with zero offset set the full span of the diagonal. Where the
 saved sides continue as two parallel chains, the printer draws the inner and outer edges from
 the saved thickness, using the support style below and above the cut. The view's category
-visibility applies to each group. The remaining differences include stringer turns, railing
-projections, and the riser clipping at the zigzag itself.
+visibility applies to each group. The lower plan can also read a hosted railing's paired
+straight-edged outline chains from its own saved symbol. It places them at the first
+flight's elevation and uses the saved endpoint heights to select which edges cross the
+break. The full cut diagonal carries across the railing when the stair has closed side
+stringers. Below the break, the top rail supplies the solid outline and its cross edge.
+Above it, the saved rails supply distinct dashed outlines with their original segment
+endpoints. The remaining differences include stringer turns and detail around the break,
+such as the riser clipping at the zigzag itself.
 The legacy stair's own flags control the arrow and text independently. An enabled rise label
 with its original placement prints at paper size over the first riser. A straight sketch run
 supplies the up arrow's axis and tread spacing. On the first flight the tip ends on the last

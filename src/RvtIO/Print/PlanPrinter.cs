@@ -1516,7 +1516,8 @@ public static partial class PlanPrinter
                 .GroupBy(line => line.CategoryId))
             {
                 if (hidden?.Contains(group.Key) == true) continue;
-                double[]? dashes = document != null && group.Key is LegacyStairAboveCategory or LegacySupportAboveCategory
+                double[]? dashes = document != null
+                    && group.Key is LegacyStairAboveCategory or LegacySupportAboveCategory or LegacyRailAboveCategory
                     && LinePatterns.TryGetDashes(document, group.Key, out var pattern) ? pattern : null;
                 DrawContextLines(group.Select(line => (line.X1, line.Y1, line.X2, line.Y2)).ToList(),
                     group.Key, 0.35, dashes, useSavedStyle: true);

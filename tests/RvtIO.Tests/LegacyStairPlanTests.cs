@@ -197,11 +197,14 @@ public class LegacyStairPlanTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(0, false)]
-    public void LowerPlanUsesTheClosedSideStringerWidthAndSavedBreakSetting(int rightSide, bool drawsStringers)
+    [InlineData(1, true, false)]
+    [InlineData(1, true, true)]
+    [InlineData(0, false, false)]
+    public void LowerPlanUsesTheSavedStringersBreakAndAttachedRails(int rightSide, bool drawsStringers, bool hideRail)
     {
-        const int levelId = 10, stairId = 42, viewId = 30, typeId = 44;
+        const int levelId = 10, stairId = 42, viewId = 30, typeId = 44, railId = 70, symbolId = 71;
+        const int railOutline = (int)BuiltInCategory.OST_StairsRailingRail;
+        const int railAbove = (int)BuiltInCategory.OST_StairsRailingAboveCut;
         var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
         level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0d));
         var stair = new Element { Id = stairId, TypeId = typeId, CategoryId = (int)BuiltInCategory.OST_Stairs };
@@ -211,18 +214,34 @@ public class LegacyStairPlanTests
         Set(BuiltInParameter.STAIRS_ATTR_STRINGER_OFFSET, StorageType.Double, 0d);
         Set(BuiltInParameter.STAIRS_ATTR_STRINGER_THICKNESS, StorageType.Double, 0.25);
         Set(BuiltInParameter.STAIRS_ATTR_BREAK_SYM_IN_CUTLINE, StorageType.Integer, 1);
+        var rail = new Element
+        {
+            Id = railId, CategoryId = (int)BuiltInCategory.OST_StairsRailing,
+            SerializedRailingStairHostId = stairId, SerializedBaseRailingSymbolId = symbolId,
+            Geometry = new GeometryData
+            {
+                Instances =
+                [
+                    new() { SymbolId = symbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2, 0, 12] },
+                    new() { SymbolId = symbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2, 0, 0] },
+                ],
+            },
+        };
         var risers = Enumerable.Range(0, 11).Select(y => new TfBlockDeserializer.StairPlanLine(0, y, 4, y, 0))
             .Append(new(0, 16, 4, 16, 0)).ToArray();
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = [level, new Element { Id = viewId }, stair, type],
+            Elements = [level, new Element { Id = viewId }, stair, type, rail],
             UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenElements = hideRail ? new Dictionary<int, HashSet<int>> { [viewId] = [railId] } : null,
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 12, 0], [levelId, levelId, levelId]) },
             LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
             {
                 [stairId] = new(new(levelId, 11, 43, 0.5), new(stairId, risers,
                     [new(0, 0, 0, 10, 0), new(0, 10, 0, 16, 0), new(4, 0, 4, 10, 0), new(4, 10, 4, 16, 0)], 1.5)),
             },
+            LegacyRailingPlans = new Dictionary<int, TfBlockDeserializer.SavedRailingPlanLoop[]>
+                { [railId] = [.. Band(0, 0.1), .. Band(0.025, 0.075), .. Band(0.025, 0.075)] },
         });
 
         var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
@@ -235,9 +254,24 @@ public class LegacyStairPlanTests
             && Math.Abs(line.To.X + 0.25 * 304.8) < 1e-7 && Math.Abs(line.To.Y - 4.75 * 304.8) < 1e-7));
         Assert.Equal(drawsStringers, strokes.Any(line => line.CategoryId == (int)BuiltInCategory.OST_StairsSupportsAboveCut
             && line.From == (4.25 * 304.8, 10 * 304.8) && line.To == (4.25 * 304.8, 16 * 304.8)));
+        bool drawsRail = drawsStringers && !hideRail;
+        Assert.Equal(drawsRail ? 4 : 0, strokes.Count(line => line.CategoryId == railOutline));
+        Assert.Equal(drawsRail ? 6 : 0, strokes.Count(line => line.CategoryId == railAbove));
+        if (drawsRail)
+        {
+            var edge = Assert.Single(strokes, line => line.CategoryId == railOutline
+                && line.From == (-0.2 * 304.8, 0) && Math.Abs(line.From.X - line.To.X) < 1e-7);
+            Assert.Equal((6 - 1.1 * skew) * 304.8, edge.To.Y, 7);
+        }
 
         void Set(BuiltInParameter id, StorageType storage, object value) =>
             type.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
+        static TfBlockDeserializer.SavedRailingPlanLoop[] Band(double left, double right) =>
+        [
+            new([new(left, 0, left, 10, 0)], [1.5, 6.5]),
+            new([new(left, 0, right, 0, 0), new(right, 0, right, 10, 0), new(right, 10, left, 10, 0)],
+                [1.5, 1.5, 1.5, 6.5, 6.5, 6.5]),
+        ];
     }
 
     [Theory]

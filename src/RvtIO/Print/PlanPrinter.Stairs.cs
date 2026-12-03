@@ -22,6 +22,10 @@ public static partial class PlanPrinter
     {
         labels = null;
         if (document.RawData.LegacyStairPlans is not { } plans) return null;
+        var railings = document.RawData.LegacyRailingPlans?.Keys.Select(document.GetElement)
+            .OfType<Element>().Where(e => e is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
+                IsDiscovered: false, SerializedRailingStairHostId: > 0 } && !isHidden(e))
+            .ToLookup(e => e.SerializedRailingStairHostId!.Value);
         List<LegacyStairStroke>? lines = null;
         foreach (var (id, plan) in plans)
         {
@@ -34,7 +38,7 @@ public static partial class PlanPrinter
                 foreach (var line in plan.Symbol.Risers.Concat(plan.Symbol.Boundaries))
                     (lines ??= []).Add(LegacyStroke((line.X1, line.Y1), (line.X2, line.Y2), LegacyStairCategory));
             else if (plan.Root.BaseLevelId == levelId && cutHeight is double cut
-                && LegacyStairAscent(document, stair, plan, cut, out var label) is { } ascent)
+                && LegacyStairAscent(document, stair, plan, cut, railings?[id] ?? [], out var label) is { } ascent)
             {
                 (lines ??= []).AddRange(ascent);
                 if (label is { } up) (labels ??= []).Add(up);
@@ -44,7 +48,7 @@ public static partial class PlanPrinter
     }
 
     private static List<LegacyStairStroke>? LegacyStairAscent(RvtDocument document, Element stair,
-        RevitFileInfo.LegacyStairPlan plan, double cut, out LegacyStairLabel? label)
+        RevitFileInfo.LegacyStairPlan plan, double cut, IEnumerable<Element> railings, out LegacyStairLabel? label)
     {
         label = null;
         var (risers, boundaries) = (plan.Symbol.Risers, plan.Symbol.Boundaries);
@@ -78,9 +82,10 @@ public static partial class PlanPrinter
 
         var stairType = document.GetElement(stair.TypeId);
         bool breakSymbol = stairType?.LookupParameter(BuiltInParameter.STAIRS_ATTR_BREAK_SYM_IN_CUTLINE)?.Value is 1;
-        double thickness = stairType?.LookupParameter(BuiltInParameter.STAIRS_ATTR_LEFT_SIDE_STRINGER)?.Value is 1
-            && stairType.LookupParameter(BuiltInParameter.STAIRS_ATTR_RIGHT_SIDE_STRINGER)?.Value is 1
-            && stairType.LookupParameter(BuiltInParameter.STAIRS_ATTR_STRINGER_OFFSET)?.Value is 0d
+        var leftStringer = stairType?.LookupParameter(BuiltInParameter.STAIRS_ATTR_LEFT_SIDE_STRINGER)?.Value;
+        var rightStringer = stairType?.LookupParameter(BuiltInParameter.STAIRS_ATTR_RIGHT_SIDE_STRINGER)?.Value;
+        double thickness = leftStringer is 1 && rightStringer is 1
+            && stairType?.LookupParameter(BuiltInParameter.STAIRS_ATTR_STRINGER_OFFSET)?.Value is 0d
             && stairType.LookupParameter(BuiltInParameter.STAIRS_ATTR_STRINGER_THICKNESS)?.Value is double saved
             && double.IsFinite(saved) && saved > 0 ? saved : 0;
         double width = Math.Sqrt((b0.X - a0.X) * (b0.X - a0.X) + (b0.Y - a0.Y) * (b0.Y - a0.Y));
@@ -104,6 +109,13 @@ public static partial class PlanPrinter
         else
             for (int i = 0; i < boundaries.Length; i++)
                 Add(boundaries[i], i == sideA || i == sideB);
+        if (thickness > 0 || leftStringer is 0 && rightStringer is 0)
+        {
+            foreach (var railing in railings)
+                if (LegacyRailOutline(railing, document.RawData.LegacyRailingPlans![railing.Id], firstRise,
+                    cut, a, b, forward, across, thickness > 0) is { } railStrokes)
+                    strokes.AddRange(railStrokes);
+        }
         if (plan.Root.Up is { } up)
         {
             Point start = Mid(first);

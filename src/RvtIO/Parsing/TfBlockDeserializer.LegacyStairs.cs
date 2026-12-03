@@ -214,16 +214,7 @@ internal static partial class TfBlockDeserializer
                 }
                 if (queue.Count > 100_000) return null;
                 if (!selected) continue;
-                if (bounds < 0 || origin < 0 || direction < 0 || BitConverter.ToDouble(data, direction + 16) != 0)
-                    return null;
-                double first = BitConverter.ToDouble(data, bounds), last = BitConverter.ToDouble(data, bounds + 8);
-                double x = BitConverter.ToDouble(data, origin), y = BitConverter.ToDouble(data, origin + 8);
-                double z = BitConverter.ToDouble(data, origin + 16);
-                double dx = BitConverter.ToDouble(data, direction), dy = BitConverter.ToDouble(data, direction + 8);
-                var line = new StairPlanLine(x + first * dx, y + first * dy, x + last * dx, y + last * dy, z);
-                if (!(first < last) || !double.IsFinite(line.X1) || !double.IsFinite(line.Y1)
-                    || !double.IsFinite(line.X2) || !double.IsFinite(line.Y2) || !double.IsFinite(z)
-                    || (line.X1 == line.X2 && line.Y1 == line.Y2)) return null;
+                if (ReadSavedFlatLine(data, bounds, origin, direction) is not { } line) return null;
                 lines.Add(line);
             }
             StairPlanLine[] risers = lines.Take(riserCount).ToArray(), boundaries = lines.Skip(riserCount).ToArray();
@@ -232,6 +223,20 @@ internal static partial class TfBlockDeserializer
             return new(stair, risers, boundaries, firstRiser);
         }
         catch (DecodeFail) { return null; }
+    }
+
+    private static StairPlanLine? ReadSavedFlatLine(byte[] data, int bounds, int origin, int direction)
+    {
+        if (bounds < 0 || origin < 0 || direction < 0 || BitConverter.ToDouble(data, direction + 16) != 0)
+            return null;
+        double first = BitConverter.ToDouble(data, bounds), last = BitConverter.ToDouble(data, bounds + 8);
+        double x = BitConverter.ToDouble(data, origin), y = BitConverter.ToDouble(data, origin + 8);
+        double z = BitConverter.ToDouble(data, origin + 16);
+        double dx = BitConverter.ToDouble(data, direction), dy = BitConverter.ToDouble(data, direction + 8);
+        var line = new StairPlanLine(x + first * dx, y + first * dy, x + last * dx, y + last * dy, z);
+        return first < last && double.IsFinite(line.X1) && double.IsFinite(line.Y1)
+            && double.IsFinite(line.X2) && double.IsFinite(line.Y2) && double.IsFinite(z)
+            && (line.X1 != line.X2 || line.Y1 != line.Y2) ? line : null;
     }
 
     private static double? LegacyFirstRiserElevation(StairPlanLine first, StairPlanLine[] boundaries, double[] heights)
