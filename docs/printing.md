@@ -709,7 +709,8 @@ A curtain assembly with every native panel resolved prints the placed panels, do
 Openings from the inner loops of walls and elevation frames apply to both fill and edge visibility. Glass faces use their
 saved model pattern placement and material's dash grid, with the same instance transform as the face.
 In opaque overview sections, a curtain pane with decoded face depth clips the portions of projected wall edges
-that lie behind it. In regular fine sections with the saved opaque display and ambient shadows enabled, curtain
+that lie behind it. Patterned overview elevations also use the pane depth when a vertical wall end continues
+below a floor cut. In regular fine sections with the saved opaque display and ambient shadows enabled, curtain
 panels cover geometry behind their glazing. Their printed tone uses the pane material and the view's saved ambient intensity
 with local ambient shadow sampling. Other supported glazing blends visible backing surfaces in model depth order
 within the pane.

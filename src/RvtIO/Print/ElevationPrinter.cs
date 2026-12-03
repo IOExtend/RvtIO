@@ -471,6 +471,7 @@ public static partial class ElevationPrinter
         var spanOpenings = roundElevationShafts
             ? new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>() : null;
         var elevationCutEdges = new List<CollectedEdge>();
+        List<List<(double X, double Y)>>? elevationFloorCuts = !cut && drawTerrainCut && showSurfacePatterns ? [] : null;
         var meshSilhouettes = new List<CollectedEdge>();
         var furnitureStandIns = new HashSet<int>();
         var supplementalSilhouettes = new HashSet<int>();
@@ -978,6 +979,7 @@ public static partial class ElevationPrinter
                     if (regularFineSection && categoryId is (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_Floors)
                         modelSectionMasks?.Add(ring);
                     if (cut) continue;
+                    if (categoryId == (int)BuiltInCategory.OST_Floors) elevationFloorCuts?.Add(ring);
                     if (layerHatches != null && planeView?.ViewOrigin is { Length: 3 } cutViewOrigin)
                         DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V, cutViewOrigin);
                     for (int i = 0; i < ring.Count; i++)
@@ -1958,7 +1960,8 @@ public static partial class ElevationPrinter
             railingMaskDepths: railingMaskDepths.Count > 0 ? railingMaskDepths : null,
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
             stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
-            mechanicalThroughContext: shadedElectricalView, opaqueOverviewSection: overviewSection && opaqueSection);
+            mechanicalThroughContext: shadedElectricalView, opaqueOverviewSection: overviewSection && opaqueSection,
+            elevationFloorCuts: elevationFloorCuts);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -3143,7 +3146,8 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<int, double>? railingMaskDepths = null,
         List<CollectedEdge>? behindRailings = null, bool useDetailPlaneDepth = false, Func<int, int>? stairAssembly = null,
         IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false,
-        bool mechanicalThroughContext = false, bool opaqueOverviewSection = false)
+        bool mechanicalThroughContext = false, bool opaqueOverviewSection = false,
+        IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -3186,6 +3190,10 @@ public static partial class ElevationPrinter
             var edge = edges[number - 1];
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
+            // A wall end can continue below the slab that separates it from the glazed facade.
+            bool wallEndBelowFloor = elevationFloorCuts is { Count: > 0 } && !edge.IsCut
+                && edge.CategoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(dx) < 1e-6 && Math.Abs(dy) > 1e-6
+                && VisibleTerrainEdges([edge], elevationFloorCuts, [], coverBoundary: false).Skip(1).Any();
             bool sweepProfile = edge.CategoryId == (int)BuiltInCategory.OST_Cornices && edge.SilhouetteOwnerId.HasValue;
             bool isInsert = edge.CategoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
             bool roofInsert = roofInsertFaces?.Contains(edge.FaceA) == true;
@@ -3275,8 +3283,8 @@ public static partial class ElevationPrinter
                 var cover = faceOccluders[f];
                 bool rail = MasksAsRailing(f);
                 bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
-                    && (sweepProfile || opaqueOverviewSection && !edge.IsCut
-                        && edge.CategoryId == (int)BuiltInCategory.OST_Walls && cover.DepthPlane != null);
+                    && (sweepProfile || cover.DepthPlane != null && (wallEndBelowFloor
+                        || opaqueOverviewSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls));
                 if (cover.Transparent && !clipAtCurtainPane)
                 {
                     // A see-through face cuts no stretch out of an edge: it hides one whole or leaves it whole.
