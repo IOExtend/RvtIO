@@ -7,8 +7,16 @@ internal sealed record GraphicalColumnSchedule(int[] LevelIds, IReadOnlySet<int>
     bool FlatColors, string Title, GraphicalColumnSchedule.TextStyle LevelText, GraphicalColumnSchedule.TextStyle LocationText,
     GraphicalColumnSchedule.TextStyle TitleText)
 {
+    internal ProjectionLineStyle CategoryProjection { get; init; }
+    internal IReadOnlyDictionary<int, ProjectionLineStyle>? ElementProjections { get; init; }
     internal sealed record Position(int Grid0Id, int Grid1Id, double Offset0, double Offset1, int[] ColumnIds);
     internal readonly record struct TextStyle(double CapHeight, bool Bold, int FontId = 0, bool Italic = false);
+}
+
+internal readonly record struct ProjectionLineStyle(int? PenNumber, int? Color, int? PatternId)
+{
+    internal ProjectionLineStyle WithOverrides(ProjectionLineStyle options) =>
+        new(options.PenNumber ?? PenNumber, options.Color ?? Color, options.PatternId ?? PatternId);
 }
 
 internal sealed record GraphicalColumnPlacement(int ViewId, double[] Offset, int FirstRow, int LastRow,

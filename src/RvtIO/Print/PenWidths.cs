@@ -17,8 +17,12 @@ internal static class PenWidths
         => TryGetStyle(document, categoryId, isCut, out pen, out _);
 
     internal static bool TryGetStyle(RvtDocument document, int categoryId, bool isCut, out int pen, out int color)
+        => TryGetStyle(document, categoryId, isCut, out pen, out color, out _);
+
+    internal static bool TryGetStyle(RvtDocument document, int categoryId, bool isCut,
+        out int pen, out int color, out int patternId)
     {
-        pen = color = 0;
+        pen = color = patternId = 0;
         var styles = document.RawData.GraphicsStylePens;
         if (styles == null) return false;
         int kind = isCut ? 2 : 1;
@@ -28,6 +32,7 @@ internal static class PenWidths
             {
                 pen = style.PenNumber;
                 color = style.Color;
+                patternId = style.LinePatternId;
                 return true;
             }
         }

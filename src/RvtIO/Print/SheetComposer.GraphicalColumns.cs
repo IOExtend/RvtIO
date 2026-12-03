@@ -34,16 +34,10 @@ public static partial class SheetComposer
         double levelGap = inset + schedule.LevelText.CapHeight * FeetToMillimetres / 3;
         double pen = PenWidths.TryAnnotationWidth(document, 1, out double annotationPen) ? annotationPen : 0.1;
         const int columnCategory = (int)BuiltInCategory.OST_StructuralColumns;
-        double columnPen = pen;
-        var columnInk = new PdfColor(0, 0, 0);
-        if (PenWidths.TryGetStyle(document, columnCategory, false, out int projectionPen, out int columnRgb))
-        {
-            columnInk = new((columnRgb & 255) / 255d, ((columnRgb >> 8) & 255) / 255d, ((columnRgb >> 16) & 255) / 255d);
-            if (document.RawData.PenWidthTable is { } widths
-                && PenWidths.TryPenWidth(widths, projectionPen, (int)Math.Round(1 / schedule.Scale), out double savedWidth))
-                columnPen = savedWidth;
-        }
-        LinePatterns.TryGetDashes(document, columnCategory, out var columnDashes);
+        int scaleDenominator = (int)Math.Round(1 / schedule.Scale);
+        PenWidths.TryGetStyle(document, columnCategory, false, out int projectionPen, out int columnRgb, out int linePattern);
+        var categoryStyle = new ProjectionLineStyle(projectionPen, columnRgb, linePattern).WithOverrides(schedule.CategoryProjection);
+        var categoryStroke = ResolveColumnStroke(categoryStyle);
         var levelFont = ResolveFont(schedule.LevelText);
         var locationFont = ResolveFont(schedule.LocationText);
         var titleFont = ResolveFont(schedule.TitleText);
@@ -142,8 +136,20 @@ public static partial class SheetComposer
         static bool UsableColumnBox(double[] box) =>
             box.Length >= 6 && box.All(double.IsFinite) && box[3] > box[0] && box[5] > box[2];
 
+        (double Width, PdfColor Ink, double[] Dashes) ResolveColumnStroke(ProjectionLineStyle style)
+        {
+            double width = style.PenNumber is int number && document.RawData.PenWidthTable is { } widths
+                && PenWidths.TryPenWidth(widths, number, scaleDenominator, out double savedWidth) ? savedWidth : pen;
+            int rgb = style.Color ?? 0;
+            var ink = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+            LinePatterns.TryGetPatternDashes(document, style.PatternId ?? 0, out var dashes);
+            return (width, ink, dashes);
+        }
+
         void DrawColumn(Element column, double x, double y, double width, double height)
         {
+            var (columnPen, columnInk, columnDashes) = schedule.ElementProjections?.TryGetValue(column.Id, out var elementStyle) == true
+                ? ResolveColumnStroke(categoryStyle.WithOverrides(elementStyle)) : categoryStroke;
             PdfColor? fill = null;
             if (schedule.FlatColors
                 && column.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() is > 0 and int material

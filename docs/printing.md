@@ -240,6 +240,8 @@ The segment range controls which columns and type tags appear in each placement.
 contribute to the grid bounds. Rectangular column outlines use the decoded solid bounds, including ends
 shortened by joins, and fall back to the instance bounds. Flat Colors uses the structural material colour.
 The outline takes the projection pen, colour and fitted line pattern from Structural Columns Object Styles.
+The schedule's category overrides and then its individual column overrides replace the corresponding
+properties. A saved solid pattern also replaces an inherited dashed pattern.
 The title, levels, and location labels use their saved font family and emphasis when the face is available.
 Supported local type tags use their saved head and family label.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.

@@ -129,6 +129,83 @@ public class RebarReaderTests
     }
 
     [Fact]
+    public void ReadProjectionOverrides_BindsEachPropertyToTheCategoryAndElementSlots()
+    {
+        const int view = 13, adHoc = 14, graphic = 15, pair = 16, setting = 17, overrides = 18;
+        const int stylePair = 19, style = 20, pen = 21, pattern = 22, color = 23;
+        const int category = (int)RvtIO.BuiltIns.BuiltInCategory.OST_StructuralColumns;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oAdHocOverrides", 14, 2), Field("m_oGraphicOverrides", 14, 2)], []),
+            new(adHoc, "AdHocOverrides", 0, 1,
+                [Field("m_elementMap", 14, 0x50, pair), Field("m_oaSettings", 14, 0x51)], []),
+            new(graphic, "GraphicOverrides", 0, 1,
+                [Field("m_gStylesProj", 14, 0x50, stylePair), Field("m_gStylesCut", 14, 0x50, stylePair)], []),
+            new(pair, "std::pair< ElementId, int >", 0, 1, [Field("first", 14, 0, ElementId), Field("second", 4)], []),
+            new(stylePair, "std::pair< ElementId, GStyle >", 0, 1,
+                [Field("first", 14, 0, ElementId), Field("second", 14, 0, style)], []),
+            new(style, "GStyle", 0, 1, [Field("m_penNumber", 4), Field("m_color", 5), Field("m_linePatternId", 14, 0, ElementId)], []),
+            new(setting, "AdHocGraphicSettings", 0, 1, [Field("m_pOverrideGraphicSettings", 14, 2)], []),
+            new(overrides, "OverrideGraphicSettings", 0, 1,
+                [Field("m_oProjPenNumber", 14, 1), Field("m_oProjLinePattern", 14, 1), Field("m_oProjPenColor", 14, 1)], []),
+            new(pen, "GPenNumberOverrider", 0, 1, [Field("m_penNumber", 4)], []),
+            new(pattern, "GLinePatternOverrider", 0, 1, [Field("m_linePatternId", 14, 0, ElementId)], []),
+            new(color, "GStyleColorOverrider", 0, 1, [Field("m_color", 5)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, adHoc);
+        Pointer(w, graphic);
+        w.Write(2u);
+        w.Write(1200L);
+        w.Write(0);
+        w.Write(1201L);
+        w.Write(1);
+        w.Write(2u);
+        Pointer(w, setting);
+        Pointer(w, setting);
+        w.Write(2u);
+        Style(-2001140, 9, 0, 78);
+        Style(category, -1, 0x8a1ab3, -1);
+        w.Write(1u);
+        Style(category, 8, 0xffffff, 79);
+        Pointer(w, overrides);
+        Pointer(w, overrides);
+        Pointer(w, pen);
+        Pointer(w, pattern);
+        w.Write(0u);
+        w.Write(0u);
+        w.Write(0u);
+        Pointer(w, color);
+        w.Write(6);
+        w.Write(-3000010L);
+        w.Write(0x2e9e20u);
+
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+        var block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        var categoryStyle = ViewProjectionStyleReader.Category(walker, walk, category);
+        Assert.Equal(new ProjectionLineStyle(null, 0x8a1ab3, null), categoryStyle);
+        var styles = ViewProjectionStyleReader.Elements(walker, walk)!;
+        Assert.Equal(new ProjectionLineStyle(6, null, -3000010), styles[1200]);
+        Assert.Equal(new ProjectionLineStyle(null, 0x2e9e20, null), styles[1201]);
+        var inherited = new ProjectionLineStyle(4, 0, 50).WithOverrides(categoryStyle);
+        Assert.Equal(new ProjectionLineStyle(6, 0x8a1ab3, -3000010), inherited.WithOverrides(styles[1200]));
+        Assert.Equal(new ProjectionLineStyle(4, 0x2e9e20, 50), inherited.WithOverrides(styles[1201]));
+
+        void Style(int id, int weight, uint rgb, int linePattern)
+        {
+            w.Write((long)id);
+            w.Write(weight);
+            w.Write(rgb);
+            w.Write((long)linePattern);
+        }
+    }
+
+    [Fact]
     public void ReadViewCategoryFilter_ReadsTheOwnedCategorySet()
     {
         const int view = 13, exclusions = 14, other = 15;

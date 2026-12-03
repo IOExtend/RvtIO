@@ -1,4 +1,5 @@
 using System.Globalization;
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -142,7 +143,8 @@ internal static partial class RebarReader
         };
         if (!wanted || field.Type == 9)
             return ViewTransparencyReader.Key(declaring, field) ?? GraphicalColumnScheduleReader.Key(declaring, field)
-                ?? PlanWireReader.Key(declaring, field) ?? ViewCategoryFilterReader.Key(declaring, field);
+                ?? PlanWireReader.Key(declaring, field) ?? ViewCategoryFilterReader.Key(declaring, field)
+                ?? ViewProjectionStyleReader.Key(declaring, field);
         string key = name + "." + field.Name;
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
             or "m_showSolidViewIds" or "m_detailViewIds"
@@ -249,8 +251,13 @@ internal static partial class RebarReader
             }
             if (cls == graphicalView)
             {
-                if (GraphicalColumnScheduleReader.ReadView(walker.Run(data, offset, size, cls)) is { } schedule)
-                    columnSchedules.TryAdd((int)id, schedule);
+                var view = walker.Run(data, offset, size, cls);
+                if (GraphicalColumnScheduleReader.ReadView(view) is { } schedule)
+                    columnSchedules.TryAdd((int)id, schedule with
+                    {
+                        CategoryProjection = ViewProjectionStyleReader.Category(walker, view, (int)BuiltInCategory.OST_StructuralColumns),
+                        ElementProjections = ViewProjectionStyleReader.Elements(walker, view),
+                    });
                 return;
             }
             if (cls == graphicalViewport)

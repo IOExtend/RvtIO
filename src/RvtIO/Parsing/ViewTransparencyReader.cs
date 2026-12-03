@@ -27,9 +27,9 @@ internal static class ViewTransparencyReader
     internal static ViewModelDisplay Apply(WideBlockWalker walker, Walk walk, ViewModelDisplay display)
     {
         if (!walk.Exact) return display;
-        IReadOnlyDictionary<int, int>? categories = null, elements = null;
+        IReadOnlyDictionary<int, int>? categories = null;
         IReadOnlyDictionary<int, (int PatternId, int Color)>? projectionFills = null;
-        if (Root("m_oGraphicOverrides", "GraphicOverrides") is int graphic)
+        if (Root(walker, walk, "m_oGraphicOverrides", "GraphicOverrides") is int graphic)
         {
             if (Pairs(walk, graphic, "GraphicOverrides.m_surfacesTransparency", "GraphicOverrides.m_detailLevels")
                 is { Count: > 0 } categoryMap)
@@ -45,49 +45,58 @@ internal static class ViewTransparencyReader
             }
         }
 
-        if (Root("m_oAdHocOverrides", "AdHocOverrides") is int adHoc
-            && Pairs(walk, adHoc, "AdHocOverrides.m_elementMap", Settings) is { Count: > 0 } slots)
-        {
-            var values = new Dictionary<int, int>();
-            var bySlot = new Dictionary<int, int?>();
-            foreach (var (element, slot) in slots)
-            {
-                if (element <= 0 || slot < 0) continue;
-                if (!bySlot.TryGetValue(slot, out int? percent))
-                    bySlot[slot] = percent = TransparencyOfSlot(adHoc, slot);
-                if (percent is int value) values.Add(element, value);
-            }
-            if (values.Count > 0) elements = values;
-        }
         return display with
         {
             CategoryTransparency = categories,
-            ElementTransparency = elements,
+            ElementTransparency = ElementOverrides<int>(walker, walk, Transparency),
             CategoryProjectionFills = projectionFills,
         };
 
-        int? Root(string field, string expected) => walk.RootPointers?.TryGetValue("DBView." + field, out int index) == true
-            && walker.Class(walk.Queue[index])?.Name == expected ? index : null;
-
-        int? Child(int parent, string key, string expectedClass)
+        int? Transparency(int graphic)
         {
-            var pointer = walk.Captures.FirstOrDefault(c => c.QueueIndex == parent && c.Key == key
-                && c.Kind == CaptureKind.PointerClass && c.Integer > 0);
-            return pointer.Key != null && pointer.QueuePosition >= walk.QueueCountAtStart[parent]
-                && pointer.QueuePosition < walk.QueueEnd[parent]
-                && walker.Class(walk.Queue[pointer.QueuePosition])?.Name == expectedClass ? pointer.QueuePosition : null;
-        }
-
-        int? TransparencyOfSlot(int parent, int slot)
-        {
-            if (Child(parent, Settings + "@" + slot, "AdHocGraphicSettings") is not int setting
-                || Child(setting, "AdHocGraphicSettings.m_pOverrideGraphicSettings", "OverrideGraphicSettings") is not int graphic
-                || Child(graphic, "OverrideGraphicSettings.m_oSurfacesTransparency", "GSurfacesTransparencyOverrider") is not int transparency)
+            if (Child(walker, walk, graphic, "OverrideGraphicSettings.m_oSurfacesTransparency", "GSurfacesTransparencyOverrider") is not int transparency)
                 return null;
             var percent = walk.Captures.FirstOrDefault(c => c.QueueIndex == transparency
                 && c.Key == "GSurfacesTransparencyOverrider.m_transparency" && c.Kind == CaptureKind.Integer).Integer;
             return percent is > 0 and <= 100 ? (int)percent : null;
         }
+    }
+
+    internal static int? Root(WideBlockWalker walker, Walk walk, string field, string expectedClass) =>
+        walk.RootPointers?.TryGetValue("DBView." + field, out int index) == true
+        && (uint)index < (uint)walk.Queue.Count
+        && walker.Class(walk.Queue[index])?.Name == expectedClass ? index : null;
+
+    internal static int? Child(WideBlockWalker walker, Walk walk, int parent, string key, string expectedClass)
+    {
+        if ((uint)parent >= (uint)walk.QueueCountAtStart.Count || (uint)parent >= (uint)walk.QueueEnd.Count)
+            return null;
+        var pointer = walk.Captures.FirstOrDefault(c => c.QueueIndex == parent && c.Key == key
+            && c.Kind == CaptureKind.PointerClass && c.Integer > 0);
+        return pointer.Key != null && (uint)pointer.QueuePosition < (uint)walk.Queue.Count
+            && pointer.QueuePosition >= walk.QueueCountAtStart[parent] && pointer.QueuePosition < walk.QueueEnd[parent]
+            && walker.Class(walk.Queue[pointer.QueuePosition])?.Name == expectedClass ? pointer.QueuePosition : null;
+    }
+
+    internal static IReadOnlyDictionary<int, T>? ElementOverrides<T>(WideBlockWalker walker, Walk walk, Func<int, T?> read)
+        where T : struct
+    {
+        if (Root(walker, walk, "m_oAdHocOverrides", "AdHocOverrides") is not int adHoc
+            || Pairs(walk, adHoc, "AdHocOverrides.m_elementMap", Settings) is not { Count: > 0 } slots)
+            return null;
+
+        var values = new Dictionary<int, T>();
+        var bySlot = new Dictionary<int, T?>();
+        foreach (var (element, slot) in slots)
+        {
+            if (element <= 0 || slot < 0) continue;
+            if (!bySlot.TryGetValue(slot, out var value))
+                bySlot[slot] = value = Child(walker, walk, adHoc, Settings + "@" + slot, "AdHocGraphicSettings") is int setting
+                    && Child(walker, walk, setting, "AdHocGraphicSettings.m_pOverrideGraphicSettings", "OverrideGraphicSettings") is int graphic
+                    ? read(graphic) : null;
+            if (value is T decoded) values.Add(element, decoded);
+        }
+        return values.Count > 0 ? values : null;
     }
 
     private static Dictionary<int, int>? Pairs(Walk walk, int owner, string array, string nextArray, string pairClass = Pair)
