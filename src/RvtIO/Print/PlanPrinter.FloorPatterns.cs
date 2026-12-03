@@ -7,9 +7,30 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    private sealed record StairPatternCover(double FirstRise, (double X, double Y)[] Ring);
+
+    private static bool ClipPatternAtStairs(PdfPage page, IReadOnlyList<(double X, double Y)> outline, double height,
+        StairPatternCover[]? covers, bool clipOpen)
+    {
+        if (covers is not { Length: > 0 }) return false;
+        double left = outline.Min(p => p.X), right = outline.Max(p => p.X);
+        double bottom = outline.Min(p => p.Y), top = outline.Max(p => p.Y);
+        bool clipped = false;
+        foreach (var cover in covers)
+        {
+            if (cover.FirstRise <= height || cover.Ring.Min(p => p.X) >= right || cover.Ring.Max(p => p.X) <= left
+                || cover.Ring.Min(p => p.Y) >= top || cover.Ring.Max(p => p.Y) <= bottom) continue;
+            if (clipOpen || clipped) page.IntersectPolygonClip([outline, cover.Ring]);
+            else page.BeginPolygonClip([outline, cover.Ring]);
+            clipped = true;
+        }
+        return clipped;
+    }
+
     private static void DrawPlanFloorPatterns(PdfPage page, RvtDocument document, int viewId, int levelId,
         double scale, Func<double, double> toX, Func<double, double> toY,
-        (double X0, double Y0, double X1, double Y1)? clip, bool underlay)
+        (double X0, double Y0, double X1, double Y1)? clip, bool underlay,
+        StairPatternCover[]? stairCovers)
     {
         const int floors = (int)BuiltInCategory.OST_Floors;
         const int surface = (int)BuiltInCategory.OST_FloorsSurfacePattern;
@@ -55,6 +76,7 @@ public static partial class PlanPrinter
                 var u = Vector(placement.U);
                 var v = Vector(placement.V);
                 page.BeginPolygonClip(outline);
+                ClipPatternAtStairs(page, outline[0], boundary[0][2], stairCovers, clipOpen: true);
                 foreach (var grid in pattern.Grids)
                 {
                     if (FillHatch.ProjectGrid(grid, origin, u, v) is not { } projection) continue;

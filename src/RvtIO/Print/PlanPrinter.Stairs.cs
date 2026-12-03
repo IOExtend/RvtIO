@@ -16,11 +16,24 @@ public static partial class PlanPrinter
 
     internal readonly record struct LegacyStairStroke(Point From, Point To, int CategoryId, bool BreakSymbol = false);
     internal readonly record struct LegacyStairLabel(Point Anchor, string Text);
+    internal sealed record LegacyStairCover(double FirstRise, Point LeftFoot, Point RightFoot,
+        Point LeftCut, Point RightCut, LegacyStairStroke Cut)
+    {
+        internal Point[] Ring(double scale)
+        {
+            var breakPoints = StairBreakStrokes(Cut, scale).Select(stroke => stroke.From);
+            return LeftCut == Cut.From
+                ? [LeftFoot, .. breakPoints, Cut.To, RightFoot]
+                : [LeftFoot, LeftCut, .. breakPoints, Cut.To, RightCut, RightFoot];
+        }
+    }
 
     private static List<LegacyStairStroke>? CollectLegacyStairs(RvtDocument document, int levelId,
-        double? cutHeight, Func<Element, bool> isHidden, out List<LegacyStairLabel>? labels)
+        double? cutHeight, Func<Element, bool> isHidden, out List<LegacyStairLabel>? labels,
+        out List<LegacyStairCover>? covers)
     {
         labels = null;
+        covers = null;
         if (document.RawData.LegacyStairPlans is not { } plans) return null;
         var railings = document.RawData.LegacyRailingPlans?.Keys.Select(document.GetElement)
             .OfType<Element>().Where(e => e is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
@@ -38,19 +51,23 @@ public static partial class PlanPrinter
                 foreach (var line in plan.Symbol.Risers.Concat(plan.Symbol.Boundaries))
                     (lines ??= []).Add(LegacyStroke((line.X1, line.Y1), (line.X2, line.Y2), LegacyStairCategory));
             else if (plan.Root.BaseLevelId == levelId && cutHeight is double cut
-                && LegacyStairAscent(document, stair, plan, cut, railings?[id] ?? [], out var label) is { } ascent)
+                && LegacyStairAscent(document, stair, plan, cut, railings?[id] ?? [],
+                    out var label, out var cover) is { } ascent)
             {
                 (lines ??= []).AddRange(ascent);
                 if (label is { } up) (labels ??= []).Add(up);
+                if (cover != null) (covers ??= []).Add(cover);
             }
         }
         return lines;
     }
 
     private static List<LegacyStairStroke>? LegacyStairAscent(RvtDocument document, Element stair,
-        RevitFileInfo.LegacyStairPlan plan, double cut, IEnumerable<Element> railings, out LegacyStairLabel? label)
+        RevitFileInfo.LegacyStairPlan plan, double cut, IEnumerable<Element> railings,
+        out LegacyStairLabel? label, out LegacyStairCover? cover)
     {
         label = null;
+        cover = null;
         var (risers, boundaries) = (plan.Symbol.Risers, plan.Symbol.Boundaries);
         var rise = plan.Root.RiserHeight;
         if (risers.Length < 2 || plan.Symbol.FirstRiserElevation is not double firstRise
@@ -98,17 +115,24 @@ public static partial class PlanPrinter
         Point b = (atCut.X2 + forward.X * skew, atCut.Y2 + forward.Y * skew);
 
         double direction = Math.Sign(Side(a0));
-        var strokes = new List<LegacyStairStroke> { LegacyStroke(a, b, LegacyStairCategory) with { BreakSymbol = breakSymbol } };
+        var cutLine = LegacyStroke(a, b, LegacyStairCategory) with { BreakSymbol = breakSymbol };
+        var strokes = new List<LegacyStairStroke> { cutLine };
         for (int i = 0; i < risers.Length; i++)
             Add(risers[i], i <= last);
         if (thickness > 0 && ParallelSides() is { } sides)
         {
             AddSupport(sides.Left, -thickness, a);
             AddSupport(sides.Right, thickness, b);
+            cover = new(firstRise, PlanPoint(ShiftAcross(a0, -thickness)), PlanPoint(ShiftAcross(b0, thickness)),
+                PlanPoint(OuterCut(a, -thickness)), PlanPoint(OuterCut(b, thickness)), cutLine);
         }
         else
+        {
             for (int i = 0; i < boundaries.Length; i++)
                 Add(boundaries[i], i == sideA || i == sideB);
+            if (leftStringer is 0 && rightStringer is 0)
+                cover = new(firstRise, PlanPoint(a0), PlanPoint(b0), cutLine.From, cutLine.To, cutLine);
+        }
         if (thickness > 0 || leftStringer is 0 && rightStringer is 0)
         {
             foreach (var railing in railings)
@@ -173,15 +197,19 @@ public static partial class PlanPrinter
             }
         }
 
+        Point ShiftAcross(Point p, double offset) => (p.X + across.X * offset, p.Y + across.Y * offset);
+
+        Point OuterCut(Point innerCut, double offset) =>
+            (innerCut.X + across.X * offset + forward.X * Math.CopySign(halfSkew - skew, offset),
+                innerCut.Y + across.Y * offset + forward.Y * Math.CopySign(halfSkew - skew, offset));
+
         void AddSupport(TfBlockDeserializer.StairPlanLine[] side, double offset, Point innerCut)
         {
-            Point Shift(Point p) => (p.X + across.X * offset, p.Y + across.Y * offset);
-            Point outerCut = (innerCut.X + across.X * offset + forward.X * Math.CopySign(halfSkew - skew, offset),
-                innerCut.Y + across.Y * offset + forward.Y * Math.CopySign(halfSkew - skew, offset));
+            Point outerCut = OuterCut(innerCut, offset);
             for (int i = 0; i < side.Length; i++)
             {
                 Point start = Start(side[i]), end = End(side[i]);
-                Point outerStart = Shift(start), outerEnd = Shift(end);
+                Point outerStart = ShiftAcross(start, offset), outerEnd = ShiftAcross(end, offset);
                 if (i == 0)
                 {
                     strokes.Add(LegacyStroke(start, innerCut, LegacySupportCategory));
@@ -283,9 +311,10 @@ public static partial class PlanPrinter
         }
     }
 
-    private static LegacyStairStroke LegacyStroke(Point from, Point to, int category) => new(
-        (from.X * FeetToMillimetres, from.Y * FeetToMillimetres),
-        (to.X * FeetToMillimetres, to.Y * FeetToMillimetres), category);
+    private static Point PlanPoint(Point point) => (point.X * FeetToMillimetres, point.Y * FeetToMillimetres);
+
+    private static LegacyStairStroke LegacyStroke(Point from, Point to, int category) =>
+        new(PlanPoint(from), PlanPoint(to), category);
 
     private static IEnumerable<ElevationPrinter.CollectedEdge> ClipLegacyStairLines(
         List<LegacyStairStroke> lines, IEnumerable<List<Point>> walls, double scale)

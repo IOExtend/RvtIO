@@ -77,7 +77,7 @@ public static partial class PlanPrinter
         List<List<(double X, double Y)>> Furniture,
         List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)> Tags,
         double MinX, double MinY, double MaxX, double MaxY,
-        List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids)>? RoomPatterns = null,
+        List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double TopZ)>? RoomPatterns = null,
         List<(double X1, double Y1, double X2, double Y2)>? StairLines = null,
         List<(double X1, double Y1, double X2, double Y2)>? RailLines = null,
         List<(double X1, double Y1, double X2, double Y2)>? FurnitureLines = null,
@@ -96,6 +96,7 @@ public static partial class PlanPrinter
         internal List<WallCut>? OtherLevelWallCuts { get; init; }
         internal List<LegacyStairStroke>? LegacyStairLines { get; init; }
         internal List<LegacyStairLabel>? LegacyStairLabels { get; init; }
+        internal List<LegacyStairCover>? LegacyStairCovers { get; init; }
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
@@ -143,7 +144,7 @@ public static partial class PlanPrinter
             return (point.X, point.Y, tag.Nx, tag.Ny, tag.Text, tag.IsWindow);
         }).ToList();
         var roomPatterns = content.RoomPatterns?
-            .Select(entry => (MapPolygon(entry.Polygon), entry.Grids)).ToList();
+            .Select(entry => (MapPolygon(entry.Polygon), entry.Grids, entry.TopZ)).ToList();
         var stairLines = content.StairLines?.Select(line =>
         {
             var a = Map(line.X1, line.Y1);
@@ -232,6 +233,15 @@ public static partial class PlanPrinter
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = content.LegacyStairLabels?.Select(label =>
                 label with { Anchor = Map(label.Anchor.X, label.Anchor.Y) }).ToList(),
+            LegacyStairCovers = content.LegacyStairCovers?.Select(cover => cover with
+            {
+                LeftFoot = Map(cover.LeftFoot.X, cover.LeftFoot.Y), RightFoot = Map(cover.RightFoot.X, cover.RightFoot.Y),
+                LeftCut = Map(cover.LeftCut.X, cover.LeftCut.Y), RightCut = Map(cover.RightCut.X, cover.RightCut.Y),
+                Cut = cover.Cut with
+                {
+                    From = Map(cover.Cut.From.X, cover.Cut.From.Y), To = Map(cover.Cut.To.X, cover.Cut.To.Y),
+                },
+            }).ToList(),
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
@@ -642,8 +652,9 @@ public static partial class PlanPrinter
         foreach (var cut in otherLevelWallCuts ?? [])
             foreach (var point in cut.Rings.SelectMany(ring => ring)) Grow(point.X, point.Y);
         List<LegacyStairLabel>? legacyStairLabels = null;
+        List<LegacyStairCover>? legacyStairCovers = null;
         var legacyStairLines = viewId is int stairView && document.RawData.UnshadedHiddenLineViews?.Contains(stairView) == true
-            ? CollectLegacyStairs(document, levelId, cutHeight, IsHidden, out legacyStairLabels) : null;
+            ? CollectLegacyStairs(document, levelId, cutHeight, IsHidden, out legacyStairLabels, out legacyStairCovers) : null;
         foreach (var line in legacyStairLines ?? [])
         {
             Grow(line.From.X, line.From.Y);
@@ -809,7 +820,7 @@ public static partial class PlanPrinter
         // material with a surface pattern: a carpet in a sunken living room prints its "Sand" hatch inside the room's
         // fill, as the reference plan does. The material and the pattern are the file's own; the association is the
         // geometric one (the floor whose top face contains the room centre, the highest such floor below the level).
-        var roomPatterns = new List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids)>();
+        var roomPatterns = new List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double TopZ)>();
         if (document.RawData.MaterialPatterns is { Count: > 0 } materialPatterns
             && document.RawData.FillPatterns is { Count: > 0 } fillPatterns)
         {
@@ -856,7 +867,7 @@ public static partial class PlanPrinter
                 if (best == null) continue;
                 var material = materialPatterns[best.Value.MaterialId];
                 if (!fillPatterns.TryGetValue(material.SurfacePatternId, out var pattern)) continue;
-                roomPatterns.Add((room.Polygon, pattern.Grids));
+                roomPatterns.Add((room.Polygon, pattern.Grids, best.Value.TopZ));
             }
         }
 
@@ -1179,6 +1190,7 @@ public static partial class PlanPrinter
             OtherLevelWallCuts = otherLevelWallCuts,
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = legacyStairLabels,
+            LegacyStairCovers = legacyStairCovers,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
@@ -1429,6 +1441,7 @@ public static partial class PlanPrinter
         foreach (var floor in content.FloorLoops)
             canvas.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
 
+        StairPatternCover[]? stairPatternCovers = null;
         if (page != null && document != null && planViewId is int surfaceView && planLevelId is int surfaceLevel
             && document.GetElement(surfaceView) is { ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } } savedView)
         {
@@ -1437,8 +1450,12 @@ public static partial class PlanPrinter
             bool architectural = document.RawData.UnshadedHiddenLineViews?.Contains(surfaceView) == true
                 && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(surfaceView) == true
                 && savedView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1;
+            if (architectural)
+                stairPatternCovers = content.LegacyStairCovers?.Select(cover => new StairPatternCover(cover.FirstRise,
+                    cover.Ring(scale).Select(point => (ToX(point.X), ToY(point.Y))).ToArray())).ToArray();
             if (underlay || architectural)
-                DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY, clipRect, underlay);
+                DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY, clipRect, underlay,
+                    stairPatternCovers);
         }
 
         if (content.ProjectedFloorOutlines is { } floorOutlines)
@@ -1460,8 +1477,12 @@ public static partial class PlanPrinter
         // are the file's own records.
         if (page != null && (drawFallbackRoomGraphics || content.RoomColors is { Count: > 0 }))
             foreach (var pattern in content.RoomPatterns ?? [])
-                FillHatch.Draw(page, pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(),
-                    pattern.Grids, ToX(0), ToY(0), 0.1);
+            {
+                var outline = pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToArray();
+                bool clipped = ClipPatternAtStairs(page, outline, pattern.TopZ, stairPatternCovers, clipOpen: false);
+                FillHatch.Draw(page, outline, pattern.Grids, ToX(0), ToY(0), 0.1);
+                if (clipped) page.EndClip();
+            }
 
         // Plan grids dash with the file's center-segment pattern like elevation grids do (the reference
         // draws dashed centerlines, not solids; a solid fills the dash gaps with unscored extras while the

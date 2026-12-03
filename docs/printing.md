@@ -186,8 +186,10 @@ flight's elevation and uses the saved endpoint heights to select which edges cro
 break. The full cut diagonal carries across the railing when the stair has closed side
 stringers. Below the break, the top rail supplies the solid outline and its cross edge.
 Above it, the saved rails supply distinct dashed outlines with their original segment
-endpoints. The remaining differences include stringer turns and detail around the break,
-such as the riser clipping at the zigzag itself.
+endpoints. In architectural Hidden Line plans the opaque part of the first flight clips lower
+floor surface patterns along the saved risers, the supported side stringers and the zigzag.
+The floor pattern remains visible under the dashed part above the break.
+The remaining differences include stringer turns and riser clipping at the zigzag itself.
 The legacy stair's own flags control the arrow and text independently. An enabled rise label
 with its original placement prints at paper size over the first riser. A straight sketch run
 supplies the up arrow's axis and tread spacing. On the first flight the tip ends on the last

@@ -197,23 +197,46 @@ public class LegacyStairPlanTests
     }
 
     [Theory]
-    [InlineData(1, true, false)]
-    [InlineData(1, true, true)]
-    [InlineData(0, false, false)]
-    public void LowerPlanUsesTheSavedStringersBreakAndAttachedRails(int rightSide, bool drawsStringers, bool hideRail)
+    [InlineData(1, 1, false, 0)]
+    [InlineData(1, 1, true, 0)]
+    [InlineData(1, 1, false, 2)]
+    [InlineData(1, 0, false, 0)]
+    [InlineData(0, 0, false, 0)]
+    public void LowerPlanUsesTheSavedStringersBreakAndAttachedRails(
+        int leftSide, int rightSide, bool hideRail, double floorHeight)
     {
         const int levelId = 10, stairId = 42, viewId = 30, typeId = 44, railId = 70, symbolId = 71;
         const int railOutline = (int)BuiltInCategory.OST_StairsRailingRail;
         const int railAbove = (int)BuiltInCategory.OST_StairsRailingAboveCut;
+        bool drawsStringers = leftSide == 1 && rightSide == 1;
+        bool noStringers = leftSide == 0 && rightSide == 0;
         var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
         level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0d));
         var stair = new Element { Id = stairId, TypeId = typeId, CategoryId = (int)BuiltInCategory.OST_Stairs };
         var type = new Element { Id = typeId };
-        Set(BuiltInParameter.STAIRS_ATTR_LEFT_SIDE_STRINGER, StorageType.Integer, 1);
+        Set(BuiltInParameter.STAIRS_ATTR_LEFT_SIDE_STRINGER, StorageType.Integer, leftSide);
         Set(BuiltInParameter.STAIRS_ATTR_RIGHT_SIDE_STRINGER, StorageType.Integer, rightSide);
         Set(BuiltInParameter.STAIRS_ATTR_STRINGER_OFFSET, StorageType.Double, 0d);
         Set(BuiltInParameter.STAIRS_ATTR_STRINGER_THICKNESS, StorageType.Double, 0.25);
         Set(BuiltInParameter.STAIRS_ATTR_BREAK_SYM_IN_CUTLINE, StorageType.Integer, 1);
+        var view = new Element { Id = viewId, ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -10, -10, 10, 20, false) };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE, "Discipline", StorageType.Integer, 1));
+        var floor = new Element
+        {
+            Id = 80, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new()
+                    {
+                        PlaneSurface = true, Normal = [0, 0, 1],
+                        OuterVertices = [[-2, -2, floorHeight], [8, -2, floorHeight], [8, 8, floorHeight], [-2, 8, floorHeight]],
+                        ModelPattern = new(81, [0, 0, floorHeight], [1, 0, 0], [0, 1, 0]),
+                    },
+                ],
+            },
+        };
         var rail = new Element
         {
             Id = railId, CategoryId = (int)BuiltInCategory.OST_StairsRailing,
@@ -231,8 +254,11 @@ public class LegacyStairPlanTests
             .Append(new(0, 16, 4, 16, 0)).ToArray();
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = [level, new Element { Id = viewId }, stair, type, rail],
+            Elements = [level, view, stair, type, rail, floor],
             UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            OpaqueViewsWithSurfacePatterns = new HashSet<int> { viewId },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [81] = ("Floor", [new(0, 0, 0, 0, 1, [], Target: 1, Orientation: 0)]) },
             ViewHiddenElements = hideRail ? new Dictionary<int, HashSet<int>> { [viewId] = [railId] } : null,
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 12, 0], [levelId, levelId, levelId]) },
             LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
@@ -254,15 +280,34 @@ public class LegacyStairPlanTests
             && Math.Abs(line.To.X + 0.25 * 304.8) < 1e-7 && Math.Abs(line.To.Y - 4.75 * 304.8) < 1e-7));
         Assert.Equal(drawsStringers, strokes.Any(line => line.CategoryId == (int)BuiltInCategory.OST_StairsSupportsAboveCut
             && line.From == (4.25 * 304.8, 10 * 304.8) && line.To == (4.25 * 304.8, 16 * 304.8)));
-        bool drawsRail = drawsStringers && !hideRail;
+        bool drawsRail = (drawsStringers || noStringers) && !hideRail;
         Assert.Equal(drawsRail ? 4 : 0, strokes.Count(line => line.CategoryId == railOutline));
         Assert.Equal(drawsRail ? 6 : 0, strokes.Count(line => line.CategoryId == railAbove));
-        if (drawsRail)
+        if (drawsStringers && drawsRail)
         {
             var edge = Assert.Single(strokes, line => line.CategoryId == railOutline
                 && line.From == (-0.2 * 304.8, 0) && Math.Abs(line.From.X - line.To.X) < 1e-7);
             Assert.Equal((6 - 1.1 * skew) * 304.8, edge.To.Y, 7);
         }
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        content = content with
+        {
+            RoomPatterns = [([(-600, -600), (2400, -600), (2400, 2400), (-600, 2400)],
+                [new(0, 0, 0, 0, 0.02, [0.02, 0.02])], floorHeight)],
+        };
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
+            planViewId: viewId, planLevelId: levelId, drawFallbackDimensions: false);
+        int clips = page.Content.Split("W* n\n", StringSplitOptions.None).Length - 1;
+        Assert.Equal((drawsStringers || noStringers) && floorHeight == 0 ? 3 : 1, clips);
+        if (drawsStringers || noStringers)
+        {
+            var cover = Assert.Single(content.LegacyStairCovers!);
+            var ring = cover.Ring(100);
+            Assert.Equal(drawsStringers ? 10 : 8, ring.Length);
+            Assert.Equal(drawsStringers ? -0.25 * 304.8 : 0, ring[0].X, 7);
+            Assert.Contains(PlanPrinter.StairBreakStrokes(cut, 100).ElementAt(2).From, ring);
+        }
+        else Assert.Null(content.LegacyStairCovers);
 
         void Set(BuiltInParameter id, StorageType storage, object value) =>
             type.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
