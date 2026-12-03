@@ -598,7 +598,9 @@ use the intersection with the full saved level envelope. The level type supplies
 including for a level with a saved leader.
 When those anchors agree for levels of the same type and projected envelope, straight levels of that type
 with the same envelope use the shared head column. Grids use the saved vertical bounds or that
-view's own endpoint overrides. Authored annotations can extend outside the model crop, and their dash
+view's own endpoint overrides. In cropped opaque overview sections with the annotation crop off, a supported
+top grid leader bends at its saved points and moves the head to the saved attachment.
+Authored annotations can extend outside the model crop, and their dash
 patterns balance the two ends. For sections with an active section annotation crop,
 default datum ends are clipped using its stored paper offsets around the model crop. The supported level
 heads and top grid bubbles use their saved family sizes at the resulting endpoints.

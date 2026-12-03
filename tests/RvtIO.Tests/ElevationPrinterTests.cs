@@ -5767,6 +5767,55 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(10, true)]
+    [InlineData(9, false)]
+    public void DrawNativeDatums_UsesSavedGridLeaderInAnOverviewSection(double leaderPlane, bool drawsLeader)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 200);
+        view.ViewAnnotationCropActive = false;
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -2, 5, 7, true);
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var grid = new Element
+        {
+            Id = 602, Name = "A", CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 101,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [8, 2, 0], EndPoint = [12, 2, 0] },
+            GridPlane = new GridPlaneData([-2, -2, 2, 8], [10, 2, 0], [1, 0, 0], [0, 0, 1]),
+        };
+        var gridHead = new Element { Id = 111, FamilyName = "M_Grid Head - Circle",
+            BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0] };
+        var document = Document(view, wall, grid, gridHead);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead> { [101] = new(111, 2) };
+        document.RawData.DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+        {
+            [view.Id] = new(view.Id, [-1, 0, 0], new()
+            {
+                [grid.Id] = new(0, 0, 0,
+                    new([leaderPlane, 2, 6], [leaderPlane, 3, 7], [leaderPlane, 3, 8]), -2, 8),
+            }),
+        };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 200));
+        var line = Assert.Single(content.NativeGrids!).Value;
+        Assert.Equal(8 * FeetToMillimetres, line.Top, 6);
+        Assert.Equal(drawsLeader, line.Leader != null);
+
+        var pdf = new PdfDocument();
+        var page = pdf.AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawNativeDatums(page, content with { MinX = 0, MinY = 0 }, 200, 0, 0, document, null);
+        if (drawsLeader)
+        {
+            Assert.Contains("8.64 -8.64 m 8.64 25.92 l S", page.Content);
+            Assert.Contains("8.64 25.92 m 12.96 30.24 l S", page.Content);
+            Assert.Contains("12.96 30.24 m 12.96 34.56 l S", page.Content);
+        }
+        else
+            Assert.Contains("8.64 -8.64 m 8.64 34.56 l S", page.Content);
+    }
+
+    [Theory]
     [InlineData(4, false, 20, 0)]
     [InlineData(4, true, 20, 9.19921875)]
     [InlineData(8, true, 8, 8)]

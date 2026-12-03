@@ -157,7 +157,8 @@ public static partial class ElevationPrinter
 
     internal sealed record NativeLevelLine(double Left, double HeadX, double HeadY, double LineEnd, double Radius,
         (double X, double Y)? Elbow, int SymbolId = 0, int LineCategory = 0);
-    internal sealed record NativeGridLine(double Bottom, double Top, double Radius);
+    internal sealed record NativeGridLine(double Bottom, double Top, double Radius, NativeGridLeader? Leader = null);
+    internal sealed record NativeGridLeader(double EndY, (double X, double Y) Elbow, double HeadX);
 
     /// <summary>Projects the model geometry on the vertical plane of a direction. Null when the model has no face.</summary>
     /// <summary>The categories a stair section draws: the stairs, their railings and supports. Treads and
@@ -2410,8 +2411,27 @@ public static partial class ElevationPrinter
                     // The default grid envelope includes the head above the end of the line.
                     top -= 2 * radius * (viewportScale ?? viewScale);
                 }
-                if (double.IsFinite(bottom) && double.IsFinite(top) && top > bottom)
-                    nativeGrids.TryAdd(x, new NativeGridLine(bottom, top, radius));
+                if (!double.IsFinite(bottom) || !double.IsFinite(top) || top <= bottom) continue;
+                NativeGridLeader? gridLeader = null;
+                if (overviewDatumCrop.HasValue
+                    && extent is { Overrides: 0, FreeEndLeader: null,
+                        BubbleLeader: { End.Length: 3, Elbow.Length: 3, Anchor.Length: 3 } leader }
+                    && Math.Abs(Project(leader.End, D) - viewPlaneDepth) <= 1
+                    && Math.Abs(Project(leader.Elbow, D) - viewPlaneDepth) <= 1
+                    && Math.Abs(Project(leader.Anchor, D) - viewPlaneDepth) <= 1)
+                {
+                    double endY = Project(leader.End, V);
+                    var elbow = (X: Project(leader.Elbow, H), Y: Project(leader.Elbow, V));
+                    double headX = Project(leader.Anchor, H), headY = Project(leader.Anchor, V);
+                    if (endY > bottom && elbow.Y > endY && headY > elbow.Y
+                        && Math.Abs(Project(leader.End, H) - x) <= 1
+                        && Math.Abs(elbow.X - headX) <= 1 && Math.Abs(headY - top) <= 1)
+                    {
+                        top = headY;
+                        gridLeader = new NativeGridLeader(endY, elbow, headX);
+                    }
+                }
+                nativeGrids.TryAdd(x, new NativeGridLine(bottom, top, radius, gridLeader));
             }
         }
         grids = grids.OrderBy(grid => grid.X).ToList();
@@ -5536,9 +5556,18 @@ public static partial class ElevationPrinter
                 if (!grids.TryGetValue(x, out var g)) continue;
                 if (crop is { } c && (x < c.X0 || x > c.X1 || g.Top < c.Y0 || g.Bottom > c.Y1)) continue;
                 double pageX = ToX(x), top = ToY(g.Top), center = top + g.Radius;
-                DrawDatumDashes(page, pageX, ToY(g.Bottom), pageX, top, pattern);
-                page.DrawPolyline(DatumCircle(pageX, center, g.Radius, 25), 0.1, true);
-                page.DrawText(name, pageX, center - 2.17, 18 * 25.4 / 72, PdfTextAlignment.Center);
+                double stemEnd = g.Leader is { } leader ? ToY(leader.EndY) : top;
+                DrawDatumDashes(page, pageX, ToY(g.Bottom), pageX, stemEnd, pattern);
+                double headX = pageX;
+                if (g.Leader is { } bend)
+                {
+                    headX = ToX(bend.HeadX);
+                    double elbowX = ToX(bend.Elbow.X), elbowY = ToY(bend.Elbow.Y);
+                    page.DrawLine(pageX, stemEnd, elbowX, elbowY, 0.1);
+                    page.DrawLine(elbowX, elbowY, headX, top, 0.1);
+                }
+                page.DrawPolyline(DatumCircle(headX, center, g.Radius, 25), 0.1, true);
+                page.DrawText(name, headX, center - 2.17, 18 * 25.4 / 72, PdfTextAlignment.Center);
             }
         }
 
