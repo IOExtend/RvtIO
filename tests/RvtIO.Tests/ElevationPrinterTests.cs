@@ -316,6 +316,61 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_Floors, true, 2, false)]
+    [InlineData(BuiltInCategory.OST_EdgeSlab, true, 2, false)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, true, 2, false)]
+    [InlineData(BuiltInCategory.OST_Floors, false, 2, false)]
+    [InlineData(BuiltInCategory.OST_EdgeSlab, false, 2, false)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, false, 2, false)]
+    [InlineData(BuiltInCategory.OST_Floors, true, 1, true)]
+    [InlineData(BuiltInCategory.OST_Floors, true, 3, true)]
+    public void Collect_CroppedDetailPrintsTheMaterialOfAClosedConcreteCut(
+        BuiltInCategory category, bool closed, int detailLevel, bool engineering)
+    {
+        const int material = 102, pattern = 103;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        if (engineering) Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 3, 3, true);
+        view.ViewCrop = crop;
+        var type = new Element { Id = 105 };
+        if (category == BuiltInCategory.OST_Floors)
+            type.SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(1), 1, -1, material, -1, 0, 1)];
+        var host = new Element
+        {
+            Id = 901, TypeId = type.Id, CategoryId = (int)category,
+            Geometry = ZoneBox(-1, 0, -2, 2), BoundingBox = [8, -2, -1, 12, 2, 0],
+        };
+        foreach (var face in host.Geometry.Faces)
+        {
+            if (category == BuiltInCategory.OST_StructuralFraming) face.NestedRenderStyleId = material;
+            else face.RenderStyleId = material;
+        }
+        if (!closed) host.Geometry.Faces.RemoveAt(2);
+        var document = Document(view, host, type);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (engineering) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Test", [new(0, 0, 0, 0, 0.01, [0.01, 0.02], Target: 0)]) };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
+            { [material] = (pattern, -1, null) };
+        document.RawData.MaterialCutPatternColors = new Dictionary<int, int> { [material] = 0x0000ff };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
+            cropWindow: SheetComposer.CropContentRect(crop), viewportScale: 10)!;
+        if (!closed || detailLevel == 1)
+        {
+            Assert.Empty(content.LayerHatches ?? []);
+            return;
+        }
+
+        var hatch = Assert.Single(content.LayerHatches!);
+        Assert.Equal(4, hatch.Polygon.Count);
+        Assert.Equal(engineering ? new PdfColor(1, 2d / 3, 2d / 3) : new PdfColor(1, 0, 0), hatch.Color);
+        Assert.Same(document.RawData.FillPatterns[pattern].Grids, hatch.Grids);
+    }
+
+    [Theory]
     [InlineData(true, 10, true, false, false)]
     [InlineData(true, 10, true, true, false)]
     [InlineData(false, 10, false, false, false)]

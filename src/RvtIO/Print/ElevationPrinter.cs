@@ -1495,6 +1495,33 @@ public static partial class ElevationPrinter
                         DetailAnnotations.AddMaterialCutHatch(layerHatches, document, stairMaterial, ring, H, V, stairViewOrigin);
                 }
             }
+            if (paintDetailCuts && viewDetail is 2 or 3 && layerHatches != null && rawChords.Count > firstChord
+                && planeView?.ViewOrigin is { Length: 3 } detailCutOrigin
+                && categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab
+                    or (int)BuiltInCategory.OST_StructuralFraming)
+            {
+                // A slab's layer supplies its cut material. Swept edges and beams carry it on their faces.
+                int? materialId = categoryId == (int)BuiltInCategory.OST_Floors
+                    ? document.GetElement(element.TypeId)?.SerializedHostTypeLayers is [{ RawMaterialId: > 0 } layer]
+                        ? layer.RawMaterialId : null
+                    : geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId;
+                if (materialId is > 0 and int id
+                    && geometry.Faces.All(face => (face.RenderStyleId ?? face.NestedRenderStyleId) == id)
+                    && DetailAnnotations.CutGrids(document, id) is { } detailGrids
+                    && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V) is { } detailRings)
+                {
+                    int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id) ?? 0;
+                    if (rgb is < 0 or > 0xffffff) rgb = 0;
+                    PdfColor? color = engineeringHiddenLine && categoryId == (int)BuiltInCategory.OST_Floors
+                        ? EngineeringHalftone(rgb)
+                        : rgb != 0 ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d) : null;
+                    foreach (var ring in detailRings)
+                        layerHatches.Add(new(ring, detailGrids, Project(detailCutOrigin, H), Project(detailCutOrigin, V),
+                            PenWidth: 0.18, Color: color));
+                    if (categoryId != (int)BuiltInCategory.OST_Floors)
+                        terrainSectionMasks.AddRange(detailRings);
+                }
+            }
             if (roofCutRings != null && layerBoundaries != null && roofSectionCrop is { } roofCrop && roofStack != null)
             {
                 int prior = layerBoundaries.Count;
@@ -4960,7 +4987,7 @@ public static partial class ElevationPrinter
             }
         if (content.LayerHatches is { } hatches)
         {
-            foreach (var group in hatches.GroupBy(p => (p.Grids, p.AnchorX, p.AnchorY, p.PenWidth)))
+            foreach (var group in hatches.GroupBy(p => (p.Grids, p.AnchorX, p.AnchorY, p.PenWidth, p.Color)))
             {
                 var polygons = group.Select(p => ClipToWindow(p.Polygon, clipX0, clipX1, clipY0, clipY1)
                     .Select(point => (ToX(point.X), ToY(point.Y))).ToList());
@@ -4973,10 +5000,11 @@ public static partial class ElevationPrinter
                     var rings = polygons.Where(p => p.Count >= 3).ToList();
                     foreach (var ring in rings)
                         if (PlanPrinter.SignedArea(ring) < 0) ring.Reverse();
-                    foreach (var tile in tiles) page.FillWithLinePattern(rings, tile);
+                    foreach (var tile in tiles) page.FillWithLinePattern(rings, tile with { Color = group.Key.Color });
                     foreach (var grid in grids.Where(g => g.Segments.Length == 0))
-                        page.FillWithParallelLines(rings, Math.Abs(grid.Offset) * FeetToMillimetres, grid.Angle,
-                            anchorX + grid.OriginX * FeetToMillimetres, anchorY + grid.OriginY * FeetToMillimetres, draftingPen);
+                        page.FillWithLinePattern(rings, new PdfLinePattern(Math.Abs(grid.Offset) * FeetToMillimetres,
+                            grid.Angle, anchorX + grid.OriginX * FeetToMillimetres,
+                            anchorY + grid.OriginY * FeetToMillimetres, draftingPen) { Color = group.Key.Color });
                     continue;
                 }
                 var strokes = FillHatch.Strokes(polygons, grids, anchorX, anchorY, continuousLines: true)
@@ -4985,7 +5013,10 @@ public static partial class ElevationPrinter
                     strokes = VisibleTerrainEdges(strokes, masks.Select(p => p.Select(point =>
                         (ToX(point.X), ToY(point.Y))).ToList()), [], 1e-9);
                 foreach (var stroke in strokes)
-                    page.DrawLine(stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, group.Key.PenWidth ?? 0.18);
+                    if (group.Key.Color is { } ink)
+                        page.DrawLine(stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, group.Key.PenWidth ?? 0.18, ink);
+                    else
+                        page.DrawLine(stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, group.Key.PenWidth ?? 0.18);
             }
         }
         HashSet<(long Ax, long Ay, long Bx, long By)>? doorProjections = content.KeepDoorDepths ? [] : null;

@@ -12,7 +12,8 @@ internal static class DetailAnnotations
 
     internal sealed record BreakLine(List<(double X, double Y)> Line, List<(double X, double Y)> Mask);
     internal sealed record LayerHatch(List<(double X, double Y)> Polygon,
-        IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double AnchorX, double AnchorY, double? PenWidth = null);
+        IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double AnchorX, double AnchorY, double? PenWidth = null,
+        PdfColor? Color = null);
     internal sealed record LayerBoundary((double X, double Y) Start, (double X, double Y) End, int CategoryId);
 
     internal static void AddClosedHostCutHatches(List<LayerHatch> output, RvtDocument document, Element host,
