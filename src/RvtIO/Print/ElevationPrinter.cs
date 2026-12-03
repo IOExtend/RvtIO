@@ -2225,6 +2225,11 @@ public static partial class ElevationPrinter
             double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
             elevationDatumBounds = (bounds.X0 - margin, bounds.Y0 - margin, bounds.X1 + margin, bounds.Y1 + margin);
         }
+        var overviewDatumCrop = overviewSection && opaqueSection && viewDetail == 3
+            && planeView is { ViewAnnotationCropActive: false, ViewCrop: { Active: true } overviewCrop }
+            && SheetComposer.ViewBasisMatches(planeView, overviewCrop)
+            ? SheetComposer.CropContentRect(overviewCrop) : ((double X0, double Y0, double X1, double Y1)?)null;
+        var modelLevelCrop = fineSection ? sectionCrop : overviewDatumCrop;
         foreach (var level in levels)
         {
             if (distinctLevels.Count > 0 && Math.Abs(distinctLevels[^1].Y - level.Y) < 1.0)
@@ -2258,7 +2263,7 @@ public static partial class ElevationPrinter
                 || document.RawData.DatumHeads?.GetValueOrDefault(level.Plane.TypeId) is not { } head
                 || CircleHeadRadius(document, head.SymbolId, "M_Level Head - Circle") is not double radius) continue;
             var extent = datumExtents?.Datums.GetValueOrDefault(level.Plane.Id);
-            if (extent == null && fineSection && sectionCrop is { } levelCrop
+            if (extent == null && modelLevelCrop is { } levelCrop
                 && planeView is { ViewAnnotationCropActive: false }
                 && head.LevelLineCategory != 0 && V[2] > 0.999999
                 && document.GetElement(level.Plane.TypeId) is { } levelType
@@ -2267,8 +2272,10 @@ public static partial class ElevationPrinter
                 && level.Plane.LevelPlane is { Envelope.Length: 4, Origin.Length: 3, XVector.Length: 3, YVector.Length: 3 } modelPlane)
             {
                 double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
+                double modelLeft = overviewDatumCrop.HasValue ? x0 : levelCrop.X0 - margin;
+                double modelRight = overviewDatumCrop.HasValue ? x1 : levelCrop.X1 + margin;
                 if (level.Y >= levelCrop.Y0 && level.Y <= levelCrop.Y1
-                    && ClipLevelToSection(modelPlane, planeOrigin, H, levelCrop.X0 - margin, levelCrop.X1 + margin,
+                    && ClipLevelToSection(modelPlane, planeOrigin, H, modelLeft, modelRight,
                         out double left, out double right))
                 {
                     nativeLevels.Add(level.Y, new NativeLevelLine(left, right, level.Y, right, radius,
@@ -2302,7 +2309,7 @@ public static partial class ElevationPrinter
                     : datumOrigin + extent.BubbleEnd * FeetToMillimetres;
                 if (!(headX > left)) continue;
                 var line = new NativeLevelLine(left, headX, level.Y, headX, radius, null, head.SymbolId,
-                    elevationDatumBounds != null ? head.LevelLineCategory : 0);
+                    elevationDatumBounds != null || overviewDatumCrop != null ? head.LevelLineCategory : 0);
                 if (extent.BubbleLeader is { } leader)
                 {
                     double endX = Project(leader.End, H);

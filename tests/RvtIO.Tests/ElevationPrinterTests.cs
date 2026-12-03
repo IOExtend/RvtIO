@@ -6488,11 +6488,14 @@ public class ElevationPrinterTests
             new() { OuterVertices = vertices, Normal = normal, PlaneSurface = true };
     }
 
-    [Fact]
-    public void Collect_CroppedSectionUsesModelLevelIntersectionsAndTypeStyle()
+    [Theory]
+    [InlineData(50)]
+    [InlineData(100)]
+    public void Collect_CroppedSectionUsesModelLevelIntersectionsAndTypeStyle(int scale)
     {
         var view = SectionView(900, [10, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
         view.ViewAnnotationCropActive = false;
         var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
         view.ViewCrop = crop;
@@ -6508,6 +6511,7 @@ public class ElevationPrinterTests
             Id = 110, FamilyName = "M_Level Head - Circle", BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0],
         };
         var document = Document(view, wall, level, behind, above, type, symbol);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
         {
             [100] = new(110, -1, LevelLineCategory: 200),
@@ -6523,18 +6527,19 @@ public class ElevationPrinterTests
         document.RawData.PenWidthTable = (new Dictionary<int, double[]>(), [0.2 / FeetToMillimetres]);
 
         var bounds = SheetComposer.CropContentRect(crop);
-        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
-            cropWindow: bounds, viewportScale: 50)!;
+        bool detail = scale == 50;
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: detail ? bounds : null, viewportScale: scale)!;
         Assert.Equal("Level 601", Assert.Single(content.Levels).Label);
         var line = Assert.Single(content.NativeLevels!).Value;
-        double left = (-5 - 50 * ElevationPrinter.ModelCropDatumMarginFeetOnPaper) * FeetToMillimetres;
+        double left = (detail ? -5 - scale * ElevationPrinter.ModelCropDatumMarginFeetOnPaper : -30) * FeetToMillimetres;
         Assert.Equal(left, line.Left, 6);
         Assert.Equal(4 * FeetToMillimetres, line.HeadX, 6);
         Assert.Equal(200, line.LineCategory);
 
         var pdf = new PdfDocument();
         var page = pdf.AddPage(PdfPageSize.A1.Landscape);
-        ElevationPrinter.DrawNativeDatums(page, content, 50, 10, 10, document, bounds);
+        ElevationPrinter.DrawNativeDatums(page, content, scale, 10, 10, document, bounds);
         Assert.Contains("1 J\n0.5669 w\n0 G\n1 0 0 RG", page.Content);
 
         static Element MakeLevel(int id, double elevation, double firstU)
