@@ -447,7 +447,7 @@ public static partial class ElevationPrinter
             ? new ElevationShadows.PlantingOutlines(H, V, D, viewPlaneDepth, shadows, terrainOcclusion, farClipDepth) : null;
         // Revit clips legacy topography slightly behind the model section plane.
         const double legacyTerrainCutInsetFeet = 0.074140625;
-        double[]? terrainSideCutOrigin = cut && drawGround && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
+        double[]? terrainCutOrigin = cut && drawGround && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
             ? [.. planeOrigin.Select((coordinate, i) => coordinate + D[i] * legacyTerrainCutInsetFeet * FeetToMillimetres)]
             : null;
         var terrainEdges = new List<CollectedEdge>();
@@ -698,7 +698,7 @@ public static partial class ElevationPrinter
                         && element.SerializedSiteBoundary is { } boundary
                         && document.GetElement(boundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad)
                         terrainOutlines!.AddPadBoundary(boundary.SurfaceId, siteGeometry.Faces);
-                    bool cutPadTerrainSide = terrainSideCutOrigin != null
+                    bool cutPadTerrainSide = terrainCutOrigin != null
                         && element.CategoryId == (int)BuiltInCategory.OST_Topography
                         && element.SerializedSiteBoundary is { } padBoundary
                         && document.GetElement(padBoundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad;
@@ -714,7 +714,7 @@ public static partial class ElevationPrinter
                         {
                             var profile = verticalTerrainSide ? terrainSideEdges : terrainEdges;
                             double cutDepth = verticalTerrainSide ? viewPlaneDepth + legacyTerrainCutInsetFeet * FeetToMillimetres : 0;
-                            foreach (var (a, b) in CutChords(world, verticalTerrainSide ? terrainSideCutOrigin! : planeOrigin, D))
+                            foreach (var (a, b) in CutChords(world, terrainCutOrigin ?? planeOrigin, D))
                                 profile.Add(new CollectedEdge(Project(a, H, 1), Project(a, V, 1),
                                     Project(b, H, 1), Project(b, V, 1),
                                     cutDepth, cutDepth, -1, -1, 0, 0, 0, 0, true, (int)BuiltInCategory.OST_Topography));

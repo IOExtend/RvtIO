@@ -2155,6 +2155,34 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData("section", 50, 0.925859375)]
+    [InlineData("section", 100, 0.925859375)]
+    [InlineData("east", 100, 1)]
+    public void Collect_UsesTheLegacyTerrainPlaneForTheSectionGrade(
+        string direction, int scale, double height)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -4, 5, 5, true);
+        var terrain = QuadWall(901, [[9, 1, 0], [11, 1, 2], [11, 4, 2], [9, 4, 0]], [-1, 0, 1],
+            (int)BuiltInCategory.OST_Topography);
+        var wall = QuadWall(902, [[8, -5, 0], [8, -4, 0], [8, -4, 3], [8, -5, 3]], [1, 0, 0]);
+        var document = Document(view, terrain, wall);
+        document.RawData.SiteCutGraphics = (-3, 100);
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [100] = (101, 102, null) };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.005, [0.004, 0.001]);
+        document.RawData.FillPatterns =
+            new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)> { [101] = ("Earth", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, direction, planeView: view));
+        var grade = Assert.Single(content.Edges, edge => edge.CategoryId == terrain.CategoryId && edge.IsCut);
+        Assert.InRange(Math.Abs(grade.Y1 - height * FeetToMillimetres), 0, 1e-6);
+        Assert.Equal(grade.Y1, grade.Y2, 6);
+        Assert.Equal(grade, Assert.Single(content.GroundHatch!.Profile));
+    }
+
+    [Theory]
     [InlineData("section", 50, true, false, true)]
     [InlineData("section", 100, true, false, true)]
     [InlineData("section", 50, true, true, true)]

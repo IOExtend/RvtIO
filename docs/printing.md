@@ -551,7 +551,8 @@ Plants, topography and
 site surfaces print as light shapes behind the building, the faded
 context the reference export shows around an elevation (their faces of a few square metres, so the ground mesh does
 not bury the building). Overview sections and regular fine sections with a usable model crop intersect the upper
-terrain faces with the saved cutting plane and print the visible grade line. Projected model faces and the
+terrain faces and print the visible grade line. Upright sections cut legacy topography 0.074140625 ft
+behind the saved model section plane. Projected model faces and the
 footprints of solid building pads hide the grade they cover. At 1:100 and coarser, elevations print the
 terrain profile at the stored view plane. The foreground portions of elements that reach the view plane
 can hide this profile. Elements wholly outside the view leave the grade and hatch visible.
@@ -635,12 +636,11 @@ by its source cut. The narrower edge keeps its own pen outside that span.
 Sections at 1:50 or larger with a usable model crop use the same cut patterns through the regular section
 projection path, including cropped stair sections. The site context in fine sections uses placed elements
 and is clipped at the same section plane.
-Cropped construction sections also cut and hatch the site through their saved section plane.
+Cropped construction sections also cut and hatch the site.
 The printed grade stays inside the model crop. The hatch uses the site material and clips around cut foundations.
 Its stroke width comes from the Topography Surface cut pen at the printed view scale.
-Upright sections also draw the vertical cut faces of legacy topography linked to a building pad.
-Revit clips these terrain faces 0.074140625 ft behind the saved section plane. The terrain cut pen inks
-their visible spans at the view scale. Nearer model cuts cover coincident spans of the terrain side.
+Upright sections use the same terrain plane to cut the vertical faces of legacy topography linked to a building pad.
+The terrain cut pen inks their visible spans at the view scale. Nearer model cuts cover coincident spans of the terrain side.
 In opaque hidden-line construction sections, closed wall, floor, foundation, pad and layered roof cut
 profiles use a white base. The base covers projected surfaces and clips the spans of model edges behind the cut.
 Material patterns and cut edges print above it. Faces with decoded openings preserve the projection through
