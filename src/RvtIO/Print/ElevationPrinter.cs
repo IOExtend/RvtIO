@@ -149,7 +149,8 @@ public static partial class ElevationPrinter
         bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null,
         bool ShadedElectricalView = false,
         IReadOnlyDictionary<List<(double X, double Y)>, PdfColor>? SolidSurfaces = null,
-        IReadOnlyList<(PdfColor Color, List<List<(double X, double Y)>> Rings)>? SolidCuts = null);
+        IReadOnlyList<(PdfColor Color, List<List<(double X, double Y)>> Rings)>? SolidCuts = null,
+        bool WhiteSiteSilhouettes = false);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -442,8 +443,11 @@ public static partial class ElevationPrinter
         var sectionedLayerChords = new HashSet<int>();
         bool hasSiteProjection = !stairsOnly && planeOrigin.Length == 3;
         bool projectSiteMeshes = hasSiteProjection && (!cut || drawTerrainCut);
+        bool projectFineSectionEntourage = opaqueFineSection && !detailPath;
+        bool projectEntourage = projectSiteMeshes || projectFineSectionEntourage;
+        bool projectSiteFamilies = projectSiteMeshes || hasSiteProjection && paintDetailCuts;
         List<List<(double X, double Y)>>? siteSilhouettes =
-            projectSiteMeshes || hasSiteProjection && paintDetailCuts ? [] : null;
+            projectEntourage || projectSiteFamilies ? [] : null;
         bool clipSiteContext = cut && !projectSiteMeshes;
         var siteObjects = new List<(List<CollectedEdge> Edges, double Near, bool WireMesh)>();
         var sectionBillboards = new List<List<(double X, double Y)>>();
@@ -590,11 +594,12 @@ public static partial class ElevationPrinter
             if (farClipDepth is double bound && element.Geometry is { } body && StandsBeyond(body, D, bound)) continue;
             bool siteCategory = element.CategoryId is (int)BuiltInCategory.OST_Planting
                 or (int)BuiltInCategory.OST_Topography or (int)BuiltInCategory.OST_Site or (int)BuiltInCategory.OST_Entourage;
-            bool outlineSiteObject = siteSilhouettes != null
+            bool outlineSiteObject = projectSiteFamilies
                 && element.CategoryId == (int)BuiltInCategory.OST_Site
                 && element.RootClassIs("FamilyInstance");
-            if (siteSilhouettes != null && (outlineSiteObject || projectSiteMeshes
-                && element.CategoryId is ((int)BuiltInCategory.OST_Planting or (int)BuiltInCategory.OST_Entourage)))
+            if (siteSilhouettes != null && (outlineSiteObject
+                || projectSiteMeshes && element.CategoryId == (int)BuiltInCategory.OST_Planting
+                || projectEntourage && element.CategoryId == (int)BuiltInCategory.OST_Entourage))
             {
                 if (PlacedSiteElement(element) && element.Geometry is { Faces.Count: > 0 } placedGeometry)
                 {
@@ -1819,7 +1824,8 @@ public static partial class ElevationPrinter
                 (minX, minY, maxX, maxY) = bounds;
             else
             {
-                if (towardViewer == null || siteSilhouettes is not { Count: > 0 }) return null;
+                if (towardViewer == null && !projectFineSectionEntourage
+                    || siteSilhouettes is not { Count: > 0 }) return null;
                 foreach (var (x, y) in siteSilhouettes.SelectMany(ring => ring))
                 {
                     minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
@@ -2756,7 +2762,8 @@ public static partial class ElevationPrinter
             EngineeringHiddenLine: engineeringHiddenLine, ZoneBoundaries: zoneBoundaries,
             ShadedElectricalView: shadedElectricalView,
             SolidSurfaces: solidSurfaces.Count > 0 ? solidSurfaces : null,
-            SolidCuts: solidCuts.Count > 0 ? solidCuts : null);
+            SolidCuts: solidCuts.Count > 0 ? solidCuts : null,
+            WhiteSiteSilhouettes: projectFineSectionEntourage);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -5219,7 +5226,7 @@ public static partial class ElevationPrinter
             var rings = background.Select(ring => ClipToWindow(ring, clipX0, clipX1, clipY0, clipY1))
                 .Where(ring => ring.Count >= 3).Select(ring =>
                     ring.Select(point => (ToX(point.X), ToY(point.Y))).ToList());
-            double fill = content.SkyGradient != null ? 1 : 0.9;
+            double fill = content.WhiteSiteSilhouettes || content.SkyGradient != null ? 1 : 0.9;
             page.FillPolygonUnion(rings, fill);
             if (content.PlantTones is { } shades)
                 foreach (var (gray, visible) in shades)

@@ -938,6 +938,8 @@ parts of the curves, including the rear parts of wind turbine hub rings.
 Materialless entourage display meshes made of two perpendicular upright planes print their joined
 silhouette. The printer recognizes the saved triangles, including an optional flat base. With saved
 cast lighting, their visible faces use the shadow tone where the light reaches the opposite side.
+In cropped opaque Fine sections, placed entourage meshes project behind the view plane with a white
+silhouette. The active far clip and nearer model faces bound their visible outlines.
 Their fills and shadows are clipped behind closer geometry, including foreground planting. Other
 materialless entourage meshes retain the edges of their visible triangles. At a section plane the
 printer trims the original edges without adding a cut edge across a triangle. Site edges with the

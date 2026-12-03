@@ -4606,15 +4606,18 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Collect_OutlinesOnlyCrossedEntourageBillboards(bool extraPlane)
+    [InlineData("south", 100, false)]
+    [InlineData("south", 100, true)]
+    [InlineData("section", 50, false)]
+    public void Collect_OutlinesOnlyCrossedEntourageBillboards(string direction, int scale, bool extraPlane)
     {
         var view = new Element
         {
             Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
             ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
         };
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0], -1, -1, 5, 4, true);
         var mesh = QuadWall(600, [[0, 2, 0], [2, 2, 0], [2, 2, 2]], [0, -1, 0],
             (int)BuiltInCategory.OST_Entourage);
         mesh.SerializedOwnElementClassId = 1794;
@@ -4638,7 +4641,13 @@ public class ElevationPrinterTests
                 OuterVertices = [[3, 3, 0], [4, 3, 0], [3, 3, 1]], Normal = [0, -1, 0], PolygonMesh = true,
             });
 
-        var edges = ElevationPrinter.Collect(Document(view, mesh), "south", planeView: view)!.SiteOutlines!;
+        var document = Document(view, mesh);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var content = ElevationPrinter.Collect(document, direction, planeView: view);
+        Assert.NotNull(content);
+        Assert.Equal(direction == "section", content.WhiteSiteSilhouettes);
+        var edges = content.SiteOutlines;
+        Assert.NotNull(edges);
         double end = 2 * FeetToMillimetres;
         bool hasDiagonal = edges.Any(edge =>
             edge.X1 == 0 && edge.Y1 == 0 && edge.X2 == end && edge.Y2 == end
