@@ -702,6 +702,8 @@ a single closed ring. A fine section callout uses the same rule for closed floor
 covers the projected surfaces and edges behind that ring.
 Fine overview sections also use verified closed wall profiles as cut masks. A through opening
 that divides the cut into separate closed regions stays clear between those regions.
+When the saved view shows material patterns, the layer boundaries of those walls follow the decoded
+compound structure and stop at openings.
 Section cut pens, model edges and material patterns are handled independently of the surface colour.
 Fine sections with opaque hidden-line display and surface patterns enabled print supported drafting grids on the
 faces that name their material. In a cropped model section, each continuous line uses the saved spacing and

@@ -2475,11 +2475,13 @@ public class ElevationPrinterTests
     [InlineData(true, true, false, 2, 0, false)]
     [InlineData(false, true, false, 3, 0, false)]
     [InlineData(true, false, false, 3, 0, false)]
+    [InlineData(true, true, false, 3, 2, true, 100)]
+    [InlineData(false, true, false, 3, 0, false, 100)]
     public void Collect_WallLayerBoundariesStopAtCutOpenings(
-        bool closed, bool opaque, bool callout, int detailLevel, int capCount, bool drawLayers)
+        bool closed, bool opaque, bool callout, int detailLevel, int capCount, bool drawLayers, int scale = 20)
     {
         var view = SectionView(900, [10, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 6, true);
         if (callout) view.SectionViewerId = 905;
@@ -2515,6 +2517,7 @@ public class ElevationPrinterTests
         };
         var document = Document(view, wall, wallType);
         if (opaque) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (scale == 100) document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
         document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
         {
             [905] = (899, 0.02, null),

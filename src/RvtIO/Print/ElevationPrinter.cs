@@ -946,7 +946,7 @@ public static partial class ElevationPrinter
                 : null;
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
-            bool hasClosedCalloutWallCut = false;
+            bool hasClosedWallCut = false;
             if ((layeredRoofCut || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
                 or (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
                 && element.BoundingBox is { Length: 6 } bounds
@@ -962,7 +962,7 @@ public static partial class ElevationPrinter
                 {
                     modelSectionMasks.AddRange(wallCaps);
                     wallCutRings = wallCaps;
-                    hasClosedCalloutWallCut = opaqueFineSection && detailCallout;
+                    hasClosedWallCut = true;
                 }
                 var rings = layeredRoofCut ? [] : ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V).ToList();
                 if (rings.Count == 0 && (layeredRoofCut || paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls))
@@ -1044,7 +1044,7 @@ public static partial class ElevationPrinter
                 && geometry.Faces.All(face => face.PlaneSurface && face.OuterVertices is { Count: 4 }
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 });
             bool cutFaceOpenings = roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
-                || hostOpeningRings != null || hasClosedCalloutWallCut;
+                || hostOpeningRings != null || hasClosedWallCut;
             int firstChord = rawChords.Count;
             int firstFace = faces.Count;
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
@@ -1735,7 +1735,7 @@ public static partial class ElevationPrinter
                 if (overviewWallCut || !isDetail && opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Walls)
                     wallCutRings ??= ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V);
 
-                bool drawSectionWallLayers = regularFineSection && viewDetail == 3
+                bool drawSectionWallLayers = (regularFineSection && viewDetail == 3 || overviewWallCut)
                     && categoryId == (int)BuiltInCategory.OST_Walls && wallCutRings != null
                     && geometry.BrepSolids is [{ IsClosed: true } sectionWall]
                     && sectionWall.FaceIndices.Count == geometry.Faces.Count;
@@ -1753,11 +1753,11 @@ public static partial class ElevationPrinter
                 if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
-                        paintDetailCuts || hasClosedCalloutWallCut || drawSectionWallLayers || horizontalCutRings != null
+                        paintDetailCuts || hasClosedWallCut && detailCallout || drawSectionWallLayers || horizontalCutRings != null
                             ? layerBoundaries : null, wallCutRings ?? horizontalCutRings);
                 if (layerBoundaries?.Count > priorBoundaries)
                 {
-                    if (drawSectionWallLayers) jointRings!.TryAdd(element.Id, wallCutRings!);
+                    if (drawSectionWallLayers && joinSectionCores) jointRings!.TryAdd(element.Id, wallCutRings!);
                     for (int i = firstChord; i < rawChords.Count; i++) sectionedLayerChords.Add(i);
                 }
             }
