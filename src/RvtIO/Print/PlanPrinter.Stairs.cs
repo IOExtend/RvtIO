@@ -11,8 +11,10 @@ public static partial class PlanPrinter
     private const int LegacyStairCategory = (int)BuiltInCategory.OST_Stairs;
     private const int LegacyStairAboveCategory = (int)BuiltInCategory.OST_StairsOutlinesAboveCut;
     private const int LegacyStairUpCategory = (int)BuiltInCategory.OST_StairsUpArrows;
+    private const int LegacySupportCategory = (int)BuiltInCategory.OST_StairsSupports;
+    private const int LegacySupportAboveCategory = (int)BuiltInCategory.OST_StairsSupportsAboveCut;
 
-    internal readonly record struct LegacyStairStroke(Point From, Point To, int CategoryId);
+    internal readonly record struct LegacyStairStroke(Point From, Point To, int CategoryId, bool BreakSymbol = false);
     internal readonly record struct LegacyStairLabel(Point Anchor, string Text);
 
     private static List<LegacyStairStroke>? CollectLegacyStairs(RvtDocument document, int levelId,
@@ -32,7 +34,7 @@ public static partial class PlanPrinter
                 foreach (var line in plan.Symbol.Risers.Concat(plan.Symbol.Boundaries))
                     (lines ??= []).Add(LegacyStroke((line.X1, line.Y1), (line.X2, line.Y2), LegacyStairCategory));
             else if (plan.Root.BaseLevelId == levelId && cutHeight is double cut
-                && LegacyStairAscent(document, plan, cut, out var label) is { } ascent)
+                && LegacyStairAscent(document, stair, plan, cut, out var label) is { } ascent)
             {
                 (lines ??= []).AddRange(ascent);
                 if (label is { } up) (labels ??= []).Add(up);
@@ -41,8 +43,8 @@ public static partial class PlanPrinter
         return lines;
     }
 
-    private static List<LegacyStairStroke>? LegacyStairAscent(RvtDocument document, RevitFileInfo.LegacyStairPlan plan, double cut,
-        out LegacyStairLabel? label)
+    private static List<LegacyStairStroke>? LegacyStairAscent(RvtDocument document, Element stair,
+        RevitFileInfo.LegacyStairPlan plan, double cut, out LegacyStairLabel? label)
     {
         label = null;
         var (risers, boundaries) = (plan.Symbol.Risers, plan.Symbol.Boundaries);
@@ -70,19 +72,38 @@ public static partial class PlanPrinter
         // The legacy cut line runs 1.25 model feet in each direction from the selected riser.
         const double halfSkew = 1.25;
         if (course * pitch <= halfSkew || (last - course) * pitch <= halfSkew) return null;
-        var atCut = risers[(int)course];
-        Point a = (atCut.X1 - forward.X * halfSkew, atCut.Y1 - forward.Y * halfSkew);
-        Point b = (atCut.X2 + forward.X * halfSkew, atCut.Y2 + forward.Y * halfSkew);
         var sideA = Array.FindIndex(boundaries, line => Spans(line, a0, Start(risers[last])));
         var sideB = Array.FindIndex(boundaries, line => Spans(line, b0, End(risers[last])));
         if (sideA < 0 || sideB < 0 || sideA == sideB) return null;
 
+        var stairType = document.GetElement(stair.TypeId);
+        bool breakSymbol = stairType?.LookupParameter(BuiltInParameter.STAIRS_ATTR_BREAK_SYM_IN_CUTLINE)?.Value is 1;
+        double thickness = stairType?.LookupParameter(BuiltInParameter.STAIRS_ATTR_LEFT_SIDE_STRINGER)?.Value is 1
+            && stairType.LookupParameter(BuiltInParameter.STAIRS_ATTR_RIGHT_SIDE_STRINGER)?.Value is 1
+            && stairType.LookupParameter(BuiltInParameter.STAIRS_ATTR_STRINGER_OFFSET)?.Value is 0d
+            && stairType.LookupParameter(BuiltInParameter.STAIRS_ATTR_STRINGER_THICKNESS)?.Value is double saved
+            && double.IsFinite(saved) && saved > 0 ? saved : 0;
+        double width = Math.Sqrt((b0.X - a0.X) * (b0.X - a0.X) + (b0.Y - a0.Y) * (b0.Y - a0.Y));
+        if (!(width > 0 && double.IsFinite(width))) return null;
+        Point across = ((b0.X - a0.X) / width, (b0.Y - a0.Y) / width);
+        // The full skew spans the outside of the stringers, then the cut mark meets their inner edges.
+        double skew = halfSkew * width / (width + 2 * thickness);
+        var atCut = risers[(int)course];
+        Point a = (atCut.X1 - forward.X * skew, atCut.Y1 - forward.Y * skew);
+        Point b = (atCut.X2 + forward.X * skew, atCut.Y2 + forward.Y * skew);
+
         double direction = Math.Sign(Side(a0));
-        var strokes = new List<LegacyStairStroke> { LegacyStroke(a, b, LegacyStairCategory) };
+        var strokes = new List<LegacyStairStroke> { LegacyStroke(a, b, LegacyStairCategory) with { BreakSymbol = breakSymbol } };
         for (int i = 0; i < risers.Length; i++)
             Add(risers[i], i <= last);
-        for (int i = 0; i < boundaries.Length; i++)
-            Add(boundaries[i], i == sideA || i == sideB);
+        if (thickness > 0 && ParallelSides() is { } sides)
+        {
+            AddSupport(sides.Left, -thickness, a);
+            AddSupport(sides.Right, thickness, b);
+        }
+        else
+            for (int i = 0; i < boundaries.Length; i++)
+                Add(boundaries[i], i == sideA || i == sideB);
         if (plan.Root.Up is { } up)
         {
             Point start = Mid(first);
@@ -110,6 +131,63 @@ public static partial class PlanPrinter
         static bool Spans(TfBlockDeserializer.StairPlanLine l, Point start, Point end) =>
             Same(Start(l), start) && Same(End(l), end) || Same(Start(l), end) && Same(End(l), start);
         double Side(Point point) => (b.X - a.X) * (point.Y - a.Y) - (b.Y - a.Y) * (point.X - a.X);
+
+        (TfBlockDeserializer.StairPlanLine[] Left, TfBlockDeserializer.StairPlanLine[] Right)? ParallelSides()
+        {
+            double Across(Point p) => (p.X - a0.X) * across.X + (p.Y - a0.Y) * across.Y;
+            var left = new List<TfBlockDeserializer.StairPlanLine>();
+            var right = new List<TfBlockDeserializer.StairPlanLine>();
+            foreach (var line in boundaries)
+            {
+                if (Math.Abs(Across(Start(line))) < 1e-7 && Math.Abs(Across(End(line))) < 1e-7) left.Add(line);
+                else if (Math.Abs(Across(Start(line)) - width) < 1e-7 && Math.Abs(Across(End(line)) - width) < 1e-7)
+                    right.Add(line);
+                else return null;
+            }
+            return Chain(left, a0) && Chain(right, b0)
+                && Same(End(left[^1]), Start(risers[^1])) && Same(End(right[^1]), End(risers[^1]))
+                ? (left.ToArray(), right.ToArray()) : null;
+
+            bool Chain(List<TfBlockDeserializer.StairPlanLine> side, Point start)
+            {
+                if (side.Count == 0) return false;
+                foreach (var line in side)
+                {
+                    if (!Same(Start(line), start)
+                        || (line.X2 - line.X1) * forward.X + (line.Y2 - line.Y1) * forward.Y <= 0) return false;
+                    start = End(line);
+                }
+                return true;
+            }
+        }
+
+        void AddSupport(TfBlockDeserializer.StairPlanLine[] side, double offset, Point innerCut)
+        {
+            Point Shift(Point p) => (p.X + across.X * offset, p.Y + across.Y * offset);
+            Point outerCut = (innerCut.X + across.X * offset + forward.X * Math.CopySign(halfSkew - skew, offset),
+                innerCut.Y + across.Y * offset + forward.Y * Math.CopySign(halfSkew - skew, offset));
+            for (int i = 0; i < side.Length; i++)
+            {
+                Point start = Start(side[i]), end = End(side[i]);
+                Point outerStart = Shift(start), outerEnd = Shift(end);
+                if (i == 0)
+                {
+                    strokes.Add(LegacyStroke(start, innerCut, LegacySupportCategory));
+                    strokes.Add(LegacyStroke(outerStart, outerCut, LegacySupportCategory));
+                    strokes.Add(LegacyStroke(innerCut, end, LegacySupportAboveCategory));
+                    strokes.Add(LegacyStroke(outerCut, outerEnd, LegacySupportAboveCategory));
+                    strokes.Add(LegacyStroke(start, outerStart, LegacySupportCategory));
+                    strokes.Add(LegacyStroke(innerCut, outerCut, LegacySupportCategory));
+                }
+                else
+                {
+                    strokes.Add(LegacyStroke(start, end, LegacySupportAboveCategory));
+                    strokes.Add(LegacyStroke(outerStart, outerEnd, LegacySupportAboveCategory));
+                }
+                if (i == side.Length - 1)
+                    strokes.Add(LegacyStroke(end, outerEnd, LegacySupportAboveCategory));
+            }
+        }
 
         (Point Tail, Point Tip)? ArrowPath(TfBlockDeserializer.LegacyStairAnnotation up)
         {
@@ -198,11 +276,31 @@ public static partial class PlanPrinter
         (to.X * FeetToMillimetres, to.Y * FeetToMillimetres), category);
 
     private static IEnumerable<ElevationPrinter.CollectedEdge> ClipLegacyStairLines(
-        List<LegacyStairStroke> lines, IEnumerable<List<Point>> walls)
+        List<LegacyStairStroke> lines, IEnumerable<List<Point>> walls, double scale)
     {
-        var edges = lines.Select(line => new ElevationPrinter.CollectedEdge(line.From.X, line.From.Y,
+        var edges = lines.SelectMany(line => StairBreakStrokes(line, scale)).Select(line =>
+            new ElevationPrinter.CollectedEdge(line.From.X, line.From.Y,
             line.To.X, line.To.Y, 0, 0, -1, -1, 0, 0, 0, 0, CategoryId: line.CategoryId));
         return ElevationPrinter.VisibleTerrainEdges(edges, walls, []);
+    }
+
+    internal static IEnumerable<LegacyStairStroke> StairBreakStrokes(LegacyStairStroke line, double scale)
+    {
+        double dx = line.To.X - line.From.X, dy = line.To.Y - line.From.Y;
+        double length = Math.Sqrt(dx * dx + dy * dy);
+        double pointsToModel = scale * 25.4 / 72;
+        double halfSpan = 3.6 * pointsToModel, jog = 4.5 * pointsToModel;
+        if (!line.BreakSymbol || !(length > 2 * halfSpan && halfSpan > 0))
+        {
+            yield return line;
+            yield break;
+        }
+        double x = (line.From.X + line.To.X) / 2, y = (line.From.Y + line.To.Y) / 2;
+        double ux = dx / length, uy = dy / length;
+        Point[] points = [line.From, (x - halfSpan * ux, y - halfSpan * uy), (x - jog * uy, y + jog * ux),
+            (x + jog * uy, y - jog * ux), (x + halfSpan * ux, y + halfSpan * uy), line.To];
+        for (int i = 1; i < points.Length; i++)
+            yield return new(points[i - 1], points[i], line.CategoryId);
     }
 
     internal static void DrawStairPaths(PdfPage page, RvtDocument document, int viewId, int levelId,

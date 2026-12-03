@@ -175,7 +175,13 @@ flag and still supply validated riser and boundary curves.
 On the saved base level, a straight initial flight uses the first riser's saved elevation, the
 riser height and the view cut elevation to place the diagonal break. The lower plan draws the
 part below the break solid and applies the saved above-cut outline style to the remaining
-risers and boundaries. The view's category visibility applies to each group.
+risers and boundaries. The saved projection pens supply their weights and colors.
+The type enables the zigzag in the break mark, with the same paper dimensions at each scale.
+Paired closed side stringers with zero offset set the full span of the diagonal. Where the
+saved sides continue as two parallel chains, the printer draws the inner and outer edges from
+the saved thickness, using the support style below and above the cut. The view's category
+visibility applies to each group. The remaining differences include stringer turns, railing
+projections, and the riser clipping at the zigzag itself.
 The legacy stair's own flags control the arrow and text independently. An enabled rise label
 with its original placement prints at paper size over the first riser. A straight sketch run
 supplies the up arrow's axis and tread spacing. On the first flight the tip ends on the last

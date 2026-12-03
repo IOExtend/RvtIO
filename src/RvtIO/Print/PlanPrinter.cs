@@ -1512,14 +1512,14 @@ public static partial class PlanPrinter
         {
             var hidden = planViewId is int stairView
                 ? document?.RawData.ViewHiddenCategories?.GetValueOrDefault(stairView) : null;
-            foreach (var group in ClipLegacyStairLines(stairLines, cutProfiles.SelectMany(cut => cut.Rings))
+            foreach (var group in ClipLegacyStairLines(stairLines, cutProfiles.SelectMany(cut => cut.Rings), scale)
                 .GroupBy(line => line.CategoryId))
             {
                 if (hidden?.Contains(group.Key) == true) continue;
-                double[]? dashes = document != null && group.Key == LegacyStairAboveCategory
+                double[]? dashes = document != null && group.Key is LegacyStairAboveCategory or LegacySupportAboveCategory
                     && LinePatterns.TryGetDashes(document, group.Key, out var pattern) ? pattern : null;
                 DrawContextLines(group.Select(line => (line.X1, line.Y1, line.X2, line.Y2)).ToList(),
-                    group.Key, 0.35, dashes);
+                    group.Key, 0.35, dashes, useSavedStyle: true);
             }
         }
 
@@ -1802,7 +1802,7 @@ public static partial class PlanPrinter
                 double width = page.MeasureText(text, size);
                 page.DrawRectangle(x - width / 2, y - 0.225 * size, width, 1.125 * size, 0, 1);
                 page.DrawStyledText(text, x, y, size, PdfTextAlignment.Center, 0, useBold: false,
-                    ContextInk(LegacyStairUpCategory, false));
+                    ContextInk(LegacyStairUpCategory, false, useSavedStyle: true));
             }
         }
 
@@ -1810,11 +1810,11 @@ public static partial class PlanPrinter
             DrawSectionMarks(canvas, content, scale, originX, originY, sectionMarks, frame, document, planViewId);
 
         void DrawContextLines(List<(double X1, double Y1, double X2, double Y2)>? lines, int category,
-            double defaultGray, double[]? dashes = null)
+            double defaultGray, double[]? dashes = null, bool useSavedStyle = false)
         {
             if (lines is not { Count: > 0 }) return;
-            var ink = ContextInk(category, false);
-            double pen = engineeringHiddenLine && document != null
+            var ink = ContextInk(category, false, useSavedStyle);
+            double pen = (engineeringHiddenLine || useSavedStyle) && document != null
                 && PenWidths.TryGetWidth(document, category, false, scaleDenominator, out double width) ? width : furnitureLine;
             foreach (var (ax, ay, bx, by) in lines)
             {
@@ -1830,12 +1830,13 @@ public static partial class PlanPrinter
             }
         }
 
-        PdfColor? ContextInk(int category, bool cut)
+        PdfColor? ContextInk(int category, bool cut, bool useSavedStyle = false)
         {
-            if (!engineeringHiddenLine || document == null) return null;
-            if (!PenWidths.TryGetStyle(document, category, cut, out _, out int rgb) && cut)
-                PenWidths.TryGetStyle(document, category, false, out _, out rgb);
-            return ElevationPrinter.EngineeringHalftone(rgb);
+            if (document == null || !engineeringHiddenLine && !useSavedStyle) return null;
+            bool hasStyle = PenWidths.TryGetStyle(document, category, cut, out _, out int rgb)
+                || cut && PenWidths.TryGetStyle(document, category, false, out _, out rgb);
+            if (engineeringHiddenLine) return ElevationPrinter.EngineeringHalftone(rgb);
+            return hasStyle ? new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d) : null;
         }
     }
 

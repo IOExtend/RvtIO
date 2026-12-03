@@ -133,7 +133,9 @@ public class LegacyStairPlanTests
             UnshadedHiddenLineViews = new HashSet<int> { viewId },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([cut, 12, 0], [levelId, levelId, levelId]) },
             ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = hiddenCategories },
-            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [2] = (above, -1, 1, 1, 0, 3) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [2] = (above, -1, 1, 1, 0xff0000, 3) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.5 / 304.8] }, []),
             LinePatterns = new Dictionary<int, (string, List<(double, int)>)> { [3] = ("Dash", [(6d / 864, 0), (4d / 864, 1)]) },
             LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
             {
@@ -162,6 +164,7 @@ public class LegacyStairPlanTests
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
             drawFallbackDimensions: false);
         Assert.Equal(!hideAbove, System.Text.RegularExpressions.Regex.IsMatch(page.Content, @"\[[\d. ]+\] [\d.]+ d\n"));
+        Assert.Equal(!hideAbove, page.Content.Contains("1.4173 w\n0 G\n0 0 1 RG\n", StringComparison.Ordinal));
         Assert.Contains("(RISE) Tj", page.Content);
         if (hideArrow) hiddenCategories.Remove(up);
         else hiddenCategories.Add(up);
@@ -172,6 +175,69 @@ public class LegacyStairPlanTests
         int delta = toggled.Content.Split(" l S\n", StringSplitOptions.None).Length
             - page.Content.Split(" l S\n", StringSplitOptions.None).Length;
         Assert.Equal(hideArrow ? arrows.Length : -arrows.Length, delta);
+    }
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(100)]
+    public void StairBreakSymbolHasConstantPaperDimensions(double scale)
+    {
+        var cut = new PlanPrinter.LegacyStairStroke((0, 0), (1600, 0), (int)BuiltInCategory.OST_Stairs, true);
+
+        var strokes = PlanPrinter.StairBreakStrokes(cut, scale).ToArray();
+
+        Assert.Equal(5, strokes.Length);
+        Assert.Equal(cut.From, strokes[0].From);
+        Assert.Equal(cut.To, strokes[^1].To);
+        double points = 72 / 25.4 / scale;
+        Assert.Equal(3.6, (800 - strokes[0].To.X) * points, 7);
+        Assert.Equal(4.5, strokes[2].From.Y * points, 7);
+        Assert.Equal(-4.5, strokes[2].To.Y * points, 7);
+        Assert.Single(PlanPrinter.StairBreakStrokes(cut with { BreakSymbol = false }, scale));
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public void LowerPlanUsesTheClosedSideStringerWidthAndSavedBreakSetting(int rightSide, bool drawsStringers)
+    {
+        const int levelId = 10, stairId = 42, viewId = 30, typeId = 44;
+        var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0d));
+        var stair = new Element { Id = stairId, TypeId = typeId, CategoryId = (int)BuiltInCategory.OST_Stairs };
+        var type = new Element { Id = typeId };
+        Set(BuiltInParameter.STAIRS_ATTR_LEFT_SIDE_STRINGER, StorageType.Integer, 1);
+        Set(BuiltInParameter.STAIRS_ATTR_RIGHT_SIDE_STRINGER, StorageType.Integer, rightSide);
+        Set(BuiltInParameter.STAIRS_ATTR_STRINGER_OFFSET, StorageType.Double, 0d);
+        Set(BuiltInParameter.STAIRS_ATTR_STRINGER_THICKNESS, StorageType.Double, 0.25);
+        Set(BuiltInParameter.STAIRS_ATTR_BREAK_SYM_IN_CUTLINE, StorageType.Integer, 1);
+        var risers = Enumerable.Range(0, 11).Select(y => new TfBlockDeserializer.StairPlanLine(0, y, 4, y, 0))
+            .Append(new(0, 16, 4, 16, 0)).ToArray();
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [level, new Element { Id = viewId }, stair, type],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 12, 0], [levelId, levelId, levelId]) },
+            LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
+            {
+                [stairId] = new(new(levelId, 11, 43, 0.5), new(stairId, risers,
+                    [new(0, 0, 0, 10, 0), new(0, 10, 0, 16, 0), new(4, 0, 4, 10, 0), new(4, 10, 4, 16, 0)], 1.5)),
+            },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var strokes = Assert.IsType<List<PlanPrinter.LegacyStairStroke>>(content.LegacyStairLines);
+        var cut = Assert.Single(strokes, line => line.BreakSymbol);
+        double skew = drawsStringers ? 1.25 * 4 / 4.5 : 1.25;
+        Assert.Equal((6 - skew) * 304.8, cut.From.Y, 7);
+        Assert.Equal((6 + skew) * 304.8, cut.To.Y, 7);
+        Assert.Equal(drawsStringers, strokes.Any(line => line.CategoryId == (int)BuiltInCategory.OST_StairsSupports
+            && Math.Abs(line.To.X + 0.25 * 304.8) < 1e-7 && Math.Abs(line.To.Y - 4.75 * 304.8) < 1e-7));
+        Assert.Equal(drawsStringers, strokes.Any(line => line.CategoryId == (int)BuiltInCategory.OST_StairsSupportsAboveCut
+            && line.From == (4.25 * 304.8, 10 * 304.8) && line.To == (4.25 * 304.8, 16 * 304.8)));
+
+        void Set(BuiltInParameter id, StorageType storage, object value) =>
+            type.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
     }
 
     [Theory]
