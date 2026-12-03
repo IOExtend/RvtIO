@@ -212,18 +212,24 @@ public partial class RvtFileReader
             && state.TitleBlockTexts.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Texts.Count: 0 }
             && state.TitleBlockLabels.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Labels.Count: 0 })
             .ToList();
+        var legendViews = info.Elements.Where(element => element.RootClassName == "DBViewLegend")
+            .Select(element => element.Id).ToHashSet();
+        var legendInstances = legendViews.Count == 0 ? [] : info.Elements.Where(element =>
+            element.OwnerViewId is int owner && legendViews.Contains(owner) && !element.IsDiscovered
+            && element.RootClassName == "FamilyInstance" && element.TypeId > 0).ToList();
         var calloutHeads = info.Elements.Where(element => element.CategoryId == (int)BuiltInCategory.OST_CalloutHeads
             && element.RootClassIs("FamilySymbol")).ToDictionary(element => element.Id);
         var datumSymbols = state.DatumHeads.Values.Where(head => head != null).Select(head => head!.SymbolId).ToHashSet();
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
             && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0
             && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0 && structuralSymbols.Count == 0
-            && calloutHeads.Count == 0 && datumSymbols.Count == 0)
+            && calloutHeads.Count == 0 && datumSymbols.Count == 0 && legendInstances.Count == 0)
             return;
 
         var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
             .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols)
-            .Union(structuralSymbols).Union(calloutHeads.Keys).Union(datumSymbols);
+            .Union(structuralSymbols).Union(calloutHeads.Keys).Union(datumSymbols)
+            .Union(legendInstances.Select(element => element.TypeId));
         var contentKeys = new Dictionary<int, string>();
         foreach (int symbol in annotationSymbols)
         {
@@ -233,7 +239,9 @@ public partial class RvtFileReader
                 && familyParams.StringFields.TryGetValue("1740:contentDoc", out string? key))
                 contentKeys.Add(symbol, key);
         }
-        var source = ReadTagFamilyGraphics(frames, new HashSet<string>(contentKeys.Values, StringComparer.Ordinal));
+        var legendKeys = legendInstances.Select(e => e.TypeId).Distinct().Where(contentKeys.ContainsKey)
+            .Select(type => contentKeys[type]).ToHashSet(StringComparer.Ordinal);
+        var source = ReadTagFamilyGraphics(frames, new HashSet<string>(contentKeys.Values, StringComparer.Ordinal), legendKeys);
         var datumHeadRadii = new Dictionary<int, double>();
         foreach (var symbol in info.Elements)
         {
@@ -374,6 +382,40 @@ public partial class RvtFileReader
             list.Add(new(computed.Transform, graphics.Lines, graphics.Arcs));
         }
         info.PlanOutlineAnnotations = outlines;
+
+        var legendSymbols = new Dictionary<int, List<RevitFileInfo.LegendSymbol>>();
+        foreach (var element in legendInstances)
+        {
+            int owner = element.OwnerViewId!.Value;
+            if (ViewPhaseVisibility.Hides(info, owner, element.Id)
+                || !contentKeys.TryGetValue(element.TypeId, out var key)
+                || source.GetValueOrDefault(key) is not { UnresolvedCurves: false } graphics
+                || state.ComputedFamilySymbols.GetValueOrDefault((uint)element.Id)
+                    is not { BlockCount: 1, Symbol: { Transform.Length: 12 } computed }
+                || computed.SymbolId != element.TypeId
+                || state.TitleBlockTexts.GetValueOrDefault((uint)element.TypeId) is not { BlockCount: 1, Texts.Count: 0 }
+                || state.TitleBlockLabels.GetValueOrDefault((uint)element.TypeId) is not { BlockCount: 1, Labels: { } labels })
+                continue;
+
+            var previews = new List<(TfBlockDeserializer.TitleBlockLabel Label, double FontPoints, string Sample)>();
+            foreach (var label in labels)
+                if ((label.Bx, label.By, label.Hx, label.Hy) == (1d, 0d, 0d, 1d)
+                    && graphics.Text.TryGetValue((label.Ox, label.Oy), out var text) && text.Sample.Length > 0
+                    && !text.Sample.Contains('\n'))
+                    previews.Add((label, text.FontPoints, text.Sample));
+            if (previews.Count != labels.Count || previews.Count + graphics.Lines.Count + graphics.Arcs.Count == 0)
+                continue;
+            IReadOnlyList<TfBlockDeserializer.TitleBlockLine> lines = graphics.Lines;
+            RevitFileInfo.LegendFill? fill = null;
+            if (graphics.HasFill)
+            {
+                if (ReadLegendFill(info, graphics) is not { } filled) continue;
+                (fill, lines) = filled;
+            }
+            if (!legendSymbols.TryGetValue(owner, out var list)) legendSymbols.Add(owner, list = []);
+            list.Add(new(element.Id, computed.Transform, lines, graphics.Arcs, previews, fill));
+        }
+        if (legendSymbols.Count > 0) info.LegendSymbols = legendSymbols;
     }
 
     private static RevitFileInfo.StructuralSectionTagStyle? ReadStructuralTagStyle(ParsingState state, int id,
@@ -404,11 +446,45 @@ public partial class RvtFileReader
 
     private sealed class TagFamilyGraphics
     {
-        internal Dictionary<(double X, double Y), (double FontPoints, bool Wrap)> Text { get; } = new();
+        internal Dictionary<(double X, double Y), (double FontPoints, bool Wrap, string Sample)> Text { get; } = new();
         internal List<TfBlockDeserializer.TitleBlockLine> Lines { get; } = new();
         internal List<TfBlockDeserializer.FamilyAnnotationArc> Arcs { get; } = new();
+        internal LegendRegions? LegendRegions { get; init; }
         internal bool UnresolvedCurves { get; set; }
         internal bool HasFill { get; set; }
+    }
+
+    private sealed class LegendRegions
+    {
+        internal List<(int Sketch, int Attribute)> Regions { get; } = [];
+        internal Dictionary<int, (int Pattern, int Category)> Attributes { get; } = [];
+        internal Dictionary<int, List<int>> Colors { get; } = [];
+        internal Dictionary<int, List<TfBlockDeserializer.TitleBlockLine>> SketchLines { get; } = [];
+    }
+
+    private static (RevitFileInfo.LegendFill Fill, IReadOnlyList<TfBlockDeserializer.TitleBlockLine> Lines)?
+        ReadLegendFill(RevitFileInfo info, TagFamilyGraphics graphics)
+    {
+        if (graphics.Arcs.Count != 0 || graphics.LegendRegions is not { Regions: [var region] } data
+            || !data.Attributes.TryGetValue(region.Attribute, out var attributes)
+            || info.FillPatterns?.GetValueOrDefault(attributes.Pattern).Grids is not { Count: 0 }
+            || data.Colors.GetValueOrDefault(attributes.Category) is not [int color]
+            || data.SketchLines.GetValueOrDefault(region.Sketch) is not { Count: >= 3 } boundary)
+            return null;
+
+        // This region has separate inked curves on its perimeter. Draw the fill once, and use those curves for the strokes.
+        var boundarySet = boundary.ToHashSet();
+        var lines = graphics.Lines.Where(line => !boundarySet.Contains(line)).ToList();
+        if (boundary.Any(edge => !lines.Any(line =>
+            Same(edge.X0, edge.Y0, line.X0, line.Y0) && Same(edge.X1, edge.Y1, line.X1, line.Y1)
+            || Same(edge.X0, edge.Y0, line.X1, line.Y1) && Same(edge.X1, edge.Y1, line.X0, line.Y0))))
+            return null;
+
+        var segments = boundary.Select(line => (new[] { line.X0, line.Y0, 0 }, new[] { line.X1, line.Y1, 0 })).ToList();
+        if (GRepParserV2.OrderRingsW(segments) is not [var ring] || ring.Count != boundary.Count) return null;
+        return (new(ring.Select(point => (point[0], point[1])).ToList(), color), lines);
+
+        static bool Same(double x, double y, double a, double b) => Math.Abs(x - a) < 1e-8 && Math.Abs(y - b) < 1e-8;
     }
 
     private static bool IsCircularCalloutHead(TagFamilyGraphics graphics, double[]? box)
@@ -455,7 +531,7 @@ public partial class RvtFileReader
     }
 
     private static Dictionary<string, TagFamilyGraphics> ReadTagFamilyGraphics(
-        IReadOnlyList<PartitionFraming.Framed?> frames, HashSet<string> keys)
+        IReadOnlyList<PartitionFraming.Framed?> frames, HashSet<string> keys, HashSet<string> legendKeys)
     {
         var result = new Dictionary<string, TagFamilyGraphics>(StringComparer.Ordinal);
         if (keys.Count == 0) return result;
@@ -469,12 +545,25 @@ public partial class RvtFileReader
                 var (data, start, _) = frame.Bytes(item);
                 uint size = BitConverter.ToUInt32(data, start + 8);
                 ushort tag = BitConverter.ToUInt16(data, start + 12);
-                if (!result.TryGetValue(key, out var graphics)) result.Add(key, graphics = new());
+                if (!result.TryGetValue(key, out var graphics))
+                    result.Add(key, graphics = new() { LegendRegions = legendKeys.Contains(key) ? new() : null });
                 if (tag == 1860) graphics.HasFill = true;
+                if (graphics.LegendRegions is { } regions)
+                    ReadLegendRegionRecord(regions, data, start, size, tag, item.Owner);
                 if (tag == 838)
                 {
                     var curve = TfBlockDeserializer.ReadFamilyAnnotationCurve(data, start, size);
-                    if (curve is { Line: { } line }) graphics.Lines.Add(line);
+                    if (curve is { Line: { } line })
+                    {
+                        graphics.Lines.Add(line);
+                        if (graphics.LegendRegions is { } regionsForCurve && curve.Value.SketchId > 0)
+                        {
+                            int sketch = curve.Value.SketchId;
+                            if (!regionsForCurve.SketchLines.TryGetValue(sketch, out var edges))
+                                regionsForCurve.SketchLines.Add(sketch, edges = []);
+                            edges.Add(line);
+                        }
+                    }
                     if (curve is { Arc: { } arc }) graphics.Arcs.Add(arc);
                     if (curve is not { TypeDependent: false }) graphics.UnresolvedCurves = true;
                 }
@@ -483,10 +572,37 @@ public partial class RvtFileReader
                     && note.DoubleFields.TryGetValue("3928:m_orig@0", out double x)
                     && note.DoubleFields.TryGetValue("3928:m_orig@1", out double y))
                     graphics.Text.TryAdd((x, y), (text.FontSizePoints.Value,
-                        note.Fields.GetValueOrDefault("3928:m_bNoWrapping", 1) == 0));
+                        note.Fields.GetValueOrDefault("3928:m_bNoWrapping", 1) == 0, text.Text));
             }
         }
         return result;
+    }
+
+    private static void ReadLegendRegionRecord(LegendRegions regions, byte[] data, int start, uint size,
+        ushort tag, ulong owner)
+    {
+        if (tag == 1860)
+        {
+            var fields = TfBlockDeserializer.ExtractParams(data, start, size, tag)?.Fields;
+            regions.Regions.Add(fields?.GetValueOrDefault("1860:m_bMasking", -1) == 0
+                ? (fields.GetValueOrDefault("1861:m_sketchId"), fields.GetValueOrDefault("1860:m_attrId"))
+                : (-1, -1));
+        }
+        else if (tag == 1862 && owner <= int.MaxValue)
+        {
+            var fields = TfBlockDeserializer.ExtractParams(data, start, size, tag)?.Fields;
+            if (fields?.GetValueOrDefault("1862:m_backgroundPatternElemId") == -1
+                && fields.GetValueOrDefault("1862:m_fillPatternElemId") is > 0 and int pattern
+                && fields.GetValueOrDefault("625:m_categoryId") is > 0 and int category)
+                regions.Attributes.Add((int)owner, (pattern, category));
+        }
+        else if (tag == 2050 && TfBlockDeserializer.TryExtractGraphicsStyleFull(data, start, size, tag,
+            out int category, out _, out int type, out _, out int color, out _, out _)
+            && type == 1 && color is >= 0 and <= 0xFFFFFF)
+        {
+            if (!regions.Colors.TryGetValue(category, out var colors)) regions.Colors.Add(category, colors = []);
+            colors.Add(color);
+        }
     }
 
     private static bool FrameMatchesBounds(List<TfBlockDeserializer.TitleBlockLine> lines, double[] box)

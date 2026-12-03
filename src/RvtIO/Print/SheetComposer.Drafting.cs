@@ -152,8 +152,71 @@ public static partial class SheetComposer
             foreach (var (x, y, annotationScale, style) in annotations)
                 Include(paperX + x / scale, paperY + y / scale, style.Outline.Radius * annotationScale * factor);
         }
+        if (!sheetOwned && document.RawData.LegendSymbols?.GetValueOrDefault(view.Id) is { } symbols)
+        {
+            bool clip = BeginViewportAnnotationClip(page, view, crop.Active ? crop : null,
+                x => paperX + x / scale, y => paperY + y / scale);
+            foreach (var symbol in symbols)
+            {
+                var instance = document.GetElement(symbol.ElementId);
+                if (instance == null || hiddenElements?.Contains(instance.Id) == true
+                    || instance.CategoryId is int category && hiddenCategories?.Contains(category) == true
+                    || CircularAnnotations.ProjectTransform(symbol.Transform, crop.Right, crop.Up) is not { } position
+                    || !double.IsFinite(position.X + position.Y)
+                    || Math.Abs(position.Factor - scale) > scale * 1e-8) continue;
+
+                double x = paperX + position.X / scale, y = paperY + position.Y / scale;
+                if (symbol.Fill is { } fill)
+                {
+                    var ring = fill.Ring.Select(point =>
+                        (X: x + point.X * FeetToMillimetres, Y: y + point.Y * FeetToMillimetres)).ToList();
+                    page.FillPolygons([ring], SymbolColor(fill.Color));
+                    foreach (var point in ring) Include(point.X, point.Y, 0);
+                }
+                foreach (var line in symbol.Lines)
+                {
+                    var (pen, color) = SymbolStroke(line.StyleId);
+                    double x0 = x + line.X0 * FeetToMillimetres, y0 = y + line.Y0 * FeetToMillimetres;
+                    double x1 = x + line.X1 * FeetToMillimetres, y1 = y + line.Y1 * FeetToMillimetres;
+                    page.DrawLine(x0, y0, x1, y1, pen, color);
+                    Include(x0, y0, pen / 2);
+                    Include(x1, y1, pen / 2);
+                }
+                foreach (var arc in symbol.Arcs)
+                {
+                    var (pen, color) = SymbolStroke(arc.StyleId);
+                    double cx = x + arc.X * FeetToMillimetres, cy = y + arc.Y * FeetToMillimetres;
+                    double radius = arc.Radius * FeetToMillimetres;
+                    page.DrawArc(cx, cy, radius, arc.Start, arc.End, pen, color);
+                    Include(cx, cy, radius + pen / 2);
+                }
+                if (page.Owner.Font is { } labelFont)
+                    foreach (var (label, points, value) in symbol.Labels)
+                    {
+                        var layout = PlanPrinter.AnnotationLabelLayout(labelFont, label, points, x, y);
+                        page.DrawText(value, layout.X, layout.Baseline, layout.Size, layout.Alignment);
+                        double width = page.MeasureText(value, layout.Size);
+                        double labelLeft = layout.Alignment == PdfTextAlignment.Center ? layout.X - width / 2
+                            : layout.Alignment == PdfTextAlignment.Right ? layout.X - width : layout.X;
+                        Include(labelLeft, layout.Bottom, 0);
+                        Include(labelLeft + width, layout.Bottom + label.Height * FeetToMillimetres, 0);
+                    }
+            }
+            if (clip) page.EndClip();
+        }
         if (!double.IsFinite(left)) return null;
         return crop.Active ? frame : (left, bottom, right - left, top - bottom);
+
+        (double Pen, PdfColor Color) SymbolStroke(int styleId)
+        {
+            var style = styles?.GetValueOrDefault(styleId);
+            int penNumber = style is { PenNumber: > 0 } ? style.Value.PenNumber : 1;
+            double pen = PenWidths.TryAnnotationWidth(document, penNumber, out double width) ? width : 0.1;
+            return (pen, SymbolColor(style?.Color ?? 0));
+        }
+
+        static PdfColor SymbolColor(int rgb) =>
+            new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
 
         void BeginCurve()
         {

@@ -246,6 +246,13 @@ namespace RvtIO.Model
         internal sealed record PlanOutlineAnnotation(double[] Transform,
             IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines,
             IReadOnlyList<Parsing.TfBlockDeserializer.FamilyAnnotationArc> Arcs);
+        internal IReadOnlyDictionary<int, List<LegendSymbol>>? LegendSymbols { get; set; }
+        internal sealed record LegendSymbol(int ElementId, double[] Transform,
+            IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines,
+            IReadOnlyList<Parsing.TfBlockDeserializer.FamilyAnnotationArc> Arcs,
+            IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints, string Sample)> Labels,
+            LegendFill? Fill);
+        internal sealed record LegendFill(IReadOnlyList<(double X, double Y)> Ring, int Color);
         internal sealed record SitePlantingTag(int ElementId, int SymbolId, double X, double Y,
             (double X, double Y) Elbow, (double X, double Y) End);
         internal sealed record PlanOpeningTagStyle(

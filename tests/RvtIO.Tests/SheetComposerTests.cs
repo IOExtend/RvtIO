@@ -112,6 +112,89 @@ public class SheetComposerTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false, 100, true)]
+    [InlineData(true, false, 100, false)]
+    [InlineData(false, true, 100, false)]
+    [InlineData(false, false, 50, false)]
+    public void Render_LegendAnnotationUsesPaperScaleAndSavedVisibility(
+        bool hideElement, bool hideCategory, int instanceScale, bool expected)
+    {
+        var sheet = Sheet(100, "S100", "Symbols");
+        var view = View(30, "Legend", 0);
+        view.NativeRootClassName = "DBViewLegend";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 4, false);
+        var instance = new Element { Id = 33, SerializedOwnerDbViewId = view.Id,
+            CategoryId = (int)BuiltInCategory.OST_GenericAnnotation, NativeRootClassName = "FamilyInstance" };
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.03, 0.2,
+            0, 0, 0, "", "");
+        var document = Document(sheet, TitleBlockType(300), TitleBlock(301, sheet.Id, 300), view,
+            Viewport(31, sheet.Id, view.Id, 100, 120), instance);
+        document.RawData.LegendSymbols = new Dictionary<int, List<RevitFileInfo.LegendSymbol>>
+        {
+            [view.Id] =
+            [
+                new(instance.Id, [instanceScale, 0, 0, 0, instanceScale, 0, 0, 0, instanceScale, 2, 3, 0],
+                    [new(0, 0, .125, 0, -1)], [], [(label, 10, "Sample")],
+                    new([(0, 0), (0.125, 0), (0, 0.125)], 255)),
+            ],
+        };
+        if (hideElement)
+            document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [instance.Id] };
+        if (hideCategory)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [view.Id] = [instance.CategoryId!.Value] };
+
+        var pdf = SheetComposer.Render(document, sheet.Id);
+        string content = Assert.Single(pdf.Pages).Content;
+
+        // The view origin is at the viewport anchor. An eighth of a paper foot is 108 points, at view scale 100.
+        Assert.Equal(expected, content.Contains("283.4646 340.1575 m 391.4646 340.1575 l S", StringComparison.Ordinal));
+        Assert.Equal(expected, content.Contains("1 0 0 rg", StringComparison.Ordinal));
+        if (pdf.Font is { } font)
+        {
+            string sample = string.Concat("Sample".Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+            Assert.Equal(expected, content.Contains($"<{sample}> Tj ET", StringComparison.Ordinal));
+        }
+    }
+
+    [SkippableFact]
+    public void Read_StructuralLegendRetainsThePlacedFamilyPreviewsAndSolidFill()
+    {
+        const string file = "rst_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+        const int legendId = 159711;
+        var symbols = Assert.Contains(legendId, document.RawData.LegendSymbols!);
+        Assert.Collection(symbols.OrderBy(symbol => symbol.ElementId),
+            tag =>
+            {
+                Assert.Equal(159726, tag.ElementId);
+                Assert.Equal("1i", Assert.Single(tag.Labels).Sample);
+            },
+            grid =>
+            {
+                Assert.Equal(159730, grid.ElementId);
+                Assert.Equal("0", Assert.Single(grid.Labels).Sample);
+                Assert.Single(grid.Arcs);
+            },
+            spot =>
+            {
+                Assert.Equal(159734, spot.ElementId);
+                Assert.Equal(4, spot.Lines.Count);
+                var fill = Assert.IsType<RevitFileInfo.LegendFill>(spot.Fill);
+                Assert.Equal(0, fill.Color);
+                Assert.Equal(3, fill.Ring.Count);
+            },
+            title =>
+            {
+                Assert.Equal(159740, title.ElementId);
+                Assert.Equal(new[] { "1", "View Name", "View Scale" },
+                    title.Labels.Select(label => label.Sample).Order(StringComparer.Ordinal));
+                Assert.Equal(2, title.Arcs.Count);
+            });
+    }
+
     [SkippableTheory]
     [InlineData("none", true, false, false)]
     [InlineData("other-view", true, false, false)]

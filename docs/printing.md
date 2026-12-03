@@ -124,6 +124,11 @@ their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves 
 and annotation pens. Supported centered sheet notes use their saved alignment and bold style, and their
 opaque background follows the text laid out on the page.
 
+Legend family instances with a saved paper-scale placement use their stored outlines and label previews.
+A solid filled region prints when its closed sketch and the matching inked edges are available. The
+structural sample's legend prints its rebar tag, grid head, spot elevation and view title this way.
+The span direction symbol still needs the graphics enabled by the selected family type.
+
 An unplaced detail group can retain a numbered sheet in the RVT. When its saved group extent is available,
 the composer centers the geometry on custom paper from the group bounds. It uses model pens for the
 detail curves and omits the synthetic paper frame and title block. The paper dimensions are rounded to
