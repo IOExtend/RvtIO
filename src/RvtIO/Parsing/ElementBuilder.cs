@@ -2904,9 +2904,8 @@ internal static partial class ElementBuilder
             if (state.NativeParams.GetValueOrDefault(eid)?.Fields.TryGetValue("2479:m_bUseRenderAppearance", out int useRender) == true
                 && useRender is 0 or 1)
                 e.SerializedMaterialUsesRenderAppearance = useRender == 1;
-            // Smoothness: decoded value when the integer-percent guard passed and non-zero, else
-            // the Revit default 50 ( materials in the export are 50).
-            Add(-1002553, "MATERIAL_PARAM_SMOOTHNESS", StorageType.Integer, m.Smoothness > 0 ? m.Smoothness : 50);
+            // Both finish properties are decoded together. Zero smoothness is a saved matte finish.
+            Add(-1002553, "MATERIAL_PARAM_SMOOTHNESS", StorageType.Integer, m.Transparency >= 0 ? m.Smoothness : 50);
             if (!string.IsNullOrEmpty(m.Name))
                 Add(-1140355, "MATERIAL_NAME", StorageType.String, m.Name);
             Add(-1002552, "MATERIAL_PARAM_GLOW", StorageType.Integer, 0);

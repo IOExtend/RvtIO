@@ -2045,6 +2045,55 @@ public class SheetComposerTests
         Assert.Equal(new byte[] { (byte)expectedColor, (byte)(expectedColor >> 8), (byte)(expectedColor >> 16) }, image.Rgb[^3..]);
     }
 
+    [Theory]
+    [InlineData(null, 0, 64)]
+    [InlineData(0, 0, 77)]
+    [InlineData(0, 50, 109)]
+    [InlineData(0, 100, 141)]
+    public void ShadedViewport_UsesSavedSmoothnessForLitOpaqueFaces(int? sunlightIntensity, int smoothness, byte expected)
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]);
+        var material = new Element { Id = 501 };
+        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x404040);
+        Add(material, BuiltInParameter.MATERIAL_PARAM_SHININESS, StorageType.Integer, 0);
+        Add(material, BuiltInParameter.MATERIAL_PARAM_SMOOTHNESS, StorageType.Integer, smoothness);
+        var level = new Element { Id = 502 };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0d);
+        var floor = new Element
+        {
+            Id = 400,
+            CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new()
+            {
+                Faces = [new() { Normal = [0, 0, 1], RenderStyleId = material.Id,
+                    OuterVertices = [[-2, -2, 2], [2, -2, 2], [2, 2, 2], [-2, 2, 2]] }],
+            },
+        };
+        const uint firstNoon = (2024u << 20) | (3u << 16) | (20u << 11) | (12u << 6);
+        const uint lastAfternoon = (2024u << 20) | (3u << 16) | (22u << 11) | (14u << 6);
+        view.SolarStudy = new([-2, -2, 0, 2, 2, 2], 100, level.Id, 0, firstNoon, lastAfternoon,
+            3, 1, SunlightIntensity: sunlightIntensity);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, floor, material, level],
+            SharedTransformIsActiveLocation = true,
+            SharedTransform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+            SiteLatitudeRadians = 0,
+            SiteLongitudeRadians = 0,
+            SiteTimeZoneHours = 0,
+        });
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+
+        Assert.NotNull(ShadedViewport.Render(page, document, view, 100, 100, 100));
+
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        int center = 3 * (image.Width * (image.Height / 2) + image.Width / 2);
+        Assert.Equal(new byte[] { expected, expected, expected }, image.Rgb[center..(center + 3)]);
+    }
+
     [Fact]
     public void ShadedViewport_StrokesTheTerrainBoxWithoutInkingCapSeams()
     {

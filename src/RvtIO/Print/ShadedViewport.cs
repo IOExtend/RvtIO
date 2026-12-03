@@ -52,6 +52,13 @@ internal static class ShadedViewport
             ? new ViewportShadows(camera, sun, intensity, solar.GroundElevation) : null;
         (Vector3 Sun, int Intensity)? sceneLight = view.SolarStudy?.SunlightIntensity is int sunlight
             && solar?.ModelSunDirection is { Z: > 0 } terrainSun ? (terrainSun, sunlight) : null;
+        Vector3 lightHalf = Vector3.Zero;
+        if (sceneLight is { } shade)
+        {
+            var look = new Vector3((float)camera.Look[0], (float)camera.Look[1], (float)camera.Look[2]);
+            var half = shade.Sun - look;
+            if (half.LengthSquared() > 1e-8f) lightHalf = Vector3.Normalize(half);
+        }
         var annotation = solar is { AnnotationVisible: true } ? solar : null;
         bool showPatterns = (view.SolarStudy?.ShowSurfacePatterns ?? display?.ShowSurfacePatterns) == true;
         bool showEdges = (view.SolarStudy?.ShowEdges ?? display?.ShowEdges) == true;
@@ -118,8 +125,8 @@ internal static class ShadedViewport
             return clipped;
         }
 
-        var materials = new Dictionary<int, (int Color, bool TransmitsLight, double Transmission)>();
-        (int Color, bool TransmitsLight, double Transmission) Material(int id)
+        var materials = new Dictionary<int, (int Color, bool TransmitsLight, double Transmission, int? Shininess, double Smoothness)>();
+        (int Color, bool TransmitsLight, double Transmission, int? Shininess, double Smoothness) Material(int id)
         {
             if (materials.TryGetValue(id, out var material)) return material;
             var element = document.GetElement(id);
@@ -131,8 +138,12 @@ internal static class ShadedViewport
                 ? exact : element?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_TRANSPARENCY)?.Value
                     is int percent and > 0 and <= 100 ? percent / 100d : 0;
             // Appearance assets can override the stored graphics transparency.
+            int? shininess = element?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_SHININESS)?.Value
+                is int shine and >= 0 and <= 128 ? shine : null;
+            double smoothness = element?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_SMOOTHNESS)?.Value
+                is int smooth and >= 0 and <= 100 ? smooth / 100d : 0.5;
             material = (rgb, element?.SerializedMaterialTransparency > 0,
-                element?.SerializedMaterialUsesRenderAppearance == true ? 0 : transparency);
+                element?.SerializedMaterialUsesRenderAppearance == true ? 0 : transparency, shininess, smoothness);
             materials.Add(id, material);
             return material;
         }
@@ -428,14 +439,15 @@ internal static class ShadedViewport
                     surfaceColor = fill.Color == 0xffffff ? 0xfefefe : fill.Color;
                     pattern = null;
                 }
-                if (rpcMesh && materialId <= 0 && sceneLight is { } light)
+                double transmission = transparency is > 0 and int percent ? percent / 100d : material.Transmission;
+                if (transmission == 0 && sceneLight is { } light)
                 {
-                    // Native unassigned RPC meshes use neutral gray under the shaded viewport light.
-                    double diffuse = Math.Max(0, Dot(light.Sun.X, light.Sun.Y, light.Sun.Z, normal));
-                    surfaceColor = ShadeColor(0x808080, SolarStudyOverlay.LightFloor(light.Sun, light.Intensity) + diffuse);
+                    if (materialId <= 0) surfaceColor = 0x808080;
+                    surfaceColor = ShadeColor(surfaceColor, SolarFaceLight(normal, light.Sun, lightHalf,
+                        light.Intensity, material.Shininess, material.Smoothness));
                 }
                 AddSurface(rings.Select(loop => loop.Select(Project).ToArray()).ToArray(), normal, facing,
-                    surfaceColor, transparency is > 0 and int percent ? percent / 100d : material.Transmission, pattern, edges,
+                    surfaceColor, transmission, pattern, edges,
                     contours: terrainContours.Count > 0 && normal[2] > 0
                         ? ContoursOnFace(terrainContours, rings[0], normal) : null);
                 if (terrainSides.Length == 0 || element.CategoryId != (int)BuiltInCategory.OST_Topography
@@ -736,6 +748,17 @@ internal static class ShadedViewport
 
     private static double OutlineSupport(double[] bounds, double x, double y, double z) =>
         x * bounds[x < 0 ? 0 : 3] + y * bounds[y < 0 ? 1 : 4] + z * bounds[z < 0 ? 2 : 5];
+
+    private static double SolarFaceLight(double[] normal, Vector3 sun, Vector3 half, int intensity,
+        int? shininess, double smoothness)
+    {
+        double diffuse = Math.Max(0, Dot(sun.X, sun.Y, sun.Z, normal));
+        double light = SolarStudyOverlay.LightFloor(sun, intensity) + diffuse;
+        if (diffuse > 0 && smoothness > 0 && shininess is int exponent
+            && Dot(half.X, half.Y, half.Z, normal) is > 0 and double facing)
+            light += smoothness * Math.Pow(Math.Min(facing, 1), exponent);
+        return light;
+    }
 
     private static int ShadeTerrainCut(int color, double[] normal, Vector3 sun, int intensity)
     {

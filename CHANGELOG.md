@@ -192,6 +192,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Draw the saved terrain contours and section-box outlines in solar studies.
 - Match the angular alignment, shade and transparency of the solar study compass sectors to Revit.
 - Draw distinct daily solar guides for the start and end years with atmospheric refraction and 0.25 mm guide strokes.
+- Shade opaque solar study faces using the active sun direction and the saved material smoothness and shininess.
 - Draw visible countertop and cabinet profiles from closed casework solids within opaque plan ranges.
 - Draw the cut outlines of hollow generic models in opaque plans and preserve their openings in the cut fill.
 - Draw exposed horizontal face outlines through those openings below the plan cut.

@@ -322,10 +322,10 @@ the saved paper-sized grid on each cut plane. The grid starts from the model ori
 that plane.
 RPC planting appears and casts shadows when its saved outline fits the active section box. Oblique
 planes use the type outline in its saved instance placement when it reproduces the saved world outline.
-Both sides of its polygon meshes draw and cast shadows. In the supported shaded lighting mode, an
-unassigned mesh material uses a neutral gray shaded by the active sun and the visible side's normal.
-In the supported shaded lighting mode with zero configured ambient light, the cut faces use a diffuse tint based
-on the active sun direction, the saved sunlight setting and each face's normal. The hatch keeps its material colour.
+Both sides of its polygon meshes draw and cast shadows. In the supported shaded lighting mode with zero configured
+ambient light, opaque faces use the active sun direction, the saved sunlight setting and the visible side's normal.
+The saved material smoothness and shininess control reflected highlights on sunlit faces. Unassigned faces use neutral
+gray. Terrain cuts use their diffuse tint and their hatch keeps its material colour.
 For a multi-day study with fixed hours, the saved study settings supply the compass size, ground level, dates,
 time range and active frame. The compass follows true north from the active project location. Its ring alternates
 opaque gray and half-transparent white in 15-degree sectors, with the first gray sector beginning at azimuth 359 degrees.

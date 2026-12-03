@@ -106,19 +106,23 @@ public class BlockParserMaterialTests
         Assert.DoesNotContain(notAMaterial.Parameters, parameter => parameter.Id == -1002551);
     }
 
-    [Fact]
-    public void MaterialWithADecodedAppearance_KeepsItsTransparencyOverTheFinishOnlyOne()
+    [Theory]
+    [InlineData(40, 40, 0)]
+    [InlineData(-1, 0, 50)]
+    public void MaterialAppearance_DistinguishesMatteAndUnknownFinishes(
+        int transparency, int expectedTransparency, int expectedSmoothness)
     {
         var info = new RvtIO.Model.RevitFileInfo();
         var material = new RvtIO.Model.Element { Id = 700, CategoryId = -2000700 };
         info.Elements.Add(material);
         var state = new RvtIO.Internal.ParsingState();
-        state.MaterialAppearances[700] = new RvtIO.Internal.MaterialAppearance("Glass", 0xFF0000, 64, 40, 50);
+        state.MaterialAppearances[700] = new RvtIO.Internal.MaterialAppearance("Glass", 0xFF0000, 64, transparency, 0);
         state.MaterialFinishes[700] = (75, 50);
 
         ElementBuilder.ApplyMaterialAppearance(info, state);
 
-        Assert.Equal(40, material.Parameters.Single(parameter => parameter.Id == -1002551).Value);
+        Assert.Equal(expectedTransparency, material.Parameters.Single(parameter => parameter.Id == -1002551).Value);
+        Assert.Equal(expectedSmoothness, material.Parameters.Single(parameter => parameter.Id == -1002553).Value);
     }
 
     private static byte[] MaterialBlock(bool withObjectReference, float transparency)
