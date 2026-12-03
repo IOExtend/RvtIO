@@ -11,7 +11,8 @@ public static partial class SitePrinter
         IReadOnlyList<SiteSurface> Surfaces,
         IReadOnlyList<List<(double X, double Y)>> GroundShadows,
         double ShadowGray,
-        PlanFixtureProjection? Equipment);
+        PlanFixtureProjection? Equipment,
+        IReadOnlyList<(DoorPlanSymbol Symbol, double[] Transform)> DoorSymbols);
     internal sealed record SiteSurface(List<List<(double X, double Y)>> Rings, FillHatch.ModelGrid? Grid,
         IReadOnlyList<List<(double X, double Y)>>? Glazing = null,
         IReadOnlyList<List<(double X, double Y)>>? Shadows = null,
@@ -43,14 +44,14 @@ public static partial class SitePrinter
                     or (int)BuiltInCategory.OST_Floors
                     or (int)BuiltInCategory.OST_RailingTopRail)
                 || element.IsDiscovered || hidden?.Contains(element.Id) == true
+                || hiddenCategories?.Contains(element.CategoryId.Value) == true
                 || element.Geometry is not { Faces.Count: > 0 } geometry)
                 continue;
             var category = (BuiltInCategory)element.CategoryId.Value;
             bool horizontal = category is BuiltInCategory.OST_Stairs or BuiltInCategory.OST_Floors;
             bool rail = category == BuiltInCategory.OST_RailingTopRail;
             if (horizontal && (element.NativeIsSymbol == true || element.SerializedUnplacedOwnerId is > 0
-                || !element.RootClassIs(category == BuiltInCategory.OST_Stairs ? "StairsElement" : "Floor")
-                || hiddenCategories?.Contains((int)category) == true))
+                || !element.RootClassIs(category == BuiltInCategory.OST_Stairs ? "StairsElement" : "Floor")))
                 continue;
             if (rail && !VisibleTopRail(element)) continue;
             var railFaces = rail ? new List<GeoFace>() : null;
@@ -87,7 +88,8 @@ public static partial class SitePrinter
         var surfaceFaces = surfaces.Select(entry => entry.Face).ToHashSet();
         var (shadows, gray) = CollectShadows(document, viewId, basis, range.Cut, hidden, equipmentCasters,
             addedCasters, opaquePanes, surfaceFaces, clippedFaces, out var surfaceShadows, out var visibility);
-        return surfaces.Count == 0 && shadows.Count == 0 && equipment == null ? null
+        var doors = CollectSiteDoorSymbols(document, viewId, basis, range, hidden, hiddenCategories);
+        return surfaces.Count == 0 && shadows.Count == 0 && equipment == null && doors.Count == 0 ? null
             : new SiteGraphics(surfaces.OrderBy(entry => entry.Surface.Category != BuiltInCategory.OST_Roofs)
                 .ThenBy(entry => entry.Height).Select(entry =>
                 entry.Surface with
@@ -95,12 +97,11 @@ public static partial class SitePrinter
                     Shadows = surfaceShadows.GetValueOrDefault(entry.Face),
                     Visible = visibility.GetValueOrDefault(entry.Face),
                 }).ToList(),
-                shadows, gray, equipment);
+                shadows, gray, equipment, doors);
 
         bool VisibleTopRail(Element rail) =>
             rail is { RootClassName: "TopRail", NativeIsSymbol: not true, SerializedUnplacedOwnerId: not > 0,
                 SerializedOwningElementId: > 0 and int ownerId }
-            && hiddenCategories?.Contains((int)BuiltInCategory.OST_RailingTopRail) != true
             && hidden?.Contains(ownerId) != true
             && document.GetElement(ownerId) is { RootClassName: "BaseRailing", CategoryId: int ownerCategory,
                 IsDiscovered: false, NativeIsSymbol: not true, SerializedUnplacedOwnerId: not > 0 }
@@ -162,6 +163,42 @@ public static partial class SitePrinter
         }
     }
 
+    private static List<(DoorPlanSymbol Symbol, double[] Transform)> CollectSiteDoorSymbols(
+        RvtDocument document, int viewId, ViewCropFrame? basis, (double Bottom, double Cut, double Top) range,
+        IReadOnlySet<int>? hidden, IReadOnlySet<int>? hiddenCategories)
+    {
+        const int category = (int)BuiltInCategory.OST_Doors;
+        var doors = new List<(DoorPlanSymbol, double[])>();
+        if (hiddenCategories?.Contains(category) == true) return doors;
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId != category || element.IsDiscovered || element.NativeIsSymbol == true
+                || element.SerializedUnplacedOwnerId is > 0 || element.RootClassIs("FamilySymbol")
+                || element.OwnerViewId is > 0 && element.OwnerViewId != viewId || hidden?.Contains(element.Id) == true
+                || element.BoundingBox is not { Length: 6 } box || !box.All(double.IsFinite)
+                || box[5] < range.Bottom || box[2] > range.Cut || box[2] > box[5]
+                || element.OwnDoorPlanSymbols is not { } display) continue;
+
+            var symbol = PlanPrinter.SelectDoorPlanSymbol(display.Symbols, display.Transform, range.Cut, box,
+                allowProjection: true);
+            if (symbol == null) continue;
+            var transform = display.Transform;
+            if (basis != null)
+            {
+                transform = (double[])transform.Clone();
+                for (int column = 0; column < 3; column++)
+                    (transform[column], transform[column + 3]) =
+                        Map(display.Transform[column], display.Transform[column + 3]);
+                (transform[9], transform[10]) = Map(display.Transform[9], display.Transform[10]);
+
+                (double X, double Y) Map(double x, double y) =>
+                    (x * basis.Right[0] + y * basis.Right[1], x * basis.Up[0] + y * basis.Up[1]);
+            }
+            doors.Add((symbol, transform));
+        }
+        return doors;
+    }
+
     internal static void DrawSurfaces(PdfPage page, RvtDocument document, SiteGraphics graphics, SiteContent site,
         double scale, double originX, double originY)
     {
@@ -174,6 +211,16 @@ public static partial class SitePrinter
             printedScale, out width) ? width : 0.1;
         double railPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_RailingTopRail, false,
             printedScale, out width) ? width : stairPen;
+        if (graphics.DoorSymbols.Count > 0)
+        {
+            double doorPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, false,
+                printedScale, out width) ? width : 0.1;
+            // Draw the symbols before the covering site surfaces, such as the roof over an entry.
+            foreach (var (symbol, transform) in graphics.DoorSymbols)
+                PlanPrinter.DrawDoorPlanSymbol(page, symbol, transform, scale,
+                    x => originX + (x - site.MinX) / scale, y => originY + (y - site.MinY) / scale, null, doorPen);
+        }
+
         foreach (var surface in graphics.Surfaces)
         {
             if (surface.Visible is { Count: 0 }) continue;

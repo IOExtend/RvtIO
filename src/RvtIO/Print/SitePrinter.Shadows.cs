@@ -47,7 +47,8 @@ public static partial class SitePrinter
                 || element.IsDiscovered || element.SerializedUnplacedOwnerId is > 0
                 || element.NativeIsSymbol == true || element.RootClassIs("FamilySymbol")
                 || element.CategoryId is int category
-                    && category is ((int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_Floors)
+                    && category is ((int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_Floors
+                        or (int)BuiltInCategory.OST_Roofs)
                     && hiddenCategories?.Contains(category) == true
                 || hidden?.Contains(element.Id) == true || element.Geometry is not { Faces.Count: > 0 } geometry)
                 continue;

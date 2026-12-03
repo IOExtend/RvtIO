@@ -2642,6 +2642,55 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(0, false, false, false, true)]
+    [InlineData(4, false, false, false, false)]
+    [InlineData(0, true, false, false, false)]
+    [InlineData(0, false, true, false, false)]
+    [InlineData(0, false, false, true, true)]
+    public void SiteGraphics_UsesProjectedDoorSymbolsFromTheVisibleRange(double bottom,
+        bool elementHidden, bool doorCategoryHidden, bool roofCategoryHidden, bool drawn)
+    {
+        const int view = 30;
+        var (wall, door) = DoorWithPlanSymbol(directional: true);
+        var roof = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Roofs,
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new() { PlaneSurface = true, Normal = [0, 0, 1],
+                        OuterVertices = [[0, 0, 10], [8, 0, 10], [8, 2, 10], [0, 2, 10]] },
+                ],
+            },
+        };
+        var hiddenCategories = new HashSet<int>();
+        if (doorCategoryHidden) hiddenCategories.Add((int)BuiltInCategory.OST_Doors);
+        if (roofCategoryHidden) hiddenCategories.Add((int)BuiltInCategory.OST_Roofs);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(1, "First", 0), wall, door, roof },
+            PlanViewRanges = new Dictionary<int, (double[], int[])>
+                { [view] = ([20, 20, bottom], [1, 1, 1]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = elementHidden ? [door.Id] : [] },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view] = hiddenCategories },
+        });
+        var basis = new ViewCropFrame(0, 0, 0, [0, 1, 0], [-1, 0, 0], [0, 0, 1], -10, -10, 10, 10, true);
+
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, view, basis));
+
+        Assert.Equal(!roofCategoryHidden, graphics.Surfaces.Count > 0);
+        if (!drawn)
+        {
+            Assert.Empty(graphics.DoorSymbols);
+            return;
+        }
+        var (symbol, transform) = Assert.Single(graphics.DoorSymbols);
+        Assert.Same(Assert.Single(door.OwnDoorPlanSymbols!.Value.Symbols), symbol);
+        Assert.Equal([0d, -1, 0, -1, 0, 0, 0, 0, 1, 0, -4.5, 0], transform);
+    }
+
+    [Theory]
     [InlineData(2, false, true, true)]
     [InlineData(2, true, true, false)]
     [InlineData(7, false, true, false)]

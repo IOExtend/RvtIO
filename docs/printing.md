@@ -382,6 +382,9 @@ Supported line-and-arc annotations such as the north marker use their family cur
 Coarse and medium site plans draw supported electrical and site equipment from saved top-view symbol curves
 and masks. Masks cover terrain contours, and the saved lighting still shades the equipment. Visible site
 equipment with a supported symbol can also cast shadows from its placed model faces.
+Opaque site plans retain a supported door's saved leaf lines and swing arcs below the cut plane when the
+door is in the view range and has a single symbol without a cut-height restriction. The symbol follows
+the site's rotated view basis and uses the door projection pen. Visible roof surfaces can cover it.
 
 Property boundaries fit their line pattern between the segment ends, with equal terminal dashes. Supported
 segment tags use the saved anchor and family label offsets. Quadrant bearings in degrees, minutes and seconds

@@ -16,8 +16,9 @@ public static partial class PlanPrinter
         return double.IsFinite(cut) ? cut : null;
     }
 
-    private static DoorPlanSymbol? SelectDoorPlanSymbol(
-        IReadOnlyList<DoorPlanSymbol> symbols, double[] matrix, double worldCut, double[]? bounds)
+    internal static DoorPlanSymbol? SelectDoorPlanSymbol(
+        IReadOnlyList<DoorPlanSymbol> symbols, double[] matrix, double worldCut, double[]? bounds,
+        bool allowProjection = false)
     {
         if (matrix.Length != 12 || !matrix.All(double.IsFinite) || !double.IsFinite(worldCut)) return null;
         const double tolerance = 1e-9;
@@ -27,6 +28,9 @@ public static partial class PlanPrinter
             || Math.Abs(matrix[1] * matrix[1] + matrix[4] * matrix[4] - 1) > tolerance
             || Math.Abs(matrix[0] * matrix[1] + matrix[3] * matrix[4]) > tolerance)
             return null;
+
+        if (allowProjection && bounds is { Length: 6 } && bounds[5] < worldCut)
+            return symbols is [{ CutRange: null } projection] ? projection : null;
 
         double localCut = worldCut - matrix[11];
         DoorPlanSymbol? found = null;
@@ -42,8 +46,9 @@ public static partial class PlanPrinter
         return found;
     }
 
-    private static void DrawDoorPlanSymbol(PdfPage page, DoorPlanSymbol symbol, double[] matrix, double scale,
-        Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clip)
+    internal static void DrawDoorPlanSymbol(PdfPage page, DoorPlanSymbol symbol, double[] matrix, double scale,
+        Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clip,
+        double pen = 0.18)
     {
         (double X, double Y) Direction(double[] vector) =>
             (matrix[0] * vector[0] + matrix[1] * vector[1] + matrix[2] * vector[2],
@@ -61,7 +66,7 @@ public static partial class PlanPrinter
                 double angle = Math.Atan2(x.Y, x.X);
                 page.DrawArc(toX(cx), toY(cy), curve.R * FeetToMillimetres / scale,
                     (angle + orientation * curve.T0) * 180 / Math.PI,
-                    (angle + orientation * curve.T1) * 180 / Math.PI, 0.18);
+                    (angle + orientation * curve.T1) * 180 / Math.PI, pen);
                 continue;
             }
 
@@ -72,7 +77,7 @@ public static partial class PlanPrinter
             if (clip is { } bounds && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
                 bounds.X0, bounds.Y0, bounds.X1, bounds.Y1, out x0, out y0, out x1, out y1))
                 continue;
-            page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), 0.18);
+            page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), pen);
         }
     }
 }
