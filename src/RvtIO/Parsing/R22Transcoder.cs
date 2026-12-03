@@ -42,6 +42,7 @@ internal sealed class R22Transcoder
     private readonly int _sourceWidth;
     private readonly int _sourceIdentifier;
     private readonly ElementIdMap? _ids;
+    private readonly bool _forReader;
     private readonly int _targetIdentifierWidth;
     private readonly bool _tagMapping;
     private readonly bool _clearAnalyticalMemberGeometry;
@@ -63,9 +64,10 @@ internal sealed class R22Transcoder
         int[] TargetIndex, bool[] TargetPresent, bool Reordered, bool[] Narrow);
 
     internal R22Transcoder(SchemaDocument source, SchemaDocument target, int sourceIdWidth,
-        IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool tagMapping = false, int? downgradeRelease = null, ElementIdMap? ids = null)
+        IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool tagMapping = false, int? downgradeRelease = null, ElementIdMap? ids = null, bool forReader = false)
     {
         _tagMapping = tagMapping;
+        _forReader = forReader;
         _uniqueElementSlots = downgradeRelease switch { 2020 => 78, 2021 => 81, 2022 => 83, 2023 => 85, _ => null };
         if (downgradeRelease == 2023)
             _legacyPropagationRule = source.Classes.FirstOrDefault(c => c.Name == "OneDependencyPropagationFilterData"
@@ -97,9 +99,9 @@ internal sealed class R22Transcoder
             // The 2022 table declares this preview class, but released Revit 2022 rejects its instances.
             if (downgradeRelease == 2022 && c.Name == ContextualAnalyticalMember) continue;
             if (_targetByName.TryGetValue(c.Name, out int id)
-                || (RenamedClasses.TryGetValue(c.Name, out string? renamedClass) && _targetByName.TryGetValue(renamedClass, out id))
+                || (!_forReader && RenamedClasses.TryGetValue(c.Name, out string? renamedClass) && _targetByName.TryGetValue(renamedClass, out id))
                 || (_tagMapping && TagRenamedClasses.TryGetValue(c.Name, out string? renamed) && _targetByName.TryGetValue(renamed, out id))
-                || (ProjectedClasses.TryGetValue(c.Name, out var projection) && _targetByName.TryGetValue(projection.TargetClass, out id)))
+                || (!_forReader && ProjectedClasses.TryGetValue(c.Name, out var projection) && _targetByName.TryGetValue(projection.TargetClass, out id)))
                 _tagMap[c.Id] = id;
         }
         if (downgradeRelease is <= 2022 && source.Classes.FirstOrDefault(c => c.Name == "LoadBCBase") is { } loadBase)
@@ -634,7 +636,7 @@ internal sealed class R22Transcoder
                     c.Cutting = true;
                     ReadObject(c, tag);
                     c.Cutting = false;
-                    c.Edits.RemoveAll(e => e.Start > start || (e.Start == start && e.End > start));
+                    c.Edits.RemoveAll(e => e.Start > start || (e.Start == start && (_forReader || e.End > start)));
                     c.Edits.Add(new(start, c.Pos, []));
                     for (int j = mark; j < c.Queue.Count; j++) c.Queue[j] = (c.Queue[j].Tag, true);
                     c.Slot = -1;
@@ -652,6 +654,9 @@ internal sealed class R22Transcoder
         }
         try
         {
+            // The reader uses the shipped schema, which lacks template arguments needed for archive validation.
+            if (_forReader) return Apply(data, offset, c.Pos, c.Edits);
+
             byte[] assembled = Assemble(c, offset, c.Pos);
             if (_inlineContourSiteSurface != 0 && IsKindOf(_source, rootClass, _inlineContourSiteSurface))
             {
@@ -854,7 +859,7 @@ internal sealed class R22Transcoder
         var index = new Dictionary<(string, string), int>();
         for (int i = 0; i < target.Length; i++) index[(target[i].Declaring.Name, target[i].Field.Name)] = i;
         string TargetName(string declaring, string field) =>
-            !index.ContainsKey((declaring, field)) && TryRenamed(declaring, field, out var rename) ? rename.Name : field;
+            !_forReader && !index.ContainsKey((declaring, field)) && TryRenamed(declaring, field, out var rename) ? rename.Name : field;
         var sourceKeys = source.Select(s => (s.Declaring.Name, TargetName(s.Declaring.Name, s.Field.Name))).ToHashSet();
         var targetIndex = source.Select(s => index.GetValueOrDefault((s.Declaring.Name, TargetName(s.Declaring.Name, s.Field.Name)), -1)).ToArray();
         // Revit 2024 widened some 32-bit fields to 64 bits under a new name ("m_id" became "m_id64", "m_otherInt" "m_otherInt64"):
@@ -887,6 +892,7 @@ internal sealed class R22Transcoder
         // A field the target declares in another class of the chain (a base class renamed between
         // the releases): match it by its own name when the type and modifiers agree and it is the
         // only free target field of that name.
+        if (!_forReader)
         {
             var claimed = new HashSet<int>(targetIndex.Where(k => k >= 0));
             var unmatched = Enumerable.Range(0, source.Length).Where(i => targetIndex[i] < 0).ToList();
@@ -953,16 +959,16 @@ internal sealed class R22Transcoder
     private void ReadFields(Context c, int sourceClass, int depth)
     {
         string sourceName = _source[sourceClass].Name;
-        if (!_targetByName.ContainsKey(sourceName) && ProjectedClasses.TryGetValue(sourceName, out var projected))
+        if (!_forReader && !_targetByName.ContainsKey(sourceName) && ProjectedClasses.TryGetValue(sourceName, out var projected))
         {
             ReadProjectedClass(c, sourceClass, projected.SubField, depth);
             return;
         }
         var plan = PlanOf(sourceClass);
-        bool projectBrowserMap = sourceName == "BrowserOrganizationTracking"
+        bool projectBrowserMap = !_forReader && sourceName == "BrowserOrganizationTracking"
             && plan.Source.Any(f => f.Field.Name == "m_currentBrOrgTypeToBrOrgMap")
             && !plan.Target.Any(f => f.Field.Name == "m_currentBrOrgTypeToBrOrgMap");
-        bool projectEsUnit = sourceName == "ESField"
+        bool projectEsUnit = !_forReader && sourceName == "ESField"
             && plan.Target.Any(f => f.Field.Name == "m_unitType")
             && !plan.Source.Any(f => f.Field.Name == "m_unitType");
         bool composeFields = plan.Reordered || projectBrowserMap || projectEsUnit;
@@ -1076,7 +1082,7 @@ internal sealed class R22Transcoder
             {
                 // the objects of the pointers follow in the order of the fields; at the top level
                 // the queue is put into the order of the target fields when the payload is assembled
-                if (depth > 0 && k < lastQueuing) throw new Fail("pointer fields change their order");
+                if ((_forReader || depth > 0) && k < lastQueuing) throw new Fail("pointer fields change their order");
                 if (depth == 0 && k < lastQueuing) c.NeedsValidation = true;
                 if (k >= 0)
                 {
@@ -1400,7 +1406,8 @@ internal sealed class R22Transcoder
                         id = -1;
                         c.DiagMinusOne++;
                     }
-                    if (narrow && (id < int.MinValue || id > uint.MaxValue)) throw new Fail("id beyond 32 bits: " + id);
+                    long maximum = _forReader ? int.MaxValue : uint.MaxValue;
+                    if (narrow && (id < int.MinValue || id > maximum)) throw new Fail("id beyond 32 bits: " + id);
                     if (narrow || (dangling && id == -1))
                         c.Edits.Add(new(p, p + _sourceWidth, TargetElementId(id)));
                 }
