@@ -181,6 +181,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 ### Fixed
 
 - Print visible projected terrain folds in cropped overview elevations.
+- Print continuous material drafting grids on projected wall faces in overview sections, with openings and
+  nearer geometry masking the hatch.
 - Restore the visible terrain boundaries at supported building pads in cropped overview elevations.
 - Restore the saved openings and rims of planar furniture faces in opaque overview sections.
 

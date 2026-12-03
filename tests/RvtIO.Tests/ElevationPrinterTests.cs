@@ -6650,9 +6650,11 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Collect_ProjectsTheElevationWallGridAroundItsOpening(bool showPatterns)
+    [InlineData("south", false)]
+    [InlineData("south", true)]
+    [InlineData("section", false)]
+    [InlineData("section", true)]
+    public void Collect_ProjectsTheWallGridAroundItsOpening(string direction, bool showPatterns)
     {
         var view = new Element
         {
@@ -6673,13 +6675,15 @@ public class ElevationPrinterTests
             [800] = ("Cladding", [grid]),
         };
 
-        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
         if (!showPatterns)
         {
             Assert.Null(content.Hatch);
             return;
         }
-        Assert.Same(grid, Assert.Single(content.Hatch!.Faces).Value.Grid);
+        Assert.NotNull(content.Hatch);
+        Assert.Same(grid, Assert.Single(content.Hatch.Faces).Value.Grid);
         var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
         ElevationPrinter.DrawContent(page, content, 100, 10, 10);
         string pattern = page.Content.Split("q /Pattern cs /P0 scn\n")[1].Split("f Q\n")[0];

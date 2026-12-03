@@ -1277,11 +1277,11 @@ public static partial class ElevationPrinter
                     && face.InnerVertices is { Count: > 0 })
                     shadows.AddRoofReceiver(points, face, corners, element.Id);
                 if (face.PlaneSurface) roofLayers?.Add((faces.Count - 1, face));
-                bool exteriorDraftingPattern = !cut && showSurfacePatterns && planeOrigin.Length == 3
+                bool projectedWallDraftingPattern = (!cut || overviewSection) && showSurfacePatterns && planeOrigin.Length == 3
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                     && minDepth >= viewPlaneDepth - 1e-6 && Project(face.Normal, D, 1) < 0
                     && (face.InnerLoops is not { Count: > 0 } || face.InnerVertices is { Count: > 0 });
-                if (outline && (exteriorDraftingPattern || showDraftingPatterns
+                if (outline && (projectedWallDraftingPattern || showDraftingPatterns
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 })
                     && face.RenderStyleId is int materialId
                     && document.RawData.MaterialPatterns?.TryGetValue(materialId, out var faceMaterial) == true
