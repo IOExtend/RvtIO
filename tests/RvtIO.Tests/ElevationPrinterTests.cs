@@ -4947,6 +4947,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, true)]
+    public void Project_KeepsExposedElevationTerrainPerimeterAcrossCoincidentCopies(
+        bool elevationPerimeters, bool standalone, bool duplicate, bool skySideCovered)
+    {
+        var outlines = new ElevationPrinter.ElevationShadows.TerrainOutlines(
+            [0, 1, 0], [0, 0, 1], [1, 0, 0], [0, 0, 0], null,
+            elevationPerimeters: elevationPerimeters);
+        var face = new GeoFace { Normal = [-1, 0, 1] };
+        double[] bottom = [1, 0, 0], left = [5, 0, 4], right = [5, 8, 4], end = [1, 8, 0];
+        outlines.AddSurface(face, [bottom, left, right], 901, standalone);
+        if (duplicate) outlines.AddSurface(face, [right, bottom, left], 902, standalone);
+        outlines.AddSurface(face, [bottom, right, end], 901, standalone);
+        if (skySideCovered) outlines.AddSurface(face, [[8, 2, 4], [8, 4, 4], [10, 2, 6]], 903);
+        outlines.AddModelOccluder([(4, 3), (10, 3), (10, 5), (4, 5)], [1, 0, 0], [1, 4, 3], 1, null);
+
+        var lines = outlines.Project([]).ToList();
+
+        if (!elevationPerimeters || !standalone)
+        {
+            Assert.Empty(lines);
+            return;
+        }
+        Assert.DoesNotContain(lines, edge => Math.Min(edge.Y1, edge.Y2) == 0 && Math.Max(edge.Y1, edge.Y2) == 4
+            && Math.Min(edge.X1, edge.X2) == 0 && Math.Max(edge.X1, edge.X2) == 8);
+        var top = Assert.Single(lines, edge => edge.Y1 == 4 && edge.Y2 == 4);
+        Assert.Equal(0, Math.Min(top.X1, top.X2), 6);
+        Assert.Equal(skySideCovered ? 2 : 4, Math.Max(top.X1, top.X2), 6);
+    }
+
+    [Theory]
     [InlineData(true, true, null, true)]
     [InlineData(true, true, 4.0, false)]
     [InlineData(false, true, null, false)]
@@ -4981,13 +5015,15 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(901, false, true)]
-    [InlineData(902, false, false)]
-    [InlineData(901, true, false)]
-    public void Project_KeepsOnlyPadMeshPerimeterOnTheConstrainedTerrain(int surfaceId, bool adjacentFace, bool expected)
+    [InlineData(901, false, false, true)]
+    [InlineData(902, false, false, false)]
+    [InlineData(901, true, false, false)]
+    [InlineData(901, false, true, true)]
+    public void Project_KeepsOnlyPadMeshPerimeterOnTheConstrainedTerrain(
+        int surfaceId, bool adjacentFace, bool skyPerimeter, bool expected)
     {
         var outlines = new ElevationPrinter.ElevationShadows.TerrainOutlines(
-            [0, 1, 0], [0, 0, 1], [1, 0, 0], [0, 0, 0], null);
+            [0, 1, 0], [0, 0, 1], [1, 0, 0], [0, 0, 0], null, elevationPerimeters: skyPerimeter);
         static double[] World(double x, double y, double z) =>
             [x * FeetToMillimetres, y * FeetToMillimetres, z * FeetToMillimetres];
 
@@ -5000,8 +5036,10 @@ public class ElevationPrinterTests
         outlines.AddSurface(terrain, [World(5, 0, 5), World(5, 10, 5), World(1, 0, 1)], 901);
         if (adjacentFace)
             outlines.AddSurface(terrain, [World(5, 10, 5), World(5, 0, 5), World(9, 0, 9)], 901);
+        if (skyPerimeter)
+            outlines.AddSurface(terrain, [World(10, 0, 5), World(10, 10, 5), World(13, 0, 8)], 903);
 
-        var strokes = outlines.Project([]).ToList();
+        var strokes = outlines.Project([]).Where(edge => !skyPerimeter || edge.Y1 == edge.Y2).ToList();
 
         if (!expected)
         {

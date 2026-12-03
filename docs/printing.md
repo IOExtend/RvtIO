@@ -856,6 +856,9 @@ the model crop's top to the horizon colour at model elevation zero. Where the cr
 receivers for cast shadows, the saved ground colour fills the crop below the horizon. The saved view plane
 clips the terrain surface in elevations that cut the ground. Projected terrain and model faces cover the background inside the
 model crop. Small topography facets cover the saved sky gradient even in elevations with cast shadows turned off.
+These elevations also draw the exposed front-facing perimeter of the original terrain with its projection pen.
+Coincident copies of a triangle count as one incident face when identifying the perimeter. The view bounds,
+nearer geometry and projected terrain or ground on the sky side clip the line.
 Elevations at 1:100 and coarser clip projected model geometry and its openings at the saved
 view plane.
 Elevations and building sections at 1:100 or coarser with a saved view plane draw placed planting and

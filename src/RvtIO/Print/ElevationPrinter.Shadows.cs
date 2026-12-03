@@ -223,9 +223,10 @@ public static partial class ElevationPrinter
         }
 
         internal sealed class TerrainOutlines(double[] h, double[] v, double[] d,
-            double[] origin, double? farDepth, bool sectionPerimeters = false)
+            double[] origin, double? farDepth, bool sectionPerimeters = false, bool elevationPerimeters = false)
         {
             private readonly List<VisibleFacet> _covers = [];
+            private readonly List<VisibleFacet>? _perimeterFacets = elevationPerimeters ? [] : null;
             private readonly record struct TerrainEdgeKey((long, long, long) A, (long, long, long) B)
             {
                 internal static TerrainEdgeKey From(double[] a, double[] b)
@@ -235,13 +236,14 @@ public static partial class ElevationPrinter
                     return first.CompareTo(second) < 0 ? new(first, second) : new(second, first);
                 }
 
-                private static (long, long, long) Vertex(double[] point) =>
+                internal static (long, long, long) Vertex(double[] point) =>
                     ((long)Math.Round(point[0] / PlaneTolerance), (long)Math.Round(point[1] / PlaneTolerance),
                         (long)Math.Round(point[2] / PlaneTolerance));
             }
 
             private readonly Dictionary<TerrainEdgeKey,
-                (double[] A, double[] B, VisibleFacet Facet, int Facing, int Owner, bool Shared, bool Standalone)> _edges = [];
+                (double[] A, double[] B, VisibleFacet Facet, int Facing, int Owner, bool Shared, bool Standalone,
+                    (long, long, long) ThirdVertex)> _edges = [];
             private readonly HashSet<(int Owner, TerrainEdgeKey Edge)> _padBoundaries = [];
             private readonly double _nearDepth = Dot(origin, d);
 
@@ -255,6 +257,7 @@ public static partial class ElevationPrinter
                 var points = ring.Select(point => (Dot(point, h), Dot(point, v))).ToList();
                 if (!HasArea(points) || CreateVisibleFacet(h, v, d, points, face, ring) is not { } facet) return;
                 _covers.Add(facet);
+                _perimeterFacets?.Add(facet);
 
                 // Adjacent terrain triangles outline their shared edge where the surface folds away from the view.
                 int facing = Dot(face.Normal, d) < 0 ? 1 : 2;
@@ -263,10 +266,17 @@ public static partial class ElevationPrinter
                     var a = triangle[i];
                     var b = triangle[(i + 1) % triangle.Count];
                     var key = TerrainEdgeKey.From(a, b);
+                    var thirdVertex = elevationPerimeters ? TerrainEdgeKey.Vertex(triangle[(i + 2) % triangle.Count]) : default;
                     if (_edges.TryGetValue(key, out var previous))
-                        _edges[key] = (previous.A, previous.B, previous.Facet, previous.Facing | facing, previous.Owner, true, previous.Standalone);
+                    {
+                        // Coincident copies of a triangle do not close its perimeter.
+                        if (elevationPerimeters && previous.ThirdVertex == thirdVertex && previous.Facing == facing)
+                            continue;
+                        _edges[key] = (previous.A, previous.B, previous.Facet, previous.Facing | facing,
+                            previous.Owner, true, previous.Standalone, previous.ThirdVertex);
+                    }
                     else
-                        _edges.Add(key, (a, b, facet, facing, owner, false, standaloneSurface));
+                        _edges.Add(key, (a, b, facet, facing, owner, false, standaloneSurface, thirdVertex));
                 }
             }
 
@@ -297,12 +307,11 @@ public static partial class ElevationPrinter
             internal IEnumerable<CollectedEdge> Project(List<List<(double X, double Y)>> ground)
             {
                 _covers.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
-                foreach (var (key, (a, b, source, facing, owner, shared, standalone)) in _edges)
+                foreach (var (key, (a, b, source, facing, owner, shared, standalone, _)) in _edges)
                 {
-                    // The section shows the exposed perimeter of the original terrain, above its cut.
-                    bool visibleBoundary = !shared && (sectionPerimeters
-                        ? standalone && facing == 1
-                        : _padBoundaries.Contains((owner, key)));
+                    bool terrainPerimeter = (sectionPerimeters || elevationPerimeters) && standalone && facing == 1;
+                    bool padRim = !sectionPerimeters && _padBoundaries.Contains((owner, key));
+                    bool visibleBoundary = !shared && (terrainPerimeter || padRim);
                     if (!visibleBoundary && (sectionPerimeters || facing != 3)) continue;
                     double da = Dot(a, d), delta = Dot(b, d) - da;
                     double start = 0, end = 1;
@@ -322,10 +331,27 @@ public static partial class ElevationPrinter
                     var edge = new CollectedEdge(x + dx * start, y + dy * start, x + dx * end, y + dy * end,
                         0, 0, -1, -1, 0, 0, 0, 0, false, (int)BuiltInCategory.OST_Topography);
                     var masks = ground.Concat(NearerFacetMasks(edge, source, _covers));
-                    foreach (var span in VisibleTerrainEdges([edge], masks, [], coverBoundary: false))
+                    bool skyPerimeter = _perimeterFacets != null && terrainPerimeter && !shared && !padRim;
+                    if (skyPerimeter)
+                    {
+                        if (PlanPrinter.SignedArea(source.Points) < 0)
+                            edge = edge with { X1 = edge.X2, Y1 = edge.Y2, X2 = edge.X1, Y2 = edge.Y1 };
+
+                        // A projected site facet or the cut ground can occupy the sky side of the edge.
+                        double left = Math.Min(edge.X1, edge.X2), right = Math.Max(edge.X1, edge.X2);
+                        double bottom = Math.Min(edge.Y1, edge.Y2), top = Math.Max(edge.Y1, edge.Y2);
+                        masks = masks.Concat(_perimeterFacets!.Where(facet => facet.Bounds.X0 <= right
+                            && facet.Bounds.X1 >= left && facet.Bounds.Y0 <= top && facet.Bounds.Y1 >= bottom)
+                            .Select(facet => facet.Points)).Select(Counterclockwise);
+                    }
+                    foreach (var span in VisibleTerrainEdges([edge], masks, [], coverBoundary: false,
+                        coverOppositeEdges: skyPerimeter))
                         if (Math.Abs(span.X2 - span.X1) + Math.Abs(span.Y2 - span.Y1) > PlaneTolerance)
                             yield return span;
                 }
+
+                static List<(double X, double Y)> Counterclockwise(List<(double X, double Y)> points) =>
+                    PlanPrinter.SignedArea(points) >= 0 ? points : points.AsEnumerable().Reverse().ToList();
             }
         }
 

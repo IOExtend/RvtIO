@@ -490,7 +490,8 @@ public static partial class ElevationPrinter
         var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
         var terrainOutlines = (!cut || sectionTerrainCrop.HasValue) && drawTerrainCut && planeView?.ViewCrop is { Active: true } terrainViewCrop
             && SheetComposer.ViewBasisMatches(planeView, terrainViewCrop)
-            ? new ElevationShadows.TerrainOutlines(H, V, D, planeOrigin, farClipDepth, sectionPerimeters: cut) : null;
+            ? new ElevationShadows.TerrainOutlines(H, V, D, planeOrigin, farClipDepth,
+                sectionPerimeters: cut, elevationPerimeters: skyGradient != null) : null;
         bool shadedElectricalView = farClipDepth.HasValue
             && planeView is { ViewCrop.Active: true }
             && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8

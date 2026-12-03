@@ -185,6 +185,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 ### Fixed
 
 - Retain small topography facets over the sky gradient in cropped elevations with cast shadows off.
+- Draw the exposed topography perimeter in cropped elevations with a saved sky gradient.
 - Print visible projected terrain folds in cropped overview elevations.
 - Retain exposed outlines of edge-on planting mesh faces where the view depth and nearer geometry allow them.
 - Print supported saved door leaf lines and swing arcs in site plans, with view-range and roof visibility.
