@@ -439,7 +439,6 @@ public static partial class ElevationPrinter
             && planeView?.ViewCrop is { Active: true } roofViewCrop && SheetComposer.ViewBasisMatches(planeView, roofViewCrop))
             roofSectionCrop = SheetComposer.CropContentRect(roofViewCrop);
         List<List<(double X, double Y)>>? modelSectionMasks = roofSectionCrop != null && !paintDetailCuts ? [] : null;
-        List<DetailAnnotations.LayerBoundary>? layerBoundaries = roofSectionCrop != null ? [] : null;
         var sectionedLayerChords = new HashSet<int>();
         bool hasSiteProjection = !stairsOnly && planeOrigin.Length == 3;
         bool projectSiteMeshes = hasSiteProjection && (!cut || drawTerrainCut);
@@ -484,6 +483,10 @@ public static partial class ElevationPrinter
         var sectionWallFaces = new Dictionary<int, (int TypeId, int MaterialId, double Depth)>();
         var detailWallOccluders = paintDetailCuts ? new List<(List<(double X, double Y)> Points, double Depth)>() : null;
         bool patternedOverviewElevation = !cut && drawTerrainCut && showSurfacePatterns;
+        bool drawElevationFloorLayers = patternedOverviewElevation && viewDetail == 3 && elevationTerrainCrop.HasValue
+            && document.RawData.OpaquePlanViews?.Contains(planeView!.Id) == true;
+        List<DetailAnnotations.LayerBoundary>? layerBoundaries =
+            roofSectionCrop != null || drawElevationFloorLayers ? [] : null;
         var spanOccluders = fineSection || patternedOverviewElevation
             ? new List<(List<(double X, double Y)> Points, double FarDepth, bool ViewAlignedSlabSide)>() : null;
         var spanOpenings = patternedOverviewElevation
@@ -1002,6 +1005,8 @@ public static partial class ElevationPrinter
                     if (rings is [var jointRing] && categoryId is (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Walls)
                         jointRings!.TryAdd(element.Id, [jointRing]);
                 }
+                var elevationFloorLayers = drawElevationFloorLayers && categoryId == (int)BuiltInCategory.OST_Floors
+                    && rings.Count > 0 && !HasNestedSectionRings(rings) ? layerBoundaries : null;
                 foreach (var ring in rings)
                 {
                     if (!layeredRoofCut || paintDetailCuts) terrainSectionMasks.Add(ring);
@@ -1010,7 +1015,8 @@ public static partial class ElevationPrinter
                     if (cut) continue;
                     if (categoryId == (int)BuiltInCategory.OST_Floors) elevationFloorCuts?.Add(ring);
                     if (layerHatches != null && planeView?.ViewOrigin is { Length: 3 } cutViewOrigin)
-                        DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V, cutViewOrigin);
+                        DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
+                            cutViewOrigin, elevationFloorLayers);
                     for (int i = 0; i < ring.Count; i++)
                     {
                         var (ax, ay) = ring[i];
@@ -1861,7 +1867,7 @@ public static partial class ElevationPrinter
         List<CollectedEdge>? modelLayerEdges = null;
         if (layerBoundaries is { Count: > 0 })
         {
-            var sections = new List<CollectedEdge>(cutChords);
+            var sections = new List<CollectedEdge>(cut ? cutChords : elevationCutEdges);
             foreach (var layer in layerBoundaries.DistinctBy(layer => (layer.Start, layer.End, layer.CategoryId)))
                 sections.Add(new(layer.Start.X, layer.Start.Y, layer.End.X, layer.End.Y,
                     viewPlaneDepth, viewPlaneDepth, -1, -1, pnx, pny, pnz, poff, false, layer.CategoryId));
@@ -2622,7 +2628,7 @@ public static partial class ElevationPrinter
         if (electricalDucts?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true));
-        // Keep regular section layer edges out of the selection of coincident model edges.
+        // Keep layer edges out of the selection of coincident model edges.
         if (modelLayerEdges != null) edges.AddRange(modelLayerEdges);
         if (clippedCalloutWalls.Count > 0)
         {

@@ -902,6 +902,8 @@ Coincident copies of a triangle count as one incident face when identifying the 
 nearer geometry and projected terrain or ground on the sky side clip the line.
 In cropped opaque elevations, nearer placed terrain hides model edges and planar face fills even with cast
 shadows turned off. The saved view plane and active far clip bound the terrain used for visibility.
+In cropped opaque Fine elevations with surface patterns, rectangular floor cuts whose total thickness
+matches the saved compound structure also draw the boundaries between layers at the hatch band heights.
 Elevations at 1:100 and coarser clip projected model geometry and its openings at the saved
 view plane. Touching windows hosted by the same element retain their shared coplanar jambs.
 Where the saved frame faces contain glazing openings, the jamb ends at the nearer opaque sill.

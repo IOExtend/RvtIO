@@ -5491,6 +5491,51 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(3, true, 10, true)]
+    [InlineData(2, true, 10, false)]
+    [InlineData(3, false, 10, false)]
+    [InlineData(3, true, 13, false)]
+    public void Collect_FineElevationDrawsLayerInterfacesInTheFloorCut(
+        int detail, bool patterns, double planeX, bool expected)
+    {
+        var view = SectionView(900, [planeX, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(planeX, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 2, true);
+        const int category = (int)BuiltInCategory.OST_Floors;
+        var floor = new Element
+        {
+            Id = 901, TypeId = 902, CategoryId = category,
+            BoundingBox = [8, -2, 0, 12, 2, 1], Geometry = ZoneBox(0, 1, -2, 2),
+        };
+        var type = new Element
+        {
+            Id = 902,
+            SerializedHostTypeLayers = [
+                new(BitConverter.DoubleToInt64Bits(0.25), 1, -1, 903, -1, 0, 1),
+                new(0, 100, -1, 904, -1, 1, 1),
+                new(BitConverter.DoubleToInt64Bits(0.75), 1, -1, 905, -1, 2, 1),
+            ],
+        };
+        var document = Document(view, floor, type);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (patterns) document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "west", planeView: view)!;
+
+        const double layerY = 0.75 * FeetToMillimetres;
+        var interfaces = content.Edges.Where(edge => edge.CategoryId == category && !edge.IsCut
+            && Math.Abs(edge.Y1 - layerY) < 1e-6 && Math.Abs(edge.Y2 - layerY) < 1e-6);
+        if (expected)
+        {
+            var edge = Assert.Single(interfaces);
+            Assert.Equal(-2 * FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
+            Assert.Equal(2 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
+        }
+        else Assert.Empty(interfaces);
+    }
+
+    [Theory]
     [InlineData("south", BuiltInCategory.OST_Walls, 1, true, 2, true)]
     [InlineData("south", BuiltInCategory.OST_Walls, 5, true, 0, true)]
     [InlineData("south", BuiltInCategory.OST_Walls, 1, false, 0, true)]
