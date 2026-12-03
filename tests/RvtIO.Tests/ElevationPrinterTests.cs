@@ -7698,27 +7698,34 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, 9, true)]
-    [InlineData(true, 6, false)]
-    [InlineData(false, 9, false)]
-    public void Collect_ClipsOnlyTheWallEdgeSpanBehindASectionCurtainPane(
-        bool opaqueSection, double paneDepth, bool clipped)
+    [InlineData("section", BuiltInCategory.OST_Walls, true, 9, true)]
+    [InlineData("section", BuiltInCategory.OST_Walls, true, 6, false)]
+    [InlineData("section", BuiltInCategory.OST_Walls, false, 9, false)]
+    [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 9, true)]
+    [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 6, false)]
+    [InlineData("east", BuiltInCategory.OST_StairsRailing, false, 9, false)]
+    public void Collect_ClipsOnlyTheEdgeSpanBehindACurtainPane(
+        string direction, BuiltInCategory category, bool opaque, double paneDepth, bool clipped)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
-        var wall = QuadWall(600, [[7, 0, 0], [7, 6, 0], [7, 6, 3], [7, 0, 3]], [1, 0, 0]);
-        wall.Geometry!.Faces[0].PlaneSurface = true;
+        var model = QuadWall(600, [[7, 0, 0], [7, 6, 0], [7, 6, 3], [7, 0, 3]], [1, 0, 0], (int)category);
+        model.Geometry!.Faces[0].PlaneSurface = true;
         var glass = new Element { Id = 601, SerializedMaterialTransparency = 0.8 };
         var panel = QuadWall(602, [[paneDepth, 1, 1], [paneDepth, 2, 1], [paneDepth, 2, 4], [paneDepth, 1, 4]],
             [1, 0, 0], (int)BuiltInCategory.OST_CurtainWallPanels);
         panel.Geometry!.Faces[0].PlaneSurface = true;
         panel.Geometry.Faces[0].RenderStyleId = glass.Id;
-        var document = Document(view, wall, panel, glass);
-        if (opaqueSection) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var document = Document(view, model, panel, glass);
+        if (opaque)
+        {
+            document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+            if (direction != "section") document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        }
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
 
-        var spans = content.Edges.Where(edge => edge.CategoryId == wall.CategoryId && !edge.IsCut
+        var spans = content.Edges.Where(edge => edge.CategoryId == model.CategoryId && !edge.IsCut
                 && Math.Abs(edge.Y1 - 3 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6)
             .Select(edge => (Math.Min(edge.X1, edge.X2) / FeetToMillimetres, Math.Max(edge.X1, edge.X2) / FeetToMillimetres))
             .OrderBy(span => span.Item1).ToArray();

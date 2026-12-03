@@ -3364,6 +3364,7 @@ public static partial class ElevationPrinter
                 bool rail = MasksAsRailing(f);
                 bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                     && (sweepProfile || cover.DepthPlane != null && (wallEndBelowFloor || obliqueWallEdge
+                        || patternedOverviewElevation && stairProjection && !stairBody
                         || opaqueOverviewSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls));
                 if (cover.Transparent && !clipAtCurtainPane)
                 {
