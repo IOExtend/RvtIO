@@ -671,7 +671,8 @@ public static partial class ElevationPrinter
                     {
                         var outlines = OutlineJoinedRings(siteSilhouettes.Skip(silhouetteStart).ToList(),
                             element.CategoryId!.Value).ToList();
-                        if (siteCreases != null) outlines.AddRange(siteCreases.Project(outlines).ToList());
+                        if (siteCreases != null)
+                            outlines.AddRange(siteCreases.Project(outlines, placedGeometry).ToList());
                         siteObjects.Add((outlines, objectNear, false));
                     }
                     if (wireFaces is { Count: > 0 })

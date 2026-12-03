@@ -903,6 +903,8 @@ the depth at each intersection. Model face openings leave the planting behind th
 Placed site families retain the exterior boundaries of small mesh facets, including rotor blades.
 Closed site solids also print shared edges between distinct planar faces. The view depth and nearer facets
 clip these edges, and the silhouette supplies any coincident strokes.
+Intact revolved site solids also use their placed circular trim curves. The same depth checks clip occluded
+parts of the curves, including the rear parts of wind turbine hub rings.
 Materialless entourage display meshes made of two perpendicular upright planes print their joined
 silhouette. The printer recognizes the saved triangles, including an optional flat base. With saved
 cast lighting, their visible faces use the shadow tone where the light reaches the opposite side.

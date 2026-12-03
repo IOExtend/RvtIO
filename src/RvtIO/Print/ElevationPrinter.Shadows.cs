@@ -3,6 +3,7 @@ namespace RvtIO.Print;
 using RvtIO.BuiltIns;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
+using RvtIO.Parsing;
 
 public static partial class ElevationPrinter
 {
@@ -401,7 +402,7 @@ public static partial class ElevationPrinter
                         (long)Math.Round(point[2] / PlaneTolerance));
             }
 
-            internal IEnumerable<CollectedEdge> Project(IReadOnlyList<CollectedEdge> outlines)
+            internal IEnumerable<CollectedEdge> Project(IReadOnlyList<CollectedEdge> outlines, GeometryData geometry)
             {
                 _covers.Sort((left, right) => left.Bounds.X0.CompareTo(right.Bounds.X0));
                 double near = Dot(origin, d), far = farDepth ?? double.PositiveInfinity;
@@ -412,18 +413,68 @@ public static partial class ElevationPrinter
                         || (first.GeometryNode, first.MeshMarker) == (second.GeometryNode, second.MeshMarker)
                         || Math.Abs(Dot(first.Normal, second.Normal)) >= 1 - 1e-6) continue;
 
+                    foreach (var span in VisibleSpans(a, b)) yield return span;
+                }
+
+                foreach (var path in RevolvedTrimArcs(geometry))
+                    for (int i = 1; i < path.Length; i++)
+                        foreach (var span in VisibleSpans(path[i - 1], path[i])) yield return span;
+
+                IEnumerable<CollectedEdge> VisibleSpans(double[] a, double[] b)
+                {
                     double depth = Dot(a, d), depthDelta = Dot(b, d) - depth;
-                    if (DepthInterval(depth, depthDelta, near, far) is not { } interval) continue;
+                    if (DepthInterval(depth, depthDelta, near, far) is not { } interval) yield break;
                     var (lo, hi) = interval;
                     double x = Dot(a, h), y = Dot(a, v), dx = Dot(b, h) - x, dy = Dot(b, v) - y;
-                    if ((Math.Abs(dx) + Math.Abs(dy)) * (hi - lo) < PlaneTolerance) continue;
+                    if ((Math.Abs(dx) + Math.Abs(dy)) * (hi - lo) < PlaneTolerance) yield break;
                     var edge = new CollectedEdge(x + dx * lo, y + dy * lo, x + dx * hi, y + dy * hi,
-                        0, 0, -1, -1, 0, 0, 0, 0, false, (int)RvtIO.BuiltIns.BuiltInCategory.OST_Site);
+                        0, 0, -1, -1, 0, 0, 0, 0, false, (int)BuiltInCategory.OST_Site);
                     var covers = NearerFacetMasks(edge, null, _covers, depth + depthDelta * lo, depth + depthDelta * hi);
                     foreach (var span in VisibleTerrainEdges([edge], covers, [], coverBoundary: false))
                     foreach (var uncovered in UncoveredCollinearSpans(span, outlines, PlaneTolerance))
                         yield return uncovered;
                 }
+            }
+
+            private static IEnumerable<double[][]> RevolvedTrimArcs(GeometryData geometry)
+            {
+                if (geometry is not { MeshNodes: { Count: > 0 } nodes, PlacedSymbolClipped: false,
+                    PlacedSymbolBox: false, UnresolvedSymbol: false, UntriangulatedFaces: 0 }) yield break;
+                foreach (var node in nodes)
+                {
+                    if (node.Ghost || !node.Faces.Any(face => face.Revolved != null)
+                        || node.Placement is { } placement
+                        && (placement.Length != 12 || !ElementBuilder.IsRigidPlacement(placement))) continue;
+                    var edges = node.Faces.SelectMany(face => face.Loops.SelectMany(loop => loop.Coedges)
+                        .Where(edge => edge.EdgeMarker >= 0).Select(edge => (Face: face, Edge: edge)))
+                        .GroupBy(item => item.Edge.EdgeMarker);
+                    foreach (var edge in edges)
+                    {
+                        if (edge.Take(3).ToArray() is not [var first, var second] || first.Face.Marker == second.Face.Marker
+                            || first.Edge.Curve?.Arc is not { Radius: > 0 and < double.PositiveInfinity,
+                                Center.Length: 3, Normal.Length: 3, Ref.Length: 3 } arc
+                            || !(arc.End - arc.Start is > 1e-9 and <= 2 * Math.PI + 1e-6)
+                            || !(IsRotationRing(first.Face, arc) || IsRotationRing(second.Face, arc))) continue;
+
+                        var centre = Pt3.From(arc.Center);
+                        var radial = Pt3.From(arc.Ref) * arc.Radius;
+                        var tangent = Pt3.Cross(Pt3.From(arc.Normal), radial);
+                        // Keep the chord error below a tenth of a model millimetre.
+                        var angles = ArcSampler.ArcParams(arc.Radius, arc.Start, arc.End, 0.1 / FeetToMillimetres,
+                            arc.End - arc.Start > ArcSampler.LargeArc);
+                        var points = angles.Select(angle =>
+                        {
+                            var point = (centre + radial * Math.Cos(angle) + tangent * Math.Sin(angle)).ToArray();
+                            if (node.Placement != null) point = ElementBuilder.TransformGeometryPoint(point, node.Placement);
+                            return point.Select(value => value * FeetToMillimetres).ToArray();
+                        }).ToArray();
+                        if (points.All(point => point.All(double.IsFinite))) yield return points;
+                    }
+                }
+
+                // A split along the profile itself has its circle normal perpendicular to the rotation axis.
+                static bool IsRotationRing(BrFace face, Arc arc) =>
+                    face.Revolved is { Axis: { Length: 3 } axis } && Math.Abs(Dot(axis, arc.Normal)) >= 1 - 1e-6;
             }
         }
 

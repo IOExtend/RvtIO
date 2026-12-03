@@ -4330,6 +4330,52 @@ public class ElevationPrinterTests
         Assert.All(outlines, edge => Assert.True(edge.X1 == edge.X2 || edge.Y1 == edge.Y2));
     }
 
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public void SiteCreases_ProjectsThePlacedCircularTrimOfAnIntactRevolution(bool ring, bool clipped, bool visible)
+    {
+        var arc = new Arc
+        {
+            Center = [0, 2, 2], Radius = 1, Normal = ring ? [0, 1, 0] : [1, 0, 0],
+            Ref = ring ? [1, 0, 0] : [0, 1, 0], Start = 0, End = Math.PI,
+        };
+        var coedge = new MeshCoedge
+        {
+            EdgeMarker = 12, Curve = new MeshCurve { Kind = CurveKind.Arc, Lo = 0, Hi = Math.PI, Arc = arc },
+        };
+        var face = new BrFace
+        {
+            Marker = 1, SurfaceKind = SurfaceKind.Revolved,
+            Revolved = new RevolvedSurface { Origin = [0, 2, 2], Axis = [0, 1, 0],
+                V0 = 0, U0 = 0, GeEnvelope = [0, 1, 0, Math.PI] },
+            Loops = [new Loop { Coedges = [coedge] }],
+        };
+        var other = new BrFace
+        {
+            Marker = 2, SurfaceKind = SurfaceKind.Plane, Loops = [new Loop { Coedges = [coedge] }],
+        };
+        var geometry = new GeometryData
+        {
+            PlacedSymbolClipped = clipped,
+            MeshNodes = [new GeometryNode(1, 0, [face, other], 3, [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 0])],
+        };
+        var site = new ElevationPrinter.ElevationShadows.SiteCreases([1, 0, 0], [0, 0, 1], [0, 1, 0], [0, 0, 0], null);
+
+        var strokes = site.Project([], geometry).ToArray();
+        if (!visible)
+        {
+            Assert.Empty(strokes);
+            return;
+        }
+
+        Assert.Equal(9 * FeetToMillimetres, strokes.Min(edge => Math.Min(edge.X1, edge.X2)), 6);
+        Assert.Equal(11 * FeetToMillimetres, strokes.Max(edge => Math.Max(edge.X1, edge.X2)), 6);
+        Assert.Equal(2 * FeetToMillimetres, strokes.Max(edge => Math.Max(edge.Y1, edge.Y2)), 6);
+        Assert.Contains(strokes, edge => edge.Y1 < 1.01 * FeetToMillimetres);
+    }
+
     [Fact]
     public void Collect_OutlinesPlacedSiteObjectsBehindAnOpaqueDetail()
     {
