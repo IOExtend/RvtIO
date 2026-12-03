@@ -413,9 +413,12 @@ public static partial class ElevationPrinter
             ? SheetComposer.CropContentRect(sectionTerrainViewCrop)
             : ((double X0, double Y0, double X1, double Y1)?)null;
         bool overviewWallHatches = sectionTerrainCrop.HasValue && viewDetail == 3;
-        var sectionTerrain = sectionTerrainCrop.HasValue ? new ElevationShadows.TerrainOcclusion(H, V, D) : null;
-        var terrainOcclusion = shadowTerrainCrop != null ? shadows!.Terrain : sectionTerrain;
-        var terrainFillCrop = (skyGradient != null ? elevationTerrainCrop : shadowTerrainCrop) ?? sectionTerrainCrop;
+        var unlitTerrainCrop = shadowTerrainCrop == null && elevationTerrainCrop.HasValue && planeView != null
+            && document.RawData.OpaquePlanViews?.Contains(planeView.Id) == true ? elevationTerrainCrop : null;
+        var terrainMaskCrop = sectionTerrainCrop ?? unlitTerrainCrop;
+        var terrainOcclusion = shadowTerrainCrop != null ? shadows!.Terrain
+            : terrainMaskCrop.HasValue ? new ElevationShadows.TerrainOcclusion(H, V, D) : null;
+        var terrainFillCrop = (skyGradient != null ? elevationTerrainCrop : shadowTerrainCrop) ?? terrainMaskCrop;
         double ambientFraction = 0;
         var ambient = opaqueFineSection && (!detailPath || paintDetailCuts) && sectionCrop is { } lightCrop
             && document.RawData.ViewAmbientFractions?.TryGetValue(planeView!.Id, out ambientFraction) == true
@@ -758,8 +761,8 @@ public static partial class ElevationPrinter
                             terrainOutlines!.AddSurface(siteFace, world, element.Id,
                                 standaloneSurface: element.SerializedSiteBoundary == null);
                         bool planarTerrain = upwardTerrain && (siteFace.PlaneSurface || siteVertices.Count == 3);
-                        bool placedSectionTerrain = planarTerrain && sectionTerrainCrop != null && PlacedSiteElement(element);
-                        bool clipTerrain = placedSectionTerrain || upwardTerrain && drawTerrainCut && skyGradient?.Ground != null;
+                        bool placedMaskTerrain = planarTerrain && terrainMaskCrop != null && PlacedSiteElement(element);
+                        bool clipTerrain = placedMaskTerrain || upwardTerrain && drawTerrainCut && skyGradient?.Ground != null;
                         var visible = clipSiteContext || clipTerrain
                             ? ClipBehind(world, planeOrigin, D) : world;
                         if (farClipDepth is double terrainBound) visible = ClipToDepth(visible, D, terrainBound).Ring;
@@ -778,7 +781,7 @@ public static partial class ElevationPrinter
                             siteArea += a.X * b.Y - b.X * a.Y;
                         }
                         // Even small terrain facets cover the sky gradient when cast shadows are off.
-                        bool terrainFacet = placedSectionTerrain || !cut && planarTerrain;
+                        bool terrainFacet = placedMaskTerrain || !cut && planarTerrain;
                         if (terrainFacet && terrainFillCrop is { } terrainBounds)
                         {
                             if (Math.Abs(siteArea) < 1e-6 || sitePoints.All(p => p.X < terrainBounds.X0)
@@ -787,8 +790,8 @@ public static partial class ElevationPrinter
                         }
                         // Keep the size cutoff for other site context.
                         else if (Math.Abs(siteArea) / 2 < 500_000 || context.Count >= 3000) continue;
-                        if (placedSectionTerrain)
-                            sectionTerrain!.AddSurface(sitePoints, siteFace, visible);
+                        if (placedMaskTerrain)
+                            terrainOcclusion!.AddSurface(sitePoints, siteFace, visible);
                         context.Add((sitePoints, visible.Average(point => Project(point, D, 1)),
                             element.CategoryId == (int)BuiltInCategory.OST_Topography));
                         if (planarTerrain)
@@ -2648,7 +2651,7 @@ public static partial class ElevationPrinter
             groundHatch = groundHatch with { Shadow = soilShadow };
         if (terrainOcclusion != null)
         {
-            sectionTerrain?.Sort();
+            if (terrainMaskCrop.HasValue) terrainOcclusion.Sort();
             edges = terrainOcclusion.ClipEdges(edges, cut);
         }
         if (elevationTubeEdges.Count > 0)

@@ -5491,19 +5491,22 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData("south", BuiltInCategory.OST_Walls, 1, true, 2)]
-    [InlineData("south", BuiltInCategory.OST_Walls, 5, true, 0)]
-    [InlineData("south", BuiltInCategory.OST_Walls, 1, false, 0)]
-    [InlineData("section", BuiltInCategory.OST_BuildingPad, 1, true, 2)]
-    [InlineData("section", BuiltInCategory.OST_BuildingPad, 5, true, 0)]
-    [InlineData("section", BuiltInCategory.OST_BuildingPad, 1, false, 0)]
-    [InlineData("section", BuiltInCategory.OST_Walls, 1, true, 2)]
-    [InlineData("section", BuiltInCategory.OST_Walls, 5, true, 0)]
-    [InlineData("section", BuiltInCategory.OST_StructuralFoundation, 1, true, 2)]
-    [InlineData("section", BuiltInCategory.OST_StructuralFoundation, 1, false, 0)]
-    [InlineData("section", BuiltInCategory.OST_Floors, 1, true, 0)]
+    [InlineData("south", BuiltInCategory.OST_Walls, 1, true, 2, true)]
+    [InlineData("south", BuiltInCategory.OST_Walls, 5, true, 0, true)]
+    [InlineData("south", BuiltInCategory.OST_Walls, 1, false, 0, true)]
+    [InlineData("south", BuiltInCategory.OST_Floors, 1, true, 2, false)]
+    [InlineData("south", BuiltInCategory.OST_Floors, 5, true, 0, false)]
+    [InlineData("south", BuiltInCategory.OST_Floors, 1, false, 0, false)]
+    [InlineData("section", BuiltInCategory.OST_BuildingPad, 1, true, 2, false)]
+    [InlineData("section", BuiltInCategory.OST_BuildingPad, 5, true, 0, false)]
+    [InlineData("section", BuiltInCategory.OST_BuildingPad, 1, false, 0, false)]
+    [InlineData("section", BuiltInCategory.OST_Walls, 1, true, 2, false)]
+    [InlineData("section", BuiltInCategory.OST_Walls, 5, true, 0, false)]
+    [InlineData("section", BuiltInCategory.OST_StructuralFoundation, 1, true, 2, false)]
+    [InlineData("section", BuiltInCategory.OST_StructuralFoundation, 1, false, 0, false)]
+    [InlineData("section", BuiltInCategory.OST_Floors, 1, true, 0, false)]
     public void Collect_CroppedViewClipsSupportedProjectionOnlyBehindPlacedTerrain(string direction,
-        BuiltInCategory modelCategory, double terrainDepth, bool placed, double firstVisibleX)
+        BuiltInCategory modelCategory, double terrainDepth, bool placed, double firstVisibleX, bool castsShadows)
     {
         var view = new Element
         {
@@ -5518,12 +5521,10 @@ public class ElevationPrinterTests
         terrain.Geometry!.Faces[0].PlaneSurface = true;
         if (!placed) terrain.SerializedUnplacedOwnerId = 700;
         var document = Document(view, model, terrain);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         if (direction == "section")
-        {
-            document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
             document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
-        }
-        else
+        if (castsShadows)
             document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
             {
                 [view.Id] = (3 * Math.PI / 4, Math.Atan(Math.Sqrt(0.5)), 1, 60),

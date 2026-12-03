@@ -900,6 +900,8 @@ model crop. Small topography facets cover the saved sky gradient even in elevati
 These elevations also draw the exposed front-facing perimeter of the original terrain with its projection pen.
 Coincident copies of a triangle count as one incident face when identifying the perimeter. The view bounds,
 nearer geometry and projected terrain or ground on the sky side clip the line.
+In cropped opaque elevations, nearer placed terrain hides model edges and planar face fills even with cast
+shadows turned off. The saved view plane and active far clip bound the terrain used for visibility.
 Elevations at 1:100 and coarser clip projected model geometry and its openings at the saved
 view plane. Touching windows hosted by the same element retain their shared coplanar jambs.
 Where the saved frame faces contain glazing openings, the jamb ends at the nearer opaque sill.

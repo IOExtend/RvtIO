@@ -22,6 +22,7 @@ API between minor releases.
 - Mask deeper projected geometry behind verified closed wall cuts in Fine overview sections.
 - Draw saved wall layer boundaries in Fine overview sections and keep their through openings clear.
 - Print thin lighting fixture suspensions from their saved geometry in opaque Fine building sections.
+- Hide model edges and fills behind nearer terrain in cropped opaque elevations with cast shadows disabled.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
