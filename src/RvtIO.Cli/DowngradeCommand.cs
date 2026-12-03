@@ -157,6 +157,8 @@ internal static class DowngradeCommand
         };
     }
 
+    internal static string SerializeReport(object report) => JsonSerializer.Serialize(report, JsonOptions);
+
     // The report is written beside its target and moved over it, so a failed write leaves no half file and a link keeps its content.
     internal static int WriteReport(TextWriter error, string? reportPath, object report, int exitCode)
     {
@@ -164,7 +166,7 @@ internal static class DowngradeCommand
         string temporary = reportPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(report, JsonOptions), new UTF8Encoding(false));
+            File.WriteAllText(temporary, SerializeReport(report), new UTF8Encoding(false));
             File.Move(temporary, reportPath, overwrite: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
