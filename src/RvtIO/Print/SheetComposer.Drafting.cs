@@ -166,7 +166,7 @@ public static partial class SheetComposer
                     || Math.Abs(position.Factor - scale) > scale * 1e-8) continue;
 
                 double x = paperX + position.X / scale, y = paperY + position.Y / scale;
-                if (symbol.Fill is { } fill)
+                foreach (var fill in symbol.Fills)
                 {
                     var ring = fill.Ring.Select(point =>
                         (X: x + point.X * FeetToMillimetres, Y: y + point.Y * FeetToMillimetres)).ToList();

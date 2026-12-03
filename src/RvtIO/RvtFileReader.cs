@@ -1044,6 +1044,7 @@ public partial class RvtFileReader
         var elementsById = ElementBuilder.PostProcess(rvtInfo, state, diag, releaseExportData: releasePartitions,
             releaseDecodedGeometry: releaseReaderState, detailLevelQuantities: _options.DetailLevelQuantities);
         ReadFamilyAnnotations(rvtInfo, state, readFrames);
+        ReadSpanDirectionLegends(rvtInfo, state, readFrames, root);
         ReadCircularAnnotations(rvtInfo, state, readFrames);
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;

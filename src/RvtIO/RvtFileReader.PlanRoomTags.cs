@@ -413,7 +413,7 @@ public partial class RvtFileReader
                 (fill, lines) = filled;
             }
             if (!legendSymbols.TryGetValue(owner, out var list)) legendSymbols.Add(owner, list = []);
-            list.Add(new(element.Id, computed.Transform, lines, graphics.Arcs, previews, fill));
+            list.Add(new(element.Id, computed.Transform, lines, graphics.Arcs, previews, fill == null ? [] : [fill]));
         }
         if (legendSymbols.Count > 0) info.LegendSymbols = legendSymbols;
     }
@@ -579,7 +579,7 @@ public partial class RvtFileReader
     }
 
     private static void ReadLegendRegionRecord(LegendRegions regions, byte[] data, int start, uint size,
-        ushort tag, ulong owner)
+        ushort tag, ulong owner, bool allowDefaultColor = false)
     {
         if (tag == 1860)
         {
@@ -598,7 +598,7 @@ public partial class RvtFileReader
         }
         else if (tag == 2050 && TfBlockDeserializer.TryExtractGraphicsStyleFull(data, start, size, tag,
             out int category, out _, out int type, out _, out int color, out _, out _)
-            && type == 1 && color is >= 0 and <= 0xFFFFFF)
+            && type == 1 && color >= (allowDefaultColor ? -1 : 0) && color <= 0xFFFFFF)
         {
             if (!regions.Colors.TryGetValue(category, out var colors)) regions.Colors.Add(category, colors = []);
             colors.Add(color);

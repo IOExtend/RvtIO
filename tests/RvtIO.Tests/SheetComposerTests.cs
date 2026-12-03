@@ -136,7 +136,7 @@ public class SheetComposerTests
             [
                 new(instance.Id, [instanceScale, 0, 0, 0, instanceScale, 0, 0, 0, instanceScale, 2, 3, 0],
                     [new(0, 0, .125, 0, -1)], [], [(label, 10, "Sample")],
-                    new([(0, 0), (0.125, 0), (0, 0.125)], 255)),
+                    [new([(0, 0), (0.125, 0), (0, 0.125)], 255)]),
             ],
         };
         if (hideElement)
@@ -167,6 +167,21 @@ public class SheetComposerTests
         const int legendId = 159711;
         var symbols = Assert.Contains(legendId, document.RawData.LegendSymbols!);
         Assert.Collection(symbols.OrderBy(symbol => symbol.ElementId),
+            span =>
+            {
+                Assert.Equal(159722, span.ElementId);
+                Assert.Equal(12, span.Lines.Count);
+                Assert.Equal(2, span.Fills.Count);
+                Assert.All(span.Fills, fill =>
+                {
+                    Assert.Equal(0, fill.Color);
+                    Assert.Equal(3, fill.Ring.Count);
+                });
+                double halfLength = 12.5 / FeetToMillimetres;
+                Assert.Contains(span.Lines, line => line.X0 == 0 && line.Y0 == 0
+                    && line.Y1 == 0 && Math.Abs(line.X1 - halfLength) < 1e-9);
+                Assert.DoesNotContain(span.Fills, fill => fill.Ring.Any(point => Math.Abs(point.Y) > halfLength / 2));
+            },
             tag =>
             {
                 Assert.Equal(159726, tag.ElementId);
@@ -182,7 +197,7 @@ public class SheetComposerTests
             {
                 Assert.Equal(159734, spot.ElementId);
                 Assert.Equal(4, spot.Lines.Count);
-                var fill = Assert.IsType<RevitFileInfo.LegendFill>(spot.Fill);
+                var fill = Assert.Single(spot.Fills);
                 Assert.Equal(0, fill.Color);
                 Assert.Equal(3, fill.Ring.Count);
             },

@@ -251,7 +251,7 @@ namespace RvtIO.Model
             IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines,
             IReadOnlyList<Parsing.TfBlockDeserializer.FamilyAnnotationArc> Arcs,
             IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints, string Sample)> Labels,
-            LegendFill? Fill);
+            IReadOnlyList<LegendFill> Fills);
         internal sealed record LegendFill(IReadOnlyList<(double X, double Y)> Ring, int Color);
         internal sealed record SitePlantingTag(int ElementId, int SymbolId, double X, double Y,
             (double X, double Y) Elbow, (double X, double Y) End);

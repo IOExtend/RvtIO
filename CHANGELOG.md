@@ -9,6 +9,7 @@ API between minor releases.
 ### Added
 
 - Print saved family outlines, preview labels and supported solid fills in placed sheet legends.
+- Print span-direction legend symbols with their saved dimensions and family type visibility.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
