@@ -266,6 +266,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Category and instance projection overrides on the schedule apply independently to each property.
   Round column bodies print their two vertical tangents with the saved scale-dependent model pen.
 - Print saved notes on uncropped plans and restore legacy stair linework when the owning stair is complete.
+- In opaque plans, project generic models above the cut when their geometry enters the saved view range.
 - Saved sections print the visible reinforcement paths at their stored model diameter and view scale.
 - Print supported embedded CAD detail curves, filled polylines and labels in drafting viewports.
 - Print saved planar CAD fills, continuous hatch grids and nested CAD block placements.

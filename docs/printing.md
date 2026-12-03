@@ -152,6 +152,8 @@ patches define the same radius and axis.
 In Hidden Line plans, a visible wall from another level contributes its closed body section when
 its height spans the saved cut plane. The section keeps the breaks for openings at that height.
 Curtain panels and mullions supply their own profiles.
+An opaque plan shows the full projection of a generic model above the cut plane when its
+lowest point is at or below the saved top plane. The projected edges use the category's projection pen.
 
 A legacy sketched stair on its saved top level prints the straight riser curves and boundary lines
 from its owned stair symbol. The upper Hidden Line plan uses the stored level association even

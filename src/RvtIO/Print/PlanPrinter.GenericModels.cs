@@ -5,6 +5,33 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    private static void CollectOverheadGenericModel(GeometryData geometry,
+        List<List<(double X, double Y)>> masks, Action<double, double> grow,
+        ref List<(double X1, double Y1, double X2, double Y2, bool Cut)>? lines)
+    {
+        if (geometry is not { Faces.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
+                PlacedSymbolClipped: false }) return;
+        // The top plane determines visibility of the element. Once visible, the full family
+        // projects from above, including parts that extend beyond the top plane.
+        var faces = FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan));
+        if (faces.Count == 0) return;
+        var outline = (geometry.Faces.Any(face => face.ExcludedFromTopPlan) ? null : FixtureProfiles(geometry))
+            ?? SilhouetteLines(faces, 5);
+        if (outline.Count == 0) return;
+        lines ??= [];
+        foreach (var line in outline)
+        {
+            lines.Add((line.X1, line.Y1, line.X2, line.Y2, false));
+            grow(line.X1, line.Y1);
+            grow(line.X2, line.Y2);
+        }
+        foreach (var face in faces)
+        {
+            masks.Add(face.Outer);
+            masks.AddRange(face.Holes);
+        }
+    }
+
     private static void CollectSectionedGenericModel(GeometryData geometry, double bottom, double cut,
         List<List<(double X, double Y)>> masks,
         ref List<(double X1, double Y1, double X2, double Y2, bool Cut)>? lines)

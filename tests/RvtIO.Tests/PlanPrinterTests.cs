@@ -976,6 +976,50 @@ public class PlanPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(6.5, false, false, false)]
+    [InlineData(7.5, false, false, true)]
+    [InlineData(10.0, false, false, true)]
+    [InlineData(7.5, true, false, false)]
+    [InlineData(7.5, false, true, false)]
+    public void CollectLevel_ProjectsTheFullGenericModelWhenTheTopPlaneAdmitsIt(double top, bool hidden,
+        bool excluded, bool expected)
+    {
+        const int level = 500, view = 700, fixture = 800;
+        var instance = new Element
+        {
+            Id = fixture, CategoryId = (int)BuiltInCategory.OST_GenericModel, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [1, 1, 7, 4, 2, 9],
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new GeoFace { ExcludedFromTopPlan = excluded, OuterVertices = [[1, 1, 7], [2, 1, 7], [2, 2, 7], [1, 2, 7]] },
+                    new GeoFace { ExcludedFromTopPlan = excluded, OuterVertices = [[2, 1, 9], [4, 1, 9], [4, 2, 9], [2, 2, 9]] },
+                ],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), instance },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, top, 0], [level, level, level]) },
+            OpaquePlanViews = new HashSet<int> { view },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hidden ? [fixture] : [] },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view);
+        if (!expected)
+        {
+            Assert.Null(content);
+            return;
+        }
+
+        Assert.NotNull(content);
+        var lines = Assert.IsType<List<(double X1, double Y1, double X2, double Y2, bool Cut)>>(content.GenericModelLines);
+        Assert.All(lines, line => Assert.False(line.Cut));
+        Assert.Contains(lines, line => Math.Max(line.X1, line.X2) > 3.5 * 304.8);
+        Assert.Equal(2, content.FurnitureFillRings!.Count);
+    }
 
     [Theory]
     [InlineData(false, false)]

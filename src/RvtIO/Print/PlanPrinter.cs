@@ -921,10 +921,13 @@ public static partial class PlanPrinter
             if (opaqueFurniture && element is { CategoryId: (int)BuiltInCategory.OST_GenericModel,
                     RootClassName: "FamilyInstance", BoundingBox: { Length: 6 } bounds, Geometry: { } modelGeometry }
                 && planRange is { } modelRange && double.IsFinite(bounds[2]) && double.IsFinite(bounds[5])
-                && bounds[2] < modelRange.Cut && bounds[5] >= modelRange.Cut)
+                && bounds[2] <= bounds[5] && bounds[2] <= modelRange.Top && bounds[5] >= modelRange.Cut)
             {
-                CollectSectionedGenericModel(modelGeometry, modelRange.Bottom, modelRange.Cut,
-                    furnitureFill, ref genericModelLines);
+                if (bounds[2] < modelRange.Cut)
+                    CollectSectionedGenericModel(modelGeometry, modelRange.Bottom, modelRange.Cut,
+                        furnitureFill, ref genericModelLines);
+                else
+                    CollectOverheadGenericModel(modelGeometry, furnitureFill, Grow, ref genericModelLines);
                 continue;
             }
 
@@ -1119,10 +1122,17 @@ public static partial class PlanPrinter
         foreach (var wall in wireframeWalls ?? [])
             foreach (var point in wall.Ring) Grow(point.X, point.Y);
 
+        if (minX == double.MaxValue && genericModelLines != null)
+            foreach (var line in genericModelLines)
+            {
+                Grow(line.X1, line.Y1);
+                Grow(line.X2, line.Y2);
+            }
+
         if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
             && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }
             && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }
-            && legacyStairLines is not { Count: > 0 }) return null;
+            && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
