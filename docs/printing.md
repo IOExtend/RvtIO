@@ -385,6 +385,9 @@ equipment with a supported symbol can also cast shadows from its placed model fa
 Opaque site plans retain a supported door's saved leaf lines and swing arcs below the cut plane when the
 door is in the view range and has a single symbol without a cut-height restriction. The symbol follows
 the site's rotated view basis and uses the door projection pen. Visible roof surfaces can cover it.
+When the top of a placed generic model is a circular cap with two matching saved semicircles, the site
+plan prints its analytic rim where it is visible above other surfaces. The placed geometry also casts
+shadows in the supported site lighting. The view range, crop and saved visibility apply.
 
 Property boundaries fit their line pattern between the segment ends, with equal terminal dashes. Supported
 segment tags use the saved anchor and family label offsets. Quadrant bearings in degrees, minutes and seconds

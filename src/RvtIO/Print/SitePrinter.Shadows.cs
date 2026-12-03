@@ -77,6 +77,7 @@ public static partial class SitePrinter
                     }
                 }
                 if (equipment || added != null && element.CategoryId != (int)BuiltInCategory.OST_RailingTopRail
+                    && !surfaceFaces.Contains(face)
                     || face.Normal is not { Length: 3 } normal || !(normal[2] > 1e-9)) continue;
                 var source = surfaceFaces.Contains(face) ? face : null;
                 bool receivesShadow = castShadows && (aboveGround

@@ -2691,6 +2691,68 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(8.0, 2.0, false, false, true, true)]
+    [InlineData(8.0, 6.0, false, false, true, false)]
+    [InlineData(3.0, 2.0, false, false, false, false)]
+    [InlineData(8.0, 2.0, true, false, false, false)]
+    [InlineData(8.0, 2.0, false, true, false, false)]
+    public void SiteGraphics_DrawsTheVisibleCircularTopOfAPlacedGenericModel(double cut, double roofHeight,
+        bool hidden, bool invalidBoundary, bool hasCap, bool drawsCircle)
+    {
+        const int viewId = 30;
+        var first = new Arc([2, 3, 4], [1, 0, 0], [0, 1, 0], 1, 0, Math.PI);
+        var second = first with { First = Math.PI, Last = Math.Tau };
+        var firstHalf = HalfDisk(first);
+        if (invalidBoundary) firstHalf.OuterVertices!.Insert(2, [2, 5, 4]);
+        var model = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_GenericModel, NativeRootClassName = "FamilyInstance",
+            NativeRootClassChain = ["FamilyInstance"],
+            BoundingBox = [1, 2, 0, 3, 4, 4],
+            Geometry = new GeometryData { Faces = [firstHalf, HalfDisk(second)] },
+        };
+        var roof = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Roofs,
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new() { Normal = [0, 0, 1], PlaneSurface = true,
+                        OuterVertices = [[0, 0, roofHeight], [6, 0, roofHeight], [6, 6, roofHeight], [0, 6, roofHeight]] },
+                ],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(1, "First", 0), model, roof },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([cut, 10, 0], [1, 1, 1]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = hidden ? [model.Id] : [] },
+        });
+        var basis = new ViewCropFrame(0, 0, 0, [0, 1, 0], [-1, 0, 0], [0, 0, 1], -10, -10, 10, 10, true);
+
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, viewId, basis));
+        var caps = graphics.Surfaces.Where(surface => surface.Category == BuiltInCategory.OST_GenericModel).ToArray();
+        if (hasCap)
+        {
+            var circle = Assert.Single(caps).Circle!.Value;
+            Assert.Equal((3 * 304.8, -2 * 304.8, 304.8), circle);
+        }
+        else Assert.Empty(caps);
+
+        var page = new PdfDocument().AddPage(PdfPageSize.A4.Landscape);
+        var site = new SitePrinter.SiteContent([], [], [], [], 0, 0, 100, 100);
+        SitePrinter.DrawSurfaces(page, document, graphics, site, 200, 40, 40);
+        Assert.Equal(drawsCircle, page.Content.Contains(" c ", StringComparison.Ordinal));
+
+        static GeoFace HalfDisk(Arc half) => new()
+        {
+            PlaneSurface = true, Normal = [0, 0, 1], MeshArcs = [half],
+            OuterVertices = [half.At(half.First), half.At((half.First + half.Last) / 2), half.At(half.Last), half.Centre],
+        };
+    }
+
+    [Theory]
     [InlineData(2, false, true, true)]
     [InlineData(2, true, true, false)]
     [InlineData(7, false, true, false)]

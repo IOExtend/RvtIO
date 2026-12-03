@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Geometry;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Pdf;
@@ -18,7 +19,7 @@ public static partial class SitePrinter
         IReadOnlyList<List<(double X, double Y)>>? Shadows = null,
         IReadOnlyList<List<(double X, double Y)>>? Visible = null,
         BuiltInCategory Category = BuiltInCategory.OST_Roofs,
-        int RailId = 0);
+        int RailId = 0, (double X, double Y, double Radius)? Circle = null);
 
     internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis)
     {
@@ -42,12 +43,24 @@ public static partial class SitePrinter
         {
             if (element.CategoryId is not ((int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Stairs
                     or (int)BuiltInCategory.OST_Floors
-                    or (int)BuiltInCategory.OST_RailingTopRail)
+                    or (int)BuiltInCategory.OST_RailingTopRail or (int)BuiltInCategory.OST_GenericModel)
                 || element.IsDiscovered || hidden?.Contains(element.Id) == true
                 || hiddenCategories?.Contains(element.CategoryId.Value) == true
                 || element.Geometry is not { Faces.Count: > 0 } geometry)
                 continue;
             var category = (BuiltInCategory)element.CategoryId.Value;
+            if (category == BuiltInCategory.OST_GenericModel)
+            {
+                if (CircularTop(element, viewId, range.Bottom, range.Cut) is not { } circularTop) continue;
+                var (top, arc) = circularTop;
+                var centre = InView(arc.Centre);
+                var circle = (centre.X, centre.Y, arc.Radius * FeetToMillimetres);
+                surfaces.Add((arc.Centre[2], top, new SiteSurface(Rings(top), null, Category: category, Circle: circle)));
+                clippedFaces.Add(top);
+                addedCasters.Add(element.Id, geometry.Faces.Append(top).ToList());
+                continue;
+            }
+
             bool horizontal = category is BuiltInCategory.OST_Stairs or BuiltInCategory.OST_Floors;
             bool rail = category == BuiltInCategory.OST_RailingTopRail;
             if (horizontal && (element.NativeIsSymbol == true || element.SerializedUnplacedOwnerId is > 0
@@ -163,6 +176,75 @@ public static partial class SitePrinter
         }
     }
 
+    private static (GeoFace Face, Arc Outline)? CircularTop(Element element, int viewId, double bottom, double cut)
+    {
+        const double tolerance = 1e-7;
+        if (element is { NativeIsSymbol: true } or { SerializedUnplacedOwnerId: > 0 }
+            || element.OwnerViewId is > 0 && element.OwnerViewId != viewId || !element.RootClassIs("FamilyInstance")
+            || element.Geometry is not { PlacedSymbolBox: false, PlacedSymbolClipped: false, UnresolvedSymbol: false } geometry
+            || element.BoundingBox is not { Length: 6 } box || !box.All(double.IsFinite)
+            || box[5] < bottom || box[5] > cut) return null;
+
+        var halves = new List<Arc>();
+        foreach (var face in geometry.Faces)
+        {
+            if (face is not { PlaneSurface: true, Normal: [_, _, > 0.999999],
+                    OuterVertices: { Count: >= 3 } ring }
+                || !ring.All(point => point.Length == 3 && Math.Abs(point[2] - box[5]) < tolerance)) continue;
+            if (face.InnerLoops is { Count: > 0 } || face.InnerVertices is { Count: > 0 }
+                || face.MeshArcs is not [var half] || !IsHalfDisk(ring, half)) return null;
+            halves.Add(half);
+        }
+
+        if (halves is not [var first, var second] || Math.Abs(first.Radius - second.Radius) >= tolerance
+            || !Near(first.Centre, second.Centre)) return null;
+        double[] a = first.At(first.First), b = first.At(first.Last);
+        double[] c = second.At(second.First), d = second.At(second.Last);
+        if (!(Near(a, c) && Near(b, d) || Near(a, d) && Near(b, c))) return null;
+        double[] firstMid = first.At((first.First + first.Last) / 2);
+        double[] secondMid = second.At((second.First + second.Last) / 2);
+        if (!Near(firstMid.Select((coordinate, axis) => (coordinate + secondMid[axis]) / 2).ToArray(), first.Centre))
+            return null;
+
+        // The polygon is for fill and occlusion; the PDF ink uses the saved circular outline.
+        var top = new GeoFace
+        {
+            Normal = [0, 0, 1], PlaneSurface = true,
+            OuterVertices = Enumerable.Range(0, 64).Select(index => first.At(index * Math.Tau / 64)).ToList(),
+        };
+        return (top, first);
+
+        bool IsHalfDisk(List<double[]> ring, Arc half)
+        {
+            if (!(half.Radius > tolerance && double.IsFinite(half.Radius)
+                    && Math.Abs(Math.Abs(half.Last - half.First) - Math.PI) < tolerance)
+                || half.Centre is not [_, _, var z] || !half.Centre.All(double.IsFinite)
+                || Math.Abs(z - box[5]) >= tolerance
+                || half.X is not [var xx, var xy, var xz] || half.Y is not [var yx, var yy, var yz]
+                || !(Math.Abs(xz) < tolerance && Math.Abs(yz) < tolerance
+                    && Math.Abs(xx * xx + xy * xy - 1) < tolerance && Math.Abs(yx * yx + yy * yy - 1) < tolerance
+                    && Math.Abs(xx * yx + xy * yy) < tolerance)
+                || ring.Any(point => !point.All(double.IsFinite))
+                || ArcRuns.FindArcRunsCurrent(ring, [half]).Count != 1) return false;
+
+            double[] mid = half.At((half.First + half.Last) / 2);
+            double ux = (mid[0] - half.Centre[0]) / half.Radius, uy = (mid[1] - half.Centre[1]) / half.Radius;
+            // Some source half-disks subdivide their straight diameter with extra vertices.
+            bool hasCurvedSide = false;
+            foreach (var point in ring)
+            {
+                double dx = point[0] - half.Centre[0], dy = point[1] - half.Centre[1];
+                double radial = Math.Sqrt(dx * dx + dy * dy), side = dx * ux + dy * uy;
+                if (radial > half.Radius + tolerance || side < -tolerance
+                    || side > tolerance && Math.Abs(radial - half.Radius) >= tolerance) return false;
+                hasCurvedSide |= side > tolerance;
+            }
+            return hasCurvedSide;
+        }
+
+        static bool Near(double[] a, double[] b) => a.Zip(b).All(pair => Math.Abs(pair.First - pair.Second) < tolerance);
+    }
+
     private static List<(DoorPlanSymbol Symbol, double[] Transform)> CollectSiteDoorSymbols(
         RvtDocument document, int viewId, ViewCropFrame? basis, (double Bottom, double Cut, double Top) range,
         IReadOnlySet<int>? hidden, IReadOnlySet<int>? hiddenCategories)
@@ -221,6 +303,8 @@ public static partial class SitePrinter
                     x => originX + (x - site.MinX) / scale, y => originY + (y - site.MinY) / scale, null, doorPen);
         }
 
+        double capPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_GenericModel, false,
+            printedScale, out width) ? width : 0.1;
         foreach (var surface in graphics.Surfaces)
         {
             if (surface.Visible is { Count: 0 }) continue;
@@ -228,6 +312,7 @@ public static partial class SitePrinter
             {
                 BuiltInCategory.OST_Stairs => stairPen,
                 BuiltInCategory.OST_Floors => floorPen,
+                BuiltInCategory.OST_GenericModel => capPen,
                 _ => roofPen,
             };
             var projected = surface.Rings.Select(OnPage).ToList();
@@ -250,7 +335,12 @@ public static partial class SitePrinter
                 page.FillPolygonUnion(glazing.Select(OnPage), 1);
                 page.EndClip();
             }
-            if (surface.RailId == 0)
+            if (surface.Circle is { } circle)
+            {
+                var (x, y) = PagePoint((circle.X,circle.Y));
+                page.DrawArc(x, y, circle.Radius / scale, 0, 360, pen);
+            }
+            else if (surface.RailId == 0)
                 foreach (var ring in projected) page.DrawPolyline(ring, pen, true);
             if (surface.Visible != null) page.EndClip();
         }
