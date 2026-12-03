@@ -2753,6 +2753,74 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, true, false)]
+    public void SiteGraphics_DrawsWallDraftingHatchAtPaperScaleAndClipsItUnderARoof(
+        bool showPattern, bool roofCoversWall, bool wallHidden, bool expected)
+    {
+        const int view = 30, material = 41, fill = 42;
+        var wall = new Element
+        {
+            Id = 300, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new() { Normal = [0, 0, 1], PlaneSurface = true, RenderStyleId = material,
+                        OuterVertices = [[0, 0, 4], [8, 0, 4], [8, 2, 4], [0, 2, 4]] },
+                ],
+            },
+        };
+        double roofHeight = roofCoversWall ? 6 : 2;
+        var roof = new Element
+        {
+            Id = 301, CategoryId = (int)BuiltInCategory.OST_Roofs,
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new() { Normal = [0, 0, 1], PlaneSurface = true,
+                        OuterVertices = [[-1, -1, roofHeight], [9, -1, roofHeight],
+                            [9, 3, roofHeight], [-1, 3, roofHeight]] },
+                ],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(1, "First", 0), wall, roof },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([8, 10, 0], [1, 1, 1]) },
+            OpaqueViewsWithSurfacePatterns = showPattern ? new HashSet<int> { view } : null,
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = wallHidden ? [wall.Id] : [] },
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (-1, fill, 0) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [fill] = ("Saved", [new(Math.PI / 2, 1 / 304.8, 0, 0, 3 / 304.8, [], Target: 0, Orientation: 0)]) },
+        });
+        var basis = new ViewCropFrame(2, 3, 0, [0, 1, 0], [-1, 0, 0], [0, 0, 1], -10, -10, 10, 10, true);
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, view, basis));
+        var site = new SitePrinter.SiteContent([], [], [], [], 0, 0, 100, 100);
+
+        foreach (double scale in new[] { 100d, 200d })
+        {
+            var pdf = new PdfDocument();
+            var page = pdf.AddPage(PdfPageSize.A4.Landscape);
+            SitePrinter.DrawSurfaces(page, document, graphics, site, scale, 40, 40);
+            if (!expected)
+            {
+                Assert.Empty(pdf.LinePatterns);
+                continue;
+            }
+
+            var hatch = Assert.Single(pdf.LinePatterns);
+            Assert.Equal(3, hatch.Spacing, 8);
+            Assert.Equal(Math.PI / 2, hatch.Angle, 8);
+            Assert.Equal(40 + 3 * 304.8 / scale + 1, hatch.X, 8);
+            Assert.Equal(40 - 2 * 304.8 / scale, hatch.Y, 8);
+        }
+    }
+
+    [Theory]
     [InlineData(2, false, true, true)]
     [InlineData(2, true, true, false)]
     [InlineData(7, false, true, false)]

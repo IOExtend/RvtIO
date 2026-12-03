@@ -184,6 +184,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Retain exposed outlines of edge-on planting mesh faces where the view depth and nearer geometry allow them.
 - Print supported saved door leaf lines and swing arcs in site plans, with view-range and roof visibility.
 - Print supported circular caps of placed generic models and their cast shadows on opaque site plans.
+- Print saved drafting hatches on visible wall tops in opaque site plans, clipped by the geometry above them.
 - Print the exposed projected terrain perimeter in cropped overview sections, with saved depth clipping
   and occlusion by nearer geometry and the cut ground.
 - Print continuous material drafting grids on projected wall faces in overview sections, with openings and

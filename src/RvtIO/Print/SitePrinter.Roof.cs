@@ -2,6 +2,7 @@ using RvtIO.BuiltIns;
 using RvtIO.Geometry;
 using RvtIO.Internal;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using RvtIO.Pdf;
 
 namespace RvtIO.Print;
@@ -19,7 +20,8 @@ public static partial class SitePrinter
         IReadOnlyList<List<(double X, double Y)>>? Shadows = null,
         IReadOnlyList<List<(double X, double Y)>>? Visible = null,
         BuiltInCategory Category = BuiltInCategory.OST_Roofs,
-        int RailId = 0, (double X, double Y, double Radius)? Circle = null);
+        int RailId = 0, (double X, double Y, double Radius)? Circle = null,
+        (TfBlockDeserializer.PatternGrid Grid, double X, double Y)? WallHatch = null);
 
     internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis)
     {
@@ -43,12 +45,18 @@ public static partial class SitePrinter
         {
             if (element.CategoryId is not ((int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Stairs
                     or (int)BuiltInCategory.OST_Floors
-                    or (int)BuiltInCategory.OST_RailingTopRail or (int)BuiltInCategory.OST_GenericModel)
+                    or (int)BuiltInCategory.OST_RailingTopRail or (int)BuiltInCategory.OST_GenericModel
+                    or (int)BuiltInCategory.OST_Walls)
                 || element.IsDiscovered || hidden?.Contains(element.Id) == true
                 || hiddenCategories?.Contains(element.CategoryId.Value) == true
                 || element.Geometry is not { Faces.Count: > 0 } geometry)
                 continue;
             var category = (BuiltInCategory)element.CategoryId.Value;
+            if (category == BuiltInCategory.OST_Walls)
+            {
+                if (showPatterns) CollectWallHatches(element, geometry);
+                continue;
+            }
             if (category == BuiltInCategory.OST_GenericModel)
             {
                 if (CircularTop(element, viewId, range.Bottom, range.Cut) is not { } circularTop) continue;
@@ -111,6 +119,32 @@ public static partial class SitePrinter
                     Visible = visibility.GetValueOrDefault(entry.Face),
                 }).ToList(),
                 shadows, gray, equipment, doors);
+
+        void CollectWallHatches(Element wall, GeometryData geometry)
+        {
+            if (wall.NativeIsSymbol == true || wall.SerializedUnplacedOwnerId is > 0
+                || wall.OwnerViewId is > 0 && wall.OwnerViewId != viewId) return;
+            var (x, y) = basis == null ? (0.0, 0.0) : InView([basis.OriginX, basis.OriginY, basis.OriginZ]);
+            foreach (var face in geometry.Faces)
+            {
+                if (face is not { PlaneSurface: true, CurvedSurface: false, Normal: [_, _, > 0.999999],
+                        OuterVertices: { Count: >= 3 } outer } || !InRange(outer)
+                    || outer.Any(point => Math.Abs(point[2] - outer[0][2]) > 1e-8)
+                    || face.InnerLoops is { Count: > 0 } && face.InnerVertices is not { Count: > 0 }
+                    || face.InnerVertices?.Any(hole => hole.Count < 3 || hole.Any(point => !Valid(point))) == true
+                    || document.RawData.MaterialPatterns?.GetValueOrDefault(face.RenderStyleId
+                        ?? face.NestedRenderStyleId ?? -1) is not { SurfacePatternColor: 0 } material
+                    || document.RawData.FillPatterns?.GetValueOrDefault(material.SurfacePatternId).Grids
+                        is not [{ Target: 0, Orientation: 0, Segments.Length: 0, Offset: > 0 } grid])
+                    continue;
+
+                var rings = Rings(face);
+                if (rings.Count == 0) continue;
+                surfaces.Add((outer[0][2], face, new SiteSurface(rings, null,
+                    Category: BuiltInCategory.OST_Walls, WallHatch: (grid, x, y))));
+                clippedFaces.Add(face);
+            }
+        }
 
         bool VisibleTopRail(Element rail) =>
             rail is { RootClassName: "TopRail", NativeIsSymbol: not true, SerializedUnplacedOwnerId: not > 0,
@@ -305,6 +339,8 @@ public static partial class SitePrinter
 
         double capPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_GenericModel, false,
             printedScale, out width) ? width : 0.1;
+        double wallHatchPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_WallsSurfacePattern, false,
+            printedScale, out width) ? width : 0.1;
         foreach (var surface in graphics.Surfaces)
         {
             if (surface.Visible is { Count: 0 }) continue;
@@ -317,6 +353,15 @@ public static partial class SitePrinter
             };
             var projected = surface.Rings.Select(OnPage).ToList();
             if (surface.Visible is { } visible) page.BeginPolygonClip(visible.Select(OnPage), evenOdd: false);
+            if (surface.WallHatch is { } hatch)
+            {
+                // Drafting patterns use paper lengths and follow the paper axes even on a rotated site plan.
+                var (x, y) = PagePoint((hatch.X, hatch.Y));
+                page.FillWithParallelLines(projected, hatch.Grid.Offset * FeetToMillimetres, hatch.Grid.Angle,
+                    x + hatch.Grid.OriginX * FeetToMillimetres, y + hatch.Grid.OriginY * FeetToMillimetres, wallHatchPen);
+                if (surface.Visible != null) page.EndClip();
+                continue;
+            }
             page.FillPolygonUnion(projected, 1);
             if (surface.Shadows is { Count: > 0 } shadows)
             {

@@ -388,6 +388,9 @@ the site's rotated view basis and uses the door projection pen. Visible roof sur
 When the top of a placed generic model is a circular cap with two matching saved semicircles, the site
 plan prints its analytic rim where it is visible above other surfaces. The placed geometry also casts
 shadows in the supported site lighting. The view range, crop and saved visibility apply.
+When surface patterns are enabled, the visible horizontal tops of walls in the site view range can print
+their saved black drafting grid with one continuous line family. Spacing stays fixed on paper, and the grid
+follows the paper axes even when the site is rotated. Opaque surfaces above the wall clip the hatch.
 
 Property boundaries fit their line pattern between the segment ends, with equal terminal dashes. Supported
 segment tags use the saved anchor and family label offsets. Quadrant bearings in degrees, minutes and seconds
