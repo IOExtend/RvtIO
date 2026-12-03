@@ -1245,6 +1245,10 @@ above.
 
 Generic model families whose body lies below the plan cut use the projected silhouette of their
 model faces, with the same visibility rules as furniture.
+When the saved plan cuts a closed generic-model solid, the printer joins unambiguous section endpoints
+within the 0.1 mm section resolution. Nested contours show the cut around an opening and leave the
+opening out of the cut fill. Faces with openings wholly above or below the visible range do not block
+the section. A face with its own opening inside the range still needs a supported projection.
 In an opaque plan, supported plumbing fixtures, generic families and casework made of closed solids
 can also show individual solid silhouettes and the rims of top openings. Casework uses these profiles
 when its saved faces are all eligible for the top view. Surfaces above a line hide the covered spans.

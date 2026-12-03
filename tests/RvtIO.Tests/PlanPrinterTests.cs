@@ -1041,6 +1041,70 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(0, true, true)]
+    [InlineData(0.075, true, true)]
+    [InlineData(0.2, true, false)]
+    [InlineData(0, false, false)]
+    public void CollectLevel_CutsHollowGenericModelWithoutFillingTheOpening(
+        double gapMillimetres, bool closed, bool expected)
+    {
+        const int level = 500, view = 700;
+        const double millimetresPerFoot = 304.8;
+        var outer = Ring(0, 2, -1);
+        var inner = Ring(0.5, 1.5, -1);
+        var geometry = new GeometryData { BrepSolids = [] };
+        geometry.Faces.Add(new GeoFace { OuterVertices = outer, InnerVertices = [inner] });
+        geometry.Faces.Add(new GeoFace { OuterVertices = AtHeight(outer, 6), InnerVertices = [AtHeight(inner, 6)] });
+        AddSides(outer, gapMillimetres / millimetresPerFoot);
+        AddSides(inner, 0);
+        geometry.BrepSolids!.Add(new GeoBrepSolid
+        {
+            FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList(), IsClosed = closed,
+        });
+        var instance = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_GenericModel, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [0, 0, -1, 2, 2, 6], Geometry = geometry,
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), instance },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            OpaquePlanViews = new HashSet<int> { view },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+        var lines = content.GenericModelLines ?? [];
+        Assert.Equal(expected ? 8 : 0, lines.Count(line => line.Cut));
+        Assert.Equal(expected, content.FurnitureFillRings!.Any(ring =>
+            PlanPrinter.PointInPolygon(0.33 * millimetresPerFoot, 0.52 * millimetresPerFoot, ring)));
+        Assert.DoesNotContain(content.FurnitureFillRings!, ring =>
+            PlanPrinter.PointInPolygon(1.13 * millimetresPerFoot, 1.27 * millimetresPerFoot, ring));
+        if (expected)
+            Assert.Contains(lines, line => line.Cut && line.X1 == 0.5 * millimetresPerFoot
+                && line.X2 == 0.5 * millimetresPerFoot);
+
+        static List<double[]> Ring(double min, double max, double z) =>
+            [[min, min, z], [max, min, z], [max, max, z], [min, max, z]];
+        static List<double[]> AtHeight(List<double[]> ring, double z) =>
+            ring.Select(point => new[] { point[0], point[1], z }).ToList();
+
+        void AddSides(List<double[]> ring, double gap)
+        {
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var a = ring[i];
+                var b = ring[(i + 1) % ring.Count];
+                if (i == 0) b = [b[0] + gap, b[1], b[2]];
+                geometry.Faces.Add(new GeoFace
+                {
+                    OuterVertices = [a, b, [b[0], b[1], 6], [a[0], a[1], 6]],
+                });
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(6.5, false, false, false)]
     [InlineData(7.5, false, false, true)]
     [InlineData(10.0, false, false, true)]

@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
 
 namespace RvtIO.Print;
@@ -54,12 +55,17 @@ public static partial class PlanPrinter
             {
                 var face = faces[index];
                 if (face.ExcludedFromTopPlan || face.CurvedSurface
-                    || face.InnerVertices is { Count: > 0 } || face.InnerLoops is { Count: > 0 }
                     || face.OuterVertices is not { Count: >= 3 } vertices
                     || vertices.Any(point => point.Length != 3 || !point.All(double.IsFinite))) return;
                 double min = vertices.Min(point => point[2]), max = vertices.Max(point => point[2]);
+                if (max < bottom || min > cut)
+                {
+                    members.Add(index);
+                    continue;
+                }
+                if (face.InnerVertices is { Count: > 0 } || face.InnerLoops is { Count: > 0 }) return;
                 if (min < cut && max > cut) crossing.Add(face);
-                if (!members.Add(index) || max < bottom || min > cut) continue;
+                if (!members.Add(index)) continue;
                 var clipped = min < bottom ? ElevationPrinter.ClipBehind(vertices, lower, up) : vertices;
                 if (max > cut) clipped = ElevationPrinter.ClipBehind(clipped, upper, down);
                 if (clipped.Count < 3) continue;
@@ -73,15 +79,8 @@ public static partial class PlanPrinter
 
             if (crossing.Count == 0) continue;
             var rings = ElevationPrinter.ClosedSectionRings(crossing, [0, 0, cut * FeetToMillimetres], up,
-                [1, 0, 0], [0, 1, 0], requireClosed: true).ToList();
-            // shortcut: nested cut rings need a mask with holes.
-            if (rings.Count == 0 || rings.Any(ring => rings.Any(other => other != ring
-                    && PointInPolygon(ring[0].X, ring[0].Y, other)))) return;
-            foreach (var ring in rings)
-            {
-                if (SignedArea(ring) < 0) ring.Reverse();
-                sections.Add(ring);
-            }
+                [1, 0, 0], [0, 1, 0], requireClosed: true, joinNearbyEnds: true).ToList();
+            if (!AddGenericModelSections(rings, sections)) return;
         }
         if (members.Count != faces.Count || sections.Count == 0) return;
 
@@ -98,5 +97,46 @@ public static partial class PlanPrinter
             .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2, false)));
         lines.AddRange(ElevationPrinter.OutlineJoinedRings(sections, (int)BuiltInCategory.OST_GenericModel,
             coverOppositeEdges: true).Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2, true)));
+    }
+
+    private static bool AddGenericModelSections(List<List<(double X, double Y)>> rings,
+        List<List<(double X, double Y)>> sections)
+    {
+        if (rings.Count == 0) return false;
+        var depths = rings.Select(ring => rings.Count(other => other != ring
+            && PointInPolygon(ring[0].X, ring[0].Y, other))).ToArray();
+        if (depths.All(depth => depth == 0))
+        {
+            foreach (var ring in rings)
+            {
+                if (SignedArea(ring) < 0) ring.Reverse();
+                sections.Add(ring);
+            }
+            return true;
+        }
+
+        // The outline union takes solid polygons. Partition the material around the openings
+        // into triangles so internal edges cancel and voids stay outside the fill.
+        var vertices = rings.SelectMany(ring => ring).ToArray();
+        var loops = new List<int[]>(rings.Count);
+        int offset = 0;
+        foreach (var ring in rings)
+        {
+            loops.Add(Enumerable.Range(offset, ring.Count).ToArray());
+            offset += ring.Count;
+        }
+        var outer = depths.Select(depth => depth % 2 == 0).ToArray();
+        double materialArea = rings.Select((ring, i) => Math.Abs(SignedArea(ring)) * (outer[i] ? 1 : -1)).Sum();
+        double triangleArea = 0;
+        foreach (var (a, b, c) in GeTess.TriangulateProfile(vertices, loops, outer))
+        {
+            var triangle = new List<(double X, double Y)> { vertices[a], vertices[b], vertices[c] };
+            double area = SignedArea(triangle);
+            if (area < 0) triangle.Reverse();
+            if (area == 0) continue;
+            sections.Add(triangle);
+            triangleArea += Math.Abs(area);
+        }
+        return materialArea > 0 && Math.Abs(materialArea - triangleArea) <= materialArea * 1e-7;
     }
 }

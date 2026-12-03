@@ -4103,7 +4103,7 @@ public static partial class ElevationPrinter
 
     internal static IEnumerable<List<(double X, double Y)>> ClosedSectionRings(IReadOnlyList<GeoFace> faces,
         double[] origin, double[] direction, double[] horizontal, double[] vertical, bool requireClosed = false,
-        bool includeFaceOpenings = false)
+        bool includeFaceOpenings = false, bool joinNearbyEnds = false)
     {
         if (!includeFaceOpenings && faces.Any(face => face.InnerVertices is { Count: > 0 } || face.InnerLoops is { Count: > 0 }))
             yield break;
@@ -4130,6 +4130,7 @@ public static partial class ElevationPrinter
                 neighbors[kb].Add(ka);
             }
         }
+        if (joinNearbyEnds && !JoinSectionEnds(points, neighbors)) yield break;
         if (requireClosed && neighbors.Values.Any(end => end.Count != 2)) yield break;
         var visited = new HashSet<(long, long)>();
         foreach (var start in points.Keys)
@@ -4147,6 +4148,40 @@ public static partial class ElevationPrinter
             }
             if (current == start && ring.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(ring)) > 1e-6)
                 yield return ring;
+        }
+    }
+
+    private static bool JoinSectionEnds(Dictionary<(long, long), (double X, double Y)> points,
+        Dictionary<(long, long), HashSet<(long, long)>> neighbors)
+    {
+        var ends = neighbors.Where(entry => entry.Value.Count == 1).Select(entry => entry.Key).ToArray();
+        if (ends.Length == 0) return true;
+        // Match unmatched ends across rounding cells within the same 0.1 mm resolution.
+        const double tolerance = 0.1;
+        var pairs = new Dictionary<(long, long), (long, long)>();
+        foreach (var end in ends)
+        {
+            var nearby = ends.Where(other => other != end && !neighbors[end].Contains(other)
+                && WithinTolerance(points[end], points[other])).Take(2).ToArray();
+            if (nearby.Length != 1) return false;
+            pairs.Add(end, nearby[0]);
+        }
+        foreach (var (end, other) in pairs)
+        {
+            if (end.CompareTo(other) >= 0) continue;
+            var next = neighbors[other].Single();
+            neighbors[next].Remove(other);
+            neighbors[next].Add(end);
+            neighbors[end].Add(next);
+            neighbors.Remove(other);
+            points.Remove(other);
+        }
+        return true;
+
+        static bool WithinTolerance((double X, double Y) a, (double X, double Y) b)
+        {
+            double dx = a.X - b.X, dy = a.Y - b.Y;
+            return dx * dx + dy * dy <= tolerance * tolerance;
         }
     }
 
