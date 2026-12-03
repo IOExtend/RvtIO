@@ -3217,6 +3217,60 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_Floors, 3, false, true)]
+    [InlineData(BuiltInCategory.OST_Ceilings, 3, false, true)]
+    [InlineData(BuiltInCategory.OST_Ceilings, 3, true, true)]
+    [InlineData(BuiltInCategory.OST_Ceilings, 2, false, false)]
+    public void Collect_DrawsTheSavedLayerInterfaceInAFineHorizontalCut(
+        BuiltInCategory hostCategory, int detailLevel, bool callout, bool drawsInterface)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 2, true);
+        var geometry = ZoneBox(0, 1, -2, 2);
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        var host = new Element
+        {
+            Id = 901, CategoryId = (int)hostCategory, TypeId = 902, BoundingBox = [8, -2, 0, 12, 2, 1],
+            Geometry = geometry,
+        };
+        var type = new Element
+        {
+            Id = host.TypeId,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.25), 1, 0, -1, -1, 0, 0),
+                new(BitConverter.DoubleToInt64Bits(0.75), 5, 0, -1, -1, 0, 0),
+            ],
+        };
+        var document = Document(view, host, type);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (callout)
+        {
+            view.SectionViewerId = 905;
+            document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            {
+                [905] = (899, 0.02, null),
+            };
+        }
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view));
+
+        double interfaceY = 0.75 * FeetToMillimetres;
+        var interfaces = content.Edges.Where(edge => edge.CategoryId == host.CategoryId
+            && Math.Abs(edge.Y1 - interfaceY) < 1e-6 && Math.Abs(edge.Y2 - interfaceY) < 1e-6).ToArray();
+        if (drawsInterface)
+        {
+            var edge = Assert.Single(interfaces);
+            Assert.Equal(4 * FeetToMillimetres, Math.Abs(edge.X2 - edge.X1), 6);
+        }
+        else
+            Assert.Empty(interfaces);
+    }
+
+    [Theory]
     [InlineData(3, true, true, true)]
     [InlineData(2, true, true, false)]
     [InlineData(3, false, true, false)]

@@ -641,7 +641,9 @@ saved compound structures. The cut-pair step identifies the roof that cuts the w
 When solid cut edges with different object-style pens overlap, the wider pen inks only the span contributed
 by its source cut. The narrower edge keeps its own pen outside that span.
 Sections at 1:50 or larger with a usable model crop use the same cut patterns through the regular section
-projection path, including cropped stair sections. The site context in fine sections uses placed elements
+projection path, including cropped stair sections. Opaque Fine sections also draw the saved ceiling layer
+boundaries where the closed cut matches the total thickness of the compound structure.
+The site context in fine sections uses placed elements
 and is clipped at the same section plane.
 Cropped construction sections also cut and hatch the site.
 The printed grade stays inside the model crop. The hatch uses the site material and clips around cut foundations.
