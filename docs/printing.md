@@ -835,6 +835,7 @@ Discovered light-source construction faces are omitted from elevations and secti
 Regular fine sections with ambient shadows use the saved graphics colour for opaque planar fixture finishes when render appearance is disabled.
 Fine sections retain small planar faces of placed lighting fixtures, including the facets of thin
 suspensions. Coincident projections remain separate by depth until visibility is resolved.
+Opaque building sections saved with the Fine detail level retain these faces at overview scales as well.
 Fully nearer solid faces without openings clip the covered spans of constant-depth fixture edges.
 In opaque building sections, placed fixtures with complete closed planar and cylindrical solids
 also draw their visible projected silhouette. Fixtures with closed shades bounded by planar caps and straight

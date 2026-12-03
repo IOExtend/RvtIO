@@ -1022,7 +1022,8 @@ public static partial class ElevationPrinter
                 && hiddenCategories?.Contains((int)BuiltInCategory.OST_RoofsInteriorEdges) != true
                 && geometry is { BrepSolids: [{ IsClosed: true } roofSolid], UntriangulatedFaces: 0 }
                 && roofSolid.FaceIndices.Count == geometry.Faces.Count ? new List<RoofSlope>() : null;
-            bool fineFixture = fineSection && categoryId == (int)BuiltInCategory.OST_LightingFixtures
+            bool fineFixture = (fineSection || overviewSection && opaqueSection && viewDetail == 3)
+                && categoryId == (int)BuiltInCategory.OST_LightingFixtures
                 && !element.IsDiscovered;
             bool castRailingShadow = shadows != null && IsRailingCategory(categoryId) && PlacedSiteElement(element);
             bool groupedEquipment = planeOrigin.Length == 3

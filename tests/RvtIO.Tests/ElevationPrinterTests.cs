@@ -6050,18 +6050,29 @@ public class ElevationPrinterTests
             Assert.Null(content.FaceFills);
     }
 
-    [Fact]
-    public void Collect_FineSectionShowsAThinLightingFixtureSuspension()
+    [Theory]
+    [InlineData(20, 3, true)]
+    [InlineData(100, 3, true)]
+    [InlineData(100, 2, false)]
+    public void Collect_FineSectionShowsAThinLightingFixtureSuspension(int scale, int detail, bool visible)
     {
         var view = SectionView(900, [0, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
         var fixture = QuadWall(601, [[-2, 0, 1], [-2, 0.01, 1], [-2, 0.01, 2], [-2, 0, 2]],
             [1, 0, 0], (int)BuiltInCategory.OST_LightingFixtures);
 
-        var content = ElevationPrinter.Collect(Document(view, fixture), "section", planeView: view)!;
+        fixture.Geometry!.Faces.Add(new()
+        {
+            Normal = [1, 0, 0], PlaneSurface = true,
+            OuterVertices = [[-2, -0.5, 0.7], [-2, 0.5, 0.7], [-2, 0.5, 1], [-2, -0.5, 1]],
+        });
+        var document = Document(view, fixture);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
-        Assert.Contains(content.Edges, edge => edge.CategoryId == fixture.CategoryId
-            && edge.X1 == edge.X2 && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - FeetToMillimetres) < 1e-6);
+        Assert.Equal(visible, content.Edges.Any(edge => edge.CategoryId == fixture.CategoryId
+            && edge.X1 == edge.X2 && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - FeetToMillimetres) < 1e-6));
     }
 
     [Theory]
