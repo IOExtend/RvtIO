@@ -181,6 +181,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 ### Fixed
 
 - Print visible projected terrain folds in cropped overview elevations.
+- Restore the visible terrain boundaries at supported building pads in cropped overview elevations.
 - Restore the saved openings and rims of planar furniture faces in opaque overview sections.
 
 - Project the rounded edges and top crease of supported wall sweeps in opaque building sections.

@@ -1290,6 +1290,8 @@ namespace RvtIO.Model
         /// </summary>
         public int? SerializedHostId { get; set; }
 
+        internal (int SurfaceId, int BoundaryElementId)? SerializedSiteBoundary { get; set; }
+
         /// <summary>
         /// The workset ID of the element as returned by Autodesk.Revit.DB.Element.WorksetId.
         /// Revit 2027 uses 0 for the default workset of a non-workshared file and -1 for its ELEM_PARTITION_PARAM.

@@ -3937,6 +3937,10 @@ internal static partial class ElementBuilder
                 e.HostId = serializedHostId > 0 ? serializedHostId : null;
                 Apply(-1002108, StorageType.ElementId, serializedHostId, force: true, noRevitValue: serializedHostId <= 0); // HOST_ID_PARAM
             }
+            if (np.Fields.TryGetValue("3595:m_constrainingSurfaceId", out int constrainingSurfaceId)
+                && constrainingSurfaceId > 0 && np.Fields.TryGetValue("3595:m_boundaryElemId", out int siteBoundaryId)
+                && siteBoundaryId > 0)
+                e.SerializedSiteBoundary = (constrainingSurfaceId, siteBoundaryId);
             e.ExtraHostIds = CapturedElementIds(extraHosts, extraHostPrefix);
             e.ExplicitHostIds = CapturedElementIds(explicitHosts, explicitHostPrefix);
             if (np.Fields.TryGetValue("m_superInstanceId", out int superInstanceId)

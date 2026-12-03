@@ -224,11 +224,26 @@ public static partial class ElevationPrinter
             double[] origin, double? farDepth)
         {
             private readonly List<VisibleFacet> _covers = [];
-            private readonly Dictionary<((long, long, long), (long, long, long)),
-                (double[] A, double[] B, VisibleFacet Facet, int Facing)> _edges = [];
+            private readonly record struct TerrainEdgeKey((long, long, long) A, (long, long, long) B)
+            {
+                internal static TerrainEdgeKey From(double[] a, double[] b)
+                {
+                    var first = Vertex(a);
+                    var second = Vertex(b);
+                    return first.CompareTo(second) < 0 ? new(first, second) : new(second, first);
+                }
+
+                private static (long, long, long) Vertex(double[] point) =>
+                    ((long)Math.Round(point[0] / PlaneTolerance), (long)Math.Round(point[1] / PlaneTolerance),
+                        (long)Math.Round(point[2] / PlaneTolerance));
+            }
+
+            private readonly Dictionary<TerrainEdgeKey,
+                (double[] A, double[] B, VisibleFacet Facet, int Facing, int Owner, bool Shared)> _edges = [];
+            private readonly HashSet<(int Owner, TerrainEdgeKey Edge)> _padBoundaries = [];
             private readonly double _nearDepth = Dot(origin, d);
 
-            internal void AddSurface(GeoFace face, List<double[]> triangle)
+            internal void AddSurface(GeoFace face, List<double[]> triangle, int owner)
             {
                 if (triangle.Count != 3 || face.InnerLoops is { Count: > 0 } || face.InnerVertices is { Count: > 0 })
                     return;
@@ -245,17 +260,32 @@ public static partial class ElevationPrinter
                 {
                     var a = triangle[i];
                     var b = triangle[(i + 1) % triangle.Count];
-                    var first = Key(a);
-                    var second = Key(b);
-                    var key = first.CompareTo(second) < 0 ? (first, second) : (second, first);
+                    var key = TerrainEdgeKey.From(a, b);
                     if (_edges.TryGetValue(key, out var previous))
-                        _edges[key] = (previous.A, previous.B, previous.Facet, previous.Facing | facing);
+                        _edges[key] = (previous.A, previous.B, previous.Facet, previous.Facing | facing, previous.Owner, true);
                     else
-                        _edges.Add(key, (a, b, facet, facing));
+                        _edges.Add(key, (a, b, facet, facing, owner, false));
                 }
+            }
 
-                static (long, long, long) Key(double[] p) => ((long)Math.Round(p[0] / PlaneTolerance),
-                    (long)Math.Round(p[1] / PlaneTolerance), (long)Math.Round(p[2] / PlaneTolerance));
+            internal void AddPadBoundary(int constrainedSurfaceId, IReadOnlyList<GeoFace> faces)
+            {
+                var perimeter = new Dictionary<TerrainEdgeKey, bool>();
+                foreach (var face in faces)
+                {
+                    if (face.OuterVertices is not { Count: 3 } triangle
+                        || triangle.Any(point => point.Length != 3 || !point.All(double.IsFinite))) continue;
+                    bool projectsArea = Math.Abs(Dot(face.Normal, d)) > 1e-10;
+                    var corners = triangle.Select(point => point.Select(value => value * FeetToMillimetres).ToArray()).ToArray();
+                    for (int i = 0; i < corners.Length; i++)
+                    {
+                        var key = TerrainEdgeKey.From(corners[i], corners[(i + 1) % corners.Length]);
+                        if (!perimeter.TryAdd(key, projectsArea)) perimeter[key] = false;
+                    }
+                }
+                // The pad rim joins a visible skirt to a boundary of its constraining surface.
+                foreach (var (edge, projectsArea) in perimeter)
+                    if (projectsArea) _padBoundaries.Add((constrainedSurfaceId, edge));
             }
 
             internal void AddModelOccluder(List<(double X, double Y)> points, double[] normal, double[] corner,
@@ -265,9 +295,9 @@ public static partial class ElevationPrinter
             internal IEnumerable<CollectedEdge> Project(List<List<(double X, double Y)>> ground)
             {
                 _covers.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
-                foreach (var (a, b, source, facing) in _edges.Values)
+                foreach (var (key, (a, b, source, facing, owner, shared)) in _edges)
                 {
-                    if (facing != 3) continue;
+                    if (facing != 3 && (shared || !_padBoundaries.Contains((owner, key)))) continue;
                     double da = Dot(a, d), delta = Dot(b, d) - da;
                     double start = 0, end = 1;
                     if (Math.Abs(delta) < 1e-9)

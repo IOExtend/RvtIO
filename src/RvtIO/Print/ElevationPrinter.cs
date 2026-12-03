@@ -674,6 +674,11 @@ public static partial class ElevationPrinter
                 if (clipSiteContext && !PlacedSiteElement(element)) continue;
                 if (element.Geometry is { Faces.Count: > 0 } siteGeometry)
                 {
+                    bool outlineTerrain = terrainOutlines != null && PlacedSiteElement(element);
+                    if (outlineTerrain && element.CategoryId == (int)BuiltInCategory.OST_Topography
+                        && element.SerializedSiteBoundary is { } boundary
+                        && document.GetElement(boundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad)
+                        terrainOutlines!.AddPadBoundary(boundary.SurfaceId, siteGeometry.Faces);
                     foreach (var siteFace in siteGeometry.Faces)
                     {
                         if (siteFace.OuterVertices is not { Count: >= 3 } siteVertices) continue;
@@ -688,8 +693,8 @@ public static partial class ElevationPrinter
                                     Project(b, H, 1), Project(b, V, 1),
                                     0, 0, -1, -1, 0, 0, 0, 0, true, (int)BuiltInCategory.OST_Topography));
                         }
-                        if (upwardTerrain && terrainOutlines != null && PlacedSiteElement(element))
-                            terrainOutlines.AddSurface(siteFace, world);
+                        if (upwardTerrain && outlineTerrain)
+                            terrainOutlines!.AddSurface(siteFace, world, element.Id);
                         bool planarTerrain = upwardTerrain && (siteFace.PlaneSurface || siteVertices.Count == 3);
                         bool placedSectionTerrain = planarTerrain && sectionTerrainCrop != null && PlacedSiteElement(element);
                         bool clipTerrain = placedSectionTerrain || upwardTerrain && drawTerrainCut && skyGradient?.Ground != null;

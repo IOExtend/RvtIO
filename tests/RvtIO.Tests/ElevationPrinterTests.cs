@@ -4743,9 +4743,9 @@ public class ElevationPrinterTests
         var outlines = new ElevationPrinter.ElevationShadows.TerrainOutlines(
             [0, 1, 0], [0, 0, 1], [1, 0, 0], [-1, 0, 0], farDepth);
         outlines.AddSurface(new GeoFace { Normal = [-1, 0, 1] },
-            [[5, 0, 5], [5, 10, 5], [0, 0, 0]]);
+            [[5, 0, 5], [5, 10, 5], [0, 0, 0]], 901);
         outlines.AddSurface(new GeoFace { Normal = [fold ? 1 : -1, 0, 1] },
-            [[5, 10, 5], [5, 0, 5], [10, 0, fold ? 0 : 10]]);
+            [[5, 10, 5], [5, 0, 5], [10, 0, fold ? 0 : 10]], 901);
         if (covered)
             outlines.AddModelOccluder([(6, 4), (12, 4), (12, 7), (6, 7)], [1, 0, 0], [1, 6, 4], 1, null);
 
@@ -4763,6 +4763,59 @@ public class ElevationPrinterTests
         Assert.Equal(end, Math.Max(edge.X1, edge.X2), 6);
         Assert.Equal(5, edge.Y1, 6);
         Assert.Equal(5, edge.Y2, 6);
+    }
+
+    [Theory]
+    [InlineData(901, false, true)]
+    [InlineData(902, false, false)]
+    [InlineData(901, true, false)]
+    public void Project_KeepsOnlyPadMeshPerimeterOnTheConstrainedTerrain(int surfaceId, bool adjacentFace, bool expected)
+    {
+        var outlines = new ElevationPrinter.ElevationShadows.TerrainOutlines(
+            [0, 1, 0], [0, 0, 1], [1, 0, 0], [0, 0, 0], null);
+        static double[] World(double x, double y, double z) =>
+            [x * FeetToMillimetres, y * FeetToMillimetres, z * FeetToMillimetres];
+
+        outlines.AddPadBoundary(surfaceId,
+        [
+            new GeoFace { Normal = [-1, 0, 0], OuterVertices = [[5, 0, 5], [5, 10, 5], [5, 0, 2]] },
+            new GeoFace { Normal = [-1, 0, 0], OuterVertices = [[5, 0, 2], [5, 10, 5], [5, 10, 2]] },
+        ]);
+        var terrain = new GeoFace { Normal = [-1, 0, 1] };
+        outlines.AddSurface(terrain, [World(5, 0, 5), World(5, 10, 5), World(1, 0, 1)], 901);
+        if (adjacentFace)
+            outlines.AddSurface(terrain, [World(5, 10, 5), World(5, 0, 5), World(9, 0, 9)], 901);
+
+        var strokes = outlines.Project([]).ToList();
+
+        if (!expected)
+        {
+            Assert.Empty(strokes);
+            return;
+        }
+        var edge = Assert.Single(strokes);
+        Assert.Equal(0, Math.Min(edge.X1, edge.X2), 6);
+        Assert.Equal(10 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
+        Assert.Equal(5 * FeetToMillimetres, edge.Y1, 6);
+        Assert.Equal(edge.Y1, edge.Y2, 6);
+        Assert.False(edge.IsCut);
+    }
+
+    [Fact]
+    public void Project_OmitsTheTerrainPadBoundaryWhereTheSkirtIsEdgeOn()
+    {
+        var outlines = new ElevationPrinter.ElevationShadows.TerrainOutlines(
+            [0, 1, 0], [0, 0, 1], [1, 0, 0], [0, 0, 0], null);
+        static double[] World(double x, double y, double z) =>
+            [x * FeetToMillimetres, y * FeetToMillimetres, z * FeetToMillimetres];
+        outlines.AddPadBoundary(901,
+        [
+            new GeoFace { Normal = [0, 1, 0], OuterVertices = [[5, 0, 5], [10, 0, 6], [5, 0, 2]] },
+        ]);
+        outlines.AddSurface(new GeoFace { Normal = [-1, -1, 5] },
+            [World(5, 0, 5), World(10, 0, 6), World(5, 10, 7)], 901);
+
+        Assert.Empty(outlines.Project([]));
     }
 
     [Theory]

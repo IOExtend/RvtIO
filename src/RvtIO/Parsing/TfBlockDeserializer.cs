@@ -356,6 +356,8 @@ internal static partial class TfBlockDeserializer
         "897:m_hostId", "2518:m_hostId", "1829:m_familyId", "1773:m_bIsHostBased",
         "1773:m_categoryId", "1773:m_isCurtainPanel", "1773:m_isCrvDriven",
         "1794:m_instOrigin@0", "1794:m_instOrigin@1", "1794:m_instOrigin@2", "1794:m_bVertical", "1794:m_useOffsetPos",
+        // The SiteSurface produced by a pad retains the pad and the terrain it constrains.
+        "3595:m_boundaryElemId", "3595:m_constrainingSurfaceId",
         // VWall orientation flip: sense and offset of IfcMaterialLayerSetUsage follow it.
         "362:m_isFlipped",
         "2237:m_symbolId", "1419:m_buildingTypeId", "1709:m_rotation",

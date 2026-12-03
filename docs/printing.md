@@ -531,7 +531,8 @@ footprints of solid building pads hide the grade they cover. At 1:100 and coarse
 terrain profile at the stored view plane. The foreground portions of elements that reach the view plane
 can hide this profile. Elements wholly outside the view leave the grade and hatch visible.
 Cropped overview elevations also draw visible folds formed by adjacent triangles of the placed terrain.
-The terrain, planting and building geometry at nearer depths clip those projected outlines.
+For terrain associated with a building pad, they draw perimeter edges shared by the generated terrain mesh
+and its saved constraining surface. Nearer terrain, planting and building geometry clip those projected outlines.
 Closed intersections through walls, floors, foundations and pads draw their cut contours at the elevation plane
 and leave their interiors clear of the soil hatch. In elevations that show surface patterns, supported drafting
 grids from the cut material fill the closed profiles. Rectangular cuts through layered walls and floors use
