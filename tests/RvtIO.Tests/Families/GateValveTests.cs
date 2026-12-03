@@ -5,12 +5,12 @@ using Xunit;
 
 namespace RvtIO.Tests.Families;
 
-/// <summary>The real valve of the corpus, «Задвижка чугунная клиновая_AquaFix»: a family of 14 types made of revolutions, a
+/// <summary>The real gate valve of the corpus: a family of 14 types made of revolutions, a
 /// ring extrusion, a combination of forms and four nested flanges. What of it is read from the file is pinned here.</summary>
-public class AquaFixValveTests
+public class GateValveTests
 {
     private static FamilyRecords Records() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true })
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true })
             .RawData.Family!.Records!;
 
     // The profile of the body: ten straight lines, one of them slanted, about the vertical line the sketch turns about.
@@ -62,7 +62,7 @@ public class AquaFixValveTests
 
     private static RvtDocument WithoutFlanges()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
         var family = document.RawData.Family!;
         document.RawData.Family = new FamilyData
         {
@@ -186,7 +186,7 @@ public class AquaFixValveTests
     [SkippableFact]
     public void TheValveIsComputedInTheTypeTheFileWasSavedAt()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
 
         var computed = ElementMeshes.ComputeFamilyType(document, SavedType);
 
@@ -198,7 +198,7 @@ public class AquaFixValveTests
     [SkippableFact]
     public void TheValveIsComputedInEveryType()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
         var types = document.RawData.Family!.Types!.Types;
 
         var outcome = Enumerable.Range(0, types.Count).Select(index =>

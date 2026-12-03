@@ -91,7 +91,7 @@ public class FamilyArcTests
     }
 
     // The circle of a hole is drawn the other way round: its halves turn the other way from the closed arc of the sketch, about
-    // the same centre and radius (the hole of the extrusion of the AquaFix valve is stored so).
+    // the same centre and radius (the hole of the extrusion of the sample valve is stored so).
     [Fact]
     public void ACircleWhoseHalvesTurnTheOtherWayFromTheClosedArcIsTheSameCircle()
     {
@@ -516,7 +516,7 @@ public class FamilyArcTests
         }
     }
 
-    // A ring of two circles, the hole drawn the other way round (the extrusion of the flange ring of the AquaFix valve): the
+    // A ring of two circles, the hole drawn the other way round (the extrusion of the flange ring of the sample valve): the
     // caps of the outer circle face inward, as those of a circle alone, and carry the hole.
     [Fact]
     public void ARingOfTwoCirclesHasItsCapsFacingInward()

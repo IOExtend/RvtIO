@@ -5,7 +5,7 @@ using Xunit;
 namespace RvtIO.Tests.Families;
 
 /// <summary>The formulas and the size tables of a family document are read from its record and calculated: the flange families
-/// loaded into the AquaFix valve (the documents of blocks 8 and 10) give their sizes by a table that a nominal diameter picks a
+/// loaded into the sample valve (the documents of blocks 8 and 10) give their sizes by a table that a nominal diameter picks a
 /// row of.</summary>
 public class FamilyFormulaTests
 {
@@ -17,7 +17,7 @@ public class FamilyFormulaTests
 
     private static (FamilyFormulas Formulas, RootStorage Root) Open(long owner, int block)
     {
-        var root = RootStorage.OpenRead(TestFiles.FindRelative("families/aquafix-valve.rfa"));
+        var root = RootStorage.OpenRead(TestFiles.FindRelative("families/gate-valve.rfa"));
         var (formulas, error) = FamilyFormulas.Read(root, owner, null, null, block);
         return (formulas ?? throw new Xunit.Sdk.XunitException("not read: " + error), root);
     }

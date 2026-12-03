@@ -62,7 +62,7 @@ public class FamilyCombinationFaceTests
     [SkippableFact]
     public void TheFacesOfTheCombinationOfTheValveAreReadFromTheStepsThatAddItsMembers()
     {
-        var combination = Assert.Single(RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"),
+        var combination = Assert.Single(RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"),
             new RvtReaderOptions { R22Layout = true }).RawData.Family!.Records!.Combinations!);
 
         var faces = combination.Faces!;

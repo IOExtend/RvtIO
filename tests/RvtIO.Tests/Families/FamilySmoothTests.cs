@@ -162,10 +162,10 @@ public class FamilySmoothTests
     }
 
     private static readonly Lazy<RvtDocument> Valve = new(() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true }));
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true }));
 
     // Revit 2022 gave the volume of the body (10164308), the ring (10164267) and a flange of each family (10164284, the DIN flange,
-    // and 10164298, the plain one) in each of the 14 types, mm3 (the same figures as in AquaFixValveTests and AquaFixFlangeTests).
+    // and 10164298, the plain one) in each of the 14 types, mm3 (the same figures as in GateValveTests and GateValveFlangeTests).
     // What the viewer shows of them, with the circles cut into 720 facets, has those volumes: the ring to 1e-4 and the body to 1e-3,
     // as the exact sizes do (measured at most 6.4e-5 for the ring and 7.7e-4 for the body), and the flanges to 1e-4, the tolerance
     // chosen here for the flanges at about three times the largest deviation measured, 3.5e-5.
@@ -248,13 +248,13 @@ public class FamilySmoothTests
         }
     }
 
-    // The file Revit's answer was kept in, families/aquafix-valve.oracle.tsv of the fixture folder: the name of each type by its number,
+    // The file Revit's answer was kept in, families/gate-valve.oracle.tsv of the fixture folder: the name of each type by its number,
     // and for each type and element the line "geometry TAB type TAB element id TAB faces TAB volume TAB box".
     private static (Dictionary<int, string> Names, Dictionary<(string Type, int Id), (double Volume, double[] Min, double[] Max)> Oracle) ReadOracle()
     {
         var names = new Dictionary<int, string>();
         var oracle = new Dictionary<(string Type, int Id), (double Volume, double[] Min, double[] Max)>();
-        foreach (string line in File.ReadAllLines(TestFiles.FindRelative("families/aquafix-valve.oracle.tsv")))
+        foreach (string line in File.ReadAllLines(TestFiles.FindRelative("families/gate-valve.oracle.tsv")))
         {
             string[] cells = line.Split('	');
             if (cells[0] == "type") names[int.Parse(cells[1], CultureInfo.InvariantCulture)] = cells[2];
@@ -270,10 +270,10 @@ public class FamilySmoothTests
         return (names, oracle);
     }
 
-    // The same, read from the file Revit's answer was kept in, families/aquafix-valve.oracle.tsv of the fixture folder: for each of the
+    // The same, read from the file Revit's answer was kept in, families/gate-valve.oracle.tsv of the fixture folder: for each of the
     // 14 types a line "geometry TAB type TAB element id TAB faces TAB volume TAB box" of the body, the ring and the four flanges. The
     // volumes drawn are held to 1e-3 for the body and 1e-4 for the ring and the flanges; the boxes as in the two tests above and in
-    // AquaFixFlangeTests: the ends of a flange to 1e-3 mm, its half-width along y and z not below Revit's and at most 1 % above it.
+    // GateValveFlangeTests: the ends of a flange to 1e-3 mm, its half-width along y and z not below Revit's and at most 1 % above it.
     [SkippableFact]
     public void WhatIsShownOfTheValveMatchesTheOracleFileInEveryType()
     {

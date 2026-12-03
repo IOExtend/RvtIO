@@ -5,12 +5,12 @@ using Xunit;
 
 namespace RvtIO.Tests.Families;
 
-/// <summary>The four flanges of the valve «Задвижка чугунная клиновая_AquaFix»: two families loaded into it, placed four times.
+/// <summary>The four flanges of the sample gate valve: two families loaded into it, placed four times.
 /// Every type of the valve shows them where Revit puts them.</summary>
-public class AquaFixFlangeTests
+public class GateValveFlangeTests
 {
     private static readonly Lazy<RvtDocument> Valve = new(() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true }));
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true }));
 
     private const double Millimetre = 1 / 304.8;
 
@@ -153,7 +153,7 @@ public class AquaFixFlangeTests
     }
 
     private static RvtDocument Fresh() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
 
     // The definition of a shared parameter is in the first block of the file, for the family of the file and for every family loaded
     // into it: a dimension of the DIN flange is labelled by one, which holds 100 mm.

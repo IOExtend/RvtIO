@@ -11,7 +11,7 @@ public class NestedInstanceRecordTests
     private const double Millimetre = 1 / 304.8;
 
     private static FamilyRecords Records() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/aquafix-valve.rfa"), new RvtReaderOptions { R22Layout = true })
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true })
             .RawData.Family!.Records!;
 
     // «Ду=80» is the type the valve was saved at: its flanges stand at x = ±90 mm.
