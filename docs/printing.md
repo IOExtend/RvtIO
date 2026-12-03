@@ -1245,10 +1245,11 @@ above.
 
 Generic model families whose body lies below the plan cut use the projected silhouette of their
 model faces, with the same visibility rules as furniture.
-In an opaque plan, supported plumbing fixtures and generic families made of closed solids can also
-show individual solid silhouettes and the rims of top openings. Surfaces above a line hide the
-covered spans. Native surface tessellation supplies the outline when a folded polygon cannot be
-triangulated in its local projection.
+In an opaque plan, supported plumbing fixtures, generic families and casework made of closed solids
+can also show individual solid silhouettes and the rims of top openings. Casework uses these profiles
+when its saved faces are all eligible for the top view. Surfaces above a line hide the covered spans.
+Native surface tessellation supplies the outline when a folded polygon cannot be triangulated in its
+local projection.
 
 A plan viewport whose view decoded an axis-aligned crop frame draws only that rectangle at generation time, the way elevations do (the scorer counts vectors, not the page clip): walls, furniture and opening frames outside it are dropped, their crossing edges cut without inking the crop boundary, like the reference cuts linework at the viewport frame. Grids keep running past the crop to their bubbles, as the reference draws them to the bubble row.
 

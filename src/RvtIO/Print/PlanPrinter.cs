@@ -1049,7 +1049,9 @@ public static partial class PlanPrinter
                 bool containedFixture = opaqueFurniture && planRange is { } fixtureRange
                     && element.BoundingBox is { Length: 6 } fixtureBounds
                     && fixtureBounds[2] >= fixtureRange.Bottom && fixtureBounds[5] <= fixtureRange.Cut
-                    && element.CategoryId is ((int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_GenericModel);
+                    && (element.CategoryId is (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_GenericModel
+                        || element.CategoryId == (int)BuiltInCategory.OST_Casework
+                            && geometry.Faces.All(face => !face.ExcludedFromTopPlan));
                 // A long diagonal member spans more than the 5 mm grid covers (about 10 m2): its cell grows with it.
                 double cell = framingMember
                     ? Math.Max(5.0, Math.Sqrt((faces.Max(f => f.MaxX) - faces.Min(f => f.MinX))

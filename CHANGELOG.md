@@ -184,6 +184,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Draw visible countertop and cabinet profiles from closed casework solids within opaque plan ranges.
 - Draw saved wall layer boundaries within the verified cut profiles of fine section callouts.
 - Match the neutral projection tone of view-aligned slab sides in fine section callouts.
 - Cover projected fills behind verified wall cuts in fine section callouts and leave through openings clear.

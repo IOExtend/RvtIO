@@ -1703,10 +1703,12 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void CollectLevel_KeepsVisibleFixtureComponentsAndClipsTheirHiddenSpans(bool foldedSide, bool sharedFace)
+    [InlineData(false, false, BuiltInCategory.OST_PlumbingFixtures)]
+    [InlineData(true, false, BuiltInCategory.OST_PlumbingFixtures)]
+    [InlineData(false, true, BuiltInCategory.OST_PlumbingFixtures)]
+    [InlineData(false, false, BuiltInCategory.OST_Casework)]
+    public void CollectLevel_KeepsVisibleFixtureComponentsAndClipsTheirHiddenSpans(
+        bool foldedSide, bool sharedFace, BuiltInCategory category)
     {
         const int view = 700;
         var geometry = new GeometryData { BrepSolids = [] };
@@ -1722,7 +1724,7 @@ public class PlanPrinterTests
         }
         var fixture = new Element
         {
-            Id = 800, CategoryId = (int)BuiltInCategory.OST_PlumbingFixtures,
+            Id = 800, CategoryId = (int)category,
             NativeRootClassName = "FamilyInstance", BoundingBox = [1, 0.75, 0, 7, 7, 3], Geometry = geometry,
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo
