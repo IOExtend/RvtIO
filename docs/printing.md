@@ -242,6 +242,8 @@ shortened by joins, and fall back to the instance bounds. Flat Colors uses the s
 The outline takes the projection pen, colour and fitted line pattern from Structural Columns Object Styles.
 The schedule's category overrides and then its individual column overrides replace the corresponding
 properties. A saved solid pattern also replaces an inherited dashed pattern.
+An analytic round body owned by the column also prints its two vertical tangents with model pen 2 and grey ink.
+The tangents use individual column overrides independently of the category outline.
 The title, levels, and location labels use their saved font family and emphasis when the face is available.
 Supported local type tags use their saved head and family label.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.

@@ -77,7 +77,7 @@ public static partial class PlanPrinter
             (circle.X * FeetToMillimetres, circle.Y * FeetToMillimetres, circle.Radius * FeetToMillimetres));
     }
 
-    private static (double X, double Y, double Radius)? ReadVerticalCylinder(GeoFace face)
+    internal static (double X, double Y, double Radius)? ReadVerticalCylinder(GeoFace face)
     {
         if (face.AnalyticCylinderRadius is not (> 0 and < double.PositiveInfinity)
             || face.AnalyticCylinderAxis is not [var ax, var ay, var az]

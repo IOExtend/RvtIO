@@ -97,12 +97,26 @@ public class GraphicalColumnScheduleTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SegmentKeepsGridAndUsesTheSelectedColumnsProjectionStyle(bool styled)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public void SegmentKeepsGridAndUsesTheSelectedColumnsProjectionStyle(bool styled, bool round, bool placed)
     {
         var cutColumn = Column(21, "B-1");
-        cutColumn.Geometry = new GeometryData { BoundingBox = [0, 0, 0.25, 0.5, 0.5, 0.75] };
+        cutColumn.Geometry = new GeometryData
+        {
+            BoundingBox = [0, 0, 0.25, 0.5, 0.5, 0.75],
+            Instances = placed ? [new GeoInstance { SymbolId = 22, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] }] : null,
+            Faces = [new GeoFace
+            {
+                AnalyticCylinderAxis = [0, 0, 1],
+                AnalyticCylinderOrigin = [0.25, 0.25, 0.25],
+                AnalyticCylinderRadius = round ? 0.25 : 0.04,
+                OuterVertices = [[0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.5, 0.25, 0.75]],
+            }],
+        };
         var data = new RevitFileInfo
         {
             Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), Column(20, "A-1"), cutColumn],
@@ -115,7 +129,7 @@ public class GraphicalColumnScheduleTests
                 [20] = (category, -1, 1, 2, 255, 50),
                 [21] = (category, -1, 2, 1, 0, -1),
             };
-            data.PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.24 / 864, 0.9 / 864] }, [0.36 / 864]);
+            data.PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.24 / 864, 0.9 / 864, 1.44 / 864] }, [0.36 / 864]);
             data.LinePatterns = new Dictionary<int, (string, List<(double, int)>)>
             {
                 [50] = ("Short dashes", [(0.6 / 864, 0), (0.4 / 864, 1)]),
@@ -126,6 +140,11 @@ public class GraphicalColumnScheduleTests
         var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int> { 11 },
             [new(-1, -1, 0, 0, [20]), new(-1, -1, 0, 0, [21])], 1, 0.01, 0.1, 0.1, 0.05, 0.1, 0.05,
             0, 0, false, "", text, text, text);
+        if (styled && round)
+            schedule = schedule with
+            {
+                ElementProjections = new Dictionary<int, ProjectionLineStyle> { [21] = new(3, null, null) },
+            };
         var page = new PdfDocument().AddPage(new(220, 270));
         var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 2, 2, null, null);
         var bounds = SheetComposer.DrawGraphicalColumnSchedule(page, doc, schedule, placement, 10, 170);
@@ -137,12 +156,16 @@ public class GraphicalColumnScheduleTests
         if (styled)
         {
             Assert.Contains("0.36 w\n0 G\n", page.Content);
-            Assert.Contains("0.9 w\n0 G\n1 0 0 RG\n", page.Content);
+            Assert.Contains(round ? "1.44 w\n0 G\n1 0 0 RG\n" : "0.9 w\n0 G\n1 0 0 RG\n", page.Content);
             Assert.Contains("[0.46 0.4 0.6 0.4", page.Content);
             Assert.Contains("[] 0 d\n", page.Content);
         }
         else
             Assert.Contains(" 4.32 4.32 re S\n", page.Content);
+        const string grayStroke = "0.498 0.498 0.498 RG\n";
+        Assert.Equal(round && !placed ? 2 : 0, page.Content.Split(grayStroke, StringSplitOptions.None).Length - 1);
+        if (round && !placed)
+            Assert.Contains((styled ? "1.44" : "0.5102") + " w\n0 G\n" + grayStroke, page.Content);
         Assert.Contains("(A-1)", page.Content);
         Assert.Contains("(B-1)", page.Content);
         Assert.Contains("(Lower)", page.Content);

@@ -264,6 +264,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   Labels use the saved typeface and emphasis, and column outlines follow the joined solid bounds.
   The outlines use the saved Structural Columns projection weight, colour and line pattern.
   Category and instance projection overrides on the schedule apply independently to each property.
+  Round column bodies print their two vertical tangents with the saved scale-dependent model pen.
 - Saved sections print the visible reinforcement paths at their stored model diameter and view scale.
 - Print supported embedded CAD detail curves, filled polylines and labels in drafting viewports.
 - Print saved planar CAD fills, continuous hatch grids and nested CAD block placements.

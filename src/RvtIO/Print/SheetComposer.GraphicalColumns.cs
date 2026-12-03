@@ -38,6 +38,8 @@ public static partial class SheetComposer
         PenWidths.TryGetStyle(document, columnCategory, false, out int projectionPen, out int columnRgb, out int linePattern);
         var categoryStyle = new ProjectionLineStyle(projectionPen, columnRgb, linePattern).WithOverrides(schedule.CategoryProjection);
         var categoryStroke = ResolveColumnStroke(categoryStyle);
+        var tangentStyle = new ProjectionLineStyle(2, 0x7f7f7f, null);
+        var tangentStroke = ResolveColumnStroke(tangentStyle, 0.18);
         var levelFont = ResolveFont(schedule.LevelText);
         var locationFont = ResolveFont(schedule.LocationText);
         var titleFont = ResolveFont(schedule.TitleText);
@@ -136,10 +138,10 @@ public static partial class SheetComposer
         static bool UsableColumnBox(double[] box) =>
             box.Length >= 6 && box.All(double.IsFinite) && box[3] > box[0] && box[5] > box[2];
 
-        (double Width, PdfColor Ink, double[] Dashes) ResolveColumnStroke(ProjectionLineStyle style)
+        (double Width, PdfColor Ink, double[] Dashes) ResolveColumnStroke(ProjectionLineStyle style, double? fallbackWidth = null)
         {
             double width = style.PenNumber is int number && document.RawData.PenWidthTable is { } widths
-                && PenWidths.TryPenWidth(widths, number, scaleDenominator, out double savedWidth) ? savedWidth : pen;
+                && PenWidths.TryPenWidth(widths, number, scaleDenominator, out double savedWidth) ? savedWidth : fallbackWidth ?? pen;
             int rgb = style.Color ?? 0;
             var ink = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
             LinePatterns.TryGetPatternDashes(document, style.PatternId ?? 0, out var dashes);
@@ -148,8 +150,10 @@ public static partial class SheetComposer
 
         void DrawColumn(Element column, double x, double y, double width, double height)
         {
-            var (columnPen, columnInk, columnDashes) = schedule.ElementProjections?.TryGetValue(column.Id, out var elementStyle) == true
-                ? ResolveColumnStroke(categoryStyle.WithOverrides(elementStyle)) : categoryStroke;
+            var elementStyle = schedule.ElementProjections?.GetValueOrDefault(column.Id) ?? default;
+            var (columnPen, columnInk, columnDashes) = elementStyle == default
+                ? categoryStroke : ResolveColumnStroke(categoryStyle.WithOverrides(elementStyle));
+            const double pointsPerMillimetre = 72 / 25.4;
             PdfColor? fill = null;
             if (schedule.FlatColors
                 && column.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() is > 0 and int material
@@ -161,7 +165,6 @@ public static partial class SheetComposer
                 if (fill != null)
                     page.DrawPolyline([(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
                         0, true, fill, null);
-                const double pointsPerMillimetre = 72 / 25.4;
                 var horizontal = LinePatterns.FitEndpointDashes(width * pointsPerMillimetre, columnDashes);
                 var vertical = LinePatterns.FitEndpointDashes(height * pointsPerMillimetre, columnDashes);
                 page.SetDashPoints(horizontal);
@@ -177,6 +180,17 @@ public static partial class SheetComposer
             else
                 page.DrawPolyline([(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
                     columnPen, true, fill, columnInk);
+
+            if (!HasCylindricalColumnBody(column.Geometry)) return;
+            // Revit overprints the two tangents of a round body. Element overrides apply to both
+            // strokes, while category projection settings apply only to the outline.
+            var (tangentPen, tangentInk, tangentDashes) = elementStyle == default
+                ? tangentStroke : ResolveColumnStroke(tangentStyle.WithOverrides(elementStyle), 0.18);
+            if (tangentDashes.Length > 0)
+                page.SetDashPoints(LinePatterns.FitEndpointDashes(height * pointsPerMillimetre, tangentDashes));
+            page.DrawLine(x, y, x, y + height, tangentPen, tangentInk);
+            page.DrawLine(x + width, y, x + width, y + height, tangentPen, tangentInk);
+            if (tangentDashes.Length > 0) page.ResetDash();
         }
 
         void DrawTag(Element column, GraphicalColumnTag tag)
@@ -236,5 +250,28 @@ public static partial class SheetComposer
             if (string.IsNullOrEmpty(name)) return null;
             return Math.Abs(offset) > 1e-8 && FormatLength(offset) is { } value ? name + "(" + value + ")" : name;
         }
+    }
+
+    private static bool HasCylindricalColumnBody(GeometryData? geometry)
+    {
+        // Placed round symbols already carry their outline; Revit emits tangents for the
+        // element's own cylindrical geometry.
+        if (geometry is not { BoundingBox: { Length: >= 6 } bounds, Faces: { Count: > 0 } faces }
+            || geometry.Instances is { Count: > 0 }) return false;
+        foreach (var face in faces)
+        {
+            if (PlanPrinter.ReadVerticalCylinder(face) is not { } cylinder
+                || face.OuterVertices is not { Count: >= 3 } vertices
+                || vertices.Any(vertex => vertex.Length != 3 || !double.IsFinite(vertex[2]))) continue;
+
+            // A fillet on a steel or rectangular profile does not span the section's bounds.
+            if (Matches(cylinder.X - cylinder.Radius, bounds[0]) && Matches(cylinder.X + cylinder.Radius, bounds[3])
+                && Matches(cylinder.Y - cylinder.Radius, bounds[1]) && Matches(cylinder.Y + cylinder.Radius, bounds[4])
+                && Matches(vertices.Min(vertex => vertex[2]), bounds[2]) && Matches(vertices.Max(vertex => vertex[2]), bounds[5]))
+                return true;
+        }
+        return false;
+
+        static bool Matches(double left, double right) => Math.Abs(left - right) <= 1e-8;
     }
 }
