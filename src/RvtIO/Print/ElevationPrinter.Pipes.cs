@@ -6,15 +6,16 @@ namespace RvtIO.Print;
 
 public static partial class ElevationPrinter
 {
-    private sealed record ElectricalPipeGraphics(List<CollectedEdge> Edges, HashSet<int> ReplacedBodies);
+    internal sealed record ElectricalPipeGraphics(List<CollectedEdge> Edges, HashSet<int> ReplacedBodies);
 
-    private static ElectricalPipeGraphics CollectElectricalPipes(RvtDocument document,
+    internal static ElectricalPipeGraphics CollectElectricalPipes(RvtDocument document,
         double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
-        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories)
+        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool plan = false)
     {
         const int pipes = (int)BuiltInCategory.OST_PipeCurves;
         const int fittings = (int)BuiltInCategory.OST_PipeFitting;
         const int drop = (int)BuiltInCategory.OST_PipeCurvesDrop;
+        const int rise = (int)BuiltInCategory.OST_PipeCurvesRiseDrop;
         const double tolerance = 1e-7;
         // The saved size is the symbol diameter on paper. Work in model feet until projection.
         double radius = (document.RawData.PipeFittingAnnotationSize ?? 0) * scale / 2;
@@ -38,21 +39,31 @@ public static partial class ElevationPrinter
                 {
                     int port = Project(axis.Start, look, 1) < Project(axis.End, look, 1) ? 0 : 1;
                     var head = port == 0 ? axis.Start : axis.End;
-                    if (Neighbour(element, port) is { } fitting && DropSymbol(fitting, element.Id, head))
+                    if (Neighbour(element, port) is { } fitting
+                        && (!plan || fitting.PipeFitting?.Part != PipeFittingPart.Tee)
+                        && DropSymbol(fitting, element.Id, head))
                         replaced.Add(element.Id);
                 }
             }
             else if (element.PipeFitting?.Elbow is { } elbow
                 && InViewPlane(elbow.Corner, elbow.Start) && InViewPlane(elbow.Corner, elbow.End))
             {
-                foreach (var stroke in elbow.Strokes) Add(stroke.Start, stroke.End, fittings, stroke.StyleId);
+                double factor = plan && radius > 0 ? radius / elbow.Radius : 1;
+                foreach (var stroke in elbow.Strokes)
+                    Add(ScaleElbowPoint(stroke.Start), ScaleElbowPoint(stroke.End), fittings, stroke.StyleId);
                 replaced.Add(element.Id);
+
+                double[] ScaleElbowPoint(double[] point) => factor == 1
+                    ? point : Offset(elbow.Corner, Difference(point, elbow.Corner), factor);
             }
+            else if (plan && radius > 0 && element.PipeFitting is { Part: PipeFittingPart.Tee } tee)
+                DrawPlanTee(element, tee.Origin);
         }
         return new(edges, replaced);
 
         bool Visible(Element element) =>
             !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
+            && (!plan || element.OwnerViewId is not > 0)
             && hiddenElements?.Contains(element.Id) != true
             && element.CategoryId is int category && hiddenCategories?.Contains(category) != true;
 
@@ -91,13 +102,17 @@ public static partial class ElevationPrinter
                 || Unit(Difference(other, point)) is not { } inward)
                 return point;
 
-            if (fitting.Part == PipeFittingPart.Tee && HasEndOnBranch(neighbour))
+            if (fitting.Part == PipeFittingPart.Tee && (plan || HasEndOnBranch(neighbour)))
                 return SetBack(fitting.Origin, radius);
             // A straight reducer on the run has its own annotation extent beside the tee.
             if (fitting.Part == PipeFittingPart.Transition
                 && OtherPorts(neighbour, pipe.Id).ToArray() is [var tee]
-                && tee.PipeFitting is { Part: PipeFittingPart.Tee } joined && HasEndOnBranch(tee))
+                && tee.PipeFitting is { Part: PipeFittingPart.Tee } joined && (plan || HasEndOnBranch(tee)))
                 return SetBack(joined.Origin, 2 * radius);
+            if (plan && fitting.Elbow is { } planElbow && InViewPlane(planElbow.Corner, planElbow.Start)
+                && InViewPlane(planElbow.Corner, planElbow.End)
+                && (Same(point, planElbow.Start) || Same(point, planElbow.End)))
+                return Offset(planElbow.Corner, inward, radius);
             if (fitting.Elbow is { } elbow && InViewPlane(elbow.Corner, point)
                 && (Same(point, elbow.Start) || Same(point, elbow.End))
                 && OtherPorts(neighbour, pipe.Id).ToArray() is [var branch] && Axis(branch) is { } branchAxis
@@ -160,7 +175,50 @@ public static partial class ElevationPrinter
             element.PipeFitting?.Part == PipeFittingPart.Transition
                 && OtherPorts(element, junctionId).ToArray() is [var pipe] ? Axis(pipe) : Axis(element);
 
-        void Arc(double[] center, double[] forward, double start, double end)
+        void DrawPlanTee(Element element, double[] center)
+        {
+            if (OtherPorts(element).Select(peer => Outward(RunAxis(peer, element.Id))).ToArray()
+                is not [double[] a, double[] b, double[] branch]) return;
+            if (Project(a, branch, 1) < -1 + tolerance) (b, branch) = (branch, b);
+            else if (Project(b, branch, 1) < -1 + tolerance) (a, branch) = (branch, a);
+            if (Math.Abs(Project(a, look, 1)) > tolerance || Project(a, b, 1) > -1 + tolerance
+                || Math.Abs(Project(a, branch, 1)) > tolerance) return;
+
+            var runStart = Offset(center, a, -radius);
+            var runEnd = Offset(center, a, radius);
+            double height = Project(branch, look, 1);
+            if (Math.Abs(height) <= tolerance)
+            {
+                var branchEnd = Offset(center, branch, radius);
+                Add(runStart, runEnd, fittings);
+                Add(center, branchEnd, fittings);
+                Tick(runStart, branch);
+                Tick(runEnd, branch);
+                Tick(branchEnd, a);
+            }
+            else if (height < -1 + tolerance && hiddenCategories?.Contains(rise) != true)
+                Arc(center, a, 0, 2 * Math.PI, rise);
+            else if (height > 1 - tolerance && hiddenCategories?.Contains(drop) != true)
+            {
+                Add(runStart, runEnd, drop);
+                Arc(center, a, Math.PI / 4, 3 * Math.PI / 4, drop);
+                Arc(center, a, 5 * Math.PI / 4, 7 * Math.PI / 4, drop);
+            }
+
+            void Tick(double[] point, double[] axis) =>
+                Add(Offset(point, axis, -radius / 2), Offset(point, axis, radius / 2), fittings);
+
+            double[]? Outward(StyledModelLine? axis)
+            {
+                if (axis == null) return null;
+                var start = Difference(axis.Start, center);
+                var end = Difference(axis.End, center);
+                return Project(start, start, 1) < Project(end, end, 1)
+                    ? Unit(Difference(end, start)) : Unit(Difference(start, end));
+            }
+        }
+
+        void Arc(double[] center, double[] forward, double start, double end, int category = drop)
         {
             double u = Project(forward, horizontal, 1), v = Project(forward, vertical, 1);
             var perpendicular = Offset(Offset([0, 0, 0], horizontal, -v), vertical, u);
@@ -169,7 +227,7 @@ public static partial class ElevationPrinter
             for (int i = 1; i <= steps; i++)
             {
                 var point = Point(start + (end - start) * i / steps);
-                Add(previous, point, drop);
+                Add(previous, point, category);
                 previous = point;
             }
 

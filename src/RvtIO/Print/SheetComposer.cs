@@ -397,6 +397,9 @@ public static partial class SheetComposer
                     if (coarseMechanical && cropped && view != null && planCrop != null)
                         PlanPrinter.DrawMechanicalPlan(page2, document, view, planCrop, plan.LevelId, drawScale,
                             drawOriginX, drawOriginY, content);
+                    if (view?.ViewCrop is { } pipeCrop && pipeCrop.Active == cropped)
+                        PlanPrinter.DrawElectricalPlanPipes(page2, document, view, pipeCrop, plan.LevelId, drawScale,
+                            drawOriginX, drawOriginY, content);
                     PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY,
                         cropped ? (frameX, frameY, frameX + frameWidth, frameY + frameHeight) : null);
                     PlanPrinter.DrawStairPaths(page2, document, viewId, plan.LevelId, content, drawScale, drawOriginX, drawOriginY);

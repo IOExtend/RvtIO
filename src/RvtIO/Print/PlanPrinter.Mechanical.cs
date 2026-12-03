@@ -10,6 +10,36 @@ public static partial class PlanPrinter
         view?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4
         && view.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 1;
 
+    internal static void DrawElectricalPlanPipes(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
+        int levelId, double scale, double originX, double originY, PlanContent content)
+    {
+        if (!IsElectrical(view) || view.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is not 2
+            || crop is not { Right: [1, 0, 0], Up: [0, 1, 0] }
+            || GetPlanRange(document, levelId, view.Id) is not { } range) return;
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
+        var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
+        int denominator = (int)Math.Round(scale);
+        var pipes = ElevationPrinter.CollectElectricalPipes(document, crop.Right, crop.Up, [0, 0, -1],
+            -range.Top * FeetToMillimetres, -range.Bottom * FeetToMillimetres, denominator, hidden, hiddenCategories, plan: true);
+        var clip = crop.Active ? SheetComposer.CropContentRect(crop) : ((double X0, double Y0, double X1, double Y1)?)null;
+        foreach (var edge in pipes.Edges)
+        {
+            if (!PenWidths.TryGetStyle(document, edge.CategoryId, false, out int pen, out int rgb)
+                || document.RawData.PenWidthTable is not { } table) continue;
+            if (document.RawData.GraphicsStylePens?.GetValueOrDefault(edge.ViewLineStyleId) is { GStyleType: 1 } style)
+                (pen, rgb) = (style.PenNumber, style.Color);
+            if (!PenWidths.TryPenWidth(table, pen, denominator, out double width)) continue;
+            var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+            double x0 = edge.X1, y0 = edge.Y1, x1 = edge.X2, y1 = edge.Y2;
+            if (clip is { } box && !ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
+                out x0, out y0, out x1, out y1)) continue;
+            page.DrawLine(X(x0), Y(y0), X(x1), Y(y1), width, color);
+        }
+
+        double X(double x) => (x - content.MinX) / scale + originX;
+        double Y(double y) => (y - content.MinY) / scale + originY;
+    }
+
     internal static void DrawMechanicalPlan(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
         int levelId, double scale, double originX, double originY, PlanContent content)
     {

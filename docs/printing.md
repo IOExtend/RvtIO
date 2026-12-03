@@ -218,6 +218,11 @@ Unbounded symbol arcs print as closed circles. When the bounds or range are unav
 level selects fixtures. Single-host lighting fixture tags with a horizontal, leaderless Type Mark
 label print at the saved tag head using the family's text size.
 
+Medium-detail electrical plans draw horizontal pipe axes inside the saved view range. Reciprocal
+connections shorten those axes around tees, adjacent transitions and horizontal quarter-turn elbows
+using the saved paper annotation size. Horizontal tees and elbows print with the fitting pen.
+Vertical tee branches use the pipe rise or drop subcategory.
+
 Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
 the saved annotation crop before fitting the dashes. Connected wire-end adjustments, home-run

@@ -111,6 +111,37 @@ public class ElectricalElevationPipeTests
             && Key(edge) == Key(1, 2, 1, 2.5));
     }
 
+    [Theory]
+    [InlineData(-1, (int)BuiltInCategory.OST_PipeCurvesDrop)]
+    [InlineData(0, (int)BuiltInCategory.OST_PipeFitting)]
+    [InlineData(1, (int)BuiltInCategory.OST_PipeCurvesRiseDrop)]
+    public void Collect_PlanUsesTheConnectedTeeProjection(int branchHeight, int symbolCategory)
+    {
+        var left = Pipe(10, [-4, 0, 2], [-0.1, 0, 2]);
+        var right = Pipe(11, [0.1, 0, 2], [4, 0, 2]);
+        var branch = branchHeight == 0 ? Pipe(12, [0, 0.1, 2], [0, 3, 2])
+            : Pipe(12, [0, 0, 2 + 0.1 * branchHeight], [0, 0, 2 + branchHeight]);
+        var tee = Fitting(13, PipeFittingPart.Tee, [0, 0, 2]);
+        var outside = Pipe(14, [-4, 1, 8], [4, 1, 8]);
+        Connect(left, (1, tee.Id, 1));
+        Connect(right, (0, tee.Id, 2));
+        Connect(branch, (0, tee.Id, 3));
+        Connect(tee, (1, left.Id, 1), (2, right.Id, 0), (3, branch.Id, 0));
+        var document = Document(Elevation(), false, left, right, branch, tee, outside);
+
+        var content = ElevationPrinter.CollectElectricalPipes(document, [1, 0, 0], [0, 1, 0], [0, 0, -1],
+            -5 * FeetToMillimetres, 0, 50, null, null, plan: true);
+        var axes = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_PipeCurves).Select(Key).ToArray();
+        Assert.Contains(Key(-4, 0, -0.5, 0), axes);
+        Assert.Contains(Key(0.5, 0, 4, 0), axes);
+        Assert.Equal(branchHeight == 0 ? 3 : 2, axes.Length);
+        var symbol = content.Edges.Where(edge => edge.CategoryId == symbolCategory).Select(Key).ToArray();
+        Assert.NotEmpty(symbol);
+        Assert.Equal(branchHeight <= 0, symbol.Contains(Key(-0.5, 0, 0.5, 0)));
+        if (branchHeight == 0)
+            Assert.Contains(Key(0, 0.5, 0, 3), axes);
+    }
+
     private static (long, long, long, long) Key(ElevationPrinter.CollectedEdge edge) =>
         ElevationPrinter.ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2);
 
