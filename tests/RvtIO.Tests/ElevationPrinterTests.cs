@@ -4766,6 +4766,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, null, true)]
+    [InlineData(true, true, 4.0, false)]
+    [InlineData(false, true, null, false)]
+    [InlineData(true, false, null, false)]
+    public void Project_ClipsTheExposedTerrainPerimeterInSections(
+        bool standalone, bool frontFacing, double? farDepth, bool visible)
+    {
+        var outlines = new ElevationPrinter.ElevationShadows.TerrainOutlines(
+            [0, 1, 0], [0, 0, 1], [1, 0, 0], [0, 0, 0], farDepth, sectionPerimeters: true);
+        var terrain = new GeoFace { Normal = [frontFacing ? -1 : 1, 0, 1] };
+        double baseDepth = frontFacing ? 1 : 5;
+        double topDepth = frontFacing ? 5 : 1;
+        double[] bottom = [baseDepth, 0, 0], topRight = [topDepth, 8, 4];
+        outlines.AddSurface(terrain, [bottom, [topDepth, 0, 4], topRight], 901, standalone);
+        outlines.AddSurface(terrain, [bottom, topRight, [baseDepth, 8, 0]], 901, standalone);
+        outlines.AddModelOccluder([(4, 3), (10, 3), (10, 5), (4, 5)], [1, 0, 0], [1, 4, 3], 1, null);
+
+        var lines = outlines.Project([]).ToList();
+
+        Assert.All(lines, edge => Assert.True(edge.X1 == edge.X2 || edge.Y1 == edge.Y2));
+        var top = lines.Where(edge => edge.Y1 == 4 && edge.Y2 == 4);
+        if (!visible)
+        {
+            Assert.Empty(top);
+            return;
+        }
+        var edge = Assert.Single(top);
+        Assert.Equal(0, Math.Min(edge.X1, edge.X2), 6);
+        Assert.Equal(4, Math.Max(edge.X1, edge.X2), 6);
+        Assert.Equal((int)BuiltInCategory.OST_Topography, edge.CategoryId);
+        Assert.False(edge.IsCut);
+    }
+
+    [Theory]
     [InlineData(901, false, true)]
     [InlineData(902, false, false)]
     [InlineData(901, true, false)]

@@ -812,8 +812,11 @@ into a building pad excavation.
 Openings in the covering faces preserve the visible parts of those edges. In sections that show the cut terrain,
 closed intersections of walls, floors, foundations and pads mask this ground layer at the cut plane. The layer covers
 projected surfaces behind the ground, so a distant wall cannot hide the grade at the cut. Model projection
-edges behind the cut are clipped to the visible side of the ground. When the section shows surface patterns,
-supported dashed drafting grids on wall faces use the same PDF tiles and retain the projected face outline.
+edges behind the cut are clipped to the visible side of the ground. In cropped overview sections that show
+surface patterns, the exposed front-facing perimeter of the original terrain projects behind the cut. Nearer
+surfaces and the cut ground occlude its visible spans, and the view's active far clip bounds them. Where no far
+clip is enabled, the stored crop depth does not trim the perimeter. Supported dashed drafting grids on wall faces
+use the same PDF tiles and retain the projected face outline.
 In opaque hidden-line elevations with a saved gradient background, the PDF shades from the sky colour at
 the model crop's top to the horizon colour at model elevation zero. Where the cropped elevation uses terrain
 receivers for cast shadows, the saved ground colour fills the crop below the horizon. The saved view plane

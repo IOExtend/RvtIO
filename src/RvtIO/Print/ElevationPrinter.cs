@@ -483,9 +483,9 @@ public static partial class ElevationPrinter
             ? ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId)
             : ViewPhaseVisibility.HiddenInView(document.RawData, planeView.Id);
         var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
-        var terrainOutlines = !cut && drawTerrainCut && planeView?.ViewCrop is { Active: true } terrainViewCrop
+        var terrainOutlines = (!cut || sectionTerrainCrop.HasValue) && drawTerrainCut && planeView?.ViewCrop is { Active: true } terrainViewCrop
             && SheetComposer.ViewBasisMatches(planeView, terrainViewCrop)
-            ? new ElevationShadows.TerrainOutlines(H, V, D, planeOrigin, farClipDepth) : null;
+            ? new ElevationShadows.TerrainOutlines(H, V, D, planeOrigin, farClipDepth, sectionPerimeters: cut) : null;
         bool shadedElectricalView = farClipDepth.HasValue
             && planeView is { ViewCrop.Active: true }
             && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8
@@ -675,7 +675,7 @@ public static partial class ElevationPrinter
                 if (element.Geometry is { Faces.Count: > 0 } siteGeometry)
                 {
                     bool outlineTerrain = terrainOutlines != null && PlacedSiteElement(element);
-                    if (outlineTerrain && element.CategoryId == (int)BuiltInCategory.OST_Topography
+                    if (!cut && outlineTerrain && element.CategoryId == (int)BuiltInCategory.OST_Topography
                         && element.SerializedSiteBoundary is { } boundary
                         && document.GetElement(boundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad)
                         terrainOutlines!.AddPadBoundary(boundary.SurfaceId, siteGeometry.Faces);
@@ -694,7 +694,8 @@ public static partial class ElevationPrinter
                                     0, 0, -1, -1, 0, 0, 0, 0, true, (int)BuiltInCategory.OST_Topography));
                         }
                         if (upwardTerrain && outlineTerrain)
-                            terrainOutlines!.AddSurface(siteFace, world, element.Id);
+                            terrainOutlines!.AddSurface(siteFace, world, element.Id,
+                                standaloneSurface: element.SerializedSiteBoundary == null);
                         bool planarTerrain = upwardTerrain && (siteFace.PlaneSurface || siteVertices.Count == 3);
                         bool placedSectionTerrain = planarTerrain && sectionTerrainCrop != null && PlacedSiteElement(element);
                         bool clipTerrain = placedSectionTerrain || upwardTerrain && drawTerrainCut && skyGradient?.Ground != null;
@@ -2492,7 +2493,9 @@ public static partial class ElevationPrinter
         if (plantingOutlines != null || terrainOutlines != null)
         {
             var ground = groundHatch != null ? GroundSpans(groundHatch, groundHatch.BaseY).ToList() : [];
-            var outlines = (plantingOutlines?.Project(ground) ?? []).Concat(terrainOutlines?.Project(ground) ?? []).ToList();
+            var terrain = terrainOutlines?.Project(ground) ?? [];
+            if (cut) terrain = MergeOverlaps(terrain.ToList());
+            var outlines = (plantingOutlines?.Project(ground) ?? []).Concat(terrain).ToList();
             if (outlines.Count > 0) (siteOutlines ??= []).AddRange(outlines);
         }
         if (cropWindow is { } finalCrop)

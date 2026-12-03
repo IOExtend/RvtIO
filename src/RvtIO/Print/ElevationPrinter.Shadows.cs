@@ -221,7 +221,7 @@ public static partial class ElevationPrinter
         }
 
         internal sealed class TerrainOutlines(double[] h, double[] v, double[] d,
-            double[] origin, double? farDepth)
+            double[] origin, double? farDepth, bool sectionPerimeters = false)
         {
             private readonly List<VisibleFacet> _covers = [];
             private readonly record struct TerrainEdgeKey((long, long, long) A, (long, long, long) B)
@@ -239,11 +239,11 @@ public static partial class ElevationPrinter
             }
 
             private readonly Dictionary<TerrainEdgeKey,
-                (double[] A, double[] B, VisibleFacet Facet, int Facing, int Owner, bool Shared)> _edges = [];
+                (double[] A, double[] B, VisibleFacet Facet, int Facing, int Owner, bool Shared, bool Standalone)> _edges = [];
             private readonly HashSet<(int Owner, TerrainEdgeKey Edge)> _padBoundaries = [];
             private readonly double _nearDepth = Dot(origin, d);
 
-            internal void AddSurface(GeoFace face, List<double[]> triangle, int owner)
+            internal void AddSurface(GeoFace face, List<double[]> triangle, int owner, bool standaloneSurface = true)
             {
                 if (triangle.Count != 3 || face.InnerLoops is { Count: > 0 } || face.InnerVertices is { Count: > 0 })
                     return;
@@ -262,9 +262,9 @@ public static partial class ElevationPrinter
                     var b = triangle[(i + 1) % triangle.Count];
                     var key = TerrainEdgeKey.From(a, b);
                     if (_edges.TryGetValue(key, out var previous))
-                        _edges[key] = (previous.A, previous.B, previous.Facet, previous.Facing | facing, previous.Owner, true);
+                        _edges[key] = (previous.A, previous.B, previous.Facet, previous.Facing | facing, previous.Owner, true, previous.Standalone);
                     else
-                        _edges.Add(key, (a, b, facet, facing, owner, false));
+                        _edges.Add(key, (a, b, facet, facing, owner, false, standaloneSurface));
                 }
             }
 
@@ -295,9 +295,13 @@ public static partial class ElevationPrinter
             internal IEnumerable<CollectedEdge> Project(List<List<(double X, double Y)>> ground)
             {
                 _covers.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
-                foreach (var (key, (a, b, source, facing, owner, shared)) in _edges)
+                foreach (var (key, (a, b, source, facing, owner, shared, standalone)) in _edges)
                 {
-                    if (facing != 3 && (shared || !_padBoundaries.Contains((owner, key)))) continue;
+                    // The section shows the exposed perimeter of the original terrain, above its cut.
+                    bool visibleBoundary = !shared && (sectionPerimeters
+                        ? standalone && facing == 1
+                        : _padBoundaries.Contains((owner, key)));
+                    if (!visibleBoundary && (sectionPerimeters || facing != 3)) continue;
                     double da = Dot(a, d), delta = Dot(b, d) - da;
                     double start = 0, end = 1;
                     if (Math.Abs(delta) < 1e-9)
