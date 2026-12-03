@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Add experimental native RVT downgrade output using a target-release profile. The CLI writes a separate file and can report known omissions.
+
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
   `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see

@@ -30,7 +30,7 @@ internal sealed class WideSolidQuantities
 
     internal WideSolidQuantities(FileSchema schema, IReadOnlyList<PartitionFraming.Framed?> frames, ElementIdMap? ids = null)
     {
-        _geometryLayout = new(schema.Document, GeometrySchema.Value, 8, ids);
+        _geometryLayout = new(schema.Document, GeometrySchema.Value, 8, ids: ids);
         var ambiguous = new HashSet<int>();
         foreach (var frame in frames)
         {

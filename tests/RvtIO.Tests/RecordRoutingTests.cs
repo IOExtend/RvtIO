@@ -9,7 +9,7 @@ namespace RvtIO.Tests;
 /// stream, and the removal of the records that are not the current copy.</summary>
 public class RecordRoutingTests
 {
-    private static byte[] Schema(bool emptyRows = false)
+    internal static byte[] Schema(bool emptyRows = false)
     {
         var stream = new MemoryStream();
         var w = new BinaryWriter(stream);
@@ -39,7 +39,7 @@ public class RecordRoutingTests
     }
 
     /// <summary>One increment: greatest episode, element count, versions as (cause, count).</summary>
-    private static byte[] Table(IEnumerable<(int Greatest, int Total, (int Cause, int Count)[] Versions)> rows, string user = "u")
+    internal static byte[] Table(IEnumerable<(int Greatest, int Total, (int Cause, int Count)[] Versions)> rows, string user = "u", int? localCount = null)
     {
         var stream = new MemoryStream();
         var w = new BinaryWriter(stream);
@@ -47,8 +47,9 @@ public class RecordRoutingTests
         var list = rows.ToList();
         for (int pass = 0; pass < 2; pass++)
         {
-            w.Write((uint)list.Count);
-            foreach (var (greatest, total, versions) in list)
+            int rowCount = pass == 1 ? localCount ?? list.Count : list.Count;
+            w.Write((uint)rowCount);
+            foreach (var (greatest, total, versions) in list.TakeLast(rowCount))
             {
                 w.Write((uint)versions.Length);
                 foreach (var (cause, count) in versions) { w.Write(cause); w.Write(count); }
@@ -111,6 +112,21 @@ public class RecordRoutingTests
         var table = new DocumentIncrementTable.Table(
             [new DocumentIncrementTable.Increment(10, 0, 0, [new DocumentIncrementTable.Version(4294967296L, 0)])], [], []);
         Assert.Null(DocumentIncrementTable.Route(table, 1));
+    }
+
+    [Fact]
+    public void ReadsTheActiveLocalIncrementWhenCentralHistoryHasMoreRows()
+    {
+        var schema = FormatsSchema.TryParse(Schema())!;
+        var data = Table(Rows, localCount: 1);
+
+        Assert.Null(DocumentIncrementTable.TryParse(data, schema, out var routingFailure));
+        Assert.Equal("global/local row count", routingFailure);
+        var table = DocumentIncrementTable.TryParse(data, schema, out var failure, allowUnpairedHistory: true);
+        Assert.Null(failure);
+        Assert.Equal(Rows.Length, table!.Increments.Count);
+        Assert.Equal(847, Assert.Single(table.Local).Greatest);
+        Assert.Null(DocumentIncrementTable.TryParse(data[..^6], schema, out _, allowUnpairedHistory: true));
     }
 
     [Fact]

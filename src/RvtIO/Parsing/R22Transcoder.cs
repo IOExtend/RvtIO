@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using RvtIO.BuiltIns;
 
 namespace RvtIO.Parsing;
 
@@ -12,45 +13,172 @@ namespace RvtIO.Parsing;
 ///   record  = [id:W][size:4][payload][size:4]            block = [id:W][adler32(payload):4][size:4][payload][size:4]
 /// The payload walk is the field grammar of <see cref="WideBlockWalker"/> (breadth-first queue of owned objects); the edits it
 /// finds (tag renumbering, id narrowing, cut and inserted fields, left-out objects with the count of their array) are applied
-/// to the payload bytes. A block that cannot be rewritten (unknown class at the root, an extensible-storage blob, a field of a
-/// class the 2022 table lacks) keeps its bytes with the root class tag 0xFFFE, which no reader recognises.
+/// to the payload bytes, and the queued objects are written in the order of the target pointer fields (Revit 2024 and later
+/// store many classes in another order). A field renamed between the releases is matched by an explicit map; an
+/// <c>ESEntity</c> blob is read by the schema it names and left empty, since the target release keeps the schemas in another
+/// field. <see cref="Stream"/> and <see cref="Framed"/> keep the block bytes with the root class tag <c>0xFFFE</c> when a block
+/// cannot be rewritten; the downgrade writer leaves such an element out instead.
 /// </summary>
 internal sealed class R22Transcoder
 {
     internal const ushort UnknownTag = 0xFFFE;
+    internal const string ContextualAnalyticalMember = "AnalyticalMember";
 
     private sealed class Fail(string message) : Exception(message);
 
-    private readonly record struct Edit(int Start, int End, byte[] Replacement);
+    private readonly record struct Edit(int Start, int End, byte[] Replacement, int? Slot = null);
 
     private readonly Dictionary<int, SchemaClass> _source;
     private readonly Dictionary<int, SchemaClass> _target;
+    private readonly SchemaDocument _sourceDocument;
+    private readonly SchemaDocument _targetDocument;
     private readonly Dictionary<string, int> _targetByName;
+    /// <summary>Diagnostics: element-id invalidations and array-item drops across payloads.</summary>
+    internal int DiagDropItem, DiagMinusOne;
+
     private readonly Dictionary<int, int> _tagMap = new();
+    private readonly HashSet<int> _nonElementRecordClasses = [];
+    private readonly HashSet<int> _legacyHostedLoads = [];
     private readonly int _sourceWidth;
     private readonly int _sourceIdentifier;
     private readonly ElementIdMap? _ids;
+    private readonly int _targetIdentifierWidth;
+    private readonly bool _tagMapping;
+    private readonly bool _clearAnalyticalMemberGeometry;
+    private readonly bool _clearAnalyticalPanelGeometry;
+    private readonly int? _uniqueElementSlots;
+    private readonly int? _legacyPropagationRule;
+    private readonly int _inlineContourSiteSurface;
+    private readonly bool _rekeyRebarSystems;
+    private HashSet<ulong> _droppedElements = [];
+    private readonly SchemaField[]?[]? _entityFields;
+    private readonly Dictionary<Guid, int>? _entityIndexOf;
+    private readonly Dictionary<Guid, SchemaField[]?>? _entityTargetSchemas;
     private readonly Dictionary<int, Plan> _plans = new();
+    private WideBlockWalker? _validationWalker;
+    private readonly WideBlockWalker? _energyScheduleWalker;
 
     /// <summary>Source fields in serialization order, the target class of the same name and the target field positions by (declaring class, field).</summary>
     private sealed record Plan((SchemaClass Declaring, SchemaField Field)[] Source, (SchemaClass Declaring, SchemaField Field)[] Target,
         int[] TargetIndex, bool[] TargetPresent, bool Reordered, bool[] Narrow);
 
-    internal R22Transcoder(SchemaDocument source, SchemaDocument target, int sourceIdWidth, ElementIdMap? ids = null)
+    internal R22Transcoder(SchemaDocument source, SchemaDocument target, int sourceIdWidth,
+        IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool tagMapping = false, int? downgradeRelease = null, ElementIdMap? ids = null)
     {
+        _tagMapping = tagMapping;
+        _uniqueElementSlots = downgradeRelease switch { 2020 => 78, 2021 => 81, 2022 => 83, 2023 => 85, _ => null };
+        if (downgradeRelease == 2023)
+            _legacyPropagationRule = source.Classes.FirstOrDefault(c => c.Name == "OneDependencyPropagationFilterData"
+                && c.Fields.LastOrDefault(f => f.Stored) is { Name: "m_atomType", Type: 3, Mods: 0 })?.Id;
         _source = source.Classes.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First());
         _target = target.Classes.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First());
+        _sourceDocument = source;
+        _targetDocument = target;
         _targetByName = new(StringComparer.Ordinal);
         foreach (var c in target.Classes.OrderBy(c => c.Id)) _targetByName.TryAdd(c.Name, c.Id);
+        _clearAnalyticalMemberGeometry = downgradeRelease is not null && IsMissingTargetClass("AnalyticalMemberGStep");
+        _clearAnalyticalPanelGeometry = downgradeRelease is not null && IsMissingTargetClass("AnalyticalPanelGStep");
+        _rekeyRebarSystems = downgradeRelease is <= 2021
+            && HasStoredUncutCurves(source) && !HasStoredUncutCurves(target);
+        if (source.Classes.Any(c => c.Name == "EnergyAnalysisSchedule" && c.Fields.Any(f => f.Name == "m_oYearScheduleInfos")) &&
+            target.Classes.Any(c => c.Name == "EnergyAnalysisSchedule" &&
+                c.Fields.Any(f => f is { Name: "m_dayScheduleValues", Type: 7, Mods: 0x50 })))
+        {
+            _energyScheduleWalker = new WideBlockWalker(source, (c, f) =>
+                c.Name.Contains("Schedule", StringComparison.Ordinal) || c.Name == "ATime"
+                    ? WideBlockWalker.AllItemsKeyPrefix + c.Name + "." + f.Name : null, []);
+            if (entitySchemas is not null) _energyScheduleWalker.UseEntitySchemas(entitySchemas, passUnknown: true);
+        }
+        if (source.Classes.Any(c => c.Name == "ContourWrapper" && c.Fields.Any(f => f is { Name: "m_pData", Type: 14, Mods: 1 }))
+            && target.Classes.Any(c => c.Name == "ContourWrapper" && c.Fields.Any(f => f is { Name: "m_arr", Type: 14, Mods: 0x50 })))
+            _inlineContourSiteSurface = source.Classes.FirstOrDefault(c => c.Name == "SiteSurface")?.Id ?? 0;
         foreach (var c in source.Classes)
-            if (_targetByName.TryGetValue(c.Name, out int id)) _tagMap[c.Id] = id;
+        {
+            // The 2022 table declares this preview class, but released Revit 2022 rejects its instances.
+            if (downgradeRelease == 2022 && c.Name == ContextualAnalyticalMember) continue;
+            if (_targetByName.TryGetValue(c.Name, out int id)
+                || (RenamedClasses.TryGetValue(c.Name, out string? renamedClass) && _targetByName.TryGetValue(renamedClass, out id))
+                || (_tagMapping && TagRenamedClasses.TryGetValue(c.Name, out string? renamed) && _targetByName.TryGetValue(renamed, out id))
+                || (ProjectedClasses.TryGetValue(c.Name, out var projection) && _targetByName.TryGetValue(projection.TargetClass, out id)))
+                _tagMap[c.Id] = id;
+        }
+        if (downgradeRelease is <= 2022 && source.Classes.FirstOrDefault(c => c.Name == "LoadBCBase") is { } loadBase)
+            foreach (var c in source.Classes)
+                // Revit 2021 can retain an area load's values with an empty host pick.
+                if (IsKindOf(_source, c.Id, loadBase.Id) && !(downgradeRelease == 2021 && c.Name == "AreaLoad"))
+                    _legacyHostedLoads.Add(c.Id);
+        if (_targetByName.TryGetValue("Element", out int targetElement))
+            foreach (var (sourceClass, targetClass) in _tagMap)
+                if (!IsKindOf(_target, targetClass, targetElement))
+                    _nonElementRecordClasses.Add(sourceClass);
         _sourceWidth = sourceIdWidth;
         _ids = ids;
         _sourceIdentifier = source.Classes.FirstOrDefault(c => c.Name == "ElementId")?.Id ?? -1;
+        // the width of an ElementId value in the target file: 8 bytes when the identifier class stores m_id64, else 4
+        _targetIdentifierWidth = target.Classes.FirstOrDefault(c => c.Name == "Identifier") is { } targetIdentifier
+            && targetIdentifier.Fields.Any(f => f.Stored && f.Name == "m_id64" && f.Type == 11) ? 8 : 4;
+        if (entitySchemas is { Count: > 0 })
+        {
+            _entityFields = [.. entitySchemas.Values];
+            _entityIndexOf = entitySchemas.Keys.Select((guid, index) => (guid, index)).ToDictionary(pair => pair.guid, pair => pair.index);
+            // the same schemas with the class references of the target table: the check walk reads the
+            // written entity values with them, exactly as the older Revit will
+            _entityTargetSchemas = entitySchemas.ToDictionary(
+                pair => pair.Key,
+                pair => pair.Value is null ? (SchemaField[]?)null : [.. pair.Value.Select(MapToTarget)]);
+        }
     }
 
-    /// <summary>Class number of the 2022 table for a class of the file, 0 when it has none.</summary>
+    /// <summary>The class references of a field through the source-to-target map (template arguments too).</summary>
+    private SchemaField MapToTarget(SchemaField field) => field with
+    {
+        Ref = field.Ref is int reference ? _tagMap.GetValueOrDefault(reference) is int target && target != 0 ? target : null : null,
+        Ref2 = field.Ref2 is int reference2 ? _tagMap.GetValueOrDefault(reference2) is int target2 && target2 != 0 ? target2 : null : null,
+        Args = field.Args is null ? null : [.. field.Args.Select(MapToTarget)],
+    };
+
+    /// <summary>A saved element requires a target class that still derives from Element.</summary>
+    internal bool CanWriteRecord(int sourceClass, bool isElement) =>
+        _tagMap.ContainsKey(sourceClass) && (!isElement || !_nonElementRecordClasses.Contains(sourceClass));
+
     internal int TargetId(int sourceClass) => _tagMap.GetValueOrDefault(sourceClass);
+
+    /// <summary>True when the file's own class table declares the class.</summary>
+    internal bool HasSourceClass(int sourceClass) => _source.ContainsKey(sourceClass);
+
+    /// <summary>Pointer class tags that do not derive from the field's declared class in the target table (diagnostics).</summary>
+    internal Dictionary<string, int> PointerMismatches { get; } = new(StringComparer.Ordinal);
+
+    private string NameOfSource(int classId) => _source.GetValueOrDefault(classId)?.Name ?? classId.ToString();
+
+    private string NameOfTarget(int classId) => _target.GetValueOrDefault(classId)?.Name ?? classId.ToString();
+
+    private static bool IsKindOf(Dictionary<int, SchemaClass> classes, int classId, int baseClassId)
+    {
+        for (int guard = 0; classId != 0 && guard < 64; guard++)
+        {
+            if (classId == baseClassId) return true;
+            if (!classes.TryGetValue(classId, out var c)) return false;
+            classId = c.Base;
+        }
+        return false;
+    }
+
+
+    /// <summary>
+    /// The element ids the written file holds (<paramref name="present"/>) and the highest one, plus
+    /// the ids explicitly left out (<paramref name="dropped"/>): only a reference to a dropped id is
+    /// dangling and is written as invalid (<c>-1</c>) or leaves its array, so the older Revit does not
+    /// follow it into an element that is gone. Ids that were never held (built-in elements without
+    /// owner records) and ids above the highest present one are left alone.
+    /// </summary>
+    internal void SetElementUniverse(IReadOnlySet<uint> present, uint maxElementId, IReadOnlySet<uint>? dropped = null)
+    {
+        _droppedElements = dropped is null || present.Count == 0
+            ? [] : [.. dropped.Where(id => id <= maxElementId).Select(id => (ulong)id)];
+    }
+
+    internal void SetDroppedElementIds(IReadOnlySet<ulong> dropped) => _droppedElements = [.. dropped];
 
 
     /// <summary>Where <see cref="Stream"/> wrote a block of its input: <see cref="At"/> in the concatenation of the chunks it
@@ -400,20 +528,81 @@ internal sealed class R22Transcoder
         public readonly int End = end;
         public readonly List<(int Tag, bool Dropped)> Queue = [];
         public readonly List<Edit> Edits = [];
+        /// <summary>The source offset at which each queued object starts, in queue (storage) order.</summary>
+        public readonly List<int> ObjectStarts = [];
+        /// <summary>Per object slot (root = -1, queued object i = i) the queue ranges its pointer fields created, by target field index.</summary>
+        public readonly Dictionary<int, List<(int Key, int Start, int End, int Seq)>> Groups = [];
+        /// <summary>The object whose fields are being read: -1 at the root.</summary>
+        public int Slot = -1;
+        /// <summary>The target index of the top-level field being read, inherited by inline structures.</summary>
+        public int FieldKey = int.MaxValue;
+        public int GroupSeq;
+        /// <summary>The payload reorders pointer fields or class fields, so its structure is checked against the target schema.</summary>
+        public bool NeedsValidation;
         public bool Cutting;
-        public int Dropped;
+        public bool LegacyHostedLoad;
+        public IReadOnlyDictionary<int, byte[]>? DailySchedules;
         public bool InArray;
+        /// <summary>Inside a counted array, also through inline structures (its items must keep their stored order).</summary>
+        public bool DeepInArray;
         /// <summary>The 64-bit scalars being read take the place of 32-bit 2022 fields.</summary>
         public bool Narrow;
+        /// <summary>The field being read ("Declaring.field"), for failure messages.</summary>
+        public string? Field;
+        /// <summary>The last ForgeTypeId text read (a parameter group type id).</summary>
+        public string? LastForgeText;
+        /// <summary>The built-in parameter group element id the current ParamDef names (its source has a type id instead).</summary>
+        public int? GroupElementId;
+        public byte[]? RebarSystemVolume;
+        /// <summary>The m_bByRange value of the color fill entry being read (its target has a lowest-entry flag the source lacks).</summary>
+        public byte LastByRange;
+        /// <summary>The index of the item being read in its counted array.</summary>
+        public int ArrayItemIndex;
+        /// <summary>A counted-array item holds a reference to a dropped element and goes out with it.</summary>
+        public bool DropItem;
+        /// <summary>Diagnostics: element-id reads by outcome.</summary>
+        public int Dropped;
+        public int DiagMinusOne, DiagDropItem;
+        /// <summary>Inside a counted array whose items can be left out (fixed-size arrays keep every item).</summary>
+        public bool Droppable;
+        /// <summary>Inside a fixed-size array (its items keep their places; a dangling id becomes invalid).</summary>
+        public bool InFixedArray;
     }
 
     /// <summary>The payload (class tag first) in the 2022 layout, or null when it cannot be rewritten.</summary>
     internal byte[]? Payload(byte[] data, int offset, int size) => Payload(data, offset, size, out _);
 
+    /// <summary>The payload in the 2022 layout with every byte after the object copied unchanged (a stream that holds one
+    /// class object followed by opaque data), or null when the object cannot be rewritten.</summary>
+    internal byte[]? PayloadWithTail(byte[] data, int offset, int size, out string? failure)
+    {
+        byte[]? prefix = PayloadObject(data, offset, size, out int objectEnd, out failure, validateTarget: true);
+        if (prefix is null) return null;
+        if (objectEnd == offset + size) return prefix;
+        var result = new byte[prefix.Length + (offset + size - objectEnd)];
+        prefix.CopyTo(result, 0);
+        Buffer.BlockCopy(data, objectEnd, result, prefix.Length, offset + size - objectEnd);
+        return result;
+    }
+
     /// <param name="failure">Why the payload cannot be rewritten (the root class and the first rule that failed), null when it can.</param>
     internal byte[]? Payload(byte[] data, int offset, int size, out string? failure)
     {
+        byte[]? rewritten = PayloadObject(data, offset, size, out int objectEnd, out failure);
+        if (rewritten is null) return null;
+        if (objectEnd != offset + size)
+        {
+            failure = (_source.TryGetValue(BitConverter.ToUInt16(data, offset), out var root) ? root.Name : "class")
+                + ": bytes after the end of the object";
+            return null;
+        }
+        return rewritten;
+    }
+
+    private byte[]? PayloadObject(byte[] data, int offset, int size, out int objectEnd, out string? failure, bool validateTarget = false)
+    {
         failure = null;
+        objectEnd = offset;
         if (size < 2 || offset + (long)size > data.Length) { failure = "short payload"; return null; }
         int rootClass = BitConverter.ToUInt16(data, offset);
         if (!_tagMap.ContainsKey(rootClass))
@@ -421,41 +610,196 @@ internal sealed class R22Transcoder
             failure = (_source.TryGetValue(rootClass, out var unknown) ? unknown.Name : "tag " + rootClass) + ": root class without a 2022 counterpart";
             return null;
         }
-        var c = new Context(data, offset + 2, offset + size);
+        var c = new Context(data, offset + 2, offset + size)
+        {
+            LegacyHostedLoad = _legacyHostedLoads.Contains(rootClass),
+        };
+        if (_energyScheduleWalker is not null && _source[rootClass].Name == "EnergyAnalysisDetailModel")
+            c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, data, offset, size, rootClass);
         try
         {
             c.Edits.Add(new(offset, offset + 2, Tag(_tagMap[rootClass])));
             ReadObject(c, rootClass);
             for (int i = 0; i < c.Queue.Count; i++)
             {
+                c.ObjectStarts.Add(c.Pos);
+                c.Slot = i;
                 var (tag, dropped) = c.Queue[i];
-                if (dropped || !_tagMap.ContainsKey(tag))
+                if (dropped || (tag >= 0 && !_tagMap.ContainsKey(tag)))
                 {
-                    // an object of a class the 2022 table does not know: read it with the source grammar and cut it out
+                    // an object of a class the 2022 table does not know: read it with the source grammar and cut it out.
+                    // Only edits strictly inside the cut region are discarded: a zero-width insertion exactly at its
+                    // start belongs to the previous object (for example a default field value appended to it) and stays.
                     int start = c.Pos, mark = c.Queue.Count;
                     c.Cutting = true;
                     ReadObject(c, tag);
                     c.Cutting = false;
-                    c.Edits.RemoveAll(e => e.Start >= start);
+                    c.Edits.RemoveAll(e => e.Start > start || (e.Start == start && e.End > start));
                     c.Edits.Add(new(start, c.Pos, []));
                     for (int j = mark; j < c.Queue.Count; j++) c.Queue[j] = (c.Queue[j].Tag, true);
+                    c.Slot = -1;
                     continue;
                 }
                 ReadObject(c, tag);
+                c.Slot = -1;
             }
-            if (c.Pos != c.End) { failure = _source[rootClass].Name + ": bytes after the end of the object"; return null; }
+            objectEnd = c.Pos;
         }
         catch (Fail fail)
         {
-            failure = _source[rootClass].Name + ": " + fail.Message;
+            failure = _source[rootClass].Name + ": " + fail.Message + (c.Field is null ? "" : " at " + c.Field);
             return null;
         }
-        try { return Apply(data, offset, offset + size, c.Edits); }
+        try
+        {
+            byte[] assembled = Assemble(c, offset, c.Pos);
+            if (_inlineContourSiteSurface != 0 && IsKindOf(_source, rootClass, _inlineContourSiteSurface))
+            {
+                assembled = InlineSurfaceContours(data, offset, rootClass, c.Pos, assembled);
+                c.NeedsValidation = true;
+            }
+            DiagDropItem += c.DiagDropItem;
+            DiagMinusOne += c.DiagMinusOne;
+            bool rekey = _rekeyRebarSystems && _source[rootClass].Name == "RebarSystem";
+            if (validateTarget || c.NeedsValidation || rekey)
+            {
+                if (_validationWalker is null)
+                {
+                    _validationWalker = new WideBlockWalker(_targetDocument, (_, _) => null, []);
+                    if (_entityTargetSchemas is not null) _validationWalker.UseEntitySchemas(_entityTargetSchemas, passUnknown: true);
+                }
+                var walk = _validationWalker.Run(assembled, 0, assembled.Length, BitConverter.ToUInt16(assembled, 0),
+                    captureArchiveKeys: rekey);
+                if (!walk.Exact || walk.Error != null)
+                {
+                    failure = _source[rootClass].Name + ": the rewritten object does not read to its end"
+                        + (walk.Error is null ? "" : " (" + walk.Error + ")")
+                        + (walk.StopField is null ? "" : " at " + walk.StopField);
+                    return null;
+                }
+                if (walk.ArchiveKeys is { } keys) RekeyArchive(assembled, keys);
+            }
+            return assembled;
+        }
         catch (Fail fail)
         {
-            failure = _source[rootClass].Name + ": " + fail.Message;
+            failure = _source[rootClass].Name + ": " + fail.Message + (c.Field is null ? "" : " at " + c.Field);
             return null;
         }
+    }
+
+    private static bool HasStoredUncutCurves(SchemaDocument schema) =>
+        schema.Classes.Any(c => c.Name == "RebarSystemLayer" && c.Fields.Any(f => f.Stored && f.Name == "m_uncutCurves"));
+
+    private byte[] InlineSurfaceContours(byte[] source, int start, int sourceClass, int end, byte[] target)
+    {
+        var sourceWalker = new WideBlockWalker(_sourceDocument, (c, f) => (c.Name, f.Name) switch
+        {
+            ("ContourWrapper", "m_pData") => "pointer",
+            ("SurfaceContourData", "m_arr") => "polylines",
+            _ => null,
+        }, []);
+        if (_entityFields is not null && _entityIndexOf is not null)
+            sourceWalker.UseEntitySchemas(_entityIndexOf.ToDictionary(p => p.Key, p => _entityFields[p.Value]), passUnknown: true);
+        var sourceWalk = sourceWalker.Run(source, start, end - start, sourceClass);
+        if (!sourceWalk.Exact) throw new Fail("cannot read source surface contours");
+        var pointers = sourceWalk.Captures.Where(c => c.Key == "pointer").ToArray();
+        if (pointers.All(c => c.Integer == 0)) return target;
+
+        var targetWalker = new WideBlockWalker(_targetDocument,
+            (c, f) => c.Name == "ContourWrapper" && f.Name == "m_arr" ? "polylines" : null, []);
+        if (_entityTargetSchemas is not null) targetWalker.UseEntitySchemas(_entityTargetSchemas, passUnknown: true);
+        var targetWalk = targetWalker.Run(target, 0, target.Length, BitConverter.ToUInt16(target));
+        var arrays = targetWalk.Captures.Where(c => c.Key == "polylines#").ToArray();
+        if (!targetWalk.Exact || pointers.Length != arrays.Length || arrays.Any(c => c.Integer != 0))
+            throw new Fail("cannot match target surface contours");
+        var spans = sourceWalk.Captures.Where(c => c.Key == "polylines#").ToDictionary(c => c.QueueIndex);
+        var edits = new List<Edit>();
+        for (int i = 0; i < pointers.Length; i++)
+        {
+            if (pointers[i].Integer == 0) continue;
+            if (pointers[i].TargetQueueIndex is not int slot || sourceWalker.Class(sourceWalk.Queue[slot])?.Name != "SurfaceContourData"
+                || !spans.TryGetValue(slot, out var field) || field.Offset != sourceWalk.QueueStart[slot])
+                throw new Fail("unknown surface contour payload");
+            int next = slot + 1 < sourceWalk.QueueStart.Count ? sourceWalk.QueueStart[slot + 1] : end;
+            // Both layouts store counted polylines of three doubles per point.
+            edits.Add(new(arrays[i].Offset, arrays[i].Offset + sizeof(int), source.AsSpan(field.Offset, next - field.Offset).ToArray()));
+        }
+        return Apply(target, 0, target.Length, edits);
+    }
+
+    private static void RekeyArchive(byte[] payload, List<WideBlockWalker.ArchiveKey> keys)
+    {
+        // The older reader registers positive keys in order. Removing the uncut curves leaves gaps.
+        var mapping = new Dictionary<uint, uint>();
+        foreach (var key in keys)
+            if (key.Owned && !mapping.TryAdd(key.Key, (uint)mapping.Count + 3))
+                throw new Fail("duplicate archive key " + key.Key);
+        foreach (var key in keys)
+        {
+            if (!mapping.TryGetValue(key.Key, out uint replacement))
+                throw new Fail("unresolved archive key " + key.Key);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(key.Offset), replacement);
+        }
+    }
+
+    /// <summary>
+    /// The rewritten payload: the root fields, then the queued objects in the order of the target
+    /// pointer fields (breadth-first over the recorded field groups), with the objects of dropped
+    /// classes left out. Each object's bytes are its own source range with its own edits.
+    /// </summary>
+    private static byte[] Assemble(Context c, int offset, int objectEnd)
+    {
+        int n = c.ObjectStarts.Count;
+        int rootEnd = n > 0 ? c.ObjectStarts[0] : objectEnd;
+        var bySlot = new List<Edit>[n + 1];
+        for (int i = 0; i <= n; i++) bySlot[i] = [];
+        foreach (var edit in c.Edits)
+        {
+            int slot = edit.Slot is int objectSlot ? objectSlot + 1 : 0;
+            if (edit.Slot is null && n > 0)
+            {
+                // an insertion exactly at an object start belongs to the object before it (its
+                // trailing default fields), so it is looked up with a strict comparison
+                bool insertion = edit.Start == edit.End;
+                int lo = 0, hi = n - 1, found = -1;
+                while (lo <= hi)
+                {
+                    int mid = (lo + hi) / 2;
+                    bool atOrBefore = insertion ? c.ObjectStarts[mid] < edit.Start : c.ObjectStarts[mid] <= edit.Start;
+                    if (atOrBefore) { found = mid; lo = mid + 1; }
+                    else hi = mid - 1;
+                }
+                slot = found + 1;
+            }
+            bySlot[slot].Add(edit);
+        }
+
+        var order = new List<int>();
+        var emitted = new bool[n];
+        void Children(int slot)
+        {
+            if (!c.Groups.TryGetValue(slot, out var groups)) return;
+            foreach (var group in groups.OrderBy(g => g.Key).ThenBy(g => g.Seq))
+                for (int i = group.Start; i < group.End; i++)
+                    if (!c.Queue[i].Dropped && !emitted[i])
+                    {
+                        emitted[i] = true;
+                        order.Add(i);
+                    }
+        }
+        Children(-1);
+        for (int i = 0; i < order.Count; i++) Children(order[i]);
+
+        using var output = new MemoryStream();
+        output.Write(Apply(c.D, offset, rootEnd, bySlot[0]));
+        foreach (int q in order)
+        {
+            int start = c.ObjectStarts[q];
+            int end = q + 1 < n ? c.ObjectStarts[q + 1] : objectEnd;
+            output.Write(Apply(c.D, start, end, bySlot[q + 1]));
+        }
+        return output.ToArray();
     }
 
     /// <summary>The bytes <c>[start, end)</c> with the edits applied (insertions sort before the replacement that starts at the same place).</summary>
@@ -503,13 +847,16 @@ internal sealed class R22Transcoder
     private Plan PlanOf(int sourceClass)
     {
         if (_plans.TryGetValue(sourceClass, out var plan)) return plan;
-        if (!_tagMap.TryGetValue(sourceClass, out int targetClass)) throw new Fail("class without a 2022 counterpart");
+        if (!_tagMap.TryGetValue(sourceClass, out int targetClass))
+            throw new Fail("class " + (_source.GetValueOrDefault(sourceClass)?.Name ?? sourceClass.ToString()) + " without a 2022 counterpart");
         var source = Chain(_source, sourceClass);
         var target = Chain(_target, targetClass);
         var index = new Dictionary<(string, string), int>();
         for (int i = 0; i < target.Length; i++) index[(target[i].Declaring.Name, target[i].Field.Name)] = i;
-        var sourceKeys = source.Select(s => (s.Declaring.Name, s.Field.Name)).ToHashSet();
-        var targetIndex = source.Select(s => index.GetValueOrDefault((s.Declaring.Name, s.Field.Name), -1)).ToArray();
+        string TargetName(string declaring, string field) =>
+            !index.ContainsKey((declaring, field)) && TryRenamed(declaring, field, out var rename) ? rename.Name : field;
+        var sourceKeys = source.Select(s => (s.Declaring.Name, TargetName(s.Declaring.Name, s.Field.Name))).ToHashSet();
+        var targetIndex = source.Select(s => index.GetValueOrDefault((s.Declaring.Name, TargetName(s.Declaring.Name, s.Field.Name)), -1)).ToArray();
         // Revit 2024 widened some 32-bit fields to 64 bits under a new name ("m_id" became "m_id64", "m_otherInt" "m_otherInt64"):
         // a 64-bit source field takes the place of the 32-bit 2022 field of the name without the "64", when the file has no field of that name
         var narrow = new bool[source.Length];
@@ -524,9 +871,46 @@ internal sealed class R22Transcoder
             targetIndex[i] = k;
             narrow[i] = true;
         }
+        // A renamed source field takes the place of its target name when the source has no field of that name.
+        for (int i = 0; i < source.Length; i++)
+        {
+            var (declaring, field) = source[i];
+            if (targetIndex[i] < 0 || target[targetIndex[i]].Field.Name == field.Name
+                || !TryRenamed(declaring.Name, field.Name, out var rename) || !rename.Narrow) continue;
+            var t = target[targetIndex[i]];
+            if (field.Type != 11 || t.Field.Type is not (4 or 5) || t.Field.Mods != field.Mods)
+                throw new Fail($"renamed field {declaring.Name}.{field.Name} does not fit {t.Declaring.Name}.{t.Field.Name}");
+            for (int other = 0; other < i; other++)
+                if (targetIndex[other] == targetIndex[i]) throw new Fail($"renamed field {declaring.Name}.{field.Name} is claimed twice");
+            narrow[i] = true;
+        }
+        // A field the target declares in another class of the chain (a base class renamed between
+        // the releases): match it by its own name when the type and modifiers agree and it is the
+        // only free target field of that name.
+        {
+            var claimed = new HashSet<int>(targetIndex.Where(k => k >= 0));
+            var unmatched = Enumerable.Range(0, source.Length).Where(i => targetIndex[i] < 0).ToList();
+            foreach (int i in unmatched)
+            {
+                var field = source[i].Field;
+                string targetName = TargetName(source[i].Declaring.Name, field.Name);
+                if (unmatched.Count(j => TargetName(source[j].Declaring.Name, source[j].Field.Name) == targetName) != 1) continue;
+                int candidate = -1;
+                for (int t = 0; t < target.Length; t++)
+                {
+                    if (claimed.Contains(t) || target[t].Field.Name != targetName) continue;
+                    if (target[t].Field.Type != field.Type || target[t].Field.Mods != field.Mods) continue;
+                    if (candidate >= 0) { candidate = -2; break; }
+                    candidate = t;
+                }
+                if (candidate < 0) continue;
+                targetIndex[i] = candidate;
+                claimed.Add(candidate);
+            }
+        }
         var present = target.Select(t => sourceKeys.Contains((t.Declaring.Name, t.Field.Name))).ToArray();
         for (int i = 0; i < source.Length; i++)
-            if (narrow[i]) present[targetIndex[i]] = true;
+            if (targetIndex[i] >= 0) present[targetIndex[i]] = true;
         // the fields both classes have are stored in another order (Revit 2024 and later store many classes in a changed order)
         var kept = targetIndex.Where(k => k >= 0).ToArray();
         bool reordered = kept.Zip(kept.Skip(1), (a, b) => b < a).Any(x => x);
@@ -548,9 +932,17 @@ internal sealed class R22Transcoder
 
     private void ReadObject(Context c, int sourceClass)
     {
+        if (sourceClass < 0)
+        {
+            int layout = -1 - sourceClass;
+            if (_entityFields is null || layout >= _entityFields.Length || _entityFields[layout] is not { } entityFields)
+                throw new Fail("entity schema fields are not known");
+            foreach (var field in entityFields) ReadField(c, "ESBlob", field, 0);
+            return;
+        }
         if (c.Cutting)
         {
-            foreach (var (_, field) in Chain(_source, sourceClass)) ReadField(c, field, 0);
+            foreach (var (declaring, field) in Chain(_source, sourceClass)) ReadField(c, declaring.Name, field, 0);
             return;
         }
         ReadFields(c, sourceClass, 0);
@@ -560,47 +952,144 @@ internal sealed class R22Transcoder
     /// in another order) rewritten in the order of the 2022 class.</summary>
     private void ReadFields(Context c, int sourceClass, int depth)
     {
+        string sourceName = _source[sourceClass].Name;
+        if (!_targetByName.ContainsKey(sourceName) && ProjectedClasses.TryGetValue(sourceName, out var projected))
+        {
+            ReadProjectedClass(c, sourceClass, projected.SubField, depth);
+            return;
+        }
         var plan = PlanOf(sourceClass);
+        bool projectBrowserMap = sourceName == "BrowserOrganizationTracking"
+            && plan.Source.Any(f => f.Field.Name == "m_currentBrOrgTypeToBrOrgMap")
+            && !plan.Target.Any(f => f.Field.Name == "m_currentBrOrgTypeToBrOrgMap");
+        bool projectEsUnit = sourceName == "ESField"
+            && plan.Target.Any(f => f.Field.Name == "m_unitType")
+            && !plan.Source.Any(f => f.Field.Name == "m_unitType");
+        bool composeFields = plan.Reordered || projectBrowserMap || projectEsUnit;
+        // The legacy analytical classes regenerate from their own curve or surface. Their geometry steps
+        // and geometry table must be cleared together when the target does not have the new step class.
+        bool clearAnalyticalGeometry = depth == 0 && (sourceName switch
+        {
+            "AnalyticalMember" => _clearAnalyticalMemberGeometry,
+            "AnalyticalPanel" => _clearAnalyticalPanelGeometry,
+            _ => false,
+        });
+        if (composeFields) c.NeedsValidation = true;
         int regionStart = c.Pos, regionEdits = c.Edits.Count;
         var spans = new (int Start, int End, int EditFrom, int EditTo)[plan.Source.Length];
+        (byte First, byte Last)? includedBarEnds = null;
+        Dictionary<int, long>? browserOrganizations = null;
+        string? esSpec = null;
+        byte[] MissingField(int index)
+        {
+            var target = plan.Target[index];
+            if (projectEsUnit && target.Field.Name == "m_unitType")
+                return BitConverter.GetBytes((int)LegacyEsUnit(esSpec));
+            if (browserOrganizations is not null && target.Declaring.Name == "BrowserOrganizationTracking"
+                && target.Field is { Type: 14, Mods: 0, Ref: int reference }
+                && _target.GetValueOrDefault(reference)?.Name == "ElementId")
+            {
+                int kind = target.Field.Name switch
+                {
+                    "m_currentBrOrgViews" => 0,
+                    "m_currentBrOrgSheets" => 1,
+                    "m_currentBrOrgSchedules" => 3,
+                    _ => -1,
+                };
+                if (kind >= 0)
+                {
+                    long id = browserOrganizations.GetValueOrDefault(kind, -1);
+                    if (id > 0 && _droppedElements.Contains((ulong)id)) id = -1;
+                    if (_targetIdentifierWidth == 4 && (id < int.MinValue || id > uint.MaxValue))
+                        throw new Fail("id beyond 32 bits: " + id);
+                    return TargetElementId(id);
+                }
+            }
+            if (includedBarEnds is { } ends && target.Declaring.Name == "RebarInstBase"
+                && target.Field is { Type: 1, Mods: 0 })
+            {
+                if (target.Field.Name == "m_includeFirstBar") return [ends.First];
+                if (target.Field.Name == "m_includeLastBar") return [ends.Last];
+            }
+            return DefaultFor(c, target);
+        }
+
         int last = -1, lastQueuing = -1;
         for (int i = 0; i < plan.Source.Length; i++)
         {
             int k = plan.TargetIndex[i];
             int start = c.Pos, editFrom = c.Edits.Count, queued = c.Queue.Count;
+            var (declaring, field) = plan.Source[i];
             if (k < 0)
             {
                 // a field the 2022 class does not have: read with the source grammar and cut out
+                bool readEsSpec = projectEsUnit && field.Name == "m_specTypeId";
+                if (readEsSpec) c.LastForgeText = null;
                 c.Cutting = true;
-                ReadField(c, plan.Source[i].Field, depth);
+                ReadField(c, declaring.Name, field, depth);
                 c.Cutting = false;
+                if (readEsSpec) esSpec = c.LastForgeText;
+                if (projectBrowserMap && field.Name == "m_currentBrOrgTypeToBrOrgMap")
+                    browserOrganizations = ReadBrowserOrganizations(c.D.AsSpan(start, c.Pos - start), field);
+                if (declaring.Name == "RebarInstBase" && field is { Name: "m_includedBars", Type: 1, Mods: 0x50 }
+                    && c.Pos > start + 4)
+                    includedBarEnds = (c.D[start + 4], c.D[c.Pos - 1]);
+                if (depth == 0 && c.Slot == -1 && declaring.Name == "RebarSystemBase"
+                    && field is { Name: "m_totalVolume", Type: 7, Mods: 0 })
+                    c.RebarSystemVolume = c.D.AsSpan(start, 8).ToArray();
+                if (plan.Source[i].Declaring.Name == "ParamDef" && plan.Source[i].Field.Name == "m_groupTypeId" && c.LastForgeText is { } cutGroup)
+                    c.GroupElementId = ParameterGroupElementIds.GetValueOrDefault(cutGroup, -1);
                 c.Edits.RemoveRange(editFrom, c.Edits.Count - editFrom);
                 c.Edits.Add(new(start, c.Pos, []));
                 spans[i] = (-1, -1, 0, 0);
                 continue;
             }
-            if (!plan.Reordered)
+            if (!composeFields)
             {
                 for (int j = last + 1; j < k; j++)
-                    if (!plan.TargetPresent[j]) c.Edits.Add(new(start, start, Default(plan.Target[j])));
+                    if (!plan.TargetPresent[j]) c.Edits.Add(new(start, start, MissingField(j), c.Slot));
                 last = Math.Max(last, k);
                 editFrom = c.Edits.Count;
             }
             c.Narrow = plan.Narrow[i];
-            ReadField(c, plan.Source[i].Field, depth);
+            if (depth == 0) c.FieldKey = k;
+            if (clearAnalyticalGeometry && declaring.Name == "Element" && field.Type == 14 && field.Mods == 1
+                && field.Name is "m_geomSteps" or "m_pGeomTable")
+            {
+                c.Cutting = true;
+                ReadField(c, declaring.Name, field, depth);
+                c.Cutting = false;
+                c.Edits.Add(new(start, c.Pos, new byte[4]));
+                c.NeedsValidation = true;
+            }
+            else if (plan.Target[k].Field.Name != plan.Source[i].Field.Name
+                && TryRenamed(plan.Source[i].Declaring.Name, plan.Source[i].Field.Name, out var projection)
+                && projection.SubField is { } subField && k >= 0)
+                ReadProjectedField(c, plan.Source[i].Field, subField, depth);
+            else
+                ReadField(c, plan.Source[i].Declaring.Name, plan.Source[i].Field, depth);
             c.Narrow = false;
+            if (depth == 0 && plan.Source[i].Declaring.Name == "ParamDef" && plan.Source[i].Field.Name == "m_groupTypeId" && c.LastForgeText is { } group)
+                c.GroupElementId = ParameterGroupElementIds.GetValueOrDefault(group, -1);
             spans[i] = (start, c.Pos, editFrom, c.Edits.Count);
             if (c.Queue.Count != queued)
             {
-                // the objects of the pointers follow in the order of the fields: they cannot change places
-                if (k < lastQueuing) throw new Fail("pointer fields change their order");
+                // the objects of the pointers follow in the order of the fields; at the top level
+                // the queue is put into the order of the target fields when the payload is assembled
+                if (depth > 0 && k < lastQueuing) throw new Fail("pointer fields change their order");
+                if (depth == 0 && k < lastQueuing) c.NeedsValidation = true;
+                if (k >= 0)
+                {
+                    if (!c.Groups.TryGetValue(c.Slot, out var groups)) c.Groups[c.Slot] = groups = [];
+                    groups.Add((c.FieldKey, queued, c.Queue.Count, c.GroupSeq++));
+                }
                 lastQueuing = k;
             }
         }
-        if (!plan.Reordered)
+        if (!composeFields)
         {
             for (int j = last + 1; j < plan.Target.Length; j++)
-                if (!plan.TargetPresent[j]) c.Edits.Add(new(c.Pos, c.Pos, Default(plan.Target[j])));
+                if (!plan.TargetPresent[j]) c.Edits.Add(new(c.Pos, c.Pos, MissingField(j), c.Slot));
             return;
         }
         var bySource = new int[plan.Target.Length];
@@ -610,14 +1099,103 @@ internal sealed class R22Transcoder
         var composed = new MemoryStream();
         for (int j = 0; j < plan.Target.Length; j++)
         {
-            if (bySource[j] < 0) { composed.Write(Default(plan.Target[j])); continue; }
+            if (bySource[j] < 0) { composed.Write(MissingField(j)); continue; }
             var (start, end, from, to) = spans[bySource[j]];
             composed.Write(Apply(c.D, start, end, c.Edits.GetRange(from, to - from)));
         }
         c.Edits.RemoveRange(regionEdits, c.Edits.Count - regionEdits);
-        c.Edits.Add(new(regionStart, c.Pos, composed.ToArray()));
+        c.Edits.Add(new(regionStart, c.Pos, composed.ToArray(), c.Slot));
     }
 
+    private static UnitType LegacyEsUnit(string? spec)
+    {
+        // ForgeTypeId identity excludes the version suffix.
+        int version = spec?.IndexOf('-') ?? -1;
+        string? name = version < 0 ? spec : spec![..version];
+        return name switch
+        {
+            "" => UnitType.UT_Undefined,
+            "autodesk.spec:custom" => UnitType.UT_Custom,
+            "autodesk.spec.aec:angle" => UnitType.UT_Angle,
+            "autodesk.spec.aec:length" => UnitType.UT_Length,
+            "autodesk.spec.aec.structural:force" => UnitType.UT_Force,
+            "autodesk.spec.aec.structural:linearForce" => UnitType.UT_LinearForce,
+            "autodesk.spec.aec.structural:linearMoment" => UnitType.UT_LinearMoment,
+            "autodesk.spec.aec.structural:moment" => UnitType.UT_Moment,
+            "autodesk.spec.aec.structural:stress" => UnitType.UT_Stress,
+            // shortcut: only verified legacy equivalents are mapped. Extend when another spec has a verified equivalent.
+            _ => throw new Fail($"ESField spec '{spec ?? "<missing>"}' has no known legacy unit"),
+        };
+    }
+
+    private Dictionary<int, long> ReadBrowserOrganizations(ReadOnlySpan<byte> data, SchemaField field)
+    {
+        if (field is not { Type: 14, Mods: 0x50, Ref: int pairId } || !_source.TryGetValue(pairId, out var pair)
+            || pair.Base != 0 || pair.Fields.Where(f => f.Stored).ToArray() is not
+                [{ Name: "first", Type: 4, Mods: 0 }, { Name: "second", Type: 14, Mods: 0, Ref: int idRef }]
+            || idRef != _sourceIdentifier || data.Length < sizeof(uint))
+            throw new Fail("browser organization map layout");
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(data);
+        if (count == uint.MaxValue) count = 0;
+        int itemWidth = sizeof(int) + _sourceWidth;
+        if (data.Length != sizeof(uint) + (long)count * itemWidth)
+            throw new Fail("browser organization map length");
+        var organizations = new Dictionary<int, long>();
+        for (int at = sizeof(uint); at < data.Length; at += itemWidth)
+        {
+            int kind = BinaryPrimitives.ReadInt32LittleEndian(data[at..]);
+            var value = data[(at + sizeof(int))..];
+            long id = _sourceWidth == 8 ? BinaryPrimitives.ReadInt64LittleEndian(value) : BinaryPrimitives.ReadInt32LittleEndian(value);
+            if (!organizations.TryAdd(kind, id)) throw new Fail("duplicate browser organization kind");
+        }
+        return organizations;
+    }
+
+
+    /// <summary>Reads one field of an inline structure as the target field: the other fields of the
+    /// source structure are read only to keep the grammar and cut (the 2027 reference id key holds
+    /// the 2023 tagged element as its first field, the rest has no counterpart).</summary>
+    /// <summary>Reads a source class through one of its sub-objects as the target class (the 2027
+    /// schema usage entry is the 2023 stored schema plus the data around it).</summary>
+    private void ReadProjectedClass(Context c, int sourceClass, string subField, int depth)
+    {
+        foreach (var (declaring, field) in Chain(_source, sourceClass))
+        {
+            if (field.Name == subField)
+            {
+                ReadField(c, declaring.Name, field, depth);
+                continue;
+            }
+            int start = c.Pos;
+            c.Cutting = true;
+            ReadField(c, declaring.Name, field, depth);
+            c.Cutting = false;
+            c.Edits.RemoveAll(e => e.Start >= start);
+            c.Edits.Add(new(start, c.Pos, []));
+        }
+    }
+
+    private void ReadProjectedField(Context c, SchemaField field, string subField, int depth)
+    {
+        if (field.Ref is not int inlineClass) throw new Fail("projected field without a class");
+        foreach (var (declaring, nested) in Chain(_source, inlineClass))
+        {
+            if (nested.Name == subField)
+            {
+                ReadField(c, declaring.Name, nested, depth);
+                continue;
+            }
+            int start = c.Pos;
+            c.Cutting = true;
+            ReadField(c, declaring.Name, nested, depth);
+            c.Cutting = false;
+            c.Edits.RemoveAll(e => e.Start >= start);
+            c.Edits.Add(new(start, c.Pos, []));
+        }
+    }
+
+    private bool IsMissingTargetClass(string name) =>
+        !_targetByName.ContainsKey(name) && _source.Values.Any(c => c.Name == name);
 
     private static int Take(Context c, int n)
     {
@@ -629,13 +1207,17 @@ internal sealed class R22Transcoder
 
     private static uint U32(Context c) => BitConverter.ToUInt32(c.D, Take(c, 4));
 
-    private void ReadField(Context c, SchemaField f, int depth)
+    private void ReadField(Context c, string? declaring, SchemaField f, int depth)
     {
+        c.Field = (declaring ?? "?") + "." + f.Name;
         int hi = f.Mods >> 4;
-        if (hi == 6) { ReadScalar(c, f, depth); return; }
+        if (hi == 6) { ReadScalar(c, declaring, f, depth); return; }
         if (hi == 1)
         {
-            for (int i = 0; i < (f.Fixed ?? 0); i++) ReadScalar(c, f, depth);
+            bool outerFixed = c.InFixedArray;
+            c.InFixedArray = true;
+            for (int i = 0; i < (f.Fixed ?? 0); i++) ReadScalar(c, declaring, f, depth);
+            c.InFixedArray = outerFixed;
             return;
         }
         if (hi == 5)
@@ -645,22 +1227,73 @@ internal sealed class R22Transcoder
             if (n == 0xFFFFFFFF) n = 0;
             if (n > 5_000_000) throw new Fail("count");
             if (f.Type is 1 or 2 && (f.Mods & 15) == 0) { Take(c, (int)n); return; }
+            uint kept = n;
+            if (_uniqueElementSlots is int slots && !c.Cutting && IsUniqueElementSlot(declaring, f)
+                && f.Type == 14 && f.Mods == 0x50 && f.Ref == _sourceIdentifier)
+                kept = Math.Min(n, (uint)slots);
             int before = c.Dropped;
-            bool outer = c.InArray;
+            bool pruneQueuedItems = (declaring, f.Name) is ("NOBLE_SecondaryDataStorage", "m_data")
+                or ("NobleDocWarnings", "m_nobleWarningsMap");
+            bool prunePropagationItems = !c.Cutting && _legacyPropagationRule is int ruleClass
+                && declaring == "PropagationFilterData" && f is { Name: "m_data", Type: 14, Mods: 0x50 } && f.Ref == ruleClass;
+            bool outer = c.InArray, outerDeep = c.DeepInArray, outerDrop = c.DropItem;
+            bool outerDroppable = c.Droppable, outerFixed = c.InFixedArray;
+            int outerIndex = c.ArrayItemIndex;
             c.InArray = true;
-            for (uint i = 0; i < n; i++) ReadScalar(c, f, depth);
+            c.DeepInArray = true;
+            c.Droppable = true;
+            c.InFixedArray = false;
+            int itemsDropped = 0;
+            for (uint i = 0; i < kept; i++)
+            {
+                c.ArrayItemIndex = (int)i;
+                int itemStart = c.Pos, itemQueue = c.Queue.Count, droppedBeforeItem = c.Dropped;
+                c.DropItem = false;
+                ReadScalar(c, declaring, f, depth);
+                // Revit 2023 cannot register the later AtomAddLayerShadowCleanPair rule (1568).
+                if (prunePropagationItems && BitConverter.ToUInt16(c.D, c.Pos - sizeof(ushort)) == 1568)
+                    c.DropItem = true;
+                if (c.DropItem && (pruneQueuedItems || c.Queue.Count == itemQueue))
+                {
+                    // Remove the entire invalid item, including any object it queued.
+                    c.Edits.RemoveAll(e => e.Start > itemStart || (e.Start == itemStart && e.End > itemStart));
+                    c.Edits.Add(new(itemStart, c.Pos, []));
+                    for (int j = itemQueue; j < c.Queue.Count; j++)
+                        c.Queue[j] = (c.Queue[j].Tag, true);
+                    c.NeedsValidation |= c.Queue.Count != itemQueue;
+                    c.Dropped = droppedBeforeItem;
+                    itemsDropped++;
+                }
+            }
+            c.DropItem = outerDrop;
             c.InArray = outer;
-            if (c.Dropped > before) c.Edits.Add(new(countAt, countAt + 4, BitConverter.GetBytes(n - (uint)(c.Dropped - before))));
+            c.DeepInArray = outerDeep;
+            c.Droppable = outerDroppable;
+            c.InFixedArray = outerFixed;
+            c.ArrayItemIndex = outerIndex;
+            if (kept != n)
+            {
+                int trailing = Take(c, checked((int)(n - kept) * _sourceWidth));
+                c.Edits.Add(new(trailing, c.Pos, []));
+            }
+            if (c.Dropped > before || itemsDropped > 0 || kept != n)
+                c.Edits.Add(new(countAt, countAt + 4, BitConverter.GetBytes(kept - (uint)(c.Dropped - before) - (uint)itemsDropped)));
             return;
         }
-        ReadScalar(c, f, depth);
+        ReadScalar(c, declaring, f, depth);
     }
 
-    private void ReadScalar(Context c, SchemaField f, int depth)
+    private void ReadScalar(Context c, string? declaring, SchemaField f, int depth)
     {
         switch (f.Type)
         {
-            case 1: case 2: Take(c, 1); return;
+            case 1: case 2:
+            {
+                int p = Take(c, 1);
+                if (!c.Cutting && declaring == "ColorFillData" && f.Name == "m_bByRange")
+                    c.LastByRange = c.D[p];
+                return;
+            }
             case 3: Take(c, 2); return;
             case 4: case 5: case 6: Take(c, 4); return;
             case 7: Take(c, 8); return;
@@ -670,8 +1303,8 @@ internal sealed class R22Transcoder
                 if (c.Narrow && !c.Cutting)
                 {
                     long value = BitConverter.ToInt64(c.D, p);
-                    if (value < int.MinValue || value > int.MaxValue) throw new Fail("value beyond 32 bits");
-                    c.Edits.Add(new(p, p + 8, BitConverter.GetBytes((int)value)));
+                    if (value < int.MinValue || value > uint.MaxValue) throw new Fail("value beyond 32 bits");
+                    c.Edits.Add(new(p, p + 8, BitConverter.GetBytes(unchecked((int)value))));
                 }
                 return;
             }
@@ -689,8 +1322,10 @@ internal sealed class R22Transcoder
             case 8:
             {
                 uint len = U32(c);
-                if (len > 100_000) throw new Fail("text length");
-                Take(c, 2 * (int)len);
+                if (2L * len > c.End - c.Pos) throw new Fail("text length");
+                int p = Take(c, 2 * (int)len);
+                if (declaring == "ForgeTypeId" && f.Name == "m_typeId")
+                    c.LastForgeText = System.Text.Encoding.Unicode.GetString(c.D, p, 2 * (int)len);
                 return;
             }
             case 9: Take(c, 16); return;
@@ -698,23 +1333,40 @@ internal sealed class R22Transcoder
             {
                 if (f.Args is not { Count: 1 } args || args[0].Fixed is not int count) throw new Fail("template field");
                 var item = args[0] with { Mods = (byte)(args[0].Mods & 15) };
-                for (int i = 0; i < count; i++) ReadScalar(c, item, depth);
+                for (int i = 0; i < count; i++) ReadScalar(c, declaring, item, depth);
                 return;
             }
-            case 14: ReadReference(c, f, depth); return;
+            case 14: ReadReference(c, declaring, f, depth); return;
             default: throw new Fail("type " + f.Type);
         }
     }
 
-    private void ReadReference(Context c, SchemaField f, int depth)
+    private void ReadReference(Context c, string? declaring, SchemaField f, int depth)
     {
         int lo = f.Mods & 15;
         if (lo == 3) { Take(c, 4); return; }
         if (lo is 1 or 2 or 4)
         {
+            if (declaring == "ESEntity" && f.Name == "m_blob")
+            {
+                ReadEntityBlob(c);
+                return;
+            }
             int handleAt = Take(c, 4);
             if (BitConverter.ToUInt32(c.D, handleAt) == 0) return;
+            int tagAt = c.Pos;
             Pointer(c, handleAt);
+            if (!c.Cutting)
+            {
+                int objectTag = BitConverter.ToUInt16(c.D, tagAt);
+                if (_tagMap.TryGetValue(objectTag, out int mapped) && mapped != 0
+                    && f.Ref is int declared && _tagMap.TryGetValue(declared, out int declaredTarget) && declaredTarget != 0
+                    && !IsKindOf(_target, mapped, declaredTarget))
+                {
+                    string key = (declaring ?? "?") + "." + f.Name + ": " + NameOfSource(objectTag) + " for " + NameOfTarget(declaredTarget);
+                    PointerMismatches[key] = PointerMismatches.GetValueOrDefault(key) + 1;
+                }
+            }
             return;
         }
         if (f.Ref is int reference)
@@ -722,16 +1374,40 @@ internal sealed class R22Transcoder
             if (reference == _sourceIdentifier)
             {
                 int p = Take(c, _sourceWidth);
-                if (_sourceWidth == 8 && !c.Cutting)
+                bool narrow = _sourceWidth == 8 && _targetIdentifierWidth == 4;
+                if (!c.Cutting && (narrow || _droppedElements.Count > 0))
                 {
-                    long id = BitConverter.ToInt64(c.D, p);
-                    if (_ids == null && (id < int.MinValue || id > int.MaxValue)) throw new Fail("id beyond 32 bits");
-                    c.Edits.Add(new(p, p + 8, BitConverter.GetBytes(_ids?.Key(id) ?? (int)id)));
+                    long id = _sourceWidth == 8 ? BitConverter.ToInt64(c.D, p) : BitConverter.ToUInt32(c.D, p);
+                    if (narrow && _ids != null)
+                    {
+                        c.Edits.Add(new(p, p + _sourceWidth, BitConverter.GetBytes(_ids.Key(id))));
+                        return;
+                    }
+                    bool dangling = id > 0 && _droppedElements.Contains((ulong)id);
+                    // The index, rather than the value, identifies a unique document setting.
+                    bool slot = IsUniqueElementSlot(declaring, f);
+                    if (dangling && c.LegacyHostedLoad && declaring == "ElemPick" && f.Name == "m_elemId")
+                        throw new Fail("the analytical load or boundary condition has no host in the target");
+                    if (dangling && c.Droppable && c.DeepInArray && !c.InFixedArray && !slot)
+                    {
+                        c.DropItem = true;
+                        c.DiagDropItem++;
+                        c.Edits.Add(new(p, p + _sourceWidth, TargetElementId(-1)));
+                        return;
+                    }
+                    if (dangling && (!c.DeepInArray || c.InFixedArray || slot))
+                    {
+                        id = -1;
+                        c.DiagMinusOne++;
+                    }
+                    if (narrow && (id < int.MinValue || id > uint.MaxValue)) throw new Fail("id beyond 32 bits: " + id);
+                    if (narrow || (dangling && id == -1))
+                        c.Edits.Add(new(p, p + _sourceWidth, TargetElementId(id)));
                 }
                 return;
             }
             if (depth > 40) throw new Fail("depth");
-            if (c.Cutting) { foreach (var (_, field) in Chain(_source, reference)) ReadField(c, field, depth + 1); }
+            if (c.Cutting) { foreach (var (d, field) in Chain(_source, reference)) ReadField(c, d.Name, field, depth + 1); }
             else
             {
                 bool outer = c.InArray;
@@ -747,7 +1423,32 @@ internal sealed class R22Transcoder
         }
     }
 
+    private byte[] TargetElementId(long id) =>
+        _targetIdentifierWidth == 8 ? BitConverter.GetBytes(id) : BitConverter.GetBytes(unchecked((int)id));
+
+    private static bool IsUniqueElementSlot(string? declaring, SchemaField f) =>
+        declaring == "UniqueElementsTracking" && f.Name == "m_elemIds";
+
     private void ReadInline(Context c, int sourceClass, int depth) => ReadFields(c, sourceClass, depth + 1);
+
+    /// <summary>
+    /// <c>ESEntity.m_blob</c> is an owned pointer whose class tag is not written: a null handle
+    /// is no entity and nothing follows, behind <c>0xFFFFFFFF</c> stands the 16-byte GUID of the
+    /// entity's schema and its values. The values are read by the fields of that schema (with the
+    /// target widths for the classes they name) and queued like an owned object, so the value of
+    /// the entity survives the downgrade; the handle and the GUID are kept as they are.
+    /// </summary>
+    private void ReadEntityBlob(Context c)
+    {
+        uint handle = U32(c);
+        if (handle == 0) return;
+        if (handle != uint.MaxValue || _entityFields is null || _entityIndexOf is null) throw new Fail("entity handle");
+        var guid = new Guid(c.D.AsSpan(Take(c, 16), 16));
+        if (!_entityIndexOf.TryGetValue(guid, out int layout) || layout < 0 || layout >= _entityFields.Length || _entityFields[layout] is null)
+            throw new Fail("entity schema not stored");
+        if (c.Queue.Count >= 1_000_000) throw new Fail("queue");
+        c.Queue.Add((-1 - layout, false));
+    }
 
     /// <summary>A pointer whose handle is not null: the u16 class tag follows, the object is queued.</summary>
     private void Pointer(Context c, int handleAt)
@@ -779,9 +1480,150 @@ internal sealed class R22Transcoder
         [("IndependentTag", "m_taggedEntitiesCell")] = "TaggedEntitiesCell",
     };
 
+    /// <summary>A target field the source release does not have takes this value instead of zero (the 2023 save writes -1).</summary>
+    private static readonly Dictionary<(string Class, string Field), byte[]> DefaultValues = new()
+    {
+        [("GeomTable", "m_maxSafeTag")] = BitConverter.GetBytes(-1),
+        [("GeomTable", "m_lastCheckedKingsUserModificationDate")] = BitConverter.GetBytes(-1),
+        [("NumericRevisionSettings", "m_incrementSize")] = BitConverter.GetBytes(1),
+        [("NumericRevisionSettings", "m_startNumber")] = BitConverter.GetBytes(1),
+        [("AlphanumericRevisionSettings", "m_sequence")] = DefaultRevisionSequence(),
+    };
+
+    private static byte[] DefaultRevisionSequence()
+    {
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(alphabet.Length);
+        foreach (char letter in alphabet)
+        {
+            writer.Write(1);
+            writer.Write((ushort)letter);
+        }
+        return stream.ToArray();
+    }
+
+    /// <summary>A field the target release renamed, and whether the 64-bit source scalar takes the place of a 32-bit target one.</summary>
+    private readonly record struct RenamedField(string Name, bool Narrow, string? SubField = null);
+
+    /// <summary>Fields renamed between releases; a name cannot be matched by the plain (declaring class, field name) rule.</summary>
+    private static readonly Dictionary<(string Declaring, string Field), RenamedField> RenamedFields = new()
+    {
+        // The legacy diameter is the modeled diameter; the target has no separate nominal field.
+        [("RebarBarType", "m_barModelDiameter")] = new("m_barDiameter", Narrow: false),
+        // The contour label vectors are serialized as triples of doubles in both layouts.
+        [("ContourLabelingElemCurveData", "m_textPosXYZ")] = new("m_textPos", Narrow: false),
+        [("ContourLabelingElemCurveData", "m_textDirXYZ")] = new("m_textDir", Narrow: false),
+        [("ContourLabelingElemCurveData", "m_textDirPerpXYZ")] = new("m_textDirPerp", Narrow: false),
+        [("TreeItemData", "m_identifier")] = new("m_id", Narrow: true),
+        [("TreeItemData", "m_parentOrOtherDataId")] = new("m_parentIdOrOtherData", Narrow: true),
+        [("ESSchemaStorage", "m_schemaUsageMap")] = new("m_storedSchemas", Narrow: false),
+        [("NumberingSchema", "m_formatSettings")] = new("m_minimumNumberOfDigits", Narrow: false, SubField: "m_minimumNumberOfDigits"),
+    };
+
+    /// <summary>The tag cells of 2027 became the tagged-entities cell of 2023 (only in the tag rewriter).</summary>
+    private static readonly Dictionary<(string Declaring, string Field), RenamedField> TagRenamedFields = new()
+    {
+        [("ReferenceIdsCellBase", "m_references")] = new("m_taggedEntities", Narrow: false),
+        [("ReferenceIdBase", "m_referenceIdKey")] = new("m_taggedId", Narrow: false, SubField: "m_hostOrLinkElemId"),
+    };
+
+    private static readonly Dictionary<string, string> TagRenamedClasses = new(StringComparer.Ordinal)
+    {
+        ["TagReferencesWithLeaderCell"] = "TaggedEntitiesCell",
+        ["TagReferenceWithLeader"] = "TaggedElem",
+    };
+
+    /// <summary>Classes the target release renamed under the same shape (the ES schema pair).</summary>
+    private static readonly Dictionary<string, string> RenamedClasses = new(StringComparer.Ordinal)
+    {
+        ["std::pair< GUIDvalue, SchemaUsageInfo >"] = "std::pair< GUIDvalue, ESSchema >",
+    };
+
+    /// <summary>A source class the target release has under another name and shape, read from one of its sub-objects.</summary>
+    private sealed record ClassProjection(string TargetClass, string SubField);
+
+    /// <summary>The 2027 schema usage entry carries the 2023 stored schema as its m_schema sub-object.</summary>
+    private static readonly Dictionary<string, ClassProjection> ProjectedClasses = new(StringComparer.Ordinal)
+    {
+        ["SchemaUsageInfo"] = new("ESSchema", "m_schema"),
+    };
+
+    private bool TryRenamed(string declaring, string field, out RenamedField rename) =>
+        RenamedFields.TryGetValue((declaring, field), out rename)
+        || (_tagMapping && TagRenamedFields.TryGetValue((declaring, field), out rename));
+
+    /// <summary>The built-in parameter group element ids of the group type ids a 2027 file stores.</summary>
+    private static readonly Dictionary<string, int> ParameterGroupElementIds = new(StringComparer.Ordinal)
+    {
+        [""] = -1,
+        ["autodesk.parameter.group:adskModelProperties-1.0.0"] = -5000165,
+        ["autodesk.parameter.group:analysisResults-1.0.0"] = -5000161,
+        ["autodesk.parameter.group:constraints-1.0.0"] = -5000119,
+        ["autodesk.parameter.group:construction-1.0.0"] = -5000103,
+        ["autodesk.parameter.group:data-1.0.0"] = -5000175,
+        ["autodesk.parameter.group:dimensions-1.0.0"] = -5000101,
+        ["autodesk.parameter.group:electricalEngineering-1.0.0"] = -5000110,
+        ["autodesk.parameter.group:electricalLoads-1.0.0"] = -5000125,
+        ["autodesk.parameter.group:general-1.0.0"] = -5000173,
+        ["autodesk.parameter.group:graphics-1.0.0"] = -5000104,
+        ["autodesk.parameter.group:identityData-1.0.0"] = -5000100,
+        ["autodesk.parameter.group:ifc-1.0.0"] = -5000131,
+        ["autodesk.parameter.group:materials-1.0.0"] = -5000105,
+        ["autodesk.parameter.group:mechanical-1.0.0"] = -5000113,
+        ["autodesk.parameter.group:overallLegend-1.0.0"] = -5000187,
+        ["autodesk.parameter.group:primaryEnd-1.0.0"] = -5000213,
+        ["autodesk.parameter.group:rebarSystemLayers-1.0.0"] = -5000143,
+        ["autodesk.parameter.group:secondaryEnd-1.0.0"] = -5000214,
+        ["autodesk.parameter.group:segmentsFittings-1.0.0"] = -5000205,
+        ["autodesk.parameter.group:structural-1.0.0"] = -5000112,
+        ["autodesk.parameter.group:structuralAnalysis-1.0.0"] = -5000128,
+        ["autodesk.parameter.group:text-1.0.0"] = -5000123,
+        ["autodesk.parameter.group:title-1.0.0"] = -5000149,
+        ["autodesk.parameter.group:visibility-1.0.0"] = -5000186,
+        ["autodesk.revit.group:structuralSectionGeometry-1.0.0"] = -5000225,
+    };
+
+    /// <summary>A default that depends on the object being read: the 2027 ParamDef names its
+    /// parameter group by a group type id, the 2023 field wants the group element id; the 2027
+    /// color fill entry has no lowest-range flag, the 2020 field marks the first entry of a
+    /// by-range container (as the native files do).</summary>
+    private byte[] DefaultFor(Context c, (SchemaClass Declaring, SchemaField Field) target)
+    {
+        if (target is { Declaring.Name: "EnergyAnalysisSchedule", Field.Name: "m_dayScheduleValues" } &&
+            c.DailySchedules?.GetValueOrDefault(c.Slot) is { } schedule)
+            return schedule;
+        // The legacy inline settings need a positive increment and a nonempty sequence on upgrade.
+        if (target.Declaring.Name == "AllProjectRevisions"
+            && target.Field.Name is "m_numericRevisionSettings" or "m_alphanumericRevisionSettings"
+            && target.Field.Ref is int revisionSettings)
+            return Chain(_target, revisionSettings).SelectMany(field => Default(field)).ToArray();
+        if (target.Declaring.Name == "ParamDef" && target.Field.Name == "m_groupElemId" && c.GroupElementId is int group)
+            return BitConverter.GetBytes(group);
+        if (target.Declaring.Name == "RebarSystemGStep" && target.Field is { Name: "m_totalVolume", Type: 7, Mods: 0 }
+            && c.RebarSystemVolume is { } volume)
+            return volume;
+        if (target.Declaring.Name == "ColorFillData" && target.Field.Name == "m_bIsLowest")
+            return [(byte)(c.LastByRange == 1 && c.ArrayItemIndex == 0 ? 1 : 0)];
+        return Default(target);
+    }
+
     /// <summary>The empty encoding of a 2022 field: zero counts, null pointers, zero scalars.</summary>
+    internal byte[] DefaultOwnFields(int targetClass, IReadOnlySet<string> trueFlags)
+    {
+        var type = _target[targetClass];
+        return type.Fields.Where(field => field.Stored).SelectMany(field =>
+            trueFlags.Contains(field.Name) && field is { Type: 1, Mods: 0 }
+                ? new byte[] { 1 }
+                : Default((type, field))).ToArray();
+    }
+
     private byte[] Default((SchemaClass Declaring, SchemaField Field) target, int depth = 0)
     {
+        if ((target.Declaring.Name, target.Field.Name) is ("MEPAnalyticalModelCell", "m_baseElementId"))
+            return TargetElementId(-1);
+        if (DefaultValues.TryGetValue((target.Declaring.Name, target.Field.Name), out var value)) return value;
         var f = target.Field;
         int hi = f.Mods >> 4;
         if (hi is 5 or 6) return new byte[4];
@@ -811,7 +1653,7 @@ internal sealed class R22Transcoder
                 if (lo != 0 || f.Ref is not int reference) return 4;
                 if (ExactReferences.TryGetValue((declaring.Name, f.Name), out string? exact) && _targetByName.TryGetValue(exact, out int exactId))
                     reference = exactId;
-                if (_target.TryGetValue(reference, out var c) && c.Name == "ElementId") return 4;
+                if (_target.TryGetValue(reference, out var c) && c.Name == "ElementId") return _targetIdentifierWidth;
                 int length = 0;
                 foreach (var entry in Chain(_target, reference)) length += Default(entry, depth + 1).Length;
                 return length;
