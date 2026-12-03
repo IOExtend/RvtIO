@@ -103,8 +103,14 @@ internal static class DowngradeWriter
             ps.ReadExactly(profileStored);
             sourceBfiProfile = ReadRawStream(profileRoot, "BasicFileInfo");
             profileContents = TryReadOptionalStream(profileRoot, "Contents");
-            if (isProject && planResult.TargetRelease == 2021)
-                profileLatest = PagedGzipStream.Read(profileRoot, "Global", "Latest");
+            if (isProject && planResult.TargetRelease == 2021 &&
+                profileDoc.Classes.Any(c => c.Name == "ESSchemaStorage" && c.Fields.Any(f => f.Name == "m_storedForgeSchemas")))
+                profileLatest = PagedGzipStream.Read(profileRoot, "Global", "Latest")
+                    ?? throw new DowngradeRefusedException("profile-missing-unit-data",
+                        "Writing a Revit 2021 project requires a complete RVT saved in Revit 2021 with its unit schema catalogs (Global/Latest).");
+            if (isProject && planResult.TargetRelease == 2020 && !profileRoot.TryOpenStorage("Partitions", out _))
+                throw new DowngradeRefusedException("profile-missing-unit-data",
+                    "Writing a Revit 2020 project requires a complete RVT saved in Revit 2020 with its project unit formats (Partitions).");
         }
         if (sourcePartitions.Count == 0)
             throw new DowngradeRefusedException("missing-partitions", "The source file has no numbered partition streams to transcode.");

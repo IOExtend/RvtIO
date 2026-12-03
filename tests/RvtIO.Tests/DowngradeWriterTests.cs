@@ -22,6 +22,34 @@ public sealed class DowngradeWriterTests : IDisposable
 
     private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 
+    [SkippableTheory]
+    [InlineData(2020)]
+    [InlineData(2021)]
+    public void LegacyProjectWriteRequiresUnitDataFromTheProfile(int release)
+    {
+        string source = TestFiles.Find("rstbasic22.rvt");
+        string projectProfile = TestFiles.Find($"rstbasic{release - 2000}.rvt");
+        string classTableProfile = P("class-table.rvt");
+        using (var project = RootStorage.OpenRead(projectProfile))
+        using (var stripped = RootStorage.Create(classTableProfile, OpenMcdf.Version.V3))
+        {
+            using var basicInfo = project.OpenStream("BasicFileInfo");
+            using var targetInfo = stripped.CreateStream("BasicFileInfo");
+            basicInfo.CopyTo(targetInfo);
+            using var formats = project.OpenStorage("Formats").OpenStream("Latest");
+            using var targetFormats = stripped.CreateStorage("Formats").CreateStream("Latest");
+            formats.CopyTo(targetFormats);
+        }
+
+        string output = P("output.rvt");
+        Assert.Equal(release, DowngradePlanner.Plan(source, classTableProfile, GuidRule.Exact).TargetRelease);
+        var refused = Assert.Throws<DowngradeRefusedException>(() =>
+            DowngradeWriter.Write(source, classTableProfile, output, GuidRule.Exact, allowLoss: true));
+        Assert.Equal("profile-missing-unit-data", refused.Kind);
+        Assert.False(File.Exists(output));
+        Assert.Equal(release, DowngradeWriter.Write(source, projectProfile, output, GuidRule.Exact, allowLoss: true).TargetRelease);
+    }
+
     [SkippableFact]
     public void RestoresMissingInternalElectricalProjectionStyleWithoutDuplicatingAnExistingStyle()
     {
