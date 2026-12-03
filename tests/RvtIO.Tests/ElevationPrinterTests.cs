@@ -7466,6 +7466,50 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 0.25)]
+    [InlineData(false, 0)]
+    public void Collect_ClipsSharedWindowJambAtTheSill(bool sillInFront, double visibleBottom)
+    {
+        int category = (int)BuiltInCategory.OST_Windows;
+        const int host = 600;
+        var left = Window(601, 0, 2);
+        var right = Window(602, 2, 4);
+        var view = ElevationView(900, "South", 100);
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(Document(left, right, view), "south", planeView: view));
+
+        double jambX = 2 * FeetToMillimetres;
+        var jamb = Assert.Single(content.Edges, edge => edge.CategoryId == category
+            && Math.Abs(edge.X1 - jambX) < 1e-6 && Math.Abs(edge.X2 - jambX) < 1e-6);
+        Assert.Equal(visibleBottom * FeetToMillimetres, Math.Min(jamb.Y1, jamb.Y2), 6);
+        Assert.Equal(3 * FeetToMillimetres, Math.Max(jamb.Y1, jamb.Y2), 6);
+
+        Element Window(int id, double a, double b)
+        {
+            var window = QuadWall(id, [[a, 1, 0], [b, 1, 0], [b, 1, 3], [a, 1, 3]], [0, 1, 0], category);
+            window.SerializedHostId = host;
+            var frame = window.Geometry!.Faces[0];
+            frame.PlaneSurface = true;
+            frame.InnerVertices = [[[a + 0.2, 1, 0.4], [a + 0.2, 1, 2.6],
+                [b - 0.2, 1, 2.6], [b - 0.2, 1, 0.4]]];
+            double front = sillInFront ? 0.25 : 1.25;
+            double back = front + 0.5;
+            window.Geometry.Faces.Add(new GeoFace
+            {
+                Normal = [0, -1, 2], PlaneSurface = true,
+                OuterVertices = [[a, front, 0], [b, front, 0], [b, back, 0.25], [a, back, 0.25]],
+            });
+            window.Geometry.Faces.Add(new GeoFace
+            {
+                Normal = [0, -1, 0], PlaneSurface = true,
+                OuterVertices = [[a, front, -0.2], [b, front, -0.2], [b, front, 0], [a, front, 0]],
+            });
+            return window;
+        }
+    }
+
+    [Theory]
     [InlineData(true, 9, true)]
     [InlineData(true, 6, false)]
     [InlineData(false, 9, false)]

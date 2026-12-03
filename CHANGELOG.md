@@ -13,6 +13,7 @@ API between minor releases.
 - Continue saved wall and roof core layers across supported joined cuts in construction details and opaque Fine sections.
 - Draw saved ceiling layer boundaries in closed cuts on cropped Fine sections, including nested stair details.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
+- End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls

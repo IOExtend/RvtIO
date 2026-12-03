@@ -340,6 +340,7 @@ public static partial class ElevationPrinter
         bool detailPath = window != null || isDetail || cropWindow != null;
         int viewScale = planeView?.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value is int scaleValue && scaleValue > 0
             ? scaleValue : 100;
+        bool keepWindowJambs = !detailPath && viewScale >= 100;
         var surfacePatterns = new Dictionary<List<(double X, double Y)>,
             (Parsing.TfBlockDeserializer.PatternGrid Grid, double Width)>();
         var modelHatches = new Dictionary<List<(double X, double Y)>, ModelHatch>();
@@ -1032,6 +1033,8 @@ public static partial class ElevationPrinter
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
             int? hostId = isInsert
                 && element.SerializedHostId is > 0 ? element.SerializedHostId : null;
+            bool hasWindowFrame = !cut && keepWindowJambs && hostId.HasValue
+                && categoryId == (int)BuiltInCategory.OST_Windows && geometry.Faces.Any(IsWindowFrameFace);
             int? roofHostId = hostId is int host
                 && document.GetElement(host)?.CategoryId == (int)BuiltInCategory.OST_Roofs ? host : null;
             bool roofInsert = roofHostId.HasValue && (fineSection || !cut && HasEdgeOnRoofGlazing(geometry.Faces));
@@ -1598,6 +1601,7 @@ public static partial class ElevationPrinter
                         Surface = !face.PlaneSurface && meshMarker != 0
                             && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
                             ? surface : null,
+                        WindowFrame = hasWindowFrame ? IsWindowFrameFace(face) : null,
                     };
                     if (inkFace)
                     {
@@ -1842,7 +1846,6 @@ public static partial class ElevationPrinter
         HashSet<(long Ax, long Ay, long Bx, long By)>? railSeams = fineSection ? [] : null;
         // Coincident nosing edges can lie at different depths. Keep the front candidate through occlusion.
         bool keepStairDepths = paintDetailCuts || overviewSection;
-        bool keepWindowJambs = !detailPath && viewScale >= 100;
         var deduped = DedupeEdges(edgeFaces, D, cut ? planeOrigin : null, keepComponentDepths: drawTerrainCut,
             fineSection: fineSection, keepStairDepths: keepStairDepths, railSeams: railSeams,
             keepDoorDepths: keepDoorDepths, keepDetailProfileDepths: paintDetailCuts,
@@ -1854,6 +1857,9 @@ public static partial class ElevationPrinter
             var b = faceOccluders[second];
             return a.HostId.HasValue && a.HostId == b.HostId && a.ElementId != b.ElementId;
         }
+
+        bool IsWindowFrameFace(GeoFace face) => face.PlaneSurface && face.InnerVertices is { Count: > 0 }
+            && Math.Abs(Project(face.Normal, D, 1)) > 1 - 1e-9;
 
         if (calloutWallFaces is { Count: > 1 })
             deduped = TrimJoinedWallProjectionSeams(document, deduped, calloutWallFaces,
@@ -2870,6 +2876,7 @@ public static partial class ElevationPrinter
         internal CollectedEdge? Unsliced { get; init; }
         internal (int Ring, int Segment)? SourceRingEdge { get; init; }
         internal int? SilhouetteOwnerId { get; init; }
+        internal bool SharedWindowFrameEdge { get; init; }
     }
 
     // Which of two lines at one depth prints must follow from those two lines. List.Sort is unstable, so wherever a
@@ -2911,6 +2918,8 @@ public static partial class ElevationPrinter
     {
         /// <summary>The curved surface this flat face is a facet of; null for a face of the model.</summary>
         internal SmoothSurface? Surface { get; init; }
+        /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
+        internal bool? WindowFrame { get; init; }
     }
 
     private static List<CollectedEdge> DedupeEdges(
@@ -2939,7 +2948,8 @@ public static partial class ElevationPrinter
             (int Face, int Vertex)>();
         for (int f = 0; f < edgeFaces.Count; f++)
         {
-            var (points, ring, depth, nx, ny, nz, off, faceIndex, categoryId, incomingEdges) = edgeFaces[f];
+            var face = edgeFaces[f];
+            var (points, ring, depth, nx, ny, nz, off, faceIndex, categoryId, incomingEdges) = face;
             // Window-clipped polygons lose the one-to-one vertex correspondence with the 3D ring;
             // those small details fall back to the face-average depth.
             bool hasRing = ring.Count == points.Count;
@@ -2949,7 +2959,7 @@ public static partial class ElevationPrinter
                 if (incomingEdges?[next] == false) continue;
                 var a = points[i];
                 var b = points[next];
-                var key = EdgeKey(points, ring, PreserveDepth(edgeFaces[f], i), i);
+                var key = EdgeKey(points, ring, PreserveDepth(face, i), i);
                 if (key.Edge.Ax == key.Edge.Bx && key.Edge.Ay == key.Edge.By) continue;
                 var members = byEdge[key];
                 if (!standing.TryGetValue(key, out var copy)) standing[key] = copy = NearestCopy(members);
@@ -2958,19 +2968,23 @@ public static partial class ElevationPrinter
                     railSeams.Add(key.Edge);
                 int other = members.Count == 2 ? (members[0].Face == f ? members[1].Face : members[0].Face) : -1;
                 int otherFace = -1;
+                bool sharedWindowFrameEdge = false;
                 if (other >= 0)
                 {
                     var o = edgeFaces[other];
                     // Opposite sides form a seam. Same-side copies can belong to the same native face.
                     if (o.Nx == nx && o.Ny == ny && o.Nz == nz && o.Off == off
-                        && (!UsesDetailProfileDepth(edgeFaces[f], i)
-                            || ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1)
-                        && !IsSharedWindowJamb())
-                        continue;
+                        && (!UsesDetailProfileDepth(face, i)
+                            || ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1))
+                    {
+                        if (!IsSharedWindowJamb()) continue;
+                        sharedWindowFrameEdge = face.WindowFrame == true && o.WindowFrame == true;
+                    }
                     otherFace = o.FaceIndex;
 
                     bool IsSharedWindowJamb() =>
                         categoryId == (int)BuiltInCategory.OST_Windows && o.CategoryId == categoryId
+                        && face.WindowFrame != false && o.WindowFrame != false
                         && Math.Abs(a.X - b.X) <= 0.1 && sharedWindowHost?.Invoke(faceIndex, o.FaceIndex) == true
                         && ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1;
                 }
@@ -2990,7 +3004,7 @@ public static partial class ElevationPrinter
                 // inked (the reference draws the wall top as the ends of its boards, without a line across them).
                 // A section keeps the edges its own cut created - those are the cut profile of a horizontal slab.
                 edges.Add(new CollectedEdge(a.X, a.Y, b.X, b.Y, depth, midDepth, faceIndex, otherFace, nx, ny, nz, off,
-                    isCut, categoryId, nearDepth));
+                    isCut, categoryId, nearDepth) { SharedWindowFrameEdge = sharedWindowFrameEdge });
             }
         }
         // A railing repeats every bar in the element and in the nested symbol it places. The copies land within a
@@ -3436,7 +3450,8 @@ public static partial class ElevationPrinter
 
             // shortcut: keep the insert's inset detail until the occlusion pass handles glazing materials.
             double Clearance(int f) =>
-                !roofInsert && isInsert && faceOccluders[f].ElementId == source.ElementId ? 500.0 : 1.0;
+                !roofInsert && isInsert && faceOccluders[f].ElementId == source.ElementId
+                    && (!edge.SharedWindowFrameEdge || faceOccluders[f].Transparent) ? 500.0 : 1.0;
 
             static bool Within(List<(double X, double Y)> polygon, double x, double y) =>
                 PointInPolygon(x, y, polygon) || DistToPolygon(x, y, polygon) <= 0.5;
@@ -3448,6 +3463,7 @@ public static partial class ElevationPrinter
                 return keepWindowJambs && edge.CategoryId == (int)BuiltInCategory.OST_Windows
                     && Math.Abs(edge.X2 - edge.X1) <= 0.1
                     && pane.CategoryId == edge.CategoryId && pane.ElementId != source.ElementId
+                    && (!edge.SharedWindowFrameEdge || pane.Transparent)
                     && pane.HostId.HasValue && pane.HostId == source.HostId
                     && ProjectedSide((edge.X1, edge.Y1), (edge.X2, edge.Y2), faces[f].Points)
                         * ProjectedSide((edge.X1, edge.Y1), (edge.X2, edge.Y2), faces[edge.FaceA].Points) == -1;
