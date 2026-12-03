@@ -3252,6 +3252,67 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, 3, 1, true)]
+    [InlineData(false, true, 3, 1, false)]
+    [InlineData(true, false, 3, 1, false)]
+    [InlineData(true, true, 2, 1, false)]
+    [InlineData(true, true, 3, 0.9, false)]
+    public void Collect_ClipsFloorLayersToTheClosedFineSectionProfile(
+        bool closed, bool opaque, int detailLevel, double thickness, bool drawsBoundary)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 5, 2, true);
+        var geometry = ZoneBox(0, 1, 0, 4);
+        foreach (var face in geometry.Faces)
+            face.OuterVertices = face.OuterVertices!.Select(p => new[] { p[0], p[1] * (1 - p[2] / 2) + p[2], p[2] }).ToList();
+        geometry.Faces[2].Normal = [0, -Math.Sqrt(0.5), Math.Sqrt(0.5)];
+        geometry.Faces[3].Normal = [0, Math.Sqrt(0.5), Math.Sqrt(0.5)];
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        var floor = new Element
+        {
+            Id = 901, TypeId = 902, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = geometry, BoundingBox = [8, 0, 0, 12, 4, 1],
+        };
+        var type = new Element
+        {
+            Id = 902,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.25), 4, 0, 903, -1, 0, 0),
+                new(BitConverter.DoubleToInt64Bits(thickness - 0.25), 1, 0, -1, -1, 0, 0),
+            ],
+        };
+        var document = Document(view, floor, type);
+        if (opaque) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [903] = (904, -1, null) };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [904] = ("Finish", [grid]) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        double interfaceY = 0.75 * FeetToMillimetres;
+        var edges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_Floors
+            && Math.Abs(edge.Y1 - interfaceY) < 1e-6 && Math.Abs(edge.Y2 - interfaceY) < 1e-6);
+        if (!drawsBoundary)
+        {
+            Assert.Empty(edges);
+            return;
+        }
+
+        var boundary = Assert.Single(edges);
+        Assert.Equal(0.75 * FeetToMillimetres, Math.Min(boundary.X1, boundary.X2), 6);
+        Assert.Equal(3.25 * FeetToMillimetres, Math.Max(boundary.X1, boundary.X2), 6);
+        var hatch = Assert.Single(content.LayerHatches!);
+        Assert.Same(grid, Assert.Single(hatch.Grids));
+        Assert.Equal(interfaceY, hatch.Polygon.Min(p => p.Y), 6);
+        Assert.Equal(FeetToMillimetres, hatch.Polygon.Max(p => p.Y), 6);
+        Assert.Equal(0.75 * FeetToMillimetres, hatch.Polygon.Min(p => p.X), 6);
+        Assert.Equal(3.25 * FeetToMillimetres, hatch.Polygon.Max(p => p.X), 6);
+    }
+
+    [Theory]
     [InlineData(true, 1, 2)]
     [InlineData(true, 0.9, 0)]
     [InlineData(false, 1, 0)]

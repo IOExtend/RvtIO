@@ -1664,11 +1664,20 @@ public static partial class ElevationPrinter
                     && categoryId == (int)BuiltInCategory.OST_Walls && wallCutRings != null
                     && geometry.BrepSolids is [{ IsClosed: true } sectionWall]
                     && sectionWall.FaceIndices.Count == geometry.Faces.Count;
+                var floorCutRings = regularFineSection && viewDetail == 3
+                    && categoryId == (int)BuiltInCategory.OST_Floors
+                    && document.GetElement(element.TypeId)?.SerializedHostTypeLayers is { Length: > 1 }
+                    && geometry.BrepSolids is [{ IsClosed: true } sectionFloor]
+                    && sectionFloor.FaceIndices.Count == geometry.Faces.Count
+                    ? hostOpeningRings ?? ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V,
+                        allowUncutCurvedPatches: true)
+                    : null;
                 int priorBoundaries = layerBoundaries?.Count ?? 0;
                 if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
-                        paintDetailCuts || drawCalloutWallLayers || drawSectionWallLayers ? layerBoundaries : null, wallCutRings);
+                        paintDetailCuts || drawCalloutWallLayers || drawSectionWallLayers || floorCutRings != null
+                            ? layerBoundaries : null, wallCutRings ?? floorCutRings);
                 if (layerBoundaries?.Count > priorBoundaries)
                     for (int i = firstChord; i < rawChords.Count; i++) sectionedLayerChords.Add(i);
             }

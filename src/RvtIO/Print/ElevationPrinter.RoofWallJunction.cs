@@ -89,7 +89,7 @@ public static partial class ElevationPrinter
             }
             DetailAnnotations.AddLayerHatches(hatches, document, wall,
                 RingEdges(wallRing).Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)),
-                right, up, viewOrigin, wallSections: [[bottomLeft, bottomRight, topRight, topLeft]]);
+                right, up, viewOrigin, cutSections: [[bottomLeft, bottomRight, topRight, topLeft]]);
         }
         return seams;
 

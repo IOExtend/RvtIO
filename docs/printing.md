@@ -746,6 +746,8 @@ decoded shells are closed and lie behind the cutting plane. Edge-on auxiliary fa
 clip the outline, and the individual facets of the equipment do not add seams.
 At fine detail, these overview sections draw the layer boundaries and saved material cut patterns of supported
 closed floor sections. Rectangular compound cuts follow the layer thicknesses from the floor type.
+Regular opaque sections with the saved Fine detail level also draw the layer boundaries of verified closed floor
+cuts. Their material bands and boundaries follow the section profile through the full floor thickness.
 View-aligned wall faces at the same depth with matching type and material mask projected edges through their
 interiors. The section checks the trimmed spans against closer geometry.
 Nearer opaque wall faces aligned with the view also mask the covered lengths of sloping railing edges

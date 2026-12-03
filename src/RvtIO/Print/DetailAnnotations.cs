@@ -44,7 +44,7 @@ internal static class DetailAnnotations
     internal static void AddLayerHatches(List<LayerHatch> output, RvtDocument document, Element host,
         IEnumerable<(double X1, double Y1, double X2, double Y2)> cuts,
         double[] right, double[] up, double[] viewOrigin, List<LayerBoundary>? boundaries = null,
-        List<List<(double X, double Y)>>? wallSections = null, double? penWidth = null)
+        List<List<(double X, double Y)>>? cutSections = null, double? penWidth = null)
     {
         bool horizontalHost = host.CategoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Ceilings;
         if (Math.Abs(up[2] - 1) > 1e-6
@@ -63,6 +63,7 @@ internal static class DetailAnnotations
         else
         {
             cuts = cuts.Select(c => (c.Y1, c.X1, c.Y2, c.X2));
+            cutSections = cutSections?.Select(section => section.Select(p => (p.Y, p.X)).ToList()).ToList();
         }
 
         var widths = layers.Select(l => BitConverter.Int64BitsToDouble(l.LayerWidthBits) * FeetToMillimetres).ToArray();
@@ -82,23 +83,24 @@ internal static class DetailAnnotations
             {
                 var grids = CutGrids(document, layers[i].RawMaterialId);
                 var layerLines = end > left + 0.01 && end < rightmost - 0.01 ? boundaries : null;
-                if (wallSections != null)
+                if (cutSections != null)
                 {
                     double bandLeft = Math.Min(start, end), bandRight = Math.Max(start, end);
-                    foreach (var section in wallSections)
+                    foreach (var section in cutSections)
                     {
                         if (grids != null)
                         {
                             var band = ElevationPrinter.ClipToWindow(section, bandLeft, bandRight,
                                 double.NegativeInfinity, double.PositiveInfinity);
                             if (band.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(band)) > 1e-6)
-                                output.Add(new(band, grids, anchorX, anchorY, penWidth));
+                                output.Add(new(horizontalHost ? band.Select(p => Point(p.X, p.Y)).ToList() : band,
+                                    grids, anchorX, anchorY, penWidth));
                         }
                         if (layerLines != null)
                         {
                             var ring = section.Select(point => new[] { point.X, point.Y, 0d }).ToList();
                             foreach (var (a, b) in ElevationPrinter.CutChords(ring, [end, 0, 0], [1, 0, 0]))
-                                layerLines.Add(new((end, a[1]), (end, b[1]), host.CategoryId!.Value, host.Id, i));
+                                layerLines.Add(new(Point(end, a[1]), Point(end, b[1]), host.CategoryId!.Value, host.Id, i));
                         }
                     }
                 }
