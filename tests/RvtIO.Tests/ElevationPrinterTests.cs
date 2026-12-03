@@ -1253,10 +1253,14 @@ public class ElevationPrinterTests
     [InlineData(BuiltInCategory.OST_Walls, false)]
     [InlineData(BuiltInCategory.OST_Stairs, true)]
     [InlineData(BuiltInCategory.OST_Stairs, false)]
-    public void Collect_CapsFineSectionWallsAndStairsOnlyWhenTheirSolidsAreClosed(BuiltInCategory category, bool closed)
+    [InlineData(BuiltInCategory.OST_Walls, true, 100)]
+    [InlineData(BuiltInCategory.OST_Walls, false, 100)]
+    public void Collect_CapsFineSectionWallsAndStairsOnlyWhenTheirSolidsAreClosed(
+        BuiltInCategory category, bool closed, int scale = 20)
     {
         var view = SectionView(900, [10, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 5, 5, true);
         var element = QuadWall(901, [[11, 0, 0], [11, 2, 0], [11, 2, 2], [11, 0, 2]], [1, 0, 0], (int)category);
         element.BoundingBox = [9, 0, 0, 11, 2, 2];
@@ -1275,10 +1279,13 @@ public class ElevationPrinterTests
             if (category == BuiltInCategory.OST_Stairs) face.RenderStyleId = material.Id;
         }
         geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [0, 1, 2, 3, 4, 5] }];
-        var document = Document(view, element, material);
+        var projection = QuadWall(903, [[9.5, -0.5, 1], [9.5, 2.5, 1], [9.5, 2.5, 1.5], [9.5, -0.5, 1.5]],
+            [1, 0, 0], (int)BuiltInCategory.OST_Furniture);
+        projection.Geometry!.Faces[0].PlaneSurface = true;
+        var document = Document(view, element, material, projection);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 20)!;
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: scale)!;
 
         if (closed)
             Assert.Equal(4 * FeetToMillimetres * FeetToMillimetres,
@@ -1286,6 +1293,15 @@ public class ElevationPrinterTests
         else
             Assert.Null(content.DetailCutFaces);
         Assert.Contains(content.Edges, edge => edge.IsCut && edge.CategoryId == (int)category);
+        if (scale == 100)
+        {
+            var projected = content.Edges.Where(edge => edge.CategoryId == projection.CategoryId
+                && edge.Y1 == FeetToMillimetres && edge.Y2 == edge.Y1).ToList();
+            Assert.Contains(projected, edge => Math.Min(edge.X1, edge.X2) < 0);
+            Assert.Contains(projected, edge => Math.Max(edge.X1, edge.X2) > 2 * FeetToMillimetres);
+            Assert.Equal(closed, projected.All(edge => Math.Max(edge.X1, edge.X2) <= 1e-6
+                || Math.Min(edge.X1, edge.X2) >= 2 * FeetToMillimetres - 1e-6));
+        }
 
         static GeoFace Face(double[][] points, double[] normal) => new() { OuterVertices = [.. points], Normal = normal };
     }

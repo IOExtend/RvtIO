@@ -953,8 +953,8 @@ public static partial class ElevationPrinter
                 && Enumerable.Range(0, 3).Sum(i => bounds[D[i] < 0 ? i + 3 : i] * D[i]) * FeetToMillimetres < viewPlaneDepth
                 && Enumerable.Range(0, 3).Sum(i => bounds[D[i] < 0 ? i : i + 3] * D[i]) * FeetToMillimetres > viewPlaneDepth)
             {
-                // In cropped callouts a wall cut covers the projection even when openings split the cut in two.
-                if (modelSectionMasks != null && opaqueFineSection && detailCallout
+                // The verified wall cut covers projected geometry, including where openings split the cut.
+                if (modelSectionMasks != null && (opaqueFineSection && detailCallout || overviewSection && viewDetail == 3)
                     && categoryId == (int)BuiltInCategory.OST_Walls
                     && geometry.BrepSolids is [{ IsClosed: true } wallSolid]
                     && wallSolid.FaceIndices.Count == geometry.Faces.Count
@@ -962,7 +962,7 @@ public static partial class ElevationPrinter
                 {
                     modelSectionMasks.AddRange(wallCaps);
                     wallCutRings = wallCaps;
-                    hasClosedCalloutWallCut = true;
+                    hasClosedCalloutWallCut = opaqueFineSection && detailCallout;
                 }
                 var rings = layeredRoofCut ? [] : ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V).ToList();
                 if (rings.Count == 0 && (layeredRoofCut || paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls))
