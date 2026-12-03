@@ -4362,9 +4362,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(4, 4)]
-    [InlineData(-4, 0)]
-    public void Collect_InksTheEdgesOfAVisibleInclinedWallTop(double slope, int edgeCount)
+    [InlineData(4, "south", false, 4)]
+    [InlineData(-4, "south", false, 0)]
+    [InlineData(4, "section", true, 4)]
+    [InlineData(-4, "section", true, 0)]
+    [InlineData(4, "section", false, 0)]
+    public void Collect_InksTheEdgesOfAVisibleInclinedWallTop(
+        double slope, string direction, bool opaqueSection, int edgeCount)
     {
         var view = new Element
         {
@@ -4376,7 +4380,10 @@ public class ElevationPrinterTests
             [0, -normal, slope * normal]);
         Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
 
-        var content = ElevationPrinter.Collect(Document(view, wall), "south", planeView: view)!;
+        var document = Document(view, wall);
+        if (opaqueSection) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
 
         Assert.Single(content.Faces);
         Assert.Equal(edgeCount, content.Edges.Count);
