@@ -6570,6 +6570,9 @@ internal static partial class ElementBuilder
                     entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
                     && entry.Value.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)
                 .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.ViewHiddenLineModes = opaqueViews
+                .Where(entry => entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
         }
         rvtInfo.PlanViewRanges = state?.PlanViewRanges
             .Where(pair => pair.Value is { Offsets: not null, LevelIds: not null })

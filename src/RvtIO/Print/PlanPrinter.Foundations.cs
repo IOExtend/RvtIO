@@ -7,7 +7,7 @@ namespace RvtIO.Print;
 public static partial class PlanPrinter
 {
     internal sealed record FoundationProjection(List<List<(double X, double Y)>> Rings,
-        (double X, double Y, double Radius)? Circle = null, int? SurfaceMaterialId = null);
+        (double X, double Y, double Radius)? Circle = null, int? SurfaceMaterialId = null, double? HiddenSeam = null);
 
     private static void GrowFoundationBounds(List<FoundationProjection>? foundations, Action<double, double> grow)
     {
@@ -24,9 +24,11 @@ public static partial class PlanPrinter
     }
 
     private static List<FoundationProjection> CollectPlanFoundations(RvtDocument document, double bottom,
-        double cut, Func<Element, bool> isHidden, bool includeCylinders)
+        double cut, Func<Element, bool> isHidden, bool wireframe, bool showHiddenPiles)
     {
         var projections = new List<FoundationProjection>();
+        var covers = new List<(double Height, List<(double X, double Y)> Ring)>();
+        var hiddenPiles = new List<(double Height, double X, double Y, double Radius, double Seam)>();
         foreach (var element in document.Elements)
         {
             if (element is not { CategoryId: (int)BuiltInCategory.OST_StructuralFoundation,
@@ -57,25 +59,51 @@ public static partial class PlanPrinter
                         ?? element.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.Value as int?
                     : null;
                 projections.Add(new(rings, SurfaceMaterialId: material));
+                if (showHiddenPiles && rings is [var outer] && first.InnerLoops is not { Count: > 0 })
+                    covers.Add((top, outer));
                 continue;
             }
 
             // The vertical cylinder is stored in patches. Its paired caps verify that it is a full pile.
-            if (!includeCylinders || sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } origin,
+            if ((!wireframe && !showHiddenPiles) || sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } origin,
                     AnalyticCylinderRadius: > 0 and < double.PositiveInfinity and double radius }
                 || !origin.All(double.IsFinite)
                 || sides.Any(face => !face.CurvedSurface || face.AnalyticCylinderRadius != radius
                     || face.AnalyticCylinderOrigin?.SequenceEqual(origin) != true
                     || face.AnalyticCylinderAxis is not [var dx, var dy, var dz]
                     || !(Math.Abs(dx) < 1e-9 && Math.Abs(dy) < 1e-9 && Math.Abs(Math.Abs(dz) - 1) < 1e-9))
-                || caps.Any(cap => cap.InnerVertices is { Count: > 0 } || cap.InnerLoops is { Count: > 0 }
-                    || cap.OuterVertices!.Any(p => Math.Abs(double.Hypot(p[0] - origin[0], p[1] - origin[1]) - radius) > 1e-6)))
+                || CircularFoundationCap(first, origin, radius) == null
+                || CircularFoundationCap(second, origin, radius) is not { } lowerCap)
                 continue;
 
             var (x, y) = InPlan(origin);
-            projections.Add(new([], (x, y, radius * FeetToMillimetres)));
+            double radiusMm = radius * FeetToMillimetres;
+            if (wireframe)
+                projections.Add(new([], (x, y, radiusMm)));
+            else
+            {
+                var seam = lowerCap[0];
+                hiddenPiles.Add((top, x, y, radiusMm, Math.Atan2(seam[1] - origin[1], seam[0] - origin[0])));
+            }
         }
+        foreach (var (height, x, y, radius, seam) in hiddenPiles)
+            if (covers.Any(cover => cover.Height > height && PointInPolygon(x, y, cover.Ring)
+                && ElevationPrinter.DistToPolygon(x, y, cover.Ring) >= radius))
+                projections.Add(new([], (x, y, radius), HiddenSeam: seam));
         return projections;
+    }
+
+    private static IReadOnlyList<double[]>? CircularFoundationCap(GeoFace cap, double[] origin, double radius)
+    {
+        if (cap.InnerVertices is { Count: > 0 } || cap.InnerLoops is { Count: > 0 }) return null;
+        double elevation = cap.OuterVertices![0][2];
+        // The projected polygon can trim the tessellation at its extrema. The original loop retains the seam.
+        if (MatchesCircle(cap.FirstSourceLoop)) return cap.FirstSourceLoop;
+        return MatchesCircle(cap.OuterVertices) ? cap.OuterVertices : null;
+
+        bool MatchesCircle(IReadOnlyList<double[]>? points) => points is { Count: >= 3 }
+            && points.All(point => point.Length == 3 && Math.Abs(point[2] - elevation) <= 1e-6
+                && Math.Abs(double.Hypot(point[0] - origin[0], point[1] - origin[1]) - radius) <= 1e-6);
     }
 
     private static void DrawPlanFoundations(IPlanCanvas canvas, RvtDocument? document, List<FoundationProjection> foundations,
@@ -92,13 +120,53 @@ public static partial class PlanPrinter
                 DrawPlanDraftingHatch(pdf.Page, document, patternId, rgb, [surface], toX, toY, clip);
             foreach (var ring in foundation.Rings)
                 DrawClippedOutline(canvas, ring, toX, toY, width, (PdfColor?)null, clip);
-            if (foundation.Circle is not { } circle) continue;
+            if (foundation.HiddenSeam != null || foundation.Circle is not { } circle) continue;
             var (x, y, r) = circle;
             if (clip is not { } box || x - r >= box.X0 && x + r <= box.X1 && y - r >= box.Y0 && y + r <= box.Y1)
                 canvas.DrawArc(toX(x), toY(y), r / scale, 0, 360, width);
             else if (x + r >= box.X0 && x - r <= box.X1 && y + r >= box.Y0 && y - r <= box.Y1)
                 DrawClippedOutline(canvas, ElevationPrinter.DatumCircle(x, y, r, 32), toX, toY, width, (PdfColor?)null, clip);
         }
+        if (canvas is PdfPlanCanvas pdfCanvas && document != null)
+            DrawHiddenPiles(pdfCanvas.Page, document, foundations, scale, toX, toY, clip);
+    }
+
+    private static void DrawHiddenPiles(PdfPage page, RvtDocument document, List<FoundationProjection> foundations,
+        double scale, Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clip)
+    {
+        const int category = (int)BuiltInCategory.OST_HiddenStructuralFoundationLines;
+        const double pointsPerMillimetre = 72 / 25.4;
+        if (!foundations.Any(foundation => foundation.HiddenSeam.HasValue)
+            || !PenWidths.TryGetStyle(document, category, false, out int pen, out int rgb)
+            || document.RawData.PenWidthTable is not { } table
+            || !PenWidths.TryPenWidth(table, pen, (int)Math.Round(scale), out double width)
+            || !LinePatterns.TryGetDashes(document, category, out var dashes)
+            || dashes is not [> 0 and < double.PositiveInfinity and double dash, > 0 and < double.PositiveInfinity and double gap])
+            return;
+
+        var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+        if (clip is { } box)
+            page.BeginClip(toX(box.X0), toY(box.Y0), toX(box.X1) - toX(box.X0), toY(box.Y1) - toY(box.Y0));
+        foreach (var foundation in foundations)
+        {
+            if (foundation is not { HiddenSeam: double seam, Circle: { } circle }) continue;
+            double radius = circle.Radius / scale;
+            double circumference = 2 * Math.PI * radius * pointsPerMillimetre;
+            double count = Math.Floor(circumference / (dash + gap));
+            if (count is < 1 or > 4096 || !double.IsFinite(count)) continue;
+
+            // Close the pattern at the saved circle seam, keeping the space and widening the ink equally.
+            double angleStep = 360 / count;
+            double halfInkAngle = (angleStep - gap * 360 / circumference) / 2;
+            double start = seam * (180 / Math.PI) - halfInkAngle;
+            double x = toX(circle.X), y = toY(circle.Y);
+            for (int i = 0; i < count; i++)
+            {
+                double angle = start + i * angleStep;
+                page.DrawArc(x, y, radius, angle, angle + 2 * halfInkAngle, width, color);
+            }
+        }
+        if (clip != null) page.EndClip();
     }
 
     private static void DrawPlanDraftingHatch(PdfPage page, RvtDocument document, int patternId, int rgb,

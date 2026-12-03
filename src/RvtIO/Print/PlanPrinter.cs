@@ -177,12 +177,18 @@ public static partial class PlanPrinter
         var foundations = content.Foundations?.Select(foundation =>
         {
             (double X, double Y, double Radius)? circle = null;
+            double? hiddenSeam = null;
             if (foundation.Circle is { } source)
             {
                 var centre = Map(source.X, source.Y);
                 circle = (centre.X, centre.Y, source.Radius);
+                if (foundation.HiddenSeam is double seam)
+                {
+                    var direction = Map(Math.Cos(seam), Math.Sin(seam));
+                    hiddenSeam = Math.Atan2(direction.Y, direction.X);
+                }
             }
-            return foundation with { Rings = foundation.Rings.Select(MapPolygon).ToList(), Circle = circle };
+            return foundation with { Rings = foundation.Rings.Select(MapPolygon).ToList(), Circle = circle, HiddenSeam = hiddenSeam };
         }).ToList();
         var wireframeWalls = content.WireframeWalls?.Select(wall => wall with { Ring = MapPolygon(wall.Ring) }).ToList();
         var legacyStairLines = content.LegacyStairLines?.Select(line =>
@@ -1090,9 +1096,13 @@ public static partial class PlanPrinter
         bool coarseStructuralHiddenLine = planDetail == 1
             && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 2
             && viewId is int foundationView && document.RawData.UnshadedHiddenLineViews?.Contains(foundationView) == true;
+        // Both By Discipline and All show hidden lines in a structural view.
+        bool hiddenPiles = coarseStructuralHiddenLine && viewId is int pileView
+            && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(pileView) is 1 or 2
+            && hiddenCategories?.Contains((int)BuiltInCategory.OST_HiddenStructuralFoundationLines) != true;
         var foundations = (wireframe || coarseStructuralHiddenLine) && planRange is { } foundationRange
             ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden,
-                includeCylinders: wireframe) : null;
+                wireframe, hiddenPiles) : null;
         GrowFoundationBounds(foundations, Grow);
 
         var wireframeWalls = wireframe && planRange is { } wireframeRange

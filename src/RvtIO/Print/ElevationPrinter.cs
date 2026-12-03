@@ -4050,7 +4050,7 @@ public static partial class ElevationPrinter
     }
 
     /// <summary>The distance from a point to the boundary of a polygon, in the polygon's units.</summary>
-    private static double DistToPolygon(double x, double y, List<(double X, double Y)> polygon) =>
+    internal static double DistToPolygon(double x, double y, List<(double X, double Y)> polygon) =>
         Math.Sqrt(ClosestPolygonPoint(x, y, polygon).DistanceSquared);
 
     private static (double X, double Y, double DistanceSquared) ClosestPolygonPoint(

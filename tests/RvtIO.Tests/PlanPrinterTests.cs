@@ -1153,12 +1153,18 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public void DrawContent_ProjectsFoundationsWithTheSavedDisplay(bool showPatterns, bool hiddenLine)
+    [InlineData(false, false, null, false)]
+    [InlineData(true, false, null, false)]
+    [InlineData(false, true, null, false)]
+    [InlineData(false, true, 0, false)]
+    [InlineData(false, true, 1, false)]
+    [InlineData(false, true, 2, false)]
+    [InlineData(false, true, 1, true)]
+    public void DrawContent_ProjectsFoundationsWithTheSavedDisplay(
+        bool showPatterns, bool hiddenLine, int? hiddenLineMode, bool hidePiles)
     {
         const int level = 500, view = 700;
+        const int hiddenCategory = (int)BuiltInCategory.OST_HiddenStructuralFoundationLines;
         (double X, double Y)[] cap = [(0, 0), (8, 0), (8, 8), (0, 8)];
         (double X, double Y)[] pile = [(5, 4), (4, 5), (3, 4), (4, 3)];
         var footing = Foundation(800, cap, -2, -1);
@@ -1166,6 +1172,13 @@ public class PlanPrinterTests
         var belowRange = Foundation(801, cap, -6, -5);
         var hidden = Foundation(802, cap, -2, -1);
         var cylinder = Foundation(803, pile, -12, -2, round: true);
+        foreach (var face in cylinder.Geometry!.Faces.Take(2))
+        {
+            face.FirstSourceLoop = face.OuterVertices!.Select(p => p.ToArray()).ToList();
+            var vertex = face.OuterVertices[0];
+            vertex[0] = 4 + 0.99 * (vertex[0] - 4);
+            vertex[1] = 4 + 0.99 * (vertex[1] - 4);
+        }
         var plan = new Element { Id = view };
         Add(plan, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 2);
         Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
@@ -1174,8 +1187,13 @@ public class PlanPrinterTests
             Elements = { Level(level, "Main", 0), plan, footing, belowRange, hidden, cylinder },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, -4], [level, level, level]) },
             ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [hidden.Id] },
+            ViewHiddenCategories = hidePiles ? new Dictionary<int, HashSet<int>> { [view] = [hiddenCategory] } : null,
             WireframePlans = hiddenLine ? null : new Dictionary<int, bool> { [view] = showPatterns },
             UnshadedHiddenLineViews = hiddenLine ? new HashSet<int> { view } : null,
+            ViewHiddenLineModes = hiddenLineMode is int mode ? new Dictionary<int, int> { [view] = mode } : null,
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [830] = (hiddenCategory, -1, 1, 1, 0, 840) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8] }, []),
+            LinePatterns = new Dictionary<int, (string, List<(double, int)>)> { [840] = ("Dash", [(9d / 864, 0), (9d / 864, 1)]) },
             MaterialPatterns = new Dictionary<int, (int, int, int?)> { [810] = (-1, 820, 0xc0c0c0) },
             FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
             {
@@ -1185,14 +1203,22 @@ public class PlanPrinterTests
 
         var content = PlanPrinter.CollectLevel(document, level, view)!;
         var foundations = content.Foundations!;
-        Assert.Equal(hiddenLine ? 1 : 2, foundations.Count);
+        bool dashed = hiddenLine && hiddenLineMode is 1 or 2 && !hidePiles;
+        Assert.Equal(!hiddenLine || dashed ? 2 : 1, foundations.Count);
         Assert.Equal(cap.Select(p => (p.X * 304.8, p.Y * 304.8)), Assert.Single(foundations[0].Rings));
-        if (!hiddenLine)
+        if (!hiddenLine || dashed)
             Assert.Equal((4 * 304.8, 4 * 304.8, 304.8), foundations[1].Circle);
+        if (dashed)
+        {
+            Assert.Equal(-Math.PI / 2, foundations[1].HiddenSeam);
+            var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
+            Assert.Equal(-1, Math.Cos(rotated.Foundations![1].HiddenSeam!.Value), 12);
+        }
         Assert.Null(PlanPrinter.CollectLevel(document, level));
         var page = new PdfDocument().AddPage(PdfPageSize.A4);
         PlanPrinter.DrawContent(page, content, 100, 10, 10, document: document, planViewId: view);
         Assert.Equal(showPatterns, page.Content.Contains("0.7529 0.7529 0.7529 RG", StringComparison.Ordinal));
+        Assert.Equal(dashed ? 3 : 0, page.Content.Split("0.2835 w\n0 G\n0 0 0 RG\n", StringSplitOptions.None).Length - 1);
 
         static Element Foundation(int id, (double X, double Y)[] ring, double low, double top, bool round = false)
         {

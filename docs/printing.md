@@ -1893,7 +1893,9 @@ residual is not missing geometry in most places:
 
 - A Coarse structural hidden-line plan prints the top outlines of closed, vertically sided
   foundations inside the saved view range. On the entry plan of rst_advanced S-1.0 this restores
-  the pile-cap outlines at their saved positions. Pile lines hidden below the caps remain missing.
+  the pile-cap outlines at their saved positions. When the view shows structural hidden lines, a
+  supported circular pile fully covered by a cap uses the hidden-foundation graphics style.
+  Its saved cap loop supplies the seam for a closed dash and space pattern.
 
 - On S202 and S203 the saved 3D views have inactive crop and section boxes. They isolate a wall and the central
   pile group using view visibility. Projecting the saved cameras and rendering the visible geometry places
