@@ -2989,6 +2989,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public void Collect_KeepsARoofEdgeOnItsOwnProjectedSlopeBoundary(bool sameRoof, bool isDetail, bool visible)
+    {
+        const int roofCategory = (int)BuiltInCategory.OST_Roofs;
+        var view = SectionView(933, [10, 0, 0]);
+        int scale = isDetail ? 20 : 100;
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        var far = QuadWall(934, [[6, -2, 3.9], [6, 2, 3.9], [6, 2, 4], [6, -2, 4]],
+            [1, 0, 0], roofCategory);
+        var slope = QuadWall(935, [[9, -3, 4], [9, 3, 4], [7, 3, 3.8], [7, -3, 3.8]],
+            [-0.1, 0, 0.995], roofCategory);
+        far.Geometry!.Faces[0].PlaneSurface = true;
+        slope.Geometry!.Faces[0].PlaneSurface = true;
+        if (sameRoof) far.Geometry.Faces.Add(slope.Geometry.Faces[0]);
+        var document = sameRoof ? Document(view, far) : Document(view, far, slope);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: scale,
+            isDetail: isDetail, cropWindow: isDetail ? (-1200, 0, 1200, 1800) : null)!;
+        var projected = content.Edges.Where(edge => edge.CategoryId == roofCategory && !edge.IsCut).ToList();
+
+        if (visible)
+        {
+            var edge = Assert.Single(projected);
+            Assert.Equal(4 * FeetToMillimetres, edge.Y1, 6);
+            Assert.Equal(edge.Y1, edge.Y2, 6);
+            Assert.Equal(4 * FeetToMillimetres, Math.Abs(edge.X2 - edge.X1), 6);
+        }
+        else Assert.Empty(projected);
+    }
+
+    [Theory]
     [InlineData(true, 1, 50, 3, 4)]
     [InlineData(true, -1, 50, 3, 0)]
     [InlineData(false, 1, 50, 3, 0)]

@@ -610,7 +610,10 @@ those rings around junctions and openings. A perpendicular cut shows the stored 
 when the opposing faces match the total layer thickness. Two slopes that share a ridge join at the
 intersection of their offset planes. The verified roof section supplies the white base and the bounds
 of each layer's drafting cut pattern. A saved Fine view with an aligned model crop also enables these
-roof layers at smaller print scales. For a tapered roof with a decoded variable layer and a closed cut
+roof layers at smaller print scales. In a whole opaque building section, a projected roof edge remains
+visible on the exact boundary of a nearer slope of the same roof when that slope supplies no outline.
+The interior of the slope still hides edges behind it.
+For a tapered roof with a decoded variable layer and a closed cut
 over a flat deck, the layers above it follow the saved top profile and the layers below it keep their
 stored thickness from the underside. The remaining depth belongs to the variable layer. The outlines
 and drafting cut patterns stop at the decoded openings. Roof layer boundaries print after the model

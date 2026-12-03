@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Keep projected roof lines on the unoutlined boundaries of their own slopes in building sections.
 - Split legacy stair risers at each intersection with the printed zigzag.
 - Clip architectural floor surface patterns to the visible part of a legacy stair flight.
 - Print saved legacy stair railing outlines and their above-cut line styles on lower plans.

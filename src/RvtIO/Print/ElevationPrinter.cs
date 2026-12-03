@@ -1783,7 +1783,7 @@ public static partial class ElevationPrinter
             railingMaskDepths: railingMaskDepths.Count > 0 ? railingMaskDepths : null,
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
             stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
-            mechanicalThroughContext: shadedElectricalView);
+            mechanicalThroughContext: shadedElectricalView, keepRoofSlopeBoundaries: overviewSection && opaqueSection);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -2893,7 +2893,7 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<int, double>? railingMaskDepths = null,
         List<CollectedEdge>? behindRailings = null, bool useDetailPlaneDepth = false, Func<int, int>? stairAssembly = null,
         IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false,
-        bool mechanicalThroughContext = false)
+        bool mechanicalThroughContext = false, bool keepRoofSlopeBoundaries = false)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -3092,6 +3092,14 @@ public static partial class ElevationPrinter
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
+                // Preserve a roof stroke that traces the boundary of a nearer slope whose
+                // faces contribute no outline. Interior spans still go behind the slope.
+                if (keepRoofSlopeBoundaries && clipsToStretches && !edge.IsCut
+                    && source.ElementId > 0 && elementId == source.ElementId
+                    && edge.CategoryId == (int)BuiltInCategory.OST_Roofs
+                    && !faces[f].Outline && cover.DepthPlane != null
+                    && DistToPolygon(x, y, faces[f].Points) <= 1e-5)
+                    return false;
                 if ((ignoreArchitecturalContext || mechanicalThroughContext
                     && edge.CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment)
                     && IsElectricalViewBackground(categoryId)) return false;
