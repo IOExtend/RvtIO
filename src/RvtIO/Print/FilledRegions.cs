@@ -24,9 +24,7 @@ internal static class FilledRegions
         int clips = 0;
         foreach (var element in document.Elements)
         {
-            if (element.OwnerViewId != view.Id || element.FilledRegionSketch is not { } region
-                || ViewPhaseVisibility.Hides(document.RawData, view.Id, element.Id)
-                || element.CategoryId is int category && hiddenCategories?.Contains(category) == true
+            if (element.FilledRegionSketch is not { } region || !Visible(element)
                 || document.GetElement(element.TypeId)?.FilledRegionStyle is not { } style
                 || !PenWidths.TryGetStyle(document, style.CategoryId, false, out _, out int foregroundColor)
                 || !patterns.TryGetValue(style.ForegroundId, out var foreground)
@@ -38,26 +36,7 @@ internal static class FilledRegions
                 ((ToX(edge.Start), ToY(edge.Start)), (ToX(edge.End), ToY(edge.End)))).ToArray());
             if (rings == null) continue;
 
-            if (clips == 0)
-            {
-                if (crop is { } cropRect)
-                {
-                    page.BeginClip((cropRect.X0 - minX) / scale + originX, (cropRect.Y0 - minY) / scale + originY,
-                        (cropRect.X1 - cropRect.X0) / scale, (cropRect.Y1 - cropRect.Y0) / scale);
-                    clips++;
-                }
-                if (breaks != null)
-                {
-                    double w = page.Size.WidthMillimetres, h = page.Size.HeightMillimetres;
-                    (double X, double Y)[] paper = [(0, 0), (w, 0), (w, h), (0, h)];
-                    foreach (var detail in breaks)
-                    {
-                        page.BeginPolygonClip([paper, detail.Mask.Select(p =>
-                            ((p.X - minX) / scale + originX, (p.Y - minY) / scale + originY)).ToArray()]);
-                        clips++;
-                    }
-                }
-            }
+            EnsureClips();
 
             if (style.Masking) page.FillPolygons(rings, new(1, 1, 1), evenOdd: true);
             if (background != null) DrawHatch(rings, background, Color(style.BackgroundColor));
@@ -72,7 +51,62 @@ internal static class FilledRegions
             }
         }
 
+        foreach (var element in document.Elements)
+        {
+            if (element.DetailSymbolFills is not { } fills || !Visible(element)
+                || element.Transform is not { Origin.Length: 3, BasisX.Length: 3, BasisY.Length: 3, BasisZ.Length: 3 } placement
+                || Math.Abs(Project(placement.BasisZ, right)) > 1e-6 || Math.Abs(Project(placement.BasisZ, up)) > 1e-6)
+                continue;
+
+            double x = ToX(placement.Origin), y = ToY(placement.Origin);
+            double xx = Project(placement.BasisX, right) / scale, xy = Project(placement.BasisX, up) / scale;
+            double yx = Project(placement.BasisY, right) / scale, yy = Project(placement.BasisY, up) / scale;
+            double determinant = xx * yy - xy * yx;
+            if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(determinant) || determinant == 0) continue;
+            foreach (var fill in fills)
+            {
+                if (!patterns.TryGetValue(fill.PatternId, out var pattern) || pattern.Grids.Count != 0) continue;
+                var rgb = (int)fill.Color;
+                if (fill.Color == GRepParserV2.DetailColorFromStyle)
+                {
+                    if (document.RawData.GraphicsStylePens?.TryGetValue(fill.StyleId, out var style) != true
+                        || style.Color is < 0 or > 0xffffff) continue;
+                    rgb = style.Color;
+                }
+                EnsureClips();
+                page.FillPolygons(fill.Rings.Select(ring => ring.Select(point =>
+                    (x + xx * point[0] + yx * point[1], y + xy * point[0] + yy * point[1])).ToArray()),
+                    Color(rgb), evenOdd: true);
+            }
+        }
+
         for (int i = 0; i < clips; i++) page.EndClip();
+
+        bool Visible(Element element) => element.OwnerViewId == view.Id
+            && !ViewPhaseVisibility.Hides(document.RawData, view.Id, element.Id)
+            && (element.CategoryId is not int category || hiddenCategories?.Contains(category) != true);
+
+        void EnsureClips()
+        {
+            if (clips != 0) return;
+            if (crop is { } cropRect)
+            {
+                page.BeginClip((cropRect.X0 - minX) / scale + originX, (cropRect.Y0 - minY) / scale + originY,
+                    (cropRect.X1 - cropRect.X0) / scale, (cropRect.Y1 - cropRect.Y0) / scale);
+                clips++;
+            }
+            if (breaks != null)
+            {
+                double w = page.Size.WidthMillimetres, h = page.Size.HeightMillimetres;
+                (double X, double Y)[] paper = [(0, 0), (w, 0), (w, h), (0, h)];
+                foreach (var detail in breaks)
+                {
+                    page.BeginPolygonClip([paper, detail.Mask.Select(p =>
+                        ((p.X - minX) / scale + originX, (p.Y - minY) / scale + originY)).ToArray()]);
+                    clips++;
+                }
+            }
+        }
 
         double ToX(double[] point) => (Project(point, right) - minX) / scale + originX;
         double ToY(double[] point) => (Project(point, up) - minY) / scale + originY;

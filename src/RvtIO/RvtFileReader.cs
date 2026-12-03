@@ -3455,6 +3455,7 @@ public partial class RvtFileReader
             jobs.RemoveAll(job => unreadable.Contains(new(job.Segment, job.Start, job.Size)));
         if (jobs.Count == 0) return 0;
         var planFixtures = new PlanFixtureGraphics?[jobs.Count];
+        var detailFills = new IReadOnlyList<DetailSymbolFill>?[jobs.Count];
         bool slowDiag = Environment.GetEnvironmentVariable("RVTIO_GREP_SLOW") is { Length: > 0 };
         if (OperatingSystem.IsBrowser() || unreadable == null || slowDiag)
         {
@@ -3466,6 +3467,7 @@ public partial class RvtFileReader
                     BlockParser.ReadImportedCadSymbol(state, job.Eid, job.Segment, job.Start, job.Size);
                     if (planFixtures[index] is { } graphics)
                         state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
+                    if (detailFills[index] is { } fills) state.DetailFillsBySymbol.TryAdd(job.Eid, fills);
                     if (geometry == null) unreadable?.Add(new(job.Segment, job.Start, job.Size));
                     if (StoreFirstDecodableGRep(state, job.Eid, geometry)) count++;
                 });
@@ -3481,7 +3483,8 @@ public partial class RvtFileReader
             {
                 var job = jobs[index];
                 var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
-                    collectPlanFixtures: graphics => planFixtures[index] = graphics);
+                    collectPlanFixtures: graphics => planFixtures[index] = graphics,
+                    collectDetailFills: fills => detailFills[index] = fills);
                 if (geometry == null)
                 {
                     failed[index] = true;
@@ -3500,6 +3503,7 @@ public partial class RvtFileReader
             BlockParser.ReadImportedCadSymbol(state, candidate.Eid, candidate.Segment, candidate.Start, candidate.Size);
             if (planFixtures[index] is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(jobs[index].Eid, graphics);
+            if (detailFills[index] is { } fills) state.DetailFillsBySymbol.TryAdd(jobs[index].Eid, fills);
             if (failed[index])
             {
                 var job = jobs[index];
@@ -3515,7 +3519,8 @@ public partial class RvtFileReader
             var job = jobs[index];
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
             var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
-                collectPlanFixtures: graphics => planFixtures[index] = graphics);
+                collectPlanFixtures: graphics => planFixtures[index] = graphics,
+                collectDetailFills: fills => detailFills[index] = fills);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;

@@ -260,6 +260,38 @@ public partial class GRepPlanSymbolReaderTests
     private static PlanFixtureProjection? ReadTop(Frame frame, int level = 3) =>
         GRepParserV2.ReadHorizontalFixtureProjection(frame.Cur, level);
 
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("hidden-geometry", false)]
+    [InlineData("broken-chain", false)]
+    [InlineData("direction-condition", false)]
+    public void ReadDetailSymbolFills_UsesCompleteVisibleGeometry(string variant, bool accepted)
+    {
+        var frame = new Frame();
+        int group = frame.Node(2009, -1, "m_subNodes");
+        int filter = frame.Node(2015, group, "m_subNodes");
+        frame.Cur.ObjectGInfo[frame.Cur.Queue[group].V] = (0, 0, 0, 0);
+        frame.Cur.ObjectGInfo[frame.Cur.Queue[filter].V] = (0, 0, 0, 0);
+        if (variant == "direction-condition")
+            frame.Node(1996, filter, "m_oConditions");
+        AddFace(frame, filter, variant == "direction-condition" ? new Spec() : Flaw(variant), 0, null);
+        var (outline, handle) = Assert.Single(frame.Cur.PlanMaskCandidates!);
+        frame.Cur.ObjectGInfo[(int)handle] = (0, 0, 17, DisplaySurface);
+        frame.Cur.DetailFillCandidates = [(outline, 5, GRepParserV2.DetailColorFromStyle)];
+
+        var fills = GRepParserV2.ReadDetailSymbolFills(frame.Cur);
+        if (!accepted)
+        {
+            Assert.Null(fills);
+            return;
+        }
+
+        var fill = Assert.Single(fills!);
+        Assert.Equal(5, fill.PatternId);
+        Assert.Equal(17, fill.StyleId);
+        Assert.Equal(4, Assert.Single(fill.Rings).Count);
+    }
+
     // ---- ReadPlanFixtureMasks ----
 
     [Fact]

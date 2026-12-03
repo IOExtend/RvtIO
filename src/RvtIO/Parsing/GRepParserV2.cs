@@ -133,6 +133,7 @@ internal static partial class GRepParserV2
         public List<(int Index, int Tag, int StyleId, ArcRec Line)>? ViewLineCandidates;
         public List<(int Filter, uint Handle, uint Flags, bool Filled, int StyleId)>? PlanCurveCandidates;
         public List<(int FaceIndex, uint Handle)>? PlanMaskCandidates;
+        public List<(int FaceIndex, int PatternId, uint Color)>? DetailFillCandidates;
 
         public EdgeRec? CapEdge; // non-null while walking an Edge
         public bool ExactPlanarSpaceBoundary;
@@ -851,12 +852,14 @@ internal static partial class GRepParserV2
     /// <param name="shareEqualVertices">Make the equal vertices of the block one array (<see cref="ShareEqualVertices"/>).</param>
     /// <param name="keepSource">Remember on the block where its bytes lie (<see cref="GRepData.Source"/>).</param>
     /// <param name="collectPlanFixtures">Receives the plan graphics of a fixture block that was walked to its end.</param>
+    /// <param name="collectDetailFills">Receives model-scale detail fills from a complete display graph.</param>
     public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false, bool requireCompleteWalk = false,
         bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None,
-        bool shareEqualVertices = false, bool keepSource = false, Action<PlanFixtureGraphics>? collectPlanFixtures = null)
+        bool shareEqualVertices = false, bool keepSource = false, Action<PlanFixtureGraphics>? collectPlanFixtures = null,
+        Action<IReadOnlyList<DetailSymbolFill>>? collectDetailFills = null)
     {
         var block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
-            measureFills, bodyMeasure, collectPlanFixtures);
+            measureFills, bodyMeasure, collectPlanFixtures, collectDetailFills);
         if (shareEqualVertices && block != null) ShareEqualVertices(block);
         if (keepSource && block != null) block.Source = (d, blockStart, dataSize);
         return block;
@@ -875,13 +878,14 @@ internal static partial class GRepParserV2
 
     private static GRepData? ParseLevels(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool requireCompleteWalk,
         bool measureSourceNodes, bool measureLighting, bool measureFills, BodyMeasure bodyMeasure,
-        Action<PlanFixtureGraphics>? collectPlanFixtures = null)
+        Action<PlanFixtureGraphics>? collectPlanFixtures = null, Action<IReadOnlyList<DetailSymbolFill>>? collectDetailFills = null)
     {
         if (!requireCompleteWalk && !measureSourceNodes && !measureLighting && !measureFills && bodyMeasure == BodyMeasure.None)
-            return ParseCore(d, blockStart, dataSize, nativeWallBody, includeDetailLevels: true, collectPlanFixtures: collectPlanFixtures);
+            return ParseCore(d, blockStart, dataSize, nativeWallBody, includeDetailLevels: true,
+                collectPlanFixtures: collectPlanFixtures, collectDetailFills: collectDetailFills);
         var fine = ParseCore(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk: requireCompleteWalk, measureSourceNodes: measureSourceNodes,
             measureLighting: measureLighting, measureFills: measureFills, bodyMeasure: bodyMeasure,
-            collectPlanFixtures: collectPlanFixtures);
+            collectPlanFixtures: collectPlanFixtures, collectDetailFills: collectDetailFills);
         if (fine is not { HasDetailLevelAlternatives: true }) return fine;
         try
         {
@@ -960,7 +964,8 @@ internal static partial class GRepParserV2
         bool requireCompleteWalk = false, bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,
         BodyMeasure bodyMeasure = BodyMeasure.None, bool includeDetailLevels = false, bool requireCylinderEdgeBounds = false,
         List<SheetImagePlacement>? sheetImages = null, Action<PlanFixtureGraphics>? collectPlanFixtures = null,
-        Action<IReadOnlyList<ImportedCadGraphic>>? collectImportedCad = null)
+        Action<IReadOnlyList<ImportedCadGraphic>>? collectImportedCad = null,
+        Action<IReadOnlyList<DetailSymbolFill>>? collectDetailFills = null)
     {
         int payloadStart = blockStart + 14;
         int payloadEnd = (int)Math.Min((long)blockStart + 16 + dataSize, d.Length);
@@ -1159,6 +1164,8 @@ internal static partial class GRepParserV2
         if (collectPlanFixtures != null && c.Pos == c.End && resyncs == 0
             && ReadPlanFixtureGraphics(c) is { } planGraphics)
             collectPlanFixtures(planGraphics);
+        if (collectDetailFills != null && c.Pos == c.End && resyncs == 0 && ReadDetailSymbolFills(c) is { } fills)
+            collectDetailFills(fills);
         var built = BuildRepresentation(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
         if (built != null && c.Pos == c.End)
         {
@@ -1499,6 +1506,9 @@ internal static partial class GRepParserV2
         if (c.RootClass == 2007 && !c.IncludeNonVisible && c.Pos - start == 94)
         {
             var fill = c.D.AsSpan(start, 94);
+            if (BitConverter.ToInt32(fill[16..]) == face && BitConverter.ToUInt32(fill[78..]) == 0
+                && BitConverter.ToInt32(fill[82..]) is > 0 and int pattern && BitConverter.ToInt32(fill[90..]) == 4)
+                (c.DetailFillCandidates ??= []).Add((parent, pattern, BitConverter.ToUInt32(fill[86..])));
             // A blank pattern with the saved background-color token forms the mask of a 2D symbol.
             if (BitConverter.ToInt32(fill[16..]) == face && BitConverter.ToUInt32(fill[78..]) == 0
                 && BitConverter.ToInt32(fill[82..]) == -1 && BitConverter.ToUInt32(fill[86..]) == 0x01000000u

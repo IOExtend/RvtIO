@@ -30,6 +30,39 @@ public class FilledRegionPrintTests
     }
 
     [Fact]
+    public void Draw_PlacesSolidDetailFillsAndUsesTheirSymbolStyle()
+    {
+        var view = new Element
+        {
+            Id = 5, ViewOrigin = [8, 12, 4], ViewHorizontalDirection = [0, -1, 0],
+            ViewVerticalDirection = [0, 0, 1],
+        };
+        Element Detail(int id) => new()
+        {
+            Id = id, SerializedOwnerDbViewId = view.Id,
+            Transform = new()
+            {
+                Origin = [8, 12, 4], BasisX = [0, 0, 1], BasisY = [0, 1, 0], BasisZ = [-1, 0, 0],
+            },
+            DetailSymbolFills = [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], 7, 101,
+                GRepParserV2.DetailColorFromStyle)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, Detail(9), Detail(10)],
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [10] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [101] = (100, -1, 1, 1, 255, -1) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)> { [7] = ("Solid", []) },
+        });
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        FilledRegions.Draw(page, document, view, 304.8, 10, 12, -12 * 304.8, 4 * 304.8);
+
+        Assert.Contains("1 0 0 rg", page.Content);
+        Assert.Contains("28.3465 34.0157 m 28.3465 36.8504 l 25.5118 34.0157 l", page.Content);
+        Assert.Equal(1, page.Content.Split("f*\n").Length - 1);
+    }
+
+    [Fact]
     public void Draw_UsesViewOriginAndDrawsOnlyTheVisibleOwnedRegion()
     {
         var view = new Element

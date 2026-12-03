@@ -7245,6 +7245,10 @@ internal static partial class ElementBuilder
             ApplyValidatedOriginalFamilySymbols(rvtInfo.Elements, state, elemByIdLookup);
             ApplyOwnFamilyCutoutInputs(rvtInfo.Elements, state, elemByIdLookup);
             ApplyPlanFixtureGraphics(rvtInfo.Elements, state);
+            foreach (var detail in rvtInfo.Elements)
+                if (detail.CategoryId == (int)BuiltIns.BuiltInCategory.OST_DetailComponents && detail.OwnerViewId is > 0
+                    && detail.Transform is { SymbolId: > 0 } placement)
+                    detail.DetailSymbolFills = state.DetailFillsBySymbol.GetValueOrDefault((uint)placement.SymbolId);
             ApplyMechanicalPlanStrokes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySolidTrimmedAxis(rvtInfo.Elements);
             ApplyValidatedCeilingCanonicalTypes(rvtInfo.Elements, state, elemByIdLookup);

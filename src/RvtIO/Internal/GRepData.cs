@@ -4,6 +4,7 @@ internal sealed record DoorPlanSymbol((double Lo, double Hi)? CutRange,
     IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves);
 
 internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId);
+internal sealed record DetailSymbolFill(IReadOnlyList<List<double[]>> Rings, int PatternId, int StyleId, uint Color);
 internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,
     IReadOnlyList<StyledModelLine> Strokes);
