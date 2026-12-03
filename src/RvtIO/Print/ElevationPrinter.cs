@@ -1842,9 +1842,19 @@ public static partial class ElevationPrinter
         HashSet<(long Ax, long Ay, long Bx, long By)>? railSeams = fineSection ? [] : null;
         // Coincident nosing edges can lie at different depths. Keep the front candidate through occlusion.
         bool keepStairDepths = paintDetailCuts || overviewSection;
+        bool keepWindowJambs = !detailPath && viewScale >= 100;
         var deduped = DedupeEdges(edgeFaces, D, cut ? planeOrigin : null, keepComponentDepths: drawTerrainCut,
             fineSection: fineSection, keepStairDepths: keepStairDepths, railSeams: railSeams,
-            keepDoorDepths: keepDoorDepths, keepDetailProfileDepths: paintDetailCuts);
+            keepDoorDepths: keepDoorDepths, keepDetailProfileDepths: paintDetailCuts,
+            sharedWindowHost: !cut && keepWindowJambs ? SharesWindowHost : null);
+
+        bool SharesWindowHost(int first, int second)
+        {
+            var a = faceOccluders[first];
+            var b = faceOccluders[second];
+            return a.HostId.HasValue && a.HostId == b.HostId && a.ElementId != b.ElementId;
+        }
+
         if (calloutWallFaces is { Count: > 1 })
             deduped = TrimJoinedWallProjectionSeams(document, deduped, calloutWallFaces,
                 index => faceOccluders[index].ElementId).ToList();
@@ -1965,7 +1975,7 @@ public static partial class ElevationPrinter
                 });
         }
         var behindRailings = new List<CollectedEdge>();
-        var occluded = OccludeEdges(faces, faceOccluders, deduped, !detailPath && viewScale >= 100,
+        var occluded = OccludeEdges(faces, faceOccluders, deduped, keepWindowJambs,
             stairMaskFaces: stairMasks.Count > 0 ? stairMasks : null,
             railingMaskDepths: railingMaskDepths.Count > 0 ? railingMaskDepths : null,
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
@@ -2908,7 +2918,7 @@ public static partial class ElevationPrinter
         double[] viewDir, double[]? cutOrigin = null, bool keepComponentDepths = false,
         IReadOnlySet<int>? roofInsertFaces = null, bool fineSection = false, bool keepStairDepths = false,
         HashSet<(long Ax, long Ay, long Bx, long By)>? railSeams = null, bool keepDoorDepths = false,
-        bool keepDetailProfileDepths = false)
+        bool keepDetailProfileDepths = false, Func<int, int, bool>? sharedWindowHost = null)
     {
         var byEdge = new Dictionary<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End),
             List<(int Face, int Vertex)>>();
@@ -2954,9 +2964,15 @@ public static partial class ElevationPrinter
                     // Opposite sides form a seam. Same-side copies can belong to the same native face.
                     if (o.Nx == nx && o.Ny == ny && o.Nz == nz && o.Off == off
                         && (!UsesDetailProfileDepth(edgeFaces[f], i)
-                            || ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1))
+                            || ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1)
+                        && !IsSharedWindowJamb())
                         continue;
                     otherFace = o.FaceIndex;
+
+                    bool IsSharedWindowJamb() =>
+                        categoryId == (int)BuiltInCategory.OST_Windows && o.CategoryId == categoryId
+                        && Math.Abs(a.X - b.X) <= 0.1 && sharedWindowHost?.Invoke(faceIndex, o.FaceIndex) == true
+                        && ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1;
                 }
                 double midDepth = depth;
                 double? nearDepth = null;

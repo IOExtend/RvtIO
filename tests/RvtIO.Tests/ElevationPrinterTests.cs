@@ -7441,6 +7441,31 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(600, false, 100, 1)]
+    [InlineData(603, false, 100, 0)]
+    [InlineData(600, true, 100, 0)]
+    [InlineData(600, false, 20, 0)]
+    public void Collect_PreservesTheCoplanarJambOfAdjacentHostedWindows(
+        int rightHost, bool sameWindow, int scale, int expected)
+    {
+        int category = (int)BuiltInCategory.OST_Windows;
+        var left = QuadWall(601, [[0, 1, 0], [2, 1, 0], [2, 1, 3], [0, 1, 3]], [0, 1, 0], category);
+        var right = QuadWall(602, [[2, 1, 0], [4, 1, 0], [4, 1, 3], [2, 1, 3]], [0, 1, 0], category);
+        left.SerializedHostId = 600;
+        right.SerializedHostId = rightHost;
+        var view = ElevationView(900, "South", scale);
+        if (sameWindow) left.Geometry!.Faces.AddRange(right.Geometry!.Faces);
+        var document = sameWindow ? Document(left, view) : Document(left, right, view);
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "south", planeView: view));
+
+        double jamb = 2 * FeetToMillimetres;
+        Assert.Equal(expected, content.Edges.Count(edge => edge.CategoryId == category
+            && Math.Abs(edge.X1 - jamb) < 0.1 && Math.Abs(edge.X2 - jamb) < 0.1));
+    }
+
+    [Theory]
     [InlineData(true, 9, true)]
     [InlineData(true, 6, false)]
     [InlineData(false, 9, false)]
