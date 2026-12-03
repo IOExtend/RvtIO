@@ -1087,8 +1087,12 @@ public static partial class PlanPrinter
         foreach (var path in rebarPaths ?? [])
             foreach (var point in path.Points) Grow(point.X, point.Y);
 
-        var foundations = wireframe && planRange is { } foundationRange
-            ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden) : null;
+        bool coarseStructuralHiddenLine = planDetail == 1
+            && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 2
+            && viewId is int foundationView && document.RawData.UnshadedHiddenLineViews?.Contains(foundationView) == true;
+        var foundations = (wireframe || coarseStructuralHiddenLine) && planRange is { } foundationRange
+            ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden,
+                includeCylinders: wireframe) : null;
         GrowFoundationBounds(foundations, Grow);
 
         var wireframeWalls = wireframe && planRange is { } wireframeRange

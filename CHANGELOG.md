@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print visible prismatic foundation caps in saved Coarse structural hidden-line plans.
 - Print the saved alternate unit on the second row of supported linear dimensions.
 - PDF print uses the saved Shading with Edges settings in bounded Fine electrical sections.
   Architectural context prints in halftone. Pipe, fitting and flexible duct surfaces retain their

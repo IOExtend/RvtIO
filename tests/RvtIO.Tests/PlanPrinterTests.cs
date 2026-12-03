@@ -1153,9 +1153,10 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DrawContent_ProjectsFoundationCapsAndPilesWithTheSavedSurfaceSetting(bool showPatterns)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void DrawContent_ProjectsFoundationsWithTheSavedDisplay(bool showPatterns, bool hiddenLine)
     {
         const int level = 500, view = 700;
         (double X, double Y)[] cap = [(0, 0), (8, 0), (8, 8), (0, 8)];
@@ -1165,12 +1166,16 @@ public class PlanPrinterTests
         var belowRange = Foundation(801, cap, -6, -5);
         var hidden = Foundation(802, cap, -2, -1);
         var cylinder = Foundation(803, pile, -12, -2, round: true);
+        var plan = new Element { Id = view };
+        Add(plan, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 2);
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 1);
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = { Level(level, "Main", 0), footing, belowRange, hidden, cylinder },
+            Elements = { Level(level, "Main", 0), plan, footing, belowRange, hidden, cylinder },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, -4], [level, level, level]) },
             ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [hidden.Id] },
-            WireframePlans = new Dictionary<int, bool> { [view] = showPatterns },
+            WireframePlans = hiddenLine ? null : new Dictionary<int, bool> { [view] = showPatterns },
+            UnshadedHiddenLineViews = hiddenLine ? new HashSet<int> { view } : null,
             MaterialPatterns = new Dictionary<int, (int, int, int?)> { [810] = (-1, 820, 0xc0c0c0) },
             FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
             {
@@ -1179,9 +1184,11 @@ public class PlanPrinterTests
         });
 
         var content = PlanPrinter.CollectLevel(document, level, view)!;
-        Assert.Collection(content.Foundations!,
-            projection => Assert.Equal(cap.Select(p => (p.X * 304.8, p.Y * 304.8)), Assert.Single(projection.Rings)),
-            projection => Assert.Equal((4 * 304.8, 4 * 304.8, 304.8), projection.Circle));
+        var foundations = content.Foundations!;
+        Assert.Equal(hiddenLine ? 1 : 2, foundations.Count);
+        Assert.Equal(cap.Select(p => (p.X * 304.8, p.Y * 304.8)), Assert.Single(foundations[0].Rings));
+        if (!hiddenLine)
+            Assert.Equal((4 * 304.8, 4 * 304.8, 304.8), foundations[1].Circle);
         Assert.Null(PlanPrinter.CollectLevel(document, level));
         var page = new PdfDocument().AddPage(PdfPageSize.A4);
         PlanPrinter.DrawContent(page, content, 100, 10, 10, document: document, planViewId: view);

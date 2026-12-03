@@ -1891,6 +1891,10 @@ residual is not missing geometry in most places:
   surface pattern keeps its white backing.
   Higher opaque floor faces cover the underlying material fill and preserve any decoded openings.
 
+- A Coarse structural hidden-line plan prints the top outlines of closed, vertically sided
+  foundations inside the saved view range. On the entry plan of rst_advanced S-1.0 this restores
+  the pile-cap outlines at their saved positions. Pile lines hidden below the caps remain missing.
+
 - On S202 and S203 the saved 3D views have inactive crop and section boxes. They isolate a wall and the central
   pile group using view visibility. Projecting the saved cameras and rendering the visible geometry places
   the wall, pile cap and nine piles in their native sheet locations. At ink 140 the full sheets change from

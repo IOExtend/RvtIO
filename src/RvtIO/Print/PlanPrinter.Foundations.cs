@@ -24,7 +24,7 @@ public static partial class PlanPrinter
     }
 
     private static List<FoundationProjection> CollectPlanFoundations(RvtDocument document, double bottom,
-        double cut, Func<Element, bool> isHidden)
+        double cut, Func<Element, bool> isHidden, bool includeCylinders)
     {
         var projections = new List<FoundationProjection>();
         foreach (var element in document.Elements)
@@ -61,7 +61,7 @@ public static partial class PlanPrinter
             }
 
             // The vertical cylinder is stored in patches. Its paired caps verify that it is a full pile.
-            if (sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } origin,
+            if (!includeCylinders || sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } origin,
                     AnalyticCylinderRadius: > 0 and < double.PositiveInfinity and double radius }
                 || !origin.All(double.IsFinite)
                 || sides.Any(face => !face.CurvedSurface || face.AnalyticCylinderRadius != radius
