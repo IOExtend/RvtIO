@@ -299,6 +299,12 @@ use the saved centre lines and projection pen. The centre lines are depth-tested
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position
 presentation and solid or unobscured reinforcement still need separate handling.
 
+Supported analytical beams, columns and braces use the saved colour, line weight and endpoints of their
+straight display segments when the view shows analytical model categories. They follow the view's element and
+category visibility, including the subcategory of each segment, plus the saved crop and section box. An
+analytical-only viewport prints the segments as vectors. With visible model faces they use the same depth
+test as the other model strokes.
+
 Other 3D views and 3D views printed on their own use the isometric projection from above the south west corner.
 An analysis view with a decoded orthographic camera and an active model section box prints the model at its saved
 sheet position and scale, using the RVT material colours.

@@ -975,7 +975,8 @@ internal static partial class GRepParserV2
         BodyMeasure bodyMeasure = BodyMeasure.None, bool includeDetailLevels = false, bool requireCylinderEdgeBounds = false,
         List<SheetImagePlacement>? sheetImages = null, Action<PlanFixtureGraphics>? collectPlanFixtures = null,
         Action<IReadOnlyList<ImportedCadGraphic>>? collectImportedCad = null,
-        Action<DetailGraphics>? collectDetailGraphics = null)
+        Action<DetailGraphics>? collectDetailGraphics = null,
+        Action<IReadOnlyList<StyledModelLine>>? collectAnalyticalGraphics = null)
     {
         int payloadStart = blockStart + 14;
         int payloadEnd = (int)Math.Min((long)blockStart + 16 + dataSize, d.Length);
@@ -1007,6 +1008,7 @@ internal static partial class GRepParserV2
             Array.Copy(d, blockStart, raw, 0, raw.Length);
             File.WriteAllBytes(Path.Combine(Path.GetTempPath(), $"grep_schema_{elementId}.bin"), raw);
         }
+        var analyticalLines = collectAnalyticalGraphics == null ? null : new List<StyledModelLine>();
         int resyncs = 0;
         try
         {
@@ -1022,6 +1024,8 @@ internal static partial class GRepParserV2
                     WalkQueueItem(c, qi);
                     if (c.ImportedCad != null)
                         CaptureImportedCadNode(c, qi, itemStart);
+                    if (analyticalLines != null)
+                        CaptureAnalyticalLine(c, qi, itemStart, analyticalLines);
                     if (resyncs == 0 && c.Queue[qi].Cls == 2014)
                         CaptureFacePattern(c, qi, itemStart);
                     if (collectDetailGraphics != null && resyncs == 0 && c.Queue[qi].Cls == 1975)
@@ -1057,6 +1061,15 @@ internal static partial class GRepParserV2
         if (sheetImages != null && c.Pos != c.End) sheetImages.Clear();
 
         if (requireCompleteWalk && c.Pos != c.End) return null;
+        if (collectAnalyticalGraphics != null)
+        {
+            if (analyticalLines is { Count: > 0 } && c.Queue.Count > 1
+                && c.Queue[0].Cls == 2009 && c.QueueLinks[0] == (-1, "m_subNodes")
+                && c.Queue.Skip(1).All(item => item.Cls == 1736)
+                && c.QueueLinks.Skip(1).All(link => link == (0, "m_subNodes")))
+                collectAnalyticalGraphics(analyticalLines);
+            return null;
+        }
         if (collectImportedCad != null)
         {
             AddImportedCadRegionsAndInstances(c);

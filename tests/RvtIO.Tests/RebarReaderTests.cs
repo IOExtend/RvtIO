@@ -205,8 +205,10 @@ public class RebarReaderTests
         }
     }
 
-    [Fact]
-    public void ReadViewCategoryFilter_ReadsTheOwnedCategorySet()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadViewCategoryFilter_ReadsTheOwnedCategorySetAndAnalyticalVisibility(bool excluded)
     {
         const int view = 13, exclusions = 14, other = 15;
         var schema = Schema();
@@ -214,7 +216,7 @@ public class RebarReaderTests
         [
             new(view, "DBView", 0, 1, [Field("m_oaDrawFilters", 14, 0x51)], []),
             new(exclusions, "IckyExcludedCategoriesSetPtrWrapper", 0, 1,
-                [Field("m_categoryIds", 14, 0x50, ElementId)], []),
+                [Field("m_analyticalModelsExcluded", 1, 0), Field("m_categoryIds", 14, 0x50, ElementId)], []),
             new(other, "PartitionVisibilityDrawFilter", 0, 1, [Field("m_categoryIds", 14, 0x50, ElementId)], []),
         ]);
         using var stream = new MemoryStream();
@@ -225,6 +227,7 @@ public class RebarReaderTests
         Pointer(w, exclusions);
         w.Write(1u);
         w.Write(-2008000L);
+        w.Write(excluded);
         w.Write(2u);
         w.Write(-2000011L);
         w.Write(-2000032L);
@@ -233,8 +236,10 @@ public class RebarReaderTests
         byte[] block = stream.ToArray();
         var walk = walker.Run(block, 0, block.Length, view);
         Assert.True(walk.Exact, walk.Error);
-        Assert.Equal(new[] { -2000032, -2000011 }, ViewCategoryFilterReader.Read(walker, walk)!.Order());
-        Assert.Null(ViewCategoryFilterReader.Read(walker, walker.Run(block, 0, block.Length - 1, view)));
+        Assert.Equal(new[] { -2000032, -2000011 }, ViewCategoryFilterReader.Read(walker, walk, out bool? analytical)!.Order());
+        Assert.Equal(excluded, analytical);
+        Assert.Null(ViewCategoryFilterReader.Read(walker, walker.Run(block, 0, block.Length - 1, view), out analytical));
+        Assert.Null(analytical);
     }
 
     [Theory]

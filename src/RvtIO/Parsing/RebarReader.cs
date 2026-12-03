@@ -291,12 +291,16 @@ internal static partial class RebarReader
                     if (Field("ViewDisplayModel.m_surfaces", -1) is >= 1 and <= int.MaxValue and long surfaces
                         && Field("ViewDisplayModel.m_transparency", -1) is >= 0 and <= 100 and long transparency
                         && Field("ViewDisplayModel.m_edges", -1) is >= 0 and <= 1 and long edges)
+                    {
+                        var hiddenCategories = ViewCategoryFilterReader.Read(walker, view, out bool? analyticalModelsExcluded);
                         threeDimensionalDisplay.TryAdd(id, ViewTransparencyReader.Apply(walker, view,
                             new((int)surfaces, edges == 1, Field("ViewDisplayModel.m_bShowSurfacePatterns", 0) == 1,
                                 (int)transparency)
                             {
-                                HiddenCategories = ViewCategoryFilterReader.Read(walker, view),
+                                HiddenCategories = hiddenCategories,
+                                AnalyticalModelsExcluded = analyticalModelsExcluded,
                             }));
+                    }
                 }
                 return;
             }

@@ -13,7 +13,7 @@ public class ImportedCadGraphicsTests
         byte[] bytes = BuildBlock();
         var state = new ParsingState();
         state.ElemClassIdx[40] = 2471; // MasterImportSymbol in the Revit 2022 table.
-        BlockParser.ReadImportedCadSymbol(state, 40, bytes, 0, BitConverter.ToUInt32(bytes, 8));
+        BlockParser.ReadCurveOnlyDisplayGraphics(state, 40, bytes, 0, BitConverter.ToUInt32(bytes, 8));
 
         var items = state.ImportedCadGraphics[40];
         Assert.Collection(items,

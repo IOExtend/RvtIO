@@ -6353,6 +6353,7 @@ internal static partial class ElementBuilder
             .Where(pair => pair.Value is { BlockCount: 1, MaterialId: not null })
             .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.MaterialId!.Value, pair.Value.CategoryId));
         rvtInfo.ImportedCadGraphics = state?.ImportedCadGraphics;
+        rvtInfo.AnalyticalMemberGraphics = state?.AnalyticalMemberGraphics;
         if (state?.ImportedCadGraphics is { Count: > 0 } cadGraphics)
         {
             var fontNames = new Dictionary<int, string>();

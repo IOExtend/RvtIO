@@ -103,7 +103,7 @@ internal static class BlockParser
         }
         else
         {
-            ReadImportedCadSymbol(state, job.Eid, job.Chunk, job.Start, job.Size);
+            ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Chunk, job.Start, job.Size);
             if (planFixtures is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
             if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
@@ -111,7 +111,7 @@ internal static class BlockParser
         }
     }
 
-    internal static void ReadImportedCadSymbol(ParsingState state, uint owner, byte[] bytes, int start, uint size)
+    internal static void ReadCurveOnlyDisplayGraphics(ParsingState state, uint owner, byte[] bytes, int start, uint size)
     {
         string? root = state.NativeRootClassNames.GetValueOrDefault(owner)
             ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(owner));
@@ -120,6 +120,10 @@ internal static class BlockParser
             && !state.ImportedCadGraphics.ContainsKey((int)owner)
             && GRepParserV2.ReadImportedCadGraphics(bytes, start, size) is { } graphics)
             state.ImportedCadGraphics.Add((int)owner, graphics);
+        else if (root is "AnalyticalModelBeam" or "AnalyticalModelColumn" or "AnalyticalModelBrace"
+            && !state.AnalyticalMemberGraphics.ContainsKey((int)owner)
+            && GRepParserV2.ReadAnalyticalMemberGraphics(bytes, start, size) is { } lines)
+            state.AnalyticalMemberGraphics.Add((int)owner, lines);
     }
 
     /// <summary>Decodes <paramref name="count"/> blocks and applies each result on the calling thread in index order.

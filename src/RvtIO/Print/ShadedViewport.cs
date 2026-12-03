@@ -11,6 +11,7 @@ namespace RvtIO.Print;
 internal static class ShadedViewport
 {
     private readonly record struct Point(double X, double Y, double Depth);
+    private readonly record struct AnalyticalStroke(Point From, Point To, double Width, int Color);
     private sealed record Surface(Point[][] Rings, double DepthX, double DepthY, int Rgb, ShadowReceiver Receiver,
         double Transmission, ViewportSurfacePattern? Pattern, ViewportSurfaceEdges? Edges);
     private readonly record struct Pane(Surface Surface, int Order, int FirstRow, int LastRow);
@@ -135,6 +136,9 @@ internal static class ShadedViewport
         }
 
         var surfaces = new List<Surface>();
+        var analytical = new List<AnalyticalStroke>();
+        var analyticalMembers = display is { AnalyticalModelsExcluded: false }
+            ? document.RawData.AnalyticalMemberGraphics : null;
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
         var hiddenCategories = display?.HiddenCategories ?? document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
         bool HiddenByOwner(Element element)
@@ -209,10 +213,17 @@ internal static class ShadedViewport
 
         void AddBarLine(double[] from, double[] to, double width, int color)
         {
+            if (ProjectLine(from, to) is not { } line) return;
+            AddLineSurface(line.From, line.To, width, color);
+            rebarPainted = true;
+        }
+
+        (Point From, Point To)? ProjectLine(double[] from, double[] to)
+        {
             foreach (var (_, outward, offset) in planes)
             {
                 double start = Distance(from, outward, offset), end = Distance(to, outward, offset);
-                if (start < 0 && end < 0) return;
+                if (start < 0 && end < 0) return null;
                 if (start >= 0 && end >= 0) continue;
                 double t = start / (start - end);
                 var intersection = Enumerable.Range(0, 3).Select(i => from[i] + (to[i] - from[i]) * t).ToArray();
@@ -221,9 +232,15 @@ internal static class ShadedViewport
             }
             var a = Project(from);
             var b = Project(to);
+            double length = double.Hypot(b.X - a.X, b.Y - a.Y);
+            return length > 1e-8 && double.IsFinite(length) && double.IsFinite(b.Depth - a.Depth)
+                ? (a, b) : null;
+        }
+
+        void AddLineSurface(Point a, Point b, double width, int color)
+        {
             double dx = b.X - a.X, dy = b.Y - a.Y;
             double length = double.Hypot(dx, dy);
-            if (!(length > 1e-8 && double.IsFinite(length) && double.IsFinite(b.Depth - a.Depth))) return;
             double sx = -dy / length * width / 2, sy = dx / length * width / 2;
             double rise = (b.Depth - a.Depth) / length;
             // The transverse offsets share each endpoint's depth, so the stroke participates in the same depth
@@ -231,7 +248,6 @@ internal static class ShadedViewport
             AddProjectedSurface(new([[new(a.X + sx, a.Y + sy, a.Depth), new(b.X + sx, b.Y + sy, b.Depth),
                 new(b.X - sx, b.Y - sy, b.Depth), new(a.X - sx, a.Y - sy, a.Depth)]],
                 rise * dx / length, rise * dy / length, color, ShadowReceiver.Prelit, 0, null, null));
-            rebarPainted = true;
         }
 
         double terrainBase = box == null ? 0 : box.Origin[2] + box.Offsets[5];
@@ -258,7 +274,9 @@ internal static class ShadedViewport
             : [];
         foreach (var element in document.Elements)
         {
+            var memberLines = analyticalMembers?.GetValueOrDefault(element.Id);
             if (element.Geometry is not { Faces.Count: > 0 } && (display == null || element.RebarBars == null)
+                    && memberLines == null
                 || element.IsDiscovered
                 || element.OwnerViewId is > 0 || element.SerializedUnplacedOwnerId is > 0 || element.NativeIsSymbol == true
                 || element.RootClassIs("FamilySymbol")
@@ -266,6 +284,19 @@ internal static class ShadedViewport
                 || hiddenCategories?.Contains(category) == true
                 || element.CategoryId is (int)BuiltInCategory.OST_Constraints or (int)BuiltInCategory.OST_CLines
                     or (int)BuiltInCategory.OST_Cameras or (int)BuiltInCategory.OST_LightingFixtureSource) continue;
+            if (memberLines != null)
+            {
+                // Analytical graphics have their own visibility. Their physical owners can be hidden.
+                foreach (var stroke in memberLines)
+                    if (document.RawData.GraphicsStylePens?.GetValueOrDefault(stroke.StyleId) is
+                        { GStyleType: 1, LinePatternId: -3000010, Color: >= 0 and <= 0xffffff } style
+                        && hiddenCategories?.Contains(style.CategoryId) != true
+                        && document.RawData.PenWidthTable is { } widths
+                        && PenWidths.TryPenWidth(widths, style.PenNumber, scale, out double strokeWidth)
+                        && ProjectLine(stroke.Start, stroke.End) is { } line)
+                        analytical.Add(new(line.From, line.To, strokeWidth, style.Color));
+                continue;
+            }
             // Analytical boundary-condition families describe glyphs in their own coordinates.
             if (display != null && (HiddenByOwner(element)
                 || category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0)) continue;
@@ -363,6 +394,21 @@ internal static class ShadedViewport
                 }
             }
         }
+        double clipLeft = camera.Active ? Math.Max(0, anchorX + camera.X0 * factor) : 0;
+        double clipRight = camera.Active ? Math.Min(page.Size.WidthMillimetres, anchorX + camera.X1 * factor) : page.Size.WidthMillimetres;
+        double clipBottom = camera.Active ? Math.Max(0, anchorY + camera.Y0 * factor) : 0;
+        double clipTop = camera.Active ? Math.Min(page.Size.HeightMillimetres, anchorY + camera.Y1 * factor) : page.Size.HeightMillimetres;
+        if (analytical.Count > 0)
+        {
+            if (surfaces.Count == 0 && shadows == null && annotation == null)
+            {
+                var frame = DrawAnalyticalStrokes(page, analytical, clipLeft, clipBottom, clipRight, clipTop);
+                if (frame.HasValue) DrawSavedNotes();
+                return frame;
+            }
+            foreach (var stroke in analytical)
+                AddLineSurface(stroke.From, stroke.To, stroke.Width, stroke.Color);
+        }
         ViewportSurfaceEdges? SourceEdges(IReadOnlyList<List<double[]>> loops, int category)
         {
             var lines = new List<((double X, double Y) Start, (double X, double Y) End)>();
@@ -397,14 +443,14 @@ internal static class ShadedViewport
             bottom = Math.Min(bottom, annotation.Y - span);
             top = Math.Max(top, annotation.Y + span);
         }
-        left = Math.Max(left, camera.Active ? Math.Max(0, anchorX + camera.X0 * factor) : 0);
-        right = Math.Min(right, camera.Active ? Math.Min(page.Size.WidthMillimetres, anchorX + camera.X1 * factor) : page.Size.WidthMillimetres);
-        bottom = Math.Max(bottom, camera.Active ? Math.Max(0, anchorY + camera.Y0 * factor) : 0);
-        top = Math.Min(top, camera.Active ? Math.Min(page.Size.HeightMillimetres, anchorY + camera.Y1 * factor) : page.Size.HeightMillimetres);
+        left = Math.Max(left, clipLeft);
+        right = Math.Min(right, clipRight);
+        bottom = Math.Max(bottom, clipBottom);
+        top = Math.Min(top, clipTop);
         double width = right - left, height = top - bottom;
         if (!(width > 0 && height > 0)) return null;
 
-        double pixelsPerMillimetre = (rebarPainted ? 288 : 144) / 25.4;
+        double pixelsPerMillimetre = (rebarPainted || analytical.Count > 0 ? 288 : 144) / 25.4;
         int columns = (int)Math.Clamp(Math.Ceiling(width * pixelsPerMillimetre), 1, 2048);
         int rows = (int)Math.Clamp(Math.Ceiling(height * pixelsPerMillimetre), 1, 2048);
         var depth = new double[columns * rows];
@@ -468,13 +514,18 @@ internal static class ShadedViewport
             annotation.DrawLabels(page);
             page.EndClip();
         }
-        if (display != null && !camera.Active)
-            PlanPrinter.DrawSpatialNotes(page, document, view, camera.Right, camera.Up, point =>
-            {
-                var p = Project(point);
-                return (p.X, p.Y);
-            });
+        DrawSavedNotes();
         return (left, bottom, width, height);
+
+        void DrawSavedNotes()
+        {
+            if (display != null && !camera.Active)
+                PlanPrinter.DrawSpatialNotes(page, document, view, camera.Right, camera.Up, point =>
+                {
+                    var p = Project(point);
+                    return (p.X, p.Y);
+                });
+        }
 
         void CompositePanes()
         {
@@ -542,6 +593,32 @@ internal static class ShadedViewport
                 }
             }
         }
+    }
+
+    private static (double X, double Y, double Width, double Height)? DrawAnalyticalStrokes(PdfPage page,
+        IReadOnlyList<AnalyticalStroke> strokes, double x0, double y0, double x1, double y1)
+    {
+        if (x1 <= x0 || y1 <= y0) return null;
+        double left = double.PositiveInfinity, bottom = double.PositiveInfinity;
+        double right = double.NegativeInfinity, top = double.NegativeInfinity;
+        foreach (var (from, to, width, color) in strokes)
+        {
+            if (!ElevationPrinter.ClipSegment(from.X, from.Y, to.X, to.Y, x0, y0, x1, y1,
+                out double ax, out double ay, out double bx, out double by)) continue;
+            if (double.IsPositiveInfinity(left)) page.BeginClip(x0, y0, x1 - x0, y1 - y0);
+            double half = width / 2;
+            left = Math.Min(left, Math.Min(ax, bx) - half);
+            right = Math.Max(right, Math.Max(ax, bx) + half);
+            bottom = Math.Min(bottom, Math.Min(ay, by) - half);
+            top = Math.Max(top, Math.Max(ay, by) + half);
+            page.DrawLine(ax, ay, bx, by, width,
+                new PdfColor((color & 255) / 255d, ((color >> 8) & 255) / 255d, (color >> 16) / 255d));
+        }
+        if (double.IsPositiveInfinity(left)) return null;
+        page.EndClip();
+        left = Math.Max(left, x0);
+        bottom = Math.Max(bottom, y0);
+        return (left, bottom, Math.Min(right, x1) - left, Math.Min(top, y1) - bottom);
     }
 
     private static InstanceTransform? VerifiedRpcPlacement(InstanceTransform? candidate, Element type, double[] worldBounds)

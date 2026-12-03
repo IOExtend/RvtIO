@@ -41,6 +41,7 @@ internal sealed record ViewModelBounds(double[] Origin, double[][] Axes, double[
 internal sealed record ViewModelDisplay(int Surfaces, bool ShowEdges, bool ShowSurfacePatterns, int Transparency)
 {
     internal HashSet<int>? HiddenCategories { get; init; }
+    internal bool? AnalyticalModelsExcluded { get; init; }
     internal IReadOnlyDictionary<int, (int PatternId, int Color)>? CategoryProjectionFills { get; init; }
     internal IReadOnlyDictionary<int, int>? ElementTransparency { get; init; }
     internal IReadOnlyDictionary<int, int>? CategoryTransparency { get; init; }
