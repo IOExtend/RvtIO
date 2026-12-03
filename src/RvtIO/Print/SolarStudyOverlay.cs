@@ -242,12 +242,15 @@ internal sealed class SolarStudyOverlay
                     if (r <= 1.09 && (modelDepth == null || compassDepth <= modelDepth[pixel / 3] + 1e-5))
                     {
                         double degrees = Math.Atan2(-east, north) / Radians;
-                        double sector = (degrees + 360) % 30;
+                        // Native sun-path exports start the first dark sector at azimuth 359 degrees.
+                        double sector = (degrees + 361) % 30;
                         double tick = Math.Abs(sector - Math.Round(sector / 5) * 5);
                         bool major = Math.Abs(sector - Math.Round(sector / 15) * 15) * Radians * r < pen;
                         if (r >= 1 && r <= CompassOutside)
-                            Blend(pixel, sector < 15 ? 138 : 250, sector < 15 ? 138 : 250,
-                                sector < 15 ? 138 : 250, sector < 15 ? 1 : 0.45);
+                        {
+                            int gray = sector < 15 ? 127 : 255;
+                            Blend(pixel, gray, gray, gray, sector < 15 ? 1 : 0.5);
+                        }
                         bool circle = Math.Abs(r - 1) < pen || Math.Abs(r - CompassOutside) < pen;
                         bool onTick = (major && r >= 0.97 && r <= 1.08)
                             || (sector >= 15 && r >= 1 && r <= CompassOutside && tick * Radians * r < pen);

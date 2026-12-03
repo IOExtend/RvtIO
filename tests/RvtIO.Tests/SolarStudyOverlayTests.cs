@@ -174,10 +174,21 @@ public class SolarStudyOverlayTests
         overlay.Paint(openBackground, 1, 1, -0.05, ringY + 0.05, 0.1, 0.1, [double.PositiveInfinity]);
 
         Assert.Equal(new byte[] { 24, 48, 72 }, fartherRing);
-        Assert.Equal(nearerRing[0], nearerRing[1]);
-        Assert.Equal(nearerRing[1], nearerRing[2]);
-        Assert.Equal(openBackground[0], openBackground[1]);
-        Assert.Equal(openBackground[1], openBackground[2]);
+        Assert.Equal(new byte[] { 127, 127, 127 }, nearerRing);
+        Assert.Equal(new byte[] { 127, 127, 127 }, openBackground);
+
+        // Sample on either side of the former sector boundaries, away from the tick strokes.
+        Assert.Equal(new byte[] { 127, 127, 127 }, SampleSector(-0.5));
+        Assert.Equal(new byte[] { 160, 192, 224 }, SampleSector(14.5));
+
+        byte[] SampleSector(double azimuth)
+        {
+            double angle = azimuth * Math.PI / 180;
+            double ringX = -overlay.Radius * 1.025 * Math.Sin(angle);
+            byte[] pixel = [64, 128, 192];
+            overlay.Paint(pixel, 1, 1, ringX - 0.025, ringY * Math.Cos(angle) + 0.025, 0.05, 0.05);
+            return pixel;
+        }
     }
 
     private static uint Packed(int year, int month, int day, int hour, int minute) =>

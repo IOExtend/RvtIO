@@ -327,8 +327,9 @@ unassigned mesh material uses a neutral gray shaded by the active sun and the vi
 In the supported shaded lighting mode with zero configured ambient light, the cut faces use a diffuse tint based
 on the active sun direction, the saved sunlight setting and each face's normal. The hatch keeps its material colour.
 For a multi-day study with fixed hours, the saved study settings supply the compass size, ground level, dates,
-time range and active frame. The compass follows true north from the active project location. The latitude,
-longitude and time zone drive the solar band and dates. Hourly studies show the active sun and its time,
+time range and active frame. The compass follows true north from the active project location. Its ring alternates
+opaque gray and half-transparent white in 15-degree sectors, with the first gray sector beginning at azimuth 359 degrees.
+The latitude, longitude and time zone drive the solar band and dates. Hourly studies show the active sun and its time,
 and shade the exposed side of the solar band that faces away from the active sun.
 The start and end dates mark the daily guides. The saved clock times and the geometric horizon form the
 time boundaries of the study area. The active date supplies its geometric sunrise and sunset labels.

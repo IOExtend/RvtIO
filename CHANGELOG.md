@@ -190,6 +190,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Preserve visible wall ends below cut slabs and curtain panes in patterned overview elevations.
 - Clip horizontal edges of oblique walls at curtain panes in patterned overview elevations.
 - Draw the saved terrain contours and section-box outlines in solar studies.
+- Match the angular alignment, shade and transparency of the solar study compass sectors to Revit.
 - Draw visible countertop and cabinet profiles from closed casework solids within opaque plan ranges.
 - Draw the cut outlines of hollow generic models in opaque plans and preserve their openings in the cut fill.
 - Draw exposed horizontal face outlines through those openings below the plan cut.
