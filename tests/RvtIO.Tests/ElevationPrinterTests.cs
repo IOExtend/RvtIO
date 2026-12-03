@@ -844,6 +844,63 @@ public class ElevationPrinterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Collect_UsesTheRoofInteriorCategoryForAVisibleShallowRidge(bool hidden)
+    {
+        var projected = CollectShallowRoofRidge(valley: false, hidden);
+        if (hidden)
+        {
+            Assert.Empty(projected);
+            return;
+        }
+        var edge = Assert.Single(projected);
+        Assert.False(edge.IsCut);
+        Assert.Equal(3 * FeetToMillimetres, edge.Y1, 6);
+        Assert.Equal(edge.Y1, edge.Y2, 6);
+        Assert.Equal(FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
+        Assert.Equal(4 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
+    }
+
+    [Fact]
+    public void Collect_DoesNotPrintAValleyAsAnUpperRoofRidge()
+    {
+        Assert.Empty(CollectShallowRoofRidge(valley: true, hidden: false));
+    }
+
+    private static List<ElevationPrinter.CollectedEdge> CollectShallowRoofRidge(bool valley, bool hidden)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        (double X, double Z)[] profile = [(7, valley ? 2.8 : 3), (8, 2.9), (8, 1), (6, 1), (6, 2.9)];
+        var faces = profile.Zip(profile.Skip(1).Append(profile[0]), (a, b) =>
+        {
+            double dx = b.X - a.X, dz = b.Z - a.Z;
+            double length = Math.Sqrt(dx * dx + dz * dz);
+            return new GeoFace
+            {
+                Normal = [-dz / length, 0, dx / length], PlaneSurface = true,
+                OuterVertices = [[a.X, 0, a.Z], [a.X, 4, a.Z], [b.X, 4, b.Z], [b.X, 0, b.Z]],
+            };
+        }).ToList();
+        faces.Add(new() { PlaneSurface = true, Normal = [0, -1, 0], OuterVertices = profile.Select(p => new double[] { p.X, 0, p.Z }).ToList() });
+        faces.Add(new() { PlaneSurface = true, Normal = [0, 1, 0], OuterVertices = profile.Select(p => new double[] { p.X, 4, p.Z }).ToList() });
+        var roof = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_Roofs,
+            Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] },
+        };
+        var wall = QuadWall(902, [[9, 0, 0], [9, 1, 0], [9, 1, 4], [9, 0, 4]], [1, 0, 0]);
+        const int ridge = (int)BuiltInCategory.OST_RoofsInteriorEdges;
+        var document = Document(view, roof, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [ridge] };
+
+        return ElevationPrinter.Collect(document, "section", planeView: view)!.Edges
+            .Where(edge => edge.CategoryId == ridge).ToList();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Collect_KeepsTheFarCutThroughADetailWindow(bool line)
     {
         var view = FarClippedView(4, line);

@@ -916,6 +916,10 @@ public static partial class ElevationPrinter
                 }
             }
             bool isRoof = element.CategoryId == (int)BuiltInCategory.OST_Roofs;
+            var roofSlopes = isRoof && overviewSection && opaqueSection
+                && hiddenCategories?.Contains((int)BuiltInCategory.OST_RoofsInteriorEdges) != true
+                && geometry is { BrepSolids: [{ IsClosed: true } roofSolid], UntriangulatedFaces: 0 }
+                && roofSolid.FaceIndices.Count == geometry.Faces.Count ? new List<RoofSlope>() : null;
             bool fineFixture = fineSection && categoryId == (int)BuiltInCategory.OST_LightingFixtures
                 && !element.IsDiscovered;
             bool groupedEquipment = planeOrigin.Length == 3
@@ -1463,7 +1467,10 @@ public static partial class ElevationPrinter
                         && Math.Abs(Project(corners[(i + corners.Count - 1) % corners.Count], D, 1) - farRoofDepth) <= 1e-6)
                         .ToArray();
                 }
-                if (outline || farRoofOutline?.Contains(true) == true)
+                double slopeFacing = roofSlopes == null ? 0 : Project(face.Normal, D, 1);
+                bool ridgeSlope = !outline && face.PlaneSurface && face.Normal[2] > 1e-9 && Math.Abs(slopeFacing) > 1e-9;
+                bool inkFace = outline || farRoofOutline?.Contains(true) == true;
+                if (inkFace || ridgeSlope)
                 {
                     if (roofInsert) roofInsertFaces.Add(faces.Count - 1);
                     if (sectionTerrainCrop.HasValue && categoryId == (int)BuiltInCategory.OST_Walls
@@ -1481,7 +1488,7 @@ public static partial class ElevationPrinter
                     double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
                     if (length > 1e-12) { nx /= length; ny /= length; nz /= length; }
                     var corner = corners[0];
-                    edgeFaces.Add(new ProjectionFace(points, corners, depth,
+                    var projectedFace = new ProjectionFace(points, corners, depth,
                         (long)Math.Round(nx * 1000), (long)Math.Round(ny * 1000), (long)Math.Round(nz * 1000),
                         (long)Math.Round((nx * corner[0] + ny * corner[1] + nz * corner[2]) * 2.0),
                         faces.Count - 1, element.CategoryId ?? 0, farRoofOutline ?? incomingEdges)
@@ -1489,7 +1496,9 @@ public static partial class ElevationPrinter
                         Surface = !face.PlaneSurface && meshMarker != 0
                             && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
                             ? surface : null,
-                    });
+                    };
+                    if (inkFace) edgeFaces.Add(projectedFace);
+                    if (ridgeSlope) roofSlopes!.Add(new(projectedFace with { IncomingEdges = incomingEdges }, slopeFacing));
                     if (railBoundary != null)
                     {
                         for (int i = 0; i < railBoundary.Count; i++)
@@ -1603,6 +1612,8 @@ public static partial class ElevationPrinter
             }
             if (roofLayers is { Count: > 1 })
                 OrderRoofLayerPaint(roofLayers);
+            if (roofSlopes is { Count: > 1 })
+                edgeFaces.AddRange(OutlineRoofRidges(roofSlopes, D, viewPlaneDepth, farClipDepth));
             if (overviewSection && opaqueSection && categoryId == (int)BuiltInCategory.OST_Cornices)
                 sweepProfiles.AddRange(WallSweepProfiles(element, geometry, H, V, D, viewPlaneDepth, farClipDepth));
         }
@@ -3140,7 +3151,7 @@ public static partial class ElevationPrinter
                 // faces contribute no outline. Interior spans still go behind the slope.
                 if (keepRoofSlopeBoundaries && clipsToStretches && !edge.IsCut
                     && source.ElementId > 0 && elementId == source.ElementId
-                    && edge.CategoryId == (int)BuiltInCategory.OST_Roofs
+                    && edge.CategoryId is (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_RoofsInteriorEdges
                     && !faces[f].Outline && cover.DepthPlane != null
                     && DistToPolygon(x, y, faces[f].Points) <= 1e-5)
                     return false;
@@ -5207,6 +5218,16 @@ public static partial class ElevationPrinter
             // A cut edge inks with its own category's cut pen (falling back to the Walls cut pen when the
             // category decodes none); anything else inks with the projection pen.
             double width = edge.IsCut ? CutPen(edge) : projLine;
+            if (edge.CategoryId == (int)BuiltInCategory.OST_RoofsInteriorEdges && document != null
+                && PenWidths.TryGetStyle(document, edge.CategoryId, false, out int ridgePen, out int ridgeColor)
+                && document.RawData.PenWidthTable is { } ridgePens
+                && PenWidths.TryPenWidth(ridgePens, ridgePen, penScale, out double ridgeWidth))
+            {
+                var color = new PdfColor((ridgeColor & 255) / 255d, ((ridgeColor >> 8) & 255) / 255d,
+                    ((ridgeColor >> 16) & 255) / 255d);
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), ridgeWidth, color);
+                continue;
+            }
             if (edge.ViewLineStyleId > 0)
             {
                 if (document == null || document.RawData.GraphicsStylePens?.TryGetValue(edge.ViewLineStyleId, out var style) != true

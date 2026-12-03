@@ -612,6 +612,8 @@ intersection of their offset planes. The verified roof section supplies the whit
 of each layer's drafting cut pattern. A saved Fine view with an aligned model crop also enables these
 roof layers at smaller print scales. In a whole opaque building section, a projected roof edge remains
 visible on the exact boundary of a nearer slope of the same roof when that slope supplies no outline.
+Two shallow opposing slopes of a closed roof solid can also print their shared visible ridge with
+the saved Roofs Interior Edges projection pen. The subcategory's visibility applies to that ridge.
 The interior of the slope still hides edges behind it. The visible far silhouette of a front-facing
 roof slope can print in an opaque building section with an open far cut, using its intersection
 with the far plane and the same foreground occlusion as other projected lines. Straight wall sweeps
