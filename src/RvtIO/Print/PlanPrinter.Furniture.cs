@@ -38,6 +38,33 @@ public static partial class PlanPrinter
         return LevelOf(element) == levelId;
     }
 
+    internal sealed record FramingProfile(List<(double X, double Y)> Ring, int PenNumber, PdfColor Color);
+
+    private static FramingProfile? ProjectFramingTop(RvtDocument document, GeometryData geometry)
+    {
+        if (geometry is { UnresolvedSymbol: true } or { PlacedSymbolBox: true } or { PlacedSymbolClipped: true }
+            || document.RawData.GraphicsStylePens is not { } pens)
+            return null;
+
+        FramingProfile? profile = null;
+        foreach (var face in geometry.Faces)
+        {
+            if (face is not { ExcludedFromTopPlan: false, PlaneSurface: true, Normal: [_, _, > 0.999999],
+                    OuterVertices: { Count: >= 3 } outer, InnerLoops: not { Count: > 0 }, InnerVertices: not { Count: > 0 } }
+                || !pens.TryGetValue(face.GeometryStyle, out var style)
+                || style is not { OwnerId: -1, GStyleType: 1, PenNumber: > 0, LinePatternId: -3000010 }
+                || outer.Any(point => point.Length < 3 || Math.Abs(point[2] - outer[0][2]) > 1e-8)
+                || !HorizontalMaskCoversBody(outer, geometry))
+                continue;
+            if (profile != null) return null;
+            var ring = outer.Select(InPlan).ToList();
+            if (SignedArea(ring) < 0) ring.Reverse();
+            profile = new(ring, style.PenNumber, new((style.Color & 255) / 255d,
+                ((style.Color >> 8) & 255) / 255d, ((style.Color >> 16) & 255) / 255d));
+        }
+        return profile;
+    }
+
     private static bool FixtureProjectionCoversBody(PlanFixtureProjection projection, GeometryData geometry)
         => projection.Masks is [{ Count: >= 3 } mask] && HorizontalMaskCoversBody(mask, geometry);
 

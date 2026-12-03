@@ -279,6 +279,73 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, 3, 4, true)]
+    [InlineData(false, false, 3, 4, false)]
+    [InlineData(true, true, 3, 4, false)]
+    [InlineData(true, false, 2, 4, false)]
+    [InlineData(true, false, 3, 1.5, false)]
+    public void DrawContent_FineFramingProjectsTheCoveringTopFaceWithItsSavedPen(
+        bool styleKnown, bool overhang, int detail, double cut, bool expected)
+    {
+        const int level = 10, view = 30, style = 70;
+        var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        double x0 = overhang ? -1 : 0;
+        var beam = new Element
+        {
+            Id = 40, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            BoundingBox = [x0, 0, 1, 8, 1, 2],
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new()
+                    {
+                        PlaneSurface = true, Normal = [0, 0, 1], GeometryStyle = style,
+                        OuterVertices = [[0, 0, 2], [8, 0, 2], [8, 1, 2], [0, 1, 2]],
+                    },
+                    new()
+                    {
+                        PlaneSurface = true, Normal = [0, 0, -1],
+                        OuterVertices = [[x0, 0, 1], [x0, 1, 1], [8, 1, 1], [8, 0, 1]],
+                    },
+                ],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Upper", 0), plan, beam },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([cut, 8, 0], [level, level, level]) },
+            OpaquePlanViews = new HashSet<int> { view },
+            GraphicsStylePens = styleKnown ? new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [style] = (71, -1, 1, 2, 0, -3000010),
+            } : null,
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.25 / 304.8] }, []),
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
+        Assert.Equal(!expected, content.FurnitureLines is { Count: > 0 });
+        if (!expected)
+        {
+            Assert.Null(content.FramingProfiles);
+            return;
+        }
+
+        var profile = Assert.Single(content.FramingProfiles!);
+        Assert.Equal(2, profile.PenNumber);
+        Assert.Equal(4, profile.Ring.Count);
+        Assert.Equal(8 * 304.8, profile.Ring.Max(point => point.X), 6);
+        Assert.Equal(Assert.Single(content.FurnitureFillRings!), profile.Ring);
+        var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
+        Assert.Equal(profile.Ring.Select(point => (point.Y, -point.X)), Assert.Single(rotated.FramingProfiles!).Ring);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
+            clipRect: (-1000, -1000, 10000, 10000), planViewId: view);
+        Assert.Contains("0.7087 w", page.Content);
+    }
+
+    [Theory]
     [InlineData(3.0, 0.0, false, true)]
     [InlineData(4.0, 0.0, false, false)]
     [InlineData(3.0, 3.5, false, false)]

@@ -1880,6 +1880,11 @@ residual is not missing geometry in most places:
   saved shapes raises recall from 77.7 to 80.2 at ink 140, with precision 98.7 in both prints. The other 32
   pages of the five sample models have identical drawing streams, excluding the print timestamp.
 
+- A Fine hidden-line plan projects a framing member below the cut with its saved top polygon when
+  the polygon covers the visible body and names a solid projection style. It uses that style’s color
+  and pen width at the view scale. This restores the Joist Girder pen on the narrow wing of S101 and
+  avoids the small segments from rasterizing the outline on a model-space grid.
+
 - On S202 and S203 the saved 3D views have inactive crop and section boxes. They isolate a wall and the central
   pile group using view visibility. Projecting the saved cameras and rendering the visible geometry places
   the wall, pile cap and nine piles in their native sheet locations. At ink 140 the full sheets change from

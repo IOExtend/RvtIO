@@ -98,6 +98,7 @@ public static partial class PlanPrinter
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
+        internal List<FramingProfile>? FramingProfiles { get; init; }
     }
 
     /// <summary>The same plan seen in a rotated view: every point is projected on the view's own axes, so a site
@@ -167,6 +168,9 @@ public static partial class PlanPrinter
         }
         foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
         foreach (var column in columns) Grow(column.Item1, column.Item2);
+        var framingProfiles = content.FramingProfiles?.Select(profile => profile with { Ring = MapPolygon(profile.Ring) }).ToList();
+        foreach (var profile in framingProfiles ?? [])
+            foreach (var point in profile.Ring) Grow(point.X, point.Y);
         var projectedFloorOutlines = content.ProjectedFloorOutlines?.Select(MapPolygon).ToList();
         var rebarPaths = content.RebarPaths?.Select(path => path with { Points = MapPolygon(path.Points) }).ToList();
         var foundations = content.Foundations?.Select(foundation =>
@@ -205,6 +209,7 @@ public static partial class PlanPrinter
             roomPatterns, stairLines, railLines, furnitureLines, content.RoomColors,
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
+            FramingProfiles = framingProfiles,
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
             Foundations = foundations,
@@ -864,6 +869,7 @@ public static partial class PlanPrinter
         var furniture = new List<List<(double X, double Y)>>();
         var furnitureKeys = new HashSet<string>(StringComparer.Ordinal);
         bool framingDrawn = false;
+        List<FramingProfile>? framingProfiles = null;
         var furnitureLines = new List<(double X1, double Y1, double X2, double Y2)>();
         var furnitureFill = new List<List<(double X, double Y)>>();
         List<(double X1, double Y1, double X2, double Y2, int StyleId)>? fixtureLines = null;
@@ -977,6 +983,18 @@ public static partial class PlanPrinter
                     }
                     continue;
                 }
+                bool framingMember = element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming;
+                if (framingMember && opaqueFurniture && planDetail == 3 && planRange is { } framingRange
+                    && element.BoundingBox is { Length: 6 } framingBounds
+                    && framingBounds[2] >= framingRange.Bottom && framingBounds[5] <= framingRange.Cut
+                    && ProjectFramingTop(document, geometry) is { } framing)
+                {
+                    (framingProfiles ??= []).Add(framing);
+                    foreach (var point in framing.Ring) Grow(point.X, point.Y);
+                    furnitureFill.Add(framing.Ring);
+                    framingDrawn = true;
+                    continue;
+                }
                 var faces = opaqueFurniture && element.CategoryId == (int)BuiltInCategory.OST_Furniture
                     ? FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan)) : null;
                 // A direction filter can replace the entire model with a symbol. Until that
@@ -986,7 +1004,6 @@ public static partial class PlanPrinter
                     && element.BoundingBox is { Length: 6 } fixtureBounds
                     && fixtureBounds[2] >= fixtureRange.Bottom && fixtureBounds[5] <= fixtureRange.Cut
                     && element.CategoryId is ((int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_GenericModel);
-                bool framingMember = element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming;
                 // A long diagonal member spans more than the 5 mm grid covers (about 10 m2): its cell grows with it.
                 double cell = framingMember
                     ? Math.Max(5.0, Math.Sqrt((faces.Max(f => f.MaxX) - faces.Min(f => f.MinX))
@@ -1116,6 +1133,7 @@ public static partial class PlanPrinter
             LegacyStairLabels = legacyStairLabels,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
+            FramingProfiles = framingProfiles,
             DetailCircles = detailCircles,
             ProjectedWallTops = viewId is int wallView && planRange is { } wallRange
                 && document.RawData.UnshadedHiddenLineViews?.Contains(wallView) == true
@@ -1578,6 +1596,14 @@ public static partial class PlanPrinter
             }
             else
                 canvas.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine);
+        }
+        foreach (var framing in content.FramingProfiles ?? [])
+        {
+            double pen = furnitureLine;
+            if (document?.RawData.PenWidthTable is { } table
+                && PenWidths.TryPenWidth(table, framing.PenNumber, scaleDenominator, out double savedWidth))
+                pen = savedWidth;
+            DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, framing.Color, clipRect);
         }
         if (content.GenericModelLines is { Count: > 0 } genericModelLines)
         {
