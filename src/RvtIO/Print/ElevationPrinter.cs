@@ -309,6 +309,7 @@ public static partial class ElevationPrinter
         var stairMasks = new Dictionary<int, List<(double X, double Y)>>();
         var railingMaskDepths = new Dictionary<int, double>();
         var topRailEdges = new List<CollectedEdge>();
+        var sweepProfiles = new List<CollectedEdge>();
         var elevationTubeEdges = new List<CollectedEdge>();
         var viewLines = new List<CollectedEdge>();
         // The chords where the cut plane slices through a face, in page coordinates: the cut profile of
@@ -1578,6 +1579,8 @@ public static partial class ElevationPrinter
             }
             if (roofLayers is { Count: > 1 })
                 OrderRoofLayerPaint(roofLayers);
+            if (overviewSection && opaqueSection && categoryId == (int)BuiltInCategory.OST_Cornices)
+                sweepProfiles.AddRange(WallSweepProfiles(element, geometry, H, V, D, viewPlaneDepth, farClipDepth));
         }
         if (sectionBillboards.Count > 0)
             foreach (var (x, y) in sectionBillboards.SelectMany(ring => ring))
@@ -1923,6 +1926,13 @@ public static partial class ElevationPrinter
             var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
             var visible = OccludeEdges(faces, faceOccluders, topRailEdges, keepWindowJambs: false);
             foreach (var edge in visible)
+                if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
+        }
+        if (sweepProfiles.Count > 0)
+        {
+            // Their separate native lines can lie closer together than the projection pen.
+            var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
+            foreach (var edge in OccludeEdges(faces, faceOccluders, sweepProfiles, keepWindowJambs: false))
                 if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
         }
         if (railingMaskDepths.Count > 0)
@@ -2936,6 +2946,7 @@ public static partial class ElevationPrinter
             var edge = edges[number - 1];
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
+            bool sweepProfile = edge.CategoryId == (int)BuiltInCategory.OST_Cornices && edge.SilhouetteOwnerId.HasValue;
             bool isInsert = edge.CategoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
             bool roofInsert = roofInsertFaces?.Contains(edge.FaceA) == true;
             bool stairBody = IsStairBodyCategory(edge.CategoryId);
@@ -3023,7 +3034,7 @@ public static partial class ElevationPrinter
                 var polygon = faces[f].Points;
                 var cover = faceOccluders[f];
                 bool rail = MasksAsRailing(f);
-                if (cover.Transparent)
+                if (cover.Transparent && !(sweepProfile && cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels))
                 {
                     // A see-through face cuts no stretch out of an edge: it hides one whole or leaves it whole.
                     // shortcut: it still counts at its nearest corner, so one pane over the middle of a long edge takes
@@ -3105,7 +3116,8 @@ public static partial class ElevationPrinter
                     && IsElectricalViewBackground(categoryId)) return false;
                 var plane = cover.Plane;
                 // The projected union already resolves overlaps within this mesh.
-                if (edge.SilhouetteOwnerId == elementId) return false;
+                if (edge.SilhouetteOwnerId == elementId
+                    && (!sweepProfile || DistToPolygon(x, y, faces[f].Points) <= 1e-5)) return false;
                 if (stairDepth is double near && cover.MinDepth < near - 1 && stairMaskFaces?.ContainsKey(f) == true)
                     return false; // This face clips the span after midpoint occlusion.
                 if (plane != null && (roofInsert && elementId == source.ElementId

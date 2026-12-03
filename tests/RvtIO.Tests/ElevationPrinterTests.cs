@@ -3023,6 +3023,56 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WallSweepTangentsUseTheMiterPlanesOfTheSavedCylinder(bool planarEnd)
+    {
+        var face = new BrFace
+        {
+            SurfaceKind = SurfaceKind.Cylinder,
+            Cylinder = new CylinderSurface
+            {
+                Origin = [0, 0, 0], Axis = [0, 1, 0], Ref = [1, 0, 0],
+                Radius = 2, UScale = 2, AngleLo = Math.PI, AngleHi = Math.Tau,
+                HeightLo = 5, HeightHi = 18, Outer = true,
+            },
+            Loops = [new() { Coedges =
+            [
+                End([[-2, 5, 0], [0, 7, 2], [1, planarEnd ? 6 : 7, 1], [2, 5, 0]]),
+                new() { Curve = new() { Kind = CurveKind.Line, Lo = 0, Hi = 1 } },
+                End([[2, 18, 0], [0, 16, 2], [-2, 18, 0]]),
+                new() { Curve = new() { Kind = CurveKind.Line, Lo = 0, Hi = 1 } },
+            ] }],
+        };
+
+        var tangents = ElevationPrinter.TrimmedSweepTangents(face, new Pt3(1, 0, 0));
+        if (!planarEnd)
+        {
+            Assert.Empty(tangents);
+            return;
+        }
+
+        var (from, to) = Assert.Single(tangents);
+        Assert.Equal(0, from.X, 8);
+        Assert.Equal(7, from.Y, 8);
+        Assert.Equal(2, from.Z, 8);
+        Assert.Equal(0, to.X, 8);
+        Assert.Equal(16, to.Y, 8);
+        Assert.Equal(2, to.Z, 8);
+
+        static MeshCoedge End(double[][] control) => new()
+        {
+            UvStart = [Math.PI, 0], UvEnd = [Math.Tau, 0],
+            Curve = new()
+            {
+                Kind = CurveKind.Nurbs, Lo = 0, Hi = 1,
+                Nurbs = new() { Degree = 2, Knots = control.Length == 4 ? [0, 0, 0, 0.5, 1, 1, 1] : [0, 0, 0, 1, 1, 1],
+                    ControlPoints = control },
+            },
+        };
+    }
+
+    [Theory]
     [InlineData(true, 1, 50, 3, 4)]
     [InlineData(true, -1, 50, 3, 0)]
     [InlineData(false, 1, 50, 3, 0)]
