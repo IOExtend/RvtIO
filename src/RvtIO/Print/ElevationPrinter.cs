@@ -1500,6 +1500,7 @@ public static partial class ElevationPrinter
                 if (faceOpenings != null && solidInk.HasValue)
                     paintOpenings.TryAdd(points, faceOpenings);
                 PlanarOcclusion? occludingPlane = null;
+                bool isWindowFrame = hasWindowFrame && IsWindowFrameFace(face);
                 bool verifiedDetailPlane = paintDetailCuts
                     && (IsStairBodyCategory(categoryId)
                         || categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors))
@@ -1507,7 +1508,7 @@ public static partial class ElevationPrinter
                         - Project(corners[0], face.Normal, 1)) < 1e-6);
                 bool exactStairProjectionDepth = overviewSection && face.PlaneSurface
                     && (IsStairBodyCategory(categoryId) || categoryId == (int)BuiltInCategory.OST_Walls);
-                if (isRoof || verifiedDetailPlane || exactStairProjectionDepth
+                if (isRoof || verifiedDetailPlane || exactStairProjectionDepth || isWindowFrame
                     || face.PlaneSurface && (preciseGroupDepth || hasPaintOpenings || faceOpenings != null || roofInsert))
                 {
                     var normal = face.Normal;
@@ -1515,11 +1516,15 @@ public static partial class ElevationPrinter
                     if (Math.Abs(nd) > 1e-10)
                     {
                         var corner = corners[0];
+                        var windowFrameOpenings = isWindowFrame
+                            ? face.InnerVertices!.Where(hole => hole.Count >= 3)
+                                .Select(hole => hole.Select(p => (Project(p, H), Project(p, V))).ToList()).ToList()
+                            : null;
                         occludingPlane = new PlanarOcclusion(
                             -(normal[0] * H[0] + normal[1] * H[1] + normal[2] * H[2]) / nd,
                             -(normal[0] * V[0] + normal[1] * V[1] + normal[2] * V[2]) / nd,
                             (normal[0] * corner[0] + normal[1] * corner[1] + normal[2] * corner[2]) / nd,
-                            faceOpenings, seeThrough, exactStairProjectionDepth);
+                            faceOpenings, seeThrough, exactStairProjectionDepth, windowFrameOpenings);
                     }
                 }
                 faceOccluders.Add((minDepth, element.Id, hostId, categoryId, occludingPlane,
@@ -1601,7 +1606,7 @@ public static partial class ElevationPrinter
                         Surface = !face.PlaneSurface && meshMarker != 0
                             && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
                             ? surface : null,
-                        WindowFrame = hasWindowFrame ? IsWindowFrameFace(face) : null,
+                        WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
                     if (inkFace)
                     {
@@ -3164,7 +3169,8 @@ public static partial class ElevationPrinter
             ? edge.NearDepth - 1 : null;
 
     private sealed record PlanarOcclusion(double Dx, double Dy, double OriginDepth,
-        List<List<(double X, double Y)>>? Openings, bool Transparent, bool ExactStairProjectionDepth)
+        List<List<(double X, double Y)>>? Openings, bool Transparent, bool ExactStairProjectionDepth,
+        List<List<(double X, double Y)>>? WindowFrameOpenings = null)
     {
         internal double DepthAt(double x, double y) => OriginDepth + Dx * x + Dy * y;
     }
@@ -3344,7 +3350,7 @@ public static partial class ElevationPrinter
                 parameters.Add(0);
                 parameters.Add(1);
                 AddRingBreaks(edge, polygon, parameters);
-                if (cover.Plane?.Openings is { } holes)
+                if ((OwnWindowFrameOpenings(f) ?? cover.Plane?.Openings) is { } holes)
                     foreach (var hole in holes) AddRingBreaks(edge, hole, parameters);
                 cover.DepthPlane?.AddKinks(edge, parameters);
                 ownPlane?.AddKinks(edge, parameters);
@@ -3409,6 +3415,12 @@ public static partial class ElevationPrinter
                     && edge.CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment)
                     && IsElectricalViewBackground(categoryId)) return false;
                 var plane = cover.Plane;
+                if (OwnWindowFrameOpenings(f) is { } frameOpenings)
+                {
+                    if (frameOpenings.Any(hole => PointInPolygon(x, y, hole)
+                        || DistToPolygon(x, y, hole) <= 0.1)) return false;
+                    sloped = plane;
+                }
                 // The projected union already resolves overlaps within this mesh.
                 if (edge.SilhouetteOwnerId == elementId
                     && (!sweepProfile || DistToPolygon(x, y, faces[f].Points) <= 1e-5)) return false;
@@ -3451,7 +3463,17 @@ public static partial class ElevationPrinter
             // shortcut: keep the insert's inset detail until the occlusion pass handles glazing materials.
             double Clearance(int f) =>
                 !roofInsert && isInsert && faceOccluders[f].ElementId == source.ElementId
+                    && OwnWindowFrameOpenings(f) == null
                     && (!edge.SharedWindowFrameEdge || faceOccluders[f].Transparent) ? 500.0 : 1.0;
+
+            List<List<(double X, double Y)>>? OwnWindowFrameOpenings(int f)
+            {
+                var cover = faceOccluders[f];
+                return keepWindowJambs && edge.ViewLineStyleId == 0
+                    && edge.CategoryId == (int)BuiltInCategory.OST_Windows
+                    && cover.ElementId == source.ElementId && !cover.Transparent
+                    && cover.Plane?.WindowFrameOpenings is { Count: > 0 } openings ? openings : null;
+            }
 
             static bool Within(List<(double X, double Y)> polygon, double x, double y) =>
                 PointInPolygon(x, y, polygon) || DistToPolygon(x, y, polygon) <= 0.5;

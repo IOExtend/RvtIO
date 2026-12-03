@@ -7510,6 +7510,39 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(1, false, 1, 3)]
+    [InlineData(0.25, false, 0.5, 3.5)]
+    [InlineData(1, true, 0.5, 3.5)]
+    public void Collect_ClipsARecessedSashAtItsOwnOpaqueFrameOpening(
+        double sashDepth, bool transparentFrame, double bottom, double top)
+    {
+        int category = (int)BuiltInCategory.OST_Windows;
+        var window = QuadWall(601, [[0, 0.5, 0], [4, 0.5, 0], [4, 0.5, 4], [0, 0.5, 4]], [0, 1, 0], category);
+        window.SerializedHostId = 600;
+        var frame = window.Geometry!.Faces[0];
+        frame.PlaneSurface = true;
+        frame.InnerVertices = [[[1, 0.5, 1], [1, 0.5, 3], [3, 0.5, 3], [3, 0.5, 1]]];
+        var material = new Element { Id = 602, SerializedMaterialTransparency = transparentFrame ? 0.5 : 0 };
+        frame.RenderStyleId = material.Id;
+        window.Geometry.Faces.Add(new GeoFace
+        {
+            Normal = [0, 1, 0], PlaneSurface = true,
+            OuterVertices = [[0.5, sashDepth, 0.5], [2, sashDepth, 0.5],
+                [2, sashDepth, 3.5], [0.5, sashDepth, 3.5]],
+        });
+        var view = ElevationView(900, "South", 100);
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(Document(window, view, material), "south", planeView: view));
+
+        double sashJambX = 2 * FeetToMillimetres;
+        var jamb = Assert.Single(content.Edges, e => Math.Abs(e.X1 - sashJambX) < 1e-6
+            && Math.Abs(e.X2 - sashJambX) < 1e-6);
+        Assert.Equal(bottom * FeetToMillimetres, Math.Min(jamb.Y1, jamb.Y2), 6);
+        Assert.Equal(top * FeetToMillimetres, Math.Max(jamb.Y1, jamb.Y2), 6);
+    }
+
+    [Theory]
     [InlineData(true, 9, true)]
     [InlineData(true, 6, false)]
     [InlineData(false, 9, false)]
