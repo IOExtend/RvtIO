@@ -7008,6 +7008,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 9, true)]
+    [InlineData(true, 6, false)]
+    [InlineData(false, 9, false)]
+    public void Collect_ClipsOnlyTheWallEdgeSpanBehindASectionCurtainPane(
+        bool opaqueSection, double paneDepth, bool clipped)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var wall = QuadWall(600, [[7, 0, 0], [7, 6, 0], [7, 6, 3], [7, 0, 3]], [1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        var glass = new Element { Id = 601, SerializedMaterialTransparency = 0.8 };
+        var panel = QuadWall(602, [[paneDepth, 1, 1], [paneDepth, 2, 1], [paneDepth, 2, 4], [paneDepth, 1, 4]],
+            [1, 0, 0], (int)BuiltInCategory.OST_CurtainWallPanels);
+        panel.Geometry!.Faces[0].PlaneSurface = true;
+        panel.Geometry.Faces[0].RenderStyleId = glass.Id;
+        var document = Document(view, wall, panel, glass);
+        if (opaqueSection) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var spans = content.Edges.Where(edge => edge.CategoryId == wall.CategoryId && !edge.IsCut
+                && Math.Abs(edge.Y1 - 3 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6)
+            .Select(edge => (Math.Min(edge.X1, edge.X2) / FeetToMillimetres, Math.Max(edge.X1, edge.X2) / FeetToMillimetres))
+            .OrderBy(span => span.Item1).ToArray();
+        (double Start, double End)[] expected = clipped ? [(0, 1), (2, 6)] : [(0, 6)];
+        Assert.Equal(expected.Length, spans.Length);
+        for (int i = 0; i < spans.Length; i++)
+        {
+            Assert.Equal(expected[i].Start, spans[i].Item1, 6);
+            Assert.Equal(expected[i].End, spans[i].Item2, 6);
+        }
+    }
+
+    [Theory]
     [InlineData(true, true, true)]
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]

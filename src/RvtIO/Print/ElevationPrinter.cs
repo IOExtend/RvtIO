@@ -1882,7 +1882,7 @@ public static partial class ElevationPrinter
             railingMaskDepths: railingMaskDepths.Count > 0 ? railingMaskDepths : null,
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
             stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
-            mechanicalThroughContext: shadedElectricalView, keepRoofSlopeBoundaries: overviewSection && opaqueSection);
+            mechanicalThroughContext: shadedElectricalView, opaqueOverviewSection: overviewSection && opaqueSection);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -3057,7 +3057,7 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<int, double>? railingMaskDepths = null,
         List<CollectedEdge>? behindRailings = null, bool useDetailPlaneDepth = false, Func<int, int>? stairAssembly = null,
         IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false,
-        bool mechanicalThroughContext = false, bool keepRoofSlopeBoundaries = false)
+        bool mechanicalThroughContext = false, bool opaqueOverviewSection = false)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -3188,7 +3188,10 @@ public static partial class ElevationPrinter
                 var polygon = faces[f].Points;
                 var cover = faceOccluders[f];
                 bool rail = MasksAsRailing(f);
-                if (cover.Transparent && !(sweepProfile && cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels))
+                bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
+                    && (sweepProfile || opaqueOverviewSection && !edge.IsCut
+                        && edge.CategoryId == (int)BuiltInCategory.OST_Walls && cover.DepthPlane != null);
+                if (cover.Transparent && !clipAtCurtainPane)
                 {
                     // A see-through face cuts no stretch out of an edge: it hides one whole or leaves it whole.
                     // shortcut: it still counts at its nearest corner, so one pane over the middle of a long edge takes
@@ -3259,7 +3262,7 @@ public static partial class ElevationPrinter
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
                 // Preserve a roof stroke that traces the boundary of a nearer slope whose
                 // faces contribute no outline. Interior spans still go behind the slope.
-                if (keepRoofSlopeBoundaries && clipsToStretches && !edge.IsCut
+                if (opaqueOverviewSection && clipsToStretches && !edge.IsCut
                     && source.ElementId > 0 && elementId == source.ElementId
                     && edge.CategoryId is (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_RoofsInteriorEdges
                     && !faces[f].Outline && cover.DepthPlane != null
