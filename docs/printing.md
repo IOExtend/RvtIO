@@ -112,8 +112,9 @@ for their baselines, line widths and wrapping. An embedded CAD import
 prints the supported lines, circular arcs, polylines and labels from its saved symbol, with the
 import instance's transform and layer styles. Plain multiline labels keep their saved lines and pitch.
 Labels use their saved alignment and embed Arial Narrow or Arial Black when the named font is available.
-Filled polylines use the saved color. CAD hatches, nested imports
-and general dimension objects still require separate rendering support.
+Filled polylines and planar fills use their saved colors. Continuous CAD hatches follow the
+saved grid spacing and origin and are clipped to the face boundaries, including holes.
+Nested CAD blocks keep their saved transforms when placed in the viewport.
 
 ## Legends and sheet notes
 

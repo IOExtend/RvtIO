@@ -14,10 +14,15 @@ public static partial class SheetComposer
         if (element.Geometry?.Instances is not { Count: > 0 } instances
             || document.RawData.ImportedCadGraphics is not { } symbols) return;
 
+        var activeSymbols = new HashSet<int>();
         foreach (var instance in instances)
+            DrawSymbol(instance.SymbolId, instance.Transform);
+
+        void DrawSymbol(int symbolId, double[]? transform)
         {
-            if (!symbols.TryGetValue(instance.SymbolId, out var graphics)
-                || instance.Transform is not { Length: 12 } transform || !transform.All(double.IsFinite)) continue;
+            if (!symbols.TryGetValue(symbolId, out var graphics)
+                || transform is not { Length: 12 } || !transform.All(double.IsFinite)
+                || activeSymbols.Count >= 64 || !activeSymbols.Add(symbolId)) return;
             (double X, double Y) Map(double[] point) => project(ElementBuilder.TransformGeometryPoint(point, transform));
             var origin = Map([0, 0, 0]);
             (double X, double Y) Vector(double[] vector)
@@ -38,6 +43,41 @@ public static partial class SheetComposer
 
                 switch (graphic)
                 {
+                    case ImportedCadGraphic.Instance nested:
+                        DrawSymbol(nested.SymbolId, ElementBuilder.ComposeTransforms(transform, nested.Transform));
+                        break;
+                    case ImportedCadGraphic.Region region:
+                    {
+                        var rings = region.Rings.Select(ring => (IReadOnlyList<(double X, double Y)>)ring.Select(Map).ToArray())
+                            .ToArray();
+                        if (rings.Any(ring => !ring.All(Finite))) break;
+                        if (region.Color <= 0xffffff)
+                            color = new((region.Color & 255) / 255d, ((region.Color >> 8) & 255) / 255d,
+                                ((region.Color >> 16) & 255) / 255d);
+                        beginContent();
+                        if (region.Grids.Count == 0)
+                            page.FillPolygons(rings, color, evenOdd: true);
+                        else
+                        {
+                            double hatchPen = document.RawData.PenWidthTable is { } pens
+                                && PenWidths.TryPenWidth(pens, 1, scale, out double savedHatchPen) ? savedHatchPen : 0.18;
+                            foreach (var grid in region.Grids)
+                            {
+                                double sin = Math.Sin(grid.Angle), cos = Math.Cos(grid.Angle);
+                                var line = Vector([cos, sin, 0]);
+                                var step = Vector([-sin * grid.Spacing, cos * grid.Spacing, 0]);
+                                double along = double.Hypot(line.X, line.Y);
+                                if (!double.IsFinite(along) || along == 0) continue;
+                                double spacing = Math.Abs(line.X * step.Y - line.Y * step.X) / along;
+                                var anchor = Map([grid.X, grid.Y, 0]);
+                                page.FillWithLinePattern(rings, new PdfLinePattern(spacing, Math.Atan2(line.Y, line.X),
+                                    anchor.X, anchor.Y, hatchPen) { Color = color }, evenOdd: true);
+                            }
+                        }
+                        foreach (var ring in rings)
+                            foreach (var point in ring) include(point.X, point.Y, 0);
+                        break;
+                    }
                     case ImportedCadGraphic.Path path:
                     {
                         var points = path.Points.Select(Map).ToArray();
@@ -135,6 +175,7 @@ public static partial class SheetComposer
                     return true;
                 }
             }
+            activeSymbols.Remove(symbolId);
         }
 
         static bool Finite((double X, double Y) p) => double.IsFinite(p.X) && double.IsFinite(p.Y);

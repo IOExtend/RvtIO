@@ -604,7 +604,7 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Compose two GInstance placements: outer o inner (apply inner first).</summary>
-    private static double[] ComposeTransforms(double[] o, double[] i)
+    internal static double[] ComposeTransforms(double[] o, double[] i)
     {
         // rows: basisX(0..2), basisY(3..5), basisZ(6..8), origin(9..11); world = O + x*bX + y*bY +
         // z*bZ

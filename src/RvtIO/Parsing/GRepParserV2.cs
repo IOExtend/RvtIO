@@ -56,6 +56,8 @@ internal static partial class GRepParserV2
         public bool SawDetailCondition; // a node was judged below a detail-level condition
         public List<SheetImagePlacement>? SheetImages;
         public Dictionary<int, ImportedCadGraphic>? ImportedCad;
+        public Dictionary<int, (int Face, uint Color, bool Patterned)>? ImportedCadFills;
+        public Dictionary<int, ImportedCadGraphic.Grid>? ImportedCadGrids;
         public Dictionary<int, ModelFilter>? ModelFilters;
         public bool? HasRootMappedSource;
         public int BlockStart, BlockEnd; // this block's payload bounds (plane scan)
@@ -1018,7 +1020,8 @@ internal static partial class GRepParserV2
                 try
                 {
                     WalkQueueItem(c, qi);
-                    CaptureImportedCadCurve(c, qi, itemStart);
+                    if (c.ImportedCad != null)
+                        CaptureImportedCadNode(c, qi, itemStart);
                     if (resyncs == 0 && c.Queue[qi].Cls == 2014)
                         CaptureFacePattern(c, qi, itemStart);
                     if (collectDetailGraphics != null && resyncs == 0 && c.Queue[qi].Cls == 1975)
@@ -1056,6 +1059,7 @@ internal static partial class GRepParserV2
         if (requireCompleteWalk && c.Pos != c.End) return null;
         if (collectImportedCad != null)
         {
+            AddImportedCadRegionsAndInstances(c);
             if (c.ImportedCad is { Count: > 0 } && OrderedImportedCadGraphics(c) is { Count: > 0 } graphics)
                 collectImportedCad(graphics);
             return null;
@@ -3110,7 +3114,7 @@ internal static partial class GRepParserV2
         c.Queue.Add((cls, handle));
         c.QueueLinks.Add((c.CurrentQueueIndex, field));
         if (c.CurrentQueueIndex >= 0 && (c.Debug || field == "m_oConditions"
-            || c.ImportedCad != null && field == "m_subNodes"
+            || c.ImportedCad != null && field is "m_subNodes" or "m_pFaces" or "m_data" or "m_fillGrids"
             || c.RootClass == 2007 && !c.IncludeNonVisible && field == "m_subNodes"
                 && c.CurrentObjectClass == 2015 && c.QueueLinks[c.CurrentQueueIndex] == (-1, "m_subNodes")))
         {

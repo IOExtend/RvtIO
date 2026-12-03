@@ -48,6 +48,18 @@ public class ImportedCadGraphicsTests
         Assert.Null(GRepParserV2.ReadImportedCadGraphics(bytes[..^12], 0, BitConverter.ToUInt32(bytes, 8)));
     }
 
+    [Fact]
+    public void ACadBlockKeepsItsNestedSymbolAndReflectedPlacement()
+    {
+        var placement = new double[] { -0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 2, 3, 0 };
+        byte[] bytes = BuildBlock(placement: placement);
+        var items = GRepParserV2.ReadImportedCadGraphics(bytes, 0, BitConverter.ToUInt32(bytes, 8))!;
+        var instance = Assert.IsType<ImportedCadGraphic.Instance>(items[2]);
+        Assert.Equal(73, instance.StyleId);
+        Assert.Equal(41, instance.SymbolId);
+        Assert.Equal(placement, instance.Transform);
+    }
+
     [Theory]
     [InlineData(4, true)]
     [InlineData(0, false)]
@@ -66,7 +78,7 @@ public class ImportedCadGraphicsTests
         Assert.Equal(0.25, text.LineHeight);
     }
 
-    private static byte[] BuildBlock(bool multiline = false, int fragmentFlags = 4)
+    private static byte[] BuildBlock(bool multiline = false, int fragmentFlags = 4, double[]? placement = null)
     {
         using var output = new MemoryStream();
         using var writer = new BinaryWriter(output);
@@ -83,9 +95,10 @@ public class ImportedCadGraphicsTests
         writer.Write(0);
 
         Info(-1); // GFilter
-        writer.Write(2);
+        writer.Write(placement == null ? 2 : 3);
         Pointer(1736, 3);
         Pointer(2056, 4);
+        if (placement != null) Pointer(1976, 5);
         writer.Write(0); // conditions
 
         Info(71); // filled GPolyLine
@@ -123,6 +136,18 @@ public class ImportedCadGraphicsTests
         writer.Write(false);
         writer.Write(false);
         writer.Write(false);
+        if (placement != null)
+        {
+            Info(73); // GInstance
+            Pointer(2238, -1);
+            writer.Write(0); // embedded symbol
+            writer.Write(0); // forbidden target
+            writer.Write(false); // resolve in view
+            writer.Write(true); // scaled
+            foreach (double value in placement) writer.Write(value);
+            writer.Write(41); // nested symbol
+            writer.Write(1);
+        }
         writer.Write(0); // block footer
         uint size = checked((uint)output.Length - 16);
         output.Position = 8;

@@ -436,7 +436,7 @@ public class SheetComposerTests
     }
 
     [Fact]
-    public void Render_DraftingImportUsesInstanceTransformAndHidesItsDisabledLayer()
+    public void Render_DraftingImportPlacesNestedGraphicsAndClipsTheSavedHatch()
     {
         var sheet = Sheet(100, "A001", "Details");
         var view = View(30, "Drafting", 0);
@@ -453,8 +453,13 @@ public class SheetComposerTests
             Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view, viewport, import],
             ImportedCadGraphics = new Dictionary<int, IReadOnlyList<ImportedCadGraphic>>
             {
-                [33] = [new ImportedCadGraphic.Path(70, [[0, 0, 0], [1, 0, 0]], false),
+                [33] = [new ImportedCadGraphic.Instance(70, 34, [-1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0]),
                     new ImportedCadGraphic.Path(71, [[0, 0, 0], [2, 0, 0]], false)],
+                [34] = [new ImportedCadGraphic.Path(70, [[1, 0, 0], [0, 0, 0]], false),
+                    new ImportedCadGraphic.Region(70,
+                        [[[0, 0, 0], [3, 0, 0], [3, 3, 0], [0, 3, 0]], [[1, 1, 0], [2, 1, 0], [2, 2, 0], [1, 2, 0]]],
+                        0, [new(0, 0, 0, 0.5)]),
+                    new ImportedCadGraphic.Instance(70, 33, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])],
             },
             GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
             {
@@ -463,11 +468,17 @@ public class SheetComposerTests
             ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [81] },
         });
 
-        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+        var pdf = SheetComposer.Render(document, sheet.Id);
+        var page = Assert.Single(pdf.Pages);
         Assert.Contains("283.4646 340.1575 86.4 86.4 re W n", page.Content);
         Assert.Contains("1 0 0 RG", page.Content);
         Assert.Contains("300.7446 366.0775 m 300.7446 374.7175 l S", page.Content);
         Assert.DoesNotContain("300.7446 383.3575 l S", page.Content);
+        var pattern = Assert.Single(pdf.LinePatterns);
+        Assert.Equal(0.5 * FeetToMillimetres / 100, pattern.Spacing, 8);
+        Assert.Equal(-Math.PI / 2, pattern.Angle, 8);
+        Assert.Contains(" scn\n", page.Content);
+        Assert.Contains("f* Q\n", page.Content);
     }
 
     [Fact]

@@ -69,9 +69,19 @@ internal static partial class GRepParserV2
                     height, alignment, fontId, width, lineHeight));
     }
 
+    private static void CaptureImportedCadNode(Cur c, int qi, int start)
+    {
+        if (c.Queue[qi].Cls == 2014)
+            CaptureImportedCadFill(c, qi, start);
+        else if (c.Queue[qi].Cls == 1848)
+            CaptureImportedCadGrid(c, qi, start);
+        else
+            CaptureImportedCadCurve(c, qi, start);
+    }
+
     private static void CaptureImportedCadCurve(Cur c, int qi, int start)
     {
-        if (c.ImportedCad == null || c.QueueLinks[qi].Field != "m_subNodes"
+        if (c.QueueLinks[qi].Field != "m_subNodes"
             || c.Queue[qi] is not (1736 or 1974, var handle)
             || !c.Curves.TryGetValue((uint)handle, out var curve)
             || IsHiddenInstanceVariant(BitConverter.ToUInt32(c.D, start + 12))) return;
@@ -86,12 +96,12 @@ internal static partial class GRepParserV2
                 b[axis] = curve.C[axis] + curve.T1 * curve.X[axis];
             }
             if (ValidCadVector(a) && ValidCadVector(b))
-                c.ImportedCad.Add(qi, new ImportedCadGraphic.Path(style, [a, b], false));
+                c.ImportedCad!.Add(qi, new ImportedCadGraphic.Path(style, [a, b], false));
         }
         else if (ValidCadVector(curve.C) && ValidCadVector(curve.X) && ValidCadVector(curve.Y)
             && curve.R > 0 && Math.Abs(curve.T1 - curve.T0) <= 2 * Math.PI + 1e-8)
         {
-            c.ImportedCad.Add(qi, new ImportedCadGraphic.Arc(style, new LocationCurve
+            c.ImportedCad!.Add(qi, new ImportedCadGraphic.Arc(style, new LocationCurve
             {
                 CurveType = "Arc", ArcCenter = curve.C, ArcRadius = curve.R,
                 ArcStartParameter = curve.T0, ArcEndParameter = curve.T1,
@@ -115,11 +125,12 @@ internal static partial class GRepParserV2
                 continue;
             }
             var (cls, handle) = c.Queue[index];
-            if (cls is not (2009 or 2015) || !c.QueueChildren.TryGetValue(index, out var children)
+            if (cls is not (2009 or 2015 or SolidClass) || !c.QueueChildren.TryGetValue(index, out var children)
                 || c.ObjectGInfo.TryGetValue(handle, out var info) && IsHiddenInstanceVariant(info.Flags)
                 || children.Any(child => c.QueueLinks[child].Field == "m_oConditions")) continue;
             for (int i = children.Count - 1; i >= 0; i--)
-                if (c.QueueLinks[children[i]].Field == "m_subNodes") pending.Push(children[i]);
+                if (c.QueueLinks[children[i]].Field == (cls == SolidClass ? "m_pFaces" : "m_subNodes"))
+                    pending.Push(children[i]);
         }
         return result;
     }
