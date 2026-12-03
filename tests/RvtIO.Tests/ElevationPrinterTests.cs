@@ -2882,6 +2882,113 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(1, 1, false, true)]
+    [InlineData(1, 1, true, true)]
+    [InlineData(null, 1, false, false)]
+    [InlineData(1, 3, false, false)]
+    public void Collect_ShapeEditedRoofUsesTheStoredVariableLayerBetweenTheSurfaceAndTheFlatDeck(
+        int? variableLayerIndex, double deck, bool opening, bool drawsLayers)
+    {
+        const int category = (int)BuiltInCategory.OST_Roofs;
+        var view = SectionView(930, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -3, 0, 3, 6, true);
+        var roof = QuadWall(931, [[9, -2, 4], [11, -2, 4], [11, 0, 4], [9, 0, 4]], [0, 0, 1], category);
+        roof.TypeId = 932;
+        roof.BoundingBox = [9, -2, deck, 11, 2, 5];
+        roof.Geometry!.Faces.AddRange([
+            new()
+            {
+                Normal = [0, -0.5, 1],
+                OuterVertices = [[9, 0, 4], [11, 0, 4], [11, 2, 5], [9, 2, 5]],
+            },
+            new()
+            {
+                Normal = [0, 0, -1],
+                OuterVertices = [[9, -2, deck], [9, 2, deck], [11, 2, deck], [11, -2, deck]],
+            },
+            new()
+            {
+                Normal = [0, -1, 0],
+                OuterVertices = [[9, -2, deck], [11, -2, deck], [11, -2, 4], [9, -2, 4]],
+            },
+            new()
+            {
+                Normal = [0, 1, 0],
+                OuterVertices = [[9, 2, deck], [9, 2, 5], [11, 2, 5], [11, 2, deck]],
+            },
+        ]);
+        if (opening)
+        {
+            roof.Geometry!.Faces[0].InnerVertices =
+                [[[9.5, -1.25, 4], [9.5, -0.75, 4], [10.5, -0.75, 4], [10.5, -1.25, 4]]];
+            roof.Geometry.Faces[2].InnerVertices =
+                [[[9.5, -1.25, deck], [10.5, -1.25, deck], [10.5, -0.75, deck], [9.5, -0.75, deck]]];
+            foreach (double y in new[] { -1.25, -0.75 })
+                roof.Geometry.Faces.Add(new()
+                {
+                    Normal = [0, y < -1 ? 1 : -1, 0],
+                    OuterVertices = [[9.5, y, deck], [10.5, y, deck], [10.5, y, 4], [9.5, y, 4]],
+                });
+        }
+        var type = new Element
+        {
+            Id = roof.TypeId,
+            SerializedRoofVariableLayerIndex = variableLayerIndex,
+            SerializedHostTypeLayers = [Layer(0.25, 10, 0), Layer(0.5, 20, 1), Layer(0.75, 30, 2)],
+        };
+        var doc = Document(view, roof, type);
+        doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [20] = (103, -1, null) };
+        doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [103] = ("Insulation", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(doc, "section", planeView: view, viewportScale: 100));
+
+        var bands = content.LayerHatches ?? [];
+        var lines = content.Edges.Where(edge => edge.CategoryId == category && !edge.IsCut && edge.FaceA < 0).ToArray();
+        if (!drawsLayers)
+        {
+            Assert.Empty(bands);
+            Assert.Empty(lines);
+            return;
+        }
+
+        Assert.Equal(opening ? 2 : 1, bands.Count);
+        double boundary = (deck + 0.75) * FeetToMillimetres;
+        Assert.All(bands, band =>
+        {
+            Assert.Same(grid, Assert.Single(band.Grids));
+            Assert.Equal(boundary, band.Polygon.Min(p => p.Y), 6);
+        });
+        Assert.Equal(4.75 * FeetToMillimetres, bands.Max(band => band.Polygon.Max(p => p.Y)), 6);
+        Assert.Equal(opening ? 5 : 3, lines.Length);
+        var deckLines = lines.Where(edge => Math.Abs(edge.Y1 - boundary) < 1e-6).ToArray();
+        Assert.Equal(opening ? 2 : 1, deckLines.Length);
+        Assert.All(deckLines, edge => Assert.Equal(boundary, edge.Y2, 6));
+        Assert.Equal((opening ? 3.5 : 4) * FeetToMillimetres,
+            deckLines.Sum(edge => Math.Abs(edge.X2 - edge.X1)), 6);
+        if (opening)
+        {
+            const double holeCenter = -FeetToMillimetres;
+            Assert.All(bands, band => Assert.False(
+                band.Polygon.Min(p => p.X) < holeCenter && band.Polygon.Max(p => p.X) > holeCenter));
+            var soffit = content.Edges.Where(edge => edge.IsCut && edge.CategoryId == category
+                && Math.Abs(edge.Y1 - deck * FeetToMillimetres) < 1e-6
+                && Math.Abs(edge.Y2 - edge.Y1) < 1e-6).ToArray();
+            Assert.Equal(2, soffit.Length);
+            Assert.Equal(3.5 * FeetToMillimetres, soffit.Sum(edge => Math.Abs(edge.X2 - edge.X1)), 6);
+        }
+
+        static RvtIO.Internal.RawCompoundStructureLayer Layer(double width, int material, int index) =>
+            new(BitConverter.DoubleToInt64Bits(width), 1, -1, material, -1, index, 1);
+    }
+
+    [Theory]
     [InlineData(true, 1, 50, 3, 4)]
     [InlineData(true, -1, 50, 3, 0)]
     [InlineData(false, 1, 50, 3, 0)]

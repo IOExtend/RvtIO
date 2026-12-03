@@ -844,8 +844,9 @@ public static partial class ElevationPrinter
                     }
                 }
             }
-            var roofStack = roofSectionCrop != null && categoryId == (int)BuiltInCategory.OST_Roofs
-                ? document.GetElement(element.TypeId)?.SerializedHostTypeLayers : null;
+            var roofType = roofSectionCrop != null && categoryId == (int)BuiltInCategory.OST_Roofs
+                ? document.GetElement(element.TypeId) : null;
+            var roofStack = roofType?.SerializedHostTypeLayers;
             bool layeredRoofCut = roofStack is { Length: > 1 };
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
@@ -997,7 +998,9 @@ public static partial class ElevationPrinter
                 // below, next to the face they were carved from.
                 List<(double[] A, double[] B)>? chords = null;
                 if (cut && planeOrigin.Length == 3 && facing <= 0.5)
-                    chords = CutChords(corners, planeOrigin, D);
+                    chords = roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
+                        ? CutFaceChords(face, corners, planeOrigin, D)
+                        : CutChords(corners, planeOrigin, D);
                 if (chords != null)
                 {
                     double planeDepth = planeOrigin[0] * D[0] + planeOrigin[1] * D[1] + planeOrigin[2] * D[2];
@@ -1529,8 +1532,12 @@ public static partial class ElevationPrinter
             if (roofCutRings != null && layerBoundaries != null && roofSectionCrop is { } roofCrop && roofStack != null)
             {
                 int prior = layerBoundaries.Count;
-                AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
-                    document, !isDetail ? layerHatches : null, planeView?.ViewOrigin);
+                var roofHatches = !isDetail ? layerHatches : null;
+                if (roofType?.SerializedRoofVariableLayerIndex is not int variableLayer
+                    || !AddTaperedRoofLayers(layerBoundaries, roofCutRings, roofStack, variableLayer, H, V, roofCrop,
+                        document, roofHatches, planeView?.ViewOrigin))
+                    AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
+                        document, roofHatches, planeView?.ViewOrigin);
                 if (layerBoundaries.Count > prior) modelSectionMasks?.AddRange(roofCutRings);
             }
             if (layerHatches != null && (!cut || sectionCrop != null) && rawChords.Count > firstChord
@@ -3376,6 +3383,88 @@ public static partial class ElevationPrinter
     private static bool IsStairBodyCategory(int category) => category is
         (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRuns or (int)BuiltInCategory.OST_StairsTrisers;
 
+    private static bool AddTaperedRoofLayers(List<DetailAnnotations.LayerBoundary> output,
+        List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers, int variableLayer,
+        double[] right, double[] up, (double X0, double Y0, double X1, double Y1) crop,
+        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin)
+    {
+        const double tolerance = 0.01;
+        if (Math.Abs(up[2] - 1) > 1e-6 || (uint)variableLayer >= (uint)layers.Length) return false;
+
+        var widths = layers.Select(layer => BitConverter.Int64BitsToDouble(layer.LayerWidthBits)
+            * FeetToMillimetres).ToArray();
+        if (widths.Any(width => !(width is >= 0 and < 10000))) return false;
+
+        double fixedAbove = widths.Take(variableLayer).Sum();
+        double fixedBelow = widths.Skip(variableLayer + 1).Sum();
+        var profiles = new List<((double X, double Y)[] Top, double Bottom)>();
+        bool differsFromNominal = false;
+        foreach (var ring in rings)
+        {
+            double bottom = ring.Min(point => point.Y);
+            int bottomEdge = ring.FindIndex(point => point.Y == bottom);
+            int previous = (bottomEdge + ring.Count - 1) % ring.Count;
+            if (Math.Abs(ring[previous].Y - bottom) < tolerance) bottomEdge = previous;
+            if (ring.Count < 4 || Math.Abs(ring[(bottomEdge + 1) % ring.Count].Y - bottom) >= tolerance) return false;
+
+            var top = Enumerable.Range(2, ring.Count - 2).Select(i => ring[(bottomEdge + i) % ring.Count]).ToArray();
+            var a = ring[bottomEdge];
+            var b = ring[(bottomEdge + 1) % ring.Count];
+            if (Math.Abs(b.X - top[0].X) >= tolerance || Math.Abs(a.X - top[^1].X) >= tolerance
+                || top.Any(point => point.Y <= bottom + fixedBelow + fixedAbove + tolerance))
+                return false;
+
+            if (a.X < b.X) Array.Reverse(top);
+            for (int i = 1; i < top.Length; i++)
+                if (top[i].X <= top[i - 1].X + tolerance) return false;
+            profiles.Add((top, bottom));
+            differsFromNominal |= top.Any(point =>
+                Math.Abs(point.Y - bottom - fixedBelow - fixedAbove - widths[variableLayer]) >= 0.1);
+        }
+        if (!differsFromNominal) return false;
+
+        // A shape-edited roof with a flat deck has two independent layer stacks. The
+        // upper layers follow the raised surface, and the lower ones start at the deck.
+        foreach (var (top, bottom) in profiles)
+        {
+            var upper = top;
+            double depth = 0;
+            double lowerHeight = bottom + fixedBelow;
+            for (int i = 0; i < layers.Length; i++)
+            {
+                if (i != variableLayer && widths[i] == 0) continue;
+                (double X, double Y)[] lower;
+                if (i < variableLayer)
+                {
+                    depth += widths[i];
+                    lower = top.Select(point => (point.X, point.Y - depth)).ToArray();
+                }
+                else
+                {
+                    if (i > variableLayer) lowerHeight -= widths[i];
+                    lower = [(top[0].X, lowerHeight), (top[^1].X, lowerHeight)];
+                }
+
+                if (hatches != null && viewOrigin is { Length: 3 }
+                    && DetailAnnotations.CutGrids(document, layers[i].RawMaterialId) is { } grids)
+                {
+                    var band = upper.Concat(lower.AsEnumerable().Reverse()).ToList();
+                    hatches.Add(new(band, grids, Project(viewOrigin, right), Project(viewOrigin, up), PenWidth: 0.1));
+                }
+
+                if (i < variableLayer || (i < layers.Length - 1 && lowerHeight > bottom + tolerance))
+                    for (int j = 1; j < lower.Length; j++)
+                        if (ClipSegment(lower[j - 1].X, lower[j - 1].Y, lower[j].X, lower[j].Y,
+                            crop.X0, crop.Y0, crop.X1, crop.Y1, out double ax, out double ay, out double bx, out double by)
+                            && (ax, ay) != (bx, by))
+                            output.Add(new((ax, ay), (bx, by), (int)BuiltInCategory.OST_Roofs));
+                upper = lower;
+            }
+        }
+
+        return true;
+    }
+
     private static void AddRoofLayers(List<DetailAnnotations.LayerBoundary> output,
         IEnumerable<(double X1, double Y1, double X2, double Y2, double Nx, double Ny, double Nz,
             int TypeId, int CategoryId, double Depth)> chords,
@@ -3817,19 +3906,9 @@ public static partial class ElevationPrinter
             if (face.CurvedSurface || face.OuterVertices is not { Count: >= 3 } corners) continue;
             var ring = corners.Select(p => new[] { p[0] * FeetToMillimetres, p[1] * FeetToMillimetres,
                 p[2] * FeetToMillimetres }).ToList();
-            var chords = CutChords(ring, origin, direction);
-            if (includeFaceOpenings && face.InnerVertices is { Count: > 0 } holes)
-            {
-                var openings = holes.SelectMany(hole => CutChords(hole.Select(p => new[]
-                    { p[0] * FeetToMillimetres, p[1] * FeetToMillimetres, p[2] * FeetToMillimetres }).ToList(),
-                    origin, direction)).ToList();
-                if (openings.Count > 0)
-                {
-                    var trimmed = SubtractFaceOpeningChords(chords, openings);
-                    if (trimmed == null) yield break;
-                    chords = trimmed;
-                }
-            }
+            var chords = includeFaceOpenings ? CutFaceChords(face, ring, origin, direction)
+                : CutChords(ring, origin, direction);
+            if (chords == null) yield break;
             foreach (var (from, to) in chords)
             {
                 var a = (X: Project(from, horizontal, 1), Y: Project(from, vertical, 1));
@@ -3861,6 +3940,17 @@ public static partial class ElevationPrinter
             if (current == start && ring.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(ring)) > 1e-6)
                 yield return ring;
         }
+    }
+
+    private static List<(double[] A, double[] B)>? CutFaceChords(GeoFace face, List<double[]> ring,
+        double[] origin, double[] direction)
+    {
+        var chords = CutChords(ring, origin, direction);
+        if (face.InnerVertices is not { Count: > 0 } holes) return chords;
+        var openings = holes.SelectMany(hole => CutChords(hole.Select(p => new[]
+            { p[0] * FeetToMillimetres, p[1] * FeetToMillimetres, p[2] * FeetToMillimetres }).ToList(),
+            origin, direction)).ToList();
+        return openings.Count == 0 ? chords : SubtractFaceOpeningChords(chords, openings);
     }
 
     private static List<(double[] A, double[] B)>? SubtractFaceOpeningChords(

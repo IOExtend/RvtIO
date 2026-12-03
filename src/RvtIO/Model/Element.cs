@@ -700,6 +700,9 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers { get; set; }
 
+        [JsonIgnore]
+        internal int? SerializedRoofVariableLayerIndex { get; set; }
+
         /// <summary>Own thick CompoundCeilingType's original getter result, in internal feet.
         /// Only the validated null-vertical-structure branch; not a public parameter override.</summary>
         [JsonIgnore]

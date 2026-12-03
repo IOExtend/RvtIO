@@ -461,6 +461,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Opaque overview sections draw verified round column silhouettes with their surface patterns and use the exact element table for placed columns and casework.
 - Opaque overview sections also use the exact element table for furniture, plumbing fixtures, speciality equipment and structural foundations. Placed terrain clips projected building pads behind it.
 - Opaque overview sections at fine detail draw the saved floor layers and thin drafting hatches inside supported closed cuts.
+- Fine sections draw the saved layers and cut patterns of tapered roofs with a flat deck, including breaks at openings.
 - Cropped opaque overview sections trim projected wall edges inside overlapping coplanar faces of the same wall type and material.
 - Patterned elevations and overview sections draw the open edges of placed planting meshes with their category pen, clipping them behind nearer geometry and the ground cut.
 - Fine sections omit internal handrail seams shared by coplanar faces, including repeated faces from embedded rail components.

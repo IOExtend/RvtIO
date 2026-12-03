@@ -466,6 +466,9 @@ internal class ParsingState : JsonReadFacts
     /// Per layer: thickness (ft), material function, material element ID.</summary>
     public Dictionary<uint, List<CompoundLayer>> CompoundLayers { get; set; } = new();
 
+    // Named m_variableLayerIdx from the roof type's unambiguous compound structure.
+    public Dictionary<uint, int> RoofVariableLayerIndices { get; } = new();
+
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a
     /// unique owner block instead of losing provenance in the aggregate ElemStrings bag.</summary>

@@ -561,8 +561,12 @@ those rings around junctions and openings. A perpendicular cut shows the stored 
 when the opposing faces match the total layer thickness. Two slopes that share a ridge join at the
 intersection of their offset planes. The verified roof section supplies the white base and the bounds
 of each layer's drafting cut pattern. A saved Fine view with an aligned model crop also enables these
-roof layers at smaller print scales. Roof layer boundaries print after the model edges have been resolved. Valleys, nested rings and incomplete
-geometry use the fallback. In aligned fine sections, a stair with one decoded face material and closed
+roof layers at smaller print scales. For a tapered roof with a decoded variable layer and a closed cut
+over a flat deck, the layers above it follow the saved top profile and the layers below it keep their
+stored thickness from the underside. The remaining depth belongs to the variable layer. The outlines
+and drafting cut patterns stop at the decoded openings. Roof layer boundaries print after the model
+edges have been resolved. Nested rings and incomplete geometry use the fallback. In aligned fine
+sections, a stair with one decoded face material and closed
 cut profiles uses that material's drafting cut pattern. The stair body's profiles supply the hatch once
 even when a modeled landing shares part of the cut.
 When two walls have the same single face material, a simple closed cut of one wall clips the interior spans
