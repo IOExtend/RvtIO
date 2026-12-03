@@ -96,8 +96,10 @@ public class GraphicalColumnScheduleTests
             new("all:" + key, CaptureKind.Integer, value, 0, null, true, -1, key[..key.IndexOf('.')], key[(key.IndexOf('.') + 1)..]);
     }
 
-    [Fact]
-    public void SegmentKeepsBothGridRowsAndPlacesColumnsOnlyInSelectedRow()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SegmentKeepsGridAndUsesTheSelectedColumnsProjectionStyle(bool styled)
     {
         var cutColumn = Column(21, "B-1");
         cutColumn.Geometry = new GeometryData { BoundingBox = [0, 0, 0.25, 0.5, 0.5, 0.75] };
@@ -105,6 +107,20 @@ public class GraphicalColumnScheduleTests
         {
             Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), Column(20, "A-1"), cutColumn],
         };
+        if (styled)
+        {
+            const int category = (int)BuiltInCategory.OST_StructuralColumns;
+            data.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [20] = (category, -1, 1, 2, 255, 50),
+                [21] = (category, -1, 2, 1, 0, -1),
+            };
+            data.PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.24 / 864, 0.9 / 864] }, [0.36 / 864]);
+            data.LinePatterns = new Dictionary<int, (string, List<(double, int)>)>
+            {
+                [50] = ("Short dashes", [(0.6 / 864, 0), (0.4 / 864, 1)]),
+            };
+        }
         var doc = RvtDocument.FromInfo(data);
         var text = new GraphicalColumnSchedule.TextStyle(0.006, false);
         var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int> { 11 },
@@ -117,8 +133,16 @@ public class GraphicalColumnScheduleTests
         Assert.NotNull(bounds);
         Assert.Equal(75.512, bounds.Value.Y, 3);
         Assert.Equal(48.768, bounds.Value.Height, 3);
-        Assert.Equal(3, page.Content.Split(" re S\n", StringSplitOptions.None).Length - 1);
-        Assert.Contains(" 4.32 4.32 re S\n", page.Content);
+        Assert.Equal(styled ? 2 : 3, page.Content.Split(" re S\n", StringSplitOptions.None).Length - 1);
+        if (styled)
+        {
+            Assert.Contains("0.36 w\n0 G\n", page.Content);
+            Assert.Contains("0.9 w\n0 G\n1 0 0 RG\n", page.Content);
+            Assert.Contains("[0.46 0.4 0.6 0.4", page.Content);
+            Assert.Contains("[] 0 d\n", page.Content);
+        }
+        else
+            Assert.Contains(" 4.32 4.32 re S\n", page.Content);
         Assert.Contains("(A-1)", page.Content);
         Assert.Contains("(B-1)", page.Content);
         Assert.Contains("(Lower)", page.Content);

@@ -33,6 +33,17 @@ public static partial class SheetComposer
         double inset = side / 20;
         double levelGap = inset + schedule.LevelText.CapHeight * FeetToMillimetres / 3;
         double pen = PenWidths.TryAnnotationWidth(document, 1, out double annotationPen) ? annotationPen : 0.1;
+        const int columnCategory = (int)BuiltInCategory.OST_StructuralColumns;
+        double columnPen = pen;
+        var columnInk = new PdfColor(0, 0, 0);
+        if (PenWidths.TryGetStyle(document, columnCategory, false, out int projectionPen, out int columnRgb))
+        {
+            columnInk = new((columnRgb & 255) / 255d, ((columnRgb >> 8) & 255) / 255d, ((columnRgb >> 16) & 255) / 255d);
+            if (document.RawData.PenWidthTable is { } widths
+                && PenWidths.TryPenWidth(widths, projectionPen, (int)Math.Round(1 / schedule.Scale), out double savedWidth))
+                columnPen = savedWidth;
+        }
+        LinePatterns.TryGetDashes(document, columnCategory, out var columnDashes);
         var levelFont = ResolveFont(schedule.LevelText);
         var locationFont = ResolveFont(schedule.LocationText);
         var titleFont = ResolveFont(schedule.TitleText);
@@ -133,17 +144,33 @@ public static partial class SheetComposer
 
         void DrawColumn(Element column, double x, double y, double width, double height)
         {
+            PdfColor? fill = null;
             if (schedule.FlatColors
                 && column.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() is > 0 and int material
                 && document.GetElement(material)?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value
                     is int rgb and >= 0 and <= 0xffffff)
+                fill = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
+            if (columnDashes.Length > 0)
             {
-                var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
-                page.DrawPolyline([(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
-                    pen, true, color, new PdfColor(0, 0, 0));
+                if (fill != null)
+                    page.DrawPolyline([(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
+                        0, true, fill, null);
+                const double pointsPerMillimetre = 72 / 25.4;
+                var horizontal = LinePatterns.FitEndpointDashes(width * pointsPerMillimetre, columnDashes);
+                var vertical = LinePatterns.FitEndpointDashes(height * pointsPerMillimetre, columnDashes);
+                page.SetDashPoints(horizontal);
+                page.DrawLine(x, y, x + width, y, columnPen, columnInk);
+                page.DrawLine(x, y + height, x + width, y + height, columnPen, columnInk);
+                page.SetDashPoints(vertical);
+                page.DrawLine(x, y, x, y + height, columnPen, columnInk);
+                page.DrawLine(x + width, y, x + width, y + height, columnPen, columnInk);
+                page.ResetDash();
             }
+            else if (fill == null && columnInk == default)
+                page.DrawRectangle(x, y, width, height, columnPen);
             else
-                page.DrawRectangle(x, y, width, height, pen);
+                page.DrawPolyline([(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
+                    columnPen, true, fill, columnInk);
         }
 
         void DrawTag(Element column, GraphicalColumnTag tag)

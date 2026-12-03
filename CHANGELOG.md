@@ -262,6 +262,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print itemized structural column tables with supported built-in fields, including level names and formatted lengths.
 - Placed graphical column schedules print their grid, levels, column outlines, location marks and supported type tags.
   Labels use the saved typeface and emphasis, and column outlines follow the joined solid bounds.
+  The outlines use the saved Structural Columns projection weight, colour and line pattern.
 - Saved sections print the visible reinforcement paths at their stored model diameter and view scale.
 - Print supported embedded CAD detail curves, filled polylines and labels in drafting viewports.
 - Print saved planar CAD fills, continuous hatch grids and nested CAD block placements.

@@ -239,6 +239,7 @@ intersections, paper dimensions and segment ranges. The grid and its headings fo
 The segment range controls which columns and type tags appear in each placement. Hidden levels still
 contribute to the grid bounds. Rectangular column outlines use the decoded solid bounds, including ends
 shortened by joins, and fall back to the instance bounds. Flat Colors uses the structural material colour.
+The outline takes the projection pen, colour and fitted line pattern from Structural Columns Object Styles.
 The title, levels, and location labels use their saved font family and emphasis when the face is available.
 Supported local type tags use their saved head and family label.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.
