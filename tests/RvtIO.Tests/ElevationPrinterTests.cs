@@ -4191,6 +4191,58 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 3, true)]
+    [InlineData(false, 3, false)]
+    [InlineData(true, 2, false)]
+    public void Collect_FineCeilingCutStopsAtDecodedOpenings(bool closedOpening, int detailLevel, bool split)
+    {
+        const int category = (int)BuiltInCategory.OST_Ceilings;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 2, true);
+        var ceiling = QuadWall(901, [[9, -2, 0], [9, 2, 0], [11, 2, 0], [11, -2, 0]], [0, 0, -1], category);
+        ceiling.BoundingBox = [9, -2, 0, 11, 2, 0.25];
+        var faces = ceiling.Geometry!.Faces;
+        faces[0].InnerVertices = [[[9.5, -0.5, 0], [10.5, -0.5, 0], [10.5, 0.5, 0], [9.5, 0.5, 0]]];
+        faces.Add(new()
+        {
+            Normal = [0, 0, 1],
+            OuterVertices = [[9, -2, 0.25], [11, -2, 0.25], [11, 2, 0.25], [9, 2, 0.25]],
+            InnerVertices = [[[9.5, -0.5, 0.25], [9.5, 0.5, 0.25], [10.5, 0.5, 0.25], [10.5, -0.5, 0.25]]],
+        });
+        foreach (double y in new[] { -2d, 2d })
+            faces.Add(new()
+            {
+                Normal = [0, Math.Sign(y), 0],
+                OuterVertices = [[9, y, 0], [11, y, 0], [11, y, 0.25], [9, y, 0.25]],
+            });
+        if (closedOpening)
+            foreach (double y in new[] { -0.5, 0.5 })
+                faces.Add(new()
+                {
+                    Normal = [0, -Math.Sign(y), 0],
+                    OuterVertices = [[9.5, y, 0], [10.5, y, 0], [10.5, y, 0.25], [9.5, y, 0.25]],
+                });
+        var doc = Document(view, ceiling);
+        doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(doc, "section", planeView: view, viewportScale: 100));
+
+        foreach (double y in new[] { 0d, 0.25 * FeetToMillimetres })
+        {
+            var lines = content.Edges.Where(edge => edge.CategoryId == category && edge.IsCut
+                && Math.Abs(edge.Y1 - y) < 1e-6 && Math.Abs(edge.Y2 - y) < 1e-6).ToArray();
+            Assert.Equal(split ? 2 : 1, lines.Length);
+            Assert.Equal((split ? 3 : 4) * FeetToMillimetres,
+                lines.Sum(edge => Math.Abs(edge.X2 - edge.X1)), 6);
+            if (split)
+                Assert.DoesNotContain(lines, edge => Math.Min(edge.X1, edge.X2) < 0 && Math.Max(edge.X1, edge.X2) > 0);
+        }
+    }
+
+    [Theory]
     [InlineData(3, true, false, null, true)]
     [InlineData(3, true, true, null, true)]
     [InlineData(3, true, true, 10.5, true)]

@@ -927,6 +927,10 @@ public static partial class ElevationPrinter
             bool straightTopRail = fineSection && window == null && element.RootClassName == "TopRail" && geometry.Faces.Count == 6
                 && geometry.Faces.All(face => face.PlaneSurface && face.OuterVertices is { Count: 4 }
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 });
+            bool cutFaceOpenings = roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
+                || opaqueSection && viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_Ceilings
+                    && geometry.Faces.Any(face => face.InnerVertices is { Count: > 0 })
+                    && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V) != null;
             int firstChord = rawChords.Count;
             int firstFace = faces.Count;
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
@@ -998,7 +1002,7 @@ public static partial class ElevationPrinter
                 // below, next to the face they were carved from.
                 List<(double[] A, double[] B)>? chords = null;
                 if (cut && planeOrigin.Length == 3 && facing <= 0.5)
-                    chords = roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
+                    chords = cutFaceOpenings
                         ? CutFaceChords(face, corners, planeOrigin, D)
                         : CutChords(corners, planeOrigin, D);
                 if (chords != null)
