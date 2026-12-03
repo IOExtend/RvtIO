@@ -897,7 +897,7 @@ public static partial class ElevationPrinter
                 : null;
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
-            bool drawCalloutWallLayers = false;
+            bool hasClosedCalloutWallCut = false;
             if ((layeredRoofCut || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
                 or (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
                 && element.BoundingBox is { Length: 6 } bounds
@@ -913,7 +913,7 @@ public static partial class ElevationPrinter
                 {
                     modelSectionMasks.AddRange(wallCaps);
                     wallCutRings = wallCaps;
-                    drawCalloutWallLayers = true;
+                    hasClosedCalloutWallCut = true;
                 }
                 var rings = layeredRoofCut ? [] : ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V).ToList();
                 if (rings.Count == 0 && (layeredRoofCut || paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls))
@@ -994,7 +994,7 @@ public static partial class ElevationPrinter
                 && geometry.Faces.All(face => face.PlaneSurface && face.OuterVertices is { Count: 4 }
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 });
             bool cutFaceOpenings = roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
-                || hostOpeningRings != null;
+                || hostOpeningRings != null || hasClosedCalloutWallCut;
             int firstChord = rawChords.Count;
             int firstFace = faces.Count;
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
@@ -1684,7 +1684,7 @@ public static partial class ElevationPrinter
                 if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
-                        paintDetailCuts || drawCalloutWallLayers || drawSectionWallLayers || floorCutRings != null
+                        paintDetailCuts || hasClosedCalloutWallCut || drawSectionWallLayers || floorCutRings != null
                             ? layerBoundaries : null, wallCutRings ?? floorCutRings);
                 if (layerBoundaries?.Count > priorBoundaries)
                 {

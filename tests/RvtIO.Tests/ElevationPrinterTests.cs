@@ -2438,6 +2438,11 @@ public class ElevationPrinterTests
             var heights = caps.OrderBy(cap => cap.Min(point => point.Y))
                 .Select(cap => (cap.Min(point => point.Y) / FeetToMillimetres, cap.Max(point => point.Y) / FeetToMillimetres));
             Assert.Equal([(0d, 2d), (3d, 5d)], heights);
+            var sideCuts = content.Edges.Where(edge => edge.IsCut && edge.CategoryId == wall.CategoryId
+                && Math.Abs(edge.X1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - FeetToMillimetres) < 1e-6)
+                .Select(edge => (Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres, Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres))
+                .OrderBy(span => span.Item1);
+            Assert.Equal([(0d, 2d), (3d, 5d)], sideCuts);
         }
     }
 
