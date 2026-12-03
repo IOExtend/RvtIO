@@ -340,9 +340,10 @@ public static partial class ElevationPrinter
         var shadows = !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
             ? ElevationShadows.Create(document.RawData.ViewGroundShadows?.GetValueOrDefault(planeView!.Id), H, V, D)
             : null;
-        var shadowTerrainCrop = shadows != null && planeView?.ViewCrop is { Active: true } terrainCrop
+        var elevationTerrainCrop = !cut && !stairsOnly && planeView?.ViewCrop is { Active: true } terrainCrop
             && SheetComposer.ViewBasisMatches(planeView, terrainCrop) ? SheetComposer.CropContentRect(terrainCrop)
             : ((double X0, double Y0, double X1, double Y1)?)null;
+        var shadowTerrainCrop = shadows != null ? elevationTerrainCrop : null;
         // shortcut: keep the unlit ground backdrop white until its terrain coverage is decoded.
         (int Sky, int Horizon, int? Ground)? skyGradient = !cut && !stairsOnly && planeView is { ViewCrop.Active: true }
             && Math.Abs(V[2] - 1) < 1e-9
@@ -399,7 +400,7 @@ public static partial class ElevationPrinter
         bool overviewWallHatches = sectionTerrainCrop.HasValue && viewDetail == 3;
         var sectionTerrain = sectionTerrainCrop.HasValue ? new ElevationShadows.TerrainOcclusion(H, V, D) : null;
         var terrainOcclusion = shadowTerrainCrop != null ? shadows!.Terrain : sectionTerrain;
-        var terrainFillCrop = shadowTerrainCrop ?? sectionTerrainCrop;
+        var terrainFillCrop = (skyGradient != null ? elevationTerrainCrop : shadowTerrainCrop) ?? sectionTerrainCrop;
         double ambientFraction = 0;
         var ambient = opaqueFineSection && (!detailPath || paintDetailCuts) && sectionCrop is { } lightCrop
             && document.RawData.ViewAmbientFractions?.TryGetValue(planeView!.Id, out ambientFraction) == true
@@ -720,7 +721,8 @@ public static partial class ElevationPrinter
                             var b = sitePoints[(i + 1) % sitePoints.Count];
                             siteArea += a.X * b.Y - b.X * a.Y;
                         }
-                        bool terrainFacet = placedSectionTerrain || planarTerrain && shadowTerrainCrop != null;
+                        // Even small terrain facets cover the sky gradient when cast shadows are off.
+                        bool terrainFacet = placedSectionTerrain || !cut && planarTerrain;
                         if (terrainFacet && terrainFillCrop is { } terrainBounds)
                         {
                             if (Math.Abs(siteArea) < 1e-6 || sitePoints.All(p => p.X < terrainBounds.X0)

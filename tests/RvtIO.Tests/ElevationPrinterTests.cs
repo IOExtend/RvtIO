@@ -4397,6 +4397,36 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void Collect_PaintsSmallTerrainFacetOverElevationSkyWithoutCastShadows()
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+            ViewCrop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0],
+                -5, -1, 5, 5, true),
+        };
+        var wall = QuadWall(601, [[-4, 3, 0], [4, 3, 0], [4, 3, 4], [-4, 3, 4]], [0, -1, 0]);
+        int category = (int)BuiltInCategory.OST_Topography;
+        var terrain = QuadWall(602, [[0, 1, 1], [2, 1, 1], [0, 2, 2]], [0, -1, 1], category);
+        var offscreen = QuadWall(603, [[6, 1, 1], [8, 1, 1], [6, 2, 2]], [0, -1, 1], category);
+        var document = Document(view, wall, terrain, offscreen);
+        document.RawData.ViewSkyGradients = new Dictionary<int, (int, int, int?)>
+        {
+            [view.Id] = (0xD0D0D0, 0xF0F0F0, 0xAAAAAA),
+        };
+
+        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+
+        Assert.NotNull(content.SkyGradient);
+        Assert.Null(content.CastShadows);
+        var painted = Assert.Single(content.Context);
+        Assert.True(painted.Terrain);
+        Assert.Equal(0, painted.Points.Min(point => point.X));
+        Assert.Equal(2 * FeetToMillimetres, painted.Points.Max(point => point.X), 6);
+    }
+
+    [Fact]
     public void Collect_InLitElevationPlantingShowsThroughNearerOpeningAndInFrontOfBackdrop()
     {
         var view = new Element
