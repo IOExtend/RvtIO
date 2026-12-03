@@ -860,17 +860,21 @@ public static partial class ElevationPrinter
                     rings = ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V) ?? rings;
                 if (wallMaterial is int materialId && rings is [var wallRing])
                     wallCutRegions.Add((element.Id, materialId, wallRing));
+                if (sectionTerrainCrop.HasValue && viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_Floors
+                    && layerHatches != null && planeView?.ViewOrigin is { Length: 3 } floorViewOrigin)
+                {
+                    var floorCuts = rings.Count > 0 ? rings : ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V,
+                        allowUncutCurvedPatches: true);
+                    if (floorCuts != null && !HasNestedSectionRings(floorCuts))
+                        foreach (var ring in floorCuts)
+                            DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
+                                floorViewOrigin, layerBoundaries, penWidth: 0.1);
+                }
                 if (rings.Count > 0)
                 {
                     if (layeredRoofCut) roofCutRings = rings;
                     if (paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !HasNestedSectionRings(rings))
                         wallCutRings = rings;
-                    if (sectionTerrainCrop.HasValue && viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_Floors
-                        && layerHatches != null && planeView?.ViewOrigin is { Length: 3 } floorViewOrigin
-                        && !HasNestedSectionRings(rings))
-                        foreach (var ring in rings)
-                            DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
-                                floorViewOrigin, layerBoundaries, penWidth: 0.1);
                     bool needsClosedCap = regularFineSection && categoryId == (int)BuiltInCategory.OST_Walls
                         || opaqueFineSection && detailCallout && categoryId == (int)BuiltInCategory.OST_Floors;
                     if (needsClosedCap
@@ -3737,15 +3741,26 @@ public static partial class ElevationPrinter
     }
 
     private static List<List<(double X, double Y)>>? ClosedSectionWithOpenings(IReadOnlyList<GeoFace> faces,
-        double[] origin, double[] direction, double[] horizontal, double[] vertical)
+        double[] origin, double[] direction, double[] horizontal, double[] vertical, bool allowUncutCurvedPatches = false)
     {
-        if (faces.Any(face => face.CurvedSurface || face.OuterVertices is not { Count: >= 3 }
+        if (faces.Any(face => face.OuterVertices is not { Count: >= 3 } outer
+            || face.CurvedSurface && (!allowUncutCurvedPatches || !PatchOutsideCut(outer))
             || (face.InnerLoops?.Count ?? 0) > (face.InnerVertices?.Count ?? 0))) return null;
 
         var rings = ClosedSectionRings(faces, origin, direction, horizontal, vertical,
             requireClosed: true, includeFaceOpenings: true).ToList();
         // shortcut: nested profiles need a cut mask with holes.
         return rings.Count > 0 && !HasNestedSectionRings(rings) ? rings : null;
+
+        bool PatchOutsideCut(List<double[]> vertices)
+        {
+            // The placed curved surface is tessellated into patches. A patch wholly on either
+            // side contributes no chord to this cut.
+            double depth = Project(origin, direction, 1);
+            const double tolerance = 0.01;
+            return vertices.All(point => Project(point, direction) > depth + tolerance)
+                || vertices.All(point => Project(point, direction) < depth - tolerance);
+        }
     }
 
     internal static bool HasNestedSectionRings(List<List<(double X, double Y)>> rings) =>

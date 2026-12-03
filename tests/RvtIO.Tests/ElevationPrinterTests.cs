@@ -4084,10 +4084,14 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(3, true, true)]
-    [InlineData(2, true, false)]
-    [InlineData(3, false, false)]
-    public void Collect_PatternedOverviewSectionDrawsTheClosedFloorLayers(int viewDetail, bool patterns, bool expected)
+    [InlineData(3, true, false, null, true)]
+    [InlineData(3, true, true, null, true)]
+    [InlineData(3, true, true, 10.5, true)]
+    [InlineData(3, true, true, 9.9, false)]
+    [InlineData(2, true, false, null, false)]
+    [InlineData(3, false, false, null, false)]
+    public void Collect_PatternedOverviewSectionDrawsTheClosedFloorLayers(
+        int viewDetail, bool patterns, bool opening, double? curvedPatchX, bool expected)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -4100,6 +4104,23 @@ public class ElevationPrinterTests
         floor.Geometry!.Faces.Add(QuadWall(0, [[11, 2, 0], [9, 2, 0], [9, 2, 1], [11, 2, 1]], [0, 1, 0]).Geometry!.Faces[0]);
         floor.Geometry.Faces.Add(QuadWall(0, [[9, -2, 0], [9, 2, 0], [11, 2, 0], [11, -2, 0]], [0, 0, -1]).Geometry!.Faces[0]);
         floor.Geometry.Faces.Add(QuadWall(0, [[9, -2, 1], [11, -2, 1], [11, 2, 1], [9, 2, 1]], [0, 0, 1]).Geometry!.Faces[0]);
+        if (opening)
+        {
+            floor.Geometry.Faces[2].InnerVertices = [[[9.5, -0.5, 0], [10.5, -0.5, 0], [10.5, 0.5, 0], [9.5, 0.5, 0]]];
+            floor.Geometry.Faces[3].InnerVertices = [[[9.5, -0.5, 1], [9.5, 0.5, 1], [10.5, 0.5, 1], [10.5, -0.5, 1]]];
+            floor.Geometry.Faces.AddRange([
+                new() { Normal = [0, 1, 0], OuterVertices = [[9.5, -0.5, 0], [9.5, -0.5, 1], [10.5, -0.5, 1], [10.5, -0.5, 0]] },
+                new() { Normal = [0, -1, 0], OuterVertices = [[9.5, 0.5, 0], [10.5, 0.5, 0], [10.5, 0.5, 1], [9.5, 0.5, 1]] },
+                new() { Normal = [1, 0, 0], OuterVertices = [[9.5, -0.5, 0], [9.5, 0.5, 0], [9.5, 0.5, 1], [9.5, -0.5, 1]] },
+                new() { Normal = [-1, 0, 0], OuterVertices = [[10.5, -0.5, 0], [10.5, -0.5, 1], [10.5, 0.5, 1], [10.5, 0.5, 0]] },
+            ]);
+        }
+        if (curvedPatchX is double x)
+            floor.Geometry.Faces.Add(new()
+            {
+                CurvedSurface = true, Normal = [0, 1, 0],
+                OuterVertices = [[x, 2, 0], [x + 0.25, 2, 0], [x + 0.25, 2, 1], [x, 2, 1]],
+            });
         var type = new Element
         {
             Id = 902,
@@ -4125,8 +4146,16 @@ public class ElevationPrinterTests
             !edge.IsCut && edge.CategoryId == floorCategory && Math.Abs(edge.Y1 - boundary) < 1e-6
             && Math.Abs(edge.Y2 - boundary) < 1e-6;
 
-        Assert.Equal(expected ? 2 : 0, fills.Count);
-        Assert.Equal(expected ? 1 : 0, content.Edges.Count(LayerEdge));
+        var spans = new List<(double Start, double End)>();
+        if (expected)
+        {
+            if (opening) spans.AddRange([(-2, -0.5), (0.5, 2)]);
+            else spans.Add((-2, 2));
+        }
+        Assert.Equal(spans, content.Edges.Where(LayerEdge).Select(edge => Span(edge.X1, edge.X2)).OrderBy(x => x.Start));
+        Assert.Equal(2 * spans.Count, fills.Count);
+        Assert.Equal(spans, fills.Where(fill => ReferenceEquals(fill.Grids[0], top))
+            .Select(fill => Span(fill.Polygon.Min(p => p.X), fill.Polygon.Max(p => p.X))).OrderBy(x => x.Start));
         if (expected)
         {
             Assert.Same(top, Assert.Single(fills[0].Grids));
@@ -4139,6 +4168,9 @@ public class ElevationPrinterTests
                 clipRect: (-900, -300, 900, 600));
             Assert.Contains("/Pattern cs", PdfTestContent.Read(pdf));
         }
+
+        static (double Start, double End) Span(double a, double b) =>
+            (Math.Round(Math.Min(a, b) / FeetToMillimetres, 9), Math.Round(Math.Max(a, b) / FeetToMillimetres, 9));
     }
 
     [Theory]

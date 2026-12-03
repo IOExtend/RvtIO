@@ -800,6 +800,8 @@ Cropped hidden-line details at Medium or Fine print the drafting pattern of clos
 cuts through one-layer slabs, slab edges and beams. The slab layer or the swept faces identify the
 material. Slab hatches in engineering hidden-line sections use the same halftone as slab edges.
 The slab-edge and beam cut profiles mask the terrain hatch where they intersect.
+Fine opaque overview sections split layered floor cuts along saved openings before printing the
+material interfaces and hatches. Curved patches outside the cut plane leave the planar profiles valid.
 In patterned overview elevations, verified horizontal and inclined tubes no wider than the projection pen print once along
 their placed analytic axis. The view plane, nearer model faces and foreground terrain determine visibility.
 The tube strokes join the drawing after projected mesh edges are resolved.

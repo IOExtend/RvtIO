@@ -190,6 +190,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print repeating detail components in sections and elevations with their saved spacing, masks and line styles.
 - Print solid fills from placed detail-family symbols in sections and elevations.
 - Print saved material hatches in closed slab, slab-edge and beam cuts in cropped hidden-line details.
+- Print floor material interfaces and hatches in fine overview sections across cuts interrupted by openings.
 - Print straight-edged filled regions in saved sections and elevations, with their stored drafting
   patterns and masking, clipped by the viewport and authored break lines.
 - Print both sides of supported nested round balusters in sections and preserve continuous railing
