@@ -1613,7 +1613,8 @@ public partial class RvtFileReader
         bool collectFamilyStorage = false, IProgress<RvtReadProgress>? progress = null)
     {
         staleCopiesRemoved = false;
-        var partStor = root.OpenStorage("Partitions");
+        if (!root.TryOpenStorage("Partitions", out var partStor))
+            throw new RvtInputException("truncated-or-damaged", "The file has no Partitions storage.");
         var partEntries = partStor.EnumerateEntries()
             .Where(e => e.Type == EntryType.Stream)
             .OrderByDescending(e => e.Length)
