@@ -876,6 +876,13 @@ public static partial class ElevationPrinter
                 ? document.GetElement(element.TypeId) : null;
             var roofStack = roofType?.SerializedHostTypeLayers;
             bool layeredRoofCut = roofStack is { Length: > 1 };
+            bool horizontalHostWithOpenings = opaqueSection && viewDetail == 3
+                && categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Ceilings
+                && geometry.Faces.Any(face => face.InnerVertices is { Count: > 0 });
+            var hostOpeningRings = horizontalHostWithOpenings
+                ? ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V,
+                    allowUncutCurvedPatches: categoryId == (int)BuiltInCategory.OST_Floors)
+                : null;
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
             if ((layeredRoofCut || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
@@ -892,8 +899,8 @@ public static partial class ElevationPrinter
                 if (sectionTerrainCrop.HasValue && viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_Floors
                     && layerHatches != null && planeView?.ViewOrigin is { Length: 3 } floorViewOrigin)
                 {
-                    var floorCuts = rings.Count > 0 ? rings : ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V,
-                        allowUncutCurvedPatches: true);
+                    var floorCuts = rings.Count > 0 ? rings : horizontalHostWithOpenings ? hostOpeningRings
+                        : ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V, allowUncutCurvedPatches: true);
                     if (floorCuts != null && !HasNestedSectionRings(floorCuts))
                         foreach (var ring in floorCuts)
                             DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
@@ -960,9 +967,7 @@ public static partial class ElevationPrinter
                 && geometry.Faces.All(face => face.PlaneSurface && face.OuterVertices is { Count: 4 }
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 });
             bool cutFaceOpenings = roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
-                || opaqueSection && viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_Ceilings
-                    && geometry.Faces.Any(face => face.InnerVertices is { Count: > 0 })
-                    && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V) != null;
+                || hostOpeningRings != null;
             int firstChord = rawChords.Count;
             int firstFace = faces.Count;
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;

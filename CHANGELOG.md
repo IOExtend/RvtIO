@@ -224,6 +224,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print saved material hatches in closed slab, slab-edge and beam cuts in cropped hidden-line details.
 - Print floor material interfaces and hatches in fine overview sections across cuts interrupted by openings.
 - Print authored wall material hatches inside closed cuts in Fine overview sections at 1:100 and smaller.
+- Stop floor cut strokes at verified openings in Fine sections so the visible back edges keep their projection pen.
 - Print straight-edged filled regions in saved sections and elevations, with their stored drafting
   patterns and masking, clipped by the viewport and authored break lines.
 - Print both sides of supported nested round balusters in sections and preserve continuous railing

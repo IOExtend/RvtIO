@@ -645,7 +645,9 @@ over a flat deck, the layers above it follow the saved top profile and the layer
 stored thickness from the underside. The remaining depth belongs to the variable layer. The outlines
 and drafting cut patterns stop at the decoded openings. Roof layer boundaries print after the model
 edges have been resolved. Nested rings and incomplete geometry use the fallback.
-Opaque Fine sections use closed ceiling openings for cut chords. Projection keeps its own pen where the cut ends.
+Opaque Fine sections stop floor and ceiling cut chords at verified openings. The visible back edge
+of the opening keeps its projection pen. Curved floor patches can be outside the cut plane when
+the remaining faces provide the closed cut.
 In aligned fine
 sections, a stair with one decoded face material and closed
 cut profiles uses that material's drafting cut pattern. The stair body's profiles supply the hatch once
