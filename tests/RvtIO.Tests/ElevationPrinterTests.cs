@@ -4272,6 +4272,64 @@ public class ElevationPrinterTests
         Assert.All(content.SiteOutlines, edge => Assert.True(edge.X1 == edge.X2 || edge.Y1 == edge.Y2));
     }
 
+    [Theory]
+    [InlineData(1.5, 2, 0.75)]
+    [InlineData(2.5, 1, 2)]
+    public void Collect_ClipsTheCreaseBetweenPlanarFacesOfAClosedSiteSolid(double coverDepth, int spans, double length)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        double normal = 1 / Math.Sqrt(2);
+        var mesh = QuadWall(600, [[0, 3, 0], [1, 2, 0], [1, 2, 2]], [-normal, -normal, 0],
+            (int)BuiltInCategory.OST_Site);
+        mesh.SerializedOwnElementClassId = 1794;
+        var faces = mesh.Geometry!.Faces;
+        faces[0].PlaneSurface = true;
+        faces[0].MeshMarker = 1;
+        faces.Add(new GeoFace
+        {
+            OuterVertices = [[0, 3, 0], [1, 2, 2], [0, 3, 2]],
+            Normal = [-normal, -normal, 0], PlaneSurface = true, MeshMarker = 1,
+        });
+        faces.Add(new GeoFace
+        {
+            OuterVertices = [[1, 2, 0], [2, 3, 0], [2, 3, 2], [1, 2, 2]],
+            Normal = [normal, -normal, 0], PlaneSurface = true, MeshMarker = 2,
+        });
+        faces.Add(new GeoFace
+        {
+            OuterVertices = [[2, 3, 0], [0, 3, 0], [0, 3, 2], [2, 3, 2]],
+            Normal = [0, 1, 0], PlaneSurface = true, MeshMarker = 3,
+        });
+        faces.Add(new GeoFace
+        {
+            OuterVertices = [[0, 3, 2], [1, 2, 2], [2, 3, 2]],
+            Normal = [0, 0, 1], PlaneSurface = true, MeshMarker = 4,
+        });
+        faces.Add(new GeoFace
+        {
+            OuterVertices = [[2, 3, 0], [1, 2, 0], [0, 3, 0]],
+            Normal = [0, 0, -1], PlaneSurface = true, MeshMarker = 5,
+        });
+        faces.Add(new GeoFace
+        {
+            OuterVertices = [[0.5, coverDepth, 0.75], [1.5, coverDepth, 0.75],
+                [1.5, coverDepth, 1.25], [0.5, coverDepth, 1.25]],
+            Normal = [0, -1, 0], PlaneSurface = true,
+        });
+        mesh.Geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+
+        var outlines = ElevationPrinter.Collect(Document(view, mesh), "south", planeView: view)!.SiteOutlines!;
+        var crease = outlines.Where(edge => Math.Abs(edge.X1 - FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.X2 - FeetToMillimetres) < 1e-6).ToArray();
+        Assert.Equal(spans, crease.Length);
+        Assert.All(crease, edge => Assert.Equal(length * FeetToMillimetres, Math.Abs(edge.Y2 - edge.Y1), 6));
+        Assert.All(outlines, edge => Assert.True(edge.X1 == edge.X2 || edge.Y1 == edge.Y2));
+    }
+
     [Fact]
     public void Collect_OutlinesPlacedSiteObjectsBehindAnOpaqueDetail()
     {

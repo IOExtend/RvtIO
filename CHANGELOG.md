@@ -184,6 +184,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print visible junctions between planar faces of closed site solids, including the blade edges of wind turbines.
 - Draw visible countertop and cabinet profiles from closed casework solids within opaque plan ranges.
 - Draw the cut outlines of hollow generic models in opaque plans and preserve their openings in the cut fill.
 - Draw exposed horizontal face outlines through those openings below the plan cut.

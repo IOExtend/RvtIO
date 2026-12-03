@@ -603,6 +603,9 @@ public static partial class ElevationPrinter
                     var billboardPlanes = wireFaces != null ? CrossedBillboardPlanes(placedGeometry.Faces) : null;
                     bool crossedBillboard = billboardPlanes != null;
                     bool shadePlant = planting && plantAmbientFraction < 1 && CrossedBillboardPlanes(placedGeometry.Faces) != null;
+                    var siteCreases = outlineSiteObject && placedGeometry.BrepSolids is { Count: > 0 } solids
+                        && solids.All(solid => solid.IsClosed)
+                        ? new ElevationShadows.SiteCreases(H, V, D, planeOrigin, farClipDepth) : null;
                     if (billboardPlanes != null && opaqueSection && drawTerrainCut
                         && ProjectSectionBillboard(placedGeometry.Faces, billboardPlanes, H, V, D, viewPlaneDepth)
                             is { } billboard)
@@ -628,6 +631,7 @@ public static partial class ElevationPrinter
                         if (farClipDepth is double siteBound) visible = ClipToDepth(visible, D, siteBound).Ring;
                         var ring = visible.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList();
                         double area = PlanPrinter.SignedArea(ring);
+                        siteCreases?.AddFacet(face, world, visible, ring, area);
                         if (tree != null) plantingOutlines!.AddFacet(tree, world, ring, face, visible);
                         if (Math.Abs(area) < 1e-6) continue;
                         if (area < 0) ring.Reverse();
@@ -665,8 +669,10 @@ public static partial class ElevationPrinter
                     if (tree != null) plantingOutlines!.AddTree(tree);
                     if (outlineSiteObject && siteSilhouettes.Count > silhouetteStart)
                     {
-                        var outlines = OutlineJoinedRings(siteSilhouettes.Skip(silhouetteStart).ToList(), element.CategoryId!.Value);
-                        siteObjects.Add((outlines.ToList(), objectNear, false));
+                        var outlines = OutlineJoinedRings(siteSilhouettes.Skip(silhouetteStart).ToList(),
+                            element.CategoryId!.Value).ToList();
+                        if (siteCreases != null) outlines.AddRange(siteCreases.Project(outlines).ToList());
+                        siteObjects.Add((outlines, objectNear, false));
                     }
                     if (wireFaces is { Count: > 0 })
                     {

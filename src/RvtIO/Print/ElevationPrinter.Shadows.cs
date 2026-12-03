@@ -355,6 +355,86 @@ public static partial class ElevationPrinter
             }
         }
 
+        internal sealed class SiteCreases(double[] h, double[] v, double[] d, double[] origin, double? farDepth)
+        {
+            private readonly List<VisibleFacet> _covers = [];
+            private readonly Dictionary<((long, long, long), (long, long, long)), SharedEdge> _edges = [];
+
+            private sealed record SharedEdge(double[] A, double[] B, GeoFace First,
+                GeoFace? Second = null, bool Ambiguous = false);
+
+            internal void AddFacet(GeoFace face, List<double[]> world, List<double[]> visible,
+                List<(double X, double Y)> ring, double area)
+            {
+                if (Math.Abs(area) > 1e-6 && CreateVisibleFacet(h, v, d, ring, face, visible) is { } facet)
+                {
+                    if (face.InnerVertices is { Count: > 0 } holes)
+                    {
+                        var projected = holes.Select(hole =>
+                        {
+                            var clipped = ClipBehind(hole.Select(point => new[] { point[0] * FeetToMillimetres,
+                                point[1] * FeetToMillimetres, point[2] * FeetToMillimetres }).ToList(), origin, d);
+                            if (farDepth is double far) clipped = ClipToDepth(clipped, d, far).Ring;
+                            return clipped.Select(point => (Dot(point, h), Dot(point, v))).ToList();
+                        }).Where(HasArea).ToList();
+                        AddOccluder(_covers, h, v, d, ring, face.Normal, visible[0], facet.Offset, projected);
+                    }
+                    else _covers.Add(facet);
+                }
+
+                if (!face.PlaneSurface || face.MeshMarker == 0) return;
+                for (int i = 0; i < world.Count; i++)
+                {
+                    var a = world[i];
+                    var b = world[(i + 1) % world.Count];
+                    var first = Vertex(a);
+                    var second = Vertex(b);
+                    if (first == second) continue;
+                    var key = first.CompareTo(second) < 0 ? (first, second) : (second, first);
+                    if (_edges.TryGetValue(key, out var edge))
+                        _edges[key] = edge.Second == null ? edge with { Second = face } : edge with { Ambiguous = true };
+                    else _edges.Add(key, new(a, b, face));
+                }
+
+                static (long, long, long) Vertex(double[] point) =>
+                    ((long)Math.Round(point[0] / PlaneTolerance), (long)Math.Round(point[1] / PlaneTolerance),
+                        (long)Math.Round(point[2] / PlaneTolerance));
+            }
+
+            internal IEnumerable<CollectedEdge> Project(IReadOnlyList<CollectedEdge> outlines)
+            {
+                _covers.Sort((left, right) => left.Bounds.X0.CompareTo(right.Bounds.X0));
+                double near = Dot(origin, d), far = farDepth ?? double.PositiveInfinity;
+                foreach (var (a, b, first, second, ambiguous) in _edges.Values)
+                {
+                    // Only a junction between distinct planar BRep faces can be an authored crease.
+                    if (ambiguous || second == null
+                        || (first.GeometryNode, first.MeshMarker) == (second.GeometryNode, second.MeshMarker)
+                        || Math.Abs(Dot(first.Normal, second.Normal)) >= 1 - 1e-6) continue;
+
+                    double depth = Dot(a, d), depthDelta = Dot(b, d) - depth;
+                    if (DepthInterval(depth, depthDelta, near, far) is not { } interval) continue;
+                    var (lo, hi) = interval;
+                    double x = Dot(a, h), y = Dot(a, v), dx = Dot(b, h) - x, dy = Dot(b, v) - y;
+                    if ((Math.Abs(dx) + Math.Abs(dy)) * (hi - lo) < PlaneTolerance) continue;
+                    var edge = new CollectedEdge(x + dx * lo, y + dy * lo, x + dx * hi, y + dy * hi,
+                        0, 0, -1, -1, 0, 0, 0, 0, false, (int)RvtIO.BuiltIns.BuiltInCategory.OST_Site);
+                    var covers = NearerFacetMasks(edge, null, _covers, depth + depthDelta * lo, depth + depthDelta * hi);
+                    foreach (var span in VisibleTerrainEdges([edge], covers, [], coverBoundary: false))
+                    foreach (var uncovered in UncoveredCollinearSpans(span, outlines, PlaneTolerance))
+                        yield return uncovered;
+                }
+            }
+        }
+
+        private static (double Lo, double Hi)? DepthInterval(double depth, double delta, double near, double far)
+        {
+            if (Math.Abs(delta) < 1e-9) return depth >= near && depth <= far ? (0, 1) : null;
+            double nearT = (near - depth) / delta, farT = (far - depth) / delta;
+            double lo = Math.Max(0, Math.Min(nearT, farT)), hi = Math.Min(1, Math.Max(nearT, farT));
+            return lo < hi ? (lo, hi) : null;
+        }
+
         private static IEnumerable<List<(double X, double Y)>> NearerFacetMasks(
             CollectedEdge edge, VisibleFacet? source, List<VisibleFacet> covers,
             double startDepth = 0, double endDepth = 0)
@@ -502,21 +582,11 @@ public static partial class ElevationPrinter
             private IEnumerable<CollectedEdge> EdgeOnBoundary(double[] a, double[] b, bool clipAtViewPlane,
                 List<List<(double X, double Y)>> ground, List<VisibleFacet> covers)
             {
-                double lo = 0, hi = 1;
                 double depth = Dot(a, d), depthDelta = Dot(b, d) - depth;
                 double near = clipAtViewPlane ? viewPlaneDepth : double.NegativeInfinity;
                 double far = farDepth ?? double.PositiveInfinity;
-                if (Math.Abs(depthDelta) < 1e-9)
-                {
-                    if (depth < near || depth > far) yield break;
-                }
-                else
-                {
-                    double nearT = (near - depth) / depthDelta, farT = (far - depth) / depthDelta;
-                    lo = Math.Max(0, Math.Min(nearT, farT));
-                    hi = Math.Min(1, Math.Max(nearT, farT));
-                    if (lo >= hi) yield break;
-                }
+                if (DepthInterval(depth, depthDelta, near, far) is not { } interval) yield break;
+                var (lo, hi) = interval;
                 double x = Dot(a, h), y = Dot(a, v), dx = Dot(b, h) - x, dy = Dot(b, v) - y;
                 if (Math.Abs(dx) + Math.Abs(dy) < PlaneTolerance) yield break;
                 var edge = new CollectedEdge(x + dx * lo, y + dy * lo, x + dx * hi, y + dy * hi,

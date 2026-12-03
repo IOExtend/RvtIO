@@ -901,6 +901,8 @@ facets behind the saved view plane, and the closer plant facets mask coverage on
 In those elevations, opaque model faces and site objects clip planting fills and their shadows according to
 the depth at each intersection. Model face openings leave the planting behind them visible.
 Placed site families retain the exterior boundaries of small mesh facets, including rotor blades.
+Closed site solids also print shared edges between distinct planar faces. The view depth and nearer facets
+clip these edges, and the silhouette supplies any coincident strokes.
 Materialless entourage display meshes made of two perpendicular upright planes print their joined
 silhouette. The printer recognizes the saved triangles, including an optional flat base. With saved
 cast lighting, their visible faces use the shadow tone where the light reaches the opposite side.
