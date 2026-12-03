@@ -187,6 +187,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Draw visible countertop and cabinet profiles from closed casework solids within opaque plan ranges.
 - Draw the cut outlines of hollow generic models in opaque plans and preserve their openings in the cut fill.
 - Draw exposed horizontal face outlines through those openings below the plan cut.
+- Use projected ambient occluders on view-aligned exterior wall finishes with an unattached top in fine sections.
 - Draw saved wall layer boundaries within the verified cut profiles of fine section callouts.
 - Match the neutral projection tone of view-aligned slab sides in fine section callouts.
 - Cover projected fills behind verified wall cuts in fine section callouts and leave through openings clear.

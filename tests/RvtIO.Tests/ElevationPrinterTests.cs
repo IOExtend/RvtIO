@@ -8481,13 +8481,16 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(0, false, true, false)]
+    [InlineData(1, false, true, true)]
+    [InlineData(null, false, true, true)]
+    [InlineData(0, null, true, true)]
+    [InlineData(0, false, false, true)]
     [InlineData(0, true, true, false)]
-    [InlineData(1, true, true, true)]
-    [InlineData(null, true, true, true)]
-    [InlineData(0, false, true, true)]
     [InlineData(0, true, false, true)]
-    public void Collect_UsesProjectedAmbientOccludersForTheInsideFinishOfAnUnattachedExteriorWall(
-        int? topAttached, bool matchesFinish, bool edgeOn, bool castsShadow)
+    [InlineData(1, true, true, true)]
+    public void Collect_UsesProjectedAmbientOccludersForTheFinishesOfAnUnattachedExteriorWall(
+        int? topAttached, bool? exteriorFace, bool edgeOn, bool castsShadow)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
@@ -8495,13 +8498,14 @@ public class ElevationPrinterTests
         var wall = QuadWall(902, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0]);
         var finish = Assert.Single(wall.Geometry!.Faces);
         finish.PlaneSurface = true;
-        finish.RenderStyleId = matchesFinish ? 901 : 906;
+        finish.RenderStyleId = exteriorFace switch { true => 907, false => 901, null => 906 };
         var wallType = new Element
         {
             Id = 905,
             SerializedBasicWallTypeFunction = 1,
             SerializedHostTypeLayers =
             [
+                new(BitConverter.DoubleToInt64Bits(0.05), 5, 0, 907, -1, 0, 0),
                 new(BitConverter.DoubleToInt64Bits(0.3), 1, 0, 906, -1, 0, 0),
                 new(BitConverter.DoubleToInt64Bits(0.05), 4, 0, 901, -1, 0, 0),
             ],

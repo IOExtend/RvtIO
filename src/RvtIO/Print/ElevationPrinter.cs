@@ -831,11 +831,13 @@ public static partial class ElevationPrinter
                 && categoryId == (int)BuiltInCategory.OST_Walls
                 ? document.GetElement(element.TypeId) : null;
             var wallFaceLayers = detailCallout ? wallType?.SerializedHostTypeLayers : null;
-            int? interiorFinish = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 1
+            var unattachedExteriorWallLayers = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 1
                 && element.LookupParameter(BuiltInParameter.WALL_TOP_IS_ATTACHED)?.Value is 0
-                && wallType.SerializedHostTypeLayers is { Length: > 1 } layers
-                && layers[^1] is { RawFunction: 4 or 5, RawMaterialId: > 0 and int finishId }
-                ? finishId : null;
+                && wallType.SerializedHostTypeLayers is { Length: > 1 } layers ? layers : null;
+            int? interiorFinish = unattachedExteriorWallLayers?[^1] is
+                { RawFunction: 4 or 5, RawMaterialId: > 0 and int insideFinish } ? insideFinish : null;
+            int? exteriorFinish = unattachedExteriorWallLayers?[0] is
+                { RawFunction: 4 or 5, RawMaterialId: > 0 and int outsideFinish } ? outsideFinish : null;
             int? structuralWallMaterial = regularFineSection
                 && wallType is { SerializedBasicWallTypeFunction: 1,
                     SerializedHostTypeLayers: [{ RawFunction: 1, RawMaterialId: > 0 and int structuralLayer }] }
@@ -1429,8 +1431,9 @@ public static partial class ElevationPrinter
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: (stairIntersectsCut || interiorFinish is int inside
-                            && face.RenderStyleId == inside) && Math.Abs(facing - 1) < 1e-9
+                        ignoreEdgeOnHits: (stairIntersectsCut
+                            || interiorFinish is int inside && face.RenderStyleId == inside
+                            || exteriorFinish is int outside && face.RenderStyleId == outside) && Math.Abs(facing - 1) < 1e-9
                             && Math.Abs(face.Normal[2]) <= 1e-6,
                         distanceFalloff: exposedFinish,
                         attachedRoofIds: exposedFinish ? element.SerializedWallTopAttachmentTargets : null,
