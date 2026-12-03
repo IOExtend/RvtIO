@@ -184,6 +184,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Project shadows onto inclined wall tops and exclude family-definition wall bodies from elevations and sections.
 - Restore self-shadows on RPC planting proxies retained in front of an elevation view plane.
 - Cast cable and other placed railing mesh shadows in elevations with saved lighting.
 - Retain small topography facets over the sky gradient in cropped elevations with cast shadows off.

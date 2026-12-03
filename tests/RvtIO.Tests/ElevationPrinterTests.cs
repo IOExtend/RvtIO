@@ -4362,6 +4362,36 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void Collect_ProjectsShadowsOntoAnInclinedWallTop()
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        double normal = Math.Sqrt(0.5);
+        var wall = QuadWall(600, [[-2, 2, 1], [3, 2, 1], [3, 5, 4], [-2, 5, 4]], [0, -normal, normal]);
+        var caster = QuadWall(601, [[1, 1, 4], [2, 1, 4], [2, 1, 5], [1, 1, 5]], [0, -1, 0]);
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+        Assert.Single(caster.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, wall, caster);
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+        {
+            [view.Id] = (3 * Math.PI / 4, Math.Atan(Math.Sqrt(0.5)), 1, 60),
+        };
+
+        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+
+        Assert.NotNull(content.CastShadows);
+        var shadow = Assert.Single(content.CastShadows).Value;
+        var ring = Assert.Single(shadow.Rings);
+        Assert.Equal(-1.5 * FeetToMillimetres, ring.Min(point => point.X), 6);
+        Assert.Equal(0, ring.Max(point => point.X), 6);
+        Assert.Equal(2 * FeetToMillimetres, ring.Min(point => point.Y), 6);
+        Assert.Equal(2.5 * FeetToMillimetres, ring.Max(point => point.Y), 6);
+    }
+
+    [Fact]
     public void Collect_ShadesOnlyTheVisiblePlantFacetsFromInViewCasters()
     {
         var view = new Element
@@ -7464,13 +7494,18 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, "Family", 1)]
-    [InlineData(false, "Family", 2)]
-    [InlineData(true, "FamilyInstance", 2)]
-    public void Collect_FineDetailUsesPlacedGeometryInsteadOfFamilyDefinition(bool exactTable, string ownerClass, int faces)
+    [InlineData(true, true, "Family", 1)]
+    [InlineData(true, false, "Family", 2)]
+    [InlineData(true, true, "FamilyInstance", 2)]
+    [InlineData(false, true, "Family", 1)]
+    [InlineData(false, false, "Family", 2)]
+    [InlineData(false, true, "FamilyInstance", 2)]
+    public void Collect_DrawsWallPlacementsWithVerifiedFamilyOwnership(
+        bool detailSection, bool exactTable, string ownerClass, int faceCount)
     {
         var view = SectionView(900, [0, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        int scale = detailSection ? 20 : 100;
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
         var placed = QuadWall(600, [[-2, 0, 0], [-2, 4, 0], [-2, 4, 3], [-2, 0, 3]], [1, 0, 0]);
         var nested = QuadWall(601, [[-1, 0, 0], [-1, 4, 0], [-1, 4, 4], [-1, 0, 4]], [1, 0, 0]);
         var owner = new Element { Id = 602, NativeRootClassName = ownerClass, NativeRootClassChain = [ownerClass] };
@@ -7479,11 +7514,11 @@ public class ElevationPrinterTests
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ElemTableIsExact = exactTable;
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
-            cropWindow: (-500, -500, 1500, 1500), viewportScale: 20)!;
+        var content = ElevationPrinter.Collect(document, detailSection ? "section" : "east", planeView: view,
+            isDetail: detailSection, cropWindow: (-500, -500, 1500, 1500), viewportScale: scale)!;
 
-        Assert.Equal(faces, content.Faces.Count);
-        Assert.Equal(faces == 1 ? 3 : 4, content.Faces.Max(face => face.Points.Max(point => point.Y)) / FeetToMillimetres, 6);
+        Assert.Equal(faceCount, content.Faces.Count);
+        Assert.Equal(faceCount == 1 ? 3 : 4, content.Faces.Max(face => face.Points.Max(point => point.Y)) / FeetToMillimetres, 6);
     }
 
     [Theory]

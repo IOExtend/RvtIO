@@ -387,7 +387,9 @@ Planting without RPC metadata retains the bounds-based mark.
 In lit elevations the saved RPC insertion point determines whether a plant casts shadows onto visible
 geometry. An insertion point in front of the view plane keeps the terrain shadow contribution. An RPC that lies
 entirely in front of that plane can also shade visible RPC foliage whose insertion point is inside the view.
-Cast shadows follow the plane of a vertical wall face when it is oblique to the view and faces the light.
+Cast shadows follow the plane of a wall face when it is oblique to the view and faces the light, including
+inclined wall tops. With an exact element table, elevations and sections skip wall geometry owned by a family
+definition and draw its placements from the model.
 Planar mesh facets of placed structural foundations receive model shadows from surfaces whose saved
 graphics appearance explicitly specifies opacity.
 Supported planting tags use the family frame and label, the type mark, and the saved head and leader offsets.

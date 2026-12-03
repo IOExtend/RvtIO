@@ -529,9 +529,10 @@ public static partial class ElevationPrinter
             // family's own coordinates, which would draw it at the model origin.
             if (document.RawData.ElemTableIsExact && (element.IsDiscovered || element.NativeIsSymbol == true
                 || element.RootClassIs("FamilySymbol"))) continue;
-            // The mass forms a family owns define it and are not placed; a mass placed from it has its own geometry.
+            // Collect placed walls and masses separately from geometry owned by family definitions.
             if ((opaqueFineSection
-                    || element.CategoryId is (int)BuiltInCategory.OST_Mass or (int)BuiltInCategory.OST_MassForm)
+                    || element.CategoryId is (int)BuiltInCategory.OST_Walls
+                        or (int)BuiltInCategory.OST_Mass or (int)BuiltInCategory.OST_MassForm)
                 && document.RawData.ElemTableIsExact
                 && element.SerializedOwningElementId is > 0 and int owner
                 && document.GetElement(owner)?.RootClassIs("Family") == true) continue;
@@ -1283,11 +1284,11 @@ public static partial class ElevationPrinter
                     siteModelMasks.Add((points, minDepth, corners.Max(point => Project(point, D, 1))));
                 if (shadows != null && face.PlaneSurface && Math.Abs(facing - 1) < 1e-9)
                     shadows.AddReceiver(points, face, depth, roundShaft: roundShaft);
-                else if (!cut && shadows != null && Math.Abs(face.Normal[2]) <= 1e-6
-                    && Project(face.Normal, D, 1) < -1e-9
+                else if (!cut && shadows != null && Project(face.Normal, D, 1) < -1e-9
                     && (categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                         || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && PlacedSiteElement(element)
-                        && meshMarker != 0 && (!face.CurvedSurface || cylinderPatch) && corners.All(corner =>
+                        && Math.Abs(face.Normal[2]) <= 1e-6 && meshMarker != 0
+                        && (!face.CurvedSurface || cylinderPatch) && corners.All(corner =>
                             Math.Abs(Project(corner, face.Normal, 1) - Project(corners[0], face.Normal, 1)) < 1e-6)))
                     shadows.AddPlanarModelReceiver(points, face, corners,
                         meshFacet: categoryId == (int)BuiltInCategory.OST_StructuralFoundation);
