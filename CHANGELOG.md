@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Draw supported straight grids at their saved model extents when the plan crop is disabled.
 - Print dashed outlines of covered round piles in Coarse structural plans when hidden lines are enabled.
 - Print visible prismatic foundation caps in saved Coarse structural hidden-line plans.
 - Print the saved alternate unit on the second row of supported linear dimensions.

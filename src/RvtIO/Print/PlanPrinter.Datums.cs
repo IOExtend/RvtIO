@@ -18,7 +18,6 @@ public static partial class PlanPrinter
         bool defaultMechanicalExtents = crop.Active && extents == null && IsCoarseMechanical(view);
         bool emptyPlanMap = extents is { EmptyPlanMap: true };
         if (crop.Right is not [1, 0, 0] || crop.Up is not [0, 1, 0]
-            || !crop.Active && !emptyPlanMap
             || !defaultMechanicalExtents && extents is not { Normal: [0, 0, -1] })
             return null;
         var box = SheetComposer.CropContentRect(crop);
@@ -41,7 +40,8 @@ public static partial class PlanPrinter
             // shortcut: use the fallback plan drawing until per-view 2D endpoints are supported.
             if ((flags & 0xF0) != 0 || (flags & 3) == 3 || ((flags >> 2) & 3) == 3
                 || document.RawData.DatumHeads?.GetValueOrDefault(element.TypeId) is not
-                    { EndSegmentLength: > 0 and < 1, BubbleAtEnd1: bool endBubble, BubbleAtEnd2: bool startBubble } head
+                    { BubbleAtEnd1: bool endBubble, BubbleAtEnd2: bool startBubble } head
+                || crop.Active && head.EndSegmentLength is not (> 0 and < 1)
                 || ElevationPrinter.CircleHeadRadius(document, head.SymbolId, "M_Grid Head - Circle") is not double radius)
                 return null;
 
@@ -49,7 +49,7 @@ public static partial class PlanPrinter
             if (crop.Active)
             {
                 double margin = (emptyPlanMap || view.ViewAnnotationCropActive == false || defaultMechanicalExtents
-                    ? ElevationPrinter.ModelCropDatumMarginFeetOnPaper : head.EndSegmentLength.Value)
+                    ? ElevationPrinter.ModelCropDatumMarginFeetOnPaper : head.EndSegmentLength.GetValueOrDefault())
                     * FeetToMillimetres * scale;
                 if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0 - margin, box.Y0 - margin,
                         box.X1 + margin, box.Y1 + margin, out x0, out y0, out x1, out y1)) continue;

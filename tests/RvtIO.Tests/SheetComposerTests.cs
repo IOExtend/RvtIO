@@ -1534,6 +1534,7 @@ public class SheetComposerTests
     [InlineData(50, 0.04, true, 4.19921875, true, true)]
     [InlineData(75, 0.145, true, 6.298828125, true, true)]
     [InlineData(50, 0.04, false, 10, true, false)]
+    [InlineData(50, 100, false, 10, false, false)]
     public void PlanGridEndsRespectTheModelCropAndScale(int scale, double endSegmentFeet,
         bool annotationCrop, double addedFeet, bool emptyPlanMap, bool modelCrop)
     {

@@ -977,6 +977,8 @@ datum extent map, its straight grids use the shared model endpoints and the grid
 A rectangular model crop limits those endpoints with a fixed paper-space margin independent of the
 annotation crop. For supported grids with saved per-view bubble settings and annotation cropping off,
 the same margin limits the grid envelope.
+When the model crop is disabled, supported straight grids use their saved model endpoints, bubble
+visibility, leaders and dash pattern.
 
 An uncropped plan with the model XY axes uses the saved view origin, viewport offset and scale to place its
 geometry. Disabling the crop leaves this transform in place. This keeps a datum or model feature at the same sheet
