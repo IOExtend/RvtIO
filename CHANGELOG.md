@@ -186,6 +186,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print stepped HVAC zone outlines in Fine electrical sections from saved space geometry,
   retaining authored limits and matching wall, floor and ceiling mid-planes.
 - Print section callout boundaries, tags and bent leaders from their saved head and elbow points.
+- Print straight-edged filled regions in saved sections and elevations, with their stored drafting
+  patterns and masking, clipped by the viewport and authored break lines.
 - Print both sides of supported nested round balusters in sections and preserve continuous railing
   tubes at joints in the same plane.
 

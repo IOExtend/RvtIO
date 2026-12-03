@@ -486,7 +486,8 @@ public sealed class PdfPage
             (across * sin + along * cos, along * sin - across * cos);
     }
 
-    internal void FillWithLinePattern(IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings, PdfLinePattern pattern)
+    internal void FillWithLinePattern(IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings, PdfLinePattern pattern,
+        bool evenOdd = false)
     {
         var (spacing, angle, anchorX, anchorY, width, _, _) = pattern;
         if (rings.Count == 0 || rings[0].Count < 3 || !(spacing > width && width > 0)
@@ -501,7 +502,7 @@ public sealed class PdfPage
         LinePatternIndices.Add(index);
         _content.Append("q /Pattern cs /P").Append(index).Append(" scn\n");
         AppendFillRings(rings);
-        _content.Append("f Q\n");
+        _content.Append(evenOdd ? "f* Q\n" : "f Q\n");
     }
 
     // Outer rings share one orientation and holes use the opposite orientation; nonzero winding unions overlaps.

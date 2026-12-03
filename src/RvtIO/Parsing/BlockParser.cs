@@ -272,6 +272,10 @@ internal static class BlockParser
             // early categorization changes downstream pass behavior and needs per-row validation first.
         }
 
+        if (tfClassId == 4065 && !state.FilledRegionSketches.ContainsKey(eid)
+            && TfBlockDeserializer.ReadFilledRegionSketch(chunk, pos, dataSize) is { } sketch)
+            state.FilledRegionSketches.Add(eid, sketch);
+
         if (tfClassId == 480 && !state.BasePointCoordinates.ContainsKey(eid))
         {
             var coordinates = TfBlockDeserializer.ExtractBasePointCoordinates(

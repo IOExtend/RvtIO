@@ -4009,7 +4009,8 @@ public static partial class ElevationPrinter
             page.DrawRectangle(m, m, paper.WidthMillimetres - 2 * m, paper.HeightMillimetres - 2 * m, 0.25);
         }
         DrawContent(page, content, scale, offsetX, offsetY, view.Direction == "section" ? 0.82 : 1, document,
-            unshadedHiddenLine: document.RawData.UnshadedHiddenLineViews?.Contains(view.ViewId) == true);
+            unshadedHiddenLine: document.RawData.UnshadedHiddenLineViews?.Contains(view.ViewId) == true,
+            annotationView: document.GetElement(view.ViewId));
         if (pdf.Font != null)
         {
             page.DrawText(view.Name, options.MarginMillimetres + 2, paper.HeightMillimetres - options.MarginMillimetres - 6, 4);
@@ -4471,7 +4472,7 @@ public static partial class ElevationPrinter
     internal static void DrawContent(PdfPage page, ElevationContent content, double scale, double originX,
         double originY, double faceFill = 1, RvtDocument? document = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawNativeDatums = true,
-        bool unshadedHiddenLine = false)
+        bool unshadedHiddenLine = false, Element? annotationView = null)
     {
         if (content.SectionBands is { } bands)
         {
@@ -4488,6 +4489,9 @@ public static partial class ElevationPrinter
         else
             DrawModel(page, content, scale, originX, originY, faceFill, document, clipRect, unshadedHiddenLine);
 
+        if (document != null && annotationView != null)
+            FilledRegions.Draw(page, document, annotationView, scale, originX, originY, content.MinX, content.MinY,
+                clipRect, content.DetailBreaks);
         DrawFallbackDatums(page, content, scale, originX, originY, document, clipRect);
         if (drawNativeDatums)
         {

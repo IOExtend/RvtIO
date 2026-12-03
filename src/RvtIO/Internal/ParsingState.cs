@@ -5,6 +5,7 @@ namespace RvtIO.Internal;
 
 internal class ParsingState : JsonReadFacts
 {
+    internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
     public Dictionary<uint, OwnPartitionParts.WallParts>? OwnPartitionWallParts { get; set; }

@@ -1,0 +1,75 @@
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+using RvtIO.Print;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+public class FilledRegionPrintTests
+{
+    [Fact]
+    public void ClosedRings_ConnectsReversedEdgesAndPreservesTheHole()
+    {
+        var rings = FilledRegions.ClosedRings([
+            ((0, 0), (4, 0)), ((1, 1), (2, 1)), ((4, 4), (4, 0)), ((2, 2), (1, 2)),
+            ((4, 4), (0, 4)), ((1, 2), (1, 1)), ((0, 0), (0, 4)), ((2, 1), (2, 2)),
+        ]);
+        Assert.NotNull(rings);
+        Assert.Equal(2, rings.Count);
+        Assert.Equal(new[] { (0d, 0d), (4d, 0d), (4d, 4d), (0d, 4d) }, rings[0]);
+        Assert.Equal(new[] { (1d, 1d), (2d, 1d), (2d, 2d), (1d, 2d) }, rings[1]);
+    }
+
+    [Fact]
+    public void ClosedRings_RejectsAnOpenProfile()
+    {
+        Assert.Null(FilledRegions.ClosedRings([
+            ((0, 0), (4, 0)), ((4, 0), (4, 4)), ((4, 4), (0, 4)),
+        ]));
+    }
+
+    [Fact]
+    public void Draw_UsesViewOriginAndDrawsOnlyTheVisibleOwnedRegion()
+    {
+        var view = new Element
+        {
+            Id = 5, ViewOrigin = [8, 12, 4], ViewHorizontalDirection = [0, -1, 0],
+            ViewVerticalDirection = [0, 0, 1],
+        };
+        var type = new Element { Id = 6, FilledRegionStyle = (7, -1, 0, 100, true) };
+        Element Region(int id, int owner) => new()
+        {
+            Id = id, SerializedOwnerDbViewId = owner, TypeId = type.Id,
+            FilledRegionSketch = new(id, [
+                new([8, 12, 4], [8, 10, 4], -1),
+                new([8, 10, 4], [8, 10, 6], -1),
+                new([8, 10, 6], [8, 12, 6], -1),
+                new([8, 12, 6], [8, 12, 4], -1),
+            ]),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, type, Region(9, view.Id), Region(10, view.Id), Region(11, 99)],
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [10] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [101] = (100, -1, 1, 1, 0, -1) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [7] = ("Horizontal", [new(0, 0, 0, 0, 3 / 304.8, [], Target: 0)]),
+            },
+        });
+        var pdf = new PdfDocument();
+        var page = pdf.AddPage(PdfPageSize.A4);
+        FilledRegions.Draw(page, document, view, 10, 20, 30, -12 * 304.8, 4 * 304.8,
+            crop: (-12 * 304.8, 4 * 304.8, -10 * 304.8, 6 * 304.8),
+            breaks: [new([], [(0, 4 * 304.8), (0, 6 * 304.8), (-11 * 304.8, 6 * 304.8)])]);
+
+        var pattern = Assert.Single(pdf.LinePatterns);
+        Assert.Equal(20, pattern.X, 8);
+        Assert.Equal(30, pattern.Y, 8);
+        Assert.Equal(3, pattern.Spacing, 8);
+        Assert.Equal(1, page.Content.Split(" scn\n").Length - 1);
+        Assert.Contains("W* n\n", page.Content);
+        Assert.Contains("f*\n", page.Content);
+    }
+}

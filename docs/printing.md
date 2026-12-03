@@ -780,6 +780,10 @@ Nested round balusters use the paired cylinder surfaces of their placed mesh nod
 same plane, the projected silhouettes meet without gaps. A baluster nearer the viewer still masks
 the part of a tube it covers. The railing occurrence projects its linked generated symbol once.
 The tube profiles share the section cut, view crop and hidden-line pass used by the rest of the model.
+Section and elevation views print supported filled regions from the line loops stored inside their
+sketches. Drafting patterns use paper spacing and start at the saved view origin. The region type
+supplies its colors and whether it masks the model behind it. The viewport crop and detail break
+lines clip the result.
 In patterned overview elevations, verified horizontal and inclined tubes no wider than the projection pen print once along
 their placed analytic axis. The view plane, nearer model faces and foreground terrain determine visibility.
 The tube strokes join the drawing after projected mesh edges are resolved.

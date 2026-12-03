@@ -426,6 +426,7 @@ internal static partial class TfBlockDeserializer
         "625:m_bBold", "625:m_bItalic", "625:m_bUnderline",
         "836:m_baseElevation",
         "1861:m_sketchId", "1860:m_bMasking", "1862:m_fillPatternElemId", "1862:m_backgroundPatternElemId",
+        "1862:m_background", "1862:m_backgroundPatternColor",
         "621:m_bAnnotationCropActive", "334:m_leftRightTopBottomOffsets@0", "334:m_leftRightTopBottomOffsets@1",
         "334:m_leftRightTopBottomOffsets@2", "334:m_leftRightTopBottomOffsets@3",
         "2247:m_pos@0", "2247:m_pos@1", "2247:m_symbolId", "2248:m_parentId",

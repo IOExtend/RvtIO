@@ -3715,6 +3715,15 @@ internal static partial class ElementBuilder
             if (np.Fields.TryGetValue("3471:m_bIsLocationless", out int locationless))
                 e.SerializedRoomIsLocationless = locationless != 0;
             e.DetailBreak = np.DetailBreak;
+            if (np.Fields.GetValueOrDefault("1861:m_sketchId") is > 0 and var sketchId
+                && state.FilledRegionSketches.GetValueOrDefault((uint)sketchId) is { } sketch && sketch.OwnerId == e.Id)
+                e.FilledRegionSketch = sketch;
+            if (np.Fields.TryGetValue("1862:m_background", out int background)
+                && np.Fields.TryGetValue("1862:m_fillPatternElemId", out int foregroundId)
+                && np.Fields.TryGetValue("1862:m_backgroundPatternElemId", out int backgroundId)
+                && np.Fields.TryGetValue("625:m_categoryId", out int regionCategoryId))
+                e.FilledRegionStyle = (foregroundId, backgroundId,
+                    np.Fields.GetValueOrDefault("1862:m_backgroundPatternColor"), regionCategoryId, background == 0);
             e.SitePropertyCurve = np.SitePropertyCurve;
             e.SitePropertyArcCenter = np.SitePropertyArcCenter;
             e.SerializedPhaseStatusPresentation = np.PhaseStatusPresentation;

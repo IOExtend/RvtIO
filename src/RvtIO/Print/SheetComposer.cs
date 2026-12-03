@@ -647,7 +647,7 @@ public static partial class SheetComposer
                     page2.BeginClip(frameX, frameY, Math.Max(0, frameWidth + clipExtra), Math.Max(0, frameHeight));
                     ElevationPrinter.DrawContent(page2, elevation, scale, cropOriginX, cropOriginY,
                         direction == "section" ? 0.82 : 1, document, (cropX0, cropY0, cropX1, cropY1),
-                        drawNativeDatums: false, unshadedHiddenLine: unshadedHiddenLine);
+                        drawNativeDatums: false, unshadedHiddenLine: unshadedHiddenLine, annotationView: viewElement);
                     page2.EndClip();
                     ElevationPrinter.DrawNativeDatums(page2, elevation, scale, cropOriginX, cropOriginY, document,
                         (cropX0, cropY0, cropX1, cropY1));
@@ -690,7 +690,7 @@ public static partial class SheetComposer
                         page2.BeginClip(frameX, frameY, Math.Max(0, frameWidth), Math.Max(0, frameHeight));
                         ElevationPrinter.DrawContent(page2, elevation, drawScale, frameX, frameY,
                             direction == "section" ? 0.82 : 1, document,
-                            unshadedHiddenLine: unshadedHiddenLine);
+                            unshadedHiddenLine: unshadedHiddenLine, annotationView: viewElement);
                         page2.EndClip();
                         placedRects.Add((frameX, frameY, frameWidth, frameHeight));
                     }
@@ -767,7 +767,7 @@ public static partial class SheetComposer
                     ClipFrame(frameX, frameY, frameWidth, frameHeight);
                     ElevationPrinter.DrawContent(page2, elevation, drawScale, frameX, frameY,
                         direction == "section" ? 0.82 : 1, document,
-                        unshadedHiddenLine: unshadedHiddenLine);
+                        unshadedHiddenLine: unshadedHiddenLine, annotationView: viewElement);
                     page2.EndClip();
                     placedRects.Add((frameX, frameY, frameWidth, frameHeight));
                     }

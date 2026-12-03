@@ -407,6 +407,8 @@ namespace RvtIO.Model
 
         internal (double Width, double Scale, bool Mirrored)? DetailInsulation { get; set; }
         internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak { get; set; }
+        internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch { get; set; }
+        internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle { get; set; }
         internal (double X, double Y, double Radius)? DetailCircle { get; set; }
         internal (double Width, double Height)? ImagePaperSize { get; set; }
         internal int? ImageHolderId { get; set; }
