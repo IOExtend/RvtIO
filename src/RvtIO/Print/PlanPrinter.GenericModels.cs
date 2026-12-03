@@ -43,6 +43,7 @@ public static partial class PlanPrinter
         var members = new HashSet<int>();
         var projection = new List<List<(double X, double Y)>>();
         var sections = new List<List<(double X, double Y)>>();
+        var openings = new List<List<(double X, double Y)>>();
         double[] lower = [0, 0, bottom], upper = [0, 0, cut];
         double[] up = [0, 0, 1], down = [0, 0, -1];
         foreach (var solid in geometry.BrepSolids)
@@ -80,7 +81,7 @@ public static partial class PlanPrinter
             if (crossing.Count == 0) continue;
             var rings = ElevationPrinter.ClosedSectionRings(crossing, [0, 0, cut * FeetToMillimetres], up,
                 [1, 0, 0], [0, 1, 0], requireClosed: true, joinNearbyEnds: true).ToList();
-            if (!AddGenericModelSections(rings, sections)) return;
+            if (!AddGenericModelSections(rings, sections, openings)) return;
         }
         if (members.Count != faces.Count || sections.Count == 0) return;
 
@@ -95,12 +96,64 @@ public static partial class PlanPrinter
         var cutMasks = sections.Select(ring => ring.AsEnumerable().Reverse().ToList());
         lines.AddRange(ElevationPrinter.VisibleTerrainEdges(outline, cutMasks, [], coverOppositeEdges: true)
             .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2, false)));
+        if (openings.Count > 0)
+            lines.AddRange(VisibleGenericModelCavityEdges(faces, bottom, cut, sections, openings)
+                .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2, false)));
         lines.AddRange(ElevationPrinter.OutlineJoinedRings(sections, (int)BuiltInCategory.OST_GenericModel,
             coverOppositeEdges: true).Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2, true)));
     }
 
+    private static IEnumerable<ElevationPrinter.CollectedEdge> VisibleGenericModelCavityEdges(
+        IReadOnlyList<GeoFace> faces, double bottom, double cut, List<List<(double X, double Y)>> sections,
+        List<List<(double X, double Y)>> openings)
+    {
+        var caps = faces.Where(face => face is { PlaneSurface: true, Normal: [_, _, > 0.999999] }
+                && face.OuterVertices![0][2] >= bottom && face.OuterVertices[0][2] < cut)
+            .GroupBy(face => face.OuterVertices![0][2]);
+        double[] upper = [0, 0, cut], down = [0, 0, -1], up = [0, 0, 1];
+        foreach (var cap in caps)
+        {
+            double z = cap.Key;
+            var rings = new List<List<(double X, double Y)>>();
+            foreach (var face in cap)
+            {
+                var outer = face.OuterVertices!;
+                if (outer.Any(p => Math.Abs(p[2] - z) > 1e-8)) continue;
+                (outer, _) = ResampleFixtureArcs(face, outer, []);
+                var ring = outer.Select(InPlan).ToList();
+                if (SignedArea(ring) < 0) ring.Reverse();
+                rings.Add(ring);
+            }
+            if (rings.Count == 0) continue;
+            var points = rings.SelectMany(ring => ring);
+            double left = points.Min(p => p.X), right = points.Max(p => p.X);
+            double bottomY = points.Min(p => p.Y), top = points.Max(p => p.Y);
+            // This mask limits the additional ink to voids at the cut. The ordinary
+            // projection silhouette already accounts for the exterior.
+            List<(double X, double Y)> outside =
+                [(left - 1, bottomY - 1), (right + 1, bottomY - 1), (right + 1, top + 1), (left - 1, top + 1)];
+            var apertures = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>
+                { [outside] = openings };
+            var masks = new List<List<(double X, double Y)>> { outside };
+            masks.AddRange(sections);
+            double[] lower = [0, 0, z + 1e-8];
+            foreach (var occluder in faces)
+            {
+                var vertices = occluder.OuterVertices!;
+                if (vertices.All(p => p[2] <= z + 1e-8) || vertices.All(p => p[2] > cut)) continue;
+                var clipped = ElevationPrinter.ClipBehind(ElevationPrinter.ClipBehind(vertices, lower, up), upper, down);
+                var cover = clipped.Select(InPlan).ToList();
+                if (cover.Count >= 3 && Math.Abs(SignedArea(cover)) > 1e-8) masks.Add(cover);
+            }
+            var edges = ElevationPrinter.OutlineJoinedRings(rings, (int)BuiltInCategory.OST_GenericModel,
+                coverOppositeEdges: true, snapEndpoints: false);
+            foreach (var edge in ElevationPrinter.VisibleTerrainEdges(edges, masks, [], openings: apertures))
+                yield return edge;
+        }
+    }
+
     private static bool AddGenericModelSections(List<List<(double X, double Y)>> rings,
-        List<List<(double X, double Y)>> sections)
+        List<List<(double X, double Y)>> sections, List<List<(double X, double Y)>> openings)
     {
         if (rings.Count == 0) return false;
         var depths = rings.Select(ring => rings.Count(other => other != ring
@@ -126,6 +179,7 @@ public static partial class PlanPrinter
             offset += ring.Count;
         }
         var outer = depths.Select(depth => depth % 2 == 0).ToArray();
+        openings.AddRange(rings.Where((_, i) => !outer[i]));
         double materialArea = rings.Select((ring, i) => Math.Abs(SignedArea(ring)) * (outer[i] ? 1 : -1)).Sum();
         double triangleArea = 0;
         foreach (var (a, b, c) in GeTess.TriangulateProfile(vertices, loops, outer))

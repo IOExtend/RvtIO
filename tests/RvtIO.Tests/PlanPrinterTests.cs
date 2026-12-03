@@ -1041,22 +1041,29 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(0, true, true)]
-    [InlineData(0.075, true, true)]
-    [InlineData(0.2, true, false)]
-    [InlineData(0, false, false)]
-    public void CollectLevel_CutsHollowGenericModelWithoutFillingTheOpening(
-        double gapMillimetres, bool closed, bool expected)
+    [InlineData(0, true, true, null, 0)]
+    [InlineData(0.075, true, true, null, 0)]
+    [InlineData(0.2, true, false, null, 0)]
+    [InlineData(0, false, false, null, 0)]
+    [InlineData(0, true, true, 0.75, 4)]
+    [InlineData(0, true, true, 0.25, 3)]
+    public void CollectLevel_CutsHollowGenericModelAndProjectsTheVisibleCavity(
+        double gapMillimetres, bool closed, bool expected, double? cavityLeft, int projectedEdges)
     {
         const int level = 500, view = 700;
         const double millimetresPerFoot = 304.8;
         var outer = Ring(0, 2, -1);
-        var inner = Ring(0.5, 1.5, -1);
+        var innerTop = Ring(0.5, 1.5, 6);
+        List<double[]> innerBottom = cavityLeft is double left
+            ? [[left, 0.75, 1], [1.25, 0.75, 1], [1.25, 1.25, 1], [left, 1.25, 1]]
+            : Ring(0.5, 1.5, -1);
         var geometry = new GeometryData { BrepSolids = [] };
-        geometry.Faces.Add(new GeoFace { OuterVertices = outer, InnerVertices = [inner] });
-        geometry.Faces.Add(new GeoFace { OuterVertices = AtHeight(outer, 6), InnerVertices = [AtHeight(inner, 6)] });
-        AddSides(outer, gapMillimetres / millimetresPerFoot);
-        AddSides(inner, 0);
+        geometry.Faces.Add(new GeoFace { OuterVertices = outer, InnerVertices = cavityLeft.HasValue ? null : [innerBottom] });
+        geometry.Faces.Add(new GeoFace { OuterVertices = Ring(0, 2, 6), InnerVertices = [innerTop] });
+        if (cavityLeft.HasValue)
+            geometry.Faces.Add(new GeoFace { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = innerBottom });
+        AddSides(outer, Ring(0, 2, 6), gapMillimetres / millimetresPerFoot);
+        AddSides(innerBottom, innerTop, 0);
         geometry.BrepSolids!.Add(new GeoBrepSolid
         {
             FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList(), IsClosed = closed,
@@ -1076,29 +1083,45 @@ public class PlanPrinterTests
         var content = PlanPrinter.CollectLevel(document, level, view)!;
         var lines = content.GenericModelLines ?? [];
         Assert.Equal(expected ? 8 : 0, lines.Count(line => line.Cut));
+        var projection = lines.Where(line => !line.Cut
+            && (!cavityLeft.HasValue || OnCavityFloor(line.X1, line.Y1) && OnCavityFloor(line.X2, line.Y2))).ToList();
+        Assert.Equal(projectedEdges, projection.Count);
         Assert.Equal(expected, content.FurnitureFillRings!.Any(ring =>
             PlanPrinter.PointInPolygon(0.33 * millimetresPerFoot, 0.52 * millimetresPerFoot, ring)));
-        Assert.DoesNotContain(content.FurnitureFillRings!, ring =>
-            PlanPrinter.PointInPolygon(1.13 * millimetresPerFoot, 1.27 * millimetresPerFoot, ring));
-        if (expected)
+        if (!cavityLeft.HasValue)
+            Assert.DoesNotContain(content.FurnitureFillRings!, ring =>
+                PlanPrinter.PointInPolygon(1.13 * millimetresPerFoot, 1.27 * millimetresPerFoot, ring));
+        if (expected && !cavityLeft.HasValue)
             Assert.Contains(lines, line => line.Cut && line.X1 == 0.5 * millimetresPerFoot
                 && line.X2 == 0.5 * millimetresPerFoot);
+        if (cavityLeft == 0.25)
+            Assert.All(projection, line =>
+            {
+                Assert.True(line.X1 >= 0.4 * millimetresPerFoot - 1e-8);
+                Assert.True(line.X2 >= 0.4 * millimetresPerFoot - 1e-8);
+            });
+
+        bool OnCavityFloor(double x, double y) =>
+            x >= cavityLeft.GetValueOrDefault() * millimetresPerFoot - 1e-8 && x <= 1.25 * millimetresPerFoot + 1e-8
+            && y >= 0.75 * millimetresPerFoot - 1e-8 && y <= 1.25 * millimetresPerFoot + 1e-8;
 
         static List<double[]> Ring(double min, double max, double z) =>
             [[min, min, z], [max, min, z], [max, max, z], [min, max, z]];
-        static List<double[]> AtHeight(List<double[]> ring, double z) =>
-            ring.Select(point => new[] { point[0], point[1], z }).ToList();
-
-        void AddSides(List<double[]> ring, double gap)
+        void AddSides(List<double[]> low, List<double[]> high, double gap)
         {
-            for (int i = 0; i < ring.Count; i++)
+            for (int i = 0; i < low.Count; i++)
             {
-                var a = ring[i];
-                var b = ring[(i + 1) % ring.Count];
-                if (i == 0) b = [b[0] + gap, b[1], b[2]];
+                int next = (i + 1) % low.Count;
+                var b = low[next];
+                var c = high[next];
+                if (i == 0)
+                {
+                    b = [b[0] + gap, b[1], b[2]];
+                    c = [c[0] + gap, c[1], c[2]];
+                }
                 geometry.Faces.Add(new GeoFace
                 {
-                    OuterVertices = [a, b, [b[0], b[1], 6], [a[0], a[1], 6]],
+                    OuterVertices = [low[i], b, c, high[i]],
                 });
             }
         }

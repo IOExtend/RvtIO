@@ -1249,6 +1249,8 @@ When the saved plan cuts a closed generic-model solid, the printer joins unambig
 within the 0.1 mm section resolution. Nested contours show the cut around an opening and leave the
 opening out of the cut fill. Faces with openings wholly above or below the visible range do not block
 the section. A face with its own opening inside the range still needs a supported projection.
+An opening at the cut also shows the exposed outline of an upward horizontal face underneath it.
+Faces between that outline and the cut hide the spans they cover.
 In an opaque plan, supported plumbing fixtures, generic families and casework made of closed solids
 can also show individual solid silhouettes and the rims of top openings. Casework uses these profiles
 when its saved faces are all eligible for the top view. Surfaces above a line hide the covered spans.
