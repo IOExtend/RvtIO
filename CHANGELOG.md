@@ -18,6 +18,7 @@ API between minor releases.
 - Print visible outlines of individual furniture components below the cut in opaque plans.
 - Restore cylindrical furniture outlines alongside their visible model edges in opaque Fine sections.
 - Omit tessellation seams between same-facing facets of a furniture cylinder in opaque Fine sections.
+- Complete the outer contour of uncut entourage meshes in elevations where back-facing facets extend past the visible wire mesh.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls

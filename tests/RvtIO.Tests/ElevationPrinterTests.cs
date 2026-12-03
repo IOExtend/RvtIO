@@ -4546,8 +4546,10 @@ public class ElevationPrinterTests
         Assert.Equal(edgeCount, content.SiteOutlines!.Count);
     }
 
-    [Fact]
-    public void Collect_OutlinesBackFacingEntourageWithoutTheMeshDiagonal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_OutlinesBackFacingEntourageWithoutTheMeshDiagonal(bool mixedFacing)
     {
         var view = new Element
         {
@@ -4563,10 +4565,18 @@ public class ElevationPrinterTests
             OuterVertices = [[0, 1, 0], [0, 1, 2], [2, 1, 2]],
             Normal = [0, 1, 0], PolygonMesh = true,
         });
+        if (mixedFacing)
+            mesh.Geometry.Faces.Add(new GeoFace
+            {
+                OuterVertices = [[0, 0.8, 0], [1, 0.8, 0], [0, 0.8, 1]],
+                Normal = [0, -1, 0], PolygonMesh = true,
+            });
         var boundary = ElevationPrinter.Collect(Document(view, mesh), "south", planeView: view)!.SiteOutlines!;
 
-        Assert.Equal(4, boundary.Count);
-        Assert.All(boundary, edge => Assert.True(edge.X1 == edge.X2 || edge.Y1 == edge.Y2));
+        Assert.Equal(mixedFacing ? 7 : 4, boundary.Count);
+        Assert.Equal(2 * FeetToMillimetres, boundary.Where(edge => edge.Y1 == 0 && edge.Y2 == 0)
+            .Sum(edge => Math.Abs(edge.X2 - edge.X1)), 6);
+        Assert.Equal(mixedFacing ? 1 : 0, boundary.Count(edge => edge.X1 != edge.X2 && edge.Y1 != edge.Y2));
     }
 
     [Theory]

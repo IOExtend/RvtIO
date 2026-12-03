@@ -706,6 +706,18 @@ public static partial class ElevationPrinter
                         if (!outlineBillboard && wholeMesh && wireFaces.All(face => face.Facing >= -1e-6))
                             entourageEdges = entourageEdges.Concat(OutlineJoinedRings(
                                 siteSilhouettes.Skip(silhouetteStart).ToList(), entourageCategory));
+                        else if (!cut && !outlineBillboard && wholeMesh && near >= viewPlaneDepth
+                            && wireFaces.Any(face => face.Facing >= 0)
+                            && (farClipDepth is not double far || wireFaces.All(face =>
+                                face.Points.All(point => Project(point, D, 1) <= far))))
+                        {
+                            // Back-facing facets can extend the silhouette of a saved polygon proxy.
+                            // Add its exposed boundary without adding back-facing mesh diagonals.
+                            var wire = entourageEdges.ToList();
+                            var outline = OutlineJoinedRings(siteSilhouettes.Skip(silhouetteStart).ToList(),
+                                entourageCategory, coverOppositeEdges: true);
+                            entourageEdges = wire.Concat(outline.SelectMany(edge => UncoveredCollinearSpans(edge, wire, 0.1)));
+                        }
                         siteObjects.Add((entourageEdges.ToList(), Math.Max(near, viewPlaneDepth), true));
                     }
                 }
