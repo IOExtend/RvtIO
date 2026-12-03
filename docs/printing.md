@@ -993,7 +993,8 @@ transparent panels use the authored grayscale shading colour on opaque faces tha
 Nearer railing faces and separately stored balusters clip the covered spans of projected rail edges.
 In opaque fine sections, nearer slab sides facing the view clip the spans of upright wall and railing
 profiles that they cover.
-Closed furniture meshes with saved cylindrical facets print their projected contour in fine section callouts.
+Closed furniture meshes with saved cylindrical facets print their projected contour alongside their visible
+model edges in fine section callouts.
 The projection skips edge-on faces with openings because they cover zero area. An opaque overview section prints
 the same contour for a placed furniture family instance that would otherwise ink no line, such as a chair whose
 facets all project under the sliver area; furniture with lines of its own keeps them.
@@ -1001,6 +1002,8 @@ Regular opaque Fine sections also retain the visible portions of the outline alo
 The contour joins the ordinary model edges after applying the section's depth limits and nearer faces.
 Shared model edges between same-facing facets of one cylinder are suppressed before projection filters
 can discard either facet.
+In opaque Fine sections, a nearer translucent plumbing fixture with known face depth masks only the spans
+of projected furniture edges that it covers.
 Placed furniture assemblies with closed mesh geometry also print their visible outer contours in
 opaque overview sections when a cylindrical tube shares its two circular ends with revolved bends.
 This restores thin frames such as bent chair tubing alongside their existing face edges.

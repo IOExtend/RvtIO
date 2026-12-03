@@ -847,18 +847,19 @@ public static partial class ElevationPrinter
             bool fineFurnitureCurves = regularFineSection && categoryId == (int)BuiltInCategory.OST_Furniture
                 && element.RootClassIs("FamilyInstance")
                 && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories));
+            bool fineFurniture = fineFurnitureMesh || fineFurnitureCurves;
             // The sliver filter can erase furniture of small mesh facets from an overview section altogether.
             bool overviewFurnitureMesh = !calloutFurnitureMeshes && overviewSection && opaqueSection
                 && categoryId == (int)BuiltInCategory.OST_Furniture && element.RootClassIs("FamilyInstance");
-            var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurnitureMesh || fineFurnitureCurves
+            var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurniture
                 || overviewFurnitureMesh
                 || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
                 ? ProjectSectionMeshSilhouette(geometry, H, V, D, viewPlaneDepth, element.Id, categoryId,
                     multipleRevolvedNodes: fineEquipmentMesh,
-                    cylindricalFurniture: fineFurnitureMesh || fineFurnitureCurves || overviewFurnitureMesh,
+                    cylindricalFurniture: fineFurniture || overviewFurnitureMesh,
                     furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves ? farClipDepth : null)
                 : null;
-            if (meshSilhouette != null && fineFurnitureCurves) supplementalSilhouettes.Add(element.Id);
+            if (meshSilhouette != null && fineFurniture) supplementalSilhouettes.Add(element.Id);
             if (overviewSection && opaqueSection && (overviewFurnitureMesh || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
                 && PlacedSiteElement(element) && ProjectAdditionalSilhouette(document, element, geometry, H, V, D,
                     viewPlaneDepth, farClipDepth, hiddenCategories) is { } additional)
@@ -1082,7 +1083,7 @@ public static partial class ElevationPrinter
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool shadedRoundService = fineShadedElectricalSection && IsRoundService(categoryId);
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
-            var furnitureFacetEdges = fineFurnitureCurves && meshSilhouette != null && smoothSurfaces != null
+            var furnitureFacetEdges = fineFurniture && meshSilhouette != null && smoothSurfaces != null
                 ? CylinderFacetEdges(geometry, smoothSurfaces, D) : null;
             foreach (var (face, projectedSilhouette) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
@@ -2029,6 +2030,7 @@ public static partial class ElevationPrinter
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
             stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
             mechanicalThroughContext: shadedElectricalView, opaqueOverviewSection: overviewSection && opaqueSection,
+            opaqueFineSection: opaqueFineSection,
             patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts);
         if (keepStairDepths)
         {
@@ -3231,6 +3233,7 @@ public static partial class ElevationPrinter
         List<CollectedEdge>? behindRailings = null, bool useDetailPlaneDepth = false, Func<int, int>? stairAssembly = null,
         IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false,
         bool mechanicalThroughContext = false, bool opaqueOverviewSection = false,
+        bool opaqueFineSection = false,
         bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null)
     {
         const int Cells = 128;
@@ -3373,7 +3376,9 @@ public static partial class ElevationPrinter
                     && (sweepProfile || cover.DepthPlane != null && (wallEndBelowFloor || obliqueWallEdge
                         || patternedOverviewElevation && stairProjection && !stairBody
                         || opaqueOverviewSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls));
-                if (cover.Transparent && !clipAtCurtainPane)
+                bool clipAtFixture = opaqueFineSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Furniture
+                    && cover.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures && cover.DepthPlane != null;
+                if (cover.Transparent && !clipAtCurtainPane && !clipAtFixture)
                 {
                     // A see-through face cuts no stretch out of an edge: it hides one whole or leaves it whole.
                     // shortcut: it still counts at its nearest corner, so one pane over the middle of a long edge takes

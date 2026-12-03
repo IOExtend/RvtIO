@@ -2733,12 +2733,14 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Collect_AddsFurnitureRoundoverToFineSectionOnlyWhereVisible(bool covered)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Collect_AddsFurnitureRoundoverToFineSectionOnlyWhereVisible(bool covered, bool callout)
     {
         var view = SectionView(900, [10, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, callout ? 20 : 50);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -2, 15, 5, true);
         (double X, double Y)[] profile = [(6, 0), (8.2, 0), (8.2, 0.6),
             (8, 0.6 + Math.Sqrt(3) / 5), (7.8, 1), (6, 1)];
@@ -2782,6 +2784,14 @@ public class ElevationPrinterTests
         cover.Geometry!.Faces[0].PlaneSurface = true;
         var document = covered ? Document(view, furniture, cover) : Document(view, furniture);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (callout)
+        {
+            view.SectionViewerId = 905;
+            document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            {
+                [905] = (899, 0.02, null),
+            };
+        }
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
         var edges = content.Edges.Where(edge => edge.CategoryId == furniture.CategoryId).ToList();
@@ -2965,7 +2975,8 @@ public class ElevationPrinterTests
         if (facingOpening)
             Assert.Empty(contour);
         else
-            Assert.Contains(contour, edge => Math.Abs(edge.X1 - edge.X2) > 1
+            Assert.Contains(content.Edges, edge => edge.CategoryId == furniture.CategoryId
+                && Math.Abs(edge.X1 - edge.X2) > 1
                 && Math.Abs(Math.Max(edge.Y1, edge.Y2) - 0.6 * FeetToMillimetres) < 1e-6);
     }
 
@@ -7745,6 +7756,35 @@ public class ElevationPrinterTests
             Assert.Equal(expected[i].Start, spans[i].Item1, 6);
             Assert.Equal(expected[i].End, spans[i].Item2, 6);
         }
+    }
+
+    [Theory]
+    [InlineData(9, true)]
+    [InlineData(6, false)]
+    public void Collect_ClipsOnlyTheEdgeSpanBehindATranslucentFixture(double fixtureDepth, bool clipped)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 7, 5, true);
+        var furniture = QuadWall(600, [[7, 0, 0], [7, 6, 0], [7, 6, 3], [7, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Furniture);
+        furniture.Geometry!.Faces[0].PlaneSurface = true;
+        var glass = new Element { Id = 601, SerializedMaterialTransparency = 0.975 };
+        var fixture = QuadWall(602, [[fixtureDepth, 2, 1], [fixtureDepth, 4, 1],
+                [fixtureDepth, 4, 4], [fixtureDepth, 2, 4]], [1, 0, 0], (int)BuiltInCategory.OST_PlumbingFixtures);
+        fixture.Geometry!.Faces[0].PlaneSurface = true;
+        fixture.Geometry.Faces[0].RenderStyleId = glass.Id;
+        var document = Document(view, furniture, fixture, glass);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var spans = content.Edges.Where(edge => edge.CategoryId == furniture.CategoryId
+                && Math.Abs(edge.Y1 - 3 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6)
+            .Select(edge => (Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 6),
+                Math.Round(Math.Max(edge.X1, edge.X2) / FeetToMillimetres, 6))).OrderBy(span => span.Item1).ToArray();
+        (double Start, double End)[] expected = clipped ? [(0, 2), (4, 6)] : [(0, 6)];
+        Assert.Equal(expected, spans);
     }
 
     [Theory]

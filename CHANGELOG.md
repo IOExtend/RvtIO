@@ -28,6 +28,8 @@ API between minor releases.
 - Draw the terrain cut pen on the soil side of building pad cuts in patterned sections.
 - Clip projected railing spans behind nearer curtain glazing in overview elevations with surface patterns.
 - Print placed entourage mesh outlines with a white silhouette in cropped opaque Fine sections.
+- Preserve visible furniture edges alongside the projected contour in Fine section callouts.
+- Clip furniture edges to the spans covered by nearer translucent plumbing fixtures in opaque Fine sections.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
