@@ -811,9 +811,10 @@ before they are added to the model edges.
 When a saved elevation shows surface patterns, front-facing walls print supported drafting grids in paper
 units from the view origin. Continuous grids leave decoded wall openings clear. Dashed grids print on
 faces without openings.
-Opaque hidden-line elevations with supported view-relative lighting project cast shadows from planar walls,
-roofs, floors, stairs and placed railings, and from planting mesh facets, onto front-facing surfaces parallel
-to the view. Opaque skylight frames cast shadows onto the sloped face of their saved host roof when that face
+Opaque hidden-line elevations with supported view-relative lighting project cast shadows from walls, roofs,
+floors and stairs, and from the planar faces and mesh facets of placed railings and the mesh facets of planting.
+Front-facing surfaces parallel to the view receive these shadows. Opaque skylight frames cast shadows onto
+the sloped face of their saved host roof when that face
 has decoded openings.
 Placed structural columns cast shadows from their planar faces when the face material does not declare transparency.
 The saved intensity controls the fill. Face openings and the visible terrain cut clip it, and model edges

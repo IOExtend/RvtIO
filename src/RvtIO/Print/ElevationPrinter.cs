@@ -955,6 +955,7 @@ public static partial class ElevationPrinter
                 && roofSolid.FaceIndices.Count == geometry.Faces.Count ? new List<RoofSlope>() : null;
             bool fineFixture = fineSection && categoryId == (int)BuiltInCategory.OST_LightingFixtures
                 && !element.IsDiscovered;
+            bool castRailingShadow = shadows != null && IsRailingCategory(categoryId) && PlacedSiteElement(element);
             bool groupedEquipment = planeOrigin.Length == 3
                 && categoryId == (int)BuiltInCategory.OST_ElectricalEquipment
                 && element.SerializedGroupId is > 0 && !element.IsGroupTemplate && !element.IsDiscovered
@@ -1027,11 +1028,12 @@ public static partial class ElevationPrinter
                 bool seeThrough = (preciseGroupDepth || groupedEquipment || roofInsert)
                     && (face.RenderStyleId ?? face.NestedRenderStyleId) is int faceMaterialId
                     && document.GetElement(faceMaterialId)?.SerializedMaterialTransparency is > 0;
-                if (shadows != null && face.PlaneSurface && (categoryId is ((int)BuiltInCategory.OST_Walls
+                // Placed cable rails retain their curved sides as mesh facets.
+                bool railingCaster = castRailingShadow && (face.PlaneSurface || meshMarker != 0);
+                if (shadows != null && (railingCaster || face.PlaneSurface && (categoryId is ((int)BuiltInCategory.OST_Walls
                     or (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Stairs)
-                    || IsRailingCategory(categoryId) && PlacedSiteElement(element)
                     || castColumnShadow && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
-                        ?.SerializedMaterialTransparency is not > 0))
+                        ?.SerializedMaterialTransparency is not > 0)))
                     shadows.AddCaster(face, corners, verifiedOpaque:
                         document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1) is
                             { HasShadingAppearance: true, SerializedMaterialUsesRenderAppearance: false,

@@ -4180,6 +4180,47 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void Collect_ProjectsShadowsFromPlacedRailingMeshFacets(bool placed, bool mesh, bool castsShadow)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var wall = QuadWall(600, [[-2, 2, -1], [3, 2, -1], [3, 2, 4], [-2, 2, 4]], [0, -1, 0]);
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+        var railing = QuadWall(601, [[1, 1, 1], [2, 1, 1], [2, 1, 1.01], [1, 1, 1.01]], [0, -1, 0],
+            (int)BuiltInCategory.OST_StairsRailing);
+        if (!placed) railing.SerializedUnplacedOwnerId = 700;
+        var facet = Assert.Single(railing.Geometry!.Faces);
+        facet.PlaneSurface = false;
+        if (mesh) facet.MeshMarker = 1;
+        var document = Document(view, wall, railing);
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+        {
+            [view.Id] = (3 * Math.PI / 4, Math.Atan(Math.Sqrt(0.5)), 1, 60),
+        };
+
+        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+        if (!castsShadow)
+        {
+            Assert.Null(content.CastShadows);
+            return;
+        }
+
+        var (receiver, shadow) = Assert.Single(content.CastShadows!);
+        Assert.Contains(content.Faces, face => ReferenceEquals(face.Points, receiver));
+        var ring = Assert.Single(shadow.Rings);
+        Assert.Equal(0, ring.Min(point => point.X), 6);
+        Assert.Equal(FeetToMillimetres, ring.Max(point => point.X), 6);
+        Assert.Equal(0, ring.Min(point => point.Y), 6);
+        Assert.Equal(0.01 * FeetToMillimetres, ring.Max(point => point.Y), 6);
+    }
+
+    [Theory]
     [InlineData(true, 0, true)]
     [InlineData(true, 0.8, false)]
     [InlineData(false, 0, false)]
