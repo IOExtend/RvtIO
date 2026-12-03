@@ -2464,7 +2464,11 @@ public class ElevationPrinterTests
     [InlineData(true, 5.0, true)]
     [InlineData(false, 5.0, false)]
     [InlineData(true, 3.0, false)]
-    public void Collect_AddsTheFixtureSilhouetteAlongsideItsOriginalEdges(bool closed, double farClip, bool expected)
+    [InlineData(true, 5.0, true, true)]
+    [InlineData(false, 5.0, false, true)]
+    [InlineData(true, 5.0, false, true, true)]
+    public void Collect_AddsTheClosedMeshSilhouetteAlongsideItsOriginalEdges(bool closed, double farClip, bool expected,
+        bool furniture = false, bool singleBend = false)
     {
         var view = FarClippedView(farClip);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -2484,10 +2488,47 @@ public class ElevationPrinterTests
         faces.Add(new() { Normal = [0, 1, 0], OuterVertices = profile.Select(p => new double[] { p.X, 4, p.Z }).ToList() });
         var fixture = new Element
         {
-            Id = 901, CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
+            Id = 901, CategoryId = (int)(furniture ? BuiltInCategory.OST_Furniture : BuiltInCategory.OST_LightingFixtures),
             Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] },
         };
         fixture.Geometry.MeshNodes = [new GeometryNode(11, 0, [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [] }], 1)];
+        if (furniture)
+        {
+            fixture.NativeRootClassName = "FamilyInstance";
+            fixture.NativeRootClassChain = ["FamilyInstance"];
+            int first = faces.Count;
+            var otherFaces = faces.Select(face => new GeoFace
+            {
+                Normal = face.Normal, PlaneSurface = face.PlaneSurface, GeometryNode = 12,
+                OuterVertices = face.OuterVertices!.Select(p => new[] { p[0], p[1] + 5, p[2] + 2 }).ToList(),
+            }).ToList();
+            faces.AddRange(otherFaces);
+            fixture.Geometry.BrepSolids!.Add(new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(first, otherFaces.Count)] });
+            fixture.Geometry.MeshNodes.Add(new GeometryNode(12, 0,
+            [
+                new BrFace
+                {
+                    Marker = 2, SurfaceKind = SurfaceKind.Cylinder,
+                    Cylinder = new() { Radius = 0.25, Origin = [7, 5, 5], Axis = [0, 1, 0], Ref = [1, 0, 0],
+                        UScale = 1, HeightLo = 0, HeightHi = 4, AngleLo = 0, AngleHi = Math.PI },
+                    Loops = [new() { Coedges = [Rim(10, 0), Rim(11, 4)] }],
+                },
+                new BrFace
+                {
+                    Marker = 3, SurfaceKind = SurfaceKind.Revolved,
+                    Revolved = new() { Origin = [7, 5, 5], Axis = [0, 0, 1], V0 = 0, U0 = 0,
+                        ArcCenter = [7, 5, 5], ArcRadius = 0.25, GeEnvelope = [0, Math.PI, 0, Math.PI / 2] },
+                    Loops = [new() { Coedges = [Rim(10, 0)] }],
+                },
+                new BrFace
+                {
+                    Marker = 4, SurfaceKind = SurfaceKind.Revolved,
+                    Revolved = new() { Origin = [7, 9, 5], Axis = [0, 0, 1], V0 = 0, U0 = 0,
+                        ArcCenter = [7, 9, 5], ArcRadius = 0.25, GeEnvelope = [0, Math.PI, 0, Math.PI / 2] },
+                    Loops = [new() { Coedges = [Rim(singleBend ? 12 : 11, 4)] }],
+                },
+            ], 3));
+        }
         var diffuser = new Element { Id = 903, SerializedMaterialTransparency = 0.8 };
         faces[0].RenderStyleId = diffuser.Id;
         var wall = QuadWall(902, [[9, 0, 0], [9, 1, 0], [9, 1, 4], [9, 0, 4]], [1, 0, 0]);
@@ -2508,6 +2549,12 @@ public class ElevationPrinterTests
             Assert.Equal(4 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
         }
         else Assert.Empty(recovered);
+
+        static MeshCoedge Rim(int marker, double height) => new()
+        {
+            EdgeMarker = marker, UvStart = [0, height], UvEnd = [Math.PI, height],
+            Curve = new() { Kind = CurveKind.Arc, Lo = 0, Hi = Math.PI },
+        };
     }
 
     [Theory]

@@ -459,7 +459,7 @@ public static partial class ElevationPrinter
         var elevationCutEdges = new List<CollectedEdge>();
         var meshSilhouettes = new List<CollectedEdge>();
         var furnitureStandIns = new HashSet<int>();
-        var fixtureSilhouettes = new HashSet<int>();
+        var supplementalSilhouettes = new HashSet<int>();
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
         var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
             ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
@@ -771,15 +771,16 @@ public static partial class ElevationPrinter
                     multipleRevolvedNodes: fineEquipmentMesh,
                     cylindricalFurniture: fineFurnitureMesh || overviewFurnitureMesh)
                 : null;
-            if (overviewSection && opaqueSection && categoryId == (int)BuiltInCategory.OST_LightingFixtures
-                && PlacedSiteElement(element))
+            if (overviewSection && opaqueSection && (overviewFurnitureMesh || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
+                && PlacedSiteElement(element) && ProjectAdditionalSilhouette(document, element, geometry, H, V, D,
+                    viewPlaneDepth, farClipDepth, hiddenCategories) is { } additional)
             {
-                meshSilhouette = ProjectFixtureSilhouette(document, element, geometry, H, V, D,
-                    viewPlaneDepth, farClipDepth, hiddenCategories);
-                if (meshSilhouette != null) fixtureSilhouettes.Add(element.Id);
+                meshSilhouette = additional;
+                supplementalSilhouettes.Add(element.Id);
             }
             if (meshSilhouette != null) meshSilhouettes.AddRange(meshSilhouette);
-            if (meshSilhouette != null && overviewFurnitureMesh) furnitureStandIns.Add(element.Id);
+            if (meshSilhouette != null && overviewFurnitureMesh && !supplementalSilhouettes.Contains(element.Id))
+                furnitureStandIns.Add(element.Id);
             bool castColumnShadow = shadows != null && categoryId == (int)BuiltInCategory.OST_StructuralColumns
                 && PlacedSiteElement(element);
             bool shadeDoorFinish = keepDoorDepths && ambient != null && categoryId == (int)BuiltInCategory.OST_Doors
@@ -2001,7 +2002,7 @@ public static partial class ElevationPrinter
         {
             // Replace the owning mesh's strokes after resolving the adjacent model's edge candidates.
             var meshOwners = meshSilhouettes.Select(edge => edge.SilhouetteOwnerId!.Value)
-                .Where(owner => !fixtureSilhouettes.Contains(owner)).ToHashSet();
+                .Where(owner => !supplementalSilhouettes.Contains(owner)).ToHashSet();
             edges.RemoveAll(edge => !edge.IsCut && edge.FaceA >= 0
                 && meshOwners.Contains(faceOccluders[edge.FaceA].ElementId));
             var spans = new List<CollectedEdge>();
@@ -2013,11 +2014,11 @@ public static partial class ElevationPrinter
                 spans.AddRange(VisibleTerrainEdges(group, covers, [], coverBoundary: false));
             }
             var visible = MergeOverlaps(OccludeEdges(faces, faceOccluders, spans, keepWindowJambs: false));
-            if (fixtureSilhouettes.Count > 0)
+            if (supplementalSilhouettes.Count > 0)
             {
-                // The silhouette restores the body outline and preserves the fixture's existing interior detail.
+                // Supplemental silhouettes keep the placed object's existing interior detail.
                 var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
-                visible.RemoveAll(edge => edge.SilhouetteOwnerId is int owner && fixtureSilhouettes.Contains(owner)
+                visible.RemoveAll(edge => edge.SilhouetteOwnerId is int owner && supplementalSilhouettes.Contains(owner)
                     && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
             }
             edges.AddRange(visible);

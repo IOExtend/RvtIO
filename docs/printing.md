@@ -886,6 +886,9 @@ Closed furniture meshes with saved cylindrical facets print their projected cont
 The projection skips edge-on faces with openings because they cover zero area. An opaque overview section prints
 the same contour for a placed furniture family instance that would otherwise ink no line, such as a chair whose
 facets all project under the sliver area; furniture with lines of its own keeps them.
+Placed furniture assemblies with closed mesh geometry also print their visible outer contours in
+opaque overview sections when a cylindrical tube shares its two circular ends with revolved bends.
+This restores thin frames such as bent chair tubing alongside their existing face edges.
 In fine opaque cropped details, coincident vertical railing and curtain-wall mullion edges retain their native depths through clipping.
 A nearer solid can mask the middle of a post while its upper and lower spans remain visible.
 Fine sections retain separately visible edges of the same thin rail profile when consolidating

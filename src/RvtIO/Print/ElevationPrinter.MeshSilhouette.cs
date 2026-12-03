@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
 
@@ -50,21 +51,51 @@ public static partial class ElevationPrinter
             allowEdgeOnOpenings: cylindricalFurniture, allowUnassignedEdgeOnFaces: multipleRevolvedNodes);
     }
 
-    private static List<CollectedEdge>? ProjectFixtureSilhouette(RvtDocument document, Element element,
+    private static List<CollectedEdge>? ProjectAdditionalSilhouette(RvtDocument document, Element element,
         GeometryData geometry, double[] horizontal, double[] vertical, double[] direction, double planeDepth,
         double? farDepth, IReadOnlySet<int>? hiddenCategories)
     {
+        bool furniture = element.CategoryId == (int)BuiltInCategory.OST_Furniture;
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0, MeshNodes: { Count: > 0 } nodes }
             || geometry.BrepSolids.Any(solid => !solid.IsClosed)
             || nodes.Any(node => node.Ghost || node.Faces.Any(face =>
-                face.SurfaceKind is not (SurfaceKind.Plane or SurfaceKind.Cylinder)))
-            || !nodes.Any(node => node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Cylinder))
+                face.SurfaceKind is not (SurfaceKind.Plane or SurfaceKind.Cylinder)
+                && !(furniture && face.SurfaceKind == SurfaceKind.Revolved)))
+            || (furniture ? nodes.Count < 2 || !nodes.Any(node => HasTubeBetweenBends(node.Faces))
+                : !nodes.Any(node => node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Cylinder)))
             || geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories)))
             return null;
 
         return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth,
-            element.Id, element.CategoryId!.Value, allowEdgeOnOpenings: false, allowUnassignedEdgeOnFaces: false);
+            element.Id, element.CategoryId!.Value, allowEdgeOnOpenings: furniture, allowUnassignedEdgeOnFaces: false);
+    }
+
+    private static bool HasTubeBetweenBends(IReadOnlyList<BrFace> faces)
+    {
+        const double tolerance = 1e-8;
+        // A run of a bent frame shares a circular rim with a revolved bend at each end.
+        var bendRims = faces.Where(face => face.Revolved is { ArcRadius: > 0, ArcCenter.Length: 3 })
+            .SelectMany(face => CircularEdges(face).Select(edge => (edge.EdgeMarker, face.Revolved!.ArcRadius)))
+            .ToLookup(rim => rim.EdgeMarker, rim => rim.ArcRadius);
+        foreach (var face in faces)
+        {
+            if (face.Cylinder is not { Radius: > 0, ConeHalfAngle: 0 } cylinder
+                || cylinder.AngleHi - cylinder.AngleLo < Math.PI - tolerance
+                || cylinder.HeightHi - cylinder.HeightLo <= tolerance) continue;
+            var rims = CircularEdges(face).Where(edge => bendRims[edge.EdgeMarker]
+                .Any(radius => Math.Abs(radius - cylinder.Radius) <= tolerance)).ToList();
+            if (rims.Any(edge => AtHeight(edge, cylinder.HeightLo))
+                && rims.Any(edge => AtHeight(edge, cylinder.HeightHi))) return true;
+        }
+        return false;
+
+        static IEnumerable<MeshCoedge> CircularEdges(BrFace face) => face.Loops.SelectMany(loop => loop.Coedges)
+            .Where(edge => edge is { EdgeMarker: >= 0, Curve.Kind: CurveKind.Arc });
+
+        static bool AtHeight(MeshCoedge edge, double height) =>
+            edge.UvStart is [_, var start] && edge.UvEnd is [_, var end]
+            && Math.Abs(start - height) <= tolerance && Math.Abs(end - height) <= tolerance;
     }
 
     private static List<CollectedEdge>? ProjectSolidOutline(GeometryData geometry, double[] horizontal, double[] vertical,
