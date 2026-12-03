@@ -342,7 +342,8 @@ internal static partial class ElementBuilder
 
             PlanFixtureProjection? PlaceProjection(PlanFixtureProjection? projection) => projection == null ? null : new(
                 projection.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),
-                projection.Masks.Select(ring => ring.Select(Place).ToList()).ToList());
+                projection.Masks.Select(ring => ring.Select(Place).ToList()).ToList())
+                { CircularRims = projection.CircularRims?.Select(rim => (Place(rim.Centre), rim.Radius)).ToList() };
         }
     }
 

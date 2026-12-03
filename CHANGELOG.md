@@ -255,6 +255,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
   line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
   generated architectural room graphics. Medium-detail electrical plans use the saved range to select
   lighting fixtures and print their facing family symbol, including closed circles in pendant symbols.
+  Coaxial bodies without plan linework print visible circular rims and revolved silhouettes.
   Supported lighting fixture tags print the saved family label and the fixture type's mark.
 
 - Print saved legend lines and supported notes in their sheet viewports. Print sheet-owned lines and supported centered headings.

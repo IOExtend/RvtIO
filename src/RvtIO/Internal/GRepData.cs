@@ -21,7 +21,10 @@ internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<Lis
     internal (double Bottom, double Top)? PlacedHeightRange { get; init; }
 }
 
-internal sealed record PlanFixtureProjection(List<StyledModelLine> Lines, List<List<double[]>> Masks);
+internal sealed record PlanFixtureProjection(List<StyledModelLine> Lines, List<List<double[]>> Masks)
+{
+    internal List<(double[] Centre, double Radius)>? CircularRims { get; init; }
+}
 
 internal record GRepData
 {

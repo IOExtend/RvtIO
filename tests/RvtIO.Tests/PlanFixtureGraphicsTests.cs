@@ -90,9 +90,11 @@ public class PlanFixtureGraphicsTests
             transform: [1, 0, 0, 0, sign, 0, 0, 0, sign, 10, 20, 10]);
         state.GrepBlocks[Symbol] = new GRepData { BoundingBox = [0, 0, -3, 2, 3, 0] };
         state.PlanFixtureGraphicsBySymbol[Symbol] = new PlanFixtureGraphics([], [],
-            new PlanFixtureProjection([new([0, 0, 0], [0, 2, 0], 9)], []))
+            new PlanFixtureProjection([new([0, 0, 0], [0, 2, 0], 9)], [])
+            { CircularRims = [([1, 2, 3], 0.5)] })
         {
-            MediumUndersideProjection = new PlanFixtureProjection([new([0, 0, 0], [0, 2, 0], 8)], []),
+            MediumUndersideProjection = new PlanFixtureProjection([new([0, 0, 0], [0, 2, 0], 8)], [])
+                { CircularRims = [([1, 2, 3], 1)] },
         };
 
         Apply(fixture, state);
@@ -102,6 +104,9 @@ public class PlanFixtureGraphicsTests
         var line = Assert.Single(placed.MediumProjection!.Lines);
         Assert.Equal(expectedStyle, line.StyleId);
         Assert.Equal(lineY, line.End[1]);
+        var rim = Assert.Single(placed.MediumProjection.CircularRims!);
+        Assert.Equal(new[] { 11d, 20 + 2 * sign, 10 + 3 * sign }, rim.Centre);
+        Assert.Equal(upsideDown ? 1 : 0.5, rim.Radius);
     }
 
     [Fact]

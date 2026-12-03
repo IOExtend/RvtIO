@@ -1804,7 +1804,8 @@ public class PlanPrinterTests
         {
             Id = 800, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
             PlacedPlanFixtureGraphics = new PlanFixtureGraphics([], [],
-                new PlanFixtureProjection([new StyledModelLine([1, 1, 9], [2, 2, 9], 55)], []))
+                new PlanFixtureProjection([new StyledModelLine([1, 1, 9], [2, 2, 9], 55)], [])
+                { CircularRims = [([1, 1, 9], 0.5)] })
                 { PlacedHeightRange = (bottom, top) },
         };
         // The family is referenced to another level. The drawing follows the saved plan range.
@@ -1818,6 +1819,7 @@ public class PlanPrinterTests
         var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
 
         Assert.Equal(visible, content.FixtureLines is { Count: 1 });
+        Assert.Equal(visible, content.FixtureCircles is { Count: 1 });
     }
 
     [Theory]

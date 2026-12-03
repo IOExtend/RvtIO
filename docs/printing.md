@@ -214,9 +214,12 @@ The electrical discipline suppresses generated room fills, tags and legends.
 Decoded room schemes, authored tags and placed legends remain available. Medium-detail electrical plans
 print the saved plan linework of lighting fixtures whose placed body bounds intersect the primary
 view range. The placement selects the facing side of a horizontal symbol when that side is decoded.
-Unbounded symbol arcs print as closed circles. When the bounds or range are unavailable, the saved
-level selects fixtures. Single-host lighting fixture tags with a horizontal, leaderless Type Mark
-label print at the saved tag head using the family's text size.
+Unbounded symbol arcs print as closed circles. Coaxial fixture bodies without plan linework use
+their visible circular rims and the radial extrema of their revolved surfaces, with the lighting
+fixture projection pen. The circular caps bound the parts hidden by the body. The projection
+requires complete circular boundaries and a clear view of each surviving ring. When the bounds
+or range are unavailable, the saved level selects fixtures. Single-host lighting fixture tags with
+a horizontal, leaderless Type Mark label print at the saved tag head using the family's text size.
 
 Medium-detail electrical plans draw horizontal pipe axes inside the saved view range. Reciprocal
 connections shorten those axes around tees, adjacent transitions and horizontal quarter-turn elbows

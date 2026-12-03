@@ -86,6 +86,7 @@ public static partial class PlanPrinter
     {
         internal List<(DoorPlanSymbol Symbol, double[] Transform)>? DoorSymbols { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
+        internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
@@ -242,6 +243,11 @@ public static partial class PlanPrinter
                 return profile with { Ring = MapPolygon(profile.Ring), Circle = circle };
             }),
             DetailCircles = content.DetailCircles?.Select(circle =>
+            {
+                var center = Map(circle.X, circle.Y);
+                return (center.X, center.Y, circle.Radius);
+            }).ToList(),
+            FixtureCircles = content.FixtureCircles?.Select(circle =>
             {
                 var center = Map(circle.X, circle.Y);
                 return (center.X, center.Y, circle.Radius);
@@ -882,6 +888,7 @@ public static partial class PlanPrinter
         var furnitureLines = new List<(double X1, double Y1, double X2, double Y2)>();
         var furnitureFill = new List<List<(double X, double Y)>>();
         List<(double X1, double Y1, double X2, double Y2, int StyleId)>? fixtureLines = null;
+        List<(double X, double Y, double Radius)>? fixtureCircles = null;
         List<(double X1, double Y1, double X2, double Y2, bool Cut)>? genericModelLines = null;
         List<(double X, double Y, double Radius)>? detailCircles = null;
         bool opaqueFurniture = viewId is int fixtureView && document.RawData.OpaquePlanViews?.Contains(fixtureView) == true;
@@ -931,6 +938,8 @@ public static partial class PlanPrinter
                 foreach (var line in light.Lines)
                     (fixtureLines ??= []).Add((line.Start[0] * FeetToMillimetres, line.Start[1] * FeetToMillimetres,
                         line.End[0] * FeetToMillimetres, line.End[1] * FeetToMillimetres, line.StyleId));
+                foreach (var (centre, radius) in light.CircularRims ?? [])
+                    (fixtureCircles ??= []).Add((centre[0] * FeetToMillimetres, centre[1] * FeetToMillimetres, radius * FeetToMillimetres));
             }
 
             // Generic families entirely below the cut draw their projection in the visible portion of the plan.
@@ -1155,7 +1164,7 @@ public static partial class PlanPrinter
             FramingProfiles = framingProfiles,
             FramingFloorCovers = framingProfiles?.Any(profile => profile.Fill.HasValue) == true && planRange is { } coverRange
                 ? CollectFramingFloorCovers(document, IsHidden, coverRange.Bottom, coverRange.Cut) : null,
-            DetailCircles = detailCircles,
+            DetailCircles = detailCircles, FixtureCircles = fixtureCircles,
             ProjectedWallTops = viewId is int wallView && planRange is { } wallRange
                 && document.RawData.UnshadedHiddenLineViews?.Contains(wallView) == true
                 ? CollectProjectedWallTops(document, walls.Select(wall => wall.Id), gaps, wallRange.Bottom, wallRange.Cut)
@@ -1648,6 +1657,26 @@ public static partial class PlanPrinter
         }
         if (page != null && content.FixtureLines is { Count: > 0 } fixtureLines)
             DrawFixtureLines(page, document, fixtureLines, scale, furnitureLine, ToX, ToY, clipRect);
+
+        if (page != null && content.FixtureCircles is { Count: > 0 } fixtureCircles)
+        {
+            double width = furnitureLine;
+            var color = new PdfColor(0, 0, 0);
+            if (document != null && PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_LightingFixtures,
+                false, out int pen, out int rgb))
+            {
+                color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+                if (document.RawData.PenWidthTable is { } widths
+                    && PenWidths.TryPenWidth(widths, pen, scaleDenominator, out double savedWidth))
+                    width = savedWidth;
+            }
+            if (clipRect is { } bounds)
+                page.BeginClip(ToX(bounds.X0), ToY(bounds.Y0),
+                    ToX(bounds.X1) - ToX(bounds.X0), ToY(bounds.Y1) - ToY(bounds.Y0));
+            foreach (var (x, y, radius) in fixtureCircles)
+                page.DrawArc(ToX(x), ToY(y), radius / scale, 0, 360, width, color);
+            if (clipRect != null) page.EndClip();
+        }
 
         if (content.DetailCircles is { Count: > 0 } circles)
         {

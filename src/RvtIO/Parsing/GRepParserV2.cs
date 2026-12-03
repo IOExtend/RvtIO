@@ -2335,6 +2335,8 @@ internal static partial class GRepParserV2
         var mediumProjection = ReadHorizontalFixtureProjection(c, 2);
         var coarseProjection = ReadHorizontalFixtureProjection(c, 1);
         var underside = ReadHorizontalFixtureProjection(c, 2, fromBelow: true);
+        if (lines.Count == 0 && mediumProjection == null && coarseProjection == null && underside == null)
+            (mediumProjection, underside) = ReadAxialFixture(c);
         return lines.Count == 0 && mediumProjection == null && coarseProjection == null && underside == null ? null
             : new(lines, lines.Count == 0 ? [] : ReadPlanFixtureMasks(c), mediumProjection, coarseProjection)
                 { MediumUndersideProjection = underside };
