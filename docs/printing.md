@@ -753,8 +753,9 @@ parallel to the view plane.
 Edges at constant depth behind the whole shaft are clipped at its silhouette.
 Closed floor, building pad and supported stair cuts cover projected surfaces and edges behind the cut.
 In opaque fine section callouts, verified closed wall cuts also cover projected fills and ambient shading.
-The cut draws the boundaries of supported saved wall layers. When a through opening divides the wall
-section into disjoint closed cuts, the layer boundaries stop at the opening.
+The cut draws the boundaries of supported saved wall layers. Regular opaque sections with the saved
+Fine detail level use the same layer boundaries for verified closed wall cuts. When a through opening
+divides the wall section into disjoint closed cuts, the layer boundaries stop at the opening.
 With ambient shadows enabled, upright opaque slab sides parallel to the view plane print at the neutral
 projection tone. These faces still contribute to ambient shading on nearby surfaces.
 In fine section callouts with ambient shadows, a view-aligned wall face uses its saved graphics colour

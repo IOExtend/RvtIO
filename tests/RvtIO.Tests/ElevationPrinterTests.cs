@@ -2364,15 +2364,21 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true, 2)]
-    [InlineData(false, true, 0)]
-    [InlineData(true, false, 0)]
-    public void Collect_CalloutMasksTheWallCutWithoutCoveringItsOpening(bool closed, bool opaque, int capCount)
+    [InlineData(true, true, true, 3, 2, true)]
+    [InlineData(false, true, true, 3, 0, false)]
+    [InlineData(true, false, true, 3, 0, false)]
+    [InlineData(true, true, false, 3, 0, true)]
+    [InlineData(true, true, false, 2, 0, false)]
+    [InlineData(false, true, false, 3, 0, false)]
+    [InlineData(true, false, false, 3, 0, false)]
+    public void Collect_WallLayerBoundariesStopAtCutOpenings(
+        bool closed, bool opaque, bool callout, int detailLevel, int capCount, bool drawLayers)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 6, true);
-        view.SectionViewerId = 905;
+        if (callout) view.SectionViewerId = 905;
 
         var geometry = ZoneBox(0, 5, -1, 1);
         geometry.Faces[2].InnerVertices = [[[9, -1, 2], [11, -1, 2], [11, -1, 3], [9, -1, 3]]];
@@ -2419,7 +2425,7 @@ public class ElevationPrinterTests
             && Math.Abs(edge.X1 - interfaceX) < 1e-6 && Math.Abs(edge.X2 - interfaceX) < 1e-6)
             .Select(edge => (Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres, Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres))
             .OrderBy(span => span.Item1);
-        Assert.Equal(capCount == 0 ? [] : [(0d, 2d), (3d, 5d)], interfaces);
+        Assert.Equal(drawLayers ? [(0d, 2d), (3d, 5d)] : [], interfaces);
         if (capCount != 0)
         {
             var heights = caps.OrderBy(cap => cap.Min(point => point.Y))

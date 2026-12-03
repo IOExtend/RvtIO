@@ -1660,11 +1660,15 @@ public static partial class ElevationPrinter
                 if (overviewWallCut || !isDetail && opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Walls)
                     wallCutRings ??= ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V);
 
+                bool drawSectionWallLayers = regularFineSection && viewDetail == 3
+                    && categoryId == (int)BuiltInCategory.OST_Walls && wallCutRings != null
+                    && geometry.BrepSolids is [{ IsClosed: true } sectionWall]
+                    && sectionWall.FaceIndices.Count == geometry.Faces.Count;
                 int priorBoundaries = layerBoundaries?.Count ?? 0;
                 if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
-                        paintDetailCuts || drawCalloutWallLayers ? layerBoundaries : null, wallCutRings);
+                        paintDetailCuts || drawCalloutWallLayers || drawSectionWallLayers ? layerBoundaries : null, wallCutRings);
                 if (layerBoundaries?.Count > priorBoundaries)
                     for (int i = firstChord; i < rawChords.Count; i++) sectionedLayerChords.Add(i);
             }
@@ -1761,7 +1765,7 @@ public static partial class ElevationPrinter
             ? ContinueJoinedRoofWallCores(document, detailJointRings, layerBoundaries, layerHatches,
                 H, V, jointOrigin, viewPlaneDepth) : [];
         // Layer boundaries share the exact material bands and keep any spans left by an authored cut edge.
-        List<CollectedEdge>? roofLayerEdges = null;
+        List<CollectedEdge>? modelLayerEdges = null;
         if (layerBoundaries is { Count: > 0 })
         {
             var sections = new List<CollectedEdge>(cutChords);
@@ -1770,7 +1774,7 @@ public static partial class ElevationPrinter
                     viewPlaneDepth, viewPlaneDepth, -1, -1, pnx, pny, pnz, poff, false, layer.CategoryId));
             var boundaries = TrimProjectedEdgesAtCuts(sections).Where(edge => !edge.IsCut);
             if (paintDetailCuts) cutChords.AddRange(boundaries);
-            else roofLayerEdges = boundaries.ToList();
+            else modelLayerEdges = boundaries.ToList();
         }
         if (detailPath && viewScale <= 50 && rawChords.Count > 0)
             AddLayerLines(rawChords, document, cutChords, D, H, V, pnx, pny, pnz, poff, sectionedLayerChords);
@@ -2500,7 +2504,7 @@ public static partial class ElevationPrinter
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true));
         // Keep regular section layer edges out of the selection of coincident model edges.
-        if (roofLayerEdges != null) edges.AddRange(roofLayerEdges);
+        if (modelLayerEdges != null) edges.AddRange(modelLayerEdges);
         if (clippedCalloutWalls.Count > 0)
         {
             // Adding the split spans earlier can change the selection of unrelated coincident edges.

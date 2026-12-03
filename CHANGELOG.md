@@ -189,6 +189,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Draw exposed horizontal face outlines through those openings below the plan cut.
 - Use projected ambient occluders on view-aligned exterior wall finishes with an unattached top in fine sections.
 - Draw saved wall layer boundaries within the verified cut profiles of fine section callouts.
+- Draw saved wall layer boundaries within verified closed cuts in regular opaque sections at Fine detail.
 - Match the neutral projection tone of view-aligned slab sides in fine section callouts.
 - Cover projected fills behind verified wall cuts in fine section callouts and leave through openings clear.
 - Clip projected wall edges behind curtain panes in opaque overview sections.
