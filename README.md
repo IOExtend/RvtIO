@@ -100,6 +100,15 @@ rvtio sheets project.rvt sheets.json
 
 The catalog has the sheet number, name, issue date, by-lines and scale, the viewports of each sheet and the elements each sheet owns, plus the text and whole-number project/shared parameters of each sheet (`--params`, `--csv`, `--where NAME=VALUE` with `!=`/`~` and `*`/`?` wildcards). Page size, view placement, the displayed view and 2D content are not decoded; every limit is reported in the catalog itself. See [sheets and viewports](docs/sheets.md).
 
+Compare a model's shared parameter definitions against a Revit shared parameter file by GUID.
+
+```sh
+rvtio audit-shared-parameters project.rvt shared-parameters.txt --report shared-parameter-audit.json
+```
+
+The command reads both inputs and lists missing definitions, metadata differences, incompatible types and collisions.
+See the [audit report format](docs/shared-parameter-audit.md).
+
 Inspect file metadata or inventory a folder recursively without reading geometry or `Partitions`:
 
 ```sh

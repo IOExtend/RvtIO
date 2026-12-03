@@ -108,6 +108,8 @@ internal static partial class Program
                                             replace a supported parameter on a type in a local Revit 2020-2027 family
           edit-parameters <source.rvt|source.rfa> <output.rvt|output.rfa> <edits.json>
                                             apply an ordered batch of supported parameter assignments and clears atomically
+          audit-shared-parameters <model.rvt|model.rte|model.rfa> <shared-parameters.txt> [--report <report.json>]
+                                            compare shared parameter definitions by GUID and write a JSON report
           coverage <file.rvt> [--report <report.json>] [--top <n>]
                                             (first argument) count the records of the partition streams that the class schema of the
                                             file walks to their last byte, per channel and class; writes nothing but the report
@@ -189,6 +191,7 @@ internal static partial class Program
         if (args[0] == "set-parameter") return RvtIO.Cli.SetParameterCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "set-family-parameter") return RvtIO.Cli.SetParameterCommand.Run(args[1..], Console.Out, Console.Error, familyFile: true);
         if (args[0] == "edit-parameters") return RvtIO.Cli.SetParameterCommand.RunBatch(args[1..], Console.Out, Console.Error);
+        if (args[0] == "audit-shared-parameters") return RvtIO.Cli.SharedParameterAuditCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "coverage") return RvtIO.Cli.CoverageCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "info") return RvtIO.Cli.InfoCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "diff") return RvtIO.Cli.DiffCommand.Run(args[1..], Console.Out, Console.Error);

@@ -17,16 +17,18 @@ public class PageCodecSampleTests(ITestOutputHelper output)
 
     private sealed record PagedStream(string File, string Name, byte[] Raw);
 
-    internal static List<string> ProjectFiles()
+    internal static List<string> ProjectFiles() => RevitFiles("*.rvt");
+
+    private static List<string> RevitFiles(params string[] patterns)
     {
         var files = new SortedSet<string>(StringComparer.Ordinal);
         foreach (string root in TestFiles.Roots())
         {
-            foreach (string file in Directory.EnumerateFiles(root, "*.rvt")) files.Add(file);
-            foreach (string folder in Directory.EnumerateDirectories(root))
-                foreach (string file in Directory.EnumerateFiles(folder, "*.rvt")) files.Add(file);
+            foreach (string folder in Directory.EnumerateDirectories(root).Prepend(root))
+                foreach (string pattern in patterns)
+                    files.UnionWith(Directory.EnumerateFiles(folder, pattern));
         }
-        if (files.Count == 0) throw TestFiles.Missing("*.rvt project files");
+        if (files.Count == 0) throw TestFiles.Missing(string.Join(", ", patterns) + " Revit files");
         return [.. files];
     }
 
@@ -57,6 +59,148 @@ public class PageCodecSampleTests(ITestOutputHelper output)
         while (!inflater.IsFinished)
             if (inflater.Inflate(buffer) == 0 && (inflater.IsNeedingInput || inflater.IsNeedingDictionary)) return -1;
         return start + GzipMember.HeaderLength + (int)inflater.TotalIn + 8;
+    }
+
+    [SkippableTheory]
+    [InlineData(105, 4, "PartitionTable")]
+    [InlineData(106, 5, "DocumentIncrementTable")]
+    [InlineData(256, 5, "DocumentIncrementTable")]
+    [InlineData(257, 6, "DocumentIncrementTable")]
+    [InlineData(549, 7, "DocumentIncrementTable")]
+    public void NativeShortTailBoundary_UsesTheExpectedParityWidth(int contentBytes, int parityBits, string streamName)
+    {
+        string path = TestFiles.Find($"crcio-tail-{contentBytes}.rvt");
+        using var root = RootStorage.OpenRead(path);
+        using var stream = root.OpenStorage("Global").OpenStream(streamName);
+        Assert.InRange(stream.Length, contentBytes + 1L, PagedGzipStream.PageStride - 1L);
+        var native = new byte[stream.Length];
+        stream.ReadExactly(native);
+
+        byte[]? decoded = PagedGzipStream.Decompress(native);
+        Assert.NotNull(decoded);
+        Assert.Equal(contentBytes, MemberEnd(native));
+        var layout = Assert.Single(PageCodecReference.ShortTailLayouts(native));
+        Assert.Equal(parityBits, layout.ParityBits);
+        Assert.Equal(new PageCheck(PageCheckStatus.Valid, 0), PageCodec.Verify(native));
+
+        byte[] encoded = PageCodec.Encode(native.AsSpan(0, contentBytes));
+        Assert.Equal(layout, Assert.Single(PageCodecReference.ShortTailLayouts(encoded)));
+        Assert.Equal(new PageCheck(PageCheckStatus.Valid, 0), PageCodec.Verify(encoded));
+        Assert.Equal(decoded, PagedGzipStream.Decompress(encoded));
+
+        native[layout.DataEnd / 8] ^= (byte)(1 << (layout.DataEnd % 8));
+        Assert.Equal(decoded, PagedGzipStream.Decompress(native));
+        Assert.Equal(new PageCheck(PageCheckStatus.BadTail, 0), PageCodec.Verify(native));
+    }
+
+    [SkippableTheory]
+    [InlineData(548, 77, 63, 6, 0x61)]
+    [InlineData(1_274, 85, 127, 7, 0xC1)]
+    [InlineData(1_275, 65, 167, 9, 0x221)]
+    [InlineData(5_081, 81, 511, 9, 0x221)]
+    [InlineData(5_082, 65, 637, 11, 0xA01)]
+    [InlineData(16_541, 65, 2_047, 11, 0xA01)]
+    [InlineData(16_542, 67, 2_047, 11, 0xA01)]
+    public void NativePartitionTailBoundary_MatchesTheExpectedLayout(int contentBytes, int lanes, int codeBits,
+        int parityBits, int generator)
+    {
+        string path = TestFiles.Find($"crcio-tail-{contentBytes}.rvt");
+        using var root = RootStorage.OpenRead(path);
+        var framing = RecordRouting.Begin(FormatsSchema.TryRead(root), out string? failure);
+        Assert.True(framing is not null, failure);
+
+        bool Frames(byte[] raw) => PartitionFraming.Walk(raw, framing.Tags, framing.IdWidth, _ => { }, out _, out _);
+
+        // The partition must frame through its terminator at exactly this length.
+        byte[] native = Assert.Single(PagedStreams(path), stream =>
+            stream.Name.StartsWith("Partitions/", StringComparison.Ordinal) &&
+            stream.Raw.Length > contentBytes && stream.Raw.Length < PagedGzipStream.PageDataLength &&
+            Frames(stream.Raw[..contentBytes]) && !Frames(stream.Raw[..(contentBytes - 1)])).Raw;
+
+        var layout = new PageCodecReference.ShortTailLayout(lanes, codeBits, parityBits, generator);
+        Assert.True(PageCodecReference.MatchesShortTail(native, layout));
+        Assert.Equal(new PageCheck(PageCheckStatus.Valid, 0), PageCodec.Verify(native));
+
+        byte[] content = native[..contentBytes];
+        byte[] encoded = PageCodec.Encode(content);
+        Assert.True(PageCodecReference.MatchesShortTail(encoded, layout));
+        Assert.Equal(new PageCheck(PageCheckStatus.Valid, 0), PageCodec.Verify(encoded));
+        Assert.Equal(content, encoded[..contentBytes]);
+        Assert.True(Frames(encoded));
+
+        native[layout.DataEnd / 8] ^= (byte)(1 << (layout.DataEnd % 8));
+        Assert.True(Frames(native));
+        Assert.Equal(new PageCheck(PageCheckStatus.BadTail, 0), PageCodec.Verify(native));
+    }
+
+    [SkippableFact]
+    public void NativeShortTails_MatchTheIndependentParityCheck()
+    {
+        var counts = new SortedDictionary<int, int>();
+        var rewritten = new HashSet<int>();
+        int measuredFiles = 0;
+        foreach (string path in RevitFiles("*.rvt", "*.rfa", "*.rte", "*.rft"))
+        {
+            using var root = RootStorage.OpenRead(path);
+            var framing = RecordRouting.Begin(FormatsSchema.TryRead(root), out _);
+            bool measured = false;
+            foreach (var stream in PagedStreams(path))
+            {
+                byte[] raw = stream.Raw;
+                int pages = raw.Length / PagedGzipStream.PageStride;
+                int size = raw.Length % PagedGzipStream.PageStride;
+                if (size is < PageCodecReference.SmallestMeasuredTailSize or >= PageCodecReference.FirstLongTailSize) continue;
+
+                byte[]? decoded = null;
+                if (stream.Name.StartsWith("Partitions/", StringComparison.Ordinal))
+                {
+                    if (framing == null || !uint.TryParse(stream.Name.AsSpan("Partitions/".Length), out _) ||
+                        !PartitionFraming.Walk(raw, framing.Tags, framing.IdWidth, _ => { }, out _, out _))
+                        continue;
+                }
+                else if ((decoded = PagedGzipStream.Decompress(raw)) == null)
+                    continue;
+
+                var tail = raw.AsSpan(raw.Length - size);
+                var layouts = PageCodecReference.ShortTailLayouts(tail);
+                Assert.True(layouts.Count == 1, $"{stream.File} {stream.Name}: expected one short-tail layout, got {layouts.Count}.");
+                var layout = layouts[0];
+                measured = true;
+                counts[layout.ParityBits] = counts.GetValueOrDefault(layout.ParityBits) + 1;
+                Assert.Equal(new PageCheck(PageCheckStatus.Valid, pages), PageCodec.Verify(raw));
+
+                if (decoded is not null &&
+                    PagedGzipStream.RemoveSegments(raw) is { } body && MemberEnd(body) is > 0 and var end)
+                {
+                    int tailStart = pages * PagedGzipStream.PageDataLength;
+                    int tailLength = end - tailStart;
+                    Assert.True(tailLength * 8 <= layout.DataEnd);
+                    if (tailLength >= PageCodec.MinTailLength)
+                    {
+                        byte[] encodedTail = PageCodec.Encode(body.AsSpan(tailStart, tailLength));
+                        Assert.True(PageCodecReference.MatchesShortTail(encodedTail, layout),
+                            $"{stream.File} {stream.Name}: the short writer selected a different layout for {tailLength} content bytes.");
+                    }
+
+                    // Also exercise complete-stream rewriting and parity-only damage once per observed code.
+                    if (!rewritten.Add(layout.ParityBits)) continue;
+                    byte[] stored = PageCodec.EncodePadded(body.AsSpan(0, end));
+                    Assert.Equal(PageCheckStatus.Valid, PageCodec.Verify(stored).Status);
+                    Assert.Equal(decoded, PagedGzipStream.Decompress(stored));
+
+                    // The gzip payload is intact if only a page parity bit changes.
+                    int parityByte = raw.Length - size + layout.DataEnd / 8;
+                    raw[parityByte] ^= (byte)(1 << (layout.DataEnd % 8));
+                    Assert.Equal(decoded, PagedGzipStream.Decompress(raw));
+                    Assert.Equal(new PageCheck(PageCheckStatus.BadTail, pages), PageCodec.Verify(raw));
+                    Assert.Throws<InvalidDataException>(() => PagedStreamCodec.ReadPrefix(raw));
+                }
+            }
+            if (measured) measuredFiles++;
+        }
+        if (measuredFiles == 0) throw new SkipException("No native short pages in a CRC-checked gzip or framed partition stream.");
+        output.WriteLine($"Revit files={measuredFiles}; short tails by parity width: " +
+            string.Join(", ", counts.Select(pair => $"{pair.Key} bits={pair.Value}")));
     }
 
     [SkippableFact]
@@ -94,15 +238,15 @@ public class PageCodecSampleTests(ITestOutputHelper output)
                 }
 
                 int tailStart = fullPages * PagedGzipStream.PageStride;
-                if (raw.Length == tailStart) continue;
+                if (raw.Length - tailStart < PageCodecReference.FirstLongTailSize) continue;
                 var tail = PageCodec.Verify(raw.AsSpan(tailStart));
                 Assert.True(tail.Status is PageCheckStatus.Valid or PageCheckStatus.UnsupportedTail,
-                    $"{stream.File} {stream.Name}: the last page has a length this codec writes, with other check bytes");
+                    $"{stream.File} {stream.Name}: the long last page has a length this codec writes, with other check bytes");
                 if (tail.Status == PageCheckStatus.Valid) writtenForm++; else otherForm++;
             }
         }
         output.WriteLine($"files={files} streams={streams} full pages={pages} reproduced from the payload={reproduced} " +
-            $"accepted with set bits after the payload={markedPages}; last pages in the written form={writtenForm}, in another form (not checked)={otherForm}");
+            $"accepted with set bits after the payload={markedPages}; long last pages in the written form={writtenForm}, in another form={otherForm}");
         Assert.Equal(pages, reproduced + markedPages);
         Assert.True(reproduced > 0 && writtenForm > 0);
     }
@@ -117,7 +261,8 @@ public class PageCodecSampleTests(ITestOutputHelper output)
             {
                 byte[] raw = stream.Raw;
                 int tailStart = raw.Length / PagedGzipStream.PageStride * PagedGzipStream.PageStride;
-                if (raw.Length == tailStart || PageCodec.Verify(raw.AsSpan(tailStart)).Status != PageCheckStatus.Valid)
+                if (raw.Length - tailStart < PageCodecReference.FirstLongTailSize ||
+                    PageCodec.Verify(raw.AsSpan(tailStart)).Status != PageCheckStatus.Valid)
                 {
                     notWritten++; // the last page is stored in a form this codec does not write
                     continue;

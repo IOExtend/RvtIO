@@ -20,7 +20,8 @@ A file may lie directly in the folder or in one level of subfolders (`2020`, `20
 | `TestData/*.bin` | class blocks captured from project files (38 files, below) |
 
 `PageCodecSampleTests` reads every `.rvt` file in the folder and in one level of subfolders, whatever its name, and skips streams over
-128 MB.
+128 MB. Its short-page test also reads `.rfa`, `.rte`, and `.rft` files. It checks the parity of short tails in gzip streams that pass
+their CRC and length checks and in partition streams that pass the framing checks. See [Native short pages](#native-short-pages).
 
 `ContainerRewriterSampleTests` copies every `.rvt` file in the folder and in one level of subfolders to a temporary file (deleted after
 each file; it needs free disk space for the largest file) and compares the compact JSON of the copy with that of the source for the ten largest files of up to 8 MB.
@@ -47,6 +48,73 @@ skipped; xunit 2.9.3 has no runtime skip of its own. `TestFiles.Find`, `FindRela
 needs no code of its own to skip. Tests that write diagnostic dumps write them to `rvtio-tests/<process id>-<guid>` in the
 system temporary folder (`TestFiles.Scratch`), one folder per test process, so concurrent runs (both target frameworks of one
 `dotnet test`, or runs from other checkouts) never share a file; no test uses a fixed absolute path.
+
+## Native short pages
+
+In the measured short pages, bit `b` (least significant bit first in each byte) belongs to lane `b mod D`, where `D` is an odd
+number of lanes. Each lane stores `k - p` data bits followed by `p` parity bits. The page stores the planes for those bits in order,
+then zero bits up to the next byte boundary. Its stored length is `ceil(D × k / 8)`.
+
+The parity is the remainder of the lane's data polynomial multiplied by `y^(p + 2^p - 1 - k)` and divided by the generator
+over GF(2). The term `2^p - 1 - k` accounts for the omitted low-order zero coefficients of shortened lanes. In the samples,
+shortened lanes occur with `D = 65`. With more lanes, `k = 2^p - 1`.
+
+| Parity bits per lane (`p`) | Full lane length | Generator |
+|---:|---:|---|
+| 4 | 15 | `y⁴ + y³ + 1` |
+| 5 | 31 | `y⁵ + y³ + 1` |
+| 6 | 63 | `y⁶ + y⁵ + 1` |
+| 7 | 127 | `y⁷ + y⁶ + 1` |
+| 9 | 511 | `y⁹ + y⁵ + 1` |
+| 11 | 2,047 | `y¹¹ + y⁹ + 1` |
+
+The reference test checks stored tails from 82 bytes up to the first long-tail size and requires exactly one parity match.
+`PageCodec.Verify` tries every confirmed layout that fits the stored length. A matching layout gives `Valid`. If layouts fit
+the length but fail parity or byte padding, the result is `BadTail`. A length with no verified layout gives `UnsupportedTail`.
+
+For writing, `PageCodec` selects the first row whose capacity holds the content plus the reserved bits. A row's capacity is
+`max D × (2^p - 1 - p)` bits. The writer uses 65 lanes when they fit and rounds the required lane count up to an odd number
+otherwise. It writes unused bits as zeros. These parameters are inferred from stored lane counts, parity, and the byte offsets
+of the gzip or partition terminators in Revit-saved files. At some lengths several reserved-bit counts explain the same layout.
+
+| Parity bits (`p`) | Max lanes (`D`) | Reserved bits | Last content length for this row (bytes) |
+|---:|---:|---:|---:|
+| 4 | 77 | 4 | 105 |
+| 5 | 79 | 4 | 256 |
+| 6 | 77 | 4 | 548 |
+| 7 | 85 | 5 | 1,274 |
+| 9 | 81 | 7 | 5,081 |
+| 11 | 65 | 9 | 16,541 |
+
+Longer tails use the existing 11-bit layout with at least 67 lanes. `EncodePadded` pads a shorter tail to 44 content bytes
+when necessary. For an empty stream or a stream ending exactly on a full page, it appends a 44-byte zero tail. Observed native
+gzip pages also exercise the writer's layout selection in the reference test.
+
+Native saves showed both sides of the 105/106, 256/257, 548/549, 1,274/1,275, and 5,081/5,082 transitions. Revit 2025
+saved a `Global/DocumentIncrementTable` tail with exactly 256 content bytes (an 8-byte prefix and a 248-byte gzip member).
+The 307 stored bytes matched the 5-bit code across all 79 lanes, and a native 257-byte tail used the 6-bit code.
+Native Revit 2025 partition streams also showed both sides of the 16,541/16,542 transition. The 16,541-byte tail used
+65 lanes and occupied 16,632 stored bytes. The 16,542-byte tail used 67 lanes and occupied 17,144 stored bytes. Both used
+full-length lanes of 2,047 bits with 11 parity bits per lane.
+Revit 2025 opened generated copies on both sides of every writer transition, including 256/257 and 16,541/16,542,
+and returned the original model data.
+
+The native boundary tests read `crcio-tail-<length>.rvt` from `RVTIO_TEST_FILES`. Use the exact decimal content length
+without separators, for example `crcio-tail-1274.rvt`. Each case skips if its RVT is absent.
+
+| Content lengths (bytes) | Expected parity bits per lane | Required single-page stream |
+|---|---|---|
+| 105 / 106 | 4 / 5 | `Global/PartitionTable` / `Global/DocumentIncrementTable` |
+| 256 / 257 | 5 / 6 | `Global/DocumentIncrementTable` |
+| 548 / 549 | 6 / 7 | A partition / `Global/DocumentIncrementTable` |
+| 1,274 / 1,275 | 7 / 9 | A partition |
+| 5,081 / 5,082 | 9 / 11 | A partition |
+| 16,541 / 16,542 | 11 / 11 | A partition |
+
+`NativeShortTailBoundary_UsesTheExpectedParityWidth` measures gzip streams through the end of the member, including
+the stream prefix. `NativePartitionTailBoundary_MatchesTheExpectedLayout` measures partition streams through the
+terminal marker. Both tests compare the native and re-encoded parity layouts. Changing one parity bit must report
+a bad tail while gzip decoding or partition framing still succeeds.
 
 ## Format corpus regression check
 
@@ -123,7 +191,7 @@ Run with the private files: `RVTIO_TEST_FILES=<folder> dotnet test` (PowerShell:
 | `IfcExporterSlabQuantitiesSampleTests` | 3 | 3 | rstbasicsampleproject.rvt, struct25.rvt |
 | `MultistoryStairCopyTests` | 1 | 1 | rac_advanced_sample_project.rvt |
 | `OwnElementClassTests` | 1 | 1 | TESTFILE.rvt |
-| `PageCodecSampleTests` | 2 | 2 | any `.rvt` project files |
+| `PageCodecSampleTests` | 15 | 15 | `.rvt` projects, and `.rfa`, `.rte`, or `.rft` for the short-page census |
 | `PartitionFramingFuzzTests` | 1 | 1 | TESTFILE.rvt |
 | `ProjectLengthUnitTests` | 1 | 1 | One Way Sign in Route Analysis.rfa |
 | `R22TranscoderTests` | 2 | 2 | Test_2025.rvt, TESTFILE.rvt |
