@@ -523,13 +523,15 @@ face-on stair surfaces at their model depths and preserve the visible portions o
 The model crop limits fills and occlusion. Cropped section edges retain their original face boundaries, so
 the crop rectangle adds no model strokes.
 Plants, topography and
-site surfaces are left out of the building itself: they print as light shapes without outlines behind it, the faded
+site surfaces print as light shapes behind the building, the faded
 context the reference export shows around an elevation (their faces of a few square metres, so the ground mesh does
 not bury the building). Overview sections and regular fine sections with a usable model crop intersect the upper
 terrain faces with the saved cutting plane and print the visible grade line. Projected model faces and the
 footprints of solid building pads hide the grade they cover. At 1:100 and coarser, elevations print the
 terrain profile at the stored view plane. The foreground portions of elements that reach the view plane
 can hide this profile. Elements wholly outside the view leave the grade and hatch visible.
+Cropped overview elevations also draw visible folds formed by adjacent triangles of the placed terrain.
+The terrain, planting and building geometry at nearer depths clip those projected outlines.
 Closed intersections through walls, floors, foundations and pads draw their cut contours at the elevation plane
 and leave their interiors clear of the soil hatch. In elevations that show surface patterns, supported drafting
 grids from the cut material fill the closed profiles. Rectangular cuts through layered walls and floors use

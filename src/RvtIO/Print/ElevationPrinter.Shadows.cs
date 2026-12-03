@@ -220,6 +220,96 @@ public static partial class ElevationPrinter
             }
         }
 
+        internal sealed class TerrainOutlines(double[] h, double[] v, double[] d,
+            double[] origin, double? farDepth)
+        {
+            private readonly List<VisibleFacet> _covers = [];
+            private readonly Dictionary<((long, long, long), (long, long, long)),
+                (double[] A, double[] B, VisibleFacet Facet, int Facing)> _edges = [];
+            private readonly double _nearDepth = Dot(origin, d);
+
+            internal void AddSurface(GeoFace face, List<double[]> triangle)
+            {
+                if (triangle.Count != 3 || face.InnerLoops is { Count: > 0 } || face.InnerVertices is { Count: > 0 })
+                    return;
+                var ring = ClipBehind(triangle, origin, d);
+                if (farDepth is double far) ring = ClipToDepth(ring, d, far).Ring;
+                if (ring.Count < 3) return;
+                var points = ring.Select(point => (Dot(point, h), Dot(point, v))).ToList();
+                if (!HasArea(points) || CreateVisibleFacet(h, v, d, points, face, ring) is not { } facet) return;
+                _covers.Add(facet);
+
+                // Adjacent terrain triangles outline their shared edge where the surface folds away from the view.
+                int facing = Dot(face.Normal, d) < 0 ? 1 : 2;
+                for (int i = 0; i < triangle.Count; i++)
+                {
+                    var a = triangle[i];
+                    var b = triangle[(i + 1) % triangle.Count];
+                    var first = Key(a);
+                    var second = Key(b);
+                    var key = first.CompareTo(second) < 0 ? (first, second) : (second, first);
+                    if (_edges.TryGetValue(key, out var previous))
+                        _edges[key] = (previous.A, previous.B, previous.Facet, previous.Facing | facing);
+                    else
+                        _edges.Add(key, (a, b, facet, facing));
+                }
+
+                static (long, long, long) Key(double[] p) => ((long)Math.Round(p[0] / PlaneTolerance),
+                    (long)Math.Round(p[1] / PlaneTolerance), (long)Math.Round(p[2] / PlaneTolerance));
+            }
+
+            internal void AddModelOccluder(List<(double X, double Y)> points, double[] normal, double[] corner,
+                double depth, List<List<(double X, double Y)>>? holes) =>
+                AddOccluder(_covers, h, v, d, points, normal, corner, depth, holes);
+
+            internal IEnumerable<CollectedEdge> Project(List<List<(double X, double Y)>> ground)
+            {
+                _covers.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
+                foreach (var (a, b, source, facing) in _edges.Values)
+                {
+                    if (facing != 3) continue;
+                    double da = Dot(a, d), delta = Dot(b, d) - da;
+                    double start = 0, end = 1;
+                    if (Math.Abs(delta) < 1e-9)
+                    {
+                        if (da < _nearDepth || da > farDepth) continue;
+                    }
+                    else
+                    {
+                        double nearT = (_nearDepth - da) / delta;
+                        double farT = ((farDepth ?? double.PositiveInfinity) - da) / delta;
+                        start = Math.Max(0, Math.Min(nearT, farT));
+                        end = Math.Min(1, Math.Max(nearT, farT));
+                        if (end - start <= 1e-9) continue;
+                    }
+                    double x = Dot(a, h), y = Dot(a, v), dx = Dot(b, h) - x, dy = Dot(b, v) - y;
+                    var edge = new CollectedEdge(x + dx * start, y + dy * start, x + dx * end, y + dy * end,
+                        0, 0, -1, -1, 0, 0, 0, 0, false, (int)BuiltInCategory.OST_Topography);
+                    var masks = ground.Concat(NearerFacetMasks(edge, source, _covers));
+                    foreach (var span in VisibleTerrainEdges([edge], masks, [], coverBoundary: false))
+                        if (Math.Abs(span.X2 - span.X1) + Math.Abs(span.Y2 - span.Y1) > PlaneTolerance)
+                            yield return span;
+                }
+            }
+        }
+
+        private static IEnumerable<List<(double X, double Y)>> NearerFacetMasks(
+            CollectedEdge edge, VisibleFacet source, List<VisibleFacet> covers)
+        {
+            double left = Math.Min(edge.X1, edge.X2), right = Math.Max(edge.X1, edge.X2);
+            double low = Math.Min(edge.Y1, edge.Y2), high = Math.Max(edge.Y1, edge.Y2);
+            foreach (var cover in covers)
+            {
+                if (cover.Bounds.X0 > right) break;
+                if (ReferenceEquals(source, cover) || cover.Bounds.X1 < left
+                    || cover.Bounds.Y0 > high || cover.Bounds.Y1 < low) continue;
+                double Difference((double X, double Y) point) =>
+                    source.DepthAt(point) - cover.DepthAt(point) - PlaneTolerance;
+                var mask = ClipHalfPlane(cover.Points, p => Difference(p) > 0, Difference);
+                if (HasArea(mask)) yield return mask;
+            }
+        }
+
         internal void AddModelOccluder(List<(double X, double Y)> points, double[] normal,
             double[] corner, double depth, List<List<(double X, double Y)>>? holes) =>
             AddOccluder(_modelOccluders, h, v, d, points, normal, corner, depth, holes);
@@ -325,25 +415,9 @@ public static partial class ElevationPrinter
                     }
                     var edge = new CollectedEdge(x0, y0, x1, y1, 0, 0, -1, -1, 0, 0, 0, 0,
                         false, (int)BuiltInCategory.OST_Planting);
-                    foreach (var span in VisibleTerrainEdges([edge], GroundAndCloser(edge, source), [], coverBoundary: false))
+                    var masks = ground.Concat(NearerFacetMasks(edge, source, covers));
+                    foreach (var span in VisibleTerrainEdges([edge], masks, [], coverBoundary: false))
                         yield return span;
-                }
-
-                IEnumerable<List<(double X, double Y)>> GroundAndCloser(CollectedEdge edge, VisibleFacet source)
-                {
-                    foreach (var ring in ground) yield return ring;
-                    double left = Math.Min(edge.X1, edge.X2), right = Math.Max(edge.X1, edge.X2);
-                    double low = Math.Min(edge.Y1, edge.Y2), high = Math.Max(edge.Y1, edge.Y2);
-                    foreach (var cover in covers)
-                    {
-                        if (cover.Bounds.X0 > right) break;
-                        if (ReferenceEquals(source, cover) || cover.Bounds.X1 < left
-                            || cover.Bounds.Y0 > high || cover.Bounds.Y1 < low) continue;
-                        double Difference((double X, double Y) point) =>
-                            source.DepthAt(point) - cover.DepthAt(point) - PlaneTolerance;
-                        var mask = ClipHalfPlane(cover.Points, p => Difference(p) > 0, Difference);
-                        if (HasArea(mask)) yield return mask;
-                    }
                 }
             }
         }

@@ -4733,6 +4733,39 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, null, 10.0)]
+    [InlineData(true, true, null, 6.0)]
+    [InlineData(false, false, null, null)]
+    [InlineData(true, false, 4.0, null)]
+    public void Project_ClipsVisibleTerrainFoldsAndOmitsInteriorTriangulation(bool fold, bool covered,
+        double? farDepth, double? visibleEnd)
+    {
+        var outlines = new ElevationPrinter.ElevationShadows.TerrainOutlines(
+            [0, 1, 0], [0, 0, 1], [1, 0, 0], [-1, 0, 0], farDepth);
+        outlines.AddSurface(new GeoFace { Normal = [-1, 0, 1] },
+            [[5, 0, 5], [5, 10, 5], [0, 0, 0]]);
+        outlines.AddSurface(new GeoFace { Normal = [fold ? 1 : -1, 0, 1] },
+            [[5, 10, 5], [5, 0, 5], [10, 0, fold ? 0 : 10]]);
+        if (covered)
+            outlines.AddModelOccluder([(6, 4), (12, 4), (12, 7), (6, 7)], [1, 0, 0], [1, 6, 4], 1, null);
+
+        var lines = outlines.Project([]).ToList();
+
+        if (visibleEnd is not double end)
+        {
+            Assert.Empty(lines);
+            return;
+        }
+        var edge = Assert.Single(lines);
+        Assert.Equal((int)BuiltInCategory.OST_Topography, edge.CategoryId);
+        Assert.False(edge.IsCut);
+        Assert.Equal(0, Math.Min(edge.X1, edge.X2), 6);
+        Assert.Equal(end, Math.Max(edge.X1, edge.X2), 6);
+        Assert.Equal(5, edge.Y1, 6);
+        Assert.Equal(5, edge.Y2, 6);
+    }
+
+    [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 60)]
     public void Project_ClipsTerrainShadowBehindNearerTerrain(bool foreground, double firstVisibleX)

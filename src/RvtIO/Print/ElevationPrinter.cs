@@ -483,6 +483,9 @@ public static partial class ElevationPrinter
             ? ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId)
             : ViewPhaseVisibility.HiddenInView(document.RawData, planeView.Id);
         var hiddenCategories = planeView == null ? null : document.RawData.ViewHiddenCategories?.GetValueOrDefault(planeView.Id);
+        var terrainOutlines = !cut && drawTerrainCut && planeView?.ViewCrop is { Active: true } terrainViewCrop
+            && SheetComposer.ViewBasisMatches(planeView, terrainViewCrop)
+            ? new ElevationShadows.TerrainOutlines(H, V, D, planeOrigin, farClipDepth) : null;
         bool shadedElectricalView = farClipDepth.HasValue
             && planeView is { ViewCrop.Active: true }
             && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8
@@ -623,7 +626,12 @@ public static partial class ElevationPrinter
                                 plantTones.Add(facet, (byte)Math.Round(255 * gray));
                             }
                         }
-                        if (planting) plantMasks.Add((ring, visible.Max(point => Project(point, D, 1))));
+                        if (planting)
+                        {
+                            plantMasks.Add((ring, visible.Max(point => Project(point, D, 1))));
+                            terrainOutlines?.AddModelOccluder(ring, face.Normal, visible[0],
+                                visible.Average(point => Project(point, D, 1)), null);
+                        }
                         else if (shadows != null || plantingOutlines != null)
                         {
                             double siteDepth = visible.Average(point => Project(point, D, 1));
@@ -680,6 +688,8 @@ public static partial class ElevationPrinter
                                     Project(b, H, 1), Project(b, V, 1),
                                     0, 0, -1, -1, 0, 0, 0, 0, true, (int)BuiltInCategory.OST_Topography));
                         }
+                        if (upwardTerrain && terrainOutlines != null && PlacedSiteElement(element))
+                            terrainOutlines.AddSurface(siteFace, world);
                         bool planarTerrain = upwardTerrain && (siteFace.PlaneSurface || siteVertices.Count == 3);
                         bool placedSectionTerrain = planarTerrain && sectionTerrainCrop != null && PlacedSiteElement(element);
                         bool clipTerrain = placedSectionTerrain || upwardTerrain && drawTerrainCut && skyGradient?.Ground != null;
@@ -1390,6 +1400,7 @@ public static partial class ElevationPrinter
                     ambient.AddReceiver(points, faceOpenings, AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
                         glazedBackground);
                 shadows?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
+                terrainOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 plantingOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 if (!cut || categoryId is ((int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
                     terrainOcclusion?.AddTarget(points, face, corners);
@@ -2473,10 +2484,10 @@ public static partial class ElevationPrinter
                     ? siteModelMasks.Where(mask => mask.Near >= viewPlaneDepth && mask.Far < site.Near)
                         .Select(mask => mask.Points)
                     : faces.Select(face => face.Points)), [])).ToList();
-        if (plantingOutlines != null)
+        if (plantingOutlines != null || terrainOutlines != null)
         {
             var ground = groundHatch != null ? GroundSpans(groundHatch, groundHatch.BaseY).ToList() : [];
-            var outlines = plantingOutlines.Project(ground).ToList();
+            var outlines = (plantingOutlines?.Project(ground) ?? []).Concat(terrainOutlines?.Project(ground) ?? []).ToList();
             if (outlines.Count > 0) (siteOutlines ??= []).AddRange(outlines);
         }
         if (cropWindow is { } finalCrop)
