@@ -197,6 +197,32 @@ public class LegacyStairPlanTests
     }
 
     [Theory]
+    [InlineData(50, true, 2671.813, 2569.227)]
+    [InlineData(100, true, 2723.106, 2517.934)]
+    [InlineData(100, false, 2620.520, 2620.520)]
+    public void SplitsRiserAtEveryIntersectionWithThePrintedBreak(double scale, bool zigzag,
+        double first, double last)
+    {
+        const int solid = (int)BuiltInCategory.OST_Stairs;
+        const int dashed = (int)BuiltInCategory.OST_StairsOutlinesAboveCut;
+        var cut = new PlanPrinter.LegacyStairStroke((3433.020, 5484.852), (1808.020, 4767.026), solid, zigzag);
+        var flight = new PlanPrinter.LegacyStairCover(0.4795, (3433.020, 7525.939), (1808.020, 7525.939),
+            cut.From, cut.To, cut);
+        var riser = new PlanPrinter.LegacyStairStroke((3433.020, 5125.939), (1808.020, 5125.939), solid)
+            { RiserCover = flight };
+
+        var spans = PlanPrinter.LegacyStairEdges([riser], scale).ToArray();
+
+        Assert.Equal(zigzag ? new[] { dashed, solid, dashed, solid } : new[] { dashed, solid },
+            spans.Select(edge => edge.CategoryId));
+        Assert.Equal(riser.From, (spans[0].X1, spans[0].Y1));
+        Assert.Equal(riser.To, (spans[^1].X2, spans[^1].Y2));
+        Assert.InRange(spans[0].X2, first - 0.002, first + 0.002);
+        Assert.InRange(spans[^1].X1, last - 0.002, last + 0.002);
+        if (zigzag) Assert.InRange(spans[1].X2, 2620.518, 2620.522);
+    }
+
+    [Theory]
     [InlineData(1, 1, false, 0)]
     [InlineData(1, 1, true, 0)]
     [InlineData(1, 1, false, 2)]

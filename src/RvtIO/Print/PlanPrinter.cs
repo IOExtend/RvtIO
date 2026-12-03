@@ -199,8 +199,18 @@ public static partial class PlanPrinter
             var b = Map(line.To.X, line.To.Y);
             Grow(a.X, a.Y);
             Grow(b.X, b.Y);
-            return line with { From = a, To = b };
+            return line with { From = a, To = b,
+                RiserCover = line.RiserCover is { } cover ? MapStairCover(cover) : null };
         }).ToList();
+        LegacyStairCover MapStairCover(LegacyStairCover cover) => cover with
+        {
+            LeftFoot = Map(cover.LeftFoot.X, cover.LeftFoot.Y), RightFoot = Map(cover.RightFoot.X, cover.RightFoot.Y),
+            LeftCut = Map(cover.LeftCut.X, cover.LeftCut.Y), RightCut = Map(cover.RightCut.X, cover.RightCut.Y),
+            Cut = cover.Cut with
+            {
+                From = Map(cover.Cut.From.X, cover.Cut.From.Y), To = Map(cover.Cut.To.X, cover.Cut.To.Y),
+            },
+        };
         var otherLevelWallCuts = content.OtherLevelWallCuts?.Select(cut =>
             cut with
             {
@@ -233,15 +243,7 @@ public static partial class PlanPrinter
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = content.LegacyStairLabels?.Select(label =>
                 label with { Anchor = Map(label.Anchor.X, label.Anchor.Y) }).ToList(),
-            LegacyStairCovers = content.LegacyStairCovers?.Select(cover => cover with
-            {
-                LeftFoot = Map(cover.LeftFoot.X, cover.LeftFoot.Y), RightFoot = Map(cover.RightFoot.X, cover.RightFoot.Y),
-                LeftCut = Map(cover.LeftCut.X, cover.LeftCut.Y), RightCut = Map(cover.RightCut.X, cover.RightCut.Y),
-                Cut = cover.Cut with
-                {
-                    From = Map(cover.Cut.From.X, cover.Cut.From.Y), To = Map(cover.Cut.To.X, cover.Cut.To.Y),
-                },
-            }).ToList(),
+            LegacyStairCovers = content.LegacyStairCovers?.Select(MapStairCover).ToList(),
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),

@@ -14,7 +14,10 @@ public static partial class PlanPrinter
     private const int LegacySupportCategory = (int)BuiltInCategory.OST_StairsSupports;
     private const int LegacySupportAboveCategory = (int)BuiltInCategory.OST_StairsSupportsAboveCut;
 
-    internal readonly record struct LegacyStairStroke(Point From, Point To, int CategoryId, bool BreakSymbol = false);
+    internal readonly record struct LegacyStairStroke(Point From, Point To, int CategoryId, bool BreakSymbol = false)
+    {
+        internal LegacyStairCover? RiserCover { get; init; }
+    }
     internal readonly record struct LegacyStairLabel(Point Anchor, string Text);
     internal sealed record LegacyStairCover(double FirstRise, Point LeftFoot, Point RightFoot,
         Point LeftCut, Point RightCut, LegacyStairStroke Cut)
@@ -116,9 +119,15 @@ public static partial class PlanPrinter
 
         double direction = Math.Sign(Side(a0));
         var cutLine = LegacyStroke(a, b, LegacyStairCategory) with { BreakSymbol = breakSymbol };
+        var flight = new LegacyStairCover(firstRise, PlanPoint(a0), PlanPoint(b0), cutLine.From, cutLine.To, cutLine);
         var strokes = new List<LegacyStairStroke> { cutLine };
         for (int i = 0; i < risers.Length; i++)
-            Add(risers[i], i <= last);
+        {
+            if (breakSymbol && i > 0 && i <= last)
+                strokes.Add(LegacyStroke(Start(risers[i]), End(risers[i]), LegacyStairCategory) with { RiserCover = flight });
+            else
+                Add(risers[i], i <= last);
+        }
         if (thickness > 0 && ParallelSides() is { } sides)
         {
             AddSupport(sides.Left, -thickness, a);
@@ -131,7 +140,7 @@ public static partial class PlanPrinter
             for (int i = 0; i < boundaries.Length; i++)
                 Add(boundaries[i], i == sideA || i == sideB);
             if (leftStringer is 0 && rightStringer is 0)
-                cover = new(firstRise, PlanPoint(a0), PlanPoint(b0), cutLine.From, cutLine.To, cutLine);
+                cover = flight;
         }
         if (thickness > 0 || leftStringer is 0 && rightStringer is 0)
         {
@@ -319,10 +328,39 @@ public static partial class PlanPrinter
     private static IEnumerable<ElevationPrinter.CollectedEdge> ClipLegacyStairLines(
         List<LegacyStairStroke> lines, IEnumerable<List<Point>> walls, double scale)
     {
-        var edges = lines.SelectMany(line => StairBreakStrokes(line, scale)).Select(line =>
-            new ElevationPrinter.CollectedEdge(line.From.X, line.From.Y,
-            line.To.X, line.To.Y, 0, 0, -1, -1, 0, 0, 0, 0, CategoryId: line.CategoryId));
-        return ElevationPrinter.VisibleTerrainEdges(edges, walls, []);
+        return ElevationPrinter.VisibleTerrainEdges(LegacyStairEdges(lines, scale), walls, []);
+    }
+
+    internal static IEnumerable<ElevationPrinter.CollectedEdge> LegacyStairEdges(
+        IEnumerable<LegacyStairStroke> lines, double scale)
+    {
+        var rings = new Dictionary<LegacyStairCover, List<Point>>();
+        foreach (var line in lines)
+        {
+            if (line.RiserCover is not { } flight)
+            {
+                foreach (var part in StairBreakStrokes(line, scale)) yield return Edge(part);
+                continue;
+            }
+
+            if (!rings.TryGetValue(flight, out var ring))
+                rings.Add(flight, ring = flight.Ring(scale).ToList());
+            var full = Edge(line);
+            Point cursor = line.From;
+            // The polygon is the visible lower flight. Its complement keeps the above-cut pen.
+            foreach (var above in ElevationPrinter.VisibleTerrainEdges([full], [ring], [], coverBoundary: true))
+            {
+                Point from = (above.X1, above.Y1);
+                if (HasLength(cursor, from)) yield return Edge(new(cursor, from, LegacyStairCategory));
+                yield return above with { CategoryId = LegacyStairAboveCategory };
+                cursor = (above.X2, above.Y2);
+            }
+            if (HasLength(cursor, line.To)) yield return Edge(new(cursor, line.To, LegacyStairCategory));
+        }
+
+        static bool HasLength(Point a, Point b) => Math.Abs(a.X - b.X) > 1e-7 || Math.Abs(a.Y - b.Y) > 1e-7;
+        static ElevationPrinter.CollectedEdge Edge(LegacyStairStroke line) => new(
+            line.From.X, line.From.Y, line.To.X, line.To.Y, 0, 0, -1, -1, 0, 0, 0, 0, CategoryId: line.CategoryId);
     }
 
     internal static IEnumerable<LegacyStairStroke> StairBreakStrokes(LegacyStairStroke line, double scale)

@@ -180,6 +180,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Split legacy stair risers at each intersection with the printed zigzag.
 - Clip architectural floor surface patterns to the visible part of a legacy stair flight.
 - Print saved legacy stair railing outlines and their above-cut line styles on lower plans.
 - Use the saved pens, break symbol and supported straight closed stringers in legacy stair plans.

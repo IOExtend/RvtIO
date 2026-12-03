@@ -177,6 +177,7 @@ riser height and the view cut elevation to place the diagonal break. The lower p
 part below the break solid and applies the saved above-cut outline style to the remaining
 risers and boundaries. The saved projection pens supply their weights and colors.
 The type enables the zigzag in the break mark, with the same paper dimensions at each scale.
+The printer divides each crossing riser at every intersection with that printed outline.
 Paired closed side stringers with zero offset set the full span of the diagonal. Where the
 saved sides continue as two parallel chains, the printer draws the inner and outer edges from
 the saved thickness, using the support style below and above the cut. The view's category
@@ -189,7 +190,7 @@ Above it, the saved rails supply distinct dashed outlines with their original se
 endpoints. In architectural Hidden Line plans the opaque part of the first flight clips lower
 floor surface patterns along the saved risers, the supported side stringers and the zigzag.
 The floor pattern remains visible under the dashed part above the break.
-The remaining differences include stringer turns and riser clipping at the zigzag itself.
+The remaining differences include stringer turns.
 The legacy stair's own flags control the arrow and text independently. An enabled rise label
 with its original placement prints at paper size over the first riser. A straight sketch run
 supplies the up arrow's axis and tread spacing. On the first flight the tip ends on the last
