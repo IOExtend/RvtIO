@@ -7421,6 +7421,43 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(9, 1)]
+    [InlineData(6, 3)]
+    [InlineData(3, 0)]
+    public void Collect_ClipsAnObliqueWallEdgeAgainstAFacadeCurtainPane(double paneX, double clipStart)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var wall = QuadWall(600, [[8, 0, 0], [4, 6, 0], [4, 6, 3], [8, 0, 3]],
+            [3 / Math.Sqrt(13), 2 / Math.Sqrt(13), 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        var glass = new Element { Id = 601, SerializedMaterialTransparency = 0.8 };
+        var panel = QuadWall(602, [[paneX, 1, 1], [paneX, 5, 1], [paneX, 5, 4], [paneX, 1, 4]],
+            [1, 0, 0], (int)BuiltInCategory.OST_CurtainWallPanels);
+        panel.Geometry!.Faces[0].PlaneSurface = true;
+        panel.Geometry.Faces[0].RenderStyleId = glass.Id;
+        var document = Document(view, wall, panel, glass);
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var spans = content.Edges.Where(edge => edge.CategoryId == wall.CategoryId
+                && Math.Abs(edge.Y1 - 3 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6)
+            .Select(edge => (Start: Math.Min(edge.X1, edge.X2) / FeetToMillimetres,
+                End: Math.Max(edge.X1, edge.X2) / FeetToMillimetres))
+            .OrderBy(span => span.Start).ToArray();
+        if (clipStart == 0)
+        {
+            Assert.Equal((0d, 6d), Assert.Single(spans));
+            return;
+        }
+        Assert.Equal(2, spans.Length);
+        Assert.Equal(0, spans[0].Start, 6);
+        Assert.InRange(spans[0].End, clipStart - 0.001, clipStart + 0.001);
+        Assert.Equal(5, spans[1].Start, 6);
+        Assert.Equal(6, spans[1].End, 6);
+    }
+
+    [Theory]
     [InlineData(true, 9, 0.75)]
     [InlineData(true, 6, 0.75)]
     [InlineData(false, 9, 0)]

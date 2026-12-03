@@ -465,13 +465,13 @@ public static partial class ElevationPrinter
             ? [] : null;
         var sectionWallFaces = new Dictionary<int, (int TypeId, int MaterialId, double Depth)>();
         var detailWallOccluders = paintDetailCuts ? new List<(List<(double X, double Y)> Points, double Depth)>() : null;
-        bool roundElevationShafts = !cut && drawTerrainCut && showSurfacePatterns;
-        var spanOccluders = fineSection || roundElevationShafts
+        bool patternedOverviewElevation = !cut && drawTerrainCut && showSurfacePatterns;
+        var spanOccluders = fineSection || patternedOverviewElevation
             ? new List<(List<(double X, double Y)> Points, double FarDepth, bool ViewAlignedSlabSide)>() : null;
-        var spanOpenings = roundElevationShafts
+        var spanOpenings = patternedOverviewElevation
             ? new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>() : null;
         var elevationCutEdges = new List<CollectedEdge>();
-        List<List<(double X, double Y)>>? elevationFloorCuts = !cut && drawTerrainCut && showSurfacePatterns ? [] : null;
+        List<List<(double X, double Y)>>? elevationFloorCuts = patternedOverviewElevation ? [] : null;
         var meshSilhouettes = new List<CollectedEdge>();
         var furnitureStandIns = new HashSet<int>();
         var supplementalSilhouettes = new HashSet<int>();
@@ -1029,9 +1029,9 @@ public static partial class ElevationPrinter
             bool roofInsert = roofHostId.HasValue && (fineSection || !cut && HasEdgeOnRoofGlazing(geometry.Faces));
             // Lit elevations need the structural column's original faces for cast shadows.
             bool projectRoundShafts = showSurfacePatterns && PlacedSiteElement(element)
-                && (roundElevationShafts && categoryId == (int)BuiltInCategory.OST_GenericModel
+                && (patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_GenericModel
                     || categoryId == (int)BuiltInCategory.OST_StructuralColumns
-                        && (regularOpaqueSection || roundElevationShafts && shadows == null));
+                        && (regularOpaqueSection || patternedOverviewElevation && shadows == null));
             bool shadeStair = ambient != null && IsStairBodyCategory(categoryId);
             var outwardStairFaces = shadeStair ? OutwardConvexStairFaces(geometry) : null;
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
@@ -1528,9 +1528,9 @@ public static partial class ElevationPrinter
                         furnitureCovers.Add(faces.Count - 1, farDepth);
                 }
                 if (spanOccluders != null && face.PlaneSurface && !element.IsDiscovered
-                    && (face.InnerLoops is not { Count: > 0 } loops || roundElevationShafts
+                    && (face.InnerLoops is not { Count: > 0 } loops || patternedOverviewElevation
                         && Math.Max(face.InnerVertices?.Count ?? 0, faceOpenings?.Count ?? 0) >= loops.Count)
-                    && (roundElevationShafts || face.InnerVertices is not { Count: > 0 } && faceOpenings is not { Count: > 0 })
+                    && (patternedOverviewElevation || face.InnerVertices is not { Count: > 0 } && faceOpenings is not { Count: > 0 })
                     && ((face.RenderStyleId ?? face.NestedRenderStyleId) is not (> 0 and int spanMaskMaterial)
                         || document.GetElement(spanMaskMaterial)?.SerializedMaterialTransparency is not > 0))
                 {
@@ -1961,7 +1961,7 @@ public static partial class ElevationPrinter
             behindRailings: behindRailings, useDetailPlaneDepth: detailWallOccluders != null,
             stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
             mechanicalThroughContext: shadedElectricalView, opaqueOverviewSection: overviewSection && opaqueSection,
-            elevationFloorCuts: elevationFloorCuts);
+            patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -3147,7 +3147,7 @@ public static partial class ElevationPrinter
         List<CollectedEdge>? behindRailings = null, bool useDetailPlaneDepth = false, Func<int, int>? stairAssembly = null,
         IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false,
         bool mechanicalThroughContext = false, bool opaqueOverviewSection = false,
-        IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null)
+        bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -3210,6 +3210,9 @@ public static partial class ElevationPrinter
             // without a plane key name a face of their element, not the one they lie on.
             FaceDepth? ownPlane = edge.ViewLineStyleId == 0 && edge.FaceA >= 0
                 && (edge.Nx, edge.Ny, edge.Nz) != (0, 0, 0) ? faceOccluders[edge.FaceA].DepthPlane : null;
+            bool obliqueWallEdge = patternedOverviewElevation && !edge.IsCut
+                && edge.CategoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(dy) < 1e-6
+                && ownPlane != null && Math.Abs(ownPlane.Dx) > 1e-6;
             bool clipsToStretches = length > 1e-9
                 // The depth along the edge has to be known: it lies on a flat face or stands at one depth.
                 && (ownPlane != null || edge.IsCut || edge.ViewLineStyleId > 0
@@ -3283,7 +3286,7 @@ public static partial class ElevationPrinter
                 var cover = faceOccluders[f];
                 bool rail = MasksAsRailing(f);
                 bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
-                    && (sweepProfile || cover.DepthPlane != null && (wallEndBelowFloor
+                    && (sweepProfile || cover.DepthPlane != null && (wallEndBelowFloor || obliqueWallEdge
                         || opaqueOverviewSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls));
                 if (cover.Transparent && !clipAtCurtainPane)
                 {

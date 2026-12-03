@@ -188,6 +188,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print visible circular trims on revolved site solids, including wind turbine hubs.
 - Print the analytic outlines and material surface patterns of verified round structural columns in unlit overview elevations.
 - Preserve visible wall ends below cut slabs and curtain panes in patterned overview elevations.
+- Clip horizontal edges of oblique walls at curtain panes in patterned overview elevations.
 - Draw visible countertop and cabinet profiles from closed casework solids within opaque plan ranges.
 - Draw the cut outlines of hollow generic models in opaque plans and preserve their openings in the cut fill.
 - Draw exposed horizontal face outlines through those openings below the plan cut.
