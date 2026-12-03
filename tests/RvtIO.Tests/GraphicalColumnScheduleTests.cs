@@ -11,6 +11,62 @@ namespace RvtIO.Tests;
 public class GraphicalColumnScheduleTests
 {
     [Theory]
+    [InlineData(701, 701)]
+    [InlineData(-1, 0)]
+    public void ViewReadsTheFontAndStyleForEachTextRole(long titleFont, int expectedTitleFont)
+    {
+        const string view = "DBViewGraphSchedColumn";
+        const string position = "GridIntPnt";
+        var walk = new Walk { Exact = true };
+        AddInteger(view, "m_visLevelIds#", 1);
+        AddInteger(view, "m_visLevelIds@0", 100);
+        AddInteger(view, "m_hiddenLevelIds#", 0);
+        AddInteger(view, "m_visGridIntPntArr#", 1);
+        AddInteger(view, "m_columnsPerRow", 1);
+        AddInteger(view, "m_groupSimilar", 0);
+        AddInteger(view, "m_groupInfoArr#", 0);
+        Add(view, "m_widthScale@0", 1d);
+        Add(view, "m_widthScale@1", 1d);
+        Add(view, "m_widthScale@2", 1d);
+        Add("DBView", "m_scale", 0.01);
+        foreach (string field in new[] { "m_meshWidth", "m_sideWidth", "m_heightAbove", "m_heightBelow",
+            "m_heightBetween", "m_titleHeight", "m_titleHeightLast" })
+            Add(view, field, 0.1);
+        Add(position, "m_offset0", 0d);
+        Add(position, "m_offset1", 0d);
+        AddInteger(position, "m_grid0Id", -1);
+        AddInteger(position, "m_grid1Id", -1);
+        AddInteger(position, "m_columnIdArr#", 1);
+        AddInteger(position, "m_columnIdArr@0", 200);
+        Add("GCSTextInfo", "m_height", 0.003);
+        Add("GCSTextInfo", "m_height", 0.004);
+        Add("GCSTextInfo", "m_height", 0.005);
+        AddStyle(0, 21, titleFont, true, true);
+        AddStyle(1, 22, 702, true, false);
+        AddStyle(2, 23, 703, false, false);
+
+        var schedule = Assert.IsType<GraphicalColumnSchedule>(GraphicalColumnScheduleReader.ReadView(walk));
+        Assert.Equal(new(0.005, true, expectedTitleFont, true), schedule.TitleText);
+        Assert.Equal(new(0.003, true, 702), schedule.LevelText);
+        Assert.Equal(new(0.004, false, 703), schedule.LocationText);
+
+        void Add(string declaring, string field, double value) =>
+            walk.Captures.Add(new($"all:{declaring}.{field}", CaptureKind.Real, 0, value, null, true, -1, declaring, field));
+
+        void AddInteger(string declaring, string field, long value, int queue = -1) =>
+            walk.Captures.Add(new($"all:{declaring}.{field}", CaptureKind.Integer, value, 0, null, queue < 0, queue, declaring, field));
+
+        void AddStyle(int index, int queue, long font, bool bold, bool italic)
+        {
+            walk.Captures.Add(new($"all:{view}.m_aoAttrs@{index}", CaptureKind.PointerClass, 625, 0, null,
+                true, -1, view, "m_aoAttrs", QueuePosition: queue));
+            AddInteger("LineAndTextAttr", "m_fontId", font, queue);
+            AddInteger("LineAndTextAttr", "m_bBold", bold ? 1 : 0, queue);
+            AddInteger("LineAndTextAttr", "m_bItalic", italic ? 1 : 0, queue);
+        }
+    }
+
+    [Theory]
     [InlineData(2, 4, 0, true)]
     [InlineData(4, 2, 0, false)]
     [InlineData(2, 4, 1, false)]
@@ -43,9 +99,11 @@ public class GraphicalColumnScheduleTests
     [Fact]
     public void SegmentKeepsBothGridRowsAndPlacesColumnsOnlyInSelectedRow()
     {
+        var cutColumn = Column(21, "B-1");
+        cutColumn.Geometry = new GeometryData { BoundingBox = [0, 0, 0.25, 0.5, 0.5, 0.75] };
         var data = new RevitFileInfo
         {
-            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), Column(20, "A-1"), Column(21, "B-1")],
+            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), Column(20, "A-1"), cutColumn],
         };
         var doc = RvtDocument.FromInfo(data);
         var text = new GraphicalColumnSchedule.TextStyle(0.006, false);
@@ -60,6 +118,7 @@ public class GraphicalColumnScheduleTests
         Assert.Equal(75.512, bounds.Value.Y, 3);
         Assert.Equal(48.768, bounds.Value.Height, 3);
         Assert.Equal(3, page.Content.Split(" re S\n", StringSplitOptions.None).Length - 1);
+        Assert.Contains(" 4.32 4.32 re S\n", page.Content);
         Assert.Contains("(A-1)", page.Content);
         Assert.Contains("(B-1)", page.Content);
         Assert.Contains("(Lower)", page.Content);

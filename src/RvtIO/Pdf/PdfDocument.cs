@@ -182,13 +182,19 @@ public sealed class PdfDocument
     internal PdfTrueTypeFont? BoldFont { get; set; }
     internal HashSet<char> UsedBoldCharacters { get; } = new();
 
-    private readonly Dictionary<string, PdfTrueTypeFont?> _namedFonts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string Name, bool Bold, bool Italic), PdfTrueTypeFont?> _namedFonts = new();
     internal List<(PdfTrueTypeFont Font, HashSet<char> Characters)> AdditionalFonts { get; } = new();
 
-    internal PdfTrueTypeFont? FindNamedFont(string name)
+    internal PdfTrueTypeFont? FindNamedFont(string name, bool bold = false, bool italic = false)
     {
-        if (!_namedFonts.TryGetValue(name, out var font))
-            _namedFonts.Add(name, font = PdfFonts.TryFindNamed(name));
+        var key = (name.ToUpperInvariant(), bold, italic);
+        if (!_namedFonts.TryGetValue(key, out var font))
+        {
+            font = PdfFonts.TryFindNamed(name, bold, italic);
+            if (font != null && Font != null && font.File_.AsSpan().SequenceEqual(Font.File_))
+                font = Font;
+            _namedFonts.Add(key, font);
+        }
         return font;
     }
 

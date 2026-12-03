@@ -237,8 +237,10 @@ below the primary range, and families without a decoded symbol still need displa
 An unrotated graphical column schedule on a sheet uses the saved viewport offset, level elevations, grid
 intersections, paper dimensions and segment ranges. The grid and its headings follow the complete schedule.
 The segment range controls which columns and type tags appear in each placement. Hidden levels still
-contribute to the grid bounds. Rectangular column outlines use the model extents and the structural material
-colour when Flat Colors is selected. Supported local type tags use their saved head and family label.
+contribute to the grid bounds. Rectangular column outlines use the decoded solid bounds, including ends
+shortened by joins, and fall back to the instance bounds. Flat Colors uses the structural material colour.
+The title, levels, and location labels use their saved font family and emphasis when the face is available.
+Supported local type tags use their saved head and family label.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.
 
 ## Structural column tables

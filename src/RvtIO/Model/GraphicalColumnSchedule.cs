@@ -8,7 +8,7 @@ internal sealed record GraphicalColumnSchedule(int[] LevelIds, IReadOnlySet<int>
     GraphicalColumnSchedule.TextStyle TitleText)
 {
     internal sealed record Position(int Grid0Id, int Grid1Id, double Offset0, double Offset1, int[] ColumnIds);
-    internal readonly record struct TextStyle(double CapHeight, bool Bold);
+    internal readonly record struct TextStyle(double CapHeight, bool Bold, int FontId = 0, bool Italic = false);
 }
 
 internal sealed record GraphicalColumnPlacement(int ViewId, double[] Offset, int FirstRow, int LastRow,

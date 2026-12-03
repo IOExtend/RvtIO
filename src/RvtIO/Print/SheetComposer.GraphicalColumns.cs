@@ -33,9 +33,9 @@ public static partial class SheetComposer
         double inset = side / 20;
         double levelGap = inset + schedule.LevelText.CapHeight * FeetToMillimetres / 3;
         double pen = PenWidths.TryAnnotationWidth(document, 1, out double annotationPen) ? annotationPen : 0.1;
-        double levelSize = FontSize(schedule.LevelText);
-        double locationSize = FontSize(schedule.LocationText);
-        double titleSize = FontSize(schedule.TitleText);
+        var levelFont = ResolveFont(schedule.LevelText);
+        var locationFont = ResolveFont(schedule.LocationText);
+        var titleFont = ResolveFont(schedule.TitleText);
         var tags = document.RawData.GraphicalColumnTags?.GetValueOrDefault(placement.ViewId)?.ToLookup(tag => tag.ColumnId);
         double y = originY;
         (double X, double Y, double Width, double Height)? bounds = null;
@@ -51,6 +51,7 @@ public static partial class SheetComposer
             double bandBottom = y + bottom;
             double footer = y + low - below / 2;
             double right = originX + positions.Length * cell + 2 * side;
+            double rightLevelRule = right - side + inset / 2;
             bool showColumns = row >= placement.FirstRow && row <= placement.LastRow;
             if (showColumns)
             {
@@ -66,7 +67,7 @@ public static partial class SheetComposer
                 {
                     Horizontal(y + top);
                     Write(schedule.Title, (originX + right) / 2, y + top + (title - schedule.TitleText.CapHeight * FeetToMillimetres) / 2,
-                        titleSize, schedule.TitleText, PdfTextAlignment.Center);
+                        titleFont, PdfTextAlignment.Center);
                 }
                 for (int index = 0; index <= positions.Length; index++)
                 {
@@ -75,7 +76,7 @@ public static partial class SheetComposer
                 }
                 // The two level columns have a double rule at the boundary with the column cells.
                 page.DrawLine(originX + side - inset / 2, bandBottom, originX + side - inset / 2, y + top, pen);
-                page.DrawLine(right - side + inset / 2, bandBottom, right - side + inset / 2, y + top, pen);
+                page.DrawLine(rightLevelRule, bandBottom, rightLevelRule, y + top, pen);
                 for (int index = 0; index < levels.Count; index++)
                 {
                     if (schedule.HiddenLevels.Contains(schedule.LevelIds[index])) continue;
@@ -83,27 +84,30 @@ public static partial class SheetComposer
                     double lineY = y + level.Elevation * scale;
                     Horizontal(lineY);
                     string? elevationText = FormatLength(level.Elevation);
-                    foreach (double x in new[] { originX + inset, right - side + inset })
+                    foreach (double x in new[] { originX + inset, rightLevelRule + inset })
                     {
-                        Write(level.Name, x, lineY + levelGap, levelSize, schedule.LevelText);
+                        Write(level.Name, x, lineY + levelGap, levelFont);
                         Write(elevationText, x, lineY - levelGap - schedule.LevelText.CapHeight * FeetToMillimetres,
-                            levelSize, schedule.LevelText);
+                            levelFont);
                     }
                 }
                 double locationCap = schedule.LocationText.CapHeight * FeetToMillimetres;
                 Write("Column Locations", originX + inset, footer - locationCap - levelGap,
-                    locationSize, schedule.LocationText);
+                    locationFont);
                 for (int index = 0; index < positions.Length; index++)
                 {
                     var position = positions[index];
                     var columns = position.ColumnIds.Select(document.GetElement).OfType<Element>().ToArray();
                     double x = originX + side + (index + 0.5) * cell;
                     Write(Location(position, columns), x, (footer + bandBottom - locationCap) / 2,
-                        locationSize, schedule.LocationText, PdfTextAlignment.Center);
+                        locationFont, PdfTextAlignment.Center);
                     if (!showColumns) continue;
                     foreach (var column in columns)
                     {
-                        if (column.BoundingBox is { Length: >= 6 } box && box.All(double.IsFinite))
+                        // The instance box still reaches the nominal level when a join shortens the solid.
+                        var box = column.Geometry?.BoundingBox is { } solid && UsableColumnBox(solid)
+                            ? solid : column.BoundingBox;
+                        if (box != null && UsableColumnBox(box))
                         {
                             double width = (box[3] - box[0]) * scale;
                             double lower = Math.Max(low, box[2] * scale);
@@ -123,6 +127,9 @@ public static partial class SheetComposer
             void Horizontal(double ruleY) => page.DrawLine(originX, ruleY, right, ruleY, pen);
         }
         return bounds;
+
+        static bool UsableColumnBox(double[] box) =>
+            box.Length >= 6 && box.All(double.IsFinite) && box[3] > box[0] && box[5] > box[2];
 
         void DrawColumn(Element column, double x, double y, double width, double height)
         {
@@ -156,18 +163,23 @@ public static partial class SheetComposer
                 page.DrawText(text, x + position.X, y + position.Baseline, position.Size, position.Alignment);
         }
 
-        double FontSize(GraphicalColumnSchedule.TextStyle style)
+        (double Size, bool Bold, PdfTrueTypeFont? Named) ResolveFont(GraphicalColumnSchedule.TextStyle style)
         {
-            var font = (style.Bold ? page.Owner.BoldFont : null) ?? page.Owner.Font;
+            var named = document.GetElement(style.FontId) is { RootClassName: "FontElem", Name: { Length: > 0 } name }
+                ? page.Owner.FindNamedFont(name, style.Bold, style.Italic) : null;
+            var font = named ?? (style.Bold ? page.Owner.BoldFont : null) ?? page.Owner.Font;
             double factor = font is { CapHeight: > 0 } ? (double)font.UnitsPerEm / font.CapHeight : 1 / 0.7;
-            return style.CapHeight * FeetToMillimetres * factor;
+            return (style.CapHeight * FeetToMillimetres * factor, style.Bold, named);
         }
 
-        void Write(string? text, double x, double baseline, double size, GraphicalColumnSchedule.TextStyle style,
+        void Write(string? text, double x, double baseline, (double Size, bool Bold, PdfTrueTypeFont? Named) font,
             PdfTextAlignment alignment = PdfTextAlignment.Left)
         {
-            if (!string.IsNullOrEmpty(text) && (page.Owner.Font != null || text.All(character => character is >= ' ' and <= '~')))
-                page.DrawStyledText(text, x, baseline, size, alignment, 0, style.Bold);
+            if (string.IsNullOrEmpty(text)) return;
+            if (font.Named != null)
+                page.DrawTextRotated(text, x, baseline, font.Size, 0, alignment, 0, null, font.Named);
+            else if (page.Owner.Font != null || text.All(character => character is >= ' ' and <= '~'))
+                page.DrawStyledText(text, x, baseline, font.Size, alignment, 0, font.Bold);
         }
 
         string? FormatLength(double feet) => document.RawData.SerializedFormatSettings is { } formatting

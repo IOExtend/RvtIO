@@ -20,7 +20,7 @@ internal static class GraphicalColumnScheduleReader
                 or "m_title" or "m_titleHeight" or "m_titleHeightLast" or "m_aoAttrs",
             "DBView" => field.Name == "m_scale",
             "GCSTextInfo" => field.Name == "m_height",
-            "LineAndTextAttr" => field.Name == "m_bBold",
+            "LineAndTextAttr" => field.Name is "m_fontId" or "m_bBold" or "m_bItalic",
             "GridIntPnt" => field.Name is "m_grid0Id" or "m_grid1Id" or "m_offset0" or "m_offset1" or "m_columnIdArr",
             "GCSViewport" => field.Name is "m_rowsFrom" or "m_rowsThru",
             "Viewport" => field.Name is "m_offset" or "m_dbViewId" or "m_labelOrigin" or "m_labelLength"
@@ -61,7 +61,9 @@ internal static class GraphicalColumnScheduleReader
         {
             int queueIndex = stylePointers[pointerIndex].QueuePosition;
             var style = fields.Where(field => field.QueueIndex == queueIndex);
-            return new(text[textIndex], Integer(style, "LineAndTextAttr.m_bBold") == 1);
+            int fontId = Integer(style, "LineAndTextAttr.m_fontId") is > 0 and <= int.MaxValue and long id ? (int)id : 0;
+            return new(text[textIndex], Integer(style, "LineAndTextAttr.m_bBold") == 1, fontId,
+                Integer(style, "LineAndTextAttr.m_bItalic") == 1);
         }
 
         bool flatColors = walk.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true

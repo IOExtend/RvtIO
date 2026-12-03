@@ -60,12 +60,20 @@ public static class PdfFonts
             @"C:\Windows\Fonts\tahomabd.ttf"
         ], out _);
 
-    internal static PdfTrueTypeFont? TryFindNamed(string name)
+    internal static PdfTrueTypeFont? TryFindNamed(string name, bool bold = false, bool italic = false)
     {
-        string[] files = name.ToUpperInvariant() switch
+        string[] files = (name.ToUpperInvariant(), bold, italic) switch
         {
-            "ARIAL NARROW" => ["ARIALN.TTF", "arialn.ttf", "Arial Narrow.ttf"],
-            "ARIAL BLACK" => ["ariblk.ttf", "Arial Black.ttf"],
+            ("ARIAL NARROW", false, false) => ["ARIALN.TTF", "arialn.ttf", "Arial Narrow.ttf"],
+            ("ARIAL BLACK", _, false) => ["ariblk.ttf", "Arial Black.ttf"],
+            ("ARIAL", false, false) => ["arial.ttf", "Arial.ttf"],
+            ("ARIAL", true, false) => ["arialbd.ttf", "Arial Bold.ttf"],
+            ("ARIAL", false, true) => ["ariali.ttf", "Arial Italic.ttf"],
+            ("ARIAL", true, true) => ["arialbi.ttf", "Arial Bold Italic.ttf"],
+            ("COURIER NEW", false, false) => ["cour.ttf", "Courier New.ttf"],
+            ("COURIER NEW", true, false) => ["courbd.ttf", "Courier New Bold.ttf"],
+            ("COURIER NEW", false, true) => ["couri.ttf", "Courier New Italic.ttf"],
+            ("COURIER NEW", true, true) => ["courbi.ttf", "Courier New Bold Italic.ttf"],
             _ => [],
         };
         if (files.Length == 0) return null;
