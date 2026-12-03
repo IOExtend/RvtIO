@@ -6,7 +6,6 @@ using RvtIO.Ifc;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
-using RvtIO.Parsing;
 
 namespace RvtIO.Gltf;
 
@@ -248,7 +247,7 @@ public static class GlbExporter
             int? typeId = element?.TypeId is > 0 and int tid ? tid : null;
             string? typeName = element != null ? NullIfEmpty(_document.GetTypeElement(element)?.Name) : null;
             string? uniqueId = NullIfEmpty(element?.UniqueId);
-            string? ifcGuid = element != null ? IfcGuidOf(element) : null;
+            string? ifcGuid = element != null ? IfcGuid.FromElement(element) : null;
             string coverage = elemMesh.Coverage.ToString();
 
             // Resolve placements (shared family symbol meshes).
@@ -783,25 +782,6 @@ public static class GlbExporter
 
         private static string? CategoryName(Element? element) =>
             element?.CategoryId is int id && ((BuiltInCategory)id).TryGetCategoryName(out string? name) ? name : element?.Category;
-
-        private static string? IfcGuidOf(Element element)
-        {
-            foreach (var parameter in element.Parameters)
-            {
-                if (parameter.Id == (int)BuiltInParameter.IFC_GUID
-                    && parameter.Value is string stored
-                    && IfcGuid.Parse(stored) != null)
-                    return stored;
-            }
-
-            if (element.UniqueId is { Length: 45 } uniqueId && uniqueId[36] == '-'
-                && Guid.TryParseExact(uniqueId.AsSpan(0, 36), "D", out var episode)
-                && uint.TryParse(uniqueId.AsSpan(37), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint originalId))
-            {
-                return IfcGuid.ToIfcGuid(ElementExportIds.ExportId(episode, originalId));
-            }
-            return null;
-        }
 
         private static bool IsFinite(MeshVector v) =>
             double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);

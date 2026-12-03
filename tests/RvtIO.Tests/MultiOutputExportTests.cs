@@ -133,6 +133,42 @@ public class MultiOutputExportTests
     }
 
     [Fact]
+    public void ElementCsv_StandaloneAndCombinedExportsMatchAndCollisionsAreRefused()
+    {
+        string rvt = TestFiles.Scratch("csv-model.rvt");
+        string standalone = TestFiles.Scratch("standalone.csv");
+        string combined = TestFiles.Scratch("combined.csv");
+        string glb = TestFiles.Scratch("csv-model.glb");
+        string report = TestFiles.Scratch("csv-report.json");
+        CliExitCodeTests.WriteSyntheticRvt(rvt);
+        try
+        {
+            var (singleExit, singleError, _) = Run(rvt, "--csv", standalone, "--report", report);
+            Assert.True(singleExit == 0, singleError);
+            byte[] csv = File.ReadAllBytes(standalone);
+            Assert.StartsWith("elementId,uniqueId,ifcGuid,", File.ReadAllText(standalone));
+            using var reportDocument = JsonDocument.Parse(File.ReadAllText(report));
+
+            var (combinedExit, combinedError, _) = Run(rvt, "--csv", combined, "--glb", glb);
+            Assert.True(combinedExit == 0, combinedError);
+            Assert.Equal(csv, File.ReadAllBytes(combined));
+            Assert.True(File.Exists(glb));
+
+            byte[] model = File.ReadAllBytes(rvt);
+            Assert.Equal(1, Run(rvt, "--csv", rvt).ExitCode);
+            Assert.Equal(model, File.ReadAllBytes(rvt));
+            Assert.Equal(1, Run(rvt, "--csv", standalone, "--glb", standalone).ExitCode);
+            Assert.Equal(1, Run(rvt, "--csv", standalone, "--report", standalone).ExitCode);
+            Assert.Equal(csv, File.ReadAllBytes(standalone));
+        }
+        finally
+        {
+            foreach (string path in new[] { rvt, standalone, combined, glb, report })
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void MultiOutput_InputCollision_ExitsWithCode1()
     {
         string directory = Path.Combine(Path.GetTempPath(), "rvtio-multi-incoll-" + Guid.NewGuid().ToString("N"));
@@ -180,6 +216,7 @@ public class MultiOutputExportTests
 
     [Theory]
     [InlineData("--ifc")]
+    [InlineData("--csv")]
     [InlineData("--scene")]
     [InlineData("--full-json")]
     [InlineData("--json")]
