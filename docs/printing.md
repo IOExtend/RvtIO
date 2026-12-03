@@ -763,7 +763,9 @@ Fine sections retain small planar faces of placed lighting fixtures, including t
 suspensions. Coincident projections remain separate by depth until visibility is resolved.
 Fully nearer solid faces without openings clip the covered spans of constant-depth fixture edges.
 In opaque building sections, placed fixtures with complete closed planar and cylindrical solids
-also draw their visible projected silhouette. Existing interior strokes stay in the drawing.
+also draw their visible projected silhouette. Fixtures with closed shades bounded by planar caps and straight
+revolved sides draw that part of the silhouette. The projected union accounts for the rest of the fixture, and
+the saved interior and mounting edges remain visible where the section allows them.
 Elevations and sections print supported window and door opening symbols from the placed family's saved
 lines. Paired direction filters select the visible side. A saved detail-level condition applies where present.
 The graphics style supplies the width, colour and paper dash lengths. The symbol lines go through visibility

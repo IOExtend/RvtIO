@@ -1,6 +1,7 @@
 using RvtIO.BuiltIns;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
+using RvtIO.Parsing;
 
 namespace RvtIO.Print;
 
@@ -60,15 +61,42 @@ public static partial class ElevationPrinter
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0, MeshNodes: { Count: > 0 } nodes }
             || geometry.BrepSolids.Any(solid => !solid.IsClosed)
             || nodes.Any(node => node.Ghost || node.Faces.Any(face =>
-                face.SurfaceKind is not (SurfaceKind.Plane or SurfaceKind.Cylinder)
-                && !(furniture && face.SurfaceKind == SurfaceKind.Revolved)))
-            || (furniture ? nodes.Count < 2 || !nodes.Any(node => HasTubeBetweenBends(node.Faces))
-                : !nodes.Any(node => node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Cylinder)))
+                face.SurfaceKind is not (SurfaceKind.Plane or SurfaceKind.Cylinder or SurfaceKind.Revolved)))
+            || furniture && (nodes.Count < 2 || !nodes.Any(node => HasTubeBetweenBends(node.Faces)))
             || geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories)))
             return null;
 
+        HashSet<int>? outlineFaces = null;
+        if (!furniture)
+        {
+            if (nodes.Any(node => node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Revolved)))
+            {
+                outlineFaces = RevolvedFixtureOutlineFaces(geometry, nodes);
+                if (outlineFaces.Count == 0) return null;
+            }
+            else if (!nodes.Any(node => node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Cylinder)))
+                return null;
+        }
         return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth,
-            element.Id, element.CategoryId!.Value, allowEdgeOnOpenings: furniture, allowUnassignedEdgeOnFaces: false);
+            element.Id, element.CategoryId!.Value, allowEdgeOnOpenings: furniture, allowUnassignedEdgeOnFaces: false,
+            outlineFaces);
+    }
+
+    private static HashSet<int> RevolvedFixtureOutlineFaces(GeometryData geometry, IReadOnlyList<GeometryNode> nodes)
+    {
+        var straight = nodes.SelectMany(node => node.Faces
+            .Where(face => face.Revolved is { ProfileStart.Length: 3, ProfileDir.Length: 3 })
+            .Select(face => (node.Node, (uint)face.Marker))).ToHashSet();
+        // Outline the closed shade of planar caps and straight revolved sides. The fixture's other solids
+        // still delimit the projected union, while their original strokes already describe the mount.
+        return geometry.BrepSolids!.Where(solid => solid.FaceIndices.All(index => (uint)index < geometry.Faces.Count)
+                && solid.FaceIndices.Any(index => !geometry.Faces[index].PlaneSurface)
+                && solid.FaceIndices.All(index =>
+                {
+                    var face = geometry.Faces[index];
+                    return face.PlaneSurface || straight.Contains((face.GeometryNode, face.MeshMarker));
+                }))
+            .SelectMany(solid => solid.FaceIndices).ToHashSet();
     }
 
     private static bool HasTubeBetweenBends(IReadOnlyList<BrFace> faces)
@@ -100,7 +128,7 @@ public static partial class ElevationPrinter
 
     private static List<CollectedEdge>? ProjectSolidOutline(GeometryData geometry, double[] horizontal, double[] vertical,
         double[] direction, double planeDepth, double? farDepth, int elementId, int category,
-        bool allowEdgeOnOpenings, bool allowUnassignedEdgeOnFaces)
+        bool allowEdgeOnOpenings, bool allowUnassignedEdgeOnFaces, IReadOnlySet<int>? outlineFaces = null)
     {
         var assigned = geometry.BrepSolids!.SelectMany(solid => solid.FaceIndices).ToHashSet();
         if ((!allowUnassignedEdgeOnFaces && assigned.Count != geometry.Faces.Count)
@@ -109,6 +137,7 @@ public static partial class ElevationPrinter
 
         var rings = new List<List<(double X, double Y)>>();
         var depths = new List<double[]>();
+        var sourceFaces = outlineFaces == null ? null : new List<int>();
         for (int i = 0; i < geometry.Faces.Count; i++)
         {
             var face = geometry.Faces[i];
@@ -132,12 +161,14 @@ public static partial class ElevationPrinter
             }
             rings.Add(ring);
             depths.Add(vertexDepths);
+            sourceFaces?.Add(i);
         }
 
         var strokes = new List<CollectedEdge>();
         foreach (var edge in OutlineJoinedRings(rings, category, coverOppositeEdges: true, retainSource: true))
         {
             var (ringIndex, first) = edge.SourceRingEdge!.Value;
+            if (sourceFaces != null && !outlineFaces!.Contains(sourceFaces[ringIndex])) continue;
             var ring = rings[ringIndex];
             int second = (first + 1) % ring.Count;
             var a = ring[first];

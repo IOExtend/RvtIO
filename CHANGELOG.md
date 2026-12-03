@@ -185,7 +185,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Project the rounded edges and top crease of supported wall sweeps in opaque building sections.
 - Draw the visible silhouette of a roof slope clipped by the far plane of an opaque building section.
 - Print visible shallow roof ridges with the saved roof interior edge pen in building sections.
-- Restore the visible outlines of supported closed lighting fixtures in opaque building sections.
+- Restore the visible outlines of supported closed lighting fixtures in opaque building sections, including
+  shades formed by straight revolved surfaces and planar caps.
 - Restore visible bent furniture frame outlines alongside their existing lines in opaque building sections.
 - Keep projected roof lines on the unoutlined boundaries of their own slopes in building sections.
 - Split legacy stair risers at each intersection with the printed zigzag.

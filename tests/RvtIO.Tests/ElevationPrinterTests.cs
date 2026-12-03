@@ -2467,8 +2467,12 @@ public class ElevationPrinterTests
     [InlineData(true, 5.0, true, true)]
     [InlineData(false, 5.0, false, true)]
     [InlineData(true, 5.0, false, true, true)]
+    [InlineData(true, 5.0, true, false, false, true)]
+    [InlineData(false, 5.0, false, false, false, true)]
+    [InlineData(true, 3.0, false, false, false, true)]
+    [InlineData(true, 5.0, false, false, false, true, true)]
     public void Collect_AddsTheClosedMeshSilhouetteAlongsideItsOriginalEdges(bool closed, double farClip, bool expected,
-        bool furniture = false, bool singleBend = false)
+        bool furniture = false, bool singleBend = false, bool revolved = false, bool curvedProfile = false)
     {
         var view = FarClippedView(farClip);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -2482,16 +2486,44 @@ public class ElevationPrinterTests
                 Normal = [-dz / length, 0, dx / length],
                 OuterVertices = [[a.X, 0, a.Z], [a.X, 4, a.Z], [b.X, 4, b.Z], [b.X, 0, b.Z]],
                 GeometryNode = 11,
+                MeshMarker = revolved ? 1u : 0u,
             };
         }).ToList();
-        faces.Add(new() { Normal = [0, -1, 0], OuterVertices = profile.Select(p => new double[] { p.X, 0, p.Z }).ToList() });
-        faces.Add(new() { Normal = [0, 1, 0], OuterVertices = profile.Select(p => new double[] { p.X, 4, p.Z }).ToList() });
+        faces.Add(new() { Normal = [0, -1, 0], PlaneSurface = revolved, OuterVertices = profile.Select(p => new double[] { p.X, 0, p.Z }).ToList() });
+        faces.Add(new() { Normal = [0, 1, 0], PlaneSurface = revolved, OuterVertices = profile.Select(p => new double[] { p.X, 4, p.Z }).ToList() });
         var fixture = new Element
         {
             Id = 901, CategoryId = (int)(furniture ? BuiltInCategory.OST_Furniture : BuiltInCategory.OST_LightingFixtures),
             Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] },
         };
         fixture.Geometry.MeshNodes = [new GeometryNode(11, 0, [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [] }], 1)];
+        if (revolved)
+        {
+            fixture.Geometry.MeshNodes[0] = new GeometryNode(11, 0,
+            [
+                new BrFace
+                {
+                    Marker = 1, SurfaceKind = SurfaceKind.Revolved, Loops = [],
+                    Revolved = new() { Origin = [7, 2, 0], Axis = [0, 0, 1], U0 = 0, V0 = 0,
+                        ProfileStart = curvedProfile ? null : [7.25, 2, 2],
+                        ProfileDir = curvedProfile ? null : [-0.25, 0, 1],
+                        ArcCenter = curvedProfile ? [7, 2, 2] : null,
+                        ArcE1 = curvedProfile ? [1, 0, 0] : null,
+                        ArcE2 = curvedProfile ? [0, 0, 1] : null,
+                        ArcRadius = curvedProfile ? 1 : 0,
+                        GeEnvelope = [0, 1, 0, Math.PI] },
+                },
+            ], 1);
+            var mount = ZoneBox(0, 1, 5, 6).Faces;
+            foreach (var face in mount)
+                foreach (var point in face.OuterVertices!)
+                    point[0] = 2 + point[0] / 2;
+            fixture.Geometry.BrepSolids!.Add(new()
+            {
+                IsClosed = true, FaceIndices = [.. Enumerable.Range(faces.Count, mount.Count)],
+            });
+            faces.AddRange(mount);
+        }
         if (furniture)
         {
             fixture.NativeRootClassName = "FamilyInstance";
@@ -2540,6 +2572,9 @@ public class ElevationPrinterTests
         var strokes = content.Edges.Where(edge => edge.CategoryId == fixture.CategoryId).ToList();
         Assert.Contains(strokes, edge => !edge.SilhouetteOwnerId.HasValue && edge.Y1 == 2 * FeetToMillimetres
             && edge.Y2 == edge.Y1);
+        if (revolved)
+            Assert.DoesNotContain(strokes, edge => edge.SilhouetteOwnerId == fixture.Id
+                && Math.Max(edge.X1, edge.X2) > 4 * FeetToMillimetres + 1e-6);
         var recovered = strokes.Where(edge => edge.SilhouetteOwnerId == fixture.Id
             && Math.Abs(edge.Y1 - 3 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6).ToList();
         if (expected)
