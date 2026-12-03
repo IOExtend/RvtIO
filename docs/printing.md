@@ -882,10 +882,10 @@ Terrain edges also cast onto the ground plane outside the terrain mesh. The PDF 
 Roof shadows retain their receiving face and print above that face's fill and below its surface pattern.
 Supported dashed drafting grids in the ground hatch use reusable PDF tiling patterns. The saved dash lengths,
 row spacing, shift and origin define the tile lattice. In elevations the opaque hatched cut hides projected
-faces and model edges behind the grade and pad profile. The topography cut pen adds ink on the soil side of a
-closed building pad cut. The pad keeps its own cut pen along the full contour. Nearer opaque faces clip the
-remaining spans of walls and foundations after the grade trims them. They also clip upright edges that project
-into a building pad excavation.
+faces and model edges behind the grade and pad profile. In elevations and sections, the topography cut pen
+adds ink on the soil side of a closed building pad cut. The pad keeps its own cut pen along the full contour.
+Nearer opaque faces clip the remaining spans of walls and foundations after the grade trims them. They also
+clip upright edges that project into a building pad excavation.
 Openings in the covering faces preserve the visible parts of those edges. In sections that show the cut terrain,
 closed intersections of walls, floors, foundations and pads mask this ground layer at the cut plane. The layer covers
 projected surfaces behind the ground, so a distant wall cannot hide the grade at the cut. Model projection

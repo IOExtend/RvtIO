@@ -25,6 +25,7 @@ API between minor releases.
 - Hide model edges and fills behind nearer terrain in cropped opaque elevations with cast shadows disabled.
 - Draw the saved floor layer boundaries in rectangular cuts in cropped opaque Fine elevations with surface patterns.
 - Mask deeper projected geometry behind verified closed floor cuts in opaque Fine overview sections.
+- Draw the terrain cut pen on the soil side of building pad cuts in patterned sections.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls

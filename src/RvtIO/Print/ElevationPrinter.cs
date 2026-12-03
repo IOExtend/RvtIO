@@ -5413,7 +5413,7 @@ public static partial class ElevationPrinter
                 caps.Add(polygon);
             }
             DrawGroundTiles(groundTiles, opaque: true);
-            if (!isSection && document != null
+            if (document != null
                 && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Topography, true, penScale, out double terrainOutline))
             {
                 var padCuts = content.Edges.Where(edge => edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_BuildingPad

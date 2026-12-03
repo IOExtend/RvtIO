@@ -3149,9 +3149,11 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(1, false)]
-    [InlineData(2, true)]
-    public void DrawContent_ClipsTheTerrainPenToTheSoilSideOfACutPad(int terrainPen, bool extraInk)
+    [InlineData(1, false, 1)]
+    [InlineData(2, true, 1)]
+    [InlineData(1, false, 0.82)]
+    [InlineData(2, true, 0.82)]
+    public void DrawContent_ClipsTheTerrainPenToTheSoilSideOfACutPad(int terrainPen, bool extraInk, double faceFill)
     {
         const int pad = (int)BuiltInCategory.OST_BuildingPad;
         const int terrain = (int)BuiltInCategory.OST_Topography;
@@ -3174,7 +3176,7 @@ public class ElevationPrinterTests
         }, []);
         var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
 
-        ElevationPrinter.DrawContent(page, content, 100, 0, 0, document: document);
+        ElevationPrinter.DrawContent(page, content, 100, 0, 0, faceFill, document);
 
         Assert.Contains("0.5102 w", page.Content);
         const string soilClipAndBand = "W n\n0 0 0 rg\n0 7.5118 m 28.3465 7.5118 l 28.3465 9.4961 l 0 9.4961 l h f";
