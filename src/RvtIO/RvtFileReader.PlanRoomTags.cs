@@ -214,15 +214,16 @@ public partial class RvtFileReader
             .ToList();
         var calloutHeads = info.Elements.Where(element => element.CategoryId == (int)BuiltInCategory.OST_CalloutHeads
             && element.RootClassIs("FamilySymbol")).ToDictionary(element => element.Id);
+        var datumSymbols = state.DatumHeads.Values.Where(head => head != null).Select(head => head!.SymbolId).ToHashSet();
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
             && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0
             && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0 && structuralSymbols.Count == 0
-            && calloutHeads.Count == 0)
+            && calloutHeads.Count == 0 && datumSymbols.Count == 0)
             return;
 
         var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
             .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols)
-            .Union(structuralSymbols).Union(calloutHeads.Keys);
+            .Union(structuralSymbols).Union(calloutHeads.Keys).Union(datumSymbols);
         var contentKeys = new Dictionary<int, string>();
         foreach (int symbol in annotationSymbols)
         {
@@ -233,6 +234,18 @@ public partial class RvtFileReader
                 contentKeys.Add(symbol, key);
         }
         var source = ReadTagFamilyGraphics(frames, new HashSet<string>(contentKeys.Values, StringComparer.Ordinal));
+        var datumHeadRadii = new Dictionary<int, double>();
+        foreach (var symbol in info.Elements)
+        {
+            if (!datumSymbols.Contains(symbol.Id) || !contentKeys.TryGetValue(symbol.Id, out var key)
+                || source.GetValueOrDefault(key) is not { UnresolvedCurves: false } graphics) continue;
+            bool gridHead = symbol.CategoryId == (int)BuiltInCategory.OST_GridHeads;
+            if ((gridHead || symbol.CategoryId == (int)BuiltInCategory.OST_LevelHeads)
+                && CircularDatumRadius(gridHead, symbol.BoundingBox, graphics.Arcs, graphics.Lines.Count, graphics.HasFill)
+                    is double radius)
+                datumHeadRadii.Add(symbol.Id, radius);
+        }
+        if (datumHeadRadii.Count > 0) info.CircularDatumHeadRadiiFeet = datumHeadRadii;
         var elements = info.Elements.Where(e => symbols.Contains(e.Id) || plantingSymbols.Contains(e.Id))
             .ToDictionary(e => e.Id);
         var styles = new Dictionary<int, RevitFileInfo.PlanRoomTagStyle>();
@@ -411,6 +424,34 @@ public partial class RvtFileReader
             || graphics.Arcs.Count == 2 && graphics.Arcs.All(arc => Math.Abs(Math.Abs(arc.End - arc.Start) - 180) < 1e-6)
                 && Math.Abs(Math.Cos((graphics.Arcs[0].Start + graphics.Arcs[0].End
                     - graphics.Arcs[1].Start - graphics.Arcs[1].End) * (Math.PI / 360)) + 1) < 1e-8;
+    }
+
+    internal static double? CircularDatumRadius(bool gridHead, double[]? box,
+        IReadOnlyList<TfBlockDeserializer.FamilyAnnotationArc> arcs, int straightEdges, bool hasFill)
+    {
+        if (box is not { Length: 6 } || box[2] != 0 || box[5] != 0) return null;
+        double radius = box[4];
+        double center = gridHead ? 0 : radius;
+        const double tolerance = 1e-8;
+        if (!(radius is > 0 and < 1 && Math.Abs(box[1] + radius) < tolerance
+            && Math.Abs(box[0] - (center - radius)) < tolerance && Math.Abs(box[3] - (center + radius)) < tolerance)
+            || arcs.Any(arc => Math.Abs(arc.X - center) > tolerance || Math.Abs(arc.Y) > tolerance
+                || Math.Abs(arc.Radius - radius) > tolerance)) return null;
+
+        // A saved circle may have a seam opening smaller than the printed outline width.
+        if (arcs.Count(ClosesWithinStroke) != 1) return null;
+        if (gridHead) return !hasFill && straightEdges == 0 && arcs.Count == 1 ? radius : null;
+        return hasFill && straightEdges == 4 && arcs.Count == 3 && HasQuarter(135) && HasQuarter(315) ? radius : null;
+
+        bool HasQuarter(double midpoint) => arcs.Any(arc => Math.Abs(Math.Abs(arc.End - arc.Start) - 90) < 1e-6
+            && Math.Cos((arc.End + arc.Start - 2 * midpoint) * Math.PI / 360) > 1 - tolerance);
+
+        bool ClosesWithinStroke(TfBlockDeserializer.FamilyAnnotationArc arc)
+        {
+            double degrees = Math.Abs(arc.End - arc.Start);
+            return degrees is > 270 and <= 360 + tolerance
+                && 2 * radius * Math.Sin((360 - degrees) * Math.PI / 360) * 304.8 < 0.1;
+        }
     }
 
     private static Dictionary<string, TagFamilyGraphics> ReadTagFamilyGraphics(

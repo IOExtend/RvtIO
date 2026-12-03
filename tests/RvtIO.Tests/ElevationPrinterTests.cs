@@ -5129,11 +5129,17 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(0x30, -2.0)]
-    [InlineData(0x20, -6.0)]
-    public void Collect_ProjectsAuthoredLevelEndsAndGridEnvelope(int levelOverrides, double leftFeet)
+    [InlineData(0x30, -2.0, false)]
+    [InlineData(0x20, -6.0, false)]
+    [InlineData(0x20, -5.19921875, true)]
+    public void Collect_ProjectsAuthoredLevelEndsAndGridEnvelope(int levelOverrides, double leftFeet, bool elevation)
     {
         var view = SectionView(900, [10, 0, 0]);
+        if (elevation)
+        {
+            view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -2, 5, 2, true);
+            view.ViewAnnotationCropActive = false;
+        }
         var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
         var level = new Element
         {
@@ -5148,9 +5154,13 @@ public class ElevationPrinterTests
             Location = new LocationCurve { CurveType = "Line", StartPoint = [5, 2, 0], EndPoint = [6, 2, 0] },
             GridPlane = new GridPlaneData([-1, -2, 1, 8], [5, 2, 0], [1, 0, 0], [0, 0, 1]),
         };
-        var levelHead = new Element { Id = 110, FamilyName = "M_Level Head - Circle", BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0] };
-        var gridHead = new Element { Id = 111, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0] };
+        var levelHead = new Element { Id = 110, FamilyName = elevation ? "Project Level Head" : "M_Level Head - Circle",
+            BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0] };
+        var gridHead = new Element { Id = 111, FamilyName = elevation ? "Project Grid Head" : "M_Grid Head - Circle",
+            BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0] };
         var document = Document(view, wall, level, grid, levelHead, gridHead);
+        if (elevation)
+            document.RawData.CircularDatumHeadRadiiFeet = new Dictionary<int, double> { [110] = 0.01, [111] = 0.02 };
         document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
         {
             [100] = new(110, -1), [101] = new(111, 2),
@@ -5162,11 +5172,13 @@ public class ElevationPrinterTests
                 {
                     [level.Id] = new(-3, 5, (byte)levelOverrides, new([10, 4, 0], [10, 5, -1], [10, 6, -1]),
                         FreeEnd3d: -7),
-                    [grid.Id] = new(-1, 6, 0x30, null, -2, 8),
                 }),
         };
+        if (!elevation)
+            document.RawData.DatumExtents[view.Id].Datums.Add(grid.Id, new(-1, 6, 0x30, null, -2, 8));
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(document, elevation ? "west" : "section", planeView: view,
+            viewportScale: elevation ? 50 : null)!;
 
         var levelLine = Assert.Single(content.NativeLevels!).Value;
         Assert.Equal(leftFeet * FeetToMillimetres, levelLine.Left, 6);
@@ -5175,8 +5187,8 @@ public class ElevationPrinterTests
         Assert.Equal(4 * FeetToMillimetres, levelLine.LineEnd, 6);
         Assert.Equal(0.01 * FeetToMillimetres, levelLine.Radius, 6);
         var gridLine = Assert.Single(content.NativeGrids!).Value;
-        Assert.Equal(-FeetToMillimetres, gridLine.Bottom, 6);
-        Assert.Equal(6 * FeetToMillimetres, gridLine.Top, 6);
+        Assert.Equal((elevation ? -2 : -1) * FeetToMillimetres, gridLine.Bottom, 6);
+        Assert.Equal((elevation ? 6.19921875 : 6) * FeetToMillimetres, gridLine.Top, 6);
         Assert.Equal(0.02 * FeetToMillimetres, gridLine.Radius, 6);
     }
 

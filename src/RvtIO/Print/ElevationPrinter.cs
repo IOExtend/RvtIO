@@ -2121,6 +2121,14 @@ public static partial class ElevationPrinter
         var datumExtents = planeView != null ? document.RawData.DatumExtents?.GetValueOrDefault(planeView.Id) : null;
         if (datumExtents != null && Math.Abs(datumExtents.Normal[0] * D[0] + datumExtents.Normal[1] * D[1]
             + datumExtents.Normal[2] * D[2] - 1) > 1e-6) datumExtents = null;
+        (double X0, double Y0, double X1, double Y1)? elevationDatumBounds = null;
+        if (!cut && planeView?.ViewCrop is { Active: true } elevationCrop
+            && SheetComposer.ViewBasisMatches(planeView, elevationCrop))
+        {
+            var bounds = SheetComposer.CropContentRect(elevationCrop);
+            double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
+            elevationDatumBounds = (bounds.X0 - margin, bounds.Y0 - margin, bounds.X1 + margin, bounds.Y1 + margin);
+        }
         foreach (var level in levels)
         {
             if (distinctLevels.Count > 0 && Math.Abs(distinctLevels[^1].Y - level.Y) < 1.0)
@@ -2189,13 +2197,16 @@ public static partial class ElevationPrinter
             {
                 double datumOrigin = Project(levelOrigin, H);
                 double left = datumOrigin + freeEnd * FeetToMillimetres;
+                if (extent.Overrides != 0x30 && elevationDatumBounds is { } modelBounds)
+                    left = Math.Max(left, modelBounds.X0);
                 // A leader remains authored when both endpoints use the model extent.
                 if (extent is { Overrides: 0, BubbleLeader: null }) continue;
                 double headX = extent.Overrides == 0
                     ? Project(extent.BubbleLeader!.Anchor, H)
                     : datumOrigin + extent.BubbleEnd * FeetToMillimetres;
                 if (!(headX > left)) continue;
-                var line = new NativeLevelLine(left, headX, level.Y, headX, radius, null, head.SymbolId);
+                var line = new NativeLevelLine(left, headX, level.Y, headX, radius, null, head.SymbolId,
+                    elevationDatumBounds != null ? head.LevelLineCategory : 0);
                 if (extent.BubbleLeader is { } leader)
                 {
                     double endX = Project(leader.End, H);
@@ -2259,7 +2270,8 @@ public static partial class ElevationPrinter
                     if (sectionDepth < Math.Min(startDepth, endDepth) || sectionDepth > Math.Max(startDepth, endDepth))
                         continue;
                 }
-                if (!authored && !unboundedSection && !croppedDefault && (detailPath || stairsOnly || viewScale < 100)
+                if (!authored && !unboundedSection && !croppedDefault && elevationDatumBounds == null
+                    && (detailPath || stairsOnly || viewScale < 100)
                     && (sectionAnnotationCrop == null || extent != null)) continue;
                 var e = gridPlane.Envelope;
                 double datumOrigin = Project(gridPlane.Origin, V);
@@ -2278,6 +2290,11 @@ public static partial class ElevationPrinter
                 {
                     bottom = Math.Max(bottom, annotation.Y0);
                     top = Math.Min(top, annotation.Y1);
+                }
+                else if (elevationDatumBounds is { } elevationBounds && extent == null)
+                {
+                    bottom = Math.Max(bottom, elevationBounds.Y0);
+                    top = Math.Min(top, elevationBounds.Y1);
                 }
                 else if (croppedDefault && sectionCrop is { } modelBounds)
                 {
@@ -2557,6 +2574,8 @@ public static partial class ElevationPrinter
 
     internal static double? CircleHeadRadius(RvtDocument document, int symbolId, string familyName)
     {
+        if (document.RawData.CircularDatumHeadRadiiFeet?.GetValueOrDefault(symbolId) is > 0 and double radius)
+            return radius * FeetToMillimetres;
         var family = document.GetElement(symbolId);
         if (family is not { FamilyName: var name, BoundingBox: { Length: 6 } box } || name != familyName) return null;
         double width = (box[3] - box[0]) * FeetToMillimetres;

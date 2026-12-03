@@ -6,6 +6,24 @@ namespace RvtIO.Tests;
 public sealed class DatumExtentTests
 {
     [Fact]
+    public void CircularDatumRadius_UsesTheSavedOutlineAndLevelQuarters()
+    {
+        const double radius = 0.025;
+        double[] gridBox = [-radius, -radius, 0, radius, radius, 0];
+        var gridArc = new TfBlockDeserializer.FamilyAnnotationArc(0, 0, radius, 10, 369.82, -1);
+        Assert.Equal(radius, RvtFileReader.CircularDatumRadius(true, gridBox, [gridArc], 0, false));
+        Assert.Null(RvtFileReader.CircularDatumRadius(true, gridBox, [gridArc with { End = 320 }], 0, false));
+        Assert.Null(RvtFileReader.CircularDatumRadius(true, gridBox, [], 4, false));
+
+        double[] levelBox = [0, -radius, 0, 2 * radius, radius, 0];
+        var levelArc = gridArc with { X = radius };
+        var upperLeft = levelArc with { Start = 90, End = 180 };
+        var lowerRight = levelArc with { Start = -90, End = 0 };
+        Assert.Equal(radius, RvtFileReader.CircularDatumRadius(false, levelBox, [levelArc, upperLeft, lowerRight], 4, true));
+        Assert.Null(RvtFileReader.CircularDatumRadius(false, levelBox, [levelArc, upperLeft, upperLeft], 4, true));
+    }
+
+    [Fact]
     public void ExtractDatumHead_ReadsLevelLineCategoryFromInlineAttributes()
     {
         const int type = 100, category = 101, symbol = 102;

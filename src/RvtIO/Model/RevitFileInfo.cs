@@ -116,6 +116,7 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLabel>>? TitleBlockLabels { get; set; }
         internal IReadOnlyDictionary<int, double>? TitleBlockCapHeightsFeet { get; set; }
+        internal IReadOnlyDictionary<int, double>? CircularDatumHeadRadiiFeet { get; set; }
         internal IReadOnlySet<int>? OpaqueSymbolLabelStyles { get; set; }
         internal IReadOnlySet<int>? RegularArialSymbolLabelStyles { get; set; }
         internal IReadOnlyList<PlanElevationMark>? PlanElevationMarks { get; set; }

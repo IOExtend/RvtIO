@@ -520,12 +520,14 @@ own cut plane and join the spans at the saved jog. The end planes extend to the 
 symbol's end marks. At a shifted cut plane, the printer clips the parts of projected strokes that
 coincide with cut strokes. Levels, grids and view-owned annotations draw once across the viewport.
 
-For the supported round datum heads, elevations and sections use the head symbol's saved dimensions.
+Elevations and sections can identify supported round datum heads from the saved family graphics,
+including renamed families. The head symbol supplies the radius.
 Level names and elevations use the label style and position saved in the head family, including opaque backgrounds.
 On Windows, regular 12 pt Arial labels use device text metrics for the text box. Other supported layouts use
 the embedded font's metrics.
 Levels use the view's stored datum ends and leader points where supported. A right-only level override keeps
-the saved model extent at the left. A level with model extents uses its saved leader elbow and anchor.
+the model extent at the left. Cropped elevations limit that model end and default grid ends using the
+paper-space datum margin beyond the model crop. A level with model extents uses its saved leader elbow and anchor.
 When those anchors agree for levels of the same type and projected envelope, straight levels of that type
 with the same envelope use the shared head column. Grids use the saved vertical bounds or that
 view's own endpoint overrides. Authored annotations can extend outside the model crop, and their dash
