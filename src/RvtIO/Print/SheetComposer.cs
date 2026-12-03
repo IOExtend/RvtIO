@@ -1003,7 +1003,7 @@ public static partial class SheetComposer
             && string.Equals(revisionFont.Name, "Arial", StringComparison.OrdinalIgnoreCase)
             && schedule.BodySections is [{ HeaderStyles: { } savedRevisionStyles }]
             && savedRevisionStyles.Count == schedule.Columns.Count
-            && savedRevisionStyles.All(style => style is { HorizontalAlignment: 1, VerticalAlignment: 8, Flags: 1 }
+            && savedRevisionStyles.All(style => style is { HorizontalAlignment: 0 or 1, VerticalAlignment: 8, Flags: 1 }
                 && string.Equals(style.FontName, "Arial", StringComparison.OrdinalIgnoreCase)
                 && Math.Abs(style.CapHeightPixels * pixelMm - cap.Header * FeetToMillimetres) < 1e-6))
         {
@@ -1246,8 +1246,12 @@ public static partial class SheetComposer
                         if (revisionHeaderStyles != null)
                         {
                             // The supported Arial revision heading baseline sits 1.42 caps below the top rule.
-                            page.DrawText(lines[0], (edges[i] + edges[i + 1]) / 2,
-                                y - revisionHeaderCapMm * 1.42, nativeSize, PdfTextAlignment.Center);
+                            double baseline = y - revisionHeaderCapMm * 1.42;
+                            if (style.HorizontalAlignment == 0)
+                                page.DrawText(lines[0], edges[i] + revisionHeaderCapMm * 0.3, baseline, nativeSize);
+                            else
+                                page.DrawText(lines[0], (edges[i] + edges[i + 1]) / 2, baseline,
+                                    nativeSize, PdfTextAlignment.Center);
                         }
                         else if (styledBody && headerLines == 1 && style is
                             { CapHeightPixels: 12, HorizontalAlignment: 1, VerticalAlignment: 8, Flags: 1 }

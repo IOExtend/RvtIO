@@ -1251,8 +1251,9 @@ come from the RVT family and view. The annotation crop uses the saved paper offs
   pens (the negative category ids they name, resolved against the Object Styles), title bands and body grid; revision
   rows come from the model revisions explicitly present on that sheet and pad to the fixed height stored in
   ScheduleSegmentRec. For supported regular Arial revision styles, the saved header and body text cap heights
-  determine the row heights using the measured Revit ratio of 23/12. The heading uses its saved cell style,
-  including when the title section is hidden. The sample has 21 empty body rows at a 16.299 pt pitch.
+  determine the row heights using the measured Revit ratio of 23/12. Left-aligned and centered headings use
+  their saved cell style, including when the title section is hidden. A 3 mm body cap height gives a 16.299 pt
+  row pitch, and a 4 mm cap height gives a 21.732 pt pitch.
   Planting rows group the placed instances by their resolved type (type mark with the T{n} fallback, common
   name from the type), with the stored leading empty rows and a header that wraps into its columns.
 - **The table grids of the title block family**: the linework, fixed texts and labels of the symbol are drawn, and the

@@ -545,7 +545,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Fine sections clip door and window outlines at nearer railing faces. On A105 the visible jamb
   segments in Stair Section and Main Stair Detail remain between the rails.
 - Title block revision tables with supported regular Arial styles use the saved header and body text sizes
-  for the heading and row heights. A hidden title section preserves the visible column header and its styles.
+  for the heading and row heights, including tables with left-aligned headings. A hidden title section
+  preserves the visible column header and its styles.
 - Sections use the cut depths and jog positions of the saved front-cut trace. On A104 the deeper span
   of Building Section reveals the terrace, floor and living room. Coincident projected outlines
   underneath the cut strokes are clipped to their uncovered spans.
