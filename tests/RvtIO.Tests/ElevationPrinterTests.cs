@@ -2424,10 +2424,15 @@ public class ElevationPrinterTests
     [InlineData(BuiltInCategory.OST_Floors, false, true)]
     [InlineData(BuiltInCategory.OST_Floors, true, true)]
     [InlineData(BuiltInCategory.OST_Floors, true, false)]
-    public void Collect_UsesAClosedSlabCutToMaskTheProjectionBehindIt(BuiltInCategory category, bool callout, bool closed)
+    [InlineData(BuiltInCategory.OST_Floors, false, true, 100)]
+    [InlineData(BuiltInCategory.OST_Floors, false, false, 100)]
+    [InlineData(BuiltInCategory.OST_Floors, false, true, 100, 2)]
+    public void Collect_UsesAClosedSlabCutToMaskTheProjectionBehindIt(
+        BuiltInCategory category, bool callout, bool closed, int scale = 50, int detail = 3)
     {
         var view = SectionView(900, [0, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
         view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -4, -4, 4, 5, true);
         if (callout) view.SectionViewerId = 905;
         var pad = QuadWall(601, [[-1, -2, -2], [1, -2, -2], [1, 2, -2], [-1, 2, -2]], [0, 0, 1],
@@ -2451,7 +2456,7 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
-        if (!closed)
+        if (!closed || detail != 3)
         {
             Assert.Null(content.DetailCutFaces);
             return;

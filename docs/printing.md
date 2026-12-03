@@ -750,6 +750,8 @@ structural foundations. In cropped overview sections, nearer placed terrain clip
 and the projected edges of building pads, walls and structural foundations behind the cut.
 The printed terrain uses the same placed facets clipped at the section plane. Small facets inside the crop
 fill gaps in the background, and the cut profile and hatch still draw over the projection.
+In cropped opaque Fine overview sections, a floor with a complete closed solid and a single verified cut
+ring also masks deeper projected geometry inside that ring.
 Overview sections retain coincident stair edges at their original depths until visibility is resolved.
 Stair and railing projections compare their depth with the depth of a planar wall at the sampled point
 on each edge.

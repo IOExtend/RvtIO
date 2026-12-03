@@ -991,12 +991,14 @@ public static partial class ElevationPrinter
                     if (paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !HasNestedSectionRings(rings))
                         wallCutRings = rings;
                     bool needsClosedCap = regularFineSection && categoryId == (int)BuiltInCategory.OST_Walls
-                        || opaqueFineSection && detailCallout && categoryId == (int)BuiltInCategory.OST_Floors;
-                    if (needsClosedCap
-                        && geometry.BrepSolids is [{ IsClosed: true }] && rings.Count == 1
+                        || categoryId == (int)BuiltInCategory.OST_Floors
+                            && (opaqueFineSection && detailCallout || overviewSection && viewDetail == 3);
+                    if (modelSectionMasks != null && needsClosedCap && rings.Count == 1
+                        && geometry.BrepSolids is [{ IsClosed: true } capSolid]
+                        && (!overviewSection || capSolid.FaceIndices.Count == geometry.Faces.Count)
                         && ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V, requireClosed: true)
                             .ToList() is [var cap])
-                        modelSectionMasks?.Add(cap);
+                        modelSectionMasks.Add(cap);
                 }
                 if (paintDetailCuts && rings.Count > 0 && !HasNestedSectionRings(rings))
                 {
