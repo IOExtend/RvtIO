@@ -450,6 +450,7 @@ public static partial class ElevationPrinter
         var terrainForeground = new List<List<(double X, double Y)>>();
         var terrainSectionMasks = new List<List<(double X, double Y)>>();
         List<List<(double X, double Y)>>? detailRoofCuts = paintDetailCuts ? [] : null;
+        Dictionary<int, List<(double X, double Y)>>? detailJointRings = paintDetailCuts ? [] : null;
         List<List<(double X, double Y)>>? detailWallCuts = paintDetailCuts ? [] : null;
         var sectionWallFaces = new Dictionary<int, (int TypeId, int MaterialId, double Depth)>();
         var detailWallOccluders = paintDetailCuts ? new List<(List<(double X, double Y)> Points, double Depth)>() : null;
@@ -924,6 +925,8 @@ public static partial class ElevationPrinter
                 {
                     if (categoryId == (int)BuiltInCategory.OST_Roofs) detailRoofCuts!.AddRange(rings);
                     if (categoryId == (int)BuiltInCategory.OST_Walls) detailWallCuts!.AddRange(rings);
+                    if (rings is [var jointRing] && categoryId is (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Walls)
+                        detailJointRings!.TryAdd(element.Id, jointRing);
                 }
                 foreach (var ring in rings)
                 {
@@ -1616,7 +1619,7 @@ public static partial class ElevationPrinter
                     || !AddTaperedRoofLayers(layerBoundaries, roofCutRings, roofStack, variableLayer, H, V, roofCrop,
                         document, roofHatches, planeView?.ViewOrigin))
                     AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
-                        document, roofHatches, planeView?.ViewOrigin);
+                        document, roofHatches, planeView?.ViewOrigin, element.Id);
                 if (layerBoundaries.Count > prior) modelSectionMasks?.AddRange(roofCutRings);
             }
             bool overviewWallCut = overviewWallHatches && categoryId == (int)BuiltInCategory.OST_Walls;
@@ -1722,12 +1725,16 @@ public static partial class ElevationPrinter
                 cutChords.Add(edge);
             }
         }
+        var joinedCoreSeams = detailJointRings is { Count: > 1 } && layerBoundaries is { Count: > 0 }
+            && layerHatches != null && planeView?.ViewOrigin is { Length: 3 } jointOrigin
+            ? ContinueJoinedRoofWallCores(document, detailJointRings, layerBoundaries, layerHatches,
+                H, V, jointOrigin, viewPlaneDepth) : [];
         // Layer boundaries share the exact material bands and keep any spans left by an authored cut edge.
         List<CollectedEdge>? roofLayerEdges = null;
         if (layerBoundaries is { Count: > 0 })
         {
             var sections = new List<CollectedEdge>(cutChords);
-            foreach (var layer in layerBoundaries.Distinct())
+            foreach (var layer in layerBoundaries.DistinctBy(layer => (layer.Start, layer.End, layer.CategoryId)))
                 sections.Add(new(layer.Start.X, layer.Start.Y, layer.End.X, layer.End.Y,
                     viewPlaneDepth, viewPlaneDepth, -1, -1, pnx, pny, pnz, poff, false, layer.CategoryId));
             var boundaries = TrimProjectedEdgesAtCuts(sections).Where(edge => !edge.IsCut);
@@ -1912,7 +1919,7 @@ public static partial class ElevationPrinter
                 sectionPenScale, out double width) ? width : wallCutWidth;
         if (detailRoofCuts is { Count: > 0 } && detailWallCuts is { Count: > 0 })
             occluded = ResolveRoofWallCutJoins(occluded, detailRoofCuts, detailWallCuts,
-                viewPlaneDepth, (pnx, pny, pnz, poff));
+                viewPlaneDepth, (pnx, pny, pnz, poff), joinedCoreSeams);
         List<CollectedEdge> edges = MergeOverlaps(occluded, CutWidth);
         // Every visible edge inks, horizontals included: the reference prints the wall top, the slab and roof
         // outlines and the ground line. (An earlier rule dropped model horizontals because the reference's vector
@@ -3650,7 +3657,7 @@ public static partial class ElevationPrinter
             int TypeId, int CategoryId, double Depth)> chords,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers,
         double[] right, double[] up, double[] direction, (double X0, double Y0, double X1, double Y1) crop,
-        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin)
+        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, int hostId)
     {
         var sides = chords.ToArray();
         var tops = sides.Where(side => side.Nz > 0.01).Take(3).ToArray();
@@ -3734,7 +3741,7 @@ public static partial class ElevationPrinter
                         }
                         if (ClipSegment(x1, y1, x2, y2, crop.X0, crop.Y0, crop.X1, crop.Y1,
                             out double ax, out double ay, out double bx, out double by))
-                            output.Add(new((ax, ay), (bx, by), (int)BuiltInCategory.OST_Roofs));
+                            output.Add(new((ax, ay), (bx, by), (int)BuiltInCategory.OST_Roofs, hostId, layer));
                     }
                 }
             }
@@ -3768,7 +3775,7 @@ public static partial class ElevationPrinter
 
     internal static List<CollectedEdge> ResolveRoofWallCutJoins(List<CollectedEdge> edges,
         IReadOnlyList<List<(double X, double Y)>> roofs, IReadOnlyList<List<(double X, double Y)>> walls,
-        double depth, (long Nx, long Ny, long Nz, long Off) plane)
+        double depth, (long Nx, long Ny, long Nz, long Off) plane, IReadOnlyList<CollectedEdge>? joinedCoreSeams = null)
     {
         const double tolerance = 1e-5;
         const int roofCategory = (int)BuiltInCategory.OST_Roofs;
@@ -3799,7 +3806,10 @@ public static partial class ElevationPrinter
             else
                 result.Add(edge);
         }
-        result.AddRange(uniqueSeams);
+        if (joinedCoreSeams is { Count: > 0 })
+            result.AddRange(uniqueSeams.SelectMany(seam => UncoveredCollinearSpans(seam, joinedCoreSeams, tolerance)));
+        else
+            result.AddRange(uniqueSeams);
         return result;
 
         IEnumerable<CollectedEdge> Boundaries(IReadOnlyList<List<(double X, double Y)>> rings)

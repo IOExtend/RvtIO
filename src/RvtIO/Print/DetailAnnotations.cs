@@ -14,7 +14,8 @@ internal static class DetailAnnotations
     internal sealed record LayerHatch(List<(double X, double Y)> Polygon,
         IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double AnchorX, double AnchorY, double? PenWidth = null,
         PdfColor? Color = null);
-    internal sealed record LayerBoundary((double X, double Y) Start, (double X, double Y) End, int CategoryId);
+    internal sealed record LayerBoundary((double X, double Y) Start, (double X, double Y) End, int CategoryId,
+        int HostId = 0, int LayerIndex = -1);
 
     internal static void AddClosedHostCutHatches(List<LayerHatch> output, RvtDocument document, Element host,
         List<(double X, double Y)> ring, double[] right, double[] up, double[] viewOrigin,
@@ -97,7 +98,7 @@ internal static class DetailAnnotations
                         {
                             var ring = section.Select(point => new[] { point.X, point.Y, 0d }).ToList();
                             foreach (var (a, b) in ElevationPrinter.CutChords(ring, [end, 0, 0], [1, 0, 0]))
-                                layerLines.Add(new((end, a[1]), (end, b[1]), host.CategoryId!.Value));
+                                layerLines.Add(new((end, a[1]), (end, b[1]), host.CategoryId!.Value, host.Id, i));
                         }
                     }
                 }

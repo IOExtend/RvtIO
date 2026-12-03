@@ -1226,6 +1226,21 @@ public class ElevationPrinterTests
         }
     }
 
+    [Fact]
+    public void ResolveRoofWallCutJoins_RemovesOnlyTheSeamInsideTheContinuedCore()
+    {
+        List<(double X, double Y)> roof = [(0, 10), (20, 20), (20, 25), (0, 15)];
+        List<(double X, double Y)> wall = [(4, 0), (16, 0), (16, 18), (4, 12)];
+        var boundary = new ElevationPrinter.CollectedEdge(0, 10, 20, 20, 0, 0, -1, -1, 0, 0, 0, 0,
+            IsCut: true, CategoryId: (int)BuiltInCategory.OST_Roofs);
+        var core = boundary with { X1 = 6, Y1 = 13, X2 = 14, Y2 = 17, IsCut = false };
+
+        var edges = ElevationPrinter.ResolveRoofWallCutJoins([boundary], [roof], [wall], 0, (0, 0, 1, 0), [core]);
+
+        Assert.Equal(new[] { (0d, 4d, true), (4d, 6d, false), (14d, 16d, false), (16d, 20d, true) },
+            edges.OrderBy(edge => edge.X1).Select(edge => (edge.X1, edge.X2, edge.IsCut)));
+    }
+
     [Theory]
     [InlineData(BuiltInCategory.OST_Walls, true)]
     [InlineData(BuiltInCategory.OST_Walls, false)]
@@ -1380,6 +1395,32 @@ public class ElevationPrinterTests
 
         Assert.NotNull(content);
         Assert.Contains(content!.Edges, edge => edge.CategoryId == (int)BuiltInCategory.OST_InsulationLines);
+    }
+
+    [SkippableFact]
+    public void SampleFile_RoofDetailContinuesWallLayersAtTheSavedCutPair()
+    {
+        const string file = "rac_basic_sample_project.rvt";
+        var document = RvtDocument.Open(TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file));
+        var view = Assert.IsType<Element>(document.GetElement(958303));
+        var wall = Assert.IsType<Element>(document.GetElement(428588));
+        var roof = Assert.IsType<Element>(document.GetElement(243274));
+        Assert.Equal((2, 1), document.GetElement(wall.TypeId)!.SerializedHostTypeShellLayers);
+        Assert.Equal((0, 2), document.GetElement(roof.TypeId)!.SerializedHostTypeShellLayers);
+        Assert.Contains(wall.CutOutSteps!, step => step == (977, roof.Id, false));
+        var crop = SheetComposer.CropContentRect(Assert.IsType<ViewCropFrame>(view.ViewCrop));
+
+        Assert.Contains(Collect().Edges, ReachesCore);
+        wall.CutOutSteps = null;
+        Assert.DoesNotContain(Collect().Edges, ReachesCore);
+
+        ElevationPrinter.ElevationContent Collect() => Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true, cropWindow: crop, viewportScale: 10));
+
+        static bool ReachesCore(ElevationPrinter.CollectedEdge edge) =>
+            edge.CategoryId == (int)BuiltInCategory.OST_Walls && !edge.IsCut
+            && Math.Abs(edge.X1 + 2953.406021) < 0.01 && Math.Abs(edge.X2 + 2953.406021) < 0.01
+            && Math.Max(edge.Y1, edge.Y2) is > 5830 and < 5860;
     }
 
     [SkippableFact]

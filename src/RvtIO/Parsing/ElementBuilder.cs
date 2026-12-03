@@ -5678,10 +5678,13 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
         {
             element.SerializedHostTypeLayers = null;
+            element.SerializedHostTypeShellLayers = null;
             element.SerializedRoofVariableLayerIndex = null;
             element.ValidatedHostTypeLayerSetName = null;
             if (!unique.ContainsKey(element.Id) || !TryGetAgreedHostType(element, 1, state, out var validation)) continue;
             element.SerializedHostTypeLayers = validation.Layers;
+            if (state.HostTypeShellLayers.TryGetValue((uint)element.Id, out var shell))
+                element.SerializedHostTypeShellLayers = shell;
             if (validation.ClassId == 3452 && state.RoofVariableLayerIndices.TryGetValue((uint)element.Id, out int index))
                 element.SerializedRoofVariableLayerIndex = index;
             if (!string.IsNullOrWhiteSpace(validation.TypeName) && !string.IsNullOrEmpty(element.ValidatedSystemFamilyName))

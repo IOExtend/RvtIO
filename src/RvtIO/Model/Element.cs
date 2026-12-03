@@ -699,6 +699,7 @@ namespace RvtIO.Model
         /// legacy public Layers so source cannot change geometry or material contents.</summary>
         [JsonIgnore]
         internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers { get; set; }
+        internal (int Exterior, int Interior)? SerializedHostTypeShellLayers { get; set; }
 
         [JsonIgnore]
         internal int? SerializedRoofVariableLayerIndex { get; set; }

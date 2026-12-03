@@ -624,6 +624,9 @@ and insulation strokes before they reach the PDF. Perpendicular wall cuts and ho
 stored drafting patterns in the matching material bands when both sides and the exact layer stack are available.
 In opaque cropped details those bands also place the layer boundaries, including layers without a cut pattern.
 Where closed wall and roof cuts share a boundary with material on opposite sides, the shared span uses the projection pen.
+At a verified roof cut of a layered wall, the wall core's boundaries and hatches extend to the underside of
+the roof core. The roof lining and the shared seam stop inside the wall core. Both core limits come from the
+saved compound structures. The cut-pair step identifies the roof that cuts the wall.
 When solid cut edges with different object-style pens overlap, the wider pen inks only the span contributed
 by its source cut. The narrower edge keeps its own pen outside that span.
 Sections at 1:50 or larger with a usable model crop use the same cut patterns through the regular section

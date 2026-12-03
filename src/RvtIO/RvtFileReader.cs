@@ -2677,15 +2677,21 @@ public partial class RvtFileReader
         RawCompoundStructureLayer[]? layers = null;
         string? name = null;
         int? variableLayerIndex = null;
+        (int Exterior, int Interior)? shellLayers = null;
         if (start >= 0 && start <= segment.Length - 16
             && BitConverter.ToUInt32(segment, start) == owner
-            && TfBlockDeserializer.TryExtractHostTypeLayers(segment, start, size, classId, out var decoded, out variableLayerIndex))
+            && TfBlockDeserializer.TryExtractHostTypeLayers(segment, start, size, classId, out var decoded,
+                out variableLayerIndex, out shellLayers))
         {
             layers = decoded;
             name = TfBlockDeserializer.ExtractHostTypeOwnName(segment, start, size, classId);
         }
         state.HostTypeCompoundStructures[owner] = state.HostTypeCompoundStructures.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, 0, null, null) : (1, classId, layers, name);
+        if (classId is 512 or 3452 && state.HostTypeCompoundStructures[owner].BlockCount == 1 && shellLayers is { } shell)
+            state.HostTypeShellLayers[owner] = shell;
+        else
+            state.HostTypeShellLayers.Remove(owner);
         if (classId == 3452 && state.HostTypeCompoundStructures[owner].BlockCount == 1
             && variableLayerIndex is int index)
             state.RoofVariableLayerIndices[owner] = index;

@@ -1890,7 +1890,7 @@ internal static partial class TfBlockDeserializer
     {
         layers = [];
         return classId == 646 && TryExtractHostTypeLayersCore(d, blockStart, dataSize, classId,
-            requireCompleteDeferredGraph: true, out layers, out _);
+            requireCompleteDeferredGraph: true, out layers, out _, out _);
     }
 
     /// <summary>Own HostObjAttr/CompoundStructure field records for BasicWallType,
@@ -1906,16 +1906,23 @@ internal static partial class TfBlockDeserializer
     internal static bool TryExtractHostTypeLayers(
         byte[] d, int blockStart, uint dataSize, ushort classId,
         out RawCompoundStructureLayer[] layers, out int? variableLayerIndex)
+        => TryExtractHostTypeLayers(d, blockStart, dataSize, classId, out layers, out variableLayerIndex, out _);
+
+    internal static bool TryExtractHostTypeLayers(
+        byte[] d, int blockStart, uint dataSize, ushort classId,
+        out RawCompoundStructureLayer[] layers, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers)
         => TryExtractHostTypeLayersCore(d, blockStart, dataSize, classId,
-            requireCompleteDeferredGraph: false, out layers, out variableLayerIndex);
+            requireCompleteDeferredGraph: false, out layers, out variableLayerIndex, out shellLayers);
 
     private static bool TryExtractHostTypeLayersCore(
         byte[] d, int blockStart, uint dataSize, ushort classId,
-        bool requireCompleteDeferredGraph, out RawCompoundStructureLayer[] layers, out int? variableLayerIndex)
+        bool requireCompleteDeferredGraph, out RawCompoundStructureLayer[] layers, out int? variableLayerIndex,
+        out (int Exterior, int Interior)? shellLayers)
     {
         const ushort compoundStructureClassId = 737;
         layers = [];
         variableLayerIndex = null;
+        shellLayers = null;
         if (classId is not (512 or 1915 or 646 or 3452 or 571)
             || blockStart < 0
             || blockStart > d.Length - 14
@@ -1969,6 +1976,7 @@ internal static partial class TfBlockDeserializer
 
             RawCompoundStructureLayer[]? decodedLayers = null;
             int? decodedVariableIndex = null;
+            (int Exterior, int Interior)? decodedShellLayers = null;
             for (int queueIndex = 0; queueIndex < queue.Count; queueIndex++)
             {
                 var (queuedClass, _) = queue[queueIndex];
@@ -1976,12 +1984,13 @@ internal static partial class TfBlockDeserializer
                 {
                     if (queuedClass != compoundStructureClassId
                         || !TryReadNamedCompoundStructure(
-                            cur, queue, out decodedLayers, out _, out _, out decodedVariableIndex))
+                            cur, queue, out decodedLayers, out _, out _, out decodedVariableIndex, out decodedShellLayers))
                         return false;
                     if (!requireCompleteDeferredGraph && queueIndex + 1 < queue.Count)
                     {
                         layers = decodedLayers!;
                         variableLayerIndex = decodedVariableIndex;
+                        shellLayers = decodedShellLayers;
                         return true;
                     }
                 }
@@ -1995,6 +2004,7 @@ internal static partial class TfBlockDeserializer
                 return false;
             layers = decodedLayers;
             variableLayerIndex = decodedVariableIndex;
+            shellLayers = decodedShellLayers;
             return true;
         }
         catch (DecodeFail)
@@ -2032,9 +2042,18 @@ internal static partial class TfBlockDeserializer
         Cursor cur, List<(ushort Cls, uint Id)> queue,
         out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
         out bool? verticalStructureIsNull, out int? variableLayerIndex, bool allowNullLayerContainer = false)
+        => TryReadNamedCompoundStructure(cur, queue, out layers, out verticalQueueIndex,
+            out verticalStructureIsNull, out variableLayerIndex, out _, allowNullLayerContainer);
+
+    private static bool TryReadNamedCompoundStructure(
+        Cursor cur, List<(ushort Cls, uint Id)> queue,
+        out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
+        out bool? verticalStructureIsNull, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers,
+        bool allowNullLayerContainer = false)
     {
         layers = null;
         variableLayerIndex = null;
+        shellLayers = null;
         verticalQueueIndex = -1;
         verticalStructureIsNull = null;
         var fields = SerializationFields(737);
@@ -2061,6 +2080,7 @@ internal static partial class TfBlockDeserializer
         int verticalFieldCount = 0;
         int variableFieldCount = 0;
         int variableIndex = -1;
+        int exteriorCount = -1, interiorCount = -1;
         foreach (var field in fields)
         {
             if (field.Declaring != 737 || field.Name != "m_layers")
@@ -2073,6 +2093,11 @@ internal static partial class TfBlockDeserializer
                     variableFieldCount++;
                     if (field.Type == 0x04 && field.Mods == 0 && field.Ref == null)
                         variableIndex = BitConverter.ToInt32(cur.D, position);
+                }
+                if (field is { Declaring: 737, Type: 4, Mods: 0, Ref: null })
+                {
+                    if (field.Name == "m_numShellLayersExt") exteriorCount = BitConverter.ToInt32(cur.D, position);
+                    if (field.Name == "m_numShellLayersInt") interiorCount = BitConverter.ToInt32(cur.D, position);
                 }
                 // Preserve the existing layer/vertical-region reader's queue-index contract.
                 if (field.Declaring == 737 && field.Name == "m_oVertRegStructure"
@@ -2122,6 +2147,8 @@ internal static partial class TfBlockDeserializer
         if (namedLayerFieldCount != 1 || layers == null) return false;
         if (variableFieldCount == 1 && variableIndex >= 0 && variableIndex < layers.Length)
             variableLayerIndex = variableIndex;
+        if (exteriorCount >= 0 && interiorCount >= 0 && (long)exteriorCount + interiorCount < layers.Length)
+            shellLayers = (exteriorCount, interiorCount);
         return true;
     }
 

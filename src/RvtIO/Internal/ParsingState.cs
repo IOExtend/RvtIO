@@ -469,6 +469,7 @@ internal class ParsingState : JsonReadFacts
 
     // Named m_variableLayerIdx from the roof type's unambiguous compound structure.
     public Dictionary<uint, int> RoofVariableLayerIndices { get; } = new();
+    public Dictionary<uint, (int Exterior, int Interior)> HostTypeShellLayers { get; } = new();
 
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a
