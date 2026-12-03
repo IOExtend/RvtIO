@@ -441,7 +441,7 @@ public static partial class ElevationPrinter
             && SheetComposer.ViewBasisMatches(planeView, farCrop)
             ? Project([farCrop.OriginX, farCrop.OriginY, farCrop.OriginZ], D) + farOffset * FeetToMillimetres : null;
         var plantingOutlines = drawTerrainCut && showSurfacePatterns
-            ? new ElevationShadows.PlantingOutlines(H, V, D, viewPlaneDepth, shadows) : null;
+            ? new ElevationShadows.PlantingOutlines(H, V, D, viewPlaneDepth, shadows, terrainOcclusion, farClipDepth) : null;
         var terrainEdges = new List<CollectedEdge>();
         var terrainPads = new List<(double From, double To)>();
         var padProfile = new List<CollectedEdge>();
@@ -2495,7 +2495,8 @@ public static partial class ElevationPrinter
             var ground = groundHatch != null ? GroundSpans(groundHatch, groundHatch.BaseY).ToList() : [];
             var terrain = terrainOutlines?.Project(ground) ?? [];
             if (cut) terrain = MergeOverlaps(terrain.ToList());
-            var outlines = (plantingOutlines?.Project(ground) ?? []).Concat(terrain).ToList();
+            var outlines = plantingOutlines != null ? MergeOverlaps(plantingOutlines.Project(ground).ToList()) : [];
+            outlines.AddRange(terrain);
             if (outlines.Count > 0) (siteOutlines ??= []).AddRange(outlines);
         }
         if (cropWindow is { } finalCrop)

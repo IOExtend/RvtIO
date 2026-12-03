@@ -4733,6 +4733,34 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(null, false, 8.0)]
+    [InlineData(null, true, 4.02)]
+    [InlineData(5.0, false, 2.0)]
+    public void Project_KeepsTheVisibleBoundaryOfAnEdgeOnPlantingFace(
+        double? farDepth, bool terrainCover, double visibleEnd)
+    {
+        double[] h = [0, 1, 0], v = [0, 0, 1], d = [1, 0, 0];
+        var terrain = new ElevationPrinter.ElevationShadows.TerrainOcclusion(h, v, d);
+        if (terrainCover)
+            terrain.AddSurface([(0, 0), (8, 0), (8, 2), (0, 2)], new GeoFace { Normal = [-1, 0, 1] },
+                [[5, 0, 0], [5, 8, 0], [7, 8, 2], [7, 0, 2]]);
+        var outlines = new ElevationPrinter.ElevationShadows.PlantingOutlines(h, v, d, 0, null, terrain, farDepth);
+        var tree = new ElevationPrinter.ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: true);
+        List<double[]> baseFace = [[4, 0, 1], [8, 8, 1], [8, 0, 1]];
+        outlines.AddFacet(tree, baseFace, [(0, 1), (8, 1), (0, 1)], new GeoFace { Normal = [0, 0, -1] },
+            baseFace);
+        List<double[]> upright = [[8, 0, 1], [8, 8, 1], [8, 8, 3]];
+        outlines.AddFacet(tree, upright, [(0, 1), (8, 1), (8, 3)], new GeoFace { Normal = [-1, 0, 0] },
+            upright);
+        outlines.AddTree(tree);
+
+        var edge = Assert.Single(outlines.Project([]), edge => edge.Y1 == 1 && edge.Y2 == 1);
+        Assert.Equal((int)BuiltInCategory.OST_Planting, edge.CategoryId);
+        Assert.Equal(0, Math.Min(edge.X1, edge.X2), 6);
+        Assert.Equal(visibleEnd, Math.Max(edge.X1, edge.X2), 6);
+    }
+
+    [Theory]
     [InlineData(true, false, null, 10.0)]
     [InlineData(true, true, null, 6.0)]
     [InlineData(false, false, null, null)]

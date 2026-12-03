@@ -165,6 +165,8 @@ public static partial class ElevationPrinter
                     _targets.Add(facet);
             }
 
+            internal IReadOnlyList<VisibleFacet> Facets => _terrain;
+
             internal void Sort() => _terrain.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
 
             internal Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? ClippedFaces()
@@ -328,8 +330,13 @@ public static partial class ElevationPrinter
         }
 
         private static IEnumerable<List<(double X, double Y)>> NearerFacetMasks(
-            CollectedEdge edge, VisibleFacet source, List<VisibleFacet> covers)
+            CollectedEdge edge, VisibleFacet? source, List<VisibleFacet> covers,
+            double startDepth = 0, double endDepth = 0)
         {
+            double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1;
+            double lengthSquared = dx * dx + dy * dy;
+            if (lengthSquared < PlaneTolerance * PlaneTolerance) yield break;
+            double depthSlope = (endDepth - startDepth) / lengthSquared;
             double left = Math.Min(edge.X1, edge.X2), right = Math.Max(edge.X1, edge.X2);
             double low = Math.Min(edge.Y1, edge.Y2), high = Math.Max(edge.Y1, edge.Y2);
             foreach (var cover in covers)
@@ -337,8 +344,11 @@ public static partial class ElevationPrinter
                 if (cover.Bounds.X0 > right) break;
                 if (ReferenceEquals(source, cover) || cover.Bounds.X1 < left
                     || cover.Bounds.Y0 > high || cover.Bounds.Y1 < low) continue;
+                // When only the edge projects, its endpoint depths define the depth along that line.
                 double Difference((double X, double Y) point) =>
-                    source.DepthAt(point) - cover.DepthAt(point) - PlaneTolerance;
+                    (source?.DepthAt(point) ?? startDepth + depthSlope *
+                        ((point.X - edge.X1) * dx + (point.Y - edge.Y1) * dy))
+                    - cover.DepthAt(point) - PlaneTolerance;
                 var mask = ClipHalfPlane(cover.Points, p => Difference(p) > 0, Difference);
                 if (HasArea(mask)) yield return mask;
             }
@@ -384,7 +394,7 @@ public static partial class ElevationPrinter
         }
 
         internal sealed class PlantingOutlines(double[] h, double[] v, double[] d, double viewPlaneDepth,
-            ElevationShadows? shadows)
+            ElevationShadows? shadows, TerrainOcclusion? terrain = null, double? farDepth = null)
         {
             private readonly List<Mesh> _trees = [];
             private readonly List<VisibleFacet> _model = [];
@@ -433,10 +443,18 @@ public static partial class ElevationPrinter
                 if (_trees.Count == 0) yield break;
                 var covers = (shadows?._modelOccluders ?? _model).Concat(_trees.SelectMany(tree => tree.Facets))
                     .OrderBy(facet => facet.Bounds.X0).ToList();
+                var boundaryCovers = terrain == null ? covers :
+                    covers.Concat(terrain.Facets.Where(facet => facet.MasksModel)).OrderBy(facet => facet.Bounds.X0).ToList();
                 foreach (var tree in _trees)
                 foreach (var (a, b, source) in tree.Edges.Values)
                 {
-                    if (source == null) continue;
+                    if (a == null || b == null) continue;
+                    if (source == null)
+                    {
+                        foreach (var span in EdgeOnBoundary(a, b, tree.ClipAtViewPlane, ground, boundaryCovers))
+                            yield return span;
+                        continue;
+                    }
                     double start = Dot(a, d) - viewPlaneDepth, end = Dot(b, d) - viewPlaneDepth;
                     if (tree.ClipAtViewPlane && start < 0 && end < 0) continue;
                     double x0 = Dot(a, h), y0 = Dot(a, v), x1 = Dot(b, h), y1 = Dot(b, v);
@@ -453,6 +471,34 @@ public static partial class ElevationPrinter
                     foreach (var span in VisibleTerrainEdges([edge], masks, [], coverBoundary: false))
                         yield return span;
                 }
+            }
+
+            private IEnumerable<CollectedEdge> EdgeOnBoundary(double[] a, double[] b, bool clipAtViewPlane,
+                List<List<(double X, double Y)>> ground, List<VisibleFacet> covers)
+            {
+                double lo = 0, hi = 1;
+                double depth = Dot(a, d), depthDelta = Dot(b, d) - depth;
+                double near = clipAtViewPlane ? viewPlaneDepth : double.NegativeInfinity;
+                double far = farDepth ?? double.PositiveInfinity;
+                if (Math.Abs(depthDelta) < 1e-9)
+                {
+                    if (depth < near || depth > far) yield break;
+                }
+                else
+                {
+                    double nearT = (near - depth) / depthDelta, farT = (far - depth) / depthDelta;
+                    lo = Math.Max(0, Math.Min(nearT, farT));
+                    hi = Math.Min(1, Math.Max(nearT, farT));
+                    if (lo >= hi) yield break;
+                }
+                double x = Dot(a, h), y = Dot(a, v), dx = Dot(b, h) - x, dy = Dot(b, v) - y;
+                if (Math.Abs(dx) + Math.Abs(dy) < PlaneTolerance) yield break;
+                var edge = new CollectedEdge(x + dx * lo, y + dy * lo, x + dx * hi, y + dy * hi,
+                    0, 0, -1, -1, 0, 0, 0, 0, false, (int)BuiltInCategory.OST_Planting);
+                var masks = ground.Concat(NearerFacetMasks(edge, null, covers,
+                    depth + depthDelta * lo, depth + depthDelta * hi));
+                foreach (var span in VisibleTerrainEdges([edge], masks, [], coverBoundary: false))
+                    yield return span;
             }
         }
 

@@ -181,6 +181,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 ### Fixed
 
 - Print visible projected terrain folds in cropped overview elevations.
+- Retain exposed outlines of edge-on planting mesh faces where the view depth and nearer geometry allow them.
 - Print the exposed projected terrain perimeter in cropped overview sections, with saved depth clipping
   and occlusion by nearer geometry and the cut ground.
 - Print continuous material drafting grids on projected wall faces in overview sections, with openings and

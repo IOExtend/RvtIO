@@ -829,8 +829,10 @@ In opaque building sections at these scales, nearer planar furniture faces clip 
 window and door opening marks and constant-depth window jambs. Opening marks retain the dash pattern
 and phase of the full family line.
 When the view shows surface patterns, the planting pen also draws the open boundaries of triangulated
-planting meshes. Shared triangle edges and edges created by the view cut stay hidden. The printed spans
-are clipped behind closer planting and model faces and below the visible ground cut.
+planting meshes. An exposed boundary can print even when its face projects edge-on. Its two endpoints
+supply depth for clipping behind closer model, planting and terrain faces, and the active far clip bounds
+its projection. Shared triangle edges and edges created by the view cut stay hidden. The visible
+ground cut still masks the projection below grade.
 The view plane clips the mesh, the model crop clips its projection, and a joined fill retains the silhouette
 through small facets without printing the internal triangle edges. An RPC planting whose saved element
 outline reaches the view plane keeps its projected silhouette and visible edges when its entire display
