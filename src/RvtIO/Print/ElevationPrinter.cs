@@ -2225,7 +2225,7 @@ public static partial class ElevationPrinter
             double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
             elevationDatumBounds = (bounds.X0 - margin, bounds.Y0 - margin, bounds.X1 + margin, bounds.Y1 + margin);
         }
-        var overviewDatumCrop = overviewSection && opaqueSection && viewDetail == 3
+        var overviewDatumCrop = overviewSection && opaqueSection
             && planeView is { ViewAnnotationCropActive: false, ViewCrop: { Active: true } overviewCrop }
             && SheetComposer.ViewBasisMatches(planeView, overviewCrop)
             ? SheetComposer.CropContentRect(overviewCrop) : ((double X0, double Y0, double X1, double Y1)?)null;

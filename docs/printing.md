@@ -593,7 +593,7 @@ the embedded font's metrics.
 Levels use the view's stored datum ends and leader points where supported. A right-only level override keeps
 the model extent at the left. Cropped elevations limit that model end and default grid ends using the
 paper-space datum margin beyond the model crop. A level with model extents uses its saved leader elbow and anchor.
-In cropped opaque Fine overview sections with the annotation crop off, supported right-only level heads
+In cropped opaque overview sections with the annotation crop off, supported right-only level heads
 use the intersection with the full saved level envelope. The level type supplies the pen and dash pattern,
 including for a level with a saved leader.
 When those anchors agree for levels of the same type and projected envelope, straight levels of that type

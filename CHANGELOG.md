@@ -208,7 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Print material boundaries and drafting hatches in supported compound wall cuts in Medium and Fine architectural plans.
 - Draw pipe axes and connected fittings in Medium electrical plans using their saved annotation size.
 - Restore circular grid and level heads from saved family graphics, and clip model datum ends in cropped elevations.
-- Use saved level extents, heads and line styles in cropped Fine overview sections.
+- Use saved level extents, heads and line styles in cropped overview sections across detail levels.
 - Draw supported straight grids at their saved model extents when the plan crop is disabled.
 - Print dashed outlines of covered round piles in Coarse structural plans when hidden lines are enabled.
 - Print visible prismatic foundation caps in saved Coarse structural hidden-line plans.
