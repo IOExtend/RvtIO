@@ -184,6 +184,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Cover projected fills behind verified wall cuts in fine section callouts and leave through openings clear.
 - Clip projected wall edges behind curtain panes in opaque overview sections.
 - Print the visible edges of inclined wall tops in elevations and opaque overview sections.
 - Project shadows onto inclined wall tops and exclude family-definition wall bodies from elevations and sections.

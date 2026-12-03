@@ -2364,6 +2364,51 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, 2)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 0)]
+    public void Collect_CalloutMasksTheWallCutWithoutCoveringItsOpening(bool closed, bool opaque, int capCount)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 6, true);
+        view.SectionViewerId = 905;
+
+        var geometry = ZoneBox(0, 5, -1, 1);
+        geometry.Faces[2].InnerVertices = [[[9, -1, 2], [11, -1, 2], [11, -1, 3], [9, -1, 3]]];
+        geometry.Faces[3].InnerVertices = [[[9, 1, 2], [9, 1, 3], [11, 1, 3], [11, 1, 2]]];
+        geometry.Faces.AddRange([
+            new() { Normal = [0, 0, 1], OuterVertices = [[9, -1, 2], [9, 1, 2], [11, 1, 2], [11, -1, 2]], PlaneSurface = true },
+            new() { Normal = [0, 0, -1], OuterVertices = [[9, -1, 3], [11, -1, 3], [11, 1, 3], [9, 1, 3]], PlaneSurface = true },
+            new() { Normal = [1, 0, 0], OuterVertices = [[9, -1, 2], [9, -1, 3], [9, 1, 3], [9, 1, 2]], PlaneSurface = true },
+            new() { Normal = [-1, 0, 0], OuterVertices = [[11, -1, 2], [11, 1, 2], [11, 1, 3], [11, -1, 3]], PlaneSurface = true },
+        ]);
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        var wall = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = geometry, BoundingBox = [8, -1, 0, 12, 1, 5],
+        };
+        var document = Document(view, wall);
+        if (opaque) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [905] = (899, 0.02, null),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var caps = content.DetailCutFaces ?? [];
+        Assert.Equal(capCount, caps.Count);
+        if (capCount != 0)
+        {
+            var heights = caps.OrderBy(cap => cap.Min(point => point.Y))
+                .Select(cap => (cap.Min(point => point.Y) / FeetToMillimetres, cap.Max(point => point.Y) / FeetToMillimetres));
+            Assert.Equal([(0d, 2d), (3d, 5d)], heights);
+        }
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Walls, 9, true, true)]
     [InlineData(BuiltInCategory.OST_StairsRailing, 9, true, true)]
     [InlineData(BuiltInCategory.OST_StairsRailing, 7, true, false)]
