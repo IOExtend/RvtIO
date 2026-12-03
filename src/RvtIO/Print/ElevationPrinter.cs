@@ -1234,7 +1234,11 @@ public static partial class ElevationPrinter
                     solidSurfaces.Add(points, ink);
                 bool projectedSlabSide = shadeStructuralSlab && face.PlaneSurface && facing > 0.5
                     && Math.Abs(face.Normal[2]) <= 1e-6;
-                double? sideGray = null;
+                bool neutralCalloutSlab = detailCallout && !paintDetailCuts && ambientBlocker && face.PlaneSurface
+                    && categoryId == (int)BuiltInCategory.OST_Floors
+                    && Project(face.Normal, D, 1) < -1 + 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
+                // The projected side prints at 253 even with a nearby opaque object in the native callout.
+                double? sideGray = neutralCalloutSlab ? 253 / 255d : null;
                 if (structuralWallBaseY is double baseY && ambientBlocker
                     && face.RenderStyleId == structuralWallMaterial && Project(face.Normal, D, 1) < -1 + 1e-9
                     && minDepth > viewPlaneDepth && points.Any(point => point.Y > baseY)
@@ -1411,7 +1415,7 @@ public static partial class ElevationPrinter
                 var faceOpenings = paintOpenings.GetValueOrDefault(points);
                 if (detailGlass?.GetValueOrDefault(points).Opacity is > 0)
                     ambient!.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
-                if (ambientBlocker && face.PlaneSurface && !glazedFace
+                if (ambientBlocker && face.PlaneSurface && !glazedFace && !neutralCalloutSlab
                     && !(shadeDoorFinish && faceFills.ContainsKey(points)))
                 {
                     if (screenWallReceivers != null && categoryId == (int)BuiltInCategory.OST_Walls

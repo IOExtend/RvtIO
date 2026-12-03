@@ -8385,6 +8385,37 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Collect_UsesNeutralFillOnAnAlignedSlabSideInAnAmbientCallout(bool callout, bool ambientShadows)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        if (callout) view.SectionViewerId = 903;
+        var slab = QuadWall(901, [[8, 0, 0], [8, 2, 0], [8, 2, 1], [8, 0, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Floors);
+        var blocker = QuadWall(902, [[9, -5, -5], [9, 5, -5], [9, 5, 5], [9, -5, 5]], [1, 0, 0]);
+        slab.Geometry!.Faces[0].PlaneSurface = true;
+        blocker.Geometry!.Faces[0].PlaneSurface = true;
+        var document = Document(view, slab, blocker);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [903] = (904, 50, null),
+        };
+        if (ambientShadows) document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var side = Assert.Single(content.Faces, face => Math.Abs(face.Depth + 8 * FeetToMillimetres) < 1e-6);
+        double? expected = callout && ambientShadows ? 253 / 255d : null;
+        Assert.Equal(expected, content.FaceFills?.GetValueOrDefault(side.Points));
+        Assert.Equal(!callout && ambientShadows, content.AmbientTones?.ContainsKey(side.Points) == true);
+    }
+
+    [Theory]
     [InlineData(20, 14, true, true, false, 0, true)]
     [InlineData(20, 22, true, true, false, 0, false)]
     [InlineData(10, 14, true, true, false, 0, false)]
