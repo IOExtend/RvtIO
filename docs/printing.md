@@ -612,8 +612,10 @@ intersection of their offset planes. The verified roof section supplies the whit
 of each layer's drafting cut pattern. A saved Fine view with an aligned model crop also enables these
 roof layers at smaller print scales. In a whole opaque building section, a projected roof edge remains
 visible on the exact boundary of a nearer slope of the same roof when that slope supplies no outline.
-The interior of the slope still hides edges behind it. Straight wall sweeps with closed saved
-solids can project the tangencies of their cylindrical folds between planar miters. The sweep's
+The interior of the slope still hides edges behind it. The visible far silhouette of a front-facing
+roof slope can print in an opaque building section with an open far cut, using its intersection
+with the far plane and the same foreground occlusion as other projected lines. Straight wall sweeps
+with closed saved solids can project the tangencies of their cylindrical folds between planar miters. The sweep's
 front top crease also prints where it is visible. Curtain panels clip only the portions of these
 strokes they cover. Distinct crown edges keep their positions even within one pen width.
 For a tapered roof with a decoded variable layer and a closed cut

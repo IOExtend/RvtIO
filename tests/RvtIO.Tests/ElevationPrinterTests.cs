@@ -810,6 +810,38 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public void Collect_InksOnlyTheVisibleFarOutlineOfAnOpaqueRoofSlope(bool opaque, bool front, bool expected)
+    {
+        var view = FarClippedView(4);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var roof = QuadWall(901, [[8, 0, 2], [8, 4, 2], [4, 4, 2.5], [4, 0, 2.5]],
+            front ? [1 / Math.Sqrt(65), 0, 8 / Math.Sqrt(65)] : [-1 / Math.Sqrt(65), 0, -8 / Math.Sqrt(65)],
+            (int)BuiltInCategory.OST_Roofs);
+        roof.Geometry!.Faces[0].PlaneSurface = true;
+        var wall = QuadWall(902, [[9, 0, 0], [9, 1, 0], [9, 1, 4], [9, 0, 4]], [1, 0, 0]);
+        var document = Document(view, roof, wall);
+        if (opaque) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var edges = content.Edges.Where(edge => edge.CategoryId == roof.CategoryId);
+        if (!expected)
+        {
+            Assert.Empty(edges);
+            return;
+        }
+        var edge = Assert.Single(edges);
+        Assert.False(edge.IsCut);
+        Assert.Equal(-6 * FeetToMillimetres, edge.NearDepth!.Value, 6);
+        Assert.Equal(2.25 * FeetToMillimetres, edge.Y1, 6);
+        Assert.Equal(edge.Y1, edge.Y2, 6);
+        Assert.Equal(FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
+        Assert.Equal(4 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Collect_KeepsTheFarCutThroughADetailWindow(bool line)

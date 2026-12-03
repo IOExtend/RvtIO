@@ -1054,12 +1054,17 @@ public static partial class ElevationPrinter
                     if (corners.Count < 3) continue;
                 }
                 bool[]? incomingEdges = null;
+                double? openFarCut = null;
                 if (farClipDepth is double faceBound && corners.Any(corner => Project(corner, D, 1) > faceBound))
                 {
                     (corners, var farEdges) = ClipToDepth(corners, D, faceBound);
                     if (corners.Count < 3) continue;
                     // Without a line the cut stays open.
-                    if (planeView!.ViewCrop!.FarClipLine is false) incomingEdges = farEdges;
+                    if (planeView!.ViewCrop!.FarClipLine is false)
+                    {
+                        incomingEdges = farEdges;
+                        openFarCut = faceBound;
+                    }
                 }
                 bool ambientBlocker = physicalOccluder && !roundShaft
                     && (face.PlaneSurface || regularFineSection && corners.All(corner =>
@@ -1439,7 +1444,18 @@ public static partial class ElevationPrinter
                     && Math.Abs(depth - minDepth) < 1e-6 && faceOpenings is not { Count: > 0 }
                     && face.InnerLoops is not { Count: > 0 } && face.InnerVertices is not { Count: > 0 })
                     detailWallOccluders.Add((points, minDepth));
-                if (outline)
+                bool[]? farRoofOutline = null;
+                if (!outline && overviewSection && opaqueSection && isRoof && face.PlaneSurface
+                    && face.Normal[2] > 1e-9 && Project(face.Normal, D, 1) < -1e-9 && openFarCut is double farRoofDepth)
+                {
+                    // A front roof slope can end in a visible silhouette at the far plane even with the cut open.
+                    // Only take its clipped edge, keeping the ordinary surface and crop edges unoutlined.
+                    farRoofOutline = corners.Select((point, i) => !incomingEdges![i]
+                        && Math.Abs(Project(point, D, 1) - farRoofDepth) <= 1e-6
+                        && Math.Abs(Project(corners[(i + corners.Count - 1) % corners.Count], D, 1) - farRoofDepth) <= 1e-6)
+                        .ToArray();
+                }
+                if (outline || farRoofOutline?.Contains(true) == true)
                 {
                     if (roofInsert) roofInsertFaces.Add(faces.Count - 1);
                     if (sectionTerrainCrop.HasValue && categoryId == (int)BuiltInCategory.OST_Walls
@@ -1460,7 +1476,7 @@ public static partial class ElevationPrinter
                     edgeFaces.Add(new ProjectionFace(points, corners, depth,
                         (long)Math.Round(nx * 1000), (long)Math.Round(ny * 1000), (long)Math.Round(nz * 1000),
                         (long)Math.Round((nx * corner[0] + ny * corner[1] + nz * corner[2]) * 2.0),
-                        faces.Count - 1, element.CategoryId ?? 0, incomingEdges)
+                        faces.Count - 1, element.CategoryId ?? 0, farRoofOutline ?? incomingEdges)
                     {
                         Surface = !face.PlaneSurface && meshMarker != 0
                             && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
