@@ -2155,6 +2155,52 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData("section", 50, true, false, true)]
+    [InlineData("section", 100, true, false, true)]
+    [InlineData("section", 50, true, true, true)]
+    [InlineData("section", 50, false, false, false)]
+    [InlineData("east", 100, true, false, false)]
+    public void Collect_CutsTheVerticalSideOfTerrainAtItsSavedPad(
+        string direction, int scale, bool linked, bool wallCoversSide, bool drawsSide)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -4, 5, 5, true);
+        var topography = QuadWall(901, [[9, 1, -1], [11, 3, -1], [11, 3, 2], [9, 1, 2]], [1, -1, 0],
+            (int)BuiltInCategory.OST_Topography);
+        var pad = QuadWall(902, [[9, -2, -1], [11, -2, -1], [11, 0, -1], [9, 0, -1]], [0, 0, 1],
+            (int)BuiltInCategory.OST_BuildingPad);
+        var surface = QuadWall(903, [[9, 3, 2], [11, 3, 2], [11, 4, 2], [9, 4, 2]], [0, 0, 1],
+            (int)BuiltInCategory.OST_Topography);
+        var wall = QuadWall(904, [[8, -5, 0], [8, -4, 0], [8, -4, 3], [8, -5, 3]], [1, 0, 0]);
+        if (linked) topography.SerializedSiteBoundary = (surface.Id, pad.Id);
+        const double sideX = 1.925859375;
+        if (wallCoversSide)
+            wall.Geometry!.Faces.Add(new GeoFace
+            {
+                OuterVertices = [[9, sideX, 0], [11, sideX, 0], [11, sideX, 2], [9, sideX, 2]],
+                Normal = [0, 1, 0],
+                PlaneSurface = true,
+            });
+        var document = Document(view, topography, pad, surface, wall);
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, direction, planeView: view));
+
+        var sides = content.Edges.Where(edge => edge.CategoryId == topography.CategoryId && edge.IsCut
+            && Math.Abs(edge.X1 - edge.X2) < 1e-6).ToArray();
+        if (!drawsSide)
+        {
+            Assert.Empty(sides);
+            return;
+        }
+
+        var side = Assert.Single(sides);
+        Assert.InRange(Math.Abs(side.X1 - sideX * FeetToMillimetres), 0, 1e-6);
+        Assert.Equal(-FeetToMillimetres, Math.Min(side.Y1, side.Y2), 6);
+        Assert.Equal(wallCoversSide ? 0 : 2 * FeetToMillimetres, Math.Max(side.Y1, side.Y2), 6);
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
