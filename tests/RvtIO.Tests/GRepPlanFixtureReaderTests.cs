@@ -277,7 +277,7 @@ public partial class GRepPlanSymbolReaderTests
         AddFace(frame, filter, variant == "direction-condition" ? new Spec() : Flaw(variant), 0, null);
         var (outline, handle) = Assert.Single(frame.Cur.PlanMaskCandidates!);
         frame.Cur.ObjectGInfo[(int)handle] = (0, 0, 17, DisplaySurface);
-        frame.Cur.DetailFillCandidates = [(outline, 5, GRepParserV2.DetailColorFromStyle)];
+        frame.Cur.DetailFillCandidates = [(outline, 5, GRepParserV2.DetailColorFromStyle, false)];
 
         var fills = GRepParserV2.ReadDetailSymbolFills(frame.Cur);
         if (!accepted)
@@ -290,6 +290,45 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Equal(5, fill.PatternId);
         Assert.Equal(17, fill.StyleId);
         Assert.Equal(4, Assert.Single(fill.Rings).Count);
+    }
+
+    [Theory]
+    [InlineData(4, 1, 0.5, true)]
+    [InlineData(1, 1, 0, true)]
+    [InlineData(0, 1, 0.5, false)]
+    [InlineData(4, 1, 0, false)]
+    [InlineData(4, -1, 0.5, false)]
+    public void CaptureDetailArray_UsesSavedCountAndTranslation(int count, double basisX, double step, bool accepted)
+    {
+        var frame = new Frame();
+        int root = frame.Node(2009, -1, "m_subNodes");
+        int placed = frame.Node(2009, root, "m_subNodes");
+        int array = frame.Node(1975, placed, "m_subNodes");
+        foreach (int index in new[] { root, placed, array })
+            frame.Cur.ObjectGInfo[frame.Cur.Queue[index].V] = (0, 0, 0, 0);
+
+        var body = new byte[132];
+        BitConverter.GetBytes(uint.MaxValue).CopyTo(body, 16);
+        BitConverter.GetBytes((ushort)2238).CopyTo(body, 20);
+        BitConverter.GetBytes(basisX).CopyTo(body, 32);
+        BitConverter.GetBytes(1d).CopyTo(body, 64);
+        BitConverter.GetBytes(1d).CopyTo(body, 96);
+        BitConverter.GetBytes(step).CopyTo(body, 112);
+        BitConverter.GetBytes(count).CopyTo(body, 128);
+        frame.Cur.D = body;
+        frame.Cur.RootClass = 2007;
+        frame.Cur.Pos = body.Length;
+
+        GRepParserV2.CaptureDetailArray(frame.Cur, array, 0);
+        if (!accepted)
+        {
+            Assert.Null(frame.Cur.DetailArrays);
+            return;
+        }
+
+        var result = Assert.Single(frame.Cur.DetailArrays!);
+        Assert.Equal(count, result.Value.Count);
+        Assert.Equal(new[] { 0d, step, 0d }, result.Value.Step);
     }
 
     // ---- ReadPlanFixtureMasks ----

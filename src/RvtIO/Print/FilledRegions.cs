@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Pdf;
@@ -22,6 +23,10 @@ internal static class FilledRegions
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
         double anchorX = ToX(origin), anchorY = ToY(origin);
         int clips = 0;
+        foreach (var element in document.Elements)
+            if (element.RepeatingDetail is { } detail && Visible(element))
+                DrawRepeatingDetail(detail);
+
         foreach (var element in document.Elements)
         {
             if (element.FilledRegionSketch is not { } region || !Visible(element)
@@ -65,7 +70,7 @@ internal static class FilledRegions
             if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(determinant) || determinant == 0) continue;
             foreach (var fill in fills)
             {
-                if (!patterns.TryGetValue(fill.PatternId, out var pattern) || pattern.Grids.Count != 0) continue;
+                if (fill.Masking || !patterns.TryGetValue(fill.PatternId, out var pattern) || pattern.Grids.Count != 0) continue;
                 var rgb = (int)fill.Color;
                 if (fill.Color == GRepParserV2.DetailColorFromStyle)
                 {
@@ -110,6 +115,65 @@ internal static class FilledRegions
 
         double ToX(double[] point) => (Project(point, right) - minX) / scale + originX;
         double ToY(double[] point) => (Project(point, up) - minY) / scale + originY;
+
+        void DrawRepeatingDetail(PlacedRepeatingDetail detail)
+        {
+            var placement = detail.Placement;
+            var transform = placement.Transform;
+            double[] start = [transform[9], transform[10], transform[11]];
+            var next = ElementBuilder.TransformGeometryPoint(placement.Step, transform);
+            double dx = ToX(next) - ToX(start), dy = ToY(next) - ToY(start);
+            if (!double.IsFinite(dx) || !double.IsFinite(dy) || placement.Count > 1 && dx == 0 && dy == 0) return;
+
+            (double X, double Y) ProjectToPaper(double[] point)
+            {
+                var world = ElementBuilder.TransformGeometryPoint(point, transform);
+                return (ToX(world), ToY(world));
+            }
+
+            foreach (var fill in detail.Fills)
+            {
+                if (fill.PatternId > 0 && (!patterns.TryGetValue(fill.PatternId, out var pattern) || !IsDrafting(pattern.Grids)
+                    || fill.Color == GRepParserV2.DetailColorFromStyle
+                    && (document.RawData.GraphicsStylePens?.TryGetValue(fill.StyleId, out var style) != true
+                        || style.Color is < 0 or > 0xffffff)))
+                    return;
+            }
+
+            EnsureClips();
+            foreach (var fill in detail.Fills)
+            {
+                var rings = fill.Rings.Select(ring => ring.Select(ProjectToPaper).ToArray()).ToArray();
+                for (int copy = 0; copy < placement.Count; copy++)
+                {
+                    var translated = rings.Select(ring => (IReadOnlyList<(double X, double Y)>)ring.Select(p =>
+                        (p.X + copy * dx, p.Y + copy * dy)).ToArray()).ToList();
+                    if (fill.Masking) page.FillPolygons(translated, new(1, 1, 1), evenOdd: true);
+                    if (fill.PatternId > 0)
+                    {
+                        uint color = fill.Color;
+                        if (color == GRepParserV2.DetailColorFromStyle)
+                            color = (uint)(document.RawData.GraphicsStylePens![fill.StyleId].Color);
+                        if (color <= 0xffffff)
+                            DrawHatch(translated, patterns[fill.PatternId].Grids, Color((int)color));
+                    }
+                }
+            }
+            foreach (var fill in detail.Fills)
+            foreach (var stroke in fill.Outline ?? [])
+            {
+                if (document.RawData.GraphicsStylePens?.TryGetValue(stroke.StyleId, out var style) != true
+                    || style.LinePatternId != -3000010 || style.Color is < 0 or > 0xffffff
+                    || document.RawData.PenWidthTable is not { } pens
+                    || !PenWidths.TryPenWidth(pens, style.PenNumber, (int)Math.Round(scale), out double width))
+                    continue;
+
+                var (x0, y0) = ProjectToPaper(stroke.Start);
+                var (x1, y1) = ProjectToPaper(stroke.End);
+                for (int copy = 0; copy < placement.Count; copy++)
+                    page.DrawLine(x0 + copy * dx, y0 + copy * dy, x1 + copy * dx, y1 + copy * dy, width, Color(style.Color));
+            }
+        }
 
         void DrawHatch(List<IReadOnlyList<(double X, double Y)>> rings,
             IReadOnlyList<TfBlockDeserializer.PatternGrid> grids, PdfColor color)

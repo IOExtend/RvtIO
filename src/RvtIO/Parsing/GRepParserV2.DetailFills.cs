@@ -13,8 +13,9 @@ internal static partial class GRepParserV2
         Dictionary<uint, List<int>>? loopsByFace = null;
         Dictionary<uint, EdgeRec?>? edges = null;
         List<DetailSymbolFill>? result = null;
-        foreach (var (index, pattern, color) in c.DetailFillCandidates)
+        foreach (var (index, pattern, color, masking) in c.DetailFillCandidates)
         {
+            List<StyledModelLine>? outline = masking ? [] : null;
             // A model-scale detail places its filled display faces in an unconditional symbol group.
             if (color > DetailColorFromStyle
                 || c.QueueLinks[index] is not (>= 0 and int geometry, "m_pFaces")
@@ -31,11 +32,11 @@ internal static partial class GRepParserV2
             if (!c.DirectSurfaceByFace.TryGetValue(face, out var surface) || surface.Kind != SurfKind.Plane
                 || Math.Abs(surface.O[2]) > 1e-8 || Math.Abs(surface.X[2]) > 1e-8 || Math.Abs(surface.Y[2]) > 1e-8
                 || !(loopsByFace ??= CompleteFaceLoops(c)).TryGetValue(face, out var loops)
-                || TryOrderLoopRings(c, face, loops, edges ??= EdgesByHandle(c), ToPlane(surface), [], []) is not { Count: > 0 } rings
+                || TryOrderLoopRings(c, face, loops, edges ??= EdgesByHandle(c), ToPlane(surface), [], [], outline) is not { Count: > 0 } rings
                 || rings.Any(ring => ring.Any(point => !point.All(double.IsFinite))))
                 continue;
 
-            (result ??= []).Add(new(rings, pattern, c.ObjectGInfo[c.Queue[index].V].Category, color));
+            (result ??= []).Add(new(rings, pattern, c.ObjectGInfo[c.Queue[index].V].Category, color, masking, outline));
         }
         return result;
 

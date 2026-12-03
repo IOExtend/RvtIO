@@ -30,6 +30,33 @@ public class FilledRegionPrintTests
     }
 
     [Fact]
+    public void Draw_RepeatsAMaskedDetailUsingItsSavedLocalStep()
+    {
+        var view = new Element
+        {
+            Id = 5, ViewOrigin = [0, 0, 0], ViewHorizontalDirection = [0, -1, 0],
+            ViewVerticalDirection = [0, 0, 1],
+        };
+        var detail = new Element
+        {
+            Id = 6, SerializedOwnerDbViewId = view.Id,
+            RepeatingDetail = new(new(7, 2, [0, 0, -1, -1, 0, 0, 0, 1, 0, 0, 0, 0], [0, 2, 0]),
+                [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], -1, 0, 0, Masking: true)]),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, detail],
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>(),
+        });
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        FilledRegions.Draw(page, document, view, 304.8, 10, 12, 0, 0);
+
+        Assert.Contains("28.3465 34.0157 m", page.Content);
+        Assert.Contains("28.3465 39.685 m", page.Content);
+        Assert.Equal(2, page.Content.Split("f*\n").Length - 1);
+    }
+
+    [Fact]
     public void Draw_PlacesSolidDetailFillsAndUsesTheirSymbolStyle()
     {
         var view = new Element

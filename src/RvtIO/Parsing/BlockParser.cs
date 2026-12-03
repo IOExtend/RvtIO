@@ -46,20 +46,20 @@ internal static class BlockParser
             foreach (var job in pending)
             {
                 PlanFixtureGraphics? jobFixtures = null;
-                IReadOnlyList<DetailSymbolFill>? jobFills = null;
+                DetailGraphics? jobDetails = null;
                 var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
                     keepSource: state.KeepBlockSources && !job.IsFamilyCut,
                     collectPlanFixtures: job.IsFamilyCut ? null : graphics => jobFixtures = graphics,
-                    collectDetailFills: job.IsFamilyCut ? null : fills => jobFills = fills);
+                    collectDetailGraphics: job.IsFamilyCut ? null : fills => jobDetails = fills);
                 if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
                 if (geometry == null) unreadable?.Add(new(job.Chunk, job.Start, job.Size));
-                ApplyPendingGRep(state, job, geometry, jobFixtures, jobFills);
+                ApplyPendingGRep(state, job, geometry, jobFixtures, jobDetails);
             }
             return;
         }
         var decoded = new GRepData?[Math.Min(pending.Count, PendingGRepBatchSize)];
         var planFixtures = new PlanFixtureGraphics?[decoded.Length];
-        var detailFills = new IReadOnlyList<DetailSymbolFill>?[decoded.Length];
+        var detailGraphics = new DetailGraphics?[decoded.Length];
         int offset = 0;
         while (offset < pending.Count)
         {
@@ -72,7 +72,7 @@ internal static class BlockParser
                     var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
                         keepSource: state.KeepBlockSources && !job.IsFamilyCut,
                         collectPlanFixtures: job.IsFamilyCut ? null : graphics => planFixtures[index] = graphics,
-                        collectDetailFills: job.IsFamilyCut ? null : fills => detailFills[index] = fills);
+                        collectDetailGraphics: job.IsFamilyCut ? null : fills => detailGraphics[index] = fills);
                     if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
                     decoded[index] = geometry;
                 }
@@ -85,15 +85,15 @@ internal static class BlockParser
                 decoded[index] = null;
                 planFixtures[index] = null;
                 if (geometry == null) unreadable?.Add(new GRepRange(job.Chunk, job.Start, job.Size));
-                ApplyPendingGRep(state, job, geometry, graphics, detailFills[index]);
-                detailFills[index] = null;
+                ApplyPendingGRep(state, job, geometry, graphics, detailGraphics[index]);
+                detailGraphics[index] = null;
             }
             offset += count;
         }
     }
 
     internal static void ApplyPendingGRep(ParsingState state, PendingGRep job, GRepData? geometry,
-        PlanFixtureGraphics? planFixtures = null, IReadOnlyList<DetailSymbolFill>? detailFills = null)
+        PlanFixtureGraphics? planFixtures = null, DetailGraphics? detailGraphics = null)
     {
         if (job.IsFamilyCut)
         {
@@ -106,7 +106,7 @@ internal static class BlockParser
             ReadImportedCadSymbol(state, job.Eid, job.Chunk, job.Start, job.Size);
             if (planFixtures is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
-            if (detailFills != null) state.DetailFillsBySymbol.TryAdd(job.Eid, detailFills);
+            if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
             ApplyGRepBlock(state, job.Eid, geometry);
         }
     }

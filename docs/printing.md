@@ -787,6 +787,9 @@ lines clip the result.
 Solid fills of model-scale detail components in sections and elevations use the loops of the
 placed symbol. The instance supplies the model transform, including for generated symbols whose
 geometry differs from the family type. The viewport and break-line masks also clip these fills.
+Repeating details use the saved first placement, translation and count of the graphics array.
+The symbol's boundaries, masks and drafting hatches are drawn at each placement. Boundary strokes
+use the model pens for the view scale, and drafting grids share the view's paper origin.
 Cropped hidden-line details at Medium or Fine print the drafting pattern of closed single-material
 cuts through one-layer slabs, slab edges and beams. The slab layer or the swept faces identify the
 material. Slab hatches in engineering hidden-line sections use the same halftone as slab edges.

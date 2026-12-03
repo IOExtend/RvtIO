@@ -7246,9 +7246,25 @@ internal static partial class ElementBuilder
             ApplyOwnFamilyCutoutInputs(rvtInfo.Elements, state, elemByIdLookup);
             ApplyPlanFixtureGraphics(rvtInfo.Elements, state);
             foreach (var detail in rvtInfo.Elements)
-                if (detail.CategoryId == (int)BuiltIns.BuiltInCategory.OST_DetailComponents && detail.OwnerViewId is > 0
+            {
+                if (detail.OwnerViewId is not > 0) continue;
+                if (detail.CategoryId == (int)BuiltIns.BuiltInCategory.OST_DetailComponents
                     && detail.Transform is { SymbolId: > 0 } placement)
-                    detail.DetailSymbolFills = state.DetailFillsBySymbol.GetValueOrDefault((uint)placement.SymbolId);
+                    detail.DetailSymbolFills = state.DetailGraphicsByElement.GetValueOrDefault((uint)placement.SymbolId)?.Fills;
+                else if (state.DetailGraphicsByElement.GetValueOrDefault((uint)detail.Id)?.Repetition is { } repetition
+                    && StoredClass((uint)detail.Id) == "CurveElem"
+                    && IsRigidPlacement(repetition.Transform)
+                    && state.NativeParams.GetValueOrDefault((uint)detail.Id) is { } curve
+                    && curve.Fields.GetValueOrDefault("3430:m_symbolId") is > 0 and int attributesId
+                    && StoredClass((uint)attributesId) == "RepeatingDetailAttributes"
+                    && state.NativeParams.GetValueOrDefault((uint)attributesId) is { } attributes
+                    && attributes.Fields.GetValueOrDefault("m_detail") == repetition.SymbolId
+                    && state.DetailGraphicsByElement.GetValueOrDefault((uint)repetition.SymbolId)?.Fills is { Count: > 0 } fills)
+                    detail.RepeatingDetail = new(repetition, fills);
+            }
+            string? StoredClass(uint id) => state.NativeRootClassNames.GetValueOrDefault(id)
+                ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(id));
+
             ApplyMechanicalPlanStrokes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySolidTrimmedAxis(rvtInfo.Elements);
             ApplyValidatedCeilingCanonicalTypes(rvtInfo.Elements, state, elemByIdLookup);
