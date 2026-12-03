@@ -893,6 +893,7 @@ public static partial class ElevationPrinter
                 : null;
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
+            bool drawCalloutWallLayers = false;
             if ((layeredRoofCut || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
                 or (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
                 && element.BoundingBox is { Length: 6 } bounds
@@ -908,6 +909,7 @@ public static partial class ElevationPrinter
                 {
                     modelSectionMasks.AddRange(wallCaps);
                     wallCutRings = wallCaps;
+                    drawCalloutWallLayers = true;
                 }
                 var rings = layeredRoofCut ? [] : ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V).ToList();
                 if (rings.Count == 0 && (layeredRoofCut || paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls))
@@ -1659,7 +1661,7 @@ public static partial class ElevationPrinter
                 if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
-                        paintDetailCuts ? layerBoundaries : null, wallCutRings);
+                        paintDetailCuts || drawCalloutWallLayers ? layerBoundaries : null, wallCutRings);
                 if (layerBoundaries?.Count > priorBoundaries)
                     for (int i = firstChord; i < rawChords.Count; i++) sectionedLayerChords.Add(i);
             }

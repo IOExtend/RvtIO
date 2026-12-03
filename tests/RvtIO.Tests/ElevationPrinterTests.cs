@@ -2386,10 +2386,24 @@ public class ElevationPrinterTests
         geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
         var wall = new Element
         {
-            Id = 901, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_Walls, TypeId = 902,
             Geometry = geometry, BoundingBox = [8, -1, 0, 12, 1, 5],
+            Location = new LocationCurve
+            {
+                CurveType = "Line", StartPoint = [8, 0, 0], EndPoint = [12, 0, 0], Direction = [1, 0, 0],
+            },
+            SerializedWallFlipped = false,
         };
-        var document = Document(view, wall);
+        var wallType = new Element
+        {
+            Id = 902,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.5), 4, 0, -1, -1, 0, 0),
+                new(BitConverter.DoubleToInt64Bits(1.5), 1, 0, -1, -1, 0, 0),
+            ],
+        };
+        var document = Document(view, wall, wallType);
         if (opaque) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
         {
@@ -2400,6 +2414,12 @@ public class ElevationPrinterTests
 
         var caps = content.DetailCutFaces ?? [];
         Assert.Equal(capCount, caps.Count);
+        double interfaceX = 0.5 * FeetToMillimetres;
+        var interfaces = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_Walls
+            && Math.Abs(edge.X1 - interfaceX) < 1e-6 && Math.Abs(edge.X2 - interfaceX) < 1e-6)
+            .Select(edge => (Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres, Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres))
+            .OrderBy(span => span.Item1);
+        Assert.Equal(capCount == 0 ? [] : [(0d, 2d), (3d, 5d)], interfaces);
         if (capCount != 0)
         {
             var heights = caps.OrderBy(cap => cap.Min(point => point.Y))
