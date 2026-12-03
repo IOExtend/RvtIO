@@ -582,6 +582,7 @@ public static partial class ElevationPrinter
                     // The saved RPC extent can intersect the view even when its display panels lie in front of it.
                     bool retainRpcProxy = proxyBeforePlane && !outlineBeforePlane && element.BoundingBoxIsHeaderOutline
                         && element.BoundingBox is { Length: 6 } outlineBounds && outlineBounds.All(double.IsFinite);
+                    int? retainedPlantId = retainRpcProxy ? element.Id : null;
                     var tree = planting && plantingOutlines != null && placedGeometry.Faces.All(face =>
                         face.PolygonMesh && face.OuterVertices is { Count: 3 })
                         ? new ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: !retainRpcProxy) : null;
@@ -610,7 +611,8 @@ public static partial class ElevationPrinter
                             wireFaces.Add((world, Project(face.Normal, D, 1)));
                         if (face.PlaneSurface || vertices.Count == 3)
                             siteLight?.AddCaster(face, world, siteOnly: !planting, planting: planting,
-                                groundOnly: groundOnly, castsOnVisiblePlanting: proxyBeforePlane, castsOnSoilCut: !outlineBeforePlane);
+                                groundOnly: groundOnly, castsOnVisiblePlanting: proxyBeforePlane,
+                                castsOnSoilCut: !outlineBeforePlane, retainedPlantId: retainedPlantId);
                         var visible = retainRpcProxy ? world : ClipBehind(world, planeOrigin, D);
                         if (farClipDepth is double siteBound) visible = ClipToDepth(visible, D, siteBound).Ring;
                         var ring = visible.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList();
@@ -647,7 +649,7 @@ public static partial class ElevationPrinter
                         if (outlineSiteObject) objectNear = Math.Min(objectNear, visible.Min(point => Project(point, D, 1)));
                         if (vertices.Count == 3 && !face.CurvedSurface)
                             siteLight?.AddVisibleFacet(ring, face, visible, planting, crossedBillboard,
-                                receivesOffscreenPlantShadows: rpcPlant && !groundOnly);
+                                receivesOffscreenPlantShadows: rpcPlant && !groundOnly, retainedPlantId: retainedPlantId);
                     }
                     if (tree != null) plantingOutlines!.AddTree(tree);
                     if (outlineSiteObject && siteSilhouettes.Count > silhouetteStart)

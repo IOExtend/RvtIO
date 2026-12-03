@@ -3842,6 +3842,49 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(1, true)]
+    [InlineData(-0.5, false)]
+    public void Collect_CastsOnlyOwnShadowOnRetainedRpcProxy(double extentDepth, bool retained)
+    {
+        const int planting = (int)BuiltInCategory.OST_Planting;
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var type = new Element { Id = 903, CategoryId = planting, NativeIsSymbol = true };
+        Add(type, BuiltInParameter.RENDER_RPC_FILENAME, StorageType.String, "RPC tree");
+        var tree = QuadWall(601, [[2, -1, 1], [4, -1, 1], [4, -1, 2]], [0, -1, 0], planting);
+        tree.TypeId = type.Id;
+        tree.InstanceOriginXY = (2.5, -1);
+        tree.BoundingBox = [2, -3, 1, 5, extentDepth, 3];
+        tree.BoundingBoxIsHeaderOutline = true;
+        tree.Geometry!.Faces.Add(QuadWall(0, [[3, -2, 2], [5, -2, 2], [5, -2, 3]], [0, -1, 0])
+            .Geometry!.Faces[0]);
+        var neighbor = QuadWall(603, [[4, -3, 3], [6, -3, 3], [6, -3, 4]], [0, -1, 0], planting);
+        neighbor.TypeId = type.Id;
+        neighbor.InstanceOriginXY = (4.5, -3);
+        var document = Document(view, WallWithFace(602), tree, neighbor, type);
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+        {
+            [view.Id] = (3 * Math.PI / 4, Math.Atan(Math.Sqrt(0.5)), 1, 60),
+        };
+
+        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+
+        if (!retained)
+        {
+            Assert.Null(content.CastShadows);
+            return;
+        }
+        Assert.NotNull(content.CastShadows);
+        var shadow = Assert.Single(content.CastShadows);
+        Assert.Same(content.SiteSilhouettes![0], shadow.Key);
+        Assert.Equal(FeetToMillimetres * FeetToMillimetres,
+            PlanPrinter.SignedArea(Assert.Single(shadow.Value.Rings)), 6);
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_IOSModelGroups)]
     [InlineData(BuiltInCategory.OST_Furniture)]
     public void Collect_ProjectsGroupTemplateGeometryWithItsInstance(BuiltInCategory category)

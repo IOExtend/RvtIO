@@ -27,12 +27,12 @@ public static partial class ElevationPrinter
         internal TerrainOcclusion Terrain => _terrain ??= new(h, v, d, _terrainFacets);
         private sealed record ShadowCaster(List<double[]> Outer, List<List<double[]>> Holes,
             (double X0, double Y0, double X1, double Y1) Bounds, double MinDepth, bool SiteOnly, bool ProjectsToSoilCut,
-            bool GroundOnly, int? RoofId, bool VerifiedOpaque, bool CastsOnVisiblePlanting);
+            bool GroundOnly, int? RoofId, bool VerifiedOpaque, bool CastsOnVisiblePlanting, int? RetainedPlantId);
         private sealed record Receiver(List<(double X, double Y)> Face, GeoFace Geometry,
             double A, double B, double C, double MaxDepth, bool Site,
             (double X0, double Y0, double X1, double Y1) LightBounds, VisibleFacet? Facet = null, bool SoilCut = false,
             bool Terrain = false, bool RoundShaft = false, int? RoofId = null, bool MeshFacet = false,
-            bool ReceivesOffscreenPlantShadows = false);
+            bool ReceivesOffscreenPlantShadows = false, int? RetainedPlantId = null);
 
         internal sealed record VisibleFacet(List<(double X, double Y)> Points, double Dx, double Dy, double Offset,
             (double X0, double Y0, double X1, double Y1) Bounds, bool MasksModel = false)
@@ -109,7 +109,7 @@ public static partial class ElevationPrinter
 
         internal void AddVisibleFacet(List<(double X, double Y)> points, GeoFace face, List<double[]> corners,
             bool planting = false, bool twoSidedBillboard = false, bool receivesShadow = true,
-            bool receivesOffscreenPlantShadows = false)
+            bool receivesOffscreenPlantShadows = false, int? retainedPlantId = null)
         {
             var facet = CreateVisibleFacet(h, v, d, points, face, corners);
             if (facet == null) return;
@@ -118,7 +118,7 @@ public static partial class ElevationPrinter
             if (twoSidedBillboard) _billboards.Add(facet);
             if (receivesShadow)
                 AddPlanarReceiver(points, face, corners, facet, twoSidedBillboard: twoSidedBillboard,
-                    receivesOffscreenPlantShadows: receivesOffscreenPlantShadows);
+                    receivesOffscreenPlantShadows: receivesOffscreenPlantShadows, retainedPlantId: retainedPlantId);
         }
 
         internal static VisibleFacet? CreateVisibleFacet(double[] h, double[] v, double[] d,
@@ -556,7 +556,7 @@ public static partial class ElevationPrinter
 
         private void AddPlanarReceiver(List<(double X, double Y)> points, GeoFace face, List<double[]> corners,
             VisibleFacet? facet, bool soilCut = false, bool terrain = false, bool twoSidedBillboard = false, int? roofId = null,
-            bool site = true, bool meshFacet = false, bool receivesOffscreenPlantShadows = false)
+            bool site = true, bool meshFacet = false, bool receivesOffscreenPlantShadows = false, int? retainedPlantId = null)
         {
             double nx = Dot(face.Normal, h), ny = Dot(face.Normal, v);
             double viewNormal = Dot(face.Normal, d);
@@ -574,12 +574,12 @@ public static partial class ElevationPrinter
             _receivers.Add(new(points, face, -nx / nz, -ny / nz, Dot(face.Normal, corners[0]) / nz,
                 lightRing.Max(point => point[2]), site, Bounds(lightRing.Select(point => (point[0], point[1]))),
                 facet, soilCut, terrain, RoofId: roofId, MeshFacet: meshFacet,
-                ReceivesOffscreenPlantShadows: receivesOffscreenPlantShadows));
+                ReceivesOffscreenPlantShadows: receivesOffscreenPlantShadows, RetainedPlantId: retainedPlantId));
         }
 
         internal void AddCaster(GeoFace face, List<double[]> corners, bool siteOnly = false, bool planting = false,
             bool groundOnly = false, int? roofId = null, bool verifiedOpaque = false,
-            bool castsOnVisiblePlanting = false, bool castsOnSoilCut = true)
+            bool castsOnVisiblePlanting = false, bool castsOnSoilCut = true, int? retainedPlantId = null)
         {
             if (face.InnerLoops is { Count: > 0 } && face.InnerVertices is not { Count: > 0 }) return;
             var outer = corners.Select(point => LightCoordinates(point, 1)).ToList();
@@ -592,7 +592,7 @@ public static partial class ElevationPrinter
             bool projectsToSoilCut = planting && castsOnSoilCut && Dot(face.Normal, d) >= -1e-6;
             _casters.Add(new(outer, holes, Bounds(outer.Select(point => (point[0], point[1]))),
                 outer.Min(point => point[2]), siteOnly, projectsToSoilCut, groundOnly, roofId, verifiedOpaque,
-                castsOnVisiblePlanting));
+                castsOnVisiblePlanting, retainedPlantId));
         }
 
         internal Dictionary<List<(double X, double Y)>, CastShadow>? Project(double viewDepth)
@@ -620,10 +620,11 @@ public static partial class ElevationPrinter
                 }
             }
             List<ShadowCaster>? plantingCasters = null;
+            ILookup<int?, ShadowCaster>? retainedPlantCasters = null;
             foreach (var receiver in _receivers)
             {
                 var (face, geometry, a, b, c, maxDepth, site, lightBounds, facet, soilCut, terrain, roundShaft, roofId,
-                    meshFacet, receivesOffscreenPlantShadows) = receiver;
+                    meshFacet, receivesOffscreenPlantShadows, retainedPlantId) = receiver;
                 var bounds = Bounds(face);
                 double[] limit = [0, 0, c - PlaneTolerance], normal = [a, b, -1];
                 var rings = new List<List<(double X, double Y)>>();
@@ -637,10 +638,19 @@ public static partial class ElevationPrinter
                     if (PlanPrinter.SignedArea(shade) < 0) shade.Reverse();
                     if (HasArea(shade)) rings.Add(shade);
                 }
-                var casters = site && (facet == null || terrain) ? _casters
-                    : receivesOffscreenPlantShadows
-                        ? plantingCasters ??= visibleCasters.Concat(_casters.Where(caster => caster.CastsOnVisiblePlanting)).ToList()
-                        : visibleCasters;
+                IEnumerable<ShadowCaster> casters;
+                if (retainedPlantId is int plant)
+                {
+                    // A retained display proxy in front of the view plane is shaded by its own facets.
+                    retainedPlantCasters ??= _casters.Where(caster => caster.RetainedPlantId.HasValue)
+                        .ToLookup(caster => caster.RetainedPlantId);
+                    casters = retainedPlantCasters[plant];
+                }
+                else
+                    casters = site && (facet == null || terrain) ? _casters
+                        : receivesOffscreenPlantShadows
+                            ? plantingCasters ??= visibleCasters.Concat(_casters.Where(caster => caster.CastsOnVisiblePlanting)).ToList()
+                            : visibleCasters;
                 foreach (var caster in casters)
                 {
                     if (caster.RoofId != roofId || meshFacet && !caster.VerifiedOpaque

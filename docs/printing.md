@@ -875,7 +875,7 @@ ground cut still masks the projection below grade.
 The view plane clips the mesh, the model crop clips its projection, and a joined fill retains the silhouette
 through small facets without printing the internal triangle edges. An RPC planting whose saved element
 outline reaches the view plane keeps its projected silhouette and visible edges when its entire display
-mesh lies in front of that plane.
+mesh lies in front of that plane. Its retained display facets also receive shadows from the same plant's mesh.
 With supported cast lighting, the triangulated site meshes also receive shadows. Ray projection uses the
 facets behind the saved view plane, and the closer plant facets mask coverage on plants behind them.
 In those elevations, opaque model faces and site objects clip planting fills and their shadows according to
