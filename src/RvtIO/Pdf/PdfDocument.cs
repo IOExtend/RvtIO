@@ -182,6 +182,27 @@ public sealed class PdfDocument
     internal PdfTrueTypeFont? BoldFont { get; set; }
     internal HashSet<char> UsedBoldCharacters { get; } = new();
 
+    private readonly Dictionary<string, PdfTrueTypeFont?> _namedFonts = new(StringComparer.OrdinalIgnoreCase);
+    internal List<(PdfTrueTypeFont Font, HashSet<char> Characters)> AdditionalFonts { get; } = new();
+
+    internal PdfTrueTypeFont? FindNamedFont(string name)
+    {
+        if (!_namedFonts.TryGetValue(name, out var font))
+            _namedFonts.Add(name, font = PdfFonts.TryFindNamed(name));
+        return font;
+    }
+
+    internal (int Number, HashSet<char> Characters) RegisterAdditionalFont(PdfTrueTypeFont font)
+    {
+        int index = AdditionalFonts.FindIndex(entry => entry.Font == font);
+        if (index < 0)
+        {
+            index = AdditionalFonts.Count;
+            AdditionalFonts.Add((font, []));
+        }
+        return (index + 4, AdditionalFonts[index].Characters);
+    }
+
     internal List<PdfLinePattern> LinePatterns { get; } = new();
     internal List<(double BottomY, double TopY, PdfColor Bottom, PdfColor Top)> VerticalGradients { get; } = new();
 
@@ -761,7 +782,7 @@ public sealed class PdfPage
         => DrawTextRotated(text, x, y, heightMillimetres, degrees, alignment, gray, null);
 
     internal void DrawTextRotated(string text, double x, double y, double heightMillimetres, double degrees,
-        PdfTextAlignment alignment, double gray, PdfColor? ink)
+        PdfTextAlignment alignment, double gray, PdfColor? ink, PdfTrueTypeFont? customFont = null)
     {
         if (string.IsNullOrEmpty(text)) return;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(heightMillimetres);
@@ -772,13 +793,20 @@ public sealed class PdfPage
         double cos = Math.Cos(angle), sin = Math.Sin(angle);
         string encoded;
         double width = 0;
-        if (_document.Font is { } font)
+        var font = customFont ?? _document.Font;
+        int fontNumber = 1;
+        if (font != null)
         {
+            HashSet<char> used;
+            if (customFont != null && customFont != _document.Font)
+                (fontNumber, used) = _document.RegisterAdditionalFont(customFont);
+            else
+                (fontNumber, used) = (2, _document.UsedCharacters);
             var builder = new StringBuilder(text.Length * 4);
             foreach (char character in text)
             {
                 int glyph = font.GlyphOf(character);
-                _document.UsedCharacters.Add(character);
+                used.Add(character);
                 width += font.AdvanceOf(glyph) / (double)font.UnitsPerEm * heightMillimetres;
                 builder.Append(glyph.ToString("X4", CultureInfo.InvariantCulture));
             }
@@ -803,12 +831,12 @@ public sealed class PdfPage
         };
         // The text matrix places the glyphs along the rotated x axis; the anchor is applied along that axis.
         double tx = x + cos * anchor, ty = y + sin * anchor;
-        _content.Append("BT /").Append(_document.Font != null ? "F2" : "F1").Append(' ')
+        _content.Append("BT /F").Append(fontNumber).Append(' ')
             .Append(Number(fontPoints)).Append(" Tf ")
             .Append(Number(cos)).Append(' ').Append(Number(sin)).Append(' ')
             .Append(Number(-sin)).Append(' ').Append(Number(cos)).Append(' ')
             .Append(Number(Points(tx))).Append(' ').Append(Number(Points(ty))).Append(" Tm ");
-        if (_document.Font != null) _content.Append('<').Append(encoded).Append("> Tj ET\n");
+        if (font != null) _content.Append('<').Append(encoded).Append("> Tj ET\n");
         else _content.Append('(').Append(text.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)"))
             .Append(") Tj ET\n");
     }

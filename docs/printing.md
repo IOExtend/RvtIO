@@ -109,8 +109,10 @@ the supported text notes and circular family annotations at their saved location
 bottom-left, middle-left or middle-right anchors retain their saved frames, wrapping, opaque backgrounds,
 uniform underlining and decoded leaders. On Windows, regular Arial notes use the 384 dpi layout metrics
 for their baselines, line widths and wrapping. An embedded CAD import
-prints the supported lines, circular arcs, polylines and single-fragment labels from its saved symbol, with the
-import instance's transform and layer styles. Filled polylines use the saved color. CAD hatches, nested imports
+prints the supported lines, circular arcs, polylines and labels from its saved symbol, with the
+import instance's transform and layer styles. Plain multiline labels keep their saved lines and pitch.
+Labels use their saved alignment and embed Arial Narrow or Arial Black when the named font is available.
+Filled polylines use the saved color. CAD hatches, nested imports
 and general dimension objects still require separate rendering support.
 
 ## Legends and sheet notes

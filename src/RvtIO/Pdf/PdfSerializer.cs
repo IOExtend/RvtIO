@@ -38,6 +38,9 @@ internal static class PdfSerializer
         var bold = document.UsedBoldCharacters.Count > 0 ? document.BoldFont : null;
         int boldId = firstPage;
         if (bold != null) firstPage += 5;
+        int firstAdditionalFont = firstPage;
+        firstPage += document.AdditionalFonts.Count * 5;
+        int AdditionalFontId(int index) => firstAdditionalFont + index * 5;
         int PageId(int index) => firstPage + index * 2;
         int ContentId(int index) => firstPage + index * 2 + 1;
         int ImageId(int index) => firstPage + pages.Count * 2 + index;
@@ -142,6 +145,11 @@ internal static class PdfSerializer
 
         if (font != null) WriteFont(font, document.UsedCharacters, Type0Id);
         if (bold != null) WriteFont(bold, document.UsedBoldCharacters, boldId);
+        for (int i = 0; i < document.AdditionalFonts.Count; i++)
+        {
+            var (additional, characters) = document.AdditionalFonts[i];
+            WriteFont(additional, characters, AdditionalFontId(i));
+        }
 
         for (int i = 0; i < pages.Count; i++)
         {
@@ -149,6 +157,8 @@ internal static class PdfSerializer
             var (width, height) = page.Size.InPoints;
             string fonts = font != null ? $"/F1 {HelveticaId} 0 R /F2 {Type0Id} 0 R" : $"/F1 {HelveticaId} 0 R";
             if (bold != null) fonts += $" /F3 {boldId} 0 R";
+            for (int k = 0; k < document.AdditionalFonts.Count; k++)
+                fonts += $" /F{k + 4} {AdditionalFontId(k)} 0 R";
             var xobjects = new StringBuilder();
             for (int k = 0; k < page.Images.Count; k++)
                 xobjects.Append($"/Im{k} {ImageId(document.ImageIndex(page.Images[k]))} 0 R ");

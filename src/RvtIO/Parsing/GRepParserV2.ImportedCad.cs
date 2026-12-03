@@ -31,34 +31,42 @@ internal static partial class GRepParserV2
         int style = ReadCadStyle(c, out bool visible);
         int count = c.U32();
         if (count < -1 || count > 10_000 || count > (c.End - c.Pos) / 24) throw Stop;
-        string? singleText = null;
+        var lines = new string[Math.Max(count, 0)];
+        bool plainLines = true;
         for (int i = 0; i < count; i++)
         {
-            string text = ReadCadString(c);
+            lines[i] = ReadCadString(c);
             ReadString(c); // UniformTextFragment.m_trimmedText
-            c.Take(16); // sheet extent, tab stop and flags
-            if (count == 1) singleText = text;
+            c.Take(8); // sheet extent
+            int tab = c.U32(), fragmentFlags = c.U32();
+            plainLines &= tab == 0 && fragmentFlags == 4;
         }
         var baseline = ReadCadVector(c);
         var up = ReadCadVector(c);
         var point = ReadCadVector(c);
         double height = c.F64();
-        c.Take(64); // width, descent, multiline metrics, height minus ascender, line widths and tab size
+        double width = c.F64();
+        c.Take(8); // descent
+        double multiLineHeight = c.F64();
+        c.Take(40); // maximum width, height minus ascender, line widths and tab size
         double widthScale = c.F64();
         int alignment = c.U32();
-        c.U32(); // font id
+        int fontId = c.U32();
         int flags = c.U32();
         int background = c.U32();
         int fixedScreenSize = c.U32();
         bool bold = ReadCadBoolean(c);
         bool italic = ReadCadBoolean(c);
         bool underline = ReadCadBoolean(c);
-        if (visible && singleText is { Length: > 0 } && !singleText.Contains('\n')
+        double lineHeight = count > 1 ? multiLineHeight / count : height;
+        if (visible && lines.Length > 0 && lines.All(line => line.Length > 0 && !line.Contains('\n'))
+            && (count == 1 || plainLines)
             && ValidCadVector(baseline) && ValidCadVector(up) && ValidCadVector(point)
-            && height is > 0 and < 1000
+            && height is > 0 and < 1000 && lineHeight is > 0 and < 1000 && double.IsFinite(width) && width >= 0
             && widthScale == 1 && flags == 1 && background == 1 && fixedScreenSize == 0 && !bold && !italic && !underline)
             c.ImportedCad!.Add(c.CurrentQueueIndex,
-                new ImportedCadGraphic.Text(style, singleText, point, baseline, up, height, alignment));
+                new ImportedCadGraphic.Text(style, string.Join('\n', lines), point, baseline, up,
+                    height, alignment, fontId, width, lineHeight));
     }
 
     private static void CaptureImportedCadCurve(Cur c, int qi, int start)

@@ -60,6 +60,20 @@ public static class PdfFonts
             @"C:\Windows\Fonts\tahomabd.ttf"
         ], out _);
 
+    internal static PdfTrueTypeFont? TryFindNamed(string name)
+    {
+        string[] files = name.ToUpperInvariant() switch
+        {
+            "ARIAL NARROW" => ["ARIALN.TTF", "arialn.ttf", "Arial Narrow.ttf"],
+            "ARIAL BLACK" => ["ariblk.ttf", "Arial Black.ttf"],
+            _ => [],
+        };
+        if (files.Length == 0) return null;
+        string[] folders = [.. ExtraDirectories(Environment.GetEnvironmentVariable),
+            @"C:\Windows\Fonts", "/System/Library/Fonts/Supplemental", "/usr/share/fonts/truetype/msttcorefonts"];
+        return TryFind(folders.SelectMany(folder => files.Select(file => Path.Combine(folder, file))), out _);
+    }
+
     private static PdfTrueTypeFont? TryFind(IEnumerable<string> candidates, out string? path)
 
     {
@@ -88,7 +102,12 @@ public static class PdfFonts
     /// <see cref="FontsEnvVar"/> folders first, then <see cref="Candidates"/>.</summary>
     internal static IReadOnlyList<string> CandidateFiles(Func<string, string?> getEnv)
     {
-        var files = new List<string>();
+        return [.. ExtraDirectories(getEnv).SelectMany(folder => ExtraFileNames.Select(name => Path.Combine(folder, name))),
+            .. Candidates];
+    }
+
+    private static string[] ExtraDirectories(Func<string, string?> getEnv)
+    {
         string? extra = null;
         try
         {
@@ -98,15 +117,6 @@ public static class PdfFonts
         {
             // No extra folders then; the machine candidates still stand.
         }
-        if (!string.IsNullOrWhiteSpace(extra))
-        {
-            foreach (string folder in extra.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                foreach (string name in ExtraFileNames)
-                    files.Add(Path.Combine(folder, name));
-            }
-        }
-        files.AddRange(Candidates);
-        return files;
+        return extra?.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
     }
 }

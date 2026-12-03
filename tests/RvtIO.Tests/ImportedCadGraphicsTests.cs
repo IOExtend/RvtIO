@@ -29,6 +29,8 @@ public class ImportedCadGraphicsTests
                 var text = Assert.IsType<ImportedCadGraphic.Text>(item);
                 Assert.Equal("Ø detail", text.Value);
                 Assert.Equal(126, text.Alignment);
+                Assert.Equal(75, text.FontId);
+                Assert.Equal(1.2, text.Width);
                 Assert.Equal(new double[] { 5, 6, 0 }, text.Point);
             },
             item =>
@@ -46,7 +48,25 @@ public class ImportedCadGraphicsTests
         Assert.Null(GRepParserV2.ReadImportedCadGraphics(bytes[..^12], 0, BitConverter.ToUInt32(bytes, 8)));
     }
 
-    private static byte[] BuildBlock()
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(0, false)]
+    public void APlainMultilineCadLabelKeepsTheSavedLinesAndPitch(int fragmentFlags, bool accepted)
+    {
+        byte[] bytes = BuildBlock(multiline: true, fragmentFlags);
+        var items = GRepParserV2.ReadImportedCadGraphics(bytes, 0, BitConverter.ToUInt32(bytes, 8))!;
+        var texts = items.OfType<ImportedCadGraphic.Text>();
+        if (!accepted)
+        {
+            Assert.Empty(texts);
+            return;
+        }
+        var text = Assert.Single(texts);
+        Assert.Equal("Ø detail\nSecond  line", text.Value);
+        Assert.Equal(0.25, text.LineHeight);
+    }
+
+    private static byte[] BuildBlock(bool multiline = false, int fragmentFlags = 4)
     {
         using var output = new MemoryStream();
         using var writer = new BinaryWriter(output);
@@ -82,19 +102,18 @@ public class ImportedCadGraphicsTests
         Point(1, 2);
         Point(1, 0);
 
-        Info(72); // GText with one UniformTextFragment
-        writer.Write(1);
-        writer.Write(8);
-        writer.Write(Encoding.Unicode.GetBytes("Ø detail"));
-        writer.Write(0); // empty trimmed text
-        writer.Write(0d);
-        writer.Write(0);
-        writer.Write(4);
+        Info(72); // GText and its UniformTextFragment records
+        writer.Write(multiline ? 2 : 1);
+        Fragment("Ø detail");
+        if (multiline) Fragment("Second  line");
         Point(1, 0);
         Point(0, 1);
         Point(5, 6);
         writer.Write(0.2d);
-        ZeroDoubles(8);
+        writer.Write(1.2d); // saved width
+        writer.Write(0d); // descent
+        writer.Write(0.5d); // total multiline height
+        ZeroDoubles(5);
         writer.Write(1d); // width scale
         writer.Write(126);
         writer.Write(75); // font ID
@@ -109,6 +128,16 @@ public class ImportedCadGraphicsTests
         output.Position = 8;
         writer.Write(size);
         return output.ToArray();
+
+        void Fragment(string value)
+        {
+            writer.Write(value.Length);
+            writer.Write(Encoding.Unicode.GetBytes(value));
+            writer.Write(0); // trimmed text
+            writer.Write(0d); // extent
+            writer.Write(0); // tab stop
+            writer.Write(fragmentFlags);
+        }
 
         void Info(int style)
         {

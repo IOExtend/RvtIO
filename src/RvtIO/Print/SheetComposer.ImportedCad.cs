@@ -75,9 +75,12 @@ public static partial class SheetComposer
                         include(center.X, center.Y, radius + pen / 2);
                         break;
                     }
-                    case ImportedCadGraphic.Text text when page.Owner.Font is { } font
-                        && text.Alignment is 0 or 126:
+                    case ImportedCadGraphic.Text text when text.Alignment is 0 or 56 or 126 or 138 or 186:
                     {
+                        var fontName = document.RawData.ImportedCadFontNames?.GetValueOrDefault(text.FontId);
+                        var namedFont = fontName == null ? null : page.Owner.FindNamedFont(fontName);
+                        var font = namedFont ?? page.Owner.Font;
+                        if (font == null) break;
                         var u = Vector(text.Baseline);
                         var v = Vector(text.Up);
                         double units = double.Hypot(u.X, u.Y);
@@ -86,13 +89,40 @@ public static partial class SheetComposer
                         double em = text.Height * units * font.UnitsPerEm / (font.Ascent - font.Descent);
                         double size = Math.Round(em * 72 / 25.4 * 2) / 2 * 25.4 / 72;
                         if (!Finite(point) || !double.IsFinite(size) || size <= 0) break;
-                        bool centered = text.Alignment == 126;
-                        double shift = size * font.Ascent / font.UnitsPerEm - (centered ? text.Height * units / 2 : 0);
+                        string[] lines = text.Value.Split('\n');
+                        double pitch = text.LineHeight * units;
+                        double height = text.Height * units + (lines.Length - 1) * pitch;
+                        double shift = size * font.Ascent / font.UnitsPerEm - (text.Alignment switch
+                        {
+                            56 or 126 or 186 => height / 2,
+                            138 => height,
+                            _ => 0,
+                        });
+                        var alignment = text.Alignment switch
+                        {
+                            126 => PdfTextAlignment.Center,
+                            138 or 186 => PdfTextAlignment.Right,
+                            _ => PdfTextAlignment.Left,
+                        };
+                        double savedWidth = lines.Length == 1 ? text.Width * units : 0;
+                        double angle = Math.Atan2(u.Y, u.X) * 180 / Math.PI;
                         beginContent();
-                        page.DrawTextRotated(text.Value, point.X - v.X / units * shift, point.Y - v.Y / units * shift,
-                            size, Math.Atan2(u.Y, u.X) * 180 / Math.PI,
-                            centered ? PdfTextAlignment.Center : PdfTextAlignment.Left, 0, color);
-                        include(point.X, point.Y, Math.Max(size, page.MeasureText(text.Value, size)));
+                        foreach (string line in lines)
+                        {
+                            double offset = savedWidth > 0 ? alignment switch
+                            {
+                                PdfTextAlignment.Center => savedWidth / 2,
+                                PdfTextAlignment.Right => savedWidth,
+                                _ => 0,
+                            } : 0;
+                            double x = point.X - (v.X * shift + u.X * offset) / units;
+                            double y = point.Y - (v.Y * shift + u.Y * offset) / units;
+                            page.DrawTextRotated(line, x, y, size, angle,
+                                savedWidth > 0 ? PdfTextAlignment.Left : alignment, 0, color, namedFont);
+                            include(x, y, Math.Max(size, line.Sum(ch => font.AdvanceOf(font.GlyphOf(ch)))
+                                * size / font.UnitsPerEm));
+                            shift += pitch;
+                        }
                         break;
                     }
                 }

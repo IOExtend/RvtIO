@@ -93,16 +93,19 @@ public class PdfTrueTypeFontTests
     }
 
     [SkippableFact]
-    public void Document_WiresTheRegularAndBoldFontsThroughThePageResourcesAndTheCrossReference()
+    public void Document_WiresTheEmbeddedFontsThroughThePageResourcesAndTheCrossReference()
     {
         byte[] file = Font().File_;
         // A macOS style name with a space, on both fonts, so the names are escaped in every dictionary of each.
         var regular = new PdfTrueTypeFont(file, "Arial Regular");
         var bold = new PdfTrueTypeFont(file, "Arial Bold");
+        var narrow = new PdfTrueTypeFont(file, "Arial Narrow");
         var document = new PdfDocument { Font = regular, BoldFont = bold };
         var page = document.AddPage(PdfPageSize.A4);
         page.DrawText("A", 10, 10);
         page.DrawStyledText("B", 30, 30, 5, PdfTextAlignment.Center, 0, true, new PdfColor(.9, .9, .9));
+        page.DrawTextRotated("C", 30, 30, 5, 30, PdfTextAlignment.Left, 0, null, narrow);
+        page.DrawTextRotated("D", 30, 20, 5, 30, PdfTextAlignment.Left, 0, null, narrow);
 
         // The table is checked object by object: every offset must point at the object it names.
         var objects = PdfObjects.Write(document);
@@ -111,9 +114,13 @@ public class PdfTrueTypeFontTests
         int helvetica = objects.Reference(pageObject, "/F1 ");
         int regularId = objects.Reference(pageObject, "/F2 ");
         int boldId = objects.Reference(pageObject, "/F3 ");
-        Assert.Equal(3, new[] { helvetica, regularId, boldId }.Distinct().Count());
+        int narrowId = objects.Reference(pageObject, "/F4 ");
+        Assert.Equal(4, new[] { helvetica, regularId, boldId, narrowId }.Distinct().Count());
+        Assert.Single(document.AdditionalFonts);
+        Assert.Contains("BT /F4 ", page.Content);
         Assert.StartsWith("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica", objects[helvetica]);
-        foreach (var (id, name, characters) in new[] { (regularId, "Arial#20Regular", "A"), (boldId, "Arial#20Bold", "B") })
+        foreach (var (id, font, name, characters) in new[]
+            { (regularId, regular, "Arial#20Regular", "A"), (boldId, bold, "Arial#20Bold", "B"), (narrowId, narrow, "Arial#20Narrow", "CD") })
         {
             // Type0 font, its CID font, the descriptor, the font file and the character map each in an object of its own.
             string type0 = objects[id];
@@ -125,7 +132,8 @@ public class PdfTrueTypeFontTests
             string fontFile = objects[objects.Reference(descriptor, "/FontFile2 ")];
             Assert.StartsWith($"<< /Length {file.Length} /Length1 {file.Length} >>\nstream\n", fontFile);
             string toUnicode = objects[objects.Reference(type0, "/ToUnicode ")];
-            Assert.Contains($"<{(id == regularId ? regular : bold).GlyphOf(characters[0]):X4}> <00{(int)characters[0]:X2}>", toUnicode);
+            foreach (char character in characters)
+                Assert.Contains($"<{font.GlyphOf(character):X4}> <{(int)character:X4}>", toUnicode);
         }
     }
 
