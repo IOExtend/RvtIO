@@ -38,12 +38,12 @@ public static partial class PlanPrinter
         return LevelOf(element) == levelId;
     }
 
-    internal sealed record FramingProfile(List<(double X, double Y)> Ring, int PenNumber, PdfColor Color);
+    internal sealed record FramingProfile(List<(double X, double Y)> Ring, int PenNumber, PdfColor Color,
+        PdfColor? Fill, double Height);
 
-    private static FramingProfile? ProjectFramingTop(RvtDocument document, GeometryData geometry)
+    private static FramingProfile? ProjectFramingTop(RvtDocument document, GeometryData geometry, bool drawSurfacePattern)
     {
-        if (geometry is { UnresolvedSymbol: true } or { PlacedSymbolBox: true } or { PlacedSymbolClipped: true }
-            || document.RawData.GraphicsStylePens is not { } pens)
+        if (geometry is { UnresolvedSymbol: true } or { PlacedSymbolBox: true } or { PlacedSymbolClipped: true })
             return null;
 
         FramingProfile? profile = null;
@@ -51,18 +51,92 @@ public static partial class PlanPrinter
         {
             if (face is not { ExcludedFromTopPlan: false, PlaneSurface: true, Normal: [_, _, > 0.999999],
                     OuterVertices: { Count: >= 3 } outer, InnerLoops: not { Count: > 0 }, InnerVertices: not { Count: > 0 } }
-                || !pens.TryGetValue(face.GeometryStyle, out var style)
-                || style is not { OwnerId: -1, GStyleType: 1, PenNumber: > 0, LinePatternId: -3000010 }
-                || outer.Any(point => point.Length < 3 || Math.Abs(point[2] - outer[0][2]) > 1e-8)
-                || !HorizontalMaskCoversBody(outer, geometry))
+                || outer[0].Length < 3
+                || outer.Any(point => point.Length < 3 || Math.Abs(point[2] - outer[0][2]) > 1e-8))
                 continue;
+
+            var fill = drawSurfacePattern
+                ? FillHatch.SolidMaterialPattern(document, face.RenderStyleId ?? face.NestedRenderStyleId, cut: false) : null;
+            var style = document.RawData.GraphicsStylePens?.GetValueOrDefault(face.GeometryStyle);
+            int pen, rgb;
+            if (style is { OwnerId: -1, GStyleType: 1, PenNumber: > 0, LinePatternId: -3000010 } saved)
+                (pen, rgb) = (saved.PenNumber, saved.Color);
+            else if (face.GeometryStyle <= 0 && fill.HasValue)
+                PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_StructuralFraming, false, out pen, out rgb);
+            else continue;
+
+            if (!HorizontalMaskCoversBody(outer, geometry)) continue;
             if (profile != null) return null;
             var ring = outer.Select(InPlan).ToList();
             if (SignedArea(ring) < 0) ring.Reverse();
-            profile = new(ring, style.PenNumber, new((style.Color & 255) / 255d,
-                ((style.Color >> 8) & 255) / 255d, ((style.Color >> 16) & 255) / 255d));
+            profile = new(ring, pen, new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d),
+                fill, outer[0][2]);
         }
         return profile;
+    }
+
+    internal sealed record FramingFloorCover(double Height, List<List<(double X, double Y)>> Rings);
+
+    private static List<FramingFloorCover> CollectFramingFloorCovers(RvtDocument document, Func<Element, bool> isHidden,
+        double bottom, double cut)
+    {
+        var covers = new List<FramingFloorCover>();
+        foreach (var floor in document.Elements)
+        {
+            if (floor.CategoryId != (int)BuiltInCategory.OST_Floors || isHidden(floor)
+                || floor.Geometry is not { } geometry) continue;
+            foreach (var face in geometry.Faces)
+            {
+                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, > 0.999999],
+                        OuterVertices: { Count: >= 3 } outer }
+                    || !UsableWallRing(outer)
+                    || (face.InnerLoops?.Count ?? 0) > (face.InnerVertices?.Count ?? 0)
+                    || document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                        ?.SerializedMaterialTransparency is > 0)
+                    continue;
+
+                double height = outer[0][2];
+                if (height < bottom || height > cut || outer.Any(point => Math.Abs(point[2] - height) > 1e-8)
+                    || face.InnerVertices?.Any(hole => !UsableWallRing(hole)
+                        || hole.Any(point => Math.Abs(point[2] - height) > 1e-8)) == true)
+                    continue;
+
+                var rings = new List<List<(double X, double Y)>> { outer.Select(InPlan).ToList() };
+                rings.AddRange((face.InnerVertices ?? []).Select(hole => hole.Select(InPlan).ToList()));
+                covers.Add(new(height, rings));
+            }
+        }
+        return covers;
+    }
+
+    private static void DrawFramingFills(PdfPage page, List<FramingProfile> profiles, List<FramingFloorCover> covers,
+        Func<double, double> toX, Func<double, double> toY,
+        (double X0, double Y0, double X1, double Y1)? clip)
+    {
+        foreach (var profile in profiles.Where(profile => profile.Fill.HasValue).OrderBy(profile => profile.Height))
+        {
+            var ring = clip is { } bounds
+                ? ElevationPrinter.ClipToWindow(profile.Ring, bounds.X0, bounds.X1, bounds.Y0, bounds.Y1) : profile.Ring;
+            if (ring.Count < 3) continue;
+
+            var paper = OnPaper(ring);
+            double left = ring.Min(point => point.X), right = ring.Max(point => point.X);
+            double bottom = ring.Min(point => point.Y), top = ring.Max(point => point.Y);
+            var blockers = covers.Where(cover => cover.Height > profile.Height + 1e-8
+                && cover.Rings[0].Min(point => point.X) < right && cover.Rings[0].Max(point => point.X) > left
+                && cover.Rings[0].Min(point => point.Y) < top && cover.Rings[0].Max(point => point.Y) > bottom).ToList();
+            if (blockers.Count > 0)
+            {
+                page.BeginPolygonClip([paper]);
+                foreach (var blocker in blockers)
+                    page.IntersectPolygonClip([paper, .. blocker.Rings.Select(OnPaper)]);
+            }
+            page.DrawPolyline(paper, 0, true, profile.Fill);
+            if (blockers.Count > 0) page.EndClip();
+        }
+
+        (double X, double Y)[] OnPaper(List<(double X, double Y)> ring) =>
+            ring.Select(point => (toX(point.X), toY(point.Y))).ToArray();
     }
 
     private static bool FixtureProjectionCoversBody(PlanFixtureProjection projection, GeometryData geometry)

@@ -464,6 +464,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Fine sections draw the saved layers and cut patterns of tapered roofs with a flat deck, including breaks at openings.
 - Opaque Fine sections respect decoded ceiling openings and use projection pens for the visible edges behind them.
 - Opaque Fine plans print fully projected framing from a covering top face and its saved solid projection style.
+- Projected framing uses the flange material’s solid surface fill when the view shows surface patterns. The projection pen strokes the outline.
 - Cropped opaque overview sections trim projected wall edges inside overlapping coplanar faces of the same wall type and material.
 - Patterned elevations and overview sections draw the open edges of placed planting meshes with their category pen, clipping them behind nearer geometry and the ground cut.
 - Fine sections omit internal handrail seams shared by coplanar faces, including repeated faces from embedded rail components.

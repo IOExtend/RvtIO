@@ -1161,7 +1161,7 @@ public static partial class ElevationPrinter
                 faces.Add((points, depth, outline));
                 PdfColor? solidInk = structuralPatterns && sectionSurfacePatterns && face.PlaneSurface
                     && Project(face.Normal, D, 1) < 0 && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)
-                    ? SolidMaterialPattern(document, face.RenderStyleId ?? face.NestedRenderStyleId, cut: false) : null;
+                    ? FillHatch.SolidMaterialPattern(document, face.RenderStyleId ?? face.NestedRenderStyleId, cut: false) : null;
                 if (solidInk is { } ink)
                     solidSurfaces.Add(points, ink);
                 bool projectedSlabSide = shadeStructuralSlab && face.PlaneSurface && facing > 0.5
@@ -1483,7 +1483,7 @@ public static partial class ElevationPrinter
             }
             if (structuralPatterns && rawChords.Count > firstChord
                 && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int cutMaterial
-                && SolidMaterialPattern(document, cutMaterial, cut: true) is { } cutInk
+                && FillHatch.SolidMaterialPattern(document, cutMaterial, cut: true) is { } cutInk
                 && geometry.Faces.All(face => (face.RenderStyleId ?? face.NestedRenderStyleId) == cutMaterial
                     && !face.CurvedSurface && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)))
             {
@@ -3882,19 +3882,6 @@ public static partial class ElevationPrinter
                 outward.UnionWith(faces);
         }
         return outward.Count > 0 ? outward : null;
-    }
-
-    private static PdfColor? SolidMaterialPattern(RvtDocument document, int? materialId, bool cut)
-    {
-        if (materialId is not (> 0 and int id)
-            || document.RawData.MaterialPatterns?.TryGetValue(id, out var pattern) != true) return null;
-        int patternId = cut ? pattern.CutPatternId : pattern.SurfacePatternId;
-        if (patternId <= 0 || document.RawData.FillPatterns?.TryGetValue(patternId, out var fill) != true
-            || fill.Grids.Count != 0) return null;
-
-        int? rgb = cut ? document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id, -1) : pattern.SurfacePatternColor;
-        return rgb is >= 0 and <= 0xffffff and int color
-            ? new PdfColor((color & 255) / 255d, ((color >> 8) & 255) / 255d, (color >> 16) / 255d) : null;
     }
 
     internal static IEnumerable<List<(double X, double Y)>> ClosedSectionRings(IReadOnlyList<GeoFace> faces,

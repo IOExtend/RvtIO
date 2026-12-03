@@ -99,6 +99,7 @@ public static partial class PlanPrinter
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
         internal List<FramingProfile>? FramingProfiles { get; init; }
+        internal List<FramingFloorCover>? FramingFloorCovers { get; init; }
     }
 
     /// <summary>The same plan seen in a rotated view: every point is projected on the view's own axes, so a site
@@ -210,6 +211,8 @@ public static partial class PlanPrinter
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
             FramingProfiles = framingProfiles,
+            FramingFloorCovers = content.FramingFloorCovers?.Select(cover =>
+                cover with { Rings = cover.Rings.Select(MapPolygon).ToList() }).ToList(),
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
             Foundations = foundations,
@@ -876,6 +879,8 @@ public static partial class PlanPrinter
         List<(double X1, double Y1, double X2, double Y2, bool Cut)>? genericModelLines = null;
         List<(double X, double Y, double Radius)>? detailCircles = null;
         bool opaqueFurniture = viewId is int fixtureView && document.RawData.OpaquePlanViews?.Contains(fixtureView) == true;
+        bool framingSurfacePatterns = viewId is int patternView
+            && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(patternView) == true;
         var planViewElement = viewId is int detailView ? document.GetElement(detailView) : null;
         int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
         bool electricalPlan = IsElectrical(planViewElement);
@@ -987,7 +992,7 @@ public static partial class PlanPrinter
                 if (framingMember && opaqueFurniture && planDetail == 3 && planRange is { } framingRange
                     && element.BoundingBox is { Length: 6 } framingBounds
                     && framingBounds[2] >= framingRange.Bottom && framingBounds[5] <= framingRange.Cut
-                    && ProjectFramingTop(document, geometry) is { } framing)
+                    && ProjectFramingTop(document, geometry, framingSurfacePatterns) is { } framing)
                 {
                     (framingProfiles ??= []).Add(framing);
                     foreach (var point in framing.Ring) Grow(point.X, point.Y);
@@ -1134,6 +1139,8 @@ public static partial class PlanPrinter
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
+            FramingFloorCovers = framingProfiles?.Any(profile => profile.Fill.HasValue) == true && planRange is { } coverRange
+                ? CollectFramingFloorCovers(document, IsHidden, coverRange.Bottom, coverRange.Cut) : null,
             DetailCircles = detailCircles,
             ProjectedWallTops = viewId is int wallView && planRange is { } wallRange
                 && document.RawData.UnshadedHiddenLineViews?.Contains(wallView) == true
@@ -1440,6 +1447,9 @@ public static partial class PlanPrinter
             if (clipRect != null) page.EndClip();
         }
 
+        if (page != null && content.FramingProfiles is { Count: > 0 } framingProfiles)
+            DrawFramingFills(page, framingProfiles, content.FramingFloorCovers ?? [], ToX, ToY, clipRect);
+
         var wallById = new Dictionary<int, (int Id, double X1, double Y1, double X2, double Y2, double Width)>();
         foreach (var wall in content.Walls) wallById[wall.Id] = wall;
         bool hiddenLine = planViewId is int viewId && document?.RawData.UnshadedHiddenLineViews?.Contains(viewId) == true;
@@ -1603,7 +1613,7 @@ public static partial class PlanPrinter
             if (document?.RawData.PenWidthTable is { } table
                 && PenWidths.TryPenWidth(table, framing.PenNumber, scaleDenominator, out double savedWidth))
                 pen = savedWidth;
-            DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, framing.Color, clipRect);
+            DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, null, clipRect, ink: framing.Color);
         }
         if (content.GenericModelLines is { Count: > 0 } genericModelLines)
         {

@@ -1884,6 +1884,10 @@ residual is not missing geometry in most places:
   the polygon covers the visible body and names a solid projection style. It uses that style’s color
   and pen width at the view scale. This restores the Joist Girder pen on the narrow wing of S101 and
   avoids the small segments from rasterizing the outline on a model-space grid.
+  With surface patterns enabled, a supported flange also uses the material’s solid surface foreground
+  color inside its saved polygon. The model pen controls the outline, and framing without a solid
+  surface pattern keeps its white backing.
+  Higher opaque floor faces cover the underlying material fill and preserve any decoded openings.
 
 - On S202 and S203 the saved 3D views have inactive crop and section boxes. They isolate a wall and the central
   pile group using view visibility. Projecting the saved cameras and rendering the visible geometry places

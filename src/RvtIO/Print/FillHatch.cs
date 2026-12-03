@@ -9,6 +9,19 @@ internal static class FillHatch
 {
     private const double FeetToMillimetres = 304.8;
 
+    internal static PdfColor? SolidMaterialPattern(RvtDocument document, int? materialId, bool cut)
+    {
+        if (materialId is not (> 0 and int id)
+            || document.RawData.MaterialPatterns?.TryGetValue(id, out var pattern) != true) return null;
+        int patternId = cut ? pattern.CutPatternId : pattern.SurfacePatternId;
+        if (patternId <= 0 || document.RawData.FillPatterns?.TryGetValue(patternId, out var fill) != true
+            || fill.Grids.Count != 0) return null;
+
+        int? rgb = cut ? document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id, -1) : pattern.SurfacePatternColor;
+        return rgb is >= 0 and <= 0xffffff and int color
+            ? new PdfColor((color & 255) / 255d, ((color >> 8) & 255) / 255d, (color >> 16) / 255d) : null;
+    }
+
     internal sealed record ModelGrid(double X, double Y, double Angle, double Spacing,
         double Shift = 0, double[]? Segments = null);
 

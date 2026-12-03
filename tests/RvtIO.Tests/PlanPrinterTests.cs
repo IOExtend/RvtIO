@@ -284,10 +284,18 @@ public class PlanPrinterTests
     [InlineData(true, true, 3, 4, false)]
     [InlineData(true, false, 2, 4, false)]
     [InlineData(true, false, 3, 1.5, false)]
-    public void DrawContent_FineFramingProjectsTheCoveringTopFaceWithItsSavedPen(
-        bool styleKnown, bool overhang, int detail, double cut, bool expected)
+    [InlineData(true, false, 3, 4, true, "solid", true)]
+    [InlineData(false, false, 3, 4, true, "solid", true)]
+    [InlineData(false, false, 3, 4, false, "solid", false)]
+    [InlineData(false, false, 3, 4, false, "lines", true)]
+    [InlineData(false, true, 3, 4, false, "solid", true)]
+    [InlineData(false, false, 3, 4, true, "solid", true, 3d)]
+    [InlineData(false, false, 3, 4, true, "solid", true, 1d)]
+    public void DrawContent_FineFramingProjectsTheCoveringTopFaceWithItsSavedGraphics(
+        bool styleKnown, bool overhang, int detail, double cut, bool expected, string? pattern = null,
+        bool showPattern = false, double? floorHeight = null)
     {
-        const int level = 10, view = 30, style = 70;
+        const int level = 10, view = 30, style = 70, material = 80, fill = 90;
         var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
         Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
         double x0 = overhang ? -1 : 0;
@@ -301,7 +309,8 @@ public class PlanPrinterTests
                 [
                     new()
                     {
-                        PlaneSurface = true, Normal = [0, 0, 1], GeometryStyle = style,
+                        PlaneSurface = true, Normal = [0, 0, 1], GeometryStyle = styleKnown ? style : -1,
+                        NestedRenderStyleId = material,
                         OuterVertices = [[0, 0, 2], [8, 0, 2], [8, 1, 2], [0, 1, 2]],
                     },
                     new()
@@ -312,15 +321,38 @@ public class PlanPrinterTests
                 ],
             },
         };
+        var elements = new List<Element> { Level(level, "Upper", 0), plan, beam };
+        if (floorHeight is double z)
+            elements.Add(new Element
+            {
+                Id = 41, CategoryId = (int)BuiltInCategory.OST_Floors, NativeRootClassName = "Floor",
+                Geometry = new GeometryData
+                {
+                    Faces =
+                    [
+                        new()
+                        {
+                            Normal = [0, 0, 1], PlaneSurface = true,
+                            OuterVertices = [[0, -1, z], [4, -1, z], [4, 2, z], [0, 2, z]],
+                            InnerVertices = [[[1, 0.2, z], [1, 0.8, z], [2, 0.8, z], [2, 0.2, z]]],
+                        },
+                    ],
+                },
+            });
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = { Level(level, "Upper", 0), plan, beam },
+            Elements = elements,
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([cut, 8, 0], [level, level, level]) },
             OpaquePlanViews = new HashSet<int> { view },
-            GraphicsStylePens = styleKnown ? new Dictionary<int, (int, int, int, int, int, int)>
+            OpaqueViewsWithSurfacePatterns = showPattern ? new HashSet<int> { view } : null,
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (-1, fill, 0x404080) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [fill] = ("Saved", pattern == "solid" ? [] : [new(0, 0, 0, 0, 0.01, [], 0)]) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
             {
-                [style] = (71, -1, 1, 2, 0, -3000010),
-            } : null,
+                [style] = (71, -1, 1, 2, 0x008000, -3000010),
+                [72] = ((int)BuiltInCategory.OST_StructuralFraming, -1, 1, 1, 0, -3000010),
+            },
             PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.25 / 304.8] }, []),
         });
 
@@ -333,7 +365,9 @@ public class PlanPrinterTests
         }
 
         var profile = Assert.Single(content.FramingProfiles!);
-        Assert.Equal(2, profile.PenNumber);
+        Assert.Equal(styleKnown ? 2 : 1, profile.PenNumber);
+        Assert.Equal(pattern == "solid" && showPattern ? new PdfColor(128 / 255d, 64 / 255d, 64 / 255d) : null,
+            profile.Fill);
         Assert.Equal(4, profile.Ring.Count);
         Assert.Equal(8 * 304.8, profile.Ring.Max(point => point.X), 6);
         Assert.Equal(Assert.Single(content.FurnitureFillRings!), profile.Ring);
@@ -342,7 +376,14 @@ public class PlanPrinterTests
         var page = new PdfDocument().AddPage(PdfPageSize.A3);
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
             clipRect: (-1000, -1000, 10000, 10000), planViewId: view);
-        Assert.Contains("0.7087 w", page.Content);
+        Assert.Contains(styleKnown ? "0.7087 w" : "0.2835 w", page.Content);
+        if (profile.Fill.HasValue) Assert.Contains("0.502 0.251 0.251 rg", page.Content);
+        Assert.Equal(floorHeight > 2, page.Content.Contains("W* n", StringComparison.Ordinal));
+        if (styleKnown)
+        {
+            Assert.Contains("0 0.502 0 RG", page.Content);
+            Assert.DoesNotContain("0 0.502 0 rg", page.Content);
+        }
     }
 
     [Theory]
