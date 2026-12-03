@@ -2447,6 +2447,49 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 8, true)]
+    [InlineData(false, 8, true)]
+    [InlineData(true, 7, true)]
+    [InlineData(true, 8, false)]
+    public void Collect_ClipsSharedProjectionSpanOfJoinedCalloutWalls(bool joined, double partnerDepth, bool callout)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 7, true);
+        if (callout) view.SectionViewerId = 905;
+        var wall = QuadWall(901, [[8, -2, 0], [8, 0, 0], [8, 0, 6], [8, -2, 6]], [1, 0, 0]);
+        var partner = QuadWall(902, [[partnerDepth, 0, 2], [partnerDepth, 2, 2],
+            [partnerDepth, 2, 4], [partnerDepth, 0, 4]], [1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        partner.Geometry!.Faces[0].PlaneSurface = true;
+        if (joined) partner.SerializedWallEndJoins = [new TfBlockDeserializer.WallEndJoin(0, wall.Id, 3, 0)];
+
+        var document = Document(view, wall, partner);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [905] = (899, 0.02, null),
+        };
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view));
+        var spans = content.Edges.Where(edge => edge.CategoryId == wall.CategoryId && !edge.IsCut
+            && edge.X1 == 0 && edge.X2 == 0).ToArray();
+        if (joined && partnerDepth == 8 && callout)
+        {
+            var heights = spans.OrderBy(edge => Math.Min(edge.Y1, edge.Y2))
+                .Select(edge => (Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres,
+                    Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres));
+            Assert.Equal([(0d, 2d), (4d, 6d)], heights);
+        }
+        else
+        {
+            Assert.Contains(spans, edge => Math.Min(edge.Y1, edge.Y2) == 0
+                && Math.Max(edge.Y1, edge.Y2) == 6 * FeetToMillimetres);
+        }
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Walls, 9, true, true)]
     [InlineData(BuiltInCategory.OST_StairsRailing, 9, true, true)]
     [InlineData(BuiltInCategory.OST_StairsRailing, 7, true, false)]

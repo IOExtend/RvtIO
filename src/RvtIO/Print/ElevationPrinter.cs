@@ -455,6 +455,8 @@ public static partial class ElevationPrinter
         Dictionary<int, List<List<(double X, double Y)>>>? jointRings = paintDetailCuts || joinSectionCores
             ? [] : null;
         List<List<(double X, double Y)>>? detailWallCuts = paintDetailCuts ? [] : null;
+        Dictionary<int, ProjectionFace>? calloutWallFaces = opaqueFineSection && detailCallout && viewDetail == 3
+            ? [] : null;
         var sectionWallFaces = new Dictionary<int, (int TypeId, int MaterialId, double Depth)>();
         var detailWallOccluders = paintDetailCuts ? new List<(List<(double X, double Y)> Points, double Depth)>() : null;
         bool roundElevationShafts = !cut && drawTerrainCut && showSurfacePatterns;
@@ -1567,6 +1569,11 @@ public static partial class ElevationPrinter
                     };
                     if (inkFace)
                     {
+                        if (calloutWallFaces != null && categoryId == (int)BuiltInCategory.OST_Walls
+                            && face.PlaneSurface && !faceOccluders[^1].Transparent
+                            && Math.Abs(Project(face.Normal, D, 1) + 1) < 1e-9
+                            && corners.All(point => Math.Abs(Project(point, D, 1) - minDepth) < 1e-6))
+                            calloutWallFaces.Add(projectedFace.FaceIndex, projectedFace);
                         edgeFaces.Add(projectedFace);
                         if (furnitureOpenings != null)
                             foreach (var (ring, opening, openingEdges) in furnitureOpenings)
@@ -1804,6 +1811,9 @@ public static partial class ElevationPrinter
         var deduped = DedupeEdges(edgeFaces, D, cut ? planeOrigin : null, keepComponentDepths: drawTerrainCut,
             fineSection: fineSection, keepStairDepths: keepStairDepths, railSeams: railSeams,
             keepDoorDepths: keepDoorDepths, keepDetailProfileDepths: paintDetailCuts);
+        if (calloutWallFaces is { Count: > 1 })
+            deduped = TrimJoinedWallProjectionSeams(document, deduped, calloutWallFaces,
+                index => faceOccluders[index].ElementId).ToList();
         foreach (var shaftIndex in roundShaftFaces)
         {
             var shaft = faces[shaftIndex];
@@ -3417,6 +3427,56 @@ public static partial class ElevationPrinter
             && Math.Abs(edge.X1 - edge.X2) < 1e-6 && Math.Abs(depth - edge.MidDepth) < 1e-6)
             return depth;
         return null;
+    }
+
+    private static IEnumerable<CollectedEdge> TrimJoinedWallProjectionSeams(RvtDocument document,
+        List<CollectedEdge> edges, Dictionary<int, ProjectionFace> wallFaces, Func<int, int> faceOwner)
+    {
+        var walls = wallFaces.Values.ToLookup(face => faceOwner(face.FaceIndex));
+        var pairs = new List<(int Wall, int Partner)>();
+        foreach (var wall in walls)
+        {
+            foreach (var join in document.GetElement(wall.Key)?.SerializedWallEndJoins ?? [])
+            {
+                if (join.JoinType != 0 || join.ElementId == wall.Key || !walls.Contains(join.ElementId)) continue;
+                // One driver can name the butt join for both walls.
+                pairs.Add((wall.Key, join.ElementId));
+                pairs.Add((join.ElementId, wall.Key));
+            }
+        }
+        var partners = pairs.Distinct().ToLookup(pair => pair.Wall, pair => pair.Partner);
+
+        const double tolerance = 1e-5;
+        foreach (var edge in edges)
+        {
+            if (edge.IsCut || !wallFaces.TryGetValue(edge.FaceA, out var source)
+                || !partners.Contains(faceOwner(edge.FaceA)))
+            {
+                yield return edge;
+                continue;
+            }
+
+            var a = (edge.X1, edge.Y1);
+            var b = (edge.X2, edge.Y2);
+            int side = ProjectedSide(a, b, source.Points);
+            var covers = new List<CollectedEdge>();
+            foreach (var face in partners[faceOwner(edge.FaceA)].SelectMany(id => walls[id]))
+            {
+                if (Math.Abs(face.Depth - source.Depth) > tolerance
+                    || side * ProjectedSide(a, b, face.Points) != -1) continue;
+                for (int i = 0; i < face.Points.Count; i++)
+                {
+                    int next = (i + 1) % face.Points.Count;
+                    if (face.IncomingEdges?[next] == false) continue;
+                    var from = face.Points[i];
+                    var to = face.Points[next];
+                    covers.Add(edge with { X1 = from.X, Y1 = from.Y, X2 = to.X, Y2 = to.Y });
+                }
+            }
+
+            foreach (var span in UncoveredCollinearSpans(edge, covers, tolerance))
+                yield return span;
+        }
     }
 
     private static int ProjectedSide((double X, double Y) start, (double X, double Y) end,
