@@ -143,7 +143,8 @@ public partial class RvtFileReader
             var (wideInfo, wideState) = ParseModel(root, chunks, framedStreams, partitionStreams.Sum(s => s.Count),
                 r22View: false, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
                 projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-                staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly);
+                staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly,
+                keepSurfaces: familyOwnerId != null);
             wideInfo.IsStandaloneFamily = isStandaloneFamily;
             wideInfo.FamilyOwnerId = familyOwnerId;
             WideModel = wideInfo;
@@ -173,7 +174,8 @@ public partial class RvtFileReader
         var (rvtInfo, state) = ParseModel(root, chunks, readFrames, partitionChunkCount,
             r22View, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
             projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-            staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly, progress);
+            staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly,
+            keepSurfaces: familyOwnerId != null, progress);
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
         rvtInfo.FamilyOwnerId = familyOwnerId;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
@@ -247,6 +249,7 @@ public partial class RvtFileReader
         Action<string> LogPhase,
         ElementIdMap? ids,
         bool projectElementsOnly,
+        bool keepSurfaces,
         IProgress<RvtReadProgress>? progress = null)
     {
         if (ids != null && !r22View)
@@ -261,6 +264,7 @@ public partial class RvtFileReader
             PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
             ShareEqualVertices = _options.ShareEqualVertices,
             FineCircularEdges = _options.FineCircularEdges,
+            KeepSurfaces = keepSurfaces,
             KeepBlockSources = _options.UndrawnFacesOnDemand,
             // Without the measures at the other detail levels nothing but the placements reads a block again.
             UndrawnFaces = _options.UndrawnFacesOnDemand ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
@@ -3247,7 +3251,7 @@ public partial class RvtFileReader
             {
                 var job = jobs[index];
                 var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
-                    fineCircularEdges: state.FineCircularEdges);
+                    fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
                 if (geometry == null)
                 {
                     failed[index] = true;
@@ -3276,7 +3280,7 @@ public partial class RvtFileReader
         {
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
             var geometry = GRepParserV2.Parse(job.Segment, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
-                    fineCircularEdges: state.FineCircularEdges);
+                    fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;

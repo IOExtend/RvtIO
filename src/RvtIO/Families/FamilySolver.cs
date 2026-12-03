@@ -102,6 +102,12 @@ internal static class FamilySolver
             if (revolution.Normal != 1) yield return vertex.Y;
             if (revolution.Normal != 2) yield return vertex.Z;
         }
+        foreach (var arc in (revolution.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+        {
+            yield return arc.CenterU;
+            yield return arc.CenterV;
+            yield return arc.Radius;
+        }
         yield return revolution.PlanePosition;
         yield return revolution.AxisPosition;
     }

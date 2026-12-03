@@ -244,6 +244,24 @@ namespace RvtIO.Model
             public IReadOnlyList<double[]>? FirstSourceLoop;
             public IReadOnlyList<List<double[]>>? SourceLoops;
             public List<int>? EdgeIndices;
+            public RvtIO.Internal.ExactSurface? Surface;
+
+            internal RareFields Copy() => (RareFields)MemberwiseClone();
+        }
+
+        /// <summary>The curved surface of the file a patch lies on; read only for the faces of a family document.</summary>
+        internal RvtIO.Internal.ExactSurface? Surface
+        {
+            get => _rare?.Surface;
+            set { if (value != null || _rare != null) Rare.Surface = value; }
+        }
+
+        /// <summary>A face with every value of this one: giving the copy a value leaves this face as it is.</summary>
+        internal GeoFace Copy()
+        {
+            var copy = (GeoFace)MemberwiseClone();
+            copy._rare = _rare?.Copy();
+            return copy;
         }
 
         // Placed polygon faces expose writable zero axes, which a mesh export rarely reads.

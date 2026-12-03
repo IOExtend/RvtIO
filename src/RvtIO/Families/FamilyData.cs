@@ -9,6 +9,9 @@ internal sealed class FamilyData
     /// instances and every other own element with geometry.</summary>
     internal required IReadOnlyList<FamilyElementFacts> Elements { get; init; }
 
+    /// <summary>Whether the records of the elements were read: when not, <see cref="Elements"/> may lack some of them.</summary>
+    internal bool ElementRecordsRead { get; init; }
+
     /// <summary>The types of the family; null when the type table was not read exactly.</summary>
     internal RvtFamilyTypes? Types { get; init; }
 
@@ -26,6 +29,10 @@ internal sealed class FamilyData
     /// <summary>Why <see cref="Nested"/> is null for a family with a shown instance.</summary>
     internal string? NestedError { get; init; }
 
+    /// <summary>The form that stands for the face a family placed on one is hosted by; no instance of the family holds it.
+    /// Null for another family, or when the record does not name it.</summary>
+    internal int? HostStandIn { get; init; }
+
     /// <summary>What computing a type needs, made at the first one that is computed.</summary>
     internal FamilyPreparation? Prepared { get; set; }
 }
@@ -39,14 +46,30 @@ internal sealed record NestedFamilyData(LoadedFamily Link, FamilyData Data, Fami
 internal sealed record NestedPlacementState(NestedShape Shape,
     IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> Stored);
 
+/// <summary>One placed instance of a loaded family that is not computed, as the file stores it: its faces at the saved type,
+/// the number that type gives it through each parameter it takes (null for none), and why the loaded family is not
+/// computed. <c>Cut</c> is false for faces as fine as they are (an imported drawing), which showing the family smooth leaves
+/// uncut.</summary>
+internal sealed record CarriedInstance(IReadOnlyList<GeoFace> Faces, IReadOnlyDictionary<long, double?> Inputs, RvtFamilyRefusal Why,
+    bool Cut = true)
+{
+    /// <summary>Whether a type gives the instance what the saved one does: its shape is then the stored one, moved to where
+    /// the instance stands.</summary>
+    public bool TakesTheSame(IReadOnlyDictionary<long, double> values) =>
+        Inputs.All(input => (values.TryGetValue(input.Key, out double given) ? given : (double?)null) == input.Value);
+}
+
 /// <summary>A model of a family whose saved state it reproduces, with the stored face each of its faces is and the elements
 /// of the saved type in document order; or why no type of the family is computed.</summary>
 internal sealed record FamilyPreparation(FamilyModel? Model,
     IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, IReadOnlyList<int> Elements,
     RvtFamilyRefusal? Refusal)
 {
-    /// <summary>The placed instances of loaded families, by element of the instance.</summary>
+    /// <summary>The placed instances of loaded families that are computed, by element of the instance.</summary>
     public IReadOnlyDictionary<int, NestedPlacementState>? Nested { get; init; }
+
+    /// <summary>The placed instances of loaded families that are taken as the file stores them, by element.</summary>
+    public IReadOnlyDictionary<int, CarriedInstance>? Carried { get; init; }
 }
 
 /// <summary>What the file records about one element, for the shape of the family at its saved type in a 3D view at the Fine
@@ -67,7 +90,8 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 /// <param name="PlacesOwnFormsOnly">All its geometry places other forms of the family, as a model group places its
 /// members.</param>
 /// <param name="Members">The forms a combination joins, by element key; null for an element that is no combination.</param>
+/// <param name="DrawsNothing">An instance without geometry of a loaded family that draws nothing in any type.</param>
 internal readonly record struct FamilyElementFacts(int ElementId, string ClassName, bool IsForm, bool HasGeometry,
     bool Cutting, bool? ShownInFine, bool? HiddenBySavedType, bool CombinationMember = false, bool MemberShownAlways = false,
     bool CutByOwnStep = false, bool DrawnInViewsOnly = false, bool PlacesOwnFormsOnly = false,
-    IReadOnlyList<int>? Members = null);
+    IReadOnlyList<int>? Members = null, bool DrawsNothing = false);

@@ -126,10 +126,14 @@ internal static class FamilySavedState
     private static bool SameLoop(List<double[]>? built, List<double[]>? stored)
     {
         if (built == null || stored == null || stored.Any(point => point.Length != 3)) return false;
+        // The same points are the same loop, also for a sliver that has all of them on one line.
+        if (InTurn(built, stored)) return true;
         var (a, b) = (Corners(built), Corners(stored));
-        return a.Count == b.Count && a.Count >= 3 && Enumerable.Range(0, a.Count)
-            .Any(shift => Enumerable.Range(0, a.Count).All(i => Close(a[i], b[(i + shift) % b.Count])));
+        return InTurn(a, b);
     }
+
+    private static bool InTurn(List<double[]> a, List<double[]> b) => a.Count == b.Count && a.Count >= 3 && Enumerable.Range(0, a.Count)
+        .Any(shift => Enumerable.Range(0, a.Count).All(i => Close(a[i], b[(i + shift) % b.Count])));
 
     private static List<double[]> Corners(List<double[]> loop)
     {

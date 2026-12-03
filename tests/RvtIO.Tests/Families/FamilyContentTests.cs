@@ -25,6 +25,10 @@ public sealed class FamilyContentTests
     [InlineData("ExtrusionElem", true, true, false, true, null, "Gap", "visibility")]
     [InlineData("FamilyInstance", true, false, false, true, false, "Gap", "missing-geometry")]
     [InlineData("SomethingElse", false, true, false, true, false, "Gap", "unknown-geometry")]
+    // An imported drawing is geometry of the family, shown or hidden as its settings say; the drawing it places is a type.
+    [InlineData("ImportInstance", false, true, false, true, false, "Shown", null)]
+    [InlineData("ImportInstance", false, true, false, true, true, "Hidden", null)]
+    [InlineData("MasterImportSymbol", false, true, false, null, null, "Excluded", null)]
     public void ContentIsClassified(string className, bool isForm, bool hasGeometry, bool cutting, bool? shownInFine,
         bool? hidden, string kind, string? gap)
     {
@@ -39,6 +43,30 @@ public sealed class FamilyContentTests
         var facts = new FamilyElementFacts(1, "FamilyInstance", true, false, false, true, false, DrawnInViewsOnly: true);
 
         Assert.Equal((FamilyContentKind.Excluded, (string?)null), FamilyContent.Classify(facts));
+    }
+
+    [Fact]
+    public void AnInstanceOfAFamilyThatDrawsNothingIsNoPartOfTheShape()
+    {
+        var facts = new FamilyElementFacts(1, "FamilyInstance", true, false, false, true, false, DrawsNothing: true);
+
+        Assert.Equal((FamilyContentKind.Excluded, (string?)null), FamilyContent.Classify(facts));
+    }
+
+    [Theory]
+    // class, form, void, shown in Fine, combination member, no type draws it
+    [InlineData("SweepElem", true, false, false, false, true)]
+    [InlineData("SweepElem", true, true, true, false, true)]
+    [InlineData("SweepElem", true, false, true, false, false)]
+    [InlineData("ExtrusionElem", true, false, null, false, false)]
+    // The combination it is a member of may draw what it is.
+    [InlineData("ExtrusionElem", true, false, false, true, false)]
+    [InlineData("CurveElem", false, false, false, false, false)]
+    public void FormsNoTypeDrawsAreTold(string className, bool isForm, bool cutting, bool? shownInFine, bool member, bool undrawn)
+    {
+        var facts = new FamilyElementFacts(1, className, isForm, true, cutting, shownInFine, false, member);
+
+        Assert.Equal(undrawn, FamilyContent.IsUndrawnForm(facts));
     }
 
     [Fact]

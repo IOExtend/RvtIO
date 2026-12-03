@@ -10,9 +10,10 @@ internal readonly record struct FamilyTerm(int Variable, int Coefficient);
 /// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
 /// holds only what the others leave free. An offset relation places an end of an extrusion from its sketch plane: its
 /// parameter may be zero or below, where a labelled dimension has to be above zero; so does an angle that its label holds.
+/// A segment the family is saved without a length of may have none in a type, but not less.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
-    int SourceElementId, bool IsWeak = false, bool IsOffset = false);
+    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MayBeEmpty = false);
 
 /// <summary>The variables of a profile vertex; the component along the axis of its extrusion is not used.</summary>
 internal readonly record struct FamilyVertex(int X, int Y, int Z);
@@ -23,7 +24,8 @@ internal readonly record struct FamilyFaceKey(FamilyFaceKind Kind, int Loop = -1
 
 /// <summary>
 /// The segment of a profile loop from its corner to the next one when it is an arc about the point (<c>CenterU</c>,
-/// <c>CenterV</c>) of the radius <c>Radius</c>, in the two axes that follow the axis of the extrusion. Its ends lie on the
+/// <c>CenterV</c>) of the radius <c>Radius</c>, in the two axes that follow the axis of the extrusion or the normal of the
+/// sketch plane of the revolution. Its ends lie on the
 /// axes through the centre: it starts in the direction <c>StartQuarter</c> (0, 1, 2, 3 for U, V, -U, -V) and turns
 /// <c>Quarters</c> (1 to 3) quarter turns the way <c>Way</c> says, 1 counter-clockwise seen from the end of the axis and -1
 /// clockwise. A face of its side, like the outline of an end, is made of <c>Facets</c> equal turns.
@@ -41,14 +43,15 @@ internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyLis
     IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
 
 /// <summary>
-/// A whole turn of closed loops of straight lines about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that lies in the
-/// plane of the sketch, whose normal runs along <c>Normal</c>. <c>AxisPosition</c> is the coordinate of the axis along the
-/// third axis and <c>PlanePosition</c> that of the plane along <c>Normal</c>, which is the coordinate along it of every
-/// corner. <c>Materials</c> is keyed by the line of a loop (<see cref="FamilyFaceKind.Side"/>, loop, curve).
+/// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
+/// lies in the plane of the sketch, whose normal runs along <c>Normal</c>. <c>AxisPosition</c> is the coordinate of the axis
+/// along the third axis and <c>PlanePosition</c> that of the plane along <c>Normal</c>, which is the coordinate along it of
+/// every corner. <c>Materials</c> is keyed by the curve of a loop (<see cref="FamilyFaceKind.Side"/>, loop, curve).
+/// <c>Arcs</c> is as that of an extrusion.
 /// </summary>
 internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Normal,
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
-    long? VisibilityParameterId);
+    long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
 
 /// <summary>
 /// A combination of forms: the shape of the family is that of the extrusions and revolutions <c>Members</c> names, which are

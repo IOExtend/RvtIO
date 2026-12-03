@@ -26,6 +26,10 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Set with <see cref="RvtReaderOptions.FineCircularEdges"/>: the circular edges of the faces keep the points the file stores.</summary>
     internal bool FineCircularEdges { get; init; }
 
+    /// <summary>Set for a family file: the patches of its curved faces keep their surfaces, to be shown round
+    /// (<see cref="Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>).</summary>
+    internal bool KeepSurfaces { get; init; }
+
     /// <summary>Set with <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>: a decoded block remembers where its bytes lie until
     /// <see cref="UndrawnFaces"/> is chosen.</summary>
     internal bool KeepBlockSources { get; init; }

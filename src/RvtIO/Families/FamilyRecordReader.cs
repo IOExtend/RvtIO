@@ -30,10 +30,11 @@ internal static class FamilyRecordReader
                 elements.TryAdd(element.Id, element);
 
         var records = new Dictionary<int, ElementRecord?>();
-        bool recordsRead = true;
-        try { ReadRecords(root, elements, ids, currentCopies, records, block); }
+        bool recordsRead = false, formsListed = false;
+        int? standIn = null;
+        try { (recordsRead, formsListed, standIn) = ReadRecords(root, elements, ids, ownerId, currentCopies, records, block); }
         // What was read before the failure stands; every other element is reported as unrecognised below.
-        catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { recordsRead = false; }
+        catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { }
 
         var own = records.Where(pair => pair.Value is { Exact: true } record && record.FamilyId == ownerId)
             .ToDictionary(pair => pair.Key, pair => pair.Value!);
@@ -59,7 +60,7 @@ internal static class FamilyRecordReader
                 if (record.IsCombination && record.Members.Any(id => Key(ids, id) is null)) shown = null;
                 facts.Add(new(element.Id, record.ClassName, record.IsForm, hasGeometry, record.Cutting, shown, hidden,
                     combined, combined && record.MemberShownAlways, record.CutByOwnStep,
-                    FamilyRules.IsDrawnInViewsOnly(record.ClassName, element.Category),
+                    FamilyRules.IsDrawnInViewsOnly(record.ClassName, element.Category, element.OwnerViewId),
                     FamilyRules.PlacesOnlyForms(element.Id, Body(element),
                         id => own.TryGetValue(id, out var placed) && placed.IsForm),
                     record.IsCombination ? membersOf[element.Id].ToArray() : null));
@@ -74,17 +75,57 @@ internal static class FamilyRecordReader
             bool form = other?.IsForm ?? FamilyRules.FormClasses.Any(name => TfClassNames.IsSubclassOf(className, name));
             if (hasGeometry || form && (other != null || element.SerializedFamilyId == ownerId))
                 facts.Add(new(element.Id, className, form, hasGeometry, false, null, null,
-                    DrawnInViewsOnly: FamilyRules.IsDrawnInViewsOnly(className, element.Category)));
+                    DrawnInViewsOnly: FamilyRules.IsDrawnInViewsOnly(className, element.Category, element.OwnerViewId)));
         }
         var (types, typesError) = ReadTypes(root, ownerId, ids, currentCopies, block);
         var relations = types is { Types.Count: > 0 }
             ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
+        bool elementsRead = recordsRead && formsListed;
+        if (block == 0 && relations?.Instances != null)
+        {
+            var host = new FamilyData { Elements = facts, ElementRecordsRead = elementsRead, Types = types, Records = relations };
+            var empty = EmptyInstances(Documents(root, info, ids, currentCopies, host, ownerId, block, []));
+            if (empty.Count > 0)
+            {
+                facts = facts.Select(fact => empty.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
+                relations = relations with
+                {
+                    Instances = relations.Instances.Select(instance => empty.Contains(instance.Id)
+                        ? instance with { Shown = false } : instance).ToList(),
+                };
+            }
+        }
         var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
             ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
         return new FamilyData
         {
-            Elements = facts, Types = types, TypesError = typesError, Records = relations, Nested = nested, NestedError = nestedError,
+            Elements = facts, ElementRecordsRead = elementsRead, Types = types, TypesError = typesError, Records = relations,
+            Nested = nested, NestedError = nestedError, HostStandIn = standIn,
         };
+    }
+
+    /// <summary>The shown instances without geometry whose loaded families draw nothing in any type.</summary>
+    private static HashSet<int> EmptyInstances(FamilyDocumentTree host)
+    {
+        var bare = host.Data.Elements.Where(fact => !fact.HasGeometry).Select(fact => fact.ElementId).ToHashSet();
+        return host.Data.Records!.Instances!.Where(instance => instance.Shown && bare.Contains(instance.Id)
+            && FamilyEmptyContent.InstanceDrawsNothing(host, instance.Id)).Select(instance => instance.Id).ToHashSet();
+    }
+
+    /// <summary>The document of a family and, as they are asked for, those of the families loaded into it; <paramref name="read"/>
+    /// keeps the data of the blocks read already.</summary>
+    private static FamilyDocumentTree Documents(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
+        IReadOnlyDictionary<ulong, int>? currentCopies, FamilyData data, long ownerId, int block, Dictionary<int, FamilyData> read)
+    {
+        IReadOnlyList<LoadedFamily>? links = null;
+        return new(data, family =>
+        {
+            links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
+            if (links.Where(link => link.HostFamilyId == family).ToList() is not [var link]) return null;
+            if (!read.TryGetValue(link.Block, out var loaded))
+                read.Add(link.Block, loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block));
+            return Documents(root, info, ids, currentCopies, loaded, link.OwnerId, link.Block, read);
+        });
     }
 
     /// <summary>The documents of the families that the shown instances of the family are of, read as families themselves; or why
@@ -183,13 +224,23 @@ internal static class FamilyRecordReader
                     return ToParameter(definition, row, ids);
                 }).ToArray());
             }).ToArray();
-            return (new RvtFamilyTypes(saved, types), null);
+            var alike = StoredAlike(stored).Select(id => (long)definitions[id].Key).ToHashSet();
+            return (new RvtFamilyTypes(saved, types) { StoredAlike = alike }, null);
         }
         catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex))
         {
             return (null, ex.Message);
         }
     }
+
+    /// <summary>The ids of the parameters that every one of the types has with the same value slots. A value of a kind that is
+    /// not established is not read, but one stored alike differs in no type.</summary>
+    internal static HashSet<long> StoredAlike(IReadOnlyList<FamilyTypeTable.StoredType> types) =>
+        types.SelectMany(type => type.Values.Rows).GroupBy(row => row.Id)
+            .Where(rows => rows.Count() == types.Count && rows.Select(row => (
+                row.Value(StorageType.String).Text, BitConverter.DoubleToInt64Bits(row.Value(StorageType.Double).Real),
+                row.Value(StorageType.ElementId).Integer, row.Value(StorageType.Integer).Integer)).Distinct().Count() == 1)
+            .Select(rows => rows.Key).ToHashSet();
 
     /// <summary>The kind of value a parameter of the document holds (none when its definition is not read exactly).</summary>
     internal static StorageType StorageOf(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id) =>
@@ -318,23 +369,40 @@ internal static class FamilyRecordReader
         ids != null ? ids.TryGetKey(id, out int key) ? key : null
         : id is > 0 and <= int.MaxValue ? (int)id : null;
 
-    /// <summary>The records of the elements, by element key; null for an element with more than one record.</summary>
-    private static void ReadRecords(RootStorage root, Dictionary<int, Element> elements, ElementIdMap? ids,
-        IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records, int block)
+    /// <summary>The records of the elements, by element key; null for an element with more than one record. Whether they were
+    /// read, whether every record of a form or of an imported drawing in the block is that of one of the elements, and the
+    /// element that the record of the family <paramref name="ownerId"/> names as standing for its face
+    /// (<see cref="FaceHost"/>).</summary>
+    private static (bool Read, bool FormsListed, int? HostStandIn) ReadRecords(RootStorage root, Dictionary<int, Element> elements,
+        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records, int block)
     {
-        if (TfSchemaReader.Read(root) is not { } schema) return;
+        if (TfSchemaReader.Read(root) is not { } schema) return (false, false, null);
         var formats = new FormatsSchema(schema);
-        if (PartitionFraming.TagsOf(formats) is not { } tags || ElemTableLayout.IdWidth(formats) is not int idWidth) return;
+        if (PartitionFraming.TagsOf(formats) is not { } tags || ElemTableLayout.IdWidth(formats) is not int idWidth)
+            return (false, false, null);
         var walker = new WideBlockWalker(schema, CaptureKey, []);
         walker.UseEntitySchemas(EntitySchemaReader.Read(root, schema));
         var bodies = new Dictionary<int, byte[]>();
+        bool formsListed = true;
+        // The record of the family itself; copies that differ name no face.
+        byte[]? family = null;
+        bool familyCopiesDiffer = false;
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
-            if (record.Block != block || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue
-                || Key(ids, (long)record.Owner) is not int key || !elements.TryGetValue(key, out var element)) return;
+            if (record.Block != block || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
             int cls = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
+            if ((long)record.Owner == ownerId && walker.Class(cls)?.Name == "Family")
+            {
+                if (family == null) family = record.Body.ToArray();
+                else familyCopiesDiffer |= !record.Body.Span.SequenceEqual(family);
+            }
             bool form = FamilyRules.FormClasses.Any(name => walker.IsA(cls, name));
+            if (Key(ids, (long)record.Owner) is not int key || !elements.TryGetValue(key, out var element))
+            {
+                formsListed &= !(form || walker.IsA(cls, FamilyRules.ImportClass));
+                return;
+            }
             if (!form && !HasGeometry(element)) return;
             byte[] data = record.Body.ToArray();
             // Equal copies are interchangeable; copies that differ leave the element unrecognised.
@@ -355,10 +423,37 @@ internal static class FamilyRecordReader
                     && c.Integer > 0),
                 walk.Captures.Where(c => c.Key == "AddGeomToCombinationGStep.m_memberId").Select(c => c.Integer).ToArray()));
         }, new ParameterWriter.Pending());
+
+        int? standIn = null;
+        if (family != null && !familyCopiesDiffer
+            && walker.Run(family, 0, family.Length, BinaryPrimitives.ReadUInt16LittleEndian(family)) is { Exact: true } walked
+            && FaceHost(walked.Captures, tag => walker.IsA(tag, "FamilyElemRef")) is long named)
+            standIn = Key(ids, named);
+        return (true, formsListed, standIn);
+    }
+
+    // Family.m_refTypeIds of a family placed on a face, and of one placed on a work plane.
+    private const long FaceReferenceType = 7;
+
+    /// <summary>The element a family record names as standing for the face the family is placed on: that of its one reference,
+    /// when its one reference type is that of a face. Null otherwise. <paramref name="isElementReference"/> tells by its class
+    /// whether what a reference points to names an element.</summary>
+    internal static long? FaceHost(IReadOnlyList<WideBlockWalker.Capture> captures, Func<int, bool> isElementReference)
+    {
+        WideBlockWalker.Capture? One(string key) => captures.Where(c => c.Key == key).ToArray() is [var only] ? only : null;
+        if (One("all:Family.m_refTypeIds#")?.Integer != 1 || One("all:Family.m_refTypeIds@0")?.Integer != FaceReferenceType
+            || One("all:Family.m_refs#")?.Integer != 1
+            || One("all:Family.m_refs@0") is not { Integer: > 0 } reference || !isElementReference((int)reference.Integer))
+            return null;
+        return captures.Where(c => c.Key == "FamilyElemRef.m_elemId" && c.QueueIndex == reference.QueuePosition).ToArray()
+            is [var named] ? named.Integer : null;
     }
 
     private static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
+        // Every item of these: a family record with more than one reference names no face.
+        ("Family", "m_refTypeIds" or "m_refs") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
+        ("FamilyElemRef", "m_elemId") => declaring.Name + "." + field.Name,
         ("Element", "m_famId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
         ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or

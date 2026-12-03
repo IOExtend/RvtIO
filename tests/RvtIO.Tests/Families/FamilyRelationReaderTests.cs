@@ -28,4 +28,23 @@ public class FamilyRelationReaderTests
 
     [Fact]
     public void AClassTheSchemaLacksIsNotMissed() => Assert.Null(FamilyRelationReader.MissingField(Schema("Other", "m_a")));
+
+    // An element index of a sketch constraint follows four objects of the sketch and its absorbed curves, and counts only
+    // the filled places among the curves: a curve removed from a sketch leaves its place empty.
+    [Theory]
+    [InlineData(11, 20)]
+    [InlineData(14, 23)]
+    [InlineData(16, 25)]
+    [InlineData(10, null)]
+    [InlineData(17, null)]
+    public void AConstraintIndexPassesTheEmptyPlacesOfTheCurves(long element, int? curve) =>
+        Assert.Equal(curve, FamilyRelationReader.ConstrainedCurve(element, 7, [20, 21, 22, null, null, 23, 24, 25]));
+
+    [Theory]
+    [InlineData(3, 9, 15)]
+    [InlineData(5, 11, 15)]
+    [InlineData(5, 8, null)]
+    [InlineData(2, 5, null)]
+    public void AConstraintIndexFollowsTheAbsorbedCurvesHoweverManyTheCurvesAre(long absorbed, long element, int? curve) =>
+        Assert.Equal(curve, FamilyRelationReader.ConstrainedCurve(element, absorbed, [13, 14, 15]));
 }

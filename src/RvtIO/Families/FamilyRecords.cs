@@ -9,7 +9,13 @@ internal readonly record struct FamilyReference(int ElementId, int GeometryTag, 
 /// manager computes from others.</summary>
 internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] Axis, long Flags,
     IReadOnlyList<long> SegmentFlags, IReadOnlyList<FamilyReference> References, IReadOnlyList<long> ParameterIds,
-    IReadOnlyList<double> SegmentValues, IReadOnlySet<int> DrivenSegments);
+    IReadOnlyList<double> SegmentValues, IReadOnlySet<int> DrivenSegments)
+{
+    /// <summary>An unlocked, unlabelled dimension that is no equality only shows a distance and holds nothing.</summary>
+    public bool OnlyShows => !IsAlignment && FamilyRules.IsKnownDimensionFlags(false, Flags)
+        && (Flags & FamilyRules.EqualityDimensionFlag) == 0 && ParameterIds.All(parameter => parameter == -1)
+        && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
+}
 
 /// <summary>The circle or arc a curve is: its centre, the unit axes of its plane, its radius, and the angles of its ends
 /// (a point of it is the centre plus the radius times the cosine of the angle along <c>XAxis</c> and the sine along
@@ -22,8 +28,9 @@ internal sealed record FamilyArc(double[] Center, double[] XAxis, double[] YAxis
 internal sealed record FamilyRadialDimension(int Id, FamilyReference Arc, long ParameterId, double Value, long Flags,
     long SegmentFlags, bool Driven, long StyleType);
 
-/// <summary>An angular dimension: the two lines or planes it measures between, its label (-1 for none), the angle it holds
-/// in radians, its flags and segment flags, and whether the family's dimension manager computes it from others.</summary>
+/// <summary>A segment of an angular dimension: the two lines or planes it measures between, its label (-1 for none), the
+/// angle it holds in radians, the flags of the dimension and of the segment, and whether the family's dimension manager
+/// computes it from others. A dimension of several segments is one such record for each, all with its id.</summary>
 internal sealed record FamilyAngularDimension(int Id, IReadOnlyList<FamilyReference> References, long ParameterId, double Value,
     long Flags, long SegmentFlags, bool Driven);
 
@@ -48,7 +55,13 @@ internal sealed record FamilySketchConstraint(int SketchId, string ClassName);
 /// <summary>A reference plane, a level or a host element. A host has no plane of its own: <c>Origin</c> and <c>Normal</c>
 /// are empty.</summary>
 internal sealed record FamilyPlaneRecord(int ElementId, string ClassName, long ReferenceName, double[] Origin,
-    double[] Normal, bool Pinned = false, bool DefinesOrigin = false);
+    double[] Normal, bool Pinned = false, bool DefinesOrigin = false)
+{
+    /// <summary>A plane that stays where it is whatever the parameters are: a level, a pinned plane, a plane that defines the
+    /// origin or one of the centre planes.</summary>
+    public bool Stays => Origin.Length > 0
+        && (ClassName == "Level" || Pinned || DefinesOrigin || FamilyRules.IsCentreReferenceName(ReferenceName));
+}
 
 /// <summary>The sketch line a profile curve copies; <c>Reversed</c> when the curve runs from the line's end to its
 /// start.</summary>
@@ -65,7 +78,7 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
     IReadOnlyDictionary<int, int>? FaceFacets = null);
 
 /// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
-/// (null when nothing), the closed loops of straight lines that are its profile (each curve a sketch line, with the way it is
+/// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is
 /// run) and the sketch line it turns about.</summary>
 internal sealed record FamilyRevolutionRecord(int Id, int SketchId, double StartAngle, double EndAngle, double[] PlaneOrigin,
     double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId);
@@ -104,7 +117,8 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
 /// <summary>What the records of a family say about the placing of its forms, as plain values.
 /// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
 /// formula or a measurement sets: the value a type stores for one is the value it has, so it is used as stored.
-/// <c>ControlIconIds</c> are the control icons (the arrows that flip an element) of the family.</summary>
+/// <c>ControlIconIds</c> are the control icons (the arrows that flip an element) of the family. <c>UndrawnForms</c> are the
+/// forms no type draws. <c>Imports</c> are the imported drawings the family shows in some type.</summary>
 internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimensions,
     IReadOnlyList<FamilySketchLine> Lines, IReadOnlyList<FamilySketchJoint> Joints,
     IReadOnlyList<FamilySketchConstraint> Constraints, IReadOnlyList<FamilyPlaneRecord> Planes,
@@ -114,4 +128,5 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyArcEndAngle>? ArcEndAngles = null, IReadOnlySet<int>? ControlIconIds = null,
     IReadOnlyList<FamilyRevolutionRecord>? Revolutions = null, IReadOnlyList<FamilyCombinationRecord>? Combinations = null,
     IReadOnlyList<FamilyInstanceRecord>? Instances = null, IReadOnlyList<FamilySymbolRecord>? Symbols = null,
-    IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null);
+    IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
+    IReadOnlySet<int>? Imports = null);

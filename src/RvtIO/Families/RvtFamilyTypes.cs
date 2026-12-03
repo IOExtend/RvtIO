@@ -12,4 +12,8 @@ public sealed record RvtFamilyType(string Name, IReadOnlyList<Parameter> Paramet
 /// <summary>The types of the family of a family document, in stored order.</summary>
 /// <param name="CurrentIndex">The type the file was saved at, whose geometry the file holds.</param>
 /// <param name="Types">The types.</param>
-public sealed record RvtFamilyTypes(int CurrentIndex, IReadOnlyList<RvtFamilyType> Types);
+public sealed record RvtFamilyTypes(int CurrentIndex, IReadOnlyList<RvtFamilyType> Types)
+{
+    /// <summary>The parameters every type stores the same value for, read or not.</summary>
+    internal IReadOnlySet<long> StoredAlike { get; init; } = new HashSet<long>();
+}

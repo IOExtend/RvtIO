@@ -50,4 +50,18 @@ public sealed class FineCircularEdgesTests
         }
         Assert.True(fine > plain);
     }
+
+    // The option also shows the other round faces of a family round: they are cut finer on the surfaces the file gives them.
+    [SkippableFact]
+    public void ASceneWithTheOptionCutsTheCurvedFacesOfAFamilyOnTheirSurfaces()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/cast-iron-bend.rfa"),
+            new RvtReaderOptions { R22Layout = true, FineCircularEdges = true });
+
+        int Of(bool fine) => RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "bend", FineCircularEdges = fine })
+            .Document.Geometries.Sum(geometry => geometry.Indices.Count() / 3);
+
+        int stored = Of(false), cut = Of(true);
+        Assert.True(cut > 2 * stored, $"{stored} triangles became {cut}");
+    }
 }

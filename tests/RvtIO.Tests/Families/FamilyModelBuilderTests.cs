@@ -103,6 +103,27 @@ public class FamilyModelBuilderTests
         Assert.Equal(offset, solution.Positions![model.Extrusions[0].Start], 1e-12);
     }
 
+    // A dimension runs along its axis from each reference to the next: the only thing that tells which way a segment the
+    // file saves without a length grows. The family is saved so, which is why a type may give that segment none.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void ASegmentSavedWithoutALengthRunsTheWayOfItsDimension(int way)
+    {
+        const long Apron = 102;
+        var model = Model(SyntheticFamily.Apron(Apron, way));
+
+        foreach (var (apron, code) in new (double, string?)[] { (0.5, null), (0, null), (-0.5, "degenerate-geometry") })
+        {
+            var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Apron] = apron };
+            var solution = FamilySolver.Solve(model, values);
+
+            Assert.Null(solution.Refusal);
+            Assert.Equal(apron * way, solution.Positions![model.Extrusions[0].Start], 1e-12);
+            Assert.Equal(code, FamilyContourChecks.Check(model, solution.Positions!, values)?.Code);
+        }
+    }
+
     [Fact]
     public void ADownwardSketchPlaneSwapsTheCapsOfTheModel()
     {
@@ -506,6 +527,16 @@ internal static class SyntheticFamily
 
     private static FamilyReference[] References((int Element, int Tag, int Sub)[] references) =>
         references.Select(r => new FamilyReference(r.Element, r.Tag, r.Sub)).ToArray();
+
+    /// <summary>The box with the start of its extrusion on a plane at the level, which a dimension along
+    /// <paramref name="way"/>, labelled and saved without a length, holds to the level.</summary>
+    public static FamilyRecords Apron(long parameter, int way)
+    {
+        var leaf = Leaf();
+        return (leaf with { Planes = [.. leaf.Planes, new(9, "RefPlane", 12, [0, 0, 0], [0, 0, 1])] })
+            .Add(Linear(35, 2, 8, [(7, 0, -1), (9, 0, -1)], [0], [parameter], [0]) with { Axis = [0, 0, way] })
+            .Add(Alignment(36, 2, (9, 0, -1), (Extrusion, 1, -1)));
+    }
 
     public static FamilyRecords Without(this FamilyRecords records, int dimension) =>
         records with { Dimensions = records.Dimensions.Where(d => d.Id != dimension).ToList() };

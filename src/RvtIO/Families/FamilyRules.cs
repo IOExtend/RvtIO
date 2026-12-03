@@ -13,13 +13,26 @@ internal static class FamilyRules
     /// <summary>The classes whose geometry is never part of the shape of a family: the hosts of a family template, lines and
     /// sketches, reference planes, openings (they cut a host) and type definitions.</summary>
     internal static bool IsNeverShown(string className) =>
-        className is "CurveElem" or "NonPlanarSketch" or "RefPlane" or "Opening" or "FamilySymbol"
+        className is "CurveElem" or "NonPlanarSketch" or "RefPlane" or "Opening" or "FamilySymbol" or ImportSymbolClass
         || TfClassNames.IsSubclassOf(className, "HostObj");
 
-    /// <summary>A nested instance of a category that is not a physical object (annotations, detail items): a 3D view does not
-    /// draw it.</summary>
-    internal static bool IsDrawnInViewsOnly(string className, string? category) =>
-        TfClassNames.IsSubclassOf(className, "FamilyInstance") && ProductRules.IsNonPhysicalCategory(category);
+    /// <summary>The class of a drawing imported into a family: geometry of its own that places its drawing, an element of
+    /// <see cref="ImportSymbolClass"/>.</summary>
+    internal const string ImportClass = "ImportInstance";
+
+    /// <summary>The class of the element that holds an imported drawing.</summary>
+    internal const string ImportSymbolClass = "MasterImportSymbol";
+
+    /// <summary>The fields of the record of an imported drawing that tie it to no place: its own id, its family, the level it
+    /// is listed at, the drawing it places and the parameter that drives it.</summary>
+    internal static bool TiesNoImport(string field) => field is "Element.m_id" or "Element.m_famId" or "Element.m_assocLevelId"
+        or "InstanceInfo.InstInfoBase.m_symbolId" or "FamilyParametrizedElemParamsCell.ParamIdPair.m_famParamId";
+
+    /// <summary>A nested instance of a category that is not a physical object (annotations, detail items), or a drawing
+    /// imported into one view: a 3D view does not draw it.</summary>
+    internal static bool IsDrawnInViewsOnly(string className, string? category, int? ownerViewId = null) =>
+        className == ImportClass && ownerViewId > 0
+        || TfClassNames.IsSubclassOf(className, "FamilyInstance") && ProductRules.IsNonPhysicalCategory(category);
 
     /// <summary>All the geometry of the element places other elements that are forms, as a model group places its members. A
     /// placed type does not count: nothing else draws it.</summary>
@@ -42,6 +55,9 @@ internal static class FamilyRules
 
     /// <summary>The bit of Dimension.m_flags of an equality dimension, whose segments keep equal lengths.</summary>
     internal const long EqualityDimensionFlag = 0x80;
+
+    /// <summary>The field of the record of a shared part of an instance that names the instance it is part of.</summary>
+    internal const string SuperInstanceField = "FamilyInstance.m_superInstanceId";
 
     /// <summary>The values of DimSegInfo.m_flags. A segment holds when it is locked, an equality or labelled with a family
     /// parameter. An unlocked one holds only what those leave free, unless the family's dimension manager lists it as driven

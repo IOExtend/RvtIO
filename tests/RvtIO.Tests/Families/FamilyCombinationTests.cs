@@ -67,6 +67,20 @@ public class FamilyCombinationTests
         Assert.Equal(200, Assert.Single(model!.Extrusions).MaterialParameterId);
     }
 
+    // Whichever of the two gives a face its material, it is the same.
+    [Fact]
+    public void AMaterialOfTheCombinationThatItsMembersTakeTooIsCarried() => Assert.Null(FamilyModelBuilder
+        .Build(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1002107, 200), new(Combination, -1002107, 200)] }).Refusal);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(201L)]
+    public void AMaterialOfTheCombinationThatAMemberDoesNotTakeIsRefused(long? member) => AssertRefused(
+        Leaf(Of(Extrusion)) with
+        {
+            Associations = [new(Combination, -1002107, 200), .. member is long own ? [new FamilyAssociation(Extrusion, -1002107, own)] : Array.Empty<FamilyAssociation>()],
+        }, "unrecognized-reference", "element 60");
+
     [Fact]
     public void AParameterThatDrivesTheCombinationItselfIsRefused() =>
         AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Combination, -1006205, 201)] }, "unrecognized-reference",

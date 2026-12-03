@@ -5,7 +5,8 @@ namespace RvtIO.Families;
 /// <summary>
 /// Whether the profiles of solved variable values still describe the forms of the family: every segment keeps a length
 /// and its direction, segments meet only where consecutive ones of a loop share a corner, every loop stays inside the
-/// loops it was inside, an extrusion ends above its start, and a labelled dimension is more than zero.
+/// loops it was inside, an extrusion ends above its start, and a labelled dimension is more than zero, or not less
+/// where the family itself is saved with none.
 /// </summary>
 internal static class FamilyContourChecks
 {
@@ -16,7 +17,7 @@ internal static class FamilyContourChecks
     {
         foreach (var equation in model.Equations)
             if (!equation.IsOffset && equation.ParameterId is long parameter && values.TryGetValue(parameter, out double value)
-                && !(value > Tolerance))
+                && !(value > Tolerance || equation.MayBeEmpty && value >= -Tolerance))
                 return Refused(parameter);
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         foreach (var extrusion in model.Extrusions)
@@ -26,11 +27,24 @@ internal static class FamilyContourChecks
         return null;
     }
 
+    /// <summary>The points between the ends of an arc, in the order it is run, where it is cut into its facets. With
+    /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer.</summary>
+    internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn)
+    {
+        int facets = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(arc.Quarters * facetsPerTurn / 4.0)) : arc.Facets;
+        for (int facet = 1; facet < facets; facet++)
+        {
+            // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
+            double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
+            yield return (positions[arc.CenterU] + positions[arc.Radius] * Math.Cos(angle),
+                positions[arc.CenterV] + positions[arc.Radius] * Math.Sin(angle));
+        }
+    }
+
     /// <summary>The outlines of the loops of <paramref name="extrusion"/> in the two axes that follow its own, which are
     /// right-handed with it: the corners, with the points between them where a segment is an arc, which the file stores as a
-    /// row of flat faces. <c>Segments[p]</c> is the segment of the loop whose outline edge starts at point p. With
-    /// <paramref name="facetsPerTurn"/> above 0 an arc is cut into as many facets as a circle of that many has for it, never fewer than the
-    /// file cuts it.</summary>
+    /// row of flat faces (see <see cref="Between"/>). <c>Segments[p]</c> is the segment of the loop whose outline edge starts at
+    /// point p.</summary>
     internal static List<((double U, double V)[] Points, int[] Segments)> Outlines(FamilyExtrusion extrusion,
         IReadOnlyList<double> positions, int facetsPerTurn = 0)
     {
@@ -45,13 +59,9 @@ internal static class FamilyContourChecks
                 points.Add((positions[Component(loop[i], u)], positions[Component(loop[i], v)]));
                 segments.Add(i);
                 if (extrusion.Arcs?[l][i] is not { } arc) continue;
-                int facets = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(arc.Quarters * facetsPerTurn / 4.0)) : arc.Facets;
-                for (int facet = 1; facet < facets; facet++)
+                foreach (var point in Between(arc, positions, facetsPerTurn))
                 {
-                    // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
-                    double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
-                    points.Add((positions[arc.CenterU] + positions[arc.Radius] * Math.Cos(angle),
-                        positions[arc.CenterV] + positions[arc.Radius] * Math.Sin(angle)));
+                    points.Add(point);
                     segments.Add(i);
                 }
             }

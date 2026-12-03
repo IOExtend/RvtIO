@@ -535,6 +535,113 @@ public class FamilyRevolutionTests
         Assert.Equal("unrecognized-reference", refusal!.Code);
     }
 
+    // The volume of the solid a profile of straight pieces turns into, its circles cut into the facets of the file: that of the
+    // circles by the ratio of the area of the polygon to the circle.
+    private static double Turned(params (double R, double Z)[] side)
+    {
+        double ratio = Polygon(1) / Math.PI;
+        return Enumerable.Range(0, side.Length - 1).Sum(i => Math.PI * (side[i + 1].Z - side[i].Z)
+            * (side[i].R * side[i].R + side[i].R * side[i + 1].R + side[i + 1].R * side[i + 1].R) / 3) * ratio;
+    }
+
+    // The side of the rounded cylinder of the radius R, the height H and the rounding r, the arc cut into equal pieces.
+    private static (double R, double Z)[] RoundedSide(double radius, double height, double rounding, int pieces) =>
+    [
+        (radius, 0),
+        .. Enumerable.Range(0, pieces + 1).Select(i => Math.PI / 2 * i / pieces)
+            .Select(angle => (radius - rounding + rounding * Math.Cos(angle), height - rounding + rounding * Math.Sin(angle))),
+    ];
+
+    private static double[] Rounded(FamilyModel model, double radius, double height, double rounding) =>
+        Solved(model, radius, height, rounding);
+
+    // Of the eighteen facets of a turn an arc of a quarter has five along the profile.
+    [Fact]
+    public void ARevolutionWithAnArcInItsProfileFollowsItsRadiiAndItsHeight()
+    {
+        var model = Model(SyntheticRevolution.Rounded());
+
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.5, 5)), Volume(Faces(model, Stored(model))), 1e-9);
+        Assert.Equal(Turned(RoundedSide(3, 4, 1, 5)), Volume(Faces(model, Rounded(model, 3, 4, 1))), 1e-9);
+    }
+
+    // Cut as fine along the profile as about the axis, the facets of the two multiply: the arc is cut at the angle an arc of a
+    // surface of the file is left uncut at, 6 degrees, 15 facets for its quarter.
+    [Fact]
+    public void AnArcOfAProfileIsCutAtTheAngleOfASurfaceOfTheFileWhenShown()
+    {
+        var model = Model(SyntheticRevolution.Rounded());
+
+        var faces = FamilyRevolutionBuilder.Faces(Assert.Single(model.Revolutions), Stored(model), _ => 0, 720);
+
+        // The corners along the arc of radius 0.5 about (1.5, 1.5) in radius and height.
+        var along = faces.SelectMany(face => face.OuterVertices!)
+            .Select(p => (R: Math.Round(Math.Sqrt(p[0] * p[0] + p[1] * p[1]), 9), Z: Math.Round(p[2], 9)))
+            .Where(p => p.R >= 1.5 && p.Z >= 1.5 && Math.Abs(Math.Sqrt(Math.Pow(p.R - 1.5, 2) + Math.Pow(p.Z - 1.5, 2)) - 0.5) < 1e-6)
+            .Distinct();
+        Assert.Equal(16, along.Count());
+        // The exact solid: a cylinder of radius 2 up to 1.5, and above it the turned quarter of a circle of radius 0.5.
+        double exact = Math.PI * (4 * 1.5 + 1.5 * 1.5 * 0.5 + 2 * 1.5 * Math.PI * 0.25 / 4 + 2 * 0.125 / 3);
+        Assert.Equal(exact, Volume(faces), exact * 2e-4);
+    }
+
+    [Fact]
+    public void ARadiusAsLargeAsTheHeightIsDegenerate()
+    {
+        var model = Model(SyntheticRevolution.Rounded());
+        var revolution = Assert.Single(model.Revolutions);
+
+        Assert.True(FamilyRevolutionBuilder.Holds(revolution, Rounded(model, 2, 2, 1), Stored(model)));
+        Assert.False(FamilyRevolutionBuilder.Holds(revolution, Rounded(model, 2, 2, 2), Stored(model)));
+        Assert.False(FamilyRevolutionBuilder.Holds(revolution, Rounded(model, 2, 2, 0), Stored(model)));
+    }
+
+    // The file cuts the arc as it likes along the profile, so the stored faces are held to the surface, not to the pieces.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void TheStoredFacesOfAnArcAreOnItsSurfaceHoweverTheFileCutsIt(int pieces)
+    {
+        var model = Model(SyntheticRevolution.Rounded());
+        var revolution = Assert.Single(model.Revolutions);
+        var cut = revolution with
+        {
+            Arcs = [.. revolution.Arcs!.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc => arc is { } one
+                ? one with { Facets = pieces } : (FamilyArcSegment?)null)])],
+        };
+        var stored = FamilyRevolutionBuilder.Faces(cut, Stored(model), _ => 0);
+
+        var matched = FamilyRevolutionBuilder.Match(revolution, Stored(model), stored);
+
+        // The bottom, the side, the arc and the top; the line on the axis makes none.
+        Assert.Equal([0, 1, 2, 3], matched!.Keys.Select(key => key.Segment).Order());
+    }
+
+    // Faces of an arc of another radius between the same two ends of the straight lines are on no surface of the revolution.
+    [Fact]
+    public void TheStoredFacesOfAnotherArcDoNotMatch()
+    {
+        var model = Model(SyntheticRevolution.Rounded());
+        var revolution = Assert.Single(model.Revolutions);
+        var other = FamilyRevolutionBuilder.Faces(revolution, Rounded(model, 2, 2, 0.75), _ => 0);
+
+        Assert.Null(FamilyRevolutionBuilder.Match(revolution, Stored(model), other));
+    }
+
+    // An end the sketch holds at no angle leaves the arc anywhere the solver of Revit puts it once something moves: it is
+    // where the file has it, and a type that would move it is refused.
+    [Fact]
+    public void AnArcWithAnUnheldEndStaysAsTheFileDrawsItAndRefusesATypeThatMovesIt()
+    {
+        var model = Model(SyntheticRevolution.Rounded(heldEnds: 1));
+
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.5, 5)), Volume(Faces(model, Rounded(model, 2, 2, 0.5))), 1e-9);
+        var codes = new[] { (3.0, 2.0, 0.5), (2, 3, 0.5), (2, 2, 0.75) }.Select(type => FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Radius] = type.Item1, [Height] = type.Item2, [TopRadius] = type.Item3 }).Refusal?.Code);
+        Assert.Equal(["inconsistent", "inconsistent", "inconsistent"], codes);
+    }
+
     private static double Volume(IEnumerable<GeoFace> faces)
     {
         double volume = 0;
@@ -572,6 +679,40 @@ internal static class SyntheticRevolution
     public static FamilyRecords Cylinder() => Records(1, 1);
 
     public static FamilyRecords Frustum() => Records(1, 0.5);
+
+    /// <summary>A cylinder of radius 2 and height 2 whose top edge is a quarter circle of radius 0.5, labelled by the radial
+    /// dimension 36 with the parameter of the top radius; the sketch holds the first <paramref name="heldEnds"/> ends of the arc
+    /// 43 at their angles. Lines 41 bottom, 42 side, 43 arc, 44 top, 46 on the axis, 45 the axis.</summary>
+    public static FamilyRecords Rounded(int heldEnds = 2)
+    {
+        const double radius = 2, height = 2, rounding = 0.5;
+        var cylinder = Records(radius, radius);
+        var arc = new FamilyArc([radius - rounding, 0, height - rounding], [1, 0, 0], [0, 0, 1], rounding, 0, Math.PI / 2);
+        FamilySketchLine[] lines =
+        [
+            new(41, 40, true, [0, 0, 0], [radius, 0, 0]), new(42, 40, true, [radius, 0, 0], [radius, 0, height - rounding]),
+            new(43, 40, false, [radius, 0, height - rounding], [radius - rounding, 0, height], arc),
+            new(44, 40, true, [radius - rounding, 0, height], [0, 0, height]), new(46, 40, true, [0, 0, height], [0, 0, 0]),
+            new(AxisLine, 40, true, [0, 0, 0], [0, 0, height], IsRevolutionAxis: true),
+        ];
+        return cylinder with
+        {
+            Lines = lines,
+            Joints = [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 46, 0), new(46, 1, 41, 0)],
+            Constraints = [.. cylinder.Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            Dimensions =
+            [
+                SyntheticFamily.Linear(20, 0, 8, [(1, 0, -1), (2, 0, -1)], [0], [Radius], [radius]),
+                SyntheticFamily.Linear(21, 2, 8, [(4, 0, -1), (5, 0, -1)], [0], [Height], [height]),
+                SyntheticFamily.Alignment(30, 0, (1, 0, -1), (46, 0, -1)), SyntheticFamily.Alignment(31, 0, (1, 0, -1), (AxisLine, 0, -1)),
+                SyntheticFamily.Alignment(32, 2, (4, 0, -1), (41, 0, -1)), SyntheticFamily.Alignment(33, 2, (5, 0, -1), (44, 0, -1)),
+                SyntheticFamily.Alignment(34, 0, (2, 0, -1), (42, 0, -1)),
+            ],
+            RadialDimensions = [new(36, new(43, 0, -1), TopRadius, rounding, 8, 0, false, 2)],
+            ArcEndAngles = [.. Enumerable.Range(0, heldEnds).Select(end => new FamilyArcEndAngle(40, 43, end))],
+            Revolutions = [Turn() with { Loops = [[new(41, false), new(42, false), new(43, false), new(44, false), new(46, false)]] }],
+        };
+    }
 
     // Planes: 1 centre left/right, 2 right, 3 centre front/back, 4 level, 5 top, 6 top radius. Lines 41-44, counter-clockwise
     // in the plane of the sketch seen along its normal, 45 the axis.

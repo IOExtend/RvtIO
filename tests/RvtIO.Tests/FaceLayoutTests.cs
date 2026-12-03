@@ -211,6 +211,7 @@ public class FaceLayoutTests
         if (type == typeof(List<List<double[]>>) || type == typeof(IReadOnlyList<List<double[]>>)) return new List<List<double[]>> { new() };
         if (type == typeof(IReadOnlyList<Arc>)) return new Arc[] { new([0, 0, 0], [1, 0, 0], [0, 1, 0], 1, 0, 1) };
         if (type == typeof(List<int>)) return new List<int> { 1 };
+        if (type == typeof(ExactSurface)) return ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1)!;
         throw new InvalidOperationException($"no sample value for {type}");
     }
 }

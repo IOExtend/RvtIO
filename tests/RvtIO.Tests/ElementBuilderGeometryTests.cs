@@ -264,6 +264,33 @@ public class ElementBuilderGeometryTests
             point => BitConverter.DoubleToInt64Bits(point[2]) == BitConverter.DoubleToInt64Bits(1.25));
     }
 
+    // The stored box and the stored corners of a face that lies on it differ in their last bits: nothing is cut there, where a cut
+    // between two such corners would put a point anywhere along their side.
+    [Fact]
+    public void ClipGeometryToBounds_LeavesAFaceOnAPlaneUpToTheLastBits()
+    {
+        double below = Math.BitDecrement(1.0), above = Math.BitIncrement(Math.BitIncrement(1.0));
+        List<double[]> outline = [[0, 0, above], [1, 0, below], [2, 0, 1], [1, 1, above]];
+        var source = new GeometryData { Faces = [new GeoFace { OuterVertices = outline }] };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, 0, 1, 2, 1, 2], out bool changed);
+
+        Assert.False(changed);
+        Assert.Equal(outline, Assert.Single(clipped!.Faces).OuterVertices);
+    }
+
+    [Fact]
+    public void ClipGeometryToBounds_CutsASideThatLeavesFromACornerOnThePlaneAtThatCorner()
+    {
+        double below = Math.BitDecrement(1.0);
+        var source = new GeometryData { Faces = [new GeoFace { OuterVertices = [[0, 0, below], [1, 0, 2], [2, 0, below], [1, 0, 0]] }] };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, 0, 1, 2, 1, 2], out bool changed);
+
+        Assert.True(changed);
+        Assert.Equal([[0, 0, below], [1, 0, 2], [2, 0, below]], Assert.Single(clipped!.Faces).OuterVertices);
+    }
+
     [Fact]
     public void ClipGeometryToBounds_CopiesAndDeduplicatesAnUncutFace()
     {

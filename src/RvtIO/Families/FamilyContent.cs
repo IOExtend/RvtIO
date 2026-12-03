@@ -22,13 +22,19 @@ internal static class FamilyContent
     internal const string VoidGap = "void", VisibilityGap = "visibility", MissingGeometryGap = "missing-geometry",
         UnknownGeometryGap = "unknown-geometry";
 
+    /// <summary>Whether the element is a form no type draws. A member of a combination is drawn as part of it.</summary>
+    internal static bool IsUndrawnForm(in FamilyElementFacts facts) =>
+        facts.IsForm && !facts.CombinationMember && Classify(facts).Kind == FamilyContentKind.Excluded;
+
     /// <summary>What the element is for the shape, and why the shape is incomplete because of it (null: it is not). A shown
     /// element can leave the shape incomplete too.</summary>
     internal static (FamilyContentKind Kind, string? Gap) Classify(in FamilyElementFacts facts)
     {
-        if (facts.DrawnInViewsOnly || FamilyRules.IsNeverShown(facts.ClassName)) return (FamilyContentKind.Excluded, null);
-        // An element that only places forms adds nothing: each of those is classified itself.
-        if (!facts.IsForm)
+        if (facts.DrawsNothing || facts.DrawnInViewsOnly || FamilyRules.IsNeverShown(facts.ClassName))
+            return (FamilyContentKind.Excluded, null);
+        // An element that only places forms adds nothing: each of those is classified itself. An imported drawing is geometry of
+        // its own, shown and hidden as a form is.
+        if (!facts.IsForm && facts.ClassName != FamilyRules.ImportClass)
             return facts.HasGeometry && !facts.PlacesOwnFormsOnly ? (FamilyContentKind.Gap, UnknownGeometryGap) : (FamilyContentKind.Excluded, null);
         // A void is never shown. The faces of the forms it cuts are stored uncut: the combination of both holds the shape.
         if (facts.Cutting) return (FamilyContentKind.Excluded, null);

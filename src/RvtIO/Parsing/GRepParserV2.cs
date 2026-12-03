@@ -22,6 +22,9 @@ internal static partial class GRepParserV2
     /// <summary>The block being decoded keeps the stored points of its circular edges (see <see cref="Parse"/>).</summary>
     [ThreadStatic] private static bool t_fineCircularEdges;
 
+    /// <summary>The patches of the curved faces of the block being decoded keep their surfaces (see <see cref="Parse"/>).</summary>
+    [ThreadStatic] private static bool t_keepSurfaces;
+
     [ThreadStatic] private static bool t_coarseTessellation;
 
     /// <summary>Faces of the geometry being built that were left out because their trim triangulation ran out of its budget.</summary>
@@ -847,18 +850,21 @@ internal static partial class GRepParserV2
     /// <param name="keepSource">Remember on the block where its bytes lie (<see cref="GRepData.Source"/>).</param>
     /// <param name="fineCircularEdges">Keep the points the file stores on the circular edge of a cylinder and a plane, which the low detail level
     /// of Revit samples more coarsely (<see cref="RvtReaderOptions.FineCircularEdges"/>).</param>
+    /// <param name="keepSurfaces">Keep on every patch of a curved face the surface it lies on (<see cref="GRepFace.Surface"/>), to show
+    /// the face round; asked for a family file.</param>
     public static GRepData? Parse(byte[] d, int blockStart, uint dataSize, bool nativeWallBody = false, bool requireCompleteWalk = false,
         bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false, BodyMeasure bodyMeasure = BodyMeasure.None,
-        bool shareEqualVertices = false, bool keepSource = false, bool fineCircularEdges = false)
+        bool shareEqualVertices = false, bool keepSource = false, bool fineCircularEdges = false, bool keepSurfaces = false)
     {
         GRepData? block;
         t_fineCircularEdges = fineCircularEdges;
+        t_keepSurfaces = keepSurfaces;
         try
         {
             block = ParseLevels(d, blockStart, dataSize, nativeWallBody, requireCompleteWalk, measureSourceNodes, measureLighting,
                 measureFills, bodyMeasure);
         }
-        finally { t_fineCircularEdges = false; }
+        finally { t_fineCircularEdges = false; t_keepSurfaces = false; }
         if (shareEqualVertices && block != null) ShareEqualVertices(block);
         if (keepSource && block != null) block.Source = (d, blockStart, dataSize);
         return block;
@@ -3220,6 +3226,14 @@ internal static partial class GRepParserV2
         var rejectedFaceHandles = new HashSet<uint>();
         var kindCounts = new Dictionary<string, int>();
         bool kindDiag = Environment.GetEnvironmentVariable("RVTIO_GREP_SLOW") is { Length: > 0 };
+        // One surface for all the patches of a face.
+        var exactSurfaces = t_keepSurfaces ? new Dictionary<uint, ExactSurface?>() : null;
+        ExactSurface? ExactOf(uint handle)
+        {
+            if (!exactSurfaces!.TryGetValue(handle, out var exact))
+                exactSurfaces[handle] = exact = handleToSurf.TryGetValue(handle, out var surface) ? ExactSurfaceOf(surface, c.Curves) : null;
+            return exact;
+        }
         void AddFace(uint handle, GRepFace face)
         {
             if (kindDiag)
@@ -3243,6 +3257,8 @@ internal static partial class GRepParserV2
                 return;
             }
             if (!ReferenceEquals(boundedFace, face)) rejectedFaceHandles.Add(handle);
+            // A patch the bounds cut keeps no surface: the corners the cut makes are not on it.
+            else if (exactSurfaces != null && face.CurvedSurface) boundedFace.Surface = ExactOf(handle);
             var (faceNode, faceStyle) = geometryNodeByFace.GetValueOrDefault(handle, (0, -1));
             bool hasFaceGInfo = c.ObjectGInfo.TryGetValue((int)handle, out var faceGInfo);
             // Every caller hands over a face it has just made, and the clip returns that face or a new one: nothing else

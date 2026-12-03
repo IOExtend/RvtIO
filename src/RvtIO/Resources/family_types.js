@@ -1,0 +1,1371 @@
+// Computes the types of a Revit family in a page from the data RvtIO describes the family with. It is the twin of the C# of
+// RvtIO: ElementMeshes.ComputeShape and AppendFace, FamilySolver, FamilyContourChecks, FamilyExtrusionBuilder,
+// FamilyRevolutionBuilder, FamilyNested and GeTess. A change there is made here too: FamilyTypeProgramTests runs both on the
+// same families and compares the refusals, the materials, the triangles and the corners.
+(() => {
+  'use strict';
+
+  const TOLERANCE = 1e-6; // feet
+  const FACETS = 18; // the facets the file cuts a turn of a revolution into
+  const PROFILE_FACETS = 60; // at most, for a turn of an arc of a profile of a revolution when shown: 6 degrees
+  const MESHER_TOLERANCE = -1e-10;
+  const START_CAP = 0;
+  const END_CAP = 1;
+  const SIDE = 2;
+
+  const refusal = (code, detail) => ({ refusal: { code, detail: String(detail) } });
+  const refusalOfIds = (code, ids) => refusal(code, [...new Set(ids)].sort((a, b) => a - b).join(', '));
+  const keyOf = (kind, loop, segment) => `${kind} ${loop} ${segment}`;
+  const isShown = (parameter, values) => parameter === null || (values.has(parameter) && values.get(parameter) !== 0);
+
+  // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers.
+
+  const gcd = (a, b) => {
+    if (a < 0n) a = -a;
+    if (b < 0n) b = -b;
+    while (b !== 0n) [a, b] = [b, a % b];
+    return a;
+  };
+  const fraction = (n, d) => {
+    let common = gcd(n, d);
+    if (d < 0n) common = -common;
+    return { n: n / common, d: d / common };
+  };
+  const add = (a, b) => fraction(a.n * b.d + b.n * a.d, a.d * b.d);
+  const negate = (a) => fraction(-a.n, a.d);
+  const multiply = (a, b) => fraction(a.n * b.n, a.d * b.d);
+  const divide = (a, b) => fraction(a.n * b.d, a.d * b.n);
+  const numberOf = (a) => Number(a.n) / Number(a.d);
+
+  const addTo = (row, variable, value) => {
+    const present = row.coefficients.get(variable);
+    if (present !== undefined) value = add(present, value);
+    if (value.n === 0n) row.coefficients.delete(variable);
+    else row.coefficients.set(variable, value);
+  };
+  const subtract = (row, other, factor) => {
+    for (const [variable, value] of other.coefficients) addTo(row, variable, negate(multiply(factor, value)));
+    row.right -= numberOf(factor) * other.right;
+  };
+
+  const usedByExtrusion = (extrusion) => {
+    const used = [];
+    for (const loop of extrusion.loops) {
+      for (const vertex of loop) {
+        for (let axis = 0; axis < 3; axis++) if (extrusion.axis !== axis) used.push(vertex[axis]);
+      }
+    }
+    for (const loop of extrusion.arcs ?? []) {
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+    }
+    used.push(extrusion.start, extrusion.end);
+    return used;
+  };
+  const usedByRevolution = (revolution) => {
+    const used = [];
+    for (const loop of revolution.loops) {
+      for (const vertex of loop) {
+        for (let axis = 0; axis < 3; axis++) if (revolution.normal !== axis) used.push(vertex[axis]);
+      }
+    }
+    for (const loop of revolution.arcs ?? []) {
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+    }
+    used.push(revolution.planePosition, revolution.axisPosition);
+    return used;
+  };
+
+  const solve = (model, values) => {
+    const targets = [];
+    for (const equation of model.equations) {
+      if (equation.parameter === null) targets.push(equation.constant);
+      else if (values.has(equation.parameter)) targets.push(equation.sign * values.get(equation.parameter));
+      else return refusalOfIds('underdetermined', [equation.parameter]);
+    }
+    const pivots = new Map(); // reduced: each row holds its own pivot, with 1, and free variables
+    const reduced = (e) => {
+      const row = { coefficients: new Map(), right: targets[e] };
+      for (const [variable, coefficient] of model.equations[e].terms) {
+        if (model.anchored[variable]) row.right -= coefficient * model.stored[variable];
+        else addTo(row, variable, fraction(BigInt(coefficient), 1n));
+      }
+      for (const variable of [...row.coefficients.keys()].filter((key) => pivots.has(key))) {
+        subtract(row, pivots.get(variable), row.coefficients.get(variable));
+      }
+      return row;
+    };
+    const hold = (row) => {
+      // A row left without variables repeats or contradicts the others: the check of the equations tells which.
+      if (row.coefficients.size === 0) return;
+      let pivot = Infinity;
+      for (const variable of row.coefficients.keys()) pivot = Math.min(pivot, variable);
+      const divisor = row.coefficients.get(pivot);
+      for (const [variable, value] of row.coefficients) row.coefficients.set(variable, divide(value, divisor));
+      row.right /= numberOf(divisor);
+      for (const other of pivots.values()) {
+        const factor = other.coefficients.get(pivot);
+        if (factor !== undefined) subtract(other, row, factor);
+      }
+      pivots.set(pivot, row);
+    };
+
+    const all = model.equations.map((_, e) => e);
+    for (const e of all) if (!model.equations[e].weak) hold(reduced(e));
+    // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
+    const yielding = new Set(all.filter((e) => model.equations[e].weak && reduced(e).coefficients.size === 0));
+    for (const e of all) if (model.equations[e].weak && !yielding.has(e)) hold(reduced(e));
+
+    const determined = (variable) => model.anchored[variable] || pivots.get(variable)?.coefficients.size === 1;
+    const undetermined = [
+      ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
+      ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
+      ...model.placements.filter((placement) => !placement.origin.every(determined)),
+    ].map((item) => item.id);
+    if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
+
+    const positions = model.stored.slice();
+    for (const [pivot, row] of pivots) {
+      let sum = 0;
+      for (const [variable, value] of row.coefficients) if (variable !== pivot) sum += numberOf(value) * model.stored[variable];
+      positions[pivot] = row.right - sum;
+    }
+    const broken = all.filter((e) => {
+      if (yielding.has(e)) return false;
+      let sum = 0;
+      for (const [variable, coefficient] of model.equations[e].terms) sum += coefficient * positions[variable];
+      return !(Math.abs(sum - targets[e]) <= TOLERANCE);
+    }).map((e) => model.equations[e].source);
+    return broken.length > 0 ? refusalOfIds('inconsistent', broken) : { positions };
+  };
+
+  // ---- The profiles (FamilyContourChecks). A point of a profile is [u, v].
+
+  // The points between the ends of an arc, in the order it is run, where it is cut into its facets.
+  const between = (arc, positions, facetsPerTurn) => {
+    const [centreU, centreV, radius, way, startQuarter, quarters, stored] = arc;
+    const facets = facetsPerTurn > 0 ? Math.max(stored, Math.ceil(quarters * facetsPerTurn / 4)) : stored;
+    const points = [];
+    for (let facet = 1; facet < facets; facet++) {
+      // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
+      const angle = Math.PI / 2 * (startQuarter + way * quarters * facet / facets);
+      points.push([positions[centreU] + positions[radius] * Math.cos(angle),
+        positions[centreV] + positions[radius] * Math.sin(angle)]);
+    }
+    return points;
+  };
+
+  const outlines = (extrusion, positions, facetsPerTurn) => {
+    const u = (extrusion.axis + 1) % 3;
+    const v = (extrusion.axis + 2) % 3;
+    return extrusion.loops.map((loop, l) => {
+      const points = [];
+      const segments = [];
+      for (let i = 0; i < loop.length; i++) {
+        points.push([positions[loop[i][u]], positions[loop[i][v]]]);
+        segments.push(i);
+        const arc = extrusion.arcs === null ? null : extrusion.arcs[l][i];
+        if (arc === null) continue;
+        for (const point of between(arc, positions, facetsPerTurn)) {
+          points.push(point);
+          segments.push(i);
+        }
+      }
+      return { points, segments };
+    });
+  };
+
+  const contains = (loop, point) => {
+    let inside = false;
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      if ((a[1] > point[1]) !== (b[1] > point[1]) && point[0] < a[0] + (point[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  // nesting[i][j] is true when loop j lies inside loop i; the loops do not meet each other.
+  const nesting = (loops) => loops.map((outer, i) => loops.map((inner, j) => i !== j && contains(outer, inner[0])));
+  const sameNesting = (a, b) => {
+    const first = nesting(a).flat();
+    const second = nesting(b).flat();
+    return first.length === second.length && first.every((value, i) => value === second[i]);
+  };
+
+  // From a point to the segment a-b, which has a length.
+  const distance = (point, a, b) => {
+    const du = b[0] - a[0];
+    const dv = b[1] - a[1];
+    const along = Math.min(Math.max(((point[0] - a[0]) * du + (point[1] - a[1]) * dv) / (du * du + dv * dv), 0), 1);
+    const x = point[0] - a[0] - along * du;
+    const y = point[1] - a[1] - along * dv;
+    return Math.sqrt(x * x + y * y);
+  };
+  const cross = (a, b, point) => (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0]);
+
+  // Every segment keeps a length and its direction, and consecutive segments of a loop do not run back along each other;
+  // `apart` says whether two other segments meet.
+  const segmentsHold = (loops, saved, apart) => {
+    const segments = [];
+    for (let l = 0; l < loops.length; l++) {
+      const count = loops[l].length;
+      for (let i = 0; i < count; i++) {
+        const a = loops[l][i];
+        const b = loops[l][(i + 1) % count];
+        const du = b[0] - a[0];
+        const dv = b[1] - a[1];
+        const savedA = saved[l][i];
+        const savedB = saved[l][(i + 1) % count];
+        // Both comparisons are false for a position that is not a number.
+        if (!(Math.sqrt(du * du + dv * dv) > TOLERANCE && du * (savedB[0] - savedA[0]) + dv * (savedB[1] - savedA[1]) > 0)) {
+          return false;
+        }
+        segments.push({ loop: l, index: i, a, b });
+      }
+    }
+    for (let first = 0; first < segments.length; first++) {
+      for (let second = first + 1; second < segments.length; second++) {
+        const s = segments[first];
+        const t = segments[second];
+        const follows = s.loop === t.loop && (s.index + 1) % loops[s.loop].length === t.index;
+        const precedes = s.loop === t.loop && (t.index + 1) % loops[s.loop].length === s.index;
+        if (follows || precedes) {
+          // They share a corner; neither may run back along the other.
+          const before = follows ? s : t;
+          const after = follows ? t : s;
+          if (distance(before.a, after.a, after.b) <= TOLERANCE || distance(after.b, before.a, before.b) <= TOLERANCE) return false;
+        } else if (apart(s, t)) return false;
+      }
+    }
+    return true;
+  };
+
+  const extrusionHolds = (extrusion, positions, stored) => {
+    const height = positions[extrusion.end] - positions[extrusion.start];
+    if (!(height > TOLERANCE && Number.isFinite(height))) return false;
+    // A radius that is not above zero is no arc.
+    for (const loop of extrusion.arcs ?? []) {
+      for (const arc of loop) if (arc !== null && !(positions[arc[2]] > TOLERANCE && Number.isFinite(positions[arc[2]]))) return false;
+    }
+    const loops = outlines(extrusion, positions, 0).map((outline) => outline.points);
+    const saved = outlines(extrusion, stored, 0).map((outline) => outline.points);
+    if (loops.some((loop) => loop.length < 3)) return false;
+    return segmentsHold(loops, saved, (s, t) =>
+      (cross(s.a, s.b, t.a) * cross(s.a, s.b, t.b) < 0 && cross(t.a, t.b, s.a) * cross(t.a, t.b, s.b) < 0)
+      || distance(s.a, t.a, t.b) <= TOLERANCE || distance(s.b, t.a, t.b) <= TOLERANCE
+      || distance(t.a, s.a, s.b) <= TOLERANCE || distance(t.b, s.a, s.b) <= TOLERANCE)
+      && sameNesting(loops, saved);
+  };
+
+  // ---- Revolutions (FamilyRevolutionBuilder). A corner of a profile is [distance from the axis, position along it].
+
+  const profiles = (revolution, positions) => {
+    const across = 3 - revolution.axis - revolution.normal;
+    const axis = positions[revolution.axisPosition];
+    return revolution.loops.map((loop) => loop.map((corner) => [positions[corner[across]] - axis, positions[corner[revolution.axis]]]));
+  };
+  // The loops as `profiles`, with the points between the ends of the arcs; segments[p] is the curve of the loop whose
+  // outline edge starts at point p.
+  const profileOutlines = (revolution, positions, facetsPerTurn) => {
+    const axis = positions[revolution.axisPosition];
+    // An arc is in the two axes that follow the normal; one of them is across the axis of the turn, the other along it.
+    const acrossFirst = 3 - revolution.axis - revolution.normal === (revolution.normal + 1) % 3;
+    return profiles(revolution, positions).map((loop, l) => {
+      const points = [];
+      const segments = [];
+      for (let i = 0; i < loop.length; i++) {
+        points.push(loop[i]);
+        segments.push(i);
+        const arc = revolution.arcs === null ? null : revolution.arcs[l][i];
+        if (arc === null) continue;
+        for (const [u, v] of between(arc, positions, facetsPerTurn)) {
+          points.push(acrossFirst ? [u - axis, v] : [v - axis, u]);
+          segments.push(i);
+        }
+      }
+      return { points, segments };
+    });
+  };
+  // The sign of the side of the axis the profile stands on (the first corner off the axis); 0 when all lie on it.
+  const sideOfAxis = (loops) => {
+    for (const loop of loops) for (const corner of loop) if (Math.abs(corner[0]) > TOLERANCE) return Math.sign(corner[0]);
+    return 0;
+  };
+  // The loops as seen from the side they stand on, to tell what lies inside what.
+  const oneSide = (loops, side) => loops.map((loop) => loop.map((corner) => [corner[0] * side, corner[1]]));
+  const areaOfProfile = (loop) => {
+    let sum = 0;
+    for (let i = 0; i < loop.length; i++) {
+      sum += loop[i][0] * loop[(i + 1) % loop.length][1] - loop[(i + 1) % loop.length][0] * loop[i][1];
+    }
+    return sum / 2;
+  };
+
+  // Whether the segments a-b and c-d have a point in common.
+  const meet = (a, b, c, d) => {
+    const turnOf = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+    const d1 = turnOf(c, d, a);
+    const d2 = turnOf(c, d, b);
+    const d3 = turnOf(a, b, c);
+    const d4 = turnOf(a, b, d);
+    const scale = Math.max(1, Math.max(Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1]), Math.abs(d[0] - c[0]) + Math.abs(d[1] - c[1])));
+    const eps = TOLERANCE * scale;
+    const opposite = (x, y) => (x > eps && y < -eps) || (x < -eps && y > eps);
+    if (opposite(d1, d2) && opposite(d3, d4)) return true;
+    // A line that touches the other, or lies along it.
+    const on = (s, e, p) => Math.abs(turnOf(s, e, p)) <= eps
+      && p[0] >= Math.min(s[0], e[0]) - TOLERANCE && p[0] <= Math.max(s[0], e[0]) + TOLERANCE
+      && p[1] >= Math.min(s[1], e[1]) - TOLERANCE && p[1] <= Math.max(s[1], e[1]) + TOLERANCE;
+    return on(c, d, a) || on(c, d, b) || on(a, b, c) || on(a, b, d);
+  };
+
+  const revolutionHolds = (revolution, positions, stored) => {
+    // A radius that is not above zero is no arc.
+    for (const loop of revolution.arcs ?? []) {
+      for (const arc of loop) if (arc !== null && !(positions[arc[2]] > TOLERANCE && Number.isFinite(positions[arc[2]]))) return false;
+    }
+    const loops = profileOutlines(revolution, positions, 0).map((outline) => outline.points);
+    const saved = profileOutlines(revolution, stored, 0).map((outline) => outline.points);
+    if (![...loops, ...saved].every((loop) => loop.every((corner) => Number.isFinite(corner[0]) && Number.isFinite(corner[1])))) {
+      return false;
+    }
+    // Loops on both sides of the axis would turn into solids that overlap.
+    const side = sideOfAxis(loops);
+    if (side === 0 || loops.some((loop) => loop.some((corner) => corner[0] * side < -TOLERANCE))) return false;
+    if (loops.some((loop) => loop.length < 3 || !(Math.abs(areaOfProfile(loop)) > TOLERANCE))) return false;
+    return segmentsHold(loops, saved, (s, t) => meet(s.a, s.b, t.a, t.b)) && sameNesting(oneSide(loops, side), oneSide(saved, side));
+  };
+
+  const check = (model, positions, values) => {
+    for (const equation of model.equations) {
+      if (!equation.offset && equation.parameter !== null && values.has(equation.parameter)
+        && !(values.get(equation.parameter) > TOLERANCE
+          || equation.mayBeEmpty && values.get(equation.parameter) >= -TOLERANCE)) {
+        return refusal('degenerate-geometry', equation.parameter);
+      }
+    }
+    for (const extrusion of model.extrusions) {
+      if (!extrusionHolds(extrusion, positions, model.stored)) return refusal('degenerate-geometry', extrusion.id);
+    }
+    for (const revolution of model.revolutions) {
+      if (!revolutionHolds(revolution, positions, model.stored)) return refusal('degenerate-geometry', revolution.id);
+    }
+    return null;
+  };
+
+  // ---- Faces. A face is { key, outer, inner, normal }; a corner is [x, y, z].
+
+  const extrusionFaces = (extrusion, positions, facetsPerTurn) => {
+    const shapes = outlines(extrusion, positions, facetsPerTurn);
+    const loops = shapes.map((shape) => shape.points);
+    const inside = nesting(loops);
+    const depth = loops.map((_, loop) => inside.filter((row) => row[loop]).length);
+    // 1 for a loop drawn counter-clockwise seen from the end of the axis, -1 for the other way round.
+    const turn = loops.map((loop) => {
+      let sum = 0;
+      for (let i = 0; i < loop.length; i++) {
+        sum += loop[i][0] * loop[(i + 1) % loop.length][1] - loop[(i + 1) % loop.length][0] * loop[i][1];
+      }
+      return Math.sign(sum);
+    });
+    const pointAt = (corner, along) => {
+      const point = [0, 0, 0];
+      point[(extrusion.axis + 1) % 3] = corner[0];
+      point[(extrusion.axis + 2) % 3] = corner[1];
+      point[extrusion.axis] = along;
+      return point;
+    };
+    // The corners of a loop, counter-clockwise (way 1) or clockwise (way -1) seen from the end of the axis.
+    const ringOf = (loop, along, way) => {
+      const ring = loops[loop].map((corner) => pointAt(corner, along));
+      if (turn[loop] !== way) ring.reverse();
+      return ring;
+    };
+    const ofArcs = (loop) => extrusion.arcs !== null && extrusion.arcs[loop].every((arc) => arc !== null);
+
+    const start = positions[extrusion.start];
+    const end = positions[extrusion.end];
+    const faces = [];
+    for (let loop = 0; loop < loops.length; loop++) {
+      if (depth[loop] % 2 !== 0) continue;
+      const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
+      // The file stores the caps of a loop of arcs alone, a circle, facing inward, and those of the other loops outward.
+      const circle = ofArcs(loop) && holes.every(ofArcs);
+      for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
+        const facing = circle ? -way : way;
+        const normal = [0, 0, 0];
+        normal[extrusion.axis] = facing;
+        faces.push({
+          key: keyOf(kind, loop, -1), outer: ringOf(loop, along, facing),
+          inner: holes.length > 0 ? holes.map((hole) => ringOf(hole, along, -facing)) : null, normal,
+        });
+      }
+    }
+    for (let loop = 0; loop < loops.length; loop++) {
+      // The right side of a segment is outside a counter-clockwise loop; the solid of a hole lies outside it.
+      const outward = depth[loop] % 2 === 0 ? turn[loop] : -turn[loop];
+      for (let i = 0; i < loops[loop].length; i++) {
+        const a = loops[loop][i];
+        const b = loops[loop][(i + 1) % loops[loop].length];
+        const length = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+        const normal = [0, 0, 0];
+        normal[(extrusion.axis + 1) % 3] = outward * (b[1] - a[1]) / length;
+        normal[(extrusion.axis + 2) % 3] = outward * (a[0] - b[0]) / length;
+        const quad = [pointAt(a, start), pointAt(b, start), pointAt(b, end), pointAt(a, end)];
+        if (outward < 0) quad.reverse();
+        // A curved segment is a row of flat faces, which all go by the segment.
+        faces.push({ key: keyOf(SIDE, loop, shapes[loop].segments[i]), outer: quad, inner: null, normal });
+      }
+    }
+    return faces;
+  };
+
+  const newell = (ring) => {
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      x += (a[1] - b[1]) * (a[2] + b[2]);
+      y += (a[2] - b[2]) * (a[0] + b[0]);
+      z += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    return [x, y, z];
+  };
+  // The sign of the turn of a ring seen from the end of `outward` it faces: positive when counter-clockwise.
+  const winding = (ring, outward) => {
+    const [x, y, z] = newell(ring);
+    return x * outward[0] + y * outward[1] + z * outward[2];
+  };
+
+  // An edge of an outline that is not on the axis: its ends and the way out of the solid in the plane of the profile.
+  const sidesOf = (revolution, positions, facetsPerTurn) => {
+    const shapes = profileOutlines(revolution, positions, facetsPerTurn);
+    const loops = shapes.map((shape) => shape.points);
+    const inside = nesting(oneSide(loops, sideOfAxis(loops)));
+    const sides = [];
+    for (let l = 0; l < loops.length; l++) {
+      const loop = loops[l];
+      // The loop runs counter-clockwise when its area is positive; the solid is then on the left of each line. Inside an odd
+      // number of loops it is a hole: the solid is outside it.
+      const depth = inside.filter((row) => row[l]).length;
+      const turn = Math.sign(areaOfProfile(loop)) * (depth % 2 === 0 ? 1 : -1);
+      for (let i = 0; i < loop.length; i++) {
+        const [d1, v1] = loop[i];
+        const [d2, v2] = loop[(i + 1) % loop.length];
+        if (Math.abs(d1) <= TOLERANCE && Math.abs(d2) <= TOLERANCE) continue;
+        const dd = d2 - d1;
+        const dv = v2 - v1;
+        const length = Math.sqrt(dd * dd + dv * dv);
+        const key = keyOf(SIDE, l, shapes[l].segments[i]);
+        sides.push({ key, d1, v1, d2, v2, outD: turn * dv / length, outV: -turn * dd / length });
+      }
+    }
+    return sides;
+  };
+
+  const revolutionFaces = (revolution, positions, facetsPerTurn) => {
+    const { axis, normal } = revolution;
+    const across = 3 - axis - normal;
+    const centre = positions[revolution.axisPosition];
+    const plane = positions[revolution.planePosition];
+    const facets = Math.max(FACETS, facetsPerTurn);
+    const pointAt = (d, v, facet) => {
+      const angle = 2 * Math.PI * facet / facets;
+      const point = [0, 0, 0];
+      point[axis] = v;
+      point[across] = centre + d * Math.cos(angle);
+      point[normal] = plane + d * Math.sin(angle);
+      return point;
+    };
+    const wound = (ring, outward, key) => {
+      if (winding(ring, outward) < 0) ring.reverse();
+      const [x, y, z] = newell(ring);
+      const length = Math.sqrt(x * x + y * y + z * z);
+      const facing = length > 0 && winding(ring, outward) !== 0 ? [x / length, y / length, z / length] : outward;
+      return { key, outer: ring, inner: null, normal: facing };
+    };
+    // The disc or the ring at a position along the axis: its outer circle and, for a ring, the circle of the hole.
+    const flat = (first, second, v, side, outV, key) => {
+      const outer = Math.max(first, second);
+      const inner = Math.min(first, second);
+      const way = side < 0 ? -1 : 1;
+      const up = [0, 0, 0];
+      up[axis] = Math.sign(outV);
+      const circle = (radius) => Array.from({ length: facets }, (_, facet) => pointAt(way * radius, v, facet));
+      const face = wound(circle(outer), up, key);
+      if (inner > TOLERANCE) {
+        const hole = circle(inner);
+        // A hole runs the other way round from the outline.
+        if (winding(face.outer, up) * winding(hole, up) > 0) hole.reverse();
+        face.inner = [hole];
+      }
+      return face;
+    };
+
+    const faces = [];
+    for (const { key, d1, v1, d2, v2, outD, outV } of sidesOf(revolution, positions, Math.min(facetsPerTurn, PROFILE_FACETS))) {
+      if (Math.abs(v2 - v1) <= TOLERANCE) {
+        faces.push(flat(Math.abs(d1), Math.abs(d2), v1, Math.sign(d1 + d2), outV, key));
+        continue;
+      }
+      for (let facet = 0; facet < facets; facet++) {
+        const ring = [pointAt(d1, v1, facet), pointAt(d1, v1, facet + 1), pointAt(d2, v2, facet + 1), pointAt(d2, v2, facet)];
+        // The end on the axis is one point.
+        if (Math.abs(d1) <= TOLERANCE) ring.splice(1, 1);
+        else if (Math.abs(d2) <= TOLERANCE) ring.splice(3, 1);
+        // A facet is wound to face along the outward direction of the profile turned to the middle of the facet.
+        const middle = 2 * Math.PI * (facet + 0.5) / facets;
+        const outward = [0, 0, 0];
+        outward[axis] = outV;
+        outward[across] = outD * Math.cos(middle);
+        outward[normal] = outD * Math.sin(middle);
+        faces.push(wound(ring, outward, key));
+      }
+    }
+    return faces;
+  };
+
+  // ---- A loaded family placed in the family (FamilyNested): the point p of it stands at origin + sum of p[c] basis[c].
+
+  const placedFaces = (shape, positions, origin, placement, facetsPerTurn) => {
+    const { basis } = placement;
+    const mirrored = basis[0][0] * (basis[1][1] * basis[2][2] - basis[1][2] * basis[2][1])
+      - basis[0][1] * (basis[1][0] * basis[2][2] - basis[1][2] * basis[2][0])
+      + basis[0][2] * (basis[1][0] * basis[2][1] - basis[1][1] * basis[2][0]) < 0;
+    const direction = (local) => [0, 1, 2].map((axis) => local[0] * basis[0][axis] + local[1] * basis[1][axis] + local[2] * basis[2][axis]);
+    const point = (local) => direction(local).map((value, axis) => origin[axis] + value);
+    const ring = (corners) => {
+      const placed = corners.map(point);
+      if (mirrored) placed.reverse();
+      return placed;
+    };
+    const faces = [];
+    for (const extrusion of shape.extrusions) {
+      for (const face of extrusionFaces(extrusion, positions, facetsPerTurn)) {
+        faces.push({
+          key: `${extrusion.id} ${face.key}`, outer: ring(face.outer),
+          inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
+        });
+      }
+    }
+    return faces;
+  };
+
+  // ---- The mesher (GeTess). A point is [x, y]; a contour is a ring of vertices that name points by index.
+
+  const makeContour = (points) => ({ points, head: null, next: null, clockwise: false, flag: 0, tolerance: 0 });
+  const addVertex = (contour, index) => {
+    const vertex = { index, contour, next: null, previous: null };
+    const head = contour.head;
+    if (head !== null) {
+      head.previous.next = vertex;
+      vertex.previous = head.previous;
+      head.previous = vertex;
+      vertex.next = head;
+    } else {
+      contour.head = vertex;
+      vertex.previous = vertex;
+      vertex.next = vertex;
+    }
+    return vertex;
+  };
+  const pointOf = (vertex) => vertex.contour.points[vertex.index];
+  const isLine = (contour) => contour.head !== null && contour.head.next === contour.head.previous;
+  const isTriangle = (contour) => contour.head !== null && contour.head.next.next === contour.head.previous;
+  const countOf = (contour) => {
+    if (contour.head === null) return 0;
+    let n = 0;
+    let v = contour.head;
+    do { n++; v = v.next; } while (v !== contour.head);
+    return n;
+  };
+  const reverseContour = (contour) => {
+    const head = contour.head;
+    if (head !== null) {
+      let v = head;
+      do {
+        const old = v.next;
+        v.next = v.previous;
+        v.previous = old;
+        v = old;
+      } while (v !== head);
+    }
+    contour.clockwise = !contour.clockwise;
+  };
+  const hypot = (x, y) => Math.sqrt(x * x + y * y);
+
+  const maxCoordinate = (contour) => {
+    let minX = Number.MAX_VALUE;
+    let minY = Number.MAX_VALUE;
+    let maxX = -Number.MAX_VALUE;
+    let maxY = -Number.MAX_VALUE;
+    const head = contour.head;
+    if (head !== null) {
+      let v = head;
+      do {
+        const p = pointOf(v);
+        minX = Math.min(minX, p[0]);
+        maxX = Math.max(maxX, p[0]);
+        minY = Math.min(minY, p[1]);
+        maxY = Math.max(maxY, p[1]);
+        v = v.next;
+      } while (v !== head);
+    }
+    return hypot(maxX - minX, maxY - minY);
+  };
+
+  const squareTolerance = (contour, a2, relative) => {
+    const head = contour.head;
+    let sx = 0;
+    let sy = 0;
+    let mx = 0;
+    let my = 0;
+    let minX = Math.abs(pointOf(head)[0]);
+    let minY = Math.abs(pointOf(head)[1]);
+    let n = 0;
+    let v = head;
+    do {
+      const p = pointOf(v);
+      const ax = Math.abs(p[0]);
+      const ay = Math.abs(p[1]);
+      sx += ax;
+      sy += ay;
+      minX = Math.min(minX, ax);
+      minY = Math.min(minY, ay);
+      mx = Math.max(ax, mx);
+      my = Math.max(ay, my);
+      n++;
+      v = v.next;
+    } while (v !== head);
+    const m = Math.max(my, mx);
+    if (relative) {
+      const k = (my - minY + mx - minX) * n;
+      return Math.max(m * 2.220446049250313e-16 * k * 1000.0, k * a2);
+    }
+    const sum = m === mx ? sy : sx;
+    return Math.max((m + m) * (sum * 2.220446049250313e-16), (sy + sx) * a2);
+  };
+
+  const areaOfContour = (contour, relative) => {
+    const head = contour.head;
+    const first = pointOf(head);
+    const x0 = relative ? first[0] : 0.0;
+    const y0 = relative ? first[1] : 0.0;
+    let sum = 0.0;
+    let p = first;
+    let v = head;
+    do {
+      const q = pointOf(v.next);
+      sum += (p[1] - y0) * (q[0] - x0) - (q[1] - y0) * (p[0] - x0);
+      p = q;
+      v = v.next;
+    } while (v !== head);
+    return sum * 0.5;
+  };
+
+  const checkClockwise = (contour, tolerance) => {
+    let area = contour.head !== null ? areaOfContour(contour, false) : 0.0;
+    let square = contour.head !== null ? squareTolerance(contour, tolerance, false) : 0.0;
+    if (area > square || -square > area) {
+      contour.clockwise = area >= 0.0;
+      return;
+    }
+    area = contour.head !== null ? areaOfContour(contour, true) : 0.0;
+    square = contour.head !== null ? squareTolerance(contour, tolerance, true) : 0.0;
+    if (area > square || -square > area) contour.clockwise = area >= 0.0;
+    else contour.flag |= 1;
+  };
+
+  const removeEqualVertices = (first, tolerance) => {
+    for (let contour = first; contour !== null; contour = contour.next) {
+      let v = contour.head;
+      if (v === null || v === v.next) continue;
+      for (;;) {
+        let next;
+        let found = false;
+        for (;;) {
+          next = v.next;
+          const p = pointOf(v);
+          const q = pointOf(next);
+          if (hypot(p[0] - q[0], p[1] - q[1]) <= tolerance) { found = true; break; }
+          v = next;
+          if (next === contour.head) break;
+        }
+        if (!found) break;
+        if (next === contour.head) {
+          if (v === contour.head) contour.head = v.next === v ? null : v.next;
+          const a = v.previous;
+          const b = v.next;
+          a.next = b;
+          b.previous = a;
+          break;
+        }
+        const a = next.previous;
+        const b = next.next;
+        a.next = b;
+        b.previous = a;
+      }
+    }
+  };
+
+  const isIncoming = (a, b) => {
+    const pa = pointOf(a);
+    const pp = pointOf(a.previous);
+    const pn = pointOf(a.next);
+    const pb = pointOf(b);
+    const ix = pa[0] - pp[0];
+    const iy = pa[1] - pp[1];
+    const ox = pa[0] - pn[0];
+    const oy = pa[1] - pn[1];
+    const wx = pa[0] - pb[0];
+    const wy = pa[1] - pb[1];
+    const v19 = wy * ix;
+    const v20 = wx * iy;
+    if (oy * ix - ox * iy >= 0.0) {
+      if (v19 - v20 <= 0.0 || wx * oy - wy * ox <= 0.0) return false;
+    } else if (v20 - v19 >= 0.0 && wy * ox - wx * oy >= 0.0) return false;
+    return true;
+  };
+
+  const inRange = (t, lengthSquared, toleranceSquared) =>
+    t < 0.0 ? toleranceSquared >= lengthSquared * t * t : t < 1.0 && toleranceSquared < (1.0 - t) * lengthSquared * (1.0 - t);
+
+  // The parameter on a-b at which the segment c-d hits it, or null.
+  const segmentHit = (a, b, lengthSquared, c, d, toleranceSquared) => {
+    const abx = b[0] - a[0];
+    const aby = b[1] - a[1];
+    const acx = c[0] - a[0];
+    const acy = c[1] - a[1];
+    const cr = acy * abx - acx * aby;
+    if (cr * cr <= toleranceSquared) {
+      const t = (acy * aby + acx * abx) / lengthSquared;
+      return inRange(t, lengthSquared, toleranceSquared) ? t : null;
+    }
+    const cdx = d[0] - c[0];
+    const cdy = d[1] - c[1];
+    const denominator = cdx * aby - cdy * abx;
+    if (denominator * denominator <= toleranceSquared) return null;
+    const inverse = 1.0 / denominator;
+    const s = inverse * cr;
+    const lengthCd = cdy * cdy + cdx * cdx;
+    if (s >= 0.0) {
+      if (s >= 1.0 || toleranceSquared >= (1.0 - s) * lengthCd * (1.0 - s)) return null;
+    } else if (toleranceSquared < lengthCd * s * s) return null;
+    const t = (cdx * acy - cdy * acx) * inverse;
+    return inRange(t, lengthSquared, toleranceSquared) ? t : null;
+  };
+
+  // The edges of the contour chain hit by the segment a-b, sorted by the parameter on it (a stable sort); edges that touch
+  // either end (by point index) are skipped.
+  const collect = (chain, skipA, a, b, skipB, tolerance, allContours) => {
+    const lengthSquared = (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]);
+    const toleranceSquared = tolerance * tolerance;
+    const minX = Math.min(a[0], b[0]);
+    const maxX = Math.max(a[0], b[0]);
+    const minY = Math.min(a[1], b[1]);
+    const maxY = Math.max(a[1], b[1]);
+    const output = [];
+    for (let contour = chain; contour !== null; contour = contour.next) {
+      const head = contour.head;
+      if (head !== null) {
+        let v1 = head;
+        do {
+          const v2 = v1.next;
+          if (!(v1.index === skipA || v2.index === skipA || v1.index === skipB || v2.index === skipB)) {
+            const c = pointOf(v1);
+            const d = pointOf(v2);
+            if ((minX - tolerance <= c[0] || minX - tolerance <= d[0]) && (c[0] <= tolerance + maxX || d[0] <= tolerance + maxX)
+              && (minY - tolerance <= c[1] || minY - tolerance <= d[1]) && (c[1] <= tolerance + maxY || d[1] <= tolerance + maxY)) {
+              const t = segmentHit(a, b, lengthSquared, c, d, toleranceSquared);
+              if (t !== null) output.push({ vertex: v1, t });
+            }
+          }
+          v1 = v2;
+        } while (v1 !== head);
+      }
+      if (!allContours) break;
+    }
+    for (let i = 1; i < output.length; i++) {
+      const x = output[i];
+      let j = i - 1;
+      while (j >= 0 && output[j].t > x.t) { output[j + 1] = output[j]; j--; }
+      output[j + 1] = x;
+    }
+    return output;
+  };
+
+  const chooseTarget = (root, v, list, allContours) => {
+    let best = 1e300;
+    const tolerance = root.tolerance;
+    for (;;) {
+      if (list.length === 0) return null;
+      const e0 = list[0].vertex;
+      const e1 = e0.next;
+      if (allContours && e0.contour === v.contour) return null;
+      let candidate = null;
+      let d0 = best;
+      let dist;
+      if (e0.previous !== v && isIncoming(e0, v) && isIncoming(v, e0)) {
+        const p = pointOf(e0);
+        const q = pointOf(v);
+        d0 = (p[1] - q[1]) * (p[1] - q[1]) + (p[0] - q[0]) * (p[0] - q[0]);
+        candidate = e0;
+      }
+      if (e1.next !== v && isIncoming(e1, v) && isIncoming(v, e1)) {
+        const p = pointOf(e1);
+        const q = pointOf(v);
+        const d1 = (p[1] - q[1]) * (p[1] - q[1]) + (p[0] - q[0]) * (p[0] - q[0]);
+        if (candidate !== null) {
+          if (d1 <= d0) { candidate = e1; dist = d1; } else dist = d0;
+        } else { candidate = e1; dist = d1; }
+      } else if (candidate !== null) dist = d0;
+      else {
+        if (list.length <= 1) return null;
+        const second = list[1].vertex;
+        if (list[0].vertex.index !== second.next.index || list[0].vertex.next.index !== second.index) return null;
+        list = list.slice(1);
+        continue;
+      }
+      if (dist >= best || (dist <= tolerance && -tolerance <= dist)) return null;
+      best = dist;
+      const next = collect(root, v.index, pointOf(v), pointOf(candidate), candidate.index, tolerance, allContours);
+      if (next.length === 0) return candidate;
+      list = next;
+    }
+  };
+
+  const relabel = (contour) => {
+    const head = contour.head;
+    if (head === null) return;
+    let v = head;
+    do { v.contour = contour; v = v.next; } while (v !== head);
+  };
+
+  // c keeps [v..w], a new contour [w..v] is inserted behind it.
+  const splitPolygon = (c, v, w) => {
+    const n = makeContour(c.points);
+    n.clockwise = c.clockwise;
+    c.head = v;
+    addVertex(c, v.index);
+    c.head = w;
+    addVertex(c, w.index);
+    const v10 = w.previous;
+    const v11 = v.previous;
+    v10.next = v;
+    v.previous = v10;
+    v11.next = w;
+    w.previous = v11;
+    n.head = w;
+    n.next = c.next;
+    c.next = n;
+    c.head = v;
+    relabel(n);
+    relabel(c);
+  };
+
+  const concatContours = (self, a2, other, a4) => {
+    self.head = a2;
+    addVertex(self, a2.index);
+    other.head = a4;
+    addVertex(other, a4.index);
+    const v7 = self.head;
+    const v8 = other.head;
+    const v9 = v7.previous;
+    const v10 = v8.previous;
+    v9.next = v8;
+    v8.previous = v9;
+    v10.next = v7;
+    v7.previous = v10;
+    relabel(self);
+    other.head = null;
+  };
+
+  // The ray test of normalize and breakToConvex: a reflex vertex (turn below 0.1) shoots a ray of the length `reach`.
+  const rayFor = (v, tolerance, reach) => {
+    const p = pointOf(v);
+    const previous = pointOf(v.previous);
+    const next = pointOf(v.next);
+    const ay = p[1] - previous[1];
+    const ax = p[0] - previous[0];
+    const la2 = ay * ay + ax * ax;
+    const tolerance2 = tolerance * tolerance;
+    if (!(la2 > tolerance2 || -tolerance2 > la2)) return null;
+    const by = p[1] - next[1];
+    const bx = p[0] - next[0];
+    const lb2 = by * by + bx * bx;
+    if (!(lb2 > tolerance2 || -tolerance2 > lb2)) return null;
+    const v24 = Math.sqrt(lb2 * la2);
+    const v25 = (by * ax - ay * bx) / v24;
+    if (!(v25 <= 0.1 && (v25 <= 0.0 || by * ay + bx * ax <= 0.0))) return null;
+    if (v25 >= -0.2) {
+      const la = Math.sqrt(la2);
+      const v29 = -reach / la;
+      return [p[0] - ay * v29, v29 * ax + p[1]];
+    }
+    let dx = bx + ax;
+    let dy = by + ay;
+    const length = hypot(dx, dy);
+    if (length > tolerance) { dx /= length; dy /= length; }
+    return [reach * dx + p[0], reach * dy + p[1]];
+  };
+
+  const segmentParameter = (a, b, p) => {
+    const abx = b[0] - a[0];
+    const aby = b[1] - a[1];
+    const l2 = abx * abx + aby * aby;
+    if (l2 === 0.0) return [0.0, hypot(p[0] - a[0], p[1] - a[1])];
+    const t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / l2;
+    const clamped = Math.min(1.0, Math.max(0.0, t));
+    return [t, hypot(p[0] - (a[0] + abx * clamped), p[1] - (a[1] + aby * clamped))];
+  };
+
+  // A vertex that lies on a non adjacent edge pinches the contour: it is cut into two contours at that point.
+  const splitOnCoincidentPoint = (c) => {
+    let v3 = c.head;
+    do {
+      let v4 = v3.next.next;
+      let v5 = v4.next;
+      const v6 = v3.previous;
+      const p = pointOf(v3);
+      for (;;) {
+        const [t, dist] = segmentParameter(pointOf(v4), pointOf(v5), p);
+        if (dist <= 1e-10) {
+          c.flag &= ~1;
+          if (Math.abs(t - 1.0) > 1e-10) {
+            c.head = v5;
+            v5 = addVertex(c, v3.index);
+          }
+          const n = makeContour(c.points);
+          n.clockwise = c.clockwise;
+          const a = v3.previous;
+          c.head = a;
+          a.next = v5;
+          v5.previous = a;
+          v4.next = v3;
+          v3.previous = v4;
+          n.head = v3;
+          n.next = c.next;
+          c.next = n;
+          relabel(n);
+          relabel(c);
+          return true;
+        }
+        v4 = v5;
+        v5 = v5.next;
+        if (v4 === v6) break;
+      }
+      v3 = v3.next;
+    } while (v3 !== c.head);
+    return false;
+  };
+
+  const breakToConvex = (root, maxc) => {
+    const reach = maxc * 1.1;
+    for (let c = root; c !== null; c = c.next) {
+      c.tolerance = root.tolerance;
+      while (!isLine(c) && !isTriangle(c)) {
+        let v = c.head;
+        let w = null;
+        if (v !== null) {
+          for (;;) {
+            const ray = rayFor(v, root.tolerance, reach);
+            if (ray !== null) {
+              c.flag |= 1;
+              const list = collect(c, v.index, pointOf(v), ray, -1, root.tolerance, false);
+              if (list.length > 0) {
+                w = chooseTarget(c, v, list, false);
+                if (w !== null) break;
+              }
+            }
+            v = v.next;
+            if (v === c.head) break;
+          }
+        }
+        if (w !== null) {
+          c.flag &= ~1;
+          splitPolygon(c, v, w);
+          continue;
+        }
+        if ((c.flag & 1) === 0 || !splitOnCoincidentPoint(c)) break;
+      }
+    }
+  };
+
+  // Removes equal vertices, fixes the orientation (outer clockwise, holes counter-clockwise) and merges the holes into the
+  // outer contour by bridges. False when the outer contour has no area.
+  const normalize = (root, maxc, tolerance) => {
+    const reach = maxc * 1.1;
+    removeEqualVertices(root, root.tolerance);
+    checkClockwise(root, tolerance);
+    if ((root.flag & 1) !== 0) return false;
+    if (!root.clockwise) reverseContour(root);
+    for (let h = root.next; h !== null; h = h.next) {
+      checkClockwise(h, tolerance);
+      if (h.clockwise) reverseContour(h);
+    }
+    let hole = root.next;
+    while (hole !== null) {
+      let flipped = false;
+      let v = hole.head;
+      if (v === null || v.next === v.previous) {
+        hole = hole.next;
+        root.next = hole;
+        continue;
+      }
+      let w = null;
+      for (;;) {
+        let list = [];
+        const ray = rayFor(v, root.tolerance, reach);
+        if (ray !== null) {
+          list = collect(root, v.index, pointOf(v), ray, -1, root.tolerance, true);
+          if (list.length > 0 && list[0].vertex.contour !== hole) {
+            w = chooseTarget(root, v, list, true);
+            if (w !== null) break;
+          }
+        }
+        v = v.next;
+        if (v === hole.head) {
+          root.flag |= 2;
+          let count = 1;
+          for (let k = 1; k < list.length; k++) if (list[k].vertex.contour === hole) count++;
+          if ((count & 1) === 0 || flipped) {
+            hole = hole.next;
+            root.next = hole;
+            w = null;
+            break;
+          }
+          reverseContour(hole);
+          flipped = true;
+          v = hole.head.next;
+        }
+      }
+      if (w === null) continue;
+      const target = w.contour;
+      if (target === root) {
+        concatContours(root, w, hole, v);
+        hole = hole.next;
+        root.next = hole;
+      } else {
+        concatContours(hole, v, target, w);
+        let i = hole.next;
+        let previous = hole;
+        while (i !== target) { previous = i; i = i.next; }
+        previous.next = target.next;
+        target.next = null;
+        hole = root.next;
+      }
+    }
+    return true;
+  };
+
+  const convexPieces = (points, loops) => {
+    let root = null;
+    let previous = null;
+    for (const loop of loops) {
+      const c = makeContour(points);
+      for (const index of loop) addVertex(c, index);
+      if (root === null) root = c;
+      else previous.next = c;
+      previous = c;
+    }
+    const pieces = [];
+    if (root === null) return pieces;
+    const maxc = maxCoordinate(root);
+    root.tolerance = Math.min(-MESHER_TOLERANCE, maxc * 1e-9);
+    if (normalize(root, maxc, MESHER_TOLERANCE)) breakToConvex(root, maxc);
+    for (let c = root; c !== null; c = c.next) {
+      const count = countOf(c);
+      if (count < 3) continue;
+      const piece = [];
+      let v = c.head;
+      for (let i = 0; i < count; i++, v = v.next) piece.push(v.index);
+      pieces.push(piece);
+    }
+    return pieces;
+  };
+
+  const signedArea = (polygon) => {
+    let sum = 0.0;
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i];
+      const b = polygon[(i + 1) % polygon.length];
+      sum += a[0] * b[1] - b[0] * a[1];
+    }
+    return sum / 2;
+  };
+
+  const insideEvenOdd = (point, polygon) => {
+    let inside = false;
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i];
+      const b = polygon[(i + 1) % polygon.length];
+      if ((a[1] > point[1]) !== (b[1] > point[1]) && a[0] + (point[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) > point[0]) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+
+  // The triangles of the loops of one face: the first loop is the outline, the others its holes.
+  const triangulateFace = (points, loops) => {
+    const polygons = loops.map((loop) => loop.map((index) => points[index]));
+    // The outline holds the holes most of whose points lie in it.
+    const holes = polygons.map((_, h) => h).slice(1)
+      .filter((h) => polygons[h].filter((point) => insideEvenOdd(point, polygons[0])).length * 2 > polygons[h].length);
+    const triangles = [];
+    for (const piece of convexPieces(points, [loops[0], ...holes.map((h) => loops[h])])) {
+      for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
+    }
+    return triangles;
+  };
+
+  // ---- Meshes (ElementMeshes.AppendFace and Triangulate).
+
+  const appendFace = (face, target) => {
+    const { outer } = face;
+    if (outer.length < 3) return false;
+    const rings = [outer, ...(face.inner ?? []).filter((ring) => ring.length >= 3)];
+    if (!rings.every((ring) => ring.every((point) => Number.isFinite(point[0]) && Number.isFinite(point[1]) && Number.isFinite(point[2])))) {
+      return false;
+    }
+    // The plane of the face: the Newell normal of its outer ring (relative to its first corner), turned to the side of the
+    // face normal.
+    const origin = outer[0];
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    for (let index = 0; index < outer.length; index++) {
+      const a = outer[index];
+      const b = outer[(index + 1) % outer.length];
+      const ay = a[1] - origin[1];
+      const az = a[2] - origin[2];
+      const ax = a[0] - origin[0];
+      const by = b[1] - origin[1];
+      const bz = b[2] - origin[2];
+      const bx = b[0] - origin[0];
+      nx += (ay - by) * (az + bz);
+      ny += (az - bz) * (ax + bx);
+      nz += (ax - bx) * (ay + by);
+    }
+    const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (!(length > 0)) return true;
+    nx /= length;
+    ny /= length;
+    nz /= length;
+    if (nx * face.normal[0] + ny * face.normal[1] + nz * face.normal[2] < 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    // In-plane axes u, v with u x v = n.
+    let hx = 0;
+    let hy = 0;
+    let hz = 0;
+    if (Math.abs(nx) <= Math.abs(ny) && Math.abs(nx) <= Math.abs(nz)) hx = 1;
+    else if (Math.abs(ny) <= Math.abs(nz)) hy = 1;
+    else hz = 1;
+    let ux = hy * nz - hz * ny;
+    let uy = hz * nx - hx * nz;
+    let uz = hx * ny - hy * nx;
+    const uLength = Math.sqrt(ux * ux + uy * uy + uz * uz);
+    ux /= uLength;
+    uy /= uLength;
+    uz /= uLength;
+    const vx = ny * uz - nz * uy;
+    const vy = nz * ux - nx * uz;
+    const vz = nx * uy - ny * ux;
+
+    const points = [];
+    const loops = [];
+    let expected = 0;
+    let outerArea = 0;
+    for (let ringIndex = 0; ringIndex < rings.length; ringIndex++) {
+      const projected = rings[ringIndex].map((point) => {
+        const dx = point[0] - origin[0];
+        const dy = point[1] - origin[1];
+        const dz = point[2] - origin[2];
+        return [dx * ux + dy * uy + dz * uz, dx * vx + dy * vy + dz * vz];
+      });
+      loops.push(projected.map((point) => points.push(point) - 1));
+      const area = Math.abs(signedArea(projected));
+      expected += ringIndex === 0 ? area : -area;
+      if (ringIndex === 0) outerArea = area;
+    }
+
+    const triangles = triangulateFace(points, loops);
+    let covered = 0;
+    if (triangles.length > 0) {
+      const first = target.positions.length / 3;
+      for (const ring of rings) {
+        for (const point of ring) {
+          target.positions.push(point[0], point[1], point[2]);
+          target.normals.push(nx, ny, nz);
+        }
+      }
+      for (let i = 0; i < triangles.length; i += 3) {
+        const a = triangles[i];
+        const b = triangles[i + 1];
+        const c = triangles[i + 2];
+        const pa = points[a];
+        const pb = points[b];
+        const pc = points[c];
+        const area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+        covered += Math.abs(area) / 2;
+        // Counter-clockwise in (u, v) is counter-clockwise around n.
+        if (area < 0) target.indices.push(first + a, first + c, first + b);
+        else target.indices.push(first + a, first + b, first + c);
+      }
+    }
+    // Without holes, more area than the outline is a fold of a polygon that is not quite planar, which still covers the face.
+    const tolerance = 1e-6 * outerArea + 1e-12;
+    return covered >= expected - tolerance && (rings.length === 1 || covered <= expected + tolerance);
+  };
+
+  // One mesh for each material in the order the materials first appear, in the units of the page; null when a face fails.
+  const meshesOf = (faces, materialOf, scale) => {
+    const builders = new Map();
+    let failed = false;
+    for (const face of faces) {
+      const material = materialOf(face);
+      let builder = builders.get(material);
+      if (builder === undefined) builders.set(material, builder = { material, positions: [], normals: [], indices: [] });
+      if (!appendFace(face, builder)) failed = true;
+    }
+    if (failed) return null;
+    return [...builders.values()].filter((builder) => builder.indices.length > 0).map((builder) => ({
+      material: builder.material,
+      positions: Float64Array.from(builder.positions, (value) => value * scale),
+      normals: Float64Array.from(builder.normals),
+      indices: Uint32Array.from(builder.indices),
+    }));
+  };
+
+  // ---- A type of the family (ElementMeshes.ComputeShape).
+
+  const mapOf = (object) => new Map(Object.entries(object).map(([key, value]) => [Number(key), value]));
+
+  // The triangles of an instance taken from the file, as they come in the data: compressed with gzip, single precision
+  // positions and normals and then the indices, each as its difference from the one before.
+  const readMesh = async ({ material, vertices, triangles }) => {
+    const text = atob(triangles);
+    const packed = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) packed[i] = text.charCodeAt(i);
+    const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    const indices = new Uint32Array(buffer, vertices * 24);
+    for (let i = 1; i < indices.length; i++) indices[i] += indices[i - 1];
+    return {
+      material,
+      positions: new Float32Array(buffer, 0, vertices * 3),
+      normals: Float64Array.from(new Float32Array(buffer, vertices * 12, vertices * 3)),
+      indices,
+    };
+  };
+
+  globalThis.familyTypeProgram = async (json) => {
+    // The numbers that are not finite are written as their text.
+    const data = JSON.parse(json, (key, value) =>
+      value === 'NaN' || value === 'Infinity' || value === '-Infinity' ? Number(value) : value);
+    const { model, shapes, facets, scale } = data;
+    const materials = new Set(data.materials);
+    const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
+    const revolutions = new Map(model.revolutions.map((revolution) => [revolution.id, revolution]));
+    const combinations = new Map(model.combinations.map((combination) => [combination.id, combination]));
+    const placements = new Map(model.placements.map((placement) => [placement.id, placement]));
+    // Unpacked once, before the first type.
+    const carried = new Map(await Promise.all(Object.entries(data.nested)
+      .filter(([, instance]) => instance.meshes)
+      .map(async ([id, instance]) => [Number(id), await Promise.all(instance.meshes.map(readMesh))])));
+
+    const compute = (index) => {
+      const type = data.types[index];
+      if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
+      const values = mapOf(type.values);
+      for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.placements]) {
+        if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
+      }
+      const shown = {
+        ...model,
+        extrusions: model.extrusions.filter((extrusion) => isShown(extrusion.visibility, values)),
+        revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values)),
+      };
+      for (const { material } of [...shown.extrusions, ...shown.revolutions]) {
+        if (material !== null && !values.has(material)) return refusal('underdetermined', material);
+      }
+      const solution = solve(shown, values);
+      if (solution.refusal) return solution;
+      const { positions } = solution;
+      const degenerate = check(shown, positions, values);
+      if (degenerate !== null) return degenerate;
+
+      const shownIds = new Set([...shown.extrusions, ...shown.revolutions].map((form) => form.id));
+      const elements = [];
+      for (const id of data.elements) {
+        const instance = data.nested[id];
+        if (instance !== undefined) {
+          // An instance of a family loaded into this one: the faces of that family, solved for what this type gives it.
+          const placement = placements.get(id);
+          if (!isShown(placement.visibility, values)) {
+            elements.push({ id, meshes: [] });
+            continue;
+          }
+          const given = type.nested[id];
+          if (given.refusal) return { refusal: given.refusal };
+          if (instance.meshes !== undefined) {
+            // An instance taken as the file stores it: the same shape, moved to where this type has the instance.
+            if (instance.meshes === null) return refusal('degenerate-geometry', id);
+            const moved = placement.origin.map((variable) => (positions[variable] - model.stored[variable]) * scale);
+            elements.push({
+              id,
+              meshes: carried.get(id).map((mesh) => ({
+                ...mesh,
+                positions: Float64Array.from(mesh.positions, (value, i) => value + moved[i % 3]),
+              })),
+            });
+            continue;
+          }
+          const shape = shapes[instance.shape];
+          const own = mapOf(given.values);
+          const solved = solve(shape, own);
+          if (solved.refusal) return solved;
+          const wrong = check(shape, solved.positions, own);
+          if (wrong !== null) return wrong;
+          const faces = placedFaces(shape, solved.positions, placement.origin.map((variable) => positions[variable]), placement, facets);
+          if (faces.some((face) => instance.faces[face.key] === undefined)) return refusal('degenerate-geometry', id);
+          const meshes = meshesOf(faces, (face) => instance.faces[face.key], scale);
+          if (meshes === null) return refusal('degenerate-geometry', id);
+          elements.push({ id, meshes });
+          continue;
+        }
+        const combination = combinations.get(id);
+        if (combination === undefined && !shownIds.has(id)) {
+          elements.push({ id, meshes: [] });
+          continue;
+        }
+        // A combination is drawn as the faces of its members, whole.
+        const faces = [];
+        for (const part of combination === undefined ? [id] : combination.members) {
+          const extrusion = extrusions.get(part);
+          const form = extrusion ?? revolutions.get(part);
+          const built = extrusion !== undefined ? extrusionFaces(extrusion, positions, facets) : revolutionFaces(form, positions, facets);
+          for (const face of built) {
+            const stored = data.faces[part]?.[face.key];
+            if (stored === undefined) return refusal('degenerate-geometry', part);
+            // The material of the parameter that gives it, else the stored one; else what gives a face without one its own.
+            const own = form.material === null ? stored[0] : Math.trunc(values.get(form.material) ?? 0);
+            face.material = own > 0 && materials.has(own) ? own : stored[1];
+            faces.push(face);
+          }
+        }
+        const meshes = meshesOf(faces, (face) => face.material, scale);
+        if (meshes === null) return refusal('degenerate-geometry', id);
+        elements.push({ id, meshes });
+      }
+      return { elements };
+    };
+
+    return { count: data.types.length, compute };
+  };
+})();

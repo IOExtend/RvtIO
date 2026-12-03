@@ -22,11 +22,12 @@ internal static class NestedFamilies
         _ => null,
     };
 
-    /// <summary>The families loaded into the family document of the family <paramref name="hostOwnerId"/>, with their documents.
-    /// A loaded family is linked to the one block whose records hold every id its pairs name, and to the family that block's
-    /// records say they belong to; one that is not linked that way has no entry. Or why the records cannot be read.</summary>
+    /// <summary>The families loaded into the family document of the family <paramref name="hostOwnerId"/>, held by the block
+    /// <paramref name="hostBlock"/>, with their documents. A loaded family is linked to the one other block whose records hold
+    /// every id its pairs name, and to the family that block's records say they belong to; one that is not linked that way has
+    /// no entry. Or why the records cannot be read.</summary>
     internal static (IReadOnlyList<LoadedFamily> Families, string? Error) Read(RootStorage root,
-        IReadOnlyDictionary<ulong, int>? currentCopies, long hostOwnerId)
+        IReadOnlyDictionary<ulong, int>? currentCopies, long hostOwnerId, int hostBlock = 0)
     {
         try
         {
@@ -47,7 +48,7 @@ internal static class NestedFamilies
                 if (record.Channel != 102 || record.Body.Length < 2) return;
                 if (!held.TryGetValue(record.Block, out var ids)) held[record.Block] = ids = [];
                 ids.Add(record.Owner);
-                if (record.Block != 0 || record.Owner == (ulong)hostOwnerId
+                if (record.Block != hostBlock || record.Owner == (ulong)hostOwnerId
                     || walker.Class(BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span))?.Name != "Family") return;
                 byte[] data = record.Body.ToArray();
                 if (!families.TryAdd(record.Owner, data) && families[record.Owner] is { } first && !data.AsSpan().SequenceEqual(first))
@@ -58,32 +59,44 @@ internal static class NestedFamilies
             foreach (var (id, body) in families)
             {
                 if (body == null || PairsOf(walker, body) is not { Count: > 0 } pairs) continue;
-                var blocks = held.Where(block => block.Key != 0 && pairs.Values.All(nested => block.Value.Contains((ulong)nested)))
+                var blocks = held.Where(block => block.Key != 0 && block.Key != hostBlock
+                        && pairs.Values.All(nested => block.Value.Contains((ulong)nested)))
                     .Select(block => block.Key).ToArray();
                 if (blocks is [var only]) candidates.Add(((long)id, only, pairs));
             }
 
-            // The family a block's records say they belong to: that of the ids the pairs name that belong to one.
+            // The families a block's records say they belong to, among those of the ids the pairs name; and the families
+            // loaded into the document of the block, each a family record of it with pairs of its own.
             var owners = candidates.ToDictionary(candidate => candidate.Family, _ => new HashSet<long>());
             var wanted = candidates.ToLookup(candidate => candidate.Block);
+            var loadedInto = candidates.Select(candidate => candidate.Block).Distinct().ToDictionary(block => block, _ => new HashSet<long>());
             ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
             {
                 if (record.Channel != 102 || record.Body.Length < 2 || !wanted[record.Block].Any()) return;
                 if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
+                int cls = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
+                if (walker.Class(cls)?.Name == "Family" && PairsOf(walker, record.Body.ToArray()) is { Count: > 0 })
+                    loadedInto[record.Block].Add((long)record.Owner);
                 foreach (var candidate in wanted[record.Block].Where(c => c.Pairs.ContainsValue((long)record.Owner)))
                 {
-                    var walk = walker.Run(record.Body.ToArray(), 0, record.Body.Length, BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span));
+                    var walk = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls);
                     // An element that belongs to no family stores -1.
                     if (walk.Captures.Where(c => c.Key == OwnerOfElement).ToArray() is [{ Integer: > 0 } owner])
                         owners[candidate.Family].Add(owner.Integer);
                 }
             }, new ParameterWriter.Pending());
 
-            return ([.. candidates.Where(candidate => owners[candidate.Family] is { Count: 1 })
-                .Select(candidate => new LoadedFamily(candidate.Family, candidate.Block, owners[candidate.Family].Single(), candidate.Pairs))], null);
+            return ([.. candidates.Select(candidate => (candidate, Own: OwnFamily(owners[candidate.Family], loadedInto[candidate.Block])))
+                .Where(item => item.Own != null)
+                .Select(item => new LoadedFamily(item.candidate.Family, item.candidate.Block, item.Own!.Value, item.candidate.Pairs))], null);
         }
         catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { return ([], ex.Message); }
     }
+
+    /// <summary>The family a document belongs to, among those its records name: the others are families loaded into it,
+    /// whose records the document holds too. Null when that leaves none or several.</summary>
+    internal static long? OwnFamily(IEnumerable<long> owners, IReadOnlySet<long> loadedIntoIt) =>
+        owners.Where(owner => !loadedIntoIt.Contains(owner)).ToArray() is [var own] ? own : null;
 
     /// <summary>The ids of the host that the record of a family pairs with ids of its document; null when the record is not
     /// read exactly.</summary>

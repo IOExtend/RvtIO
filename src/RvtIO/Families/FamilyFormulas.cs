@@ -31,9 +31,9 @@ internal sealed class FamilyFormulas
     /// matched against the columns after it.</summary>
     internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows);
 
-    private sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored);
+    internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored);
 
-    private readonly record struct Val(double Number = 0, string? Text = null, bool Boolean = false);
+    internal readonly record struct Val(double Number = 0, string? Text = null);
 
     private sealed class Refused(string code, string detail) : Exception
     {
@@ -44,7 +44,7 @@ internal sealed class FamilyFormulas
     private readonly WideBlockWalker.Walk _walk;
     private readonly Dictionary<long, Row> _rows;
 
-    private FamilyFormulas(WideBlockWalker walker, WideBlockWalker.Walk walk, Dictionary<long, Row> rows, SizeTable[] tables)
+    internal FamilyFormulas(WideBlockWalker walker, WideBlockWalker.Walk walk, Dictionary<long, Row> rows, SizeTable[] tables)
     {
         (_walker, _walk, _rows, Tables) = (walker, walk, rows, tables);
     }
@@ -238,9 +238,9 @@ internal sealed class FamilyFormulas
                         3 => new(left * right),
                         4 when Math.Abs(right) > Tolerance => new(left / right),
                         5 when Math.Pow(left, right) is double power && double.IsFinite(power) => new(power),
-                        6 => new(Boolean: Compare(left, right) == 0),
-                        7 => new(Boolean: Compare(left, right) > 0),
-                        8 => new(Boolean: Compare(left, right) < 0),
+                        6 => Truth(Compare(left, right) == 0),
+                        7 => Truth(Compare(left, right) > 0),
+                        8 => Truth(Compare(left, right) < 0),
                         _ => throw Unsupported("binary operator " + Text(operation)),
                     };
                 case "FunctionExpression": return Call(slot);
@@ -259,9 +259,9 @@ internal sealed class FamilyFormulas
             switch (function, count)
             {
                 case (Function.If, 3): return Argument(Flag(Argument(0)) ? 1 : 2);
-                case (Function.And, 2): return new(Boolean: Flag(Argument(0)) && Flag(Argument(1)));
-                case (Function.Or, 2): return new(Boolean: Flag(Argument(0)) || Flag(Argument(1)));
-                case (Function.Not, 1): return new(Boolean: !Flag(Argument(0)));
+                case (Function.And, 2): return Truth(Flag(Argument(0)) && Flag(Argument(1)));
+                case (Function.Or, 2): return Truth(Flag(Argument(0)) || Flag(Argument(1)));
+                case (Function.Not, 1): return Truth(!Flag(Argument(0)));
             }
             double x = count == 1 ? Number(Argument(0)) : throw Unsupported("function " + Text((long)function));
             return function switch
@@ -320,6 +320,9 @@ internal sealed class FamilyFormulas
         value.Text == null ? value.Number : throw Unsupported("a text where a number is");
 
     private static bool Flag(Val value) => value.Text == null ? value.Number != 0 : throw Unsupported("a text where a condition is");
+
+    /// <summary>A yes or a no, as a yes/no parameter holds it.</summary>
+    private static Val Truth(bool holds) => new(holds ? 1 : 0);
 
     private static bool Close(double a, double b) => Math.Abs(a - b) <= Tolerance * (Math.Abs(a) + Math.Abs(b));
 

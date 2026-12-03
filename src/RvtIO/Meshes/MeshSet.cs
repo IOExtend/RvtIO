@@ -91,8 +91,8 @@ public sealed class TriangleMesh
     /// <summary>Three vertex indices per triangle, counter-clockwise seen from the side the normals point to.</summary>
     public int[] Indices { get; init; } = [];
 
-    /// <summary>Unit normal x, y, z per vertex. Vertices are not shared between faces, so a face keeps its own normal and the
-    /// edges between faces stay sharp.</summary>
+    /// <summary>Unit normal x, y, z per vertex. Faces whose normals differ do not share vertices, so a face keeps its own normal
+    /// and the edges between faces stay sharp.</summary>
     public double[] Normals { get; init; } = [];
 
     /// <summary>The material element id of the triangles, 0 for none.</summary>

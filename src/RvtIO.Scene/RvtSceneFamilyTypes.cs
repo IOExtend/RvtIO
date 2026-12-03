@@ -15,7 +15,8 @@ public sealed record RvtSceneFamilyType(string Name, IReadOnlyList<RvtSceneFamil
 {
     /// <summary>The instances of a type whose geometry is computed, each over a geometry of the scene or of
     /// <see cref="RvtSceneFamilyTypes.Geometries"/> and over elements of the scene; empty when the type shows no form. Null for
-    /// the saved type, whose instances are those of the scene, and for a type that is not computed.</summary>
+    /// the saved type, whose instances are those of the scene, for a type that is not computed, and for every type that
+    /// <see cref="RvtSceneFamilyTypes.Program"/> computes.</summary>
     public IReadOnlyList<SceneInstance>? Instances { get; init; }
 
     /// <summary>Why the type is not computed (<see cref="Meshes.ElementMeshes.ComputeFamilyType(RvtDocument, int, bool)"/>; <c>not-computed</c> when
@@ -33,6 +34,13 @@ public sealed record RvtSceneFamilyTypes(int SavedIndex, IReadOnlyList<RvtSceneF
     /// with ids that follow theirs.</summary>
     public IReadOnlyList<SceneGeometry> Geometries { get; init; } = [];
 
-    /// <summary>The materials of the computed types that the scene does not hold.</summary>
+    /// <summary>The materials of the computed types that the scene does not hold; with <see cref="Program"/>, those a type can
+    /// have.</summary>
     public IReadOnlyList<SceneMaterial> Materials { get; init; } = [];
+
+    /// <summary>The program that computes the types other than the saved one in a page, in place of their instances
+    /// (<see cref="RvtSceneOptions.FamilyTypeProgram"/>); null otherwise, for a family listing the saved type only, and when no
+    /// type is computed, which every other type then says. It numbers the types as <see cref="Types"/> lists them; its corners
+    /// are metres of the scene and its elements and materials are named by their ids in the scene.</summary>
+    public Meshes.RvtFamilyTypeProgram? Program { get; init; }
 }

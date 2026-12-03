@@ -1,3 +1,4 @@
+using System.Text.Json;
 using IOScene;
 using RvtIO.BuiltIns;
 using RvtIO.Families;
@@ -353,6 +354,73 @@ public sealed class FamilySceneTests
         Assert.Equal("not-computed", b.Refusal!.Code);
         Assert.Contains($"{Extrusion}", b.Refusal.Detail);
         Assert.Null(b.Instances);
+    }
+
+    private static RvtSceneResult ProgramScene(RevitFileInfo info, MeshSet? meshes = null)
+    {
+        var document = RvtDocument.FromInfo(info);
+        return RvtSceneReader.Read(document, meshes ?? ElementMeshes.Extract(document),
+            new RvtSceneOptions { ModelKey = "family.rfa", FamilyTypeProgram = true });
+    }
+
+    [Fact]
+    public void AProgramStandsForTheInstancesOfTheOtherTypes()
+    {
+        // The type without a name is not listed, so the program numbers B as the second type.
+        var result = ProgramScene(Computed([Type("A", 3), Type(" ", 5), Type("B", 4)]));
+
+        var types = result.FamilyTypes!;
+        Assert.Equal(["A", "B"], types.Types.Select(type => type.Name));
+        Assert.All(types.Types, type => Assert.Null(type.Instances));
+        Assert.All(types.Types, type => Assert.Null(type.Refusal));
+        Assert.Empty(types.Geometries);
+        using var data = JsonDocument.Parse(types.Program!.Data!);
+        var computed = data.RootElement.GetProperty("types");
+        Assert.Equal(2, computed.GetArrayLength());
+        Assert.Equal(4, computed[1].GetProperty("values").GetProperty("100").GetDouble());
+    }
+
+    [Fact]
+    public void TheMaterialsOfTheProgramAreGiven()
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Extrusion, (long)BuiltInParameter.MATERIAL_ID_PARAM, Finish)],
+        };
+
+        var types = ProgramScene(Computed([Type("A", 3, Value(Finish, StorageType.ElementId, Material)),
+            Type("B", 3, Value(Finish, StorageType.ElementId, Steel))], records)).FamilyTypes!;
+
+        Assert.Equal(Steel, Assert.Single(types.Materials).Id);
+    }
+
+    [Fact]
+    public void AFamilyOfOneTypeNeedsNoProgram() => Assert.Null(ProgramScene(Computed([Type("A", 3)])).FamilyTypes!.Program);
+
+    [Fact]
+    public void ARefusalOfTheModelLeavesNoProgram()
+    {
+        var info = Computed([Type("A", 3), Type("B", 4)]);
+        info.Family = new FamilyData
+        {
+            Elements = info.Family!.Elements, Types = info.Family.Types,
+            Records = info.Family.Records! with { UnsupportedContent = ["FamilyInstance 9"] },
+        };
+
+        var types = ProgramScene(info).FamilyTypes!;
+
+        Assert.Null(types.Program);
+        Assert.Equal("unsupported-construct", types.Types[1].Refusal!.Code);
+    }
+
+    [Fact]
+    public void AProgramIsNotGivenForASceneThatLacksAForm()
+    {
+        var types = ProgramScene(Computed([Type("A", 3), Type("B", 4)]), new MeshSet { Elements = [] }).FamilyTypes!;
+
+        Assert.Null(types.Program);
+        Assert.Equal("not-computed", types.Types[1].Refusal!.Code);
+        Assert.Contains($"{Extrusion}", types.Types[1].Refusal!.Detail);
     }
 
     [Fact]
