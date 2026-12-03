@@ -2404,6 +2404,56 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 5.0, true)]
+    [InlineData(false, 5.0, false)]
+    [InlineData(true, 3.0, false)]
+    public void Collect_AddsTheFixtureSilhouetteAlongsideItsOriginalEdges(bool closed, double farClip, bool expected)
+    {
+        var view = FarClippedView(farClip);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        (double X, double Z)[] profile = [(7, 3), (7.25, 2.9), (7.25, 2), (6.75, 2), (6.75, 2.9)];
+        var faces = profile.Zip(profile.Skip(1).Append(profile[0]), (a, b) =>
+        {
+            double dx = b.X - a.X, dz = b.Z - a.Z;
+            double length = Math.Sqrt(dx * dx + dz * dz);
+            return new GeoFace
+            {
+                Normal = [-dz / length, 0, dx / length],
+                OuterVertices = [[a.X, 0, a.Z], [a.X, 4, a.Z], [b.X, 4, b.Z], [b.X, 0, b.Z]],
+                GeometryNode = 11,
+            };
+        }).ToList();
+        faces.Add(new() { Normal = [0, -1, 0], OuterVertices = profile.Select(p => new double[] { p.X, 0, p.Z }).ToList() });
+        faces.Add(new() { Normal = [0, 1, 0], OuterVertices = profile.Select(p => new double[] { p.X, 4, p.Z }).ToList() });
+        var fixture = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
+            Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] },
+        };
+        fixture.Geometry.MeshNodes = [new GeometryNode(11, 0, [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [] }], 1)];
+        var diffuser = new Element { Id = 903, SerializedMaterialTransparency = 0.8 };
+        faces[0].RenderStyleId = diffuser.Id;
+        var wall = QuadWall(902, [[9, 0, 0], [9, 1, 0], [9, 1, 4], [9, 0, 4]], [1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        var document = Document(view, fixture, wall, diffuser);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var strokes = content.Edges.Where(edge => edge.CategoryId == fixture.CategoryId).ToList();
+        Assert.Contains(strokes, edge => !edge.SilhouetteOwnerId.HasValue && edge.Y1 == 2 * FeetToMillimetres
+            && edge.Y2 == edge.Y1);
+        var recovered = strokes.Where(edge => edge.SilhouetteOwnerId == fixture.Id
+            && Math.Abs(edge.Y1 - 3 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6).ToList();
+        if (expected)
+        {
+            var edge = Assert.Single(recovered);
+            Assert.Equal(FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
+            Assert.Equal(4 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
+        }
+        else Assert.Empty(recovered);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Collect_ProjectsSmallFurnitureSilhouetteFacetsWhenOpeningsAreEdgeOn(bool facingOpening)

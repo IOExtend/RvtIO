@@ -757,6 +757,8 @@ Regular fine sections with ambient shadows use the saved graphics colour for opa
 Fine sections retain small planar faces of placed lighting fixtures, including the facets of thin
 suspensions. Coincident projections remain separate by depth until visibility is resolved.
 Fully nearer solid faces without openings clip the covered spans of constant-depth fixture edges.
+In opaque building sections, placed fixtures with complete closed planar and cylindrical solids
+also draw their visible projected silhouette. Existing interior strokes stay in the drawing.
 Elevations and sections print supported window and door opening symbols from the placed family's saved
 lines. Paired direction filters select the visible side. A saved detail-level condition applies where present.
 The graphics style supplies the width, colour and paper dash lengths. The symbol lines go through visibility

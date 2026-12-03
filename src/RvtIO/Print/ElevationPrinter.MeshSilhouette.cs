@@ -46,8 +46,33 @@ public static partial class ElevationPrinter
                 && curvedMarkers.Contains((face.GeometryNode, face.MeshMarker))))
             return null;
 
-        var assigned = geometry.BrepSolids.SelectMany(solid => solid.FaceIndices).ToHashSet();
-        if ((!multipleRevolvedNodes && assigned.Count != geometry.Faces.Count)
+        return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, null, elementId, category,
+            allowEdgeOnOpenings: cylindricalFurniture, allowUnassignedEdgeOnFaces: multipleRevolvedNodes);
+    }
+
+    private static List<CollectedEdge>? ProjectFixtureSilhouette(RvtDocument document, Element element,
+        GeometryData geometry, double[] horizontal, double[] vertical, double[] direction, double planeDepth,
+        double? farDepth, IReadOnlySet<int>? hiddenCategories)
+    {
+        if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
+                PlacedSymbolClipped: false, UntriangulatedFaces: 0, MeshNodes: { Count: > 0 } nodes }
+            || geometry.BrepSolids.Any(solid => !solid.IsClosed)
+            || nodes.Any(node => node.Ghost || node.Faces.Any(face =>
+                face.SurfaceKind is not (SurfaceKind.Plane or SurfaceKind.Cylinder)))
+            || !nodes.Any(node => node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Cylinder))
+            || geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories)))
+            return null;
+
+        return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth,
+            element.Id, element.CategoryId!.Value, allowEdgeOnOpenings: false, allowUnassignedEdgeOnFaces: false);
+    }
+
+    private static List<CollectedEdge>? ProjectSolidOutline(GeometryData geometry, double[] horizontal, double[] vertical,
+        double[] direction, double planeDepth, double? farDepth, int elementId, int category,
+        bool allowEdgeOnOpenings, bool allowUnassignedEdgeOnFaces)
+    {
+        var assigned = geometry.BrepSolids!.SelectMany(solid => solid.FaceIndices).ToHashSet();
+        if ((!allowUnassignedEdgeOnFaces && assigned.Count != geometry.Faces.Count)
             || assigned.Any(index => (uint)index >= geometry.Faces.Count))
             return null;
 
@@ -57,13 +82,13 @@ public static partial class ElevationPrinter
         {
             var face = geometry.Faces[i];
             bool hasOpenings = face.InnerVertices is { Count: > 0 } || face.InnerLoops is { Count: > 0 };
-            if (face.CurvedSurface || !cylindricalFurniture && hasOpenings
+            if (face.CurvedSurface || !allowEdgeOnOpenings && hasOpenings
                 || face.OuterVertices is not { Count: >= 3 } vertices
                 || vertices.Any(point => point.Length != 3 || !point.All(double.IsFinite)))
                 return null;
 
             var vertexDepths = vertices.Select(point => Project(point, direction)).ToArray();
-            if (vertexDepths.Any(depth => depth <= planeDepth + 1e-6)) return null;
+            if (vertexDepths.Any(depth => depth <= planeDepth + 1e-6 || depth > farDepth)) return null;
             var ring = vertices.Select(point => (Project(point, horizontal), Project(point, vertical))).ToList();
             double area = PlanPrinter.SignedArea(ring);
             if (Math.Abs(area) < 1e-6) continue;
