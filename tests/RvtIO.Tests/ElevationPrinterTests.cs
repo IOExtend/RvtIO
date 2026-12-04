@@ -2380,6 +2380,40 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_OverviewSectionsKeepWholeAppliancesAndPrintTheirOpenings()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        ElevationPrinter.ElevationContent Collect(string name)
+        {
+            var view = Assert.Single(document.Elements, element =>
+                element.CategoryId == (int)BuiltInCategory.OST_Views && element.Name == name);
+            return Assert.IsType<ElevationPrinter.ElevationContent>(
+                ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 100));
+        }
+
+        // The range hood projects below the enclosure by 5 mm. The rest is behind its front face.
+        const int equipment = (int)BuiltInCategory.OST_SpecialityEquipment;
+        var hood = Collect("Building Section").Edges.Where(edge => edge.CategoryId == equipment
+            && Math.Min(edge.X1, edge.X2) >= 2414.59 && Math.Max(edge.X1, edge.X2) <= 2816.60
+            && Math.Min(edge.Y1, edge.Y2) >= 1939.99 && Math.Max(edge.Y1, edge.Y2) <= 2251.89).ToArray();
+        Assert.Equal(3, hood.Length);
+        Assert.All(hood, edge => Assert.False(edge.IsCut));
+        Assert.Equal(1950, hood.Max(edge => Math.Max(edge.Y1, edge.Y2)), 4);
+        Assert.Contains(hood, edge => Math.Abs(edge.Y1 - 1945) < 0.001 && Math.Abs(edge.Y2 - 1945) < 0.001
+            && Math.Abs(Math.Abs(edge.X1 - edge.X2) - 402) < 0.001);
+
+        // The three vents are saved opening loops on the dryer's visible side.
+        var laundry = Collect("Longitudinal Section");
+        foreach (double height in new[] { 196.625, 247.425, 399.6, 450.4, 602.575, 653.375 })
+            Assert.Contains(laundry.Edges, edge => edge.CategoryId == equipment && !edge.IsCut
+                && Math.Abs(Math.Min(edge.X1, edge.X2) - 7836.93152) < 0.001
+                && Math.Abs(Math.Max(edge.X1, edge.X2) - 8216.93152) < 0.001
+                && Math.Abs(edge.Y1 - height) < 0.001 && Math.Abs(edge.Y2 - height) < 0.001);
+    }
+
+    [SkippableFact]
     public void SampleFile_MainStairDetailPrintsVisibleSillUpToTheWall()
     {
         string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");

@@ -916,6 +916,11 @@ public static partial class ElevationPrinter
             if (jogEdges != null && categoryId == (int)BuiltInCategory.OST_Walls && PlacedSiteElement(element))
                 foreach (var jog in jogs!)
                     jogEdges.AddRange(CollectJogWallEdges(geometry, H, V, D, jog, viewPlaneDepth, farClipDepth));
+            // These projection-only families stay whole where the section passes through their geometry.
+            bool projectWholeFamily = overviewSection && opaqueSection
+                && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)
+                && element.RootClassIs("FamilyInstance")
+                && PenWidths.NeverCuts(document, categoryId) && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool fineEquipmentMesh = regularFineSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
                 && element.RootClassIs("FamilyInstance");
             bool fineFurnitureMesh = calloutFurnitureMeshes && categoryId == (int)BuiltInCategory.OST_Furniture
@@ -1242,7 +1247,7 @@ public static partial class ElevationPrinter
                 // below, next to the face they were carved from.
                 List<(double[] A, double[] B)>? chords = null;
                 bool cutRoofOpeningFace = splitRoofCut && face.InnerVertices is { Count: > 0 };
-                if (cut && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
+                if (cut && !projectWholeFamily && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
                     chords = cutFaceOpenings
                         ? CutFaceChords(face, corners, planeOrigin, D)
                         : CutChords(corners, planeOrigin, D);
@@ -1288,7 +1293,7 @@ public static partial class ElevationPrinter
                     var mask = foreground.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                     if (mask.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(mask)) >= 2000) terrainForeground.Add(mask);
                 }
-                if ((cut || visibleEquipment || drawTerrainCut || shadedElectricalView) && planeOrigin.Length == 3)
+                if (!projectWholeFamily && (cut || visibleEquipment || drawTerrainCut || shadedElectricalView) && planeOrigin.Length == 3)
                 {
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
@@ -1594,15 +1599,15 @@ public static partial class ElevationPrinter
                         modelHatches.Add(points, new ModelHatch(hatchGrids, ProjectOpenings(face).ToList(), wallPatternInk));
                 }
                 // A saved opening is both a paint hole and a source of projection edges.
-                var furnitureOpenings = overviewFurnitureMesh && PlacedSiteElement(element) && outline
-                    && face.PlaneSurface && face.InnerVertices is { Count: > 0 } furnitureHoles
-                    ? ProjectOpeningEdges(furnitureHoles, wallProfile: false).ToList() : null;
+                var bodyOpenings = (overviewFurnitureMesh || projectWholeFamily) && PlacedSiteElement(element) && outline
+                    && face.PlaneSurface && face.InnerVertices is { Count: > 0 } bodyHoles
+                    ? ProjectOpeningEdges(bodyHoles, wallProfile: false, clipAtNearPlane: !projectWholeFamily).ToList() : null;
                 var wallOpeningEdges = patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_Walls
                     && PlacedSiteElement(element) && outline && face.PlaneSurface && Project(face.Normal, D, 1) < -1e-9
                     && face.InnerVertices is { Count: > 0 } wallHoles
                     ? ProjectOpeningEdges(wallHoles, wallProfile: true) : null;
-                if (furnitureOpenings is { Count: > 0 })
-                    paintOpenings.Add(points, furnitureOpenings.Select(opening => opening.Points).ToList());
+                if (bodyOpenings is { Count: > 0 })
+                    paintOpenings.Add(points, bodyOpenings.Select(opening => opening.Points).ToList());
                 bool hasPaintOpenings = face.PlaneSurface && face.InnerVertices is { Count: > 0 }
                     && (categoryId == (int)BuiltInCategory.OST_Walls || !cut && isInsert);
                 if (hasPaintOpenings)
@@ -1818,7 +1823,7 @@ public static partial class ElevationPrinter
                             && corners.All(point => Math.Abs(Project(point, D, 1) - minDepth) < 1e-6))
                             calloutWallFaces.Add(projectedFace.FaceIndex, projectedFace);
                         edgeFaces.Add(projectedFace);
-                        if ((wallOpeningEdges ?? furnitureOpenings) is { } openingEdges)
+                        if ((wallOpeningEdges ?? bodyOpenings) is { } openingEdges)
                             foreach (var (ring, opening, incoming) in openingEdges)
                                 edgeFaces.Add(projectedFace with
                                 {
@@ -3071,7 +3076,7 @@ public static partial class ElevationPrinter
         }
 
         IEnumerable<(List<double[]> Ring, List<(double X, double Y)> Points, bool[] IncomingEdges)>
-            ProjectOpeningEdges(List<List<double[]>> holes, bool wallProfile)
+            ProjectOpeningEdges(List<List<double[]>> holes, bool wallProfile, bool clipAtNearPlane = true)
         {
             foreach (var hole in holes)
             {
@@ -3080,7 +3085,7 @@ public static partial class ElevationPrinter
                 if (wallProfile && !HasSlopedSide(hole)) continue;
                 var clips = hole.Select(point => (Point: point.Select(value => value * FeetToMillimetres).ToArray(), IncomingEdge: true))
                     .ToList();
-                if ((cut || wallProfile && drawTerrainCut) && planeOrigin.Length == 3)
+                if (clipAtNearPlane && (cut || wallProfile && drawTerrainCut) && planeOrigin.Length == 3)
                     clips = ClipHalfPlane3(clips, point => Project(point, D, 1) - viewPlaneDepth);
                 if (farClipDepth is double far)
                     clips = ClipHalfPlane3(clips, point => far - Project(point, D, 1));
@@ -3786,6 +3791,7 @@ public static partial class ElevationPrinter
                 }
                 if (categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Windows
                     or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Furniture or (int)BuiltInCategory.OST_Roofs
+                    or (int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems
                     && plane?.Openings is { Count: > 0 } openings)
                 {
                     if (openings.Any(hole => PointInPolygon(x, y, hole))) return false;

@@ -753,6 +753,9 @@ that divides the cut into separate closed regions stays clear between those regi
 When the saved view shows material patterns, the layer boundaries of those walls follow the decoded
 compound structure and stop at openings.
 Section cut pens, model edges and material patterns are handled independently of the surface colour.
+Opaque overview sections project specialty equipment and furniture systems whole when their saved
+Object Styles define a projection pen with no cut pen. Saved face openings contribute both their
+visible rims and openings in the occluding surface.
 Fine sections with opaque hidden-line display and surface patterns enabled print supported drafting grids on the
 faces that name their material. In a cropped model section, each continuous line uses the saved spacing and
 view origin, and the face clips the combined vector fill. This keeps line positions independent of the PDF
@@ -2131,13 +2134,14 @@ residual is not missing geometry in most places:
   and nothing added there; the thin-line mask of the other sheets does not change (it does not see most of a heavy
   stroke getting thinner). At ink 140 the scorer moves A103 96.58/93.25 -> 96.58/93.58.
 
-- Printing those categories whole, as Revit does, was tried and is not in the code. The reference shows the tank's
+- An earlier trial projected all three categories whole. The accepted rule applies to specialty equipment and
+  furniture systems with projection-only Object Styles and uses the saved face openings. The reference shows the tank's
   front half hiding the fittings behind it, and no shelves inside the refrigerator or parts inside the range hood.
   Without the clip the range hood matches the reference. The tank does not: the joints between the rings of its
   corrugated shell print as horizontal stripes and its wavy sides vanish, because the hidden line pass has neither
   silhouettes of curved surfaces nor a way to tell a smooth joint from a crease. Against the pen change alone, thin
-  line precision on A103 at ink 180 falls from 92.15 to 91.40. The rims of face openings would have to become edges too:
-  without them the three vents of the tumble dryer disappear.
+  line precision on A103 at ink 180 fell from 92.15 to 91.40. The dryer's three vents also disappeared in that trial.
+  Projecting the saved face opening rims restores all three vents.
 
 - Merging two cut lines at one depth by the cut pen width instead of the projection pen width was tried and rejected:
   it removes a wall edge on A105 that the reference draws.
