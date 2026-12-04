@@ -855,7 +855,8 @@ Placed site objects print clipped silhouettes behind the model. Cropped opaque o
 patterns, ambient shadows and a supported still solar setting shade crossed planting panels using the saved
 date, location, project orientation and ambient and sunlight intensities. The diffuse tone uses either side of
 each panel. Projected depth determines which parts of the panels receive the tone where they overlap. The
-planting outlines print above the fills.
+planting outlines print above the fills. Nearer terrain clips the visible fills, shade and outlines,
+including the boundaries of planting faces viewed edge-on.
 Discovered light-source construction faces are omitted from elevations and sections.
 Regular Fine Hidden Line sections shade planar lighting fixture faces over a neutral base.
 View-aligned faces sample nearby geometry and light through the section opening. In the native

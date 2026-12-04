@@ -600,16 +600,15 @@ public static partial class ElevationPrinter
             {
                 if (_trees.Count == 0) yield break;
                 var covers = (shadows?._modelOccluders ?? _model).Concat(_trees.SelectMany(tree => tree.Facets))
+                    .Concat(terrain?.Facets.Where(facet => facet.MasksModel) ?? [])
                     .OrderBy(facet => facet.Bounds.X0).ToList();
-                var boundaryCovers = terrain == null ? covers :
-                    covers.Concat(terrain.Facets.Where(facet => facet.MasksModel)).OrderBy(facet => facet.Bounds.X0).ToList();
                 foreach (var tree in _trees)
                 foreach (var (a, b, source) in tree.Edges.Values)
                 {
                     if (a == null || b == null) continue;
                     if (source == null)
                     {
-                        foreach (var span in EdgeOnBoundary(a, b, tree.ClipAtViewPlane, ground, boundaryCovers))
+                        foreach (var span in EdgeOnBoundary(a, b, tree.ClipAtViewPlane, ground, covers))
                             yield return span;
                         continue;
                     }
@@ -650,15 +649,19 @@ public static partial class ElevationPrinter
             }
         }
 
-        internal VisibleSiteFacets? ClipSiteFacetsToModel(Dictionary<List<(double X, double Y)>, CastShadow>? shadows)
+        internal VisibleSiteFacets? ClipSiteFacets(Dictionary<List<(double X, double Y)>, CastShadow>? shadows)
         {
-            if ((_planting.Count == 0 && _entourage.Count == 0) || _modelOccluders.Count == 0) return null;
+            if (_planting.Count == 0 && _entourage.Count == 0) return null;
+            var terrain = _planting.Count > 0 ? _terrainFacets.Where(facet => facet.MasksModel).ToList() : [];
+            if (_modelOccluders.Count == 0 && terrain.Count == 0) return null;
             _modelOccluders.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
+            var plantingCovers = terrain.Count == 0 ? _modelOccluders
+                : _modelOccluders.Concat(terrain).OrderBy(facet => facet.Bounds.X0).ToList();
             var sources = new HashSet<List<(double X, double Y)>>();
             var rings = new List<List<(double X, double Y)>>();
             var shade = new List<List<(double X, double Y)>>();
-            foreach (var facet in _planting) AddVisible(facet, _modelOccluders);
-            if (_entourage.Count > 0)
+            foreach (var facet in _planting) AddVisible(facet, plantingCovers);
+            if (_entourage.Count > 0 && _modelOccluders.Count > 0)
             {
                 var covers = _modelOccluders.Concat(_planting).OrderBy(facet => facet.Bounds.X0).ToList();
                 foreach (var facet in _entourage) AddVisible(facet, covers);

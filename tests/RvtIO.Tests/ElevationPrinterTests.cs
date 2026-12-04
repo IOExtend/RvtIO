@@ -5988,11 +5988,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(null, false, 8.0)]
-    [InlineData(null, true, 4.02)]
-    [InlineData(5.0, false, 2.0)]
-    public void Project_KeepsTheVisibleBoundaryOfAnEdgeOnPlantingFace(
-        double? farDepth, bool terrainCover, double visibleEnd)
+    [InlineData(null, true, false, 8.0)]
+    [InlineData(null, true, true, 4.02)]
+    [InlineData(5.0, true, false, 2.0)]
+    [InlineData(null, false, false, 8.0)]
+    [InlineData(null, false, true, 4.02)]
+    public void Project_KeepsTheVisibleSpansOfPlantingEdges(
+        double? farDepth, bool edgeOn, bool terrainCover, double visibleEnd)
     {
         double[] h = [0, 1, 0], v = [0, 0, 1], d = [1, 0, 0];
         var terrain = new ElevationPrinter.ElevationShadows.TerrainOcclusion(h, v, d);
@@ -6001,12 +6003,21 @@ public class ElevationPrinterTests
                 [[5, 0, 0], [5, 8, 0], [7, 8, 2], [7, 0, 2]]);
         var outlines = new ElevationPrinter.ElevationShadows.PlantingOutlines(h, v, d, 0, null, terrain, farDepth);
         var tree = new ElevationPrinter.ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: true);
-        List<double[]> baseFace = [[4, 0, 1], [8, 8, 1], [8, 0, 1]];
-        outlines.AddFacet(tree, baseFace, [(0, 1), (8, 1), (0, 1)], new GeoFace { Normal = [0, 0, -1] },
-            baseFace);
-        List<double[]> upright = [[8, 0, 1], [8, 8, 1], [8, 8, 3]];
-        outlines.AddFacet(tree, upright, [(0, 1), (8, 1), (8, 3)], new GeoFace { Normal = [-1, 0, 0] },
-            upright);
+        if (edgeOn)
+        {
+            List<double[]> baseFace = [[4, 0, 1], [8, 8, 1], [8, 0, 1]];
+            outlines.AddFacet(tree, baseFace, [(0, 1), (8, 1), (0, 1)], new GeoFace { Normal = [0, 0, -1] },
+                baseFace);
+            List<double[]> upright = [[8, 0, 1], [8, 8, 1], [8, 8, 3]];
+            outlines.AddFacet(tree, upright, [(0, 1), (8, 1), (8, 3)], new GeoFace { Normal = [-1, 0, 0] },
+                upright);
+        }
+        else
+        {
+            List<double[]> face = [[4, 0, 1], [8, 8, 1], [8, 8, 3], [4, 0, 3]];
+            outlines.AddFacet(tree, face, [(0, 1), (8, 1), (8, 3), (0, 3)],
+                new GeoFace { Normal = [-2 / Math.Sqrt(5), 1 / Math.Sqrt(5), 0] }, face);
+        }
         outlines.AddTree(tree);
 
         var edge = Assert.Single(outlines.Project([]), edge => edge.Y1 == 1 && edge.Y2 == 1);
@@ -6278,7 +6289,7 @@ public class ElevationPrinterTests
     [InlineData(false, 60, 2500)]
     [InlineData(false, 300, 5000)]
     [InlineData(true, 60, 2500)]
-    public void ClipSiteFacetsToModel_KeepsBillboardFillInFrontOfModelAndBehindPlanting(bool planting,
+    public void ClipSiteFacets_KeepsBillboardFillInFrontOfModelAndBehindPlanting(bool planting,
         double coverDepth, double area)
     {
         var projector = new ElevationPrinter.ElevationShadows([1, 0, 0], [0, 0, 1], [0, 1, 0], 2, 1, 0.4);
@@ -6296,10 +6307,31 @@ public class ElevationPrinterTests
             projector.AddModelOccluder(cover, coverFace.Normal, [0, coverDepth, 0], coverDepth, null);
 
         var site = Assert.IsType<ElevationPrinter.VisibleSiteFacets>(
-            projector.ClipSiteFacetsToModel(projector.Project(0)));
+            projector.ClipSiteFacets(projector.Project(0)));
         Assert.Contains(receiver, site.Sources);
         Assert.Equal(area + (planting ? 2500 : 0), site.Rings.Sum(PlanPrinter.SignedArea), 6);
         Assert.Equal(area, site.Shade.Sum(PlanPrinter.SignedArea), 6);
+    }
+
+    [Theory]
+    [InlineData(50, 60)]
+    [InlineData(150, 0)]
+    public void ClipSiteFacets_ClipsPlantingFillAndShadeBehindNearerTerrain(double depth, double left)
+    {
+        var projector = new ElevationPrinter.ElevationShadows([1, 0, 0], [0, 0, 1], [0, 1, 0], 0, 0, 0.4);
+        var face = new GeoFace { Normal = [0, -1, 0] };
+        List<(double X, double Y)> plant = [(0, 0), (100, 0), (100, 100), (0, 100)];
+        projector.AddVisibleFacet(plant, face, [[0, 100, 0], [100, 100, 0], [100, 100, 100], [0, 100, 100]],
+            planting: true);
+        projector.AddTerrainReceiver([(0, 0), (60, 0), (60, 100), (0, 100)], face,
+            [[0, depth, 0], [60, depth, 0], [60, depth, 100], [0, depth, 100]]);
+
+        var site = Assert.IsType<ElevationPrinter.VisibleSiteFacets>(
+            projector.ClipSiteFacets(new() { [plant] = new(0.4, [plant], []) }));
+        Assert.Contains(plant, site.Sources);
+        Assert.Equal(left, Assert.Single(site.Rings).Min(point => point.X), 6);
+        Assert.Equal(left, Assert.Single(site.Shade).Min(point => point.X), 6);
+        Assert.Equal((100 - left) * 100, site.Shade.Sum(PlanPrinter.SignedArea), 6);
     }
 
     [Theory]

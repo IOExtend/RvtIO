@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Clip projected planting outlines, fills and shade where nearer terrain covers the mesh.
 - Hide receding floor edges within coplanar opaque wall faces in sections.
 - Print the cut edges of vertical terrain sides at saved building pads in elevations.
 - Clip model casters at the elevation view plane before projecting shadows onto sloping terrain.

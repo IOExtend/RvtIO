@@ -2830,7 +2830,7 @@ public static partial class ElevationPrinter
             siteSilhouettes is { Count: > 0 } ? siteSilhouettes : null,
             opaqueSection && (drawGround && !detailPath || paintDetailCuts && ambient != null),
             siteOutlines,
-            paintOpenings.Count > 0 ? paintOpenings : null, shadows?.ClipSiteFacetsToModel(castShadows),
+            paintOpenings.Count > 0 ? paintOpenings : null, shadows?.ClipSiteFacets(castShadows),
             DetailCutFaces: cutFaces is { Count: > 0 } ? cutFaces : null,
             Glazing: glazing is { HasPanes: true } ? glazing : null,
             AmbientTones: ambientTones,
