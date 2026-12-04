@@ -481,6 +481,10 @@ public static partial class ElevationPrinter
         var detailGlass = paintDetailCuts && ambient != null
             ? new Dictionary<List<(double X, double Y)>, (double Gray, double Opacity)>()
             : null;
+        var paneReceivers = savedDetailCallout && ambient != null
+            ? new Dictionary<List<(double X, double Y)>, double>() : null;
+        var paneCasters = paneReceivers != null
+            ? new List<(List<(double X, double Y)> Points, double Depth, int Owner, List<List<(double X, double Y)>>? Holes)>() : null;
         var roofSectionCrop = opaqueFineSection || paintDetailCuts ? sectionCrop : null;
         if (roofSectionCrop == null && opaqueSection && viewDetail == 3 && window == null
             && planeView?.ViewCrop is { Active: true } roofViewCrop && SheetComposer.ViewBasisMatches(planeView, roofViewCrop))
@@ -1375,6 +1379,10 @@ public static partial class ElevationPrinter
                 {
                     ambientNormal = AmbientVector(face.Normal, 1);
                     ambientOrigin = AmbientVector(corners[0], 1);
+                    if (paneCasters != null && projectedDetailBody && facing > 1e-6)
+                        paneCasters.Add((corners.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList(),
+                            corners.Average(point => Project(point, D, 1)), element.Id,
+                            face.InnerVertices?.Select(ring => ring.Select(point => (Project(point, H), Project(point, V))).ToList()).ToList()));
                     ambient!.AddOccluder(corners.Select(point => AmbientVector(point, 1)).ToList(), ambientNormal,
                         face.InnerVertices?.Select(ring => ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(),
                         frontFaceOnly: outwardStairFaces?.Contains(face) == true, roofId: isRoof ? element.Id : 0,
@@ -1523,6 +1531,9 @@ public static partial class ElevationPrinter
                     if (overridePane) viewTransmission = paneTransparency >= 22 ? paneTransparency / 100d : 0;
                     double opacity = Project(face.Normal, D, 1) < 0 ? 1 - viewTransmission : 0;
                     detailGlass!.Add(points, (overridePane ? 253 / 255d : pane.Gray, opacity));
+                    if (paneReceivers != null && !overridePane && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
+                        && Project(face.Normal, D, 1) < -1 + 1e-9)
+                        paneReceivers.Add(points, depth);
                 }
                 if ((visibleEquipment || roundShaft && regularFineSection || shadeDoorFinish) && face.PlaneSurface
                     && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1) is { } faceMaterialElement)
@@ -3063,6 +3074,34 @@ public static partial class ElevationPrinter
                 else merged.Remove(wall);
             }
             screenTones = merged;
+        }
+        if (paneReceivers is { Count: > 0 } && paneCasters is { Count: > 0 } && sectionCrop is { } paneCrop)
+        {
+            var projected = paneCasters.Select(caster => (caster.Points, caster.Depth, false)).ToList();
+            projected.AddRange(paneReceivers.Select(pane => (pane.Key, pane.Value, false)));
+            var owners = paneCasters.Select(caster => caster.Owner)
+                .Concat(Enumerable.Repeat(0, paneReceivers.Count)).ToArray();
+            var openings = paneCasters.Where(caster => caster.Holes is { Count: > 0 })
+                .ToDictionary(caster => caster.Points, caster => caster.Holes!);
+            foreach (var pane in paneReceivers.Keys)
+                if (paintOpenings.TryGetValue(pane, out var holes)) openings.Add(pane, holes);
+            // Projected decks and railings can shade panes through the crop boundary.
+            double margin = ScreenSpaceShadows.PaperRadius * lineScale;
+            const double baseGray = 253 / 255d;
+            var paneTones = new ScreenSpaceShadows((paneCrop.X0 - margin, paneCrop.Y0 - margin,
+                paneCrop.X1 + margin, paneCrop.Y1 + margin), lineScale, ambientFraction)
+                .Calculate(projected, owners, openings, paneCasters.Select(caster => caster.Owner).ToHashSet(),
+                    paneReceivers, null, defaultGray: baseGray);
+            if (paneTones != null)
+            {
+                var merged = screenTones?.ToDictionary() ?? [];
+                foreach (var (pane, patch) in paneTones)
+                {
+                    detailGlass![pane] = (baseGray, 1);
+                    merged[pane] = patch;
+                }
+                screenTones = merged;
+            }
         }
         // The cut flag has done its geometric work; what Revit never cuts draws with the projection pen.
         for (int i = 0; i < edges.Count; i++)
@@ -5857,8 +5896,12 @@ public static partial class ElevationPrinter
             if (terrainVisible is { Count: 0 } || wallVisible is { Count: 0 }) continue;
             if (terrainVisible != null) page.BeginPolygonClip(terrainVisible.Select(ToPage), evenOdd: false);
             if (wallVisible != null) page.BeginPolygonClip(wallVisible.Select(ToPage), evenOdd: false);
+            bool opaquePane = false;
             if (content.DetailGlass?.TryGetValue(points, out var pane) == true)
+            {
                 page.FillPolygonUnion(rings ?? [polygon], pane.Gray, pane.Opacity);
+                opaquePane = pane.Opacity == 1;
+            }
             else if (content.SolidSurfaces?.TryGetValue(points, out var ink) == true)
                 page.FillPolygons(rings ?? [polygon], ink);
             else if (rings == null)
@@ -5866,7 +5909,7 @@ public static partial class ElevationPrinter
             else
                 page.FillPolygonUnion(rings, fill);
             var glazing = content.Glazing;
-            bool paintPane = glazing?.IsPane(points) == true;
+            bool paintPane = glazing?.IsPane(points) == true && !opaquePane;
             if (!paintPane && modelHatch == null && content.AmbientTones?.GetValueOrDefault(points) is { } shade)
             {
                 page.BeginPolygonClip(rings ?? [polygon]);
@@ -5887,7 +5930,7 @@ public static partial class ElevationPrinter
             }
             if (paintPane)
                 glazing!.Draw(page, content, points, rings ?? [polygon], ToX, ToY, FaceRings);
-            if (modelHatch == null && content.ScreenTones?.GetValueOrDefault(points) is { } screenTone)
+            if ((modelHatch == null || opaquePane) && content.ScreenTones?.GetValueOrDefault(points) is { } screenTone)
             {
                 page.BeginPolygonClip(rings ?? [polygon]);
                 double x = ToX(screenTone.X0), y = ToY(screenTone.Y0);

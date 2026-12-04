@@ -10,7 +10,7 @@ public static partial class ElevationPrinter
     {
         // Screen-space approximation calibrated on a native wall/pane pair at 1:20,
         // with depth offsets and scales 1:30 and 1:40 checked separately.
-        private const double PaperRadius = 125;
+        internal const double PaperRadius = 125;
         private const double DepthPerScale = 600;
         private const double DisplayGain = 247;
         private const int SampleCount = 512;
@@ -23,7 +23,7 @@ public static partial class ElevationPrinter
             IReadOnlyDictionary<List<Point>, List<List<Point>>> openings,
             HashSet<int> casterOwners,
             Dictionary<List<Point>, double> receivers,
-            IReadOnlyDictionary<List<Point>, AmbientPatch>? localTones)
+            IReadOnlyDictionary<List<Point>, AmbientPatch>? localTones, double defaultGray = 1)
         {
             if (casterOwners.Count == 0 || receivers.Count == 0 || scale <= 0 || ambientFraction <= 0)
                 return null;
@@ -113,7 +113,7 @@ public static partial class ElevationPrinter
                             - Occupancy((wallDepth - withoutCasters[tap]) / depthRadius, heightAtSample);
                     }
                     if (added <= 0) continue;
-                    double original = LocalGray(local, X(i), Y(j));
+                    double original = local == null ? defaultGray : LocalGray(local, X(i), Y(j));
                     double originalLinear = ToLinear(original);
                     double available = Math.Max(0, ambientFraction - (1 - originalLinear));
                     double screenLoss = 1 - ToLinear(1 - Math.Min(DisplayGain / 255 * added / totalHeight, 1));

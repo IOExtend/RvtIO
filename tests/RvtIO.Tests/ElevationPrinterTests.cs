@@ -8059,6 +8059,44 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void DrawContent_ShadesACurtainPaneUnderItsPatternFromADeckOutsideTheCrop()
+    {
+        const int category = (int)BuiltInCategory.OST_CurtainWallPanels;
+        var view = SectionView(900, [40, 0, 0]);
+        view.SectionViewerId = 903;
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        var material = new Element { Id = 901, HasShadingAppearance = true, SerializedMaterialTransparency = 0.9 };
+        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0);
+        var pane = QuadWall(902, [[0, 0, 0], [0, 4, 0], [0, 4, 4], [0, 0, 4]], [1, 0, 0], category);
+        var paneFace = Assert.Single(pane.Geometry!.Faces);
+        paneFace.PlaneSurface = true;
+        paneFace.RenderStyleId = material.Id;
+        var deck = QuadWall(905, [[20, -10, 1], [20, -1, 1], [20, -1, 3], [20, -10, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Floors);
+        Assert.Single(deck.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, material, pane, deck);
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            { [903] = (904, 20, null) };
+        document.RawData.DetailSectionViews = new HashSet<int> { view.Id };
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+        var crop = (-10d, -10d, 1300d, 1300d);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true, cropWindow: crop)!;
+
+        var points = Assert.Single(content.Faces).Points;
+        Assert.Equal((253 / 255d, 1d), content.DetailGlass![points]);
+        var shade = content.ScreenTones![points];
+        Assert.Contains(shade.Image.Rgb, gray => gray < 253);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        var patterns = new Dictionary<List<(double X, double Y)>, ElevationPrinter.ModelHatch> { [points] = new([], []) };
+
+        ElevationPrinter.DrawContent(page, content with { ModelHatches = patterns }, 20, 10, 10, clipRect: crop);
+
+        Assert.Same(shade.Image, Assert.Single(page.Images));
+    }
+
+    [Fact]
     public void DrawContent_PlacesLevelMarkersPastTheCropFrame()
     {
         // The datum ends at x = 1000 but the crop runs to x = 2000: the marker column stands 10 mm past the

@@ -930,7 +930,12 @@ decreases with the angle of incidence. The ambient tone visible through nearer g
 boundary and its inner loops. In the Revit 2022 Typical Floor Wall Connection control, a blank
 region behind the lower curtain panel is 244 gray with the panel present and 253 with it hidden.
 Changing the glass graphics colour to black or white, or its transparency from 90 to 70, 80 or 100,
-does not change that region in the native export. The current material tint approximation yields 240.
+does not change that region in the native export. Hiding the exterior deck raises the tone to 251,
+while hiding the interior slab preserves 244 in that region. Moving the exterior deck along the view
+direction changes the shadow even though its projection stays in place. The saved detail uses the
+projected deck and railing faces behind the cut to shade aligned curtain panels over a neutral fill.
+The shadow can sample those faces outside the viewport crop and is clipped to the panel. Glazing
+patterns and outlines print above it.
 An explicit transparency override on the pane does change its Hidden Line fill. With a gray
 surface behind the pane, Revit covers it at 21% and blends it at 22%. At 100% the pane leaves the
 backing visible. RvtIO reads the section view's element and category transparency overrides and

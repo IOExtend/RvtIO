@@ -23,6 +23,7 @@ API between minor releases.
 - Shade crossed planting panels near projected terrain in 1:100 building sections.
 - Keep the neutral projection tone on aligned curtain mullion ends in saved Fine callouts.
 - Apply saved view transparency overrides to aligned curtain glazing in Hidden Line details.
+- Shade aligned curtain glazing from projected decks and railings in saved Hidden Line details.
 - Use projected opaque walls to shade adjacent patterned walls in overview sections.
 - Extend solar study shadows on the saved ground plane to the view crop.
 - Hide wall fills and shadows behind the actual roof slope in lit overview elevations.
