@@ -1143,6 +1143,8 @@ faces hide only the stretches they cover. A warped facet occludes at the depth o
 projected outline. Edges at distinct depths stay separate through occlusion. When neighboring facets of
 one saved surface subdivide a shared edge differently, the common spans are suppressed while visible
 outlines and boundaries between saved surfaces remain.
+Fine opaque sections use each verified closed piece of a wall cut to mask backing fills, projected
+patterns, and edges. Separate pieces above and below an opening leave that opening clear.
 In fine opaque cropped details, coincident vertical railing and curtain-wall mullion edges retain their native depths through clipping.
 A nearer solid can mask the middle of a post while its upper and lower spans remain visible.
 Fine sections retain separately visible edges of the same thin rail profile when consolidating

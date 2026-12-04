@@ -2499,6 +2499,30 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_StairSectionMasksBackingAcrossSplitWallCut()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, e =>
+            e.CategoryId == (int)BuiltInCategory.OST_Views && e.Name == "Stair Section");
+        var section = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 50));
+
+        const double wallX = -3300;
+        bool Covers(List<(double X, double Y)> ring, double height) =>
+            ElevationPrinter.ClipToWindow(ring, wallX - 1, wallX + 1, height - 1, height + 1).Count >= 3;
+
+        var masks = Assert.IsAssignableFrom<IReadOnlyList<List<(double X, double Y)>>>(section.DetailCutFaces);
+        Assert.Contains(masks, ring => Covers(ring, 2750));
+        Assert.Contains(masks, ring => Covers(ring, 5810));
+        Assert.DoesNotContain(masks, ring => Covers(ring, 4800));
+        Assert.DoesNotContain(section.Edges, edge => edge.CategoryId == (int)BuiltInCategory.OST_Ceilings
+            && !edge.IsCut && Math.Abs(edge.Y1 - 2750) < 0.01 && Math.Abs(edge.Y2 - 2750) < 0.01
+            && Math.Min(edge.X1, edge.X2) < wallX && Math.Max(edge.X1, edge.X2) > wallX);
+    }
+
+    [SkippableFact]
     public void SampleFile_StairDetailWindowFramesTheStair()
     {
         // The Main Stair Detail window (2.6 x 1.9 m around the stair) clips the model to the stair
@@ -3009,8 +3033,8 @@ public class ElevationPrinterTests
     [InlineData(true, true, true, 3, 2, true)]
     [InlineData(false, true, true, 3, 0, false)]
     [InlineData(true, false, true, 3, 0, false)]
-    [InlineData(true, true, false, 3, 0, true)]
-    [InlineData(true, true, false, 2, 0, false)]
+    [InlineData(true, true, false, 3, 2, true)]
+    [InlineData(true, true, false, 2, 2, false)]
     [InlineData(false, true, false, 3, 0, false)]
     [InlineData(true, false, false, 3, 0, false)]
     [InlineData(true, true, false, 3, 2, true, 100)]
