@@ -8446,14 +8446,17 @@ public class ElevationPrinterTests
 
     [Theory]
     [InlineData(50, 3)]
+    [InlineData(50, 3, true)]
     [InlineData(100, 3)]
     [InlineData(200, 1)]
-    public void Collect_CroppedSectionUsesModelLevelIntersectionsAndTypeStyle(int scale, int detailLevel)
+    public void Collect_CroppedSectionUsesModelLevelIntersectionsAndTypeStyle(int scale, int detailLevel,
+        bool annotationCrop = false)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
-        view.ViewAnnotationCropActive = false;
+        view.ViewAnnotationCropActive = annotationCrop;
+        if (annotationCrop) view.ViewAnnotationCrop = (0.1, 0.35, 0.1, 0.1);
         var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
         view.ViewCrop = crop;
         var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);

@@ -2646,8 +2646,9 @@ public static partial class ElevationPrinter
                 || document.RawData.DatumHeads?.GetValueOrDefault(level.Plane.TypeId) is not { } head
                 || CircleHeadRadius(document, head.SymbolId, "M_Level Head - Circle") is not double radius) continue;
             var extent = datumExtents?.Datums.GetValueOrDefault(level.Plane.Id);
+            // Model extents keep the model crop margin when the annotation crop is active.
             if (extent == null && modelLevelCrop is { } levelCrop
-                && planeView is { ViewAnnotationCropActive: false }
+                && (planeView is { ViewAnnotationCropActive: false } || sectionAnnotationCrop.HasValue)
                 && head.LevelLineCategory != 0 && V[2] > 0.999999
                 && document.GetElement(level.Plane.TypeId) is { } levelType
                 && levelType.LookupParameter(BuiltInParameter.DATUM_BUBBLE_END_1)?.Value is 0

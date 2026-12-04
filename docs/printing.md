@@ -648,7 +648,8 @@ view's own endpoint overrides. In cropped opaque overview sections with the anno
 top grid leader bends at its saved points and moves the head to the saved attachment.
 Authored annotations can extend outside the model crop, and their dash
 patterns balance the two ends. For sections with an active section annotation crop,
-default datum ends are clipped using its stored paper offsets around the model crop. The supported level
+default grid ends are clipped using its stored paper offsets around the model crop. Unoverridden model levels in
+cropped details keep the model crop margin at their ends when the annotation crop is active. The supported level
 heads and top grid bubbles use their saved family sizes at the resulting endpoints.
 Other heads and views without usable records use the existing fallback.
 
