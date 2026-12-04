@@ -932,6 +932,12 @@ public static partial class ElevationPrinter
             // The sliver filter can erase furniture of small mesh facets from an overview section altogether.
             bool overviewFurnitureMesh = !calloutFurnitureMeshes && overviewSection && opaqueSection
                 && categoryId == (int)BuiltInCategory.OST_Furniture && element.RootClassIs("FamilyInstance");
+            // Small facets of a closed ruled assembly define components such as upholstered arms.
+            bool ruledFurniture = overviewFurnitureMesh && PlacedSiteElement(element)
+                && geometry is { BrepSolids.Count: > 0, UntriangulatedFaces: 0, UnresolvedSymbol: false,
+                    PlacedSymbolBox: false, PlacedSymbolClipped: false, MeshNodes.Count: > 0 }
+                && geometry.BrepSolids.All(solid => solid.IsClosed)
+                && geometry.MeshNodes.Any(node => !node.Ghost && node.Faces.Any(f => f.SurfaceKind == Geometry.Meshing.SurfaceKind.Ruled));
             var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurniture
                 || overviewFurnitureMesh
                 || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
@@ -1393,7 +1399,7 @@ public static partial class ElevationPrinter
                 // A small planar sash or sill face still carries a visible edge in a fine section.
                 bool fineWindowFace = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Windows
                     && face.PlaneSurface && facing > 1 - 1e-9;
-                bool fineFace = roundServiceFront || fineFixtureCylinder || fineWindowFace || visibleEquipment && face.PlaneSurface
+                bool fineFace = ruledFurniture || roundServiceFront || fineFixtureCylinder || fineWindowFace || visibleEquipment && face.PlaneSurface
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
                         || corners.All(corner => Math.Abs(Project(corner, face.Normal, 1)
                             - Project(corners[0], face.Normal, 1)) < 1e-6));
@@ -1813,6 +1819,7 @@ public static partial class ElevationPrinter
                     {
                         Surface = surface,
                         FineFixtureCylinder = fineFixtureCylinder,
+                        RuledFurniture = ruledFurniture,
                         WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
                     if (inkFace)
@@ -2503,7 +2510,7 @@ public static partial class ElevationPrinter
                 if ((!cut || groundHatch.SectionMasks != null) && FillHatch.DraftingTiles(pattern.Grids, 0, 0, 0.1) is { Count: > 0 })
                 {
                     bool BehindGround(CollectedEdge edge) =>
-                        !edge.IsCut && (edge.FaceA >= 0 || edge.JogDepth != null) && edge.MidDepth > viewPlaneDepth + 1;
+                        !edge.IsCut && (edge.FaceA >= 0 || edge.EdgeDepth != null) && edge.MidDepth > viewPlaneDepth + 1;
                     var covers = GroundSpans(groundHatch, groundHatch.BaseY);
                     if (!cut) covers = covers.Concat(terrainSectionMasks);
                     var projected = edges.Where(BehindGround).ToList();
@@ -3188,7 +3195,8 @@ public static partial class ElevationPrinter
         internal SmoothSurface? FixtureCylinder { get; init; }
         internal bool SharedWindowFrameEdge { get; init; }
         internal bool WallOpening { get; init; }
-        internal FaceDepth? JogDepth { get; init; }
+        /// <summary>Depth interpolated along a projected segment whose original endpoints are known.</summary>
+        internal FaceDepth? EdgeDepth { get; init; }
     }
 
     // Which of two lines at one depth prints must follow from those two lines. List.Sort is unstable, so wherever a
@@ -3231,6 +3239,7 @@ public static partial class ElevationPrinter
         /// <summary>The curved surface this flat face is a facet of; null for a face of the model.</summary>
         internal SmoothSurface? Surface { get; init; }
         internal bool FineFixtureCylinder { get; init; }
+        internal bool RuledFurniture { get; init; }
         /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
         internal bool? WindowFrame { get; init; }
         internal bool WallOpening { get; init; }
@@ -3306,6 +3315,7 @@ public static partial class ElevationPrinter
                 double midDepth = depth;
                 double? nearDepth = null;
                 bool isCut = false;
+                FaceDepth? edgeDepth = null;
                 if (hasRing)
                 {
                     var ca = ring[i];
@@ -3314,6 +3324,14 @@ public static partial class ElevationPrinter
                         + ((ca[2] + cb[2]) / 2) * viewDir[2];
                     nearDepth = Math.Min(Project(ca, viewDir, 1), Project(cb, viewDir, 1));
                     isCut = IsCutEdge(ca, cb);
+                    if (face.RuledFurniture)
+                    {
+                        double from = Project(ca, viewDir, 1), to = Project(cb, viewDir, 1);
+                        double dx = b.X - a.X, dy = b.Y - a.Y, lengthSquared = dx * dx + dy * dy;
+                        double slope = (to - from) / lengthSquared;
+                        edgeDepth = new FaceDepth(slope * dx, slope * dy, from - slope * (dx * a.X + dy * a.Y),
+                            Math.Min(from, to), Math.Max(from, to));
+                    }
                 }
                 // A horizontal face projects to a horizontal line, so it is seen edge-on and the edge along it is not
                 // inked (the reference draws the wall top as the ends of its boards, without a line across them).
@@ -3322,6 +3340,7 @@ public static partial class ElevationPrinter
                     isCut, categoryId, nearDepth)
                 {
                     FixtureCylinder = face.FineFixtureCylinder ? face.Surface : null,
+                    EdgeDepth = edgeDepth,
                     SharedWindowFrameEdge = sharedWindowFrameEdge, WallOpening = face.WallOpening,
                 });
             }
@@ -3576,7 +3595,7 @@ public static partial class ElevationPrinter
             double? furnitureDepth = furnitureCovers is { Count: > 0 } ? FurnitureClipDepth(edge) : null;
             // The plane of FaceA is the edge's own only where the edge came off that face. View lines and the strokes
             // without a plane key name a face of their element, not the one they lie on.
-            var ownPlane = edge.JogDepth ?? (edge.ViewLineStyleId == 0 && edge.FaceA >= 0
+            var ownPlane = edge.EdgeDepth ?? (edge.ViewLineStyleId == 0 && edge.FaceA >= 0
                 && (edge.Nx, edge.Ny, edge.Nz) != (0, 0, 0) ? faceOccluders[edge.FaceA].DepthPlane : null);
             bool obliqueWallEdge = patternedOverviewElevation && !edge.IsCut
                 && edge.CategoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(dy) < 1e-6
@@ -3589,7 +3608,7 @@ public static partial class ElevationPrinter
                 // edges, and only the midpoint rule hides some of those strokes. Structural framing, the round braces,
                 // is clipped; the rest can follow once such a surface inks its silhouette only.
                 && (edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
-                    || !IsMeshFacet(edge.FaceA) && !IsMeshFacet(edge.FaceB));
+                    || edge.EdgeDepth != null || !IsMeshFacet(edge.FaceA) && !IsMeshFacet(edge.FaceB));
             if (!clipsToStretches)
             {
                 double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;

@@ -67,7 +67,7 @@ public static partial class ElevationPrinter
                         yield return new CollectedEdge(jog.X, bottom, jog.X, top, middleDepth, middleDepth,
                             -1, -1, 0, 0, 0, 0, false, (int)BuiltInCategory.OST_Walls, closest)
                         {
-                            JogDepth = new FaceDepth(0, slope, start - slope * bottom, closest, Math.Max(start, end)),
+                            EdgeDepth = new FaceDepth(0, slope, start - slope * bottom, closest, Math.Max(start, end)),
                         };
                         break;
                     }

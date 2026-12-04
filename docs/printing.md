@@ -1137,6 +1137,9 @@ of projected furniture edges that it covers.
 Placed furniture assemblies with closed mesh geometry also print their visible outer contours in
 opaque overview sections when a cylindrical tube shares its two circular ends with revolved bends.
 This restores thin frames such as bent chair tubing alongside their existing face edges.
+Closed placed furniture with saved ruled faces keeps the small projected facets that form curved
+profiles such as chair arms. Its projected edges use the depth of their original endpoints so intervening
+faces hide only the stretches they cover.
 In fine opaque cropped details, coincident vertical railing and curtain-wall mullion edges retain their native depths through clipping.
 A nearer solid can mask the middle of a post while its upper and lower spans remain visible.
 Fine sections retain separately visible edges of the same thin rail profile when consolidating

@@ -1421,7 +1421,7 @@ public class ElevationPrinterTests
         };
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
-        var edges = content.SectionBands![0].Content.Edges.Where(edge => edge.JogDepth != null)
+        var edges = content.SectionBands![0].Content.Edges.Where(edge => edge.EdgeDepth != null)
             .OrderBy(edge => Math.Min(edge.Y1, edge.Y2)).ToArray();
 
         Assert.Equal(spans, edges.Length);
@@ -2377,6 +2377,28 @@ public class ElevationPrinterTests
             Assert.Equal(2100.8543, Math.Min(side.Y1, side.Y2), 4);
             Assert.Equal(2700.0, Math.Max(side.Y1, side.Y2), 4);
         });
+    }
+
+    [SkippableFact]
+    public void SampleFile_BuildingSectionKeepsTheRuledChairArmAtItsOwnDepth()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, element =>
+            element.CategoryId == (int)BuiltInCategory.OST_Views && element.Name == "Building Section");
+        var section = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 100));
+
+        const double armX = 8201.85074, armY = -70.17562;
+        Assert.NotNull(section.SectionBands);
+        var band = Assert.Single(section.SectionBands, band => band.Left <= armX && armX < band.Right);
+        Assert.Contains(band.Content.Edges, edge =>
+            edge.CategoryId == (int)BuiltInCategory.OST_Furniture && !edge.IsCut
+            && Math.Abs(Math.Min(edge.X1, edge.X2) - armX) < 0.01
+            && (Math.Abs(edge.Y1 - armY) < 0.01 || Math.Abs(edge.Y2 - armY) < 0.01)
+            && edge.EdgeDepth is { } depth
+            && Math.Abs(depth.At(edge.X1, edge.Y1) - depth.At(edge.X2, edge.Y2)) > 1);
     }
 
     [SkippableFact]
