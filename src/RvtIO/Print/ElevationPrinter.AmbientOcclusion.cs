@@ -12,7 +12,7 @@ public static partial class ElevationPrinter
     internal sealed record AmbientGlass(List<Point> Polygon, List<List<Point>>? Holes, double FarDepth);
 
     internal sealed class AmbientOcclusion(double ambientFraction, (double X0, double Y0, double X1, double Y1) crop,
-        bool binaryVisibility = false)
+        bool binaryVisibility = false, bool terrainProjectionOnly = false)
     {
         private const float RayBias = 0.05f;
         private const int RayCount = 24;
@@ -175,7 +175,7 @@ public static partial class ElevationPrinter
                         float rayReach = sectionDepth > reach && ray.Z < -1e-6f ? sectionDepth / -ray.Z : reach;
                         float distance = sampleToSectionPlane ? rayReach : reach;
                         var rayOrigin = receiver + normal * RayBias;
-                        if (FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, ignoreEdgeOnHits,
+                        if (!terrainProjectionOnly && FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, ignoreEdgeOnHits,
                             attachedRoofIds, ref distance))
                         {
                             if (distance < reach)
@@ -191,13 +191,14 @@ public static partial class ElevationPrinter
                             }
                         }
                         // Nearby interior geometry and the terrain reduce the section lighting independently.
-                        if (sampleTerrain && rayReach > reach)
+                        if (sampleTerrain && (terrainProjectionOnly ? sectionDepth > 0 && ray.Z < -1e-6f : rayReach > reach))
                         {
-                            float terrainDistance = rayReach;
+                            float terrainReach = terrainProjectionOnly ? sectionDepth / -ray.Z : rayReach;
+                            float terrainDistance = terrainReach;
                             if (FindHit(tree, occluders, rayOrigin, ray, false, false, null, ref terrainDistance, terrainOnly: true)
-                                && terrainDistance >= reach)
+                                && (terrainProjectionOnly || terrainDistance >= reach))
                             {
-                                float relativeDistance = terrainDistance / rayReach;
+                                float relativeDistance = terrainDistance / terrainReach;
                                 sectionBlocked += 1 - relativeDistance * relativeDistance;
                             }
                         }

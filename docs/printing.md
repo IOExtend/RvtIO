@@ -924,6 +924,11 @@ their patterns and cast shadows, and the portions of projected edges known to li
 In cropped opaque overview sections with surface patterns, the same depth clipping applies to wall faces.
 Projected terrain covers the parts of retaining walls behind it, including their surface hatches.
 The native Longitudinal Section exposes the continuation of the concrete hatch when the topography is hidden.
+With ambient shadows enabled, these sections also sample the placed terrain between a patterned wall
+and the section plane. The saved ambient intensity and distance along each ray control the terrain
+contribution. Native controls on the Longitudinal and Building Sections show that hiding the terrain
+lightens the exposed concrete. Changing the concrete graphics colour, sunlight or cast-shadow
+intensity leaves that tone unchanged in the Longitudinal Section.
 In supported medium and fine sections, the material of a single-layer wall fills its closed cut profile
 with the saved drafting pattern and cut-pattern color.
 Overview elevations with surface patterns also clip projected model edges where a visible planting facet lies

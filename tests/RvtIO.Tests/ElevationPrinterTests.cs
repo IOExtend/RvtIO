@@ -6331,6 +6331,47 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(1, true, true, true)]
+    [InlineData(1, true, false, false)]
+    [InlineData(1, false, true, false)]
+    [InlineData(-4, true, true, false)]
+    [InlineData(5, true, true, false)]
+    public void Collect_OverviewSectionShadesPatternedWallsFromPlacedTerrain(
+        double terrainDepth, bool placed, bool ambientLight, bool shaded)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+            ViewCrop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0], -3, -1, 6, 6, true),
+        };
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var wall = QuadWall(901, [[0, 4, 1], [4, 4, 1], [4, 4, 4], [0, 4, 4]], [0, -1, 0]);
+        var face = Assert.Single(wall.Geometry!.Faces);
+        face.PlaneSurface = true;
+        face.RenderStyleId = 903;
+        var terrain = QuadWall(902,
+            [[-5, terrainDepth, 0], [7, terrainDepth, 0], [7, terrainDepth + 2, 3], [-5, terrainDepth + 2, 3]],
+            [0, -1.5, 1], (int)BuiltInCategory.OST_Topography);
+        Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
+        if (!placed) terrain.SerializedUnplacedOwnerId = 905;
+        var document = Document(view, wall, terrain);
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.001, 0.01], Target: 0, Orientation: 0);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [903] = (-1, 904, 0) };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [904] = ("Surface", [grid]) };
+        if (ambientLight) document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.8 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var surface = Assert.Single(content.Hatch!.DashedFaces).Key;
+        var tone = content.AmbientTones?.GetValueOrDefault(surface);
+        Assert.Equal(shaded, tone != null);
+    }
+
+    [Theory]
     [InlineData(null, true, false, 8.0)]
     [InlineData(null, true, true, 4.02)]
     [InlineData(5.0, true, false, 2.0)]

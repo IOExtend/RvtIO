@@ -445,6 +445,9 @@ public static partial class ElevationPrinter
         var ambient = opaqueFineSection && (!detailPath || paintDetailCuts) && sectionCrop is { } lightCrop
             && document.RawData.ViewAmbientFractions?.TryGetValue(planeView!.Id, out ambientFraction) == true
             ? new AmbientOcclusion(ambientFraction, lightCrop, binaryVisibility: regularFineSection) : null;
+        var overviewTerrainAmbient = sectionTerrainCrop is { } terrainLightCrop
+            && document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) is > 0 and < 1 and double overviewLight
+            ? new AmbientOcclusion(overviewLight, terrainLightCrop, terrainProjectionOnly: true) : null;
         bool screenShadows = ambient != null && glazing != null && detailCallout;
         var screenPaneOwners = screenShadows ? new HashSet<int>() : null;
         var screenWallReceivers = screenShadows ? new Dictionary<List<(double X, double Y)>, double>() : null;
@@ -823,9 +826,10 @@ public static partial class ElevationPrinter
                             ? ClipBehind(world, planeOrigin, D) : world;
                         if (farClipDepth is double terrainBound) visible = ClipToDepth(visible, D, terrainBound).Ring;
                         if (visible.Count < 3) continue;
-                        if (regularFineSection && planarTerrain && ambient != null
+                        var groundAmbient = regularFineSection ? ambient : overviewTerrainAmbient;
+                        if (groundAmbient != null && planarTerrain && (regularFineSection || placedMaskTerrain)
                             && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
-                            ambient.AddOccluder(visible.Select(point => AmbientVector(point, 1)).ToList(),
+                            groundAmbient.AddOccluder(visible.Select(point => AmbientVector(point, 1)).ToList(),
                                 AmbientVector(siteFace.Normal, 1), siteFace.InnerVertices?.Select(ring =>
                                     ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(), terrain: true);
                         var sitePoints = visible.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
@@ -1360,7 +1364,14 @@ public static partial class ElevationPrinter
                     && document.RawData.FillPatterns?.TryGetValue(surfaceMaterial.SurfacePatternId, out var surfacePattern) == true
                     && surfacePattern.Grids.Count > 0
                     && surfacePattern.Grids.All(grid => grid is { Target: 0, Orientation: 0, Segments.Length: > 0 }))
+                {
                     dashedSurfacePatterns.Add(points, new(surfacePattern.Grids, shaft, shaft == null ? 0.1 : shaftPatternPen));
+                    if (overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Walls
+                        && PlacedSiteElement(element) && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") != true
+                        && document.GetElement(surfaceMaterialId)?.SerializedMaterialTransparency is not > 0)
+                        overviewTerrainAmbient.AddReceiver(points, null, AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
+                            sampleTerrainToSectionPlane: true);
+                }
                 bool inclinedWallTop = (!cut || overviewSection && opaqueSection)
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                     && face.Normal[2] > 1e-9 && Project(face.Normal, D, 1) < -1e-9;
@@ -2877,7 +2888,8 @@ public static partial class ElevationPrinter
             edges.RemoveAll(edge => edge.WallOpening
                 && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
         }
-        var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth);
+        var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth)
+            ?? overviewTerrainAmbient?.Calculate(cutDepth: viewPlaneDepth);
         var paneTones = screenPaneOwners is { Count: > 0 } && screenWallReceivers is { Count: > 0 }
             && sectionCrop is { } screenCrop
             ? new PaneScreenShadows(screenCrop, viewportScale ?? viewScale, ambientFraction)
