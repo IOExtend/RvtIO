@@ -553,6 +553,8 @@ surface patterns enabled, an incomplete curtain assembly clears its fallback fac
 face-on rectangular glass panes with decoded model fill patterns. Other cells keep the fallback geometry. Elevations and sections use the view's saved hidden element lists
 before projecting model elements, datums and break lines. Fine sections clip projections at the closed,
 face-on stair surfaces at their model depths and preserve the visible portions of partially covered edges.
+In Fine section callouts, each verified closed stair solid also masks projection behind its cut at the
+section plane. This leaves the exposed spans of railing uprights above and below the cut.
 The model crop limits fills and occlusion. Cropped section edges retain their original face boundaries, so
 the crop rectangle adds no model strokes.
 Plants, topography and

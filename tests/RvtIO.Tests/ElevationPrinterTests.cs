@@ -4066,6 +4066,57 @@ public class ElevationPrinterTests
         Assert.Equal(2 * FeetToMillimetres, fill.Polygon.Max(p => p.Y), 6);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Collect_ClipsProjectedRailsBehindVerifiedStairCutsInCallouts(bool closed, bool callout)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -1, 2, 4, true);
+        view.SectionViewerId = 905;
+        var geometry = ZoneBox(1, 2, -1, 1);
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        geometry.Faces.Add(new()
+        {
+            OuterVertices = [[10, -0.75, 1.4], [9.75, -0.25, 1.4], [9.75, -0.25, 1.6], [10, -0.75, 1.6]],
+            Normal = [2 / Math.Sqrt(5), 1 / Math.Sqrt(5), 0], PlaneSurface = true,
+        });
+        var stairs = new Element { Id = 901, CategoryId = (int)BuiltInCategory.OST_Stairs, Geometry = geometry };
+        var railing = QuadWall(902, [[9.75, 0, 0], [9.75, 0.25, 0], [9.75, 0.25, 3], [9.75, 0, 3]],
+            [1, 0, 0], (int)BuiltInCategory.OST_StairsRailing);
+        Assert.Single(railing.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, stairs, railing);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (callout)
+            document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            {
+                [905] = (899, 0.02, null),
+            };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var spans = content.Edges.Where(edge => edge.CategoryId == railing.CategoryId && edge.X1 == 0 && edge.X2 == 0)
+            .Select(edge => (From: Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres,
+                To: Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres)).OrderBy(span => span.From).ToArray();
+        bool projectedTread = content.Edges.Any(edge => !edge.IsCut && edge.CategoryId == stairs.CategoryId
+            && Math.Abs(edge.Y1 - 1.4 * FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.Y2 - edge.Y1) < 1e-6);
+        Assert.Equal(!(closed && callout), projectedTread);
+        if (closed && callout)
+        {
+            Assert.Single(content.DetailCutFaces!);
+            Assert.Equal(new[] { (0d, 1d), (2d, 3d) },
+                spans.Select(span => (Math.Round(span.From, 6), Math.Round(span.To, 6))));
+        }
+        else
+        {
+            Assert.Empty(content.DetailCutFaces ?? []);
+            Assert.Equal(new[] { (0d, 3d) }, spans);
+        }
+    }
+
     [Fact]
     public void AddLayerLines_SubdividesAWallPairByItsTypeStack()
     {

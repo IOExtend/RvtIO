@@ -477,6 +477,8 @@ public static partial class ElevationPrinter
         var padProfile = new List<CollectedEdge>();
         var terrainForeground = new List<List<(double X, double Y)>>();
         var terrainSectionMasks = new List<List<(double X, double Y)>>();
+        var cutFaces = paintDetailCuts ? terrainSectionMasks : modelSectionMasks;
+        bool hasClosedCalloutStairCut = false;
         List<List<(double X, double Y)>>? detailRoofCuts = paintDetailCuts ? [] : null;
         bool joinSectionCores = regularFineSection && viewDetail == 3;
         Dictionary<int, List<List<(double X, double Y)>>>? jointRings = paintDetailCuts || joinSectionCores
@@ -1701,6 +1703,25 @@ public static partial class ElevationPrinter
                     requireClosed: true, includeFaceOpenings: true).ToList();
                 if (rings.Count > 0) solidCuts.Add((cutInk, rings));
             }
+            bool cutStairInCallout = opaqueFineSection && (detailCallout || paintDetailCuts)
+                && categoryId == (int)BuiltInCategory.OST_Stairs;
+            if (cutStairInCallout && cutFaces != null && geometry.BrepSolids is { Count: > 0 } calloutStairSolids)
+            {
+                // A cut tread or riser masks the projection behind it. Trace each solid separately
+                // so adjoining parts cannot leave branches in the cut profile.
+                foreach (var solid in calloutStairSolids)
+                {
+                    if (!solid.IsClosed || solid.FaceIndices.Count < 4
+                        || solid.FaceIndices.Any(index => (uint)index >= (uint)geometry.Faces.Count))
+                        continue;
+                    var solidFaces = solid.FaceIndices.Select(index => geometry.Faces[index]).ToArray();
+                    if (ClosedSectionWithOpenings(solidFaces, planeOrigin, D, H, V) is { } caps)
+                    {
+                        cutFaces.AddRange(caps);
+                        hasClosedCalloutStairCut = true;
+                    }
+                }
+            }
             if (opaqueFineSection && !isDetail && layerHatches != null && rawChords.Count > firstChord
                 && categoryId == (int)BuiltInCategory.OST_Stairs && planeView?.ViewOrigin is { Length: 3 } stairViewOrigin
                 && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int stairMaterial
@@ -1710,7 +1731,8 @@ public static partial class ElevationPrinter
                 var stairCut = ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V, requireClosed: true).ToList();
                 if (!HasNestedSectionRings(stairCut))
                 {
-                    if (geometry.BrepSolids is { Count: > 0 } stairSolids && stairSolids.All(solid => solid.IsClosed))
+                    if (!cutStairInCallout && geometry.BrepSolids is { Count: > 0 } stairSolids
+                        && stairSolids.All(solid => solid.IsClosed))
                         modelSectionMasks?.AddRange(stairCut);
                     foreach (var ring in stairCut)
                         DetailAnnotations.AddMaterialCutHatch(layerHatches, document, stairMaterial, ring, H, V, stairViewOrigin);
@@ -2674,11 +2696,13 @@ public static partial class ElevationPrinter
                 useDetailPlaneDepth: detailWallOccluders != null);
             edges.AddRange(MergeOverlaps(visibleSlopes.SelectMany(ClipAtStairs).SelectMany(ClipAtRailings).ToList()));
         }
-        var cutFaces = paintDetailCuts ? terrainSectionMasks : modelSectionMasks;
         if (cutFaces is { Count: > 0 })
         {
             bool BehindCap(CollectedEdge edge) =>
-                edge.FaceA >= 0 && !edge.IsCut && edge.NearDepth > viewPlaneDepth + 1;
+                edge.FaceA >= 0 && !edge.IsCut && (edge.NearDepth > viewPlaneDepth + 1
+                    // A projected stair edge can start at the cut plane and recede behind a cut riser.
+                    || hasClosedCalloutStairCut && IsStairBodyCategory(edge.CategoryId)
+                        && edge.NearDepth >= viewPlaneDepth - 1e-6 && edge.MidDepth > viewPlaneDepth + 1);
             var visible = VisibleTerrainEdges(edges.Where(BehindCap), cutFaces, [], coverBoundary: false).ToList();
             edges.RemoveAll(edge => BehindCap(edge));
             edges.AddRange(visible);
