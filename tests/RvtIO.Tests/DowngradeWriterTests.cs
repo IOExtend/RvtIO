@@ -668,4 +668,32 @@ public sealed class DowngradeWriterTests : IDisposable
         var doc = RvtDocument.Open(output);
         Assert.NotNull(doc.RawData);
     }
+
+    [Fact]
+    public void Cli_LossReportFailure_LeavesNoOutput_AndCanBeRetried()
+    {
+        string source = Synthetic(2027, "source.rvt");
+        string profile = Synthetic(2020, "profile.rvt");
+        string output = P("output.rvt");
+        string reportDirectory = P("missing-dir");
+        string report = Path.Combine(reportDirectory, "loss.json");
+        string[] args = [source, "--target-profile", profile, "--output", output, "--allow-loss", "--report", report];
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(1, DowngradeCommand.Run(args, stdout, stderr));
+        Assert.Contains("the report cannot be written", stderr.ToString());
+        Assert.False(File.Exists(output));
+        Assert.DoesNotContain("Downgraded:", stdout.ToString());
+        Assert.Equal(2, Directory.EnumerateFileSystemEntries(_folder).Count());
+
+        Directory.CreateDirectory(reportDirectory);
+        Assert.Equal(0, DowngradeCommand.Run(args, stdout, stderr));
+        Assert.True(File.Exists(output));
+        Assert.Contains("Downgraded:", stdout.ToString());
+        using var doc = JsonDocument.Parse(File.ReadAllText(report));
+        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("output.rvt", doc.RootElement.GetProperty("output").GetProperty("file").GetString());
+        Assert.Contains("202", doc.RootElement.GetProperty("omittedRecordOwners").EnumerateArray().Select(owner => owner.GetString()));
+    }
 }

@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
