@@ -1257,8 +1257,9 @@ reserved value) and the five level ids they are measured from. The printer takes
 clips and inks the railing top rails whose geometry stands inside it, which is how the observation deck's rail — on
 the roof below Level 2 — reaches the Level 2 plan as the double line along the deck edge. Each plane of the band is
 measured from its own level, so a bottom clip stored against Level 1 on a Level 2 plan is read from Level 1.
-Architectural plans ink the rail outline with the saved top-rail projection pen. A door or window cutout contributes
-an outline when it intersects the saved band. The same
+Architectural plans ink the rail outline with the saved top-rail projection pen. In opaque plans, the horizontal
+top faces between the bottom clip and cut plane give the rail its white background. Sheet grids and dimensions
+still draw above it. A door or window cutout contributes an outline when it intersects the saved band. The same
 band takes the structural framing on a sheet: a beam names no level, so a plan with no view range draws none (a level
 stored on the beam is not used), and one with a range draws the outline of every beam that stands between its bottom
 clip and its cut plane, on a grid of at least 5 mm that coarsens for a long diagonal member. Mirrored members of an

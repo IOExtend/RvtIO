@@ -239,6 +239,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Draw model glazing marks with the saved fill-pattern pen at the viewport scale.
 - Use the saved top-rail pen in architectural plans and omit opening outlines below the plan range.
 - Draw saved plumbing symbols without masks alongside the model faces that remain visible in medium-detail opaque plans.
+- Mask geometry beneath projected top rails in opaque plans using their saved horizontal top faces.
 - Project uncut specialty equipment and furniture systems with their saved face openings in opaque overview sections.
 - Retain small planar window profiles and clip their visible edges in opaque fine sections.
 - Keep both silhouette edges of lighting-fixture cables narrower than the projection pen in fine sections.

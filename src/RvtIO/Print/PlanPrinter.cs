@@ -87,6 +87,7 @@ public static partial class PlanPrinter
         internal List<(DoorPlanSymbol Symbol, double[] Transform)>? DoorSymbols { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
         internal List<StairRailStroke>? StairRailStrokes { get; init; }
+        internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
@@ -235,6 +236,7 @@ public static partial class PlanPrinter
             roomPatterns, stairLines, railLines, furnitureLines, content.RoomColors,
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
+            RailFillRings = content.RailFillRings?.Select(MapPolygon).ToList(),
             FramingProfiles = framingProfiles,
             FramingFloorCovers = content.FramingFloorCovers?.Select(cover =>
                 cover with { Rings = cover.Rings.Select(MapPolygon).ToList() }).ToList(),
@@ -1228,7 +1230,8 @@ public static partial class PlanPrinter
         var stairLines = new List<(double X1, double Y1, double X2, double Y2)>();
         CollectStairLines(document, levelId, savedStairs, IsHidden, stairLines);
         var railLines = new List<(double X1, double Y1, double X2, double Y2)>();
-        CollectRailingLines(document, levelId, viewId, savedTopRails, IsHidden, railLines);
+        List<List<(double X, double Y)>>? railFillRings = opaqueFurniture && planRange.HasValue ? [] : null;
+        CollectRailingLines(document, levelId, viewId, savedTopRails, IsHidden, railLines, railFillRings);
 
         var colors = viewId is int planId ? document.RawData.ViewRoomColors?.GetValueOrDefault(planId) : null;
         HashSet<int>? resolvedCurtainWalls = null;
@@ -1248,6 +1251,7 @@ public static partial class PlanPrinter
             LegacyStairCovers = legacyStairCovers,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
+            RailFillRings = railFillRings,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
             FramingFloorCovers = framingProfiles?.Any(profile => profile.Fill.HasValue) == true && planRange is { } coverRange
@@ -1308,8 +1312,10 @@ public static partial class PlanPrinter
     /// stand below the plan's level but above its bottom clip), so an element outside the band is skipped; a
     /// view without a decoded range keeps only the rails of the plan's own level.</summary>
     private static void CollectRailingLines(RvtDocument document, int levelId, int? viewId, HashSet<int> savedTopRails,
-        Func<Element, bool> isHidden, List<(double X1, double Y1, double X2, double Y2)> lines)
+        Func<Element, bool> isHidden, List<(double X1, double Y1, double X2, double Y2)> lines,
+        List<List<(double X, double Y)>>? fillRings)
     {
+        var planes = GetPlanRange(document, levelId, viewId);
         double levelElevation = document.GetElement(levelId)?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value
             is double elevation ? elevation : 0;
         double[]? rangeOffsets = viewId is int view
@@ -1323,7 +1329,7 @@ public static partial class PlanPrinter
             bottom = levelElevation + rangeOffsets![2];
             top = levelElevation + rangeOffsets[1];
             // Each plane is measured from its own level; the plan's level only when they are all one.
-            if (GetPlanRange(document, levelId, viewId) is { } planes) (bottom, top) = (planes.Bottom, planes.Top);
+            if (planes is { } viewRange) (bottom, top) = (viewRange.Bottom, viewRange.Top);
         }
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var element in document.Elements)
@@ -1353,6 +1359,17 @@ public static partial class PlanPrinter
             {
                 if (Math.Abs(face.Normal[2]) < 0.9) continue;
                 if (face.OuterVertices is not { Count: >= 3 } vertices) continue;
+                // The placed top face supplies the white mask between the projected rail edges.
+                if (fillRings != null && planes is { } maskRange && element.RootClassName == "TopRail"
+                    && face is { PlaneSurface: true, ExcludedFromTopPlan: false, GeometryNode: >= 0,
+                        Normal: [_, _, >= 0.99999999], InnerVertices: null or { Count: 0 } }
+                    && vertices.All(vertex => vertex[2] >= maskRange.Bottom && vertex[2] <= maskRange.Cut))
+                {
+                    var ring = vertices.Select(vertex =>
+                        (vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres)).ToList();
+                    if (SignedArea(ring) < 0) ring.Reverse();
+                    fillRings.Add(ring);
+                }
                 for (int i = 0; i < vertices.Count; i++)
                 {
                     var a = vertices[i];
@@ -1818,6 +1835,13 @@ public static partial class PlanPrinter
         }
 
         var topRailCategory = engineeringHiddenLine ? BuiltInCategory.OST_StairsRailing : BuiltInCategory.OST_RailingTopRail;
+        if (page != null && content.RailFillRings is { Count: > 0 } railFill)
+        {
+            if (clipRect is { } clip)
+                page.BeginClip(ToX(clip.X0), ToY(clip.Y0), ToX(clip.X1) - ToX(clip.X0), ToY(clip.Y1) - ToY(clip.Y0));
+            page.FillPolygonUnion(railFill.Select(ring => ring.Select(point => (ToX(point.X), ToY(point.Y))).ToArray()), 1);
+            if (clipRect != null) page.EndClip();
+        }
         DrawContextLines(content.RailLines, (int)topRailCategory, 0.3, useSavedStyle: true);
 
         // A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the

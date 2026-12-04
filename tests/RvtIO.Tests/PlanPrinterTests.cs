@@ -939,16 +939,18 @@ public class PlanPrinterTests
     [InlineData(false, true, false, false, false)]
     [InlineData(false, false, true, false, false)]
     [InlineData(false, false, false, true, false)]
-    public void CollectLevel_HiddenRailingsDrawNoTopRailOutline(
+    public void CollectLevel_HiddenRailingsDrawNoTopRailOutlineOrMask(
         bool railHidden, bool railCategoryHidden, bool ownerHidden, bool ownerCategoryHidden, bool drawn)
     {
         const int view = 700, railId = 810, ownerId = 811;
         var rail = new Element
         {
             Id = railId, CategoryId = (int)BuiltInCategory.OST_RailingTopRail, SerializedOwningElementId = ownerId,
+            NativeRootClassName = "TopRail",
             Geometry = new GeometryData
             {
-                Faces = [new GeoFace { Normal = [0, 0, 1], OuterVertices = [[3, 0, 3], [5, 0, 3], [5, 0.5, 3], [3, 0.5, 3]] }],
+                Faces = [new GeoFace { PlaneSurface = true, Normal = [0, 0, 1],
+                    OuterVertices = [[3, 0, 3], [5, 0, 3], [5, 0.5, 3], [3, 0.5, 3]] }],
             },
         };
         Add(rail, BuiltInParameter.LEVEL_PARAM, StorageType.ElementId, 500);
@@ -956,6 +958,8 @@ public class PlanPrinterTests
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
             Elements = { Level(500, "Level 1", 0), Wall(600, 500, 0, 0, 10, 0), rail, owner },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [500, 500, 500]) },
+            OpaquePlanViews = new HashSet<int> { view },
             ViewHiddenElements = new Dictionary<int, HashSet<int>>
                 { [view] = [.. (railHidden ? [railId] : Array.Empty<int>()), .. (ownerHidden ? [ownerId] : Array.Empty<int>())] },
             ViewHiddenCategories = new Dictionary<int, HashSet<int>>
@@ -971,6 +975,18 @@ public class PlanPrinterTests
         var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 500, view));
 
         Assert.Equal(drawn, content.RailLines is { Count: > 0 });
+        Assert.Equal(drawn, content.RailFillRings is { Count: 1 });
+        if (drawn)
+        {
+            var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
+            var ring = Assert.Single(rotated.RailFillRings!);
+            Assert.Equal(4, ring.Count);
+            Assert.All(ring, p =>
+            {
+                Assert.InRange(p.X, 0, 0.5 * 304.8);
+                Assert.InRange(p.Y, -5 * 304.8, -3 * 304.8);
+            });
+        }
     }
 
     // A flight that arrives on level 500 from below, with a stair path in the view and a top rail on its railing.
