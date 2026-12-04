@@ -8247,20 +8247,18 @@ internal static partial class ElementBuilder
                     if (state.ElemClassIdx.GetValueOrDefault((uint)rid) == 2486) scan.MaterialId ??= rid;
                     break;
                 case -2009014: scan.CoverTypeId ??= rid; break; // OST_CoverType
-                case -2000081: scan.FillPatternId ??= rid; break; // OST_FillPatterns
                 case -2000240: // OST_Levels - first is base, second is top
                     if (scan.FirstLevelId == -1) scan.FirstLevelId = rid;
                     else if (scan.SecondLevelId == null && rid != scan.FirstLevelId) scan.SecondLevelId = rid;
                     break;
             }
-            // Fallback: detect cover type / fill pattern by Category string when ID doesn't match
+            // The cover type may be identified by category name alone.
             if (scan.CoverTypeId == null && refElem.Category == "OST_CoverType") scan.CoverTypeId = rid;
-            if (scan.FillPatternId == null && refElem.Category == "OST_FillPatterns") scan.FillPatternId = rid;
-            // Fill pattern often has no category in our output but its name is the pattern name
-            // (for example concrete or hatch names) - accept refs in the right ID range as candidates,
-            // when the file stores them as fill pattern elements (class 1851).
-            if (scan.FillPatternId == null && refElem.Category == null && rid > 100 && rid < 10000
-                && !string.IsNullOrEmpty(refElem.Name) && isWall
+            // A category can be inherited. Require the FillPatternElem record even when the category matches.
+            // Named fill patterns without a category can still be used for walls within the existing ID range.
+            if (scan.FillPatternId == null
+                && (category == -2000081 || refElem.Category == "OST_FillPatterns"
+                    || (refElem.Category == null && isWall && rid > 100 && rid < 10000 && !string.IsNullOrEmpty(refElem.Name)))
                 && state.ElemClassIdx.GetValueOrDefault((uint)rid) == 1851)
                 scan.FillPatternId = rid;
         }

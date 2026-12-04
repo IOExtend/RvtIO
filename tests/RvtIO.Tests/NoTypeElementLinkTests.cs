@@ -314,23 +314,32 @@ public class NoTypeElementLinkTests
         Assert.Equal(21, withMaterial.Parameters.Single(parameter => parameter.Id == -1005500).Value);
     }
 
-    [Fact]
-    public void EnrichTypeLevelBips_TakesAsFillPatternOnlyAFillPatternElement()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EnrichTypeLevelBips_TakesAsFillPatternOnlyAFillPatternElement(bool categorized)
     {
         // named elements without a category in the id range of the old guess: a dimension style and a parameter element
         var dimensionStyle = new Element { Id = 277, TypeId = -1, Name = "Arrow 1" };
         var parameterElement = new Element { Id = 3000, TypeId = -1, Name = "Floor number" };
         var fillPattern = new Element { Id = 442, TypeId = -1, Name = "Concrete" };
+        var category = WithCategory(new Element { Id = 443, TypeId = -1 }, -2000081, "OST_FillPatterns");
+        var style = new Element { Id = 444, TypeId = -1, Category = "OST_FillPatterns" };
+        if (categorized) WithCategory(fillPattern, -2000081, "OST_FillPatterns");
         var onlyOthers = WithCategory(new Element { Id = 50, TypeId = -1, References = [277, 3000] }, WallsCategory, "OST_Walls");
-        var withFillPattern = WithCategory(new Element { Id = 51, TypeId = -1, References = [277, 3000, 442] }, WallsCategory, "OST_Walls");
-        var elements = new[] { dimensionStyle, parameterElement, fillPattern, onlyOthers, withFillPattern };
+        var onlyCategory = WithCategory(new Element { Id = 51, TypeId = -1, References = [443] }, WallsCategory, "OST_Walls");
+        var onlyStyle = WithCategory(new Element { Id = 52, TypeId = -1, References = [444] }, WallsCategory, "OST_Walls");
+        var withFillPattern = WithCategory(new Element { Id = 53, TypeId = -1, References = [443, 444, 442] }, WallsCategory, "OST_Walls");
+        var elements = new[] { dimensionStyle, parameterElement, fillPattern, category, style, onlyOthers, onlyCategory, onlyStyle, withFillPattern };
         var info = new RevitFileInfo();
         info.Elements.AddRange(elements);
-        var state = StateOf((277, 174), (3000, 2873), (442, FillPatternClass));
+        var state = StateOf((277, 174), (3000, 2873), (442, FillPatternClass), (443, CategoryElementClass), (444, GraphicStyleClass));
 
         ElementBuilder.EnrichTypeLevelBips(info, state, elements.ToDictionary(element => element.Id));
 
         Assert.DoesNotContain(onlyOthers.Parameters, parameter => parameter.Id == -1002106);
+        Assert.DoesNotContain(onlyCategory.Parameters, parameter => parameter.Id == -1002106);
+        Assert.DoesNotContain(onlyStyle.Parameters, parameter => parameter.Id == -1002106);
         Assert.Equal(442, withFillPattern.Parameters.Single(parameter => parameter.Id == -1002106).Value);
     }
 
