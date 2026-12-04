@@ -6,7 +6,7 @@ public static partial class ElevationPrinter
 {
     /// <summary>The depth of a flat face at a point of the sheet: its plane, held within the depths of its corners, so
     /// that a face seen almost edge-on is never read nearer or farther than it stands.</summary>
-    private sealed record FaceDepth(double Dx, double Dy, double OriginDepth, double Near, double Far)
+    internal sealed record FaceDepth(double Dx, double Dy, double OriginDepth, double Near, double Far)
     {
         internal double At(double x, double y) => Math.Clamp(OriginDepth + Dx * x + Dy * y, Near, Far);
 

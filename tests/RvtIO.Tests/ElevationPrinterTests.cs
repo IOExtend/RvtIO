@@ -1118,6 +1118,50 @@ public class ElevationPrinterTests
             && Math.Max(edge.X1, edge.X2) - Math.Max(deeperBand.Left, Math.Min(edge.X1, edge.X2)) > 10_000);
     }
 
+    [Theory]
+    [InlineData(8, true, false, 1)]
+    [InlineData(6, true, false, 1)]
+    [InlineData(5, true, false, 0)]
+    [InlineData(10, true, false, 0)]
+    [InlineData(8, false, false, 0)]
+    [InlineData(8, true, true, 2)]
+    public void Collect_ProjectsTheWallBoundaryBetweenSectionPlanes(
+        double center, bool closed, bool covered, int spans)
+    {
+        const int viewerId = 800;
+        var view = SectionView(900, [10, 0, 0]);
+        view.SectionViewerId = viewerId;
+        var geometry = ZoneBox(0, 4, 0, 4);
+        foreach (var face in geometry.Faces)
+            foreach (var point in face.OuterVertices!)
+                point[0] = center + (point[0] - 10) / 4;
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        var wall = new Element { Id = 600, CategoryId = (int)BuiltInCategory.OST_Walls, Geometry = geometry };
+        var occluder = QuadWall(601, [[9, 1, 1], [9, 3, 1], [9, 3, 3], [9, 1, 3]], [1, 0, 0]);
+        var document = covered ? Document(view, wall, occluder) : Document(view, wall);
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [viewerId] = (-1, 0, [[10, -3, 0], [10, 2, 0], [6, 2, 0], [6, 6, 0]]),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var edges = content.SectionBands![0].Content.Edges.Where(edge => edge.JogDepth != null)
+            .OrderBy(edge => Math.Min(edge.Y1, edge.Y2)).ToArray();
+
+        Assert.Equal(spans, edges.Length);
+        foreach (var edge in edges)
+        {
+            Assert.Equal(2 * FeetToMillimetres, edge.X1, 6);
+            Assert.Equal(edge.X1, edge.X2);
+            Assert.False(edge.IsCut);
+        }
+        if (covered)
+        {
+            Assert.Equal(FeetToMillimetres, Math.Max(edges[0].Y1, edges[0].Y2), 6);
+            Assert.Equal(3 * FeetToMillimetres, Math.Min(edges[1].Y1, edges[1].Y2), 6);
+        }
+    }
+
     [Fact]
     public void TrimProjectedEdgesAtCuts_PreservesTheCutAndUncoveredProjection()
     {

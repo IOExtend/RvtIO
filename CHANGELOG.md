@@ -210,6 +210,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 - Print hosted window cut profiles and lower outlines with their saved plan pens.
 - Print saved sloped wall opening profiles in patterned elevations.
+- Print projected wall boundaries at the jogs of section views.
 - Omit duplicate wall outlines in plans when resolved curtain panels supply the cut profiles.
 - Mask projected model edges behind verified closed stair cuts in Fine section callouts.
 - Shade projected lighting fixtures in Fine Hidden Line sections using the section opening and a neutral base.

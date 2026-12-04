@@ -191,54 +191,59 @@ public static partial class ElevationPrinter
         (double X0, double Y0, double X1, double Y1)? cropWindow = null, int? viewportScale = null,
         int? phaseViewId = null)
     {
-        var content = CollectPlane(document, direction, stairsOnly, planeView, window, isDetail, cropWindow,
-            viewportScale, planeView?.ViewOrigin, phaseViewId);
+        ElevationContent? At(double[]? source, List<SectionJog>? jogs = null) =>
+            CollectPlane(document, direction, stairsOnly, planeView, window, isDetail, cropWindow,
+                viewportScale, source, phaseViewId, jogs);
         if (direction != "section" || planeView is not
             {
                 SectionViewerId: int viewerId, ViewOrigin: { Length: 3 } origin,
                 ViewDirection: { Length: 3 } look, ViewHorizontalDirection: { Length: 3 } horizontal,
                 ViewVerticalDirection: { Length: 3 } vertical,
             } || document.RawData.SectionViews?.GetValueOrDefault(viewerId).FrontCut is not { Count: >= 4 } frontCut
-            || frontCut.Count % 2 != 0) return content;
+            || frontCut.Count % 2 != 0) return At(planeView?.ViewOrigin);
 
         const double tolerance = 0.1; // Same model precision as the projected edges.
         var points = frontCut.Select(p => (X: Project(p, horizontal), Y: Project(p, vertical),
             Depth: Project(p, look))).ToArray();
         if (points[0].X > points[^1].X) Array.Reverse(points);
-        if (points.Any(p => Math.Abs(p.Y - points[0].Y) > tolerance)) return content;
+        if (points.Any(p => Math.Abs(p.Y - points[0].Y) > tolerance)) return At(origin);
         for (int i = 0; i < points.Length; i += 2)
         {
             var start = points[i];
             var end = points[i + 1];
             if (end.X - start.X <= tolerance || Math.Abs(end.Depth - start.Depth) > tolerance
-                || i > 0 && Math.Abs(start.X - points[i - 1].X) > tolerance) return content;
+                || i > 0 && Math.Abs(start.X - points[i - 1].X) > tolerance) return At(origin);
         }
 
         var bands = new List<SectionBand>(points.Length / 2);
         double originalDepth = Project(origin, look);
+        ElevationContent? original = null;
         for (int i = 0; i < points.Length; i += 2)
         {
             // A section's end marks bound its plan symbol. The end planes extend to the model crop.
             double left = i == 0 ? double.NegativeInfinity : points[i].X;
             double right = i + 2 == points.Length ? double.PositiveInfinity : points[i + 2].X;
             if (cropWindow is { } crop && (right <= crop.X0 || left >= crop.X1)) continue;
-            double depthShift = points[i].Depth - originalDepth;
-            if (Math.Abs(depthShift) <= tolerance)
-            {
-                if (cropWindow is { } detail && left <= detail.X0 && right >= detail.X1) return content;
-                if (content != null) bands.Add(new(left, right, content));
-                continue;
-            }
+            double depth = points[i].Depth, depthShift = depth - originalDepth;
+            bool atOriginal = Math.Abs(depthShift) <= tolerance;
+            if (atOriginal && cropWindow is { } detail && left <= detail.X0 && right >= detail.X1)
+                return At(origin);
+            List<SectionJog>? jogs = null;
+            if (i > 0 && points[i - 1].Depth > depth + tolerance)
+                (jogs ??= []).Add(new(left, points[i - 1].Depth));
+            if (i + 2 < points.Length && points[i + 2].Depth > depth + tolerance)
+                (jogs ??= []).Add(new(right, points[i + 2].Depth));
             double delta = depthShift / FeetToMillimetres;
-            double[] shiftedOrigin = [origin[0] + look[0] * delta, origin[1] + look[1] * delta,
+            double[] bandOrigin = atOriginal ? origin : [origin[0] + look[0] * delta, origin[1] + look[1] * delta,
                 origin[2] + look[2] * delta];
-            var bandContent = CollectPlane(document, direction, stairsOnly, planeView, window, isDetail, cropWindow,
-                viewportScale, shiftedOrigin, phaseViewId);
-            if (bandContent != null)
-                bands.Add(new(left, right, bandContent with { Edges = TrimProjectedEdgesAtCuts(bandContent.Edges).ToList() }));
+            var bandContent = At(bandOrigin, jogs);
+            if (bandContent == null) continue;
+            if (atOriginal) original ??= bandContent;
+            else bandContent = bandContent with { Edges = TrimProjectedEdgesAtCuts(bandContent.Edges).ToList() };
+            bands.Add(new(left, right, bandContent));
         }
         if (bands.Count == 0) return null;
-        var frame = content ?? bands[0].Content;
+        var frame = original ?? At(origin) ?? bands[0].Content;
         return frame with
         {
             MinX = Math.Min(frame.MinX, bands.Min(band => band.Content.MinX)),
@@ -259,7 +264,7 @@ public static partial class ElevationPrinter
     private static ElevationContent? CollectPlane(RvtDocument document, string direction, bool stairsOnly,
         Element? planeView, (double Width, double Height)? window, bool isDetail,
         (double X0, double Y0, double X1, double Y1)? cropWindow, int? viewportScale, double[]? projectionOrigin,
-        int? phaseViewId)
+        int? phaseViewId, List<SectionJog>? jogs)
     {
         double[] planeOrigin = [];
         bool cut = false;
@@ -327,6 +332,7 @@ public static partial class ElevationPrinter
         var topRailEdges = new List<CollectedEdge>();
         var sweepProfiles = new List<CollectedEdge>();
         var elevationTubeEdges = new List<CollectedEdge>();
+        List<CollectedEdge>? jogEdges = jogs != null ? [] : null;
         var viewLines = new List<CollectedEdge>();
         // The chords where the cut plane slices through a face, in page coordinates: the cut profile of
         // solids the plane passes through. Transverse faces never outline, so the cut flag never marks their
@@ -858,6 +864,9 @@ public static partial class ElevationPrinter
             // A stair section draws the stair, not the building around it.
             if (stairsOnly && !StairCategories.Contains(element.CategoryId ?? -1)) continue;
             int categoryId = element.CategoryId ?? 0;
+            if (jogEdges != null && categoryId == (int)BuiltInCategory.OST_Walls && PlacedSiteElement(element))
+                foreach (var jog in jogs!)
+                    jogEdges.AddRange(CollectJogWallEdges(geometry, H, V, D, jog, viewPlaneDepth, farClipDepth));
             bool fineEquipmentMesh = regularFineSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
                 && element.RootClassIs("FamilyInstance");
             bool fineFurnitureMesh = calloutFurnitureMeshes && categoryId == (int)BuiltInCategory.OST_Furniture
@@ -1934,6 +1943,7 @@ public static partial class ElevationPrinter
             fineSection: fineSection, keepStairDepths: keepStairDepths, railSeams: railSeams,
             keepDoorDepths: keepDoorDepths, keepDetailProfileDepths: paintDetailCuts,
             sharedWindowHost: !cut && keepWindowJambs ? SharesWindowHost : null);
+        if (jogEdges != null) deduped.AddRange(jogEdges);
 
         bool SharesWindowHost(int first, int second)
         {
@@ -2325,7 +2335,7 @@ public static partial class ElevationPrinter
                 if ((!cut || groundHatch.SectionMasks != null) && FillHatch.DraftingTiles(pattern.Grids, 0, 0, 0.1) is { Count: > 0 })
                 {
                     bool BehindGround(CollectedEdge edge) =>
-                        !edge.IsCut && edge.FaceA >= 0 && edge.MidDepth > viewPlaneDepth + 1;
+                        !edge.IsCut && (edge.FaceA >= 0 || edge.JogDepth != null) && edge.MidDepth > viewPlaneDepth + 1;
                     var covers = GroundSpans(groundHatch, groundHatch.BaseY);
                     if (!cut) covers = covers.Concat(terrainSectionMasks);
                     var projected = edges.Where(BehindGround).ToList();
@@ -2998,6 +3008,7 @@ public static partial class ElevationPrinter
         internal int? SilhouetteOwnerId { get; init; }
         internal bool SharedWindowFrameEdge { get; init; }
         internal bool WallOpening { get; init; }
+        internal FaceDepth? JogDepth { get; init; }
     }
 
     // Which of two lines at one depth prints must follow from those two lines. List.Sort is unstable, so wherever a
@@ -3375,8 +3386,8 @@ public static partial class ElevationPrinter
             double? furnitureDepth = furnitureCovers is { Count: > 0 } ? FurnitureClipDepth(edge) : null;
             // The plane of FaceA is the edge's own only where the edge came off that face. View lines and the strokes
             // without a plane key name a face of their element, not the one they lie on.
-            FaceDepth? ownPlane = edge.ViewLineStyleId == 0 && edge.FaceA >= 0
-                && (edge.Nx, edge.Ny, edge.Nz) != (0, 0, 0) ? faceOccluders[edge.FaceA].DepthPlane : null;
+            var ownPlane = edge.JogDepth ?? (edge.ViewLineStyleId == 0 && edge.FaceA >= 0
+                && (edge.Nx, edge.Ny, edge.Nz) != (0, 0, 0) ? faceOccluders[edge.FaceA].DepthPlane : null);
             bool obliqueWallEdge = patternedOverviewElevation && !edge.IsCut
                 && edge.CategoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(dy) < 1e-6
                 && ownPlane != null && Math.Abs(ownPlane.Dx) > 1e-6;

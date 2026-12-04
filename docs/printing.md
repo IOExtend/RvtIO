@@ -612,8 +612,10 @@ Sections with an orthogonal jog in the saved front-cut polyline project each hor
 own cut plane and join the spans at the saved jog. The end planes extend to the crop beyond the plan
 symbol's end marks. At a shifted cut plane, the printer clips the parts of projected strokes that
 coincide with cut strokes. Levels, grids and view-owned annotations draw once across the viewport.
-The jog boundary can form a new visible wall edge. In Building Section, Revit clips the projected timber wall
-at the jog, at model Y −13.316265 ft. RvtIO currently clips the adjacent spans but omits this boundary edge.
+The jog also supplies a projection edge where it slices through closed wall geometry between the two
+section planes. A wall that reaches the shallower plane at that height already belongs to the ordinary cut.
+The jog edge follows the nearest part of the wall profile and the section's model and terrain occlusion.
+In Building Section this restores the timber wall boundary at model Y −13.316265 ft.
 
 Elevations and sections can identify supported round datum heads from the saved family graphics,
 including renamed families. The head symbol supplies the radius.
