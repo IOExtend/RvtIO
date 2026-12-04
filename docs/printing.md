@@ -920,6 +920,8 @@ Opaque planar frame faces of visible hosted skylights in the saved view range al
 The closest visible receiving surface above the authored ground plane receives the shadow, including sloping terrain.
 Terrain edges also cast onto the ground plane outside the terrain mesh. The PDF joins the shadow facets in a single fill.
 Roof shadows retain their receiving face and print above that face's fill and below its surface pattern.
+Continuous roof model patterns in opaque site plans use the saved roof surface-pattern pen and material color.
+Their strokes clip to the face and its openings, independently of the roof outline pen.
 Supported dashed drafting grids in the ground hatch use reusable PDF tiling patterns. The saved dash lengths,
 row spacing, shift and origin define the tile lattice. In elevations the opaque hatched cut hides projected
 faces and model edges behind the grade and pad profile. In elevations and sections, the topography cut pen

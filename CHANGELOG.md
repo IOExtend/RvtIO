@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print continuous roof hatches on opaque site plans using their own pen and saved material color.
 - Reproduce the tone of narrow model surface patterns in lit solar studies, including oblique roof faces.
 - Print saved material hatches and colors in closed cuts of single-layer walls in supported medium and fine sections.
 - Hide projected model edge spans behind nearer planting in patterned overview elevations.

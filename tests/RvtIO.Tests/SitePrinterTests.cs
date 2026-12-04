@@ -344,6 +344,46 @@ public class SitePrinterTests
         Assert.Equal(expected, page.Content.Contains("W* n\n", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void RoofProjection_PrintsTheContinuousSurfacePatternWithItsOwnPenAndMaterialColor()
+    {
+        var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var roof = Topography(1, [0, 0, 6], [8, 0, 6], [8, 8, 6], [0, 8, 6]);
+        roof.CategoryId = (int)BuiltInCategory.OST_Roofs;
+        var face = Assert.Single(roof.Geometry!.Faces);
+        face.RenderStyleId = 30;
+        face.ModelPattern = new(31, [0, 2, 6], [1, 0, 0], [0, 1, 0]);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, roof },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
+            OpaqueViewsWithSurfacePatterns = new HashSet<int> { 20 },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [31] = ("Standing seam", [new(0, 0, 0, 0, 3, [], Target: 1, Orientation: 0)]),
+            },
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [30] = (-1, 31, 0x996633) },
+            PenWidthTable = (new Dictionary<int, double[]> { [200] = [0.35 / FeetToMillimetres, 0.2 / FeetToMillimetres] }, []),
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [40] = ((int)BuiltInCategory.OST_Roofs, -1, 1, 1, 0, -1),
+                [41] = ((int)BuiltInCategory.OST_RoofsSurfacePattern, -1, 1, 2, 0, -1),
+            },
+        });
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, 20, null));
+        var page = new RvtIO.Pdf.PdfDocument().AddPage(RvtIO.Pdf.PdfPageSize.A4);
+
+        SitePrinter.DrawSurfaces(page, document, graphics, new SitePrinter.SiteContent([], [], [], [],
+            0, 0, 8 * FeetToMillimetres, 8 * FeetToMillimetres), 200, 0, 0);
+
+        Assert.Contains("0.2 0.4 0.6 rg", page.Content, StringComparison.Ordinal);
+        Assert.Contains("8.3565", page.Content, StringComparison.Ordinal);
+        Assert.Contains("8.9235", page.Content, StringComparison.Ordinal);
+        Assert.Contains("0.9921 w", page.Content, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(0.0, false, true)]
     [InlineData(0.9, false, false)]

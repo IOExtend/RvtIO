@@ -21,7 +21,8 @@ public static partial class SitePrinter
         IReadOnlyList<List<(double X, double Y)>>? Visible = null,
         BuiltInCategory Category = BuiltInCategory.OST_Roofs,
         int RailId = 0, (double X, double Y, double Radius)? Circle = null,
-        (TfBlockDeserializer.PatternGrid Grid, double X, double Y)? WallHatch = null);
+        (TfBlockDeserializer.PatternGrid Grid, double X, double Y)? WallHatch = null,
+        PdfColor? RoofPatternColor = null);
 
     internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis)
     {
@@ -96,11 +97,17 @@ public static partial class SitePrinter
                 if (category == BuiltInCategory.OST_Roofs && rings.Count > 1)
                     glazing ??= CollectSkylights(element.Id);
                 if (horizontal || rail) clippedFaces.Add(face);
+                var grid = showPatterns && category == BuiltInCategory.OST_Roofs
+                    ? FillHatch.ProjectModelGrid(document, face, InView) : null;
+                PdfColor? patternColor = null;
+                if (grid != null && document.RawData.MaterialPatterns?.GetValueOrDefault(face.RenderStyleId
+                        ?? face.NestedRenderStyleId ?? -1) is { SurfacePatternColor: >= 0 and <= 0xffffff and int rgb } paint
+                    && paint.SurfacePatternId == face.ModelPattern?.PatternId)
+                    patternColor = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
                 surfaces.Add((outer.Average(p => p[2]), face, new SiteSurface(rings,
-                    showPatterns && category == BuiltInCategory.OST_Roofs
-                        ? FillHatch.ProjectModelGrid(document, face, InView) : null,
+                    grid,
                     rings.Count > 1 && glazing is { Count: > 0 } ? glazing : null,
-                    Category: category, RailId: rail ? element.Id : 0)));
+                    Category: category, RailId: rail ? element.Id : 0, RoofPatternColor: patternColor)));
             }
             if (railFaces is { Count: > 0 }) addedCasters.Add(element.Id, railFaces);
         }
@@ -321,6 +328,8 @@ public static partial class SitePrinter
         int printedScale = (int)Math.Round(scale);
         double roofPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Roofs, false,
             printedScale, out double width) ? width : 0.1;
+        double roofHatchPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_RoofsSurfacePattern, false,
+            printedScale, out width) ? width : roofPen;
         double stairPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Stairs, false,
             printedScale, out width) ? width : 0.1;
         double floorPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Floors, false,
@@ -370,8 +379,9 @@ public static partial class SitePrinter
                 page.EndClip();
             }
             if (surface.Grid is { } grid)
-                page.FillWithParallelLines(projected, grid.Spacing / scale, grid.Angle,
-                    originX + (grid.X - site.MinX) / scale, originY + (grid.Y - site.MinY) / scale, pen);
+                page.FillWithClippedParallelLines(projected, grid.Spacing / scale, grid.Angle,
+                    originX + (grid.X - site.MinX) / scale, originY + (grid.Y - site.MinY) / scale,
+                    roofHatchPen, surface.RoofPatternColor);
             if (surface.Glazing is { Count: > 0 } glazing)
             {
                 // The hidden-line pane covers the view through the opening. Keep the roof and its
