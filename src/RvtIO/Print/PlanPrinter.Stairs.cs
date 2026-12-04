@@ -453,7 +453,13 @@ public static partial class PlanPrinter
             {
                 Point label = Paper((axis.X2 + path.TextX, axis.Y2 + path.TextY));
                 double size = SheetComposer.SymbolLabelTextSize(font, 0, path.CapHeight);
-                page.DrawText(text, label.X, label.Y - path.CapHeight * FeetToMillimetres / 2, size, PdfTextAlignment.Right);
+                double baseline = label.Y - path.CapHeight * FeetToMillimetres / 2;
+                if (path.OpaqueText)
+                {
+                    double textWidth = page.MeasureText(text, size);
+                    page.DrawRectangle(label.X - textWidth, baseline - 0.225 * size, textWidth, 1.125 * size, 0, 1);
+                }
+                page.DrawText(text, label.X, baseline, size, PdfTextAlignment.Right);
             }
         }
 

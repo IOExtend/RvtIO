@@ -708,15 +708,20 @@ public class PlanAnnotationReaderTests
     {
         var path = Assert.Single(ElementBuilder.ReadPlanStairPaths(Paths())[(int)View]);
 
-        Assert.Equal(new RevitFileInfo.PlanStairPath((int)Path, (int)Stair, 0.008, 0.4, null, 0, 0, 0), path);
+        Assert.Equal(new RevitFileInfo.PlanStairPath((int)Path, (int)Stair, 0.008, 0.4, null, 0, 0, 0, false), path);
     }
 
-    [Fact]
-    public void StairPath_ReadsTheTextAndItsOffsetInArial()
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void StairPath_ReadsTheTextOffsetAndBackground(int? background, bool opaque)
     {
-        var path = Assert.Single(ElementBuilder.ReadPlanStairPaths(PathsWithText())[(int)View]);
+        var state = PathsWithText();
+        if (background.HasValue) Int(state, PathTextType, "625:m_background", background.Value);
+        var path = Assert.Single(ElementBuilder.ReadPlanStairPaths(state)[(int)View]);
 
-        Assert.Equal(new RevitFileInfo.PlanStairPath((int)Path, (int)Stair, 0.008, 0.4, "UP", 0.009, 0.1, 0.2), path);
+        Assert.Equal(new RevitFileInfo.PlanStairPath((int)Path, (int)Stair, 0.008, 0.4, "UP", 0.009, 0.1, 0.2, opaque), path);
     }
 
     [Fact]

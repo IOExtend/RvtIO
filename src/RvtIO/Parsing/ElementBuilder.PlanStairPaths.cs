@@ -36,6 +36,7 @@ internal static partial class ElementBuilder
             double angle = PlanAnnotationDouble(arrow, BuiltInParameter.LEADER_ARROW_WIDTH);
             if (!(size is > 0 and < 1 && angle is > 0 and < Math.PI)) continue;
             string? text = null;
+            bool opaque = false;
             double cap = 0, textX = 0, textY = 0;
             if (fields.GetValueOrDefault("3702:m_showDownText") == 1
                 && fields.GetValueOrDefault("3702:m_textOrientation", -1) == 0
@@ -56,10 +57,11 @@ internal static partial class ElementBuilder
                 {
                     text = label;
                     cap = height;
+                    opaque = textType.Fields.GetValueOrDefault("625:m_background", -1) == 0;
                 }
             }
             if (!byView.TryGetValue(view, out var paths)) byView.Add(view, paths = []);
-            paths.Add(new((int)id, host, size, angle, text, cap, textX, textY));
+            paths.Add(new((int)id, host, size, angle, text, cap, textX, textY, opaque));
         }
         return byView;
     }

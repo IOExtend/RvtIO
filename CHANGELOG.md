@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Use the saved text background for supported descending stair-path labels in plans.
 - Omit the fallback plan wall outline when closed curtain components cover the full cut.
 - Clip projected electrical equipment edges behind curtain panes in opaque fine sections.
 - Preserve projected roof edges visible through saved roof openings.

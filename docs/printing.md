@@ -1219,7 +1219,8 @@ On an upper floor plan, the view's own `StairsPathElement` places the automatic 
 single straight flight below the cut. For a sketched flight crossing the lower clip, the saved centre
 path runs from the last physical nosing to the first nosing at or above the view's cut offset measured
 from the base level. The linked arrowhead type sets the open tip for both paths. A straight vertical
-descending path can display its saved horizontal Arial label and text offset.
+descending path can display its saved horizontal Arial label and text offset. The linked text type's
+opaque background draws a white rectangle behind the label at its paper size.
 
 A plan also draws the elements below its level that its view range shows. `PlanViewRange2` is a nested object of the
 view's block (not an element record): five offsets in feet (cut plane, top clip, bottom clip, view depth and a

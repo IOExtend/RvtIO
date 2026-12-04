@@ -281,7 +281,7 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.SavedRailingPlanLoop[]>? LegacyRailingPlans { get; set; }
         internal IReadOnlyDictionary<int, LegacyStairPlan>? LegacyStairPlans { get; set; }
         internal sealed record PlanStairPath(int Id, int HostId, double ArrowSize, double ArrowAngle,
-            string? DownText, double CapHeight, double TextX, double TextY);
+            string? DownText, double CapHeight, double TextX, double TextY, bool OpaqueText);
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenCategories { get; set; }
         /// <summary>A view's own design option choices (DesignOptionViewSettings.m_mOverridingOptions2), as stored id pairs.</summary>

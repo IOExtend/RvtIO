@@ -996,7 +996,7 @@ public class PlanPrinterTests
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [500, 500, 500]) },
             OpaquePlanViews = new HashSet<int> { view },
             PlanStairPaths = new Dictionary<int, List<RevitFileInfo.PlanStairPath>>
-                { [view] = [new(900, stairId, 0.1, 0.5, null, 0, 0, 0)] },
+                { [view] = [new(900, stairId, 0.1, 0.5, null, 0, 0, 0, false)] },
             GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
             {
                 [71] = ((int)BuiltInCategory.OST_StairsOutlines, -1, 1, 1, 0, -1),
@@ -2391,12 +2391,25 @@ public class PlanPrinterTests
         Assert.Equal(513460, annotation.Id);
         Assert.Equal(513254, annotation.HostId);
         Assert.Equal("DN", annotation.DownText);
+        Assert.True(annotation.OpaqueText);
         Assert.Equal(1.25, annotation.ArrowSize * 304.8, 8);
         var pdf = new PdfDocument { Font = PdfFonts.TryFind(out _) };
         var page = pdf.AddPage(PdfPageSize.A1.Landscape);
         PlanPrinter.DrawStairPaths(page, document, 312, 311, content, 100, 0, 0);
         Assert.Equal(4, page.Content.Split(" l S\n", StringSplitOptions.None).Length - 1);
-        if (pdf.Font != null) Assert.Contains(" Tj", page.Content);
+        if (pdf.Font != null)
+        {
+            int mask = page.Content.IndexOf(" re f\n", StringComparison.Ordinal);
+            int text = page.Content.IndexOf(" Tj", StringComparison.Ordinal);
+            Assert.Contains("1 g\n", page.Content);
+            Assert.True(mask >= 0 && mask < text);
+
+            document.RawData.PlanStairPaths![312][0] = annotation with { OpaqueText = false };
+            var transparent = pdf.AddPage(PdfPageSize.A1.Landscape);
+            PlanPrinter.DrawStairPaths(transparent, document, 312, 311, content, 100, 0, 0);
+            Assert.Contains(" Tj", transparent.Content);
+            Assert.DoesNotContain(" re f\n", transparent.Content);
+        }
 
         var hidden = pdf.AddPage(PdfPageSize.A1.Landscape);
         document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [312] = [annotation.Id] };
