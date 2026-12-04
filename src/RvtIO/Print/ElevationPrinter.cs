@@ -3770,7 +3770,7 @@ public static partial class ElevationPrinter
                     sloped = plane;
                 }
                 if (categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Windows
-                    or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Furniture
+                    or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Furniture or (int)BuiltInCategory.OST_Roofs
                     && plane?.Openings is { Count: > 0 } openings)
                 {
                     if (openings.Any(hole => PointInPolygon(x, y, hole))) return false;

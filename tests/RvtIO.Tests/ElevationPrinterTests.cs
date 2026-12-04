@@ -4112,6 +4112,42 @@ public class ElevationPrinterTests
             new(BitConverter.DoubleToInt64Bits(feet), 1, -1, 10, -1, 0, 1);
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 2)]
+    public void Collect_SectionShowsRecessedRoofEdgesThroughTheSavedOpening(bool opening, int visibleEdges)
+    {
+        const int category = (int)BuiltInCategory.OST_Roofs;
+        var view = SectionView(923, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var roof = QuadWall(924, [OnSlope(0, 0), OnSlope(4, 0), OnSlope(4, 4), OnSlope(0, 4)],
+            [5 / Math.Sqrt(26), 0, 1 / Math.Sqrt(26)], category);
+        var slope = roof.Geometry!.Faces[0];
+        slope.PlaneSurface = true;
+        if (opening)
+            slope.InnerVertices = [[OnSlope(1, 1), OnSlope(1, 3), OnSlope(3, 3), OnSlope(3, 1)]];
+        var recess = QuadWall(925, [[-4, 0.5, 2], [-4, 3.5, 2], [-4, 3.5, 2.75], [-4, 0.5, 2.75]],
+            [1, 0, 0], category).Geometry!.Faces[0];
+        recess.PlaneSurface = true;
+        roof.Geometry.Faces.Add(recess);
+        var document = Document(view, roof);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var edges = content.Edges.Where(edge => edge.CategoryId == category && !edge.IsCut
+            && Math.Abs(edge.MidDepth - 4 * FeetToMillimetres) < 1e-6).ToList();
+        Assert.Equal(visibleEdges, edges.Count);
+        Assert.All(edges, edge =>
+        {
+            Assert.Equal(FeetToMillimetres, Math.Min(edge.X1, edge.X2), 6);
+            Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.X1, edge.X2), 6);
+            Assert.Equal(edge.Y1, edge.Y2, 6);
+        });
+
+        static double[] OnSlope(double y, double z) => [-1 - z / 5, y, z];
+    }
+
     [Fact]
     public void Collect_SplitsObliqueRoofCutAndItsLayersAtTheSavedOpening()
     {

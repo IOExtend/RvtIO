@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Preserve projected roof edges visible through saved roof openings.
 - Preserve the glazing outlines of cut skylights and hide the frame edges behind the cut pane in opaque overview sections.
 - Resolve skylight frame visibility at the saved geometry depths in opaque overview sections.
 - Preserve sloped roof patterns where the roof is in front of projected walls in overview sections.
