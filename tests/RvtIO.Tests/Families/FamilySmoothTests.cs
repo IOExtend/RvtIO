@@ -350,7 +350,7 @@ public class FamilySmoothTests
     public void TheSavedTypeOfTheValveIsShownAsSmoothAsTheOtherTypes()
     {
         var document = Valve.Value;
-        var result = RvtSceneReader.Read(document, ElementMeshes.Extract(document), new RvtSceneOptions { ModelKey = "valve.rfa" });
+        var result = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "valve.rfa" });
         var smooth = ElementMeshes.ComputeFamilyType(document, document.FamilyTypes!.CurrentIndex, smooth: true).Elements!;
 
         var geometries = result.Document.Geometries.ToDictionary(geometry => geometry.Id);

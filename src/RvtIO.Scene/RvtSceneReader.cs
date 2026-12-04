@@ -55,7 +55,7 @@ public static class RvtSceneReader
         if (key.Length == 0) throw new ArgumentException("The model key is empty.", nameof(options));
         var readDiagnostics = new RvtReadDiagnostics();
         var document = RvtDocument.Open(path, ReaderOptions(readDiagnostics, options));
-        return Map(document, ElementMeshes.Extract(document, MeshOptions(options)), key, options, ReadDiagnostics(readDiagnostics));
+        return Map(document, ExtractSceneMeshes(document, options), key, options, ReadDiagnostics(readDiagnostics));
     }
 
     /// <summary>Reads a scene and its diagnostics from a readable, seekable RVT stream with the same
@@ -77,7 +77,7 @@ public static class RvtSceneReader
         string key = RequiredKey(options);
         var readDiagnostics = new RvtReadDiagnostics();
         var document = RvtDocument.OpenStream(stream, ReaderOptions(readDiagnostics, options));
-        return Map(document, ElementMeshes.Extract(document, MeshOptions(options)), key, options, ReadDiagnostics(readDiagnostics));
+        return Map(document, ExtractSceneMeshes(document, options), key, options, ReadDiagnostics(readDiagnostics));
     }
 
     internal static RvtReaderOptions ReaderOptions(RvtReadDiagnostics diagnostics, RvtSceneOptions? options)
@@ -142,12 +142,13 @@ public static class RvtSceneReader
     public static RvtSceneResult Read(RvtDocument document, RvtSceneOptions? options)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return Map(document, ElementMeshes.Extract(document, MeshOptions(options)), RequiredKey(options), options);
+        return Map(document, ExtractSceneMeshes(document, options), RequiredKey(options), options);
     }
 
     /// <summary>Turns an opened document into a scene with meshes the caller extracted from it, for example with
     /// <see cref="ElementMeshes.Extract(RvtDocument, ElementMeshOptions?)"/> and options of its own.</summary>
-    /// <remarks>The diagnostics of the read are reported only by <see cref="Read(string, RvtSceneOptions?)"/> and
+    /// <remarks>The supplied meshes define the geometry of the saved family type. The diagnostics of the read are reported
+    /// only by <see cref="Read(string, RvtSceneOptions?)"/> and
     /// <see cref="ReadStream(Stream, RvtSceneOptions)"/>, which open the file; a caller who opens the document reads them from
     /// <see cref="RvtReaderOptions.Diagnostics"/>.</remarks>
     /// <param name="document">The document the meshes come from; the element facts are read from it.</param>
@@ -161,6 +162,9 @@ public static class RvtSceneReader
         ArgumentNullException.ThrowIfNull(meshes);
         return Map(document, meshes, RequiredKey(options), options);
     }
+
+    private static MeshSet ExtractSceneMeshes(RvtDocument document, RvtSceneOptions? options) =>
+        Smoothed(document, ElementMeshes.Extract(document, MeshOptions(options)));
 
     private static ElementMeshOptions? MeshOptions(RvtSceneOptions? options) =>
         options is null ? null : new()
@@ -178,7 +182,6 @@ public static class RvtSceneReader
     private static RvtSceneResult Map(RvtDocument document, MeshSet meshes, string modelKey, RvtSceneOptions? options,
         IEnumerable<SceneDiagnostic>? diagnostics = null)
     {
-        meshes = Smoothed(document, meshes);
         var scene = new SceneDocument { Title = modelKey };
         scene.Models.Add(new SceneModel
         {

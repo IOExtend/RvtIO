@@ -112,9 +112,10 @@ does not hold; their ids follow those of the scene.
 What is drawn of a family is smoother than what the file stores: where the file keeps a circle or a round surface as a few flat
 faces (eight facets for the circles of the flanges of the valve, 18 for a revolution), the scene and the computed types cut it
 into 720 facets (`ElementMeshes.SmoothFacets`), so that the volume drawn differs from the exact one by 1.3e-5, where the file's
-own facets leave it about a tenth below. The shape of the saved type is drawn so too, in place of the meshes of its elements,
-which are the same shape, checked against the file before it is replaced. The members of a combination keep the 18 facets
-Revit itself draws them with. Faces are still checked against the file with the facets the file stores.
+own facets leave it about a tenth below. When the scene reader extracts meshes for the saved type, it smooths the shape
+after checking it against the file. The overload that accepts a `MeshSet` uses the supplied meshes for the saved type.
+The members of a combination keep the 18 facets Revit itself draws them with. Faces are checked against the facets stored
+in the file.
 
 A family is computed only when it is made of extrusions whose profiles are straight sides along the axes of the family and
 arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),

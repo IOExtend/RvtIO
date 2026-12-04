@@ -170,7 +170,7 @@ public sealed class FamilySceneTests
     private static RvtSceneResult Scene(RevitFileInfo info)
     {
         var document = RvtDocument.FromInfo(info);
-        return RvtSceneReader.Read(document, ElementMeshes.Extract(document), new RvtSceneOptions { ModelKey = "family.rfa" });
+        return RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "family.rfa" });
     }
 
     /// <summary>The width of the instances of a type, in metres.</summary>
@@ -218,6 +218,29 @@ public sealed class FamilySceneTests
         Assert.Equal(4 * 0.3048, WidthOf(result, b), 1e-9);
         Assert.All(b.Instances!, i => Assert.Equal(Extrusion, i.ElementId));
         Assert.All(b.Instances!, i => Assert.Equal(Material, i.MaterialId));
+    }
+
+    [Fact]
+    public void SuppliedMeshesDefineTheSceneOfTheSavedType()
+    {
+        var document = RvtDocument.FromInfo(Computed([Type("A", 3), Type("B", 4)]));
+        var supplied = new ElementMesh
+        {
+            ElementId = Extrusion,
+            Coverage = MeshCoverage.Complete,
+            Meshes = Mesh().Meshes,
+        };
+
+        var result = RvtSceneReader.Read(document, new MeshSet { Elements = [supplied] },
+            new RvtSceneOptions { ModelKey = "family.rfa" });
+
+        Assert.Single(result.Document.Instances);
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal([0, 1, 2], geometry.Indices);
+        Assert.Equal(0.3048, geometry.Vertices.Max(vertex => vertex.X), 1e-9);
+        var other = result.FamilyTypes!.Types[1];
+        Assert.Null(other.Refusal);
+        Assert.Equal(4 * 0.3048, WidthOf(result, other), 1e-9);
     }
 
     [Fact]
