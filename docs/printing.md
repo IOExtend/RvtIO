@@ -2690,6 +2690,10 @@ residual is not missing geometry in most places:
   existing terrain rays to the callout improved the measured lower-right board strip but increased the
   detail's 144 dpi grayscale MAE from 14.04 to 14.18. Denser wall sampling increased it to 14.87. Applying
   the section visibility check to every ambient hit left the measured detail raster unchanged.
+- Patterned exterior walls in fine callouts use projected floor silhouettes for the floor contribution.
+  The ambient rays keep the local model and terrain contributions. On A105 this brings the background
+  closer in all six sampled board regions and reduces the full detail's grayscale MAE at 300 dpi from
+  10.55 to 10.38.
 
 
 | Sheet | Printed | Still different |

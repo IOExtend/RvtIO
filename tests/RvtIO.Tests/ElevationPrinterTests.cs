@@ -7787,6 +7787,27 @@ public class ElevationPrinterTests
         else Assert.Null(tones);
     }
 
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void AmbientOcclusion_ExcludesFloorHitsOnlyForReceiversUsingProjectedFloorShadows(
+        bool projectedFloor, bool excludeFloor, bool shaded)
+    {
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));
+        List<(double X, double Y)> receiver = [(0, 0), (10, 0), (10, 10), (0, 10)];
+        ambient.AddReceiver(receiver, null, System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ,
+            excludeProjectedFloor: excludeFloor);
+        ambient.AddOccluder([new(20, -5000, -5000), new(20, 5000, -5000),
+            new(20, 5000, 0), new(20, -5000, 0)], System.Numerics.Vector3.UnitX, projectedFloor: projectedFloor);
+
+        var tones = ambient.Calculate();
+
+        if (shaded) Assert.InRange(Assert.Single(tones!).Value.Image.Rgb.Min(), 188, 254);
+        else Assert.Null(tones);
+    }
+
     [Fact]
     public void DrawContent_InksCoincidentCroppedSiteEdgesOnce()
     {

@@ -465,6 +465,8 @@ public static partial class ElevationPrinter
             ? new AmbientOcclusion(overviewLight, terrainLightCrop, terrainProjectionOnly: true) : null;
         bool screenShadows = ambient != null && glazing != null && detailCallout;
         var screenPaneOwners = screenShadows ? new HashSet<int>() : null;
+        var screenFloorOwners = screenShadows ? new HashSet<int>() : null;
+        var patternedWallReceivers = screenShadows ? new Dictionary<List<(double X, double Y)>, double>() : null;
         var overviewWallCasters = overviewTerrainAmbient != null ? new HashSet<int>() : null;
         var screenWallReceivers = screenShadows || overviewWallCasters != null
             ? new Dictionary<List<(double X, double Y)>, double>() : null;
@@ -855,8 +857,9 @@ public static partial class ElevationPrinter
                             ? ClipBehind(world, planeOrigin, D) : world;
                         if (farClipDepth is double terrainBound) visible = ClipToDepth(visible, D, terrainBound).Ring;
                         if (visible.Count < 3) continue;
-                        var groundAmbient = regularFineSection ? ambient : overviewTerrainAmbient;
-                        if (groundAmbient != null && planarTerrain && (regularFineSection || placedMaskTerrain)
+                        var groundAmbient = regularFineSection || screenShadows ? ambient : overviewTerrainAmbient;
+                        if (groundAmbient != null && planarTerrain && (regularFineSection || placedMaskTerrain
+                            || screenShadows && PlacedSiteElement(element))
                             && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
                             groundAmbient.AddOccluder(visible.Select(point => AmbientVector(point, 1)).ToList(),
                                 AmbientVector(siteFace.Normal, 1), siteFace.InnerVertices?.Select(ring =>
@@ -995,6 +998,8 @@ public static partial class ElevationPrinter
                 && categoryId != (int)BuiltInCategory.OST_LightingFixtureSource
                 && !(categoryId == (int)BuiltInCategory.OST_Walls
                     && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") == true);
+            bool screenFloor = screenFloorOwners != null && physicalOccluder && categoryId == (int)BuiltInCategory.OST_Floors;
+            if (screenFloor) screenFloorOwners!.Add(element.Id);
             if (overviewWallCasters != null && categoryId == (int)BuiltInCategory.OST_Walls && PlacedSiteElement(element)
                 && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") != true
                 && !geometry.Faces.Any(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
@@ -1359,7 +1364,8 @@ public static partial class ElevationPrinter
                     ambientOrigin = AmbientVector(corners[0], 1);
                     ambient!.AddOccluder(corners.Select(point => AmbientVector(point, 1)).ToList(), ambientNormal,
                         face.InnerVertices?.Select(ring => ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(),
-                        frontFaceOnly: outwardStairFaces?.Contains(face) == true, roofId: isRoof ? element.Id : 0);
+                        frontFaceOnly: outwardStairFaces?.Contains(face) == true, roofId: isRoof ? element.Id : 0,
+                        projectedFloor: screenFloor);
                 }
                 var points = new List<(double X, double Y)>(corners.Count);
                 double depth = 0, minDepth = double.PositiveInfinity;
@@ -1674,6 +1680,8 @@ public static partial class ElevationPrinter
                         && wallFaceLayers[0] is { RawFunction: 4 or 5, RawMaterialId: > 0 and int exteriorSurface }
                         && face.RenderStyleId == exteriorSurface && Math.Abs(facing - 1) < 1e-9
                         && surfacePatterns.ContainsKey(points);
+                    bool useProjectedFloorShadows = patternedWallReceivers != null && patternedExteriorFinish;
+                    if (useProjectedFloorShadows) patternedWallReceivers!.Add(points, depth);
                     bool joinedWallEndFinish = structuralWallMaterial is int coreMaterial && alignedUprightSide
                         && face.RenderStyleId is > 0 and int endFinish && endFinish != coreMaterial
                         && HasJoinedWallEndFinish(document, element, face.Normal, endFinish);
@@ -1692,9 +1700,10 @@ public static partial class ElevationPrinter
                         exteriorWall: exteriorWallTones.TryGetValue(points, out var exteriorTone)
                             ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
-                        sampleTerrainToSectionPlane: joinedWallEndFinish
+                        sampleTerrainToSectionPlane: useProjectedFloorShadows || joinedWallEndFinish
                             || regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
-                            && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6);
+                            && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6,
+                        excludeProjectedFloor: useProjectedFloorShadows);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)
@@ -3022,6 +3031,23 @@ public static partial class ElevationPrinter
                 .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
                     screenCasters, screenWallReceivers, ambientTones)
             : null;
+        if (screenFloorOwners is { Count: > 0 } && patternedWallReceivers is { Count: > 0 }
+            && sectionCrop is { } floorScreenCrop)
+        {
+            // On patterned wall finishes the floor's visible silhouette supplies its shading.
+            var casters = new HashSet<int>(screenFloorOwners);
+            if (screenPaneOwners != null) casters.UnionWith(screenPaneOwners);
+            var floorTones = new ScreenSpaceShadows(floorScreenCrop, viewportScale ?? viewScale, ambientFraction)
+                .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
+                    casters, patternedWallReceivers, ambientTones);
+            var merged = screenTones?.ToDictionary() ?? [];
+            foreach (var wall in patternedWallReceivers.Keys)
+            {
+                if (floorTones?.GetValueOrDefault(wall) is { } floorTone) merged[wall] = floorTone;
+                else merged.Remove(wall);
+            }
+            screenTones = merged;
+        }
         // The cut flag has done its geometric work; what Revit never cuts draws with the projection pen.
         for (int i = 0; i < edges.Count; i++)
             if (edges[i].IsCut && PenWidths.NeverCuts(document, edges[i].CategoryId))
