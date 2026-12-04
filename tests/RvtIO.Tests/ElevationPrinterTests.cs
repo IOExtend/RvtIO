@@ -10180,22 +10180,27 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, false, true, false)]
-    [InlineData(true, false, false, true)]
-    [InlineData(true, true, true, true)]
-    [InlineData(false, false, true, true)]
-    public void Collect_ShadesProjectedDetailSlabSidesWithVisibleBlockers(
-        bool detailView, bool crossesCut, bool edgeOn, bool shaded)
+    [InlineData(BuiltInCategory.OST_Floors, true, false, true, false)]
+    [InlineData(BuiltInCategory.OST_Floors, true, false, false, true)]
+    [InlineData(BuiltInCategory.OST_Floors, true, true, true, true)]
+    [InlineData(BuiltInCategory.OST_Floors, false, false, true, true)]
+    [InlineData(BuiltInCategory.OST_StairsRailing, true, false, true, false)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, true, false)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, false, true)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, true, true, true)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, false, false, true, true)]
+    public void Collect_ShadesProjectedDetailSidesWithVisibleBlockers(
+        BuiltInCategory category, bool detailView, bool crossesCut, bool edgeOn, bool shaded)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 10);
         view.SectionViewerId = 903;
         view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
-        var slab = QuadWall(901, [[-4, 0, 0], [-4, 4, 0], [-4, 4, 1], [-4, 0, 1]], [1, 0, 0],
-            (int)BuiltInCategory.OST_Floors);
-        Assert.Single(slab.Geometry!.Faces).PlaneSurface = true;
+        var receiver = QuadWall(901, [[-4, 0, 0], [-4, 4, 0], [-4, 4, 1], [-4, 0, 1]], [1, 0, 0],
+            (int)category);
+        Assert.Single(receiver.Geometry!.Faces).PlaneSurface = true;
         if (crossesCut)
-            slab.Geometry.Faces.Add(new GeoFace
+            receiver.Geometry.Faces.Add(new GeoFace
             {
                 OuterVertices = [[-4, 0, 1], [1, 0, 1], [1, 4, 1], [-4, 4, 1]],
                 Normal = [0, 0, 1], PlaneSurface = true,
@@ -10204,7 +10209,7 @@ public class ElevationPrinterTests
             ? QuadWall(902, [[-5, -0.1, -5], [0, -0.1, -5], [0, -0.1, 5], [-5, -0.1, 5]], [0, 1, 0])
             : QuadWall(902, [[-2, -5, -5], [-2, 5, -5], [-2, 5, 5], [-2, -5, 5]], [1, 0, 0]);
         Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
-        var document = Document(view, slab, blocker);
+        var document = Document(view, receiver, blocker);
         if (detailView) document.RawData.DetailSectionViews = new HashSet<int> { view.Id };
         document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
             { [903] = (904, 20, null) };

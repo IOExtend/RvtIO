@@ -824,6 +824,9 @@ projection tone. These faces still contribute to ambient shading on nearby surfa
 In callouts saved as detail views, an upright slab side wholly behind the section plane receives ambient
 shading from blocker faces with nonzero area in the view projection. Native controls on Typical Floor Wall Connection
 show a neutral exterior deck side when nearby walls are hidden. Its tone is independent of the graphics material colour.
+The same projection rule applies to aligned opaque railing and baluster faces behind the cut. In the
+architectural sample, the end of the cast-iron balcony railing is nearly neutral in the native detail
+even when its material graphics colour is darkened.
 In fine section callouts with ambient shadows, a view-aligned wall face uses its saved graphics colour
 when its opaque material matches an explicit finish layer of the wall type and render appearance is disabled.
 Core materials and category defaults use the usual wall base.
