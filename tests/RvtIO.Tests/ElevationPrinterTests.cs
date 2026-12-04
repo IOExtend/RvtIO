@@ -2399,6 +2399,22 @@ public class ElevationPrinterTests
             && (Math.Abs(edge.Y1 - armY) < 0.01 || Math.Abs(edge.Y2 - armY) < 0.01)
             && edge.EdgeDepth is { } depth
             && Math.Abs(depth.At(edge.X1, edge.Y1) - depth.At(edge.X2, edge.Y2)) > 1);
+
+        // This seam joins two saved surfaces on the backrest. A warped facet partly covers it.
+        const double seamX = 8661.59398, seamBottom = -34.15440, seamTop = 171.08790;
+        var seamBand = Assert.Single(section.SectionBands, band => band.Left <= seamX && seamX < band.Right);
+        Assert.Contains(seamBand.Content.Edges, edge =>
+            edge.CategoryId == (int)BuiltInCategory.OST_Furniture && !edge.IsCut
+            && Math.Abs(edge.X1 - seamX) < 0.01 && Math.Abs(edge.X2 - seamX) < 0.01
+            && Math.Abs(Math.Min(edge.Y1, edge.Y2) - seamBottom) < 0.01
+            && Math.Abs(Math.Max(edge.Y1, edge.Y2) - seamTop) < 0.01);
+
+        // The nearby diagonal joins facets of one surface. Its upper span is an internal joint.
+        Assert.DoesNotContain(seamBand.Content.Edges, edge =>
+            edge.CategoryId == (int)BuiltInCategory.OST_Furniture
+            && Math.Abs(Math.Min(edge.X1, edge.X2) - 8577.57861) < 0.01
+            && Math.Abs(Math.Max(edge.Y1, edge.Y2) - 169.51929) < 0.01
+            && Math.Min(edge.Y1, edge.Y2) < -28.5);
     }
 
     [SkippableFact]

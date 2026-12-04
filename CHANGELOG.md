@@ -230,6 +230,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 ### Fixed
 
 - Retain curved profiles of closed ruled furniture in opaque overview sections and clip them at their actual depth.
+- Restore chair-back mounting outlines in opaque overview sections by clipping against warped facets
+  at local depth and omitting shared spans between facets of the same saved surface.
 - Project uncut specialty equipment and furniture systems with their saved face openings in opaque overview sections.
 - Retain small planar window profiles and clip their visible edges in opaque fine sections.
 - Keep both silhouette edges of lighting-fixture cables narrower than the projection pen in fine sections.

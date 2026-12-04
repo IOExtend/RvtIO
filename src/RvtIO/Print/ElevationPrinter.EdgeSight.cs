@@ -4,6 +4,8 @@ namespace RvtIO.Print;
 /// named by its parameter, 0 at the start and 1 at the end.</summary>
 public static partial class ElevationPrinter
 {
+    private sealed record OcclusionFacet(List<(double X, double Y)> Points, FaceDepth Depth);
+
     /// <summary>The depth of a flat face at a point of the sheet: its plane, held within the depths of its corners, so
     /// that a face seen almost edge-on is never read nearer or farther than it stands.</summary>
     internal sealed record FaceDepth(double Dx, double Dy, double OriginDepth, double Near, double Far)

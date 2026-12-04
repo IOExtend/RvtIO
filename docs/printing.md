@@ -1139,7 +1139,10 @@ opaque overview sections when a cylindrical tube shares its two circular ends wi
 This restores thin frames such as bent chair tubing alongside their existing face edges.
 Closed placed furniture with saved ruled faces keeps the small projected facets that form curved
 profiles such as chair arms. Its projected edges use the depth of their original endpoints so intervening
-faces hide only the stretches they cover.
+faces hide only the stretches they cover. A warped facet occludes at the depth of each triangle in its
+projected outline. Edges at distinct depths stay separate through occlusion. When neighboring facets of
+one saved surface subdivide a shared edge differently, the common spans are suppressed while visible
+outlines and boundaries between saved surfaces remain.
 In fine opaque cropped details, coincident vertical railing and curtain-wall mullion edges retain their native depths through clipping.
 A nearer solid can mask the middle of a post while its upper and lower spans remain visible.
 Fine sections retain separately visible edges of the same thin rail profile when consolidating
