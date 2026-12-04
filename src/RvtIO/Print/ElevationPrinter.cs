@@ -1488,7 +1488,11 @@ public static partial class ElevationPrinter
                 // A saved opening is both a paint hole and a source of projection edges.
                 var furnitureOpenings = overviewFurnitureMesh && PlacedSiteElement(element) && outline
                     && face.PlaneSurface && face.InnerVertices is { Count: > 0 } furnitureHoles
-                    ? ProjectFurnitureOpenings(furnitureHoles).ToList() : null;
+                    ? ProjectOpeningEdges(furnitureHoles, wallProfile: false).ToList() : null;
+                var wallOpeningEdges = patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_Walls
+                    && PlacedSiteElement(element) && outline && face.PlaneSurface && Project(face.Normal, D, 1) < -1e-9
+                    && face.InnerVertices is { Count: > 0 } wallHoles
+                    ? ProjectOpeningEdges(wallHoles, wallProfile: true) : null;
                 if (furnitureOpenings is { Count: > 0 })
                     paintOpenings.Add(points, furnitureOpenings.Select(opening => opening.Points).ToList());
                 bool hasPaintOpenings = face.PlaneSurface && face.InnerVertices is { Count: > 0 }
@@ -1669,11 +1673,12 @@ public static partial class ElevationPrinter
                             && corners.All(point => Math.Abs(Project(point, D, 1) - minDepth) < 1e-6))
                             calloutWallFaces.Add(projectedFace.FaceIndex, projectedFace);
                         edgeFaces.Add(projectedFace);
-                        if (furnitureOpenings != null)
-                            foreach (var (ring, opening, openingEdges) in furnitureOpenings)
+                        if ((wallOpeningEdges ?? furnitureOpenings) is { } openingEdges)
+                            foreach (var (ring, opening, incoming) in openingEdges)
                                 edgeFaces.Add(projectedFace with
                                 {
-                                    Ring = ring, Points = opening, IncomingEdges = openingEdges,
+                                    Ring = ring, Points = opening, IncomingEdges = incoming,
+                                    WallOpening = wallOpeningEdges != null,
                                 });
                     }
                     if (ridgeSlope) roofSlopes!.Add(new(projectedFace with { IncomingEdges = incomingEdges }, slopeFacing));
@@ -2765,6 +2770,14 @@ public static partial class ElevationPrinter
             // Layer boundaries and roof-wall seams can be derived from full host rings after the faces were clipped.
             edges = edges.Select(edge => ClipCollectedEdge(edge, finalCrop)).OfType<CollectedEdge>().ToList();
         }
+        if (edges.Exists(edge => edge.WallOpening))
+        {
+            // The roof or framing can already ink the same projected reveal from another depth.
+            var inked = edges.Where(edge => !edge.WallOpening)
+                .Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
+            edges.RemoveAll(edge => edge.WallOpening
+                && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
+        }
         var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth);
         var paneTones = screenPaneOwners is { Count: > 0 } && screenWallReceivers is { Count: > 0 }
             && sectionCrop is { } screenCrop
@@ -2874,14 +2887,16 @@ public static partial class ElevationPrinter
         }
 
         IEnumerable<(List<double[]> Ring, List<(double X, double Y)> Points, bool[] IncomingEdges)>
-            ProjectFurnitureOpenings(List<List<double[]>> holes)
+            ProjectOpeningEdges(List<List<double[]>> holes, bool wallProfile)
         {
             foreach (var hole in holes)
             {
                 if (hole.Count < 3 || hole.Any(point => point.Length != 3 || !point.All(double.IsFinite))) continue;
+                // A sloped profile has a boundary distinct from the orthogonal frames projected over wall openings.
+                if (wallProfile && !HasSlopedSide(hole)) continue;
                 var clips = hole.Select(point => (Point: point.Select(value => value * FeetToMillimetres).ToArray(), IncomingEdge: true))
                     .ToList();
-                if (cut && planeOrigin.Length == 3)
+                if ((cut || wallProfile && drawTerrainCut) && planeOrigin.Length == 3)
                     clips = ClipHalfPlane3(clips, point => Project(point, D, 1) - viewPlaneDepth);
                 if (farClipDepth is double far)
                     clips = ClipHalfPlane3(clips, point => far - Project(point, D, 1));
@@ -2890,6 +2905,18 @@ public static partial class ElevationPrinter
                 var projected = ring.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                 if (projected.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(projected)) > 1e-6)
                     yield return (ring, projected, incoming);
+            }
+
+            bool HasSlopedSide(List<double[]> hole)
+            {
+                for (int i = 0; i < hole.Count; i++)
+                {
+                    var a = hole[i];
+                    var b = hole[(i + 1) % hole.Count];
+                    if (Math.Abs(Project(a, H) - Project(b, H)) > 1e-6
+                        && Math.Abs(Project(a, V) - Project(b, V)) > 1e-6) return true;
+                }
+                return false;
             }
         }
 
@@ -2970,6 +2997,7 @@ public static partial class ElevationPrinter
         internal (int Ring, int Segment)? SourceRingEdge { get; init; }
         internal int? SilhouetteOwnerId { get; init; }
         internal bool SharedWindowFrameEdge { get; init; }
+        internal bool WallOpening { get; init; }
     }
 
     // Which of two lines at one depth prints must follow from those two lines. List.Sort is unstable, so wherever a
@@ -3013,6 +3041,7 @@ public static partial class ElevationPrinter
         internal SmoothSurface? Surface { get; init; }
         /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
         internal bool? WindowFrame { get; init; }
+        internal bool WallOpening { get; init; }
     }
 
     private static List<CollectedEdge> DedupeEdges(
@@ -3097,7 +3126,10 @@ public static partial class ElevationPrinter
                 // inked (the reference draws the wall top as the ends of its boards, without a line across them).
                 // A section keeps the edges its own cut created - those are the cut profile of a horizontal slab.
                 edges.Add(new CollectedEdge(a.X, a.Y, b.X, b.Y, depth, midDepth, faceIndex, otherFace, nx, ny, nz, off,
-                    isCut, categoryId, nearDepth) { SharedWindowFrameEdge = sharedWindowFrameEdge });
+                    isCut, categoryId, nearDepth)
+                {
+                    SharedWindowFrameEdge = sharedWindowFrameEdge, WallOpening = face.WallOpening,
+                });
             }
         }
         // A railing repeats every bar in the element and in the nested symbol it places. The copies land within a

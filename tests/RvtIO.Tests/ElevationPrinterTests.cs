@@ -817,6 +817,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, false, 2)]
+    [InlineData(true, true, true, 2)]
+    [InlineData(false, true, false, 0)]
+    [InlineData(true, false, false, 0)]
+    public void Collect_PrintsSavedSlopedWallOpeningsInPatternedElevations(
+        bool patterned, bool sloped, bool cropped, int jambs)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var wall = QuadWall(600, [[7, 0, 0], [7, 6, 0], [7, 6, 6], [7, 0, 6]], [1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        wall.Geometry.Faces[0].InnerVertices =
+            [[[7, 1, 1], [7, 1, 4], [7, 2.5, sloped ? 5 : 4], [7, 4, 4], [7, 4, 1]]];
+        var document = Document(view, wall);
+        if (patterned) document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        var crop = (2 * FeetToMillimetres, 0d, 6 * FeetToMillimetres, 6 * FeetToMillimetres);
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var openings = content.Edges.Where(edge => !edge.IsCut && edge.CategoryId == wall.CategoryId
+            && Math.Abs(edge.X1 - edge.X2) < 1e-6
+            && Math.Abs(Math.Min(edge.Y1, edge.Y2) - FeetToMillimetres) < 1e-6
+            && Math.Abs(Math.Max(edge.Y1, edge.Y2) - 4 * FeetToMillimetres) < 1e-6).ToArray();
+
+        Assert.Equal(jambs, openings.Length);
+        if (cropped)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+            ElevationPrinter.DrawContent(page, content, 100, 0, 0, clipRect: crop);
+            Assert.Matches(@"(?m)^(34\.56 8\.64 m 34\.56 34\.56|34\.56 34\.56 m 34\.56 8\.64) l S$", page.Content);
+            Assert.DoesNotMatch(@"(?m)^8\.64 [^\n]+ m 8\.64 [^\n]+ l S$", page.Content);
+        }
+    }
+
+    [Theory]
     [InlineData(true, true, true)]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]

@@ -578,6 +578,8 @@ Closed intersections through walls, floors, foundations and pads draw their cut 
 and leave their interiors clear of the soil hatch. In elevations that show surface patterns, supported drafting
 grids from the cut material fill the closed profiles. Rectangular cuts through layered walls and floors use
 each layer's material. The view origin anchors the patterns in paper units.
+Patterned overview elevations also draw the saved sloped openings of planar wall faces. The opening edges use
+the wall's projection pen and follow the same visibility and crop as its exterior outline.
 These elevations and sections hatch the ground between the profile and the stored poche base. The project
 `TrueNorth` record supplies the base elevation and cut material. The material's cut pattern uses its decoded
 drafting grids, anchored to the view origin. On elevations, the hatch follows the visible terrain spans and continues under the
@@ -610,6 +612,8 @@ Sections with an orthogonal jog in the saved front-cut polyline project each hor
 own cut plane and join the spans at the saved jog. The end planes extend to the crop beyond the plan
 symbol's end marks. At a shifted cut plane, the printer clips the parts of projected strokes that
 coincide with cut strokes. Levels, grids and view-owned annotations draw once across the viewport.
+The jog boundary can form a new visible wall edge. In Building Section, Revit clips the projected timber wall
+at the jog, at model Y −13.316265 ft. RvtIO currently clips the adjacent spans but omits this boundary edge.
 
 Elevations and sections can identify supported round datum heads from the saved family graphics,
 including renamed families. The head symbol supplies the radius.
