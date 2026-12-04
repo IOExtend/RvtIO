@@ -944,9 +944,10 @@ suspensions. Coincident projections remain separate by depth until visibility is
 Opaque building sections saved with the Fine detail level retain these faces at overview scales as well.
 Fully nearer solid faces without openings clip the covered spans of constant-depth fixture edges.
 In opaque building sections, placed fixtures with complete closed planar and cylindrical solids
-also draw their visible projected silhouette. Fixtures with closed shades bounded by planar caps and straight
-revolved sides draw that part of the silhouette. The projected union accounts for the rest of the fixture, and
-the saved interior and mounting edges remain visible where the section allows them.
+also draw their visible projected silhouette. Closed shades with planar caps, cylindrical rims and straight
+revolved sides contribute their own part of the silhouette. The projected union accounts for the rest of the
+fixture. Joints between facets on the same side of a smooth rim are hidden before projection can discard one
+of those facets. Saved interior and mounting edges remain visible where the section allows them.
 Elevations and sections print supported window and door opening symbols from the placed family's saved
 lines. Paired direction filters select the visible side. A saved detail-level condition applies where present.
 The graphics style supplies the width, colour and paper dash lengths. The symbol lines go through visibility

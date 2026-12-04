@@ -3438,12 +3438,18 @@ public class ElevationPrinterTests
     [InlineData(false, 5.0, false, false, false, true)]
     [InlineData(true, 3.0, false, false, false, true)]
     [InlineData(true, 5.0, false, false, false, true, true)]
+    [InlineData(true, 5.0, true, false, false, true, false, true)]
+    [InlineData(true, 5.0, false, false, false, true, true, true)]
     public void Collect_AddsTheClosedMeshSilhouetteAlongsideItsOriginalEdges(bool closed, double farClip, bool expected,
-        bool furniture = false, bool singleBend = false, bool revolved = false, bool curvedProfile = false)
+        bool furniture = false, bool singleBend = false, bool revolved = false, bool curvedProfile = false,
+        bool cylindricalRim = false)
     {
         var view = FarClippedView(farClip);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
-        (double X, double Z)[] profile = [(7, 3), (7.25, 2.9), (7.25, 2), (6.75, 2), (6.75, 2.9)];
+        const double rimJointHeight = 2.898;
+        (double X, double Z)[] profile = cylindricalRim
+            ? [(7, 3), (7.25, 2.9), (7.3, rimJointHeight), (7.3, 2), (6.75, 2), (6.75, 2.9)]
+            : [(7, 3), (7.25, 2.9), (7.25, 2), (6.75, 2), (6.75, 2.9)];
         var faces = profile.Zip(profile.Skip(1).Append(profile[0]), (a, b) =>
         {
             double dx = b.X - a.X, dz = b.Z - a.Z;
@@ -3481,6 +3487,20 @@ public class ElevationPrinterTests
                         GeEnvelope = [0, 1, 0, Math.PI] },
                 },
             ], 1);
+            if (cylindricalRim)
+            {
+                faces[1].MeshMarker = 2;
+                faces[2].MeshMarker = 2;
+                var node = fixture.Geometry.MeshNodes[0];
+                fixture.Geometry.MeshNodes[0] = new GeometryNode(node.Node, 0, [.. node.Faces,
+                    new BrFace
+                    {
+                        Marker = 2, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+                        Cylinder = new() { Radius = 0.25, Origin = [7, 2, 2], Axis = [0, 0, 1], Ref = [1, 0, 0],
+                            UScale = 1, HeightLo = 0, HeightHi = 0.9, AngleLo = 0, AngleHi = Math.PI },
+                    },
+                ], 2);
+            }
             var mount = ZoneBox(0, 1, 5, 6).Faces;
             foreach (var face in mount)
                 foreach (var point in face.OuterVertices!)
@@ -3542,6 +3562,9 @@ public class ElevationPrinterTests
         if (revolved)
             Assert.DoesNotContain(strokes, edge => edge.SilhouetteOwnerId == fixture.Id
                 && Math.Max(edge.X1, edge.X2) > 4 * FeetToMillimetres + 1e-6);
+        if (cylindricalRim && expected)
+            Assert.DoesNotContain(strokes, edge => Math.Abs(edge.Y1 - rimJointHeight * FeetToMillimetres) < 1e-6
+                && Math.Abs(edge.Y2 - edge.Y1) < 1e-6);
         var recovered = strokes.Where(edge => edge.SilhouetteOwnerId == fixture.Id
             && Math.Abs(edge.Y1 - 3 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6).ToList();
         if (expected)

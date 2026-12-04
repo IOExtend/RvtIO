@@ -965,9 +965,11 @@ public static partial class ElevationPrinter
                     furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves ? farClipDepth : null)
                 : null;
             if (meshSilhouette != null && fineFurniture) supplementalSilhouettes.Add(element.Id);
+            IReadOnlySet<int>? fixtureOutlineFaces = null;
             if (overviewSection && opaqueSection && (overviewFurnitureMesh || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
                 && PlacedSiteElement(element) && ProjectAdditionalSilhouette(document, element, geometry, H, V, D,
-                    viewPlaneDepth, farClipDepth, hiddenCategories, out bool componentOutlines) is { } additional)
+                    viewPlaneDepth, farClipDepth, hiddenCategories, out bool componentOutlines, out fixtureOutlineFaces)
+                    is { } additional)
             {
                 if (componentOutlines) componentSilhouettes.AddRange(additional);
                 else
@@ -1207,8 +1209,10 @@ public static partial class ElevationPrinter
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool shadedRoundService = fineShadedElectricalSection && IsRoundService(categoryId);
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
-            var furnitureFacetEdges = fineFurniture && meshSilhouette != null && smoothSurfaces != null
-                ? CylinderFacetEdges(geometry, smoothSurfaces, D) : null;
+            var facetFaces = fixtureOutlineFaces?.Select(index => geometry.Faces[index])
+                ?? (fineFurniture && meshSilhouette != null ? geometry.Faces : null);
+            var cylinderFacetEdges = facetFaces != null && smoothSurfaces != null
+                ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
             foreach (var (face, projectedSilhouette, shaft) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
                 maxElevationTubeDiameter, elevationTubes, farClipDepth))
@@ -1322,7 +1326,7 @@ public static partial class ElevationPrinter
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
                 }
-                bool[]? incomingEdges = furnitureFacetEdges?.GetValueOrDefault(face);
+                bool[]? incomingEdges = cylinderFacetEdges?.GetValueOrDefault(face);
                 double? openFarCut = null;
                 if (farClipDepth is double faceBound && corners.Any(corner => Project(corner, D, 1) > faceBound))
                 {

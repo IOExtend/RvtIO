@@ -26,13 +26,13 @@ public static partial class ElevationPrinter
         return surfaces;
     }
 
-    private static Dictionary<GeoFace, bool[]> CylinderFacetEdges(GeometryData geometry,
+    private static Dictionary<GeoFace, bool[]> CylinderFacetEdges(IEnumerable<GeoFace> faces,
         IReadOnlyDictionary<(int Node, uint Marker), SmoothSurface> surfaces, double[] direction)
     {
         // Identify joints in the placed mesh before the projection discards narrow or edge-on facets.
         var incidence = new Dictionary<((long X, long Y, long Z) A, (long X, long Y, long Z) B),
             List<(GeoFace Face, int Incoming, bool Forward)>>();
-        foreach (var face in geometry.Faces)
+        foreach (var face in faces)
         {
             var vertices = face.OuterVertices!;
             var first = Vertex(vertices[^1]);
@@ -119,9 +119,11 @@ public static partial class ElevationPrinter
 
     private static List<CollectedEdge>? ProjectAdditionalSilhouette(RvtDocument document, Element element,
         GeometryData geometry, double[] horizontal, double[] vertical, double[] direction, double planeDepth,
-        double? farDepth, IReadOnlySet<int>? hiddenCategories, out bool componentOutlines)
+        double? farDepth, IReadOnlySet<int>? hiddenCategories, out bool componentOutlines,
+        out IReadOnlySet<int>? fixtureOutlineFaces)
     {
         componentOutlines = false;
+        fixtureOutlineFaces = null;
         bool furniture = element.CategoryId == (int)BuiltInCategory.OST_Furniture;
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0, MeshNodes: { Count: > 0 } nodes }
@@ -183,9 +185,11 @@ public static partial class ElevationPrinter
             else if (!nodes.Any(node => node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Cylinder)))
                 return null;
         }
-        return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth,
+        var outline = ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth,
             element.Id, element.CategoryId!.Value, allowEdgeOnOpenings: furniture, allowUnassignedEdgeOnFaces: false,
             outlineFaces);
+        if (outline != null) fixtureOutlineFaces = outlineFaces;
+        return outline;
     }
 
     private static HashSet<int> RevolvedFixtureOutlineFaces(GeometryData geometry, IReadOnlyList<GeometryNode> nodes)
@@ -193,16 +197,21 @@ public static partial class ElevationPrinter
         var straight = nodes.SelectMany(node => node.Faces
             .Where(face => face.Revolved is { ProfileStart.Length: 3, ProfileDir.Length: 3 })
             .Select(face => (node.Node, (uint)face.Marker))).ToHashSet();
-        // Outline the closed shade of planar caps and straight revolved sides. The fixture's other solids
+        var cylinders = nodes.SelectMany(node => node.Faces
+            .Where(face => face.Cylinder is { Radius: > 0, ConeHalfAngle: 0 })
+            .Select(face => (node.Node, (uint)face.Marker))).ToHashSet();
+        // Outline the closed shade of planar caps, cylindrical rims and straight revolved sides. Other solids
         // still delimit the projected union, while their original strokes already describe the mount.
         return geometry.BrepSolids!.Where(solid => solid.FaceIndices.All(index => (uint)index < geometry.Faces.Count)
-                && solid.FaceIndices.Any(index => !geometry.Faces[index].PlaneSurface)
+                && solid.FaceIndices.Any(index => IsStraightSide(geometry.Faces[index]))
                 && solid.FaceIndices.All(index =>
                 {
                     var face = geometry.Faces[index];
-                    return face.PlaneSurface || straight.Contains((face.GeometryNode, face.MeshMarker));
+                    return face.PlaneSurface || IsStraightSide(face) || cylinders.Contains((face.GeometryNode, face.MeshMarker));
                 }))
             .SelectMany(solid => solid.FaceIndices).ToHashSet();
+
+        bool IsStraightSide(GeoFace face) => !face.PlaneSurface && straight.Contains((face.GeometryNode, face.MeshMarker));
     }
 
     private static bool HasTubeBetweenBends(IReadOnlyList<BrFace> faces)
