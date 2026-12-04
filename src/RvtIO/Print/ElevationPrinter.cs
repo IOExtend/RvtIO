@@ -523,8 +523,9 @@ public static partial class ElevationPrinter
         var sectionWallFaces = new Dictionary<int, (int TypeId, int MaterialId, double Depth)>();
         var detailWallOccluders = paintDetailCuts ? new List<(List<(double X, double Y)> Points, double Depth)>() : null;
         bool patternedOverviewElevation = !cut && drawTerrainCut && showSurfacePatterns;
-        var wallPaintVisibility = patternedOverviewElevation && shadows != null
-            ? new ElevationShadows.WallPaintVisibility(H, V, D) : null;
+        bool sectionRoofPaint = overviewSection && opaqueSection && showSurfacePatterns;
+        var wallPaintVisibility = patternedOverviewElevation && shadows != null || sectionRoofPaint
+            ? new ElevationShadows.WallPaintVisibility(H, V, D, roofOcclusionOnly: sectionRoofPaint) : null;
         bool drawElevationFloorLayers = patternedOverviewElevation && viewDetail == 3 && elevationTerrainCrop.HasValue
             && document.RawData.OpaquePlanViews?.Contains(planeView!.Id) == true;
         List<DetailAnnotations.LayerBoundary>? layerBoundaries =
@@ -1664,7 +1665,8 @@ public static partial class ElevationPrinter
                 {
                     double? transparency = document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency;
-                    bool roofCover = isRoof && face.Normal[2] > 1e-9 && transparency is not > 0;
+                    bool roofCover = isRoof && face.Normal[2] > 1e-9 && transparency is not > 0
+                        && (!sectionRoofPaint || modelHatches.ContainsKey(points));
                     if (roofCover || categoryId == (int)BuiltInCategory.OST_Walls
                         && face.Normal[2] >= -1e-9 && transparency == 0)
                         wallPaintVisibility.Add(points, face, corners, depth, faces.Count - 1, faceOpenings,

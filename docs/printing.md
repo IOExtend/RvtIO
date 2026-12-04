@@ -964,6 +964,9 @@ in front of the entire edge depth. Datum and annotation strokes retain their own
 A common vector fill joins the shadows across visible facets. In a cropped elevation the saved view plane also
 receives shadows from planting facets in front of it that face into the view or are edge-on. RPC plants
 whose saved element outline lies entirely in front of the plane are excluded from this cut shadow.
+In opaque overview sections, projected wall paint is clipped against visible patterned roof faces
+using local face depths. This preserves the roof pattern where the roof passes in front of a wall.
+
 The ground cut retains the eligible shadows under its hatch and clips them to the soil profile and the
 closed cut contours.
 Opaque site plans with supported lighting project shadows from planar roof, wall, floor, stair, terrain and pad faces.

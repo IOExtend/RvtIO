@@ -8571,6 +8571,27 @@ public class ElevationPrinterTests
         if (agree) Assert.Equal(203 * FeetToMillimetres, lines[0].HeadX, 6);
     }
 
+    [Fact]
+    public void SectionWallPaint_UsesTheRoofPlaneAtThePointOfOverlap()
+    {
+        var visibility = new ElevationPrinter.ElevationShadows.WallPaintVisibility(
+            [1, 0, 0], [0, 0, 1], [0, 1, 0], roofOcclusionOnly: true);
+        List<(double X, double Y)> roof = [(0, 0), (10, 0), (10, 10), (0, 10)];
+        List<(double X, double Y)> wall = [.. roof];
+        double n = Math.Sqrt(5);
+        visibility.Add(roof, new GeoFace { Normal = [0, -1 / n, 2 / n] },
+            roof.Select(point => new[] { point.X, 2 * point.Y - 10, point.Y }).ToList(),
+            0, 0, null, oblique: true, roofCover: true);
+        visibility.Add(wall, new GeoFace { Normal = [0, -1, 0] },
+            wall.Select(point => new[] { point.X, -1, point.Y }).ToList(),
+            -1, 1, null, oblique: false);
+
+        var visible = visibility.ClippedFaces()![wall];
+
+        Assert.InRange(visible.SelectMany(ring => ring).Min(point => point.Y), 4.49, 4.51);
+        Assert.Equal(10, visible.SelectMany(ring => ring).Max(point => point.Y), 6);
+    }
+
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]

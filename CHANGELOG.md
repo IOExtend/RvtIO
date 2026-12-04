@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Preserve sloped roof patterns where the roof is in front of projected walls in overview sections.
 - Omit the spans of terrain perimeter that coincide with projected wall outlines.
 - Use the projection pen and saved top face for supported below-cut walls in opaque site views.
 - Fill wall footprints white in opaque site views.
