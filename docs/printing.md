@@ -929,6 +929,11 @@ and the section plane. The saved ambient intensity and distance along each ray c
 contribution. Native controls on the Longitudinal and Building Sections show that hiding the terrain
 lightens the exposed concrete. Changing the concrete graphics colour, sunlight or cast-shadow
 intensity leaves that tone unchanged in the Longitudinal Section.
+Face-on patterned walls in these overview sections also receive a screen-space contribution from
+other opaque walls. The printer compares the projected model depth with and without those walls,
+retaining the terrain contribution underneath. Hiding the other walls lightens the exposed concrete
+in the native Longitudinal Section and leaves the corresponding concrete in the Building Section
+at the same sampled tones.
 In supported medium and fine sections, the material of a single-layer wall fills its closed cut profile
 with the saved drafting pattern and cut-pattern color.
 Overview elevations with surface patterns also clip projected model edges where a visible planting facet lies

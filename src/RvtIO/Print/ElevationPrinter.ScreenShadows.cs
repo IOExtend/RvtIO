@@ -5,7 +5,7 @@ namespace RvtIO.Print;
 
 public static partial class ElevationPrinter
 {
-    internal sealed class PaneScreenShadows(
+    internal sealed class ScreenSpaceShadows(
         (double X0, double Y0, double X1, double Y1) crop, int scale, double ambientFraction)
     {
         // Screen-space approximation calibrated on a native wall/pane pair at 1:20,
@@ -21,11 +21,11 @@ public static partial class ElevationPrinter
             List<(List<Point> Points, double Depth, bool Outline)> faces,
             IReadOnlyList<int> owners,
             IReadOnlyDictionary<List<Point>, List<List<Point>>> openings,
-            HashSet<int> paneOwners,
+            HashSet<int> casterOwners,
             Dictionary<List<Point>, double> receivers,
             IReadOnlyDictionary<List<Point>, AmbientPatch>? localTones)
         {
-            if (paneOwners.Count == 0 || receivers.Count == 0 || scale <= 0 || ambientFraction <= 0)
+            if (casterOwners.Count == 0 || receivers.Count == 0 || scale <= 0 || ambientFraction <= 0)
                 return null;
             double spanX = crop.X1 - crop.X0, spanY = crop.Y1 - crop.Y0;
             if (!(spanX > 0 && spanY > 0) || !double.IsFinite(spanX) || !double.IsFinite(spanY))
@@ -39,16 +39,16 @@ public static partial class ElevationPrinter
             int FirstX(double value) => Math.Clamp((int)Math.Ceiling((value - crop.X0) / step - 0.5), 0, width);
             int FirstY(double value) => Math.Clamp((int)Math.Ceiling((value - crop.Y0) / step - 0.5), 0, height);
 
-            var withPanes = new float[width * height];
-            var withoutPanes = new float[withPanes.Length];
-            Array.Fill(withPanes, float.PositiveInfinity);
-            Array.Fill(withoutPanes, float.PositiveInfinity);
+            var withCasters = new float[width * height];
+            var withoutCasters = new float[withCasters.Length];
+            Array.Fill(withCasters, float.PositiveInfinity);
+            Array.Fill(withoutCasters, float.PositiveInfinity);
             var crossings = new List<double>();
             foreach (int index in Enumerable.Range(0, faces.Count).OrderByDescending(i => faces[i].Depth))
             {
                 var (ring, depth, _) = faces[index];
                 var holes = openings.GetValueOrDefault(ring);
-                bool pane = paneOwners.Contains(owners[index]);
+                bool castsShadow = casterOwners.Contains(owners[index]);
                 int bottom = FirstY(ring.Min(p => p.Y)), top = FirstY(ring.Max(p => p.Y));
                 for (int j = bottom; j < top; j++)
                 {
@@ -62,8 +62,8 @@ public static partial class ElevationPrinter
                     {
                         int left = FirstX(crossings[k]), right = FirstX(crossings[k + 1]);
                         if (left >= right) continue;
-                        withPanes.AsSpan(j * width + left, right - left).Fill((float)depth);
-                        if (!pane) withoutPanes.AsSpan(j * width + left, right - left).Fill((float)depth);
+                        withCasters.AsSpan(j * width + left, right - left).Fill((float)depth);
+                        if (!castsShadow) withoutCasters.AsSpan(j * width + left, right - left).Fill((float)depth);
                     }
                 }
             }
@@ -99,8 +99,8 @@ public static partial class ElevationPrinter
                 for (int i = left; i < right; i++)
                 {
                     int pixel = j * width + i;
-                    if (Math.Abs(withPanes[pixel] - wallDepth) > DepthTolerance
-                        || Math.Abs(withoutPanes[pixel] - wallDepth) > DepthTolerance)
+                    if (Math.Abs(withCasters[pixel] - wallDepth) > DepthTolerance
+                        || Math.Abs(withoutCasters[pixel] - wallDepth) > DepthTolerance)
                         continue;
                     float added = 0;
                     foreach (var (dx, dy, heightAtSample) in samples)
@@ -108,9 +108,9 @@ public static partial class ElevationPrinter
                         int x = i + dx, y = j + dy;
                         if ((uint)x >= (uint)width || (uint)y >= (uint)height) continue;
                         int tap = y * width + x;
-                        if (withPanes[tap] == withoutPanes[tap]) continue;
-                        added += Occupancy((wallDepth - withPanes[tap]) / depthRadius, heightAtSample)
-                            - Occupancy((wallDepth - withoutPanes[tap]) / depthRadius, heightAtSample);
+                        if (withCasters[tap] == withoutCasters[tap]) continue;
+                        added += Occupancy((wallDepth - withCasters[tap]) / depthRadius, heightAtSample)
+                            - Occupancy((wallDepth - withoutCasters[tap]) / depthRadius, heightAtSample);
                     }
                     if (added <= 0) continue;
                     double original = LocalGray(local, X(i), Y(j));

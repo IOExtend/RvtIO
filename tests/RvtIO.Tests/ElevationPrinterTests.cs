@@ -6372,6 +6372,50 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(3, 0, false, true)]
+    [InlineData(55, 0, false, false)]
+    [InlineData(3, 0.5, false, false)]
+    [InlineData(3, 0, true, false)]
+    public void Collect_OverviewSectionUsesOnlyVisibleOpaqueWallsForScreenShadows(
+        double casterDepth, double transparency, bool covered, bool shaded)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+            ViewCrop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0], -55, -30, 15, 30, true),
+        };
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var receiver = QuadWall(901, [[2, 50, -4], [10, 50, -4], [10, 50, 4], [2, 50, 4]], [0, -1, 0]);
+        Assert.Single(receiver.Geometry!.Faces).PlaneSurface = true;
+        receiver.Geometry.Faces[0].RenderStyleId = 903;
+        var caster = QuadWall(902, [[-50, casterDepth, -25], [0, casterDepth, -25],
+            [0, casterDepth, 25], [-50, casterDepth, 25]], [0, -1, 0]);
+        var material = new Element { Id = 905, SerializedMaterialTransparency = transparency };
+        Assert.Single(caster.Geometry!.Faces).PlaneSurface = true;
+        caster.Geometry.Faces[0].RenderStyleId = material.Id;
+        var cover = QuadWall(906, [[-51, 1, -26], [1, 1, -26], [1, 1, 26], [-51, 1, 26]],
+            [0, -1, 0], (int)BuiltInCategory.OST_GenericModel);
+        Assert.Single(cover.Geometry!.Faces).PlaneSurface = true;
+        var document = covered ? Document(view, receiver, caster, material, cover) : Document(view, receiver, caster, material);
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.001, 0.01], Target: 0, Orientation: 0);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.8 };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [903] = (-1, 904, 0) };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [904] = ("Surface", [grid]) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Null(content.AmbientTones);
+        var surface = Assert.Single(content.Hatch!.DashedFaces).Key;
+        var shadow = content.ScreenTones?.GetValueOrDefault(surface);
+        Assert.Equal(shaded, shadow != null);
+        if (shadow != null) Assert.Contains(shadow.Image.Rgb, value => value < 250);
+    }
+
+    [Theory]
     [InlineData(null, true, false, 8.0)]
     [InlineData(null, true, true, 4.02)]
     [InlineData(5.0, true, false, 2.0)]
@@ -7246,9 +7290,9 @@ public class ElevationPrinterTests
         };
         var receivers = new Dictionary<List<(double X, double Y)>, double> { [wall] = 6500 };
         var crop = (0d, 0d, 3300d, 1600d);
-        var fullScale = new ElevationPrinter.PaneScreenShadows(crop, 20, 0.5)
+        var fullScale = new ElevationPrinter.ScreenSpaceShadows(crop, 20, 0.5)
             .Calculate(faces, [1, 2, 2], openings, [2], receivers, null)![wall];
-        var halfScale = new ElevationPrinter.PaneScreenShadows(crop, 40, 0.5)
+        var halfScale = new ElevationPrinter.ScreenSpaceShadows(crop, 40, 0.5)
             .Calculate(faces, [1, 2, 2], openings, [2], receivers, null)![wall];
 
         Assert.True(fullScale.Image.TransparentWhite);
@@ -7258,7 +7302,7 @@ public class ElevationPrinterTests
         Assert.Equal(255, ShadeAt(fullScale, 1550, 820));
 
         faces.Add((pane, 0, true));
-        Assert.Null(new ElevationPrinter.PaneScreenShadows(crop, 20, 0.5)
+        Assert.Null(new ElevationPrinter.ScreenSpaceShadows(crop, 20, 0.5)
             .Calculate(faces, [1, 2, 2, 3], openings, [2], receivers, null));
 
         static byte ShadeAt(ElevationPrinter.AmbientPatch patch, double x, double y)

@@ -145,7 +145,7 @@ public static partial class ElevationPrinter
         IReadOnlyList<List<(double X, double Y)>>? SectionBillboards = null,
         IReadOnlyDictionary<byte, List<List<(double X, double Y)>>>? PlantTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, (double BaseY, double Light)>? ExteriorWallTones = null,
-        IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? PaneTones = null,
+        IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? ScreenTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
         bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null,
         bool ShadedElectricalView = false,
@@ -445,12 +445,16 @@ public static partial class ElevationPrinter
         var ambient = opaqueFineSection && (!detailPath || paintDetailCuts) && sectionCrop is { } lightCrop
             && document.RawData.ViewAmbientFractions?.TryGetValue(planeView!.Id, out ambientFraction) == true
             ? new AmbientOcclusion(ambientFraction, lightCrop, binaryVisibility: regularFineSection) : null;
+        double overviewLight = 0;
         var overviewTerrainAmbient = sectionTerrainCrop is { } terrainLightCrop
-            && document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) is > 0 and < 1 and double overviewLight
+            && document.RawData.ViewAmbientLight?.TryGetValue(planeView!.Id, out overviewLight) == true
+            && overviewLight is > 0 and < 1
             ? new AmbientOcclusion(overviewLight, terrainLightCrop, terrainProjectionOnly: true) : null;
         bool screenShadows = ambient != null && glazing != null && detailCallout;
         var screenPaneOwners = screenShadows ? new HashSet<int>() : null;
-        var screenWallReceivers = screenShadows ? new Dictionary<List<(double X, double Y)>, double>() : null;
+        var overviewWallCasters = overviewTerrainAmbient != null ? new HashSet<int>() : null;
+        var screenWallReceivers = screenShadows || overviewWallCasters != null
+            ? new Dictionary<List<(double X, double Y)>, double>() : null;
         var plantSun = sectionTerrainCrop.HasValue ? SolarStudyOverlay.StillSunDirection(document.RawData, planeView!.Id) : null;
         double plantAmbientFraction = plantSun.HasValue
             ? document.RawData.ViewAmbientFractions?.GetValueOrDefault(planeView!.Id, 1) ?? 1 : 1;
@@ -940,6 +944,11 @@ public static partial class ElevationPrinter
                 && categoryId != (int)BuiltInCategory.OST_LightingFixtureSource
                 && !(categoryId == (int)BuiltInCategory.OST_Walls
                     && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") == true);
+            if (overviewWallCasters != null && categoryId == (int)BuiltInCategory.OST_Walls && PlacedSiteElement(element)
+                && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") != true
+                && !geometry.Faces.Any(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                    ?.SerializedMaterialTransparency is > 0))
+                overviewWallCasters.Add(element.Id);
             bool screenPane = screenPaneOwners != null && PlacedSiteElement(element)
                 && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                 && geometry.Faces.All(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
@@ -1369,8 +1378,16 @@ public static partial class ElevationPrinter
                     if (overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Walls
                         && PlacedSiteElement(element) && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") != true
                         && document.GetElement(surfaceMaterialId)?.SerializedMaterialTransparency is not > 0)
+                    {
                         overviewTerrainAmbient.AddReceiver(points, null, AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
                             sampleTerrainToSectionPlane: true);
+                        if (Math.Abs(facing - 1) < 1e-9)
+                        {
+                            screenWallReceivers!.Add(points, depth);
+                            // Remove each receiving wall from the caster set.
+                            overviewWallCasters!.Remove(element.Id);
+                        }
+                    }
                 }
                 bool inclinedWallTop = (!cut || overviewSection && opaqueSection)
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
@@ -2890,11 +2907,12 @@ public static partial class ElevationPrinter
         }
         var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth)
             ?? overviewTerrainAmbient?.Calculate(cutDepth: viewPlaneDepth);
-        var paneTones = screenPaneOwners is { Count: > 0 } && screenWallReceivers is { Count: > 0 }
-            && sectionCrop is { } screenCrop
-            ? new PaneScreenShadows(screenCrop, viewportScale ?? viewScale, ambientFraction)
+        var screenCasters = screenPaneOwners ?? overviewWallCasters;
+        var screenTones = screenCasters is { Count: > 0 } && screenWallReceivers is { Count: > 0 }
+            && (overviewWallCasters != null ? sectionTerrainCrop : sectionCrop) is { } screenCrop
+            ? new ScreenSpaceShadows(screenCrop, viewportScale ?? viewScale, overviewWallCasters != null ? overviewLight : ambientFraction)
                 .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
-                    screenPaneOwners, screenWallReceivers, ambientTones)
+                    screenCasters, screenWallReceivers, ambientTones)
             : null;
         // The cut flag has done its geometric work; what Revit never cuts draws with the projection pen.
         for (int i = 0; i < edges.Count; i++)
@@ -2928,7 +2946,7 @@ public static partial class ElevationPrinter
             SectionBillboards: sectionBillboards.Count > 0 ? sectionBillboards : null,
             PlantTones: ElevationShadows.VisiblePlantTones(plantFacets, plantTones),
             ExteriorWallTones: exteriorWallTones.Count > 0 ? exteriorWallTones : null,
-            PaneTones: paneTones,
+            ScreenTones: screenTones,
             Reinforcement: cut && planeView?.ViewCrop is { Active: true } barCrop
                 && SheetComposer.ViewBasisMatches(planeView, barCrop)
                 ? CollectSectionRebar(document, H, V, D, viewPlaneDepth, farClipDepth,
@@ -5546,11 +5564,11 @@ public static partial class ElevationPrinter
             }
             if (paintPane)
                 glazing!.Draw(page, content, points, rings ?? [polygon], ToX, ToY, FaceRings);
-            if (modelHatch == null && content.PaneTones?.GetValueOrDefault(points) is { } paneTone)
+            if (modelHatch == null && content.ScreenTones?.GetValueOrDefault(points) is { } screenTone)
             {
                 page.BeginPolygonClip(rings ?? [polygon]);
-                double x = ToX(paneTone.X0), y = ToY(paneTone.Y0);
-                page.DrawImage(paneTone.Image, x, y, ToX(paneTone.X1) - x, ToY(paneTone.Y1) - y);
+                double x = ToX(screenTone.X0), y = ToY(screenTone.Y0);
+                page.DrawImage(screenTone.Image, x, y, ToX(screenTone.X1) - x, ToY(screenTone.Y1) - y);
                 page.EndClip();
             }
             if (content.ExteriorWallTones?.TryGetValue(points, out var tone) == true && tone.Light < 1)
