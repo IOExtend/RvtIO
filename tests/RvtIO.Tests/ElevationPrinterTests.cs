@@ -8886,22 +8886,27 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData("section", BuiltInCategory.OST_Walls, true, 9, true)]
-    [InlineData("section", BuiltInCategory.OST_Walls, true, 6, false)]
-    [InlineData("section", BuiltInCategory.OST_Walls, false, 9, false)]
-    [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 9, true)]
-    [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 6, false)]
-    [InlineData("east", BuiltInCategory.OST_StairsRailing, false, 9, false)]
-    [InlineData("east", BuiltInCategory.OST_Stairs, true, 9, true)]
-    [InlineData("east", BuiltInCategory.OST_LightingFixtures, true, 9, true)]
-    [InlineData("east", BuiltInCategory.OST_LightingFixtures, true, 6, false)]
-    [InlineData("east", BuiltInCategory.OST_LightingFixtures, false, 9, false)]
-    [InlineData("east", BuiltInCategory.OST_Furniture, true, 9, true)]
+    [InlineData("section", BuiltInCategory.OST_Walls, true, 9, true, 100)]
+    [InlineData("section", BuiltInCategory.OST_Walls, true, 6, false, 100)]
+    [InlineData("section", BuiltInCategory.OST_Walls, false, 9, false, 100)]
+    [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 9, true, 100)]
+    [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 6, false, 100)]
+    [InlineData("east", BuiltInCategory.OST_StairsRailing, false, 9, false, 100)]
+    [InlineData("east", BuiltInCategory.OST_Stairs, true, 9, true, 100)]
+    [InlineData("east", BuiltInCategory.OST_LightingFixtures, true, 9, true, 100)]
+    [InlineData("east", BuiltInCategory.OST_LightingFixtures, true, 6, false, 100)]
+    [InlineData("east", BuiltInCategory.OST_LightingFixtures, false, 9, false, 100)]
+    [InlineData("east", BuiltInCategory.OST_Furniture, true, 9, true, 100)]
+    [InlineData("section", BuiltInCategory.OST_ElectricalEquipment, true, 9, true, 20)]
+    [InlineData("section", BuiltInCategory.OST_ElectricalEquipment, true, 6, false, 20)]
+    [InlineData("section", BuiltInCategory.OST_ElectricalEquipment, false, 9, false, 20)]
     public void Collect_ClipsOnlyTheEdgeSpanBehindACurtainPane(
-        string direction, BuiltInCategory category, bool opaque, double paneDepth, bool clipped)
+        string direction, BuiltInCategory category, bool opaque, double paneDepth, bool clipped, int scale)
     {
         var view = SectionView(900, [10, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        if (scale == 20)
+            view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 7, 5, true);
         var model = QuadWall(600, [[7, 0, 0], [7, 6, 0], [7, 6, 3], [7, 0, 3]], [1, 0, 0], (int)category);
         model.Geometry!.Faces[0].PlaneSurface = true;
         var glass = new Element { Id = 601, SerializedMaterialTransparency = 0.8 };
