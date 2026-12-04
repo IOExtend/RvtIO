@@ -867,6 +867,8 @@ Wholly nearer opaque faces clip the covered lengths of the flue outline. Their d
 exposed edges visible. The saved light direction sets the edge of the cylinder's own shadow. Cast shadows
 use the plane through the two projected tangents.
 The saved view plane also clips the casters for shadows on model surfaces and plants.
+An elevation projects the complete RPC planting proxy when its saved element outline reaches the view plane.
+Branches on the viewer's side can remain visible with the insertion point on either side.
 The same lighting projects building and placed site mesh shadows onto sloping topography. Closer terrain facets
 mask shadows on the terrain behind them. In cropped elevations, placed terrain also clips planar building faces,
 their patterns and cast shadows, and the portions of projected edges known to lie behind the terrain.

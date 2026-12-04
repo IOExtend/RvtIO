@@ -4322,6 +4322,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData("south", 0.2, true, 0)]
+    [InlineData("south", -0.2, true, 0)]
+    [InlineData("south", 0.2, false, 1)]
+    [InlineData("section", 0.2, true, 1)]
+    public void Collect_ProjectsTheWholeRpcPlantWhenItsSavedOutlineReachesAnElevation(
+        string direction, double insertionDepth, bool savedOutline, double expectedLeft)
+    {
+        const int planting = (int)BuiltInCategory.OST_Planting;
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var tree = QuadWall(601, [[0, -1, 1], [2, 1, 1], [2, 1, 2]], [1, -1, 0], planting);
+        tree.Geometry!.Faces[0].PolygonMesh = true;
+        tree.InstanceOriginXY = (0, insertionDepth);
+        tree.BoundingBox = [0, -1, 1, 2, 1, 2];
+        tree.BoundingBoxIsHeaderOutline = savedOutline;
+        var type = new Element { Id = 903, CategoryId = planting, NativeIsSymbol = true };
+        Add(type, BuiltInParameter.RENDER_RPC_FILENAME, StorageType.String, "RPC tree");
+        tree.TypeId = type.Id;
+        var wall = QuadWall(602, [[5, 4, 0], [9, 4, 0], [9, 4, 3], [5, 4, 3]], [0, -1, 0]);
+        var document = Document(view, wall, tree, type);
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
+
+        var ring = Assert.Single(content.SiteSilhouettes!);
+        Assert.Equal(expectedLeft * FeetToMillimetres, ring.Min(point => point.X), 6);
+        var strokes = content.SiteOutlines!.Where(edge => edge.CategoryId == planting);
+        Assert.Equal(expectedLeft * FeetToMillimetres, strokes.Min(edge => Math.Min(edge.X1, edge.X2)), 6);
+    }
+
+    [Theory]
     [InlineData(1, true)]
     [InlineData(-0.5, false)]
     public void Collect_CastsOnlyOwnShadowOnRetainedRpcProxy(double extentDepth, bool retained)

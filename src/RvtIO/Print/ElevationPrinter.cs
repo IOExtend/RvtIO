@@ -614,17 +614,20 @@ public static partial class ElevationPrinter
                             ?.Value is string { Length: > 0 };
                     bool groundOnly = rpcPlant && element.InstanceOriginXY is { } insertion
                         && (insertion.X * D[0] + insertion.Y * D[1]) * FeetToMillimetres < viewPlaneDepth;
-                    bool outlineBeforePlane = groundOnly && HeaderOutlineIsBeforePlane(element, D, viewPlaneDepth);
+                    bool hasSavedRpcExtent = rpcPlant && element.BoundingBoxIsHeaderOutline
+                        && element.BoundingBox is { Length: 6 } outlineBounds && outlineBounds.All(double.IsFinite);
+                    bool outlineBeforePlane = hasSavedRpcExtent && HeaderOutlineIsBeforePlane(element, D, viewPlaneDepth);
                     bool proxyBeforePlane = groundOnly && placedGeometry.Faces.All(face =>
                         face.OuterVertices is { Count: >= 3 } vertices
                         && vertices.All(point => Project(point, D) < viewPlaneDepth));
                     // The saved RPC extent can intersect the view even when its display panels lie in front of it.
-                    bool retainRpcProxy = proxyBeforePlane && !outlineBeforePlane && element.BoundingBoxIsHeaderOutline
-                        && element.BoundingBox is { Length: 6 } outlineBounds && outlineBounds.All(double.IsFinite);
+                    bool retainRpcProxy = proxyBeforePlane && hasSavedRpcExtent && !outlineBeforePlane;
+                    // An elevation admits the RPC by its saved outline and projects the whole display mesh.
+                    bool clipProxyAtViewPlane = !retainRpcProxy && (cut || !hasSavedRpcExtent || outlineBeforePlane);
                     int? retainedPlantId = retainRpcProxy ? element.Id : null;
                     var tree = planting && plantingOutlines != null && placedGeometry.Faces.All(face =>
                         face.PolygonMesh && face.OuterVertices is { Count: 3 })
-                        ? new ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: !retainRpcProxy) : null;
+                        ? new ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: clipProxyAtViewPlane) : null;
                     var wireFaces = element.CategoryId == (int)BuiltInCategory.OST_Entourage
                         && element.RootClassIs("FamilyInstance")
                         ? new List<(List<double[]> Points, double Facing)>() : null;
@@ -655,8 +658,8 @@ public static partial class ElevationPrinter
                         if (face.PlaneSurface || vertices.Count == 3)
                             siteLight?.AddCaster(face, world, siteOnly: !planting, planting: planting,
                                 groundOnly: groundOnly, castsOnVisiblePlanting: proxyBeforePlane,
-                                castsOnSoilCut: !outlineBeforePlane, retainedPlantId: retainedPlantId);
-                        var visible = retainRpcProxy ? world : ClipBehind(world, planeOrigin, D);
+                                castsOnSoilCut: !groundOnly || !outlineBeforePlane, retainedPlantId: retainedPlantId);
+                        var visible = clipProxyAtViewPlane ? ClipBehind(world, planeOrigin, D) : world;
                         if (farClipDepth is double siteBound) visible = ClipToDepth(visible, D, siteBound).Ring;
                         var ring = visible.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList();
                         double area = PlanPrinter.SignedArea(ring);
