@@ -358,6 +358,12 @@ public static partial class ElevationPrinter
         int viewScale = planeView?.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value is int scaleValue && scaleValue > 0
             ? scaleValue : 100;
         bool keepWindowJambs = !detailPath && viewScale >= 100;
+        int lineScale = viewportScale ?? viewScale;
+        double projectedPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls,
+            false, lineScale, out double projectedPenWidth)
+            ? projectedPenWidth : cut ? DefaultProjectionPen : DefaultOutlinePen;
+        // The width of a projected line in model millimetres.
+        double strokeWidth = lineScale * projectedPen;
         var surfacePatterns = new Dictionary<List<(double X, double Y)>,
             (Parsing.TfBlockDeserializer.PatternGrid Grid, double Width)>();
         var modelHatches = new Dictionary<List<(double X, double Y)>, ModelHatch>();
@@ -1189,6 +1195,11 @@ public static partial class ElevationPrinter
                         AnalyticCylinderRadius: > 0 }
                     && smoothSurfaces?.ContainsKey((face.GeometryNode, face.SourceFace)) == true;
                 uint meshMarker = cylinderPatch ? face.SourceFace : face.MeshMarker;
+                SmoothSurface? surface = !face.PlaneSurface && meshMarker != 0
+                    && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var meshSurface) == true
+                    ? meshSurface : null;
+                bool fineFixtureCylinder = fineSection && fineFixture && surface is { Radius: > 0 } fixtureSurface
+                    && 2 * fixtureSurface.Radius * FeetToMillimetres <= strokeWidth;
                 if (face.CurvedSurface && !cylinderPatch && !shadedRoundService) continue;
                 var corners = new List<double[]>(vertices.Count);
                 foreach (var vertex in vertices)
@@ -1374,7 +1385,7 @@ public static partial class ElevationPrinter
                     projected += a.X * b.Y - b.X * a.Y;
                 }
                 bool roundServiceFront = shadedRoundService && Project(face.Normal, D, 1) < -1e-9;
-                bool fineFace = roundServiceFront || visibleEquipment && face.PlaneSurface
+                bool fineFace = roundServiceFront || fineFixtureCylinder || visibleEquipment && face.PlaneSurface
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
                         || corners.All(corner => Math.Abs(Project(corner, face.Normal, 1)
                             - Project(corners[0], face.Normal, 1)) < 1e-6));
@@ -1792,9 +1803,8 @@ public static partial class ElevationPrinter
                         (long)Math.Round((nx * corner[0] + ny * corner[1] + nz * corner[2]) * 2.0),
                         faces.Count - 1, element.CategoryId ?? 0, inkedEdges)
                     {
-                        Surface = !face.PlaneSurface && meshMarker != 0
-                            && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
-                            ? surface : null,
+                        Surface = surface,
+                        FineFixtureCylinder = fineFixtureCylinder,
                         WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
                     if (inkFace)
@@ -2345,12 +2355,6 @@ public static partial class ElevationPrinter
         }
         // A detail keeps its fine construction lines; anywhere else coincident modeling
         // (a railing family drawing the same board four times) inks once.
-        int lineScale = viewportScale ?? viewScale;
-        double projectedPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls,
-            false, lineScale, out double projectedPenWidth)
-            ? projectedPenWidth : cut ? DefaultProjectionPen : DefaultOutlinePen;
-        // The width of a projected line in model millimetres.
-        double strokeWidth = lineScale * projectedPen;
         if (window == null && !isDetail)
             edges = ConsolidateCoincident(edges, keepFineSectionProfiles: fineSection, strokeWidth: strokeWidth,
                 cutWidth: CutWidth, isometricStandIn: isometricStandIn, keepCurtainCategories: keepCurtainCategories);
@@ -3173,6 +3177,7 @@ public static partial class ElevationPrinter
         internal CollectedEdge? Unsliced { get; init; }
         internal (int Ring, int Segment)? SourceRingEdge { get; init; }
         internal int? SilhouetteOwnerId { get; init; }
+        internal SmoothSurface? FixtureCylinder { get; init; }
         internal bool SharedWindowFrameEdge { get; init; }
         internal bool WallOpening { get; init; }
         internal FaceDepth? JogDepth { get; init; }
@@ -3217,6 +3222,7 @@ public static partial class ElevationPrinter
     {
         /// <summary>The curved surface this flat face is a facet of; null for a face of the model.</summary>
         internal SmoothSurface? Surface { get; init; }
+        internal bool FineFixtureCylinder { get; init; }
         /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
         internal bool? WindowFrame { get; init; }
         internal bool WallOpening { get; init; }
@@ -3307,6 +3313,7 @@ public static partial class ElevationPrinter
                 edges.Add(new CollectedEdge(a.X, a.Y, b.X, b.Y, depth, midDepth, faceIndex, otherFace, nx, ny, nz, off,
                     isCut, categoryId, nearDepth)
                 {
+                    FixtureCylinder = face.FineFixtureCylinder ? face.Surface : null,
                     SharedWindowFrameEdge = sharedWindowFrameEdge, WallOpening = face.WallOpening,
                 });
             }
@@ -4076,6 +4083,9 @@ public static partial class ElevationPrinter
                     ? Math.Max(Math.Abs(edge.Y1 - kept.Y1), Math.Abs(edge.Y2 - kept.Y2))
                     : Math.Max(Math.Abs(edge.X1 - kept.X1), Math.Abs(edge.X2 - kept.X2));
                 if (sep > ToleranceMillimetres) continue;
+                // Both silhouette edges of a fixture's cylinder are visible even within one pen width.
+                if (sep > 0.1 && keepFineSectionProfiles && edge.FixtureCylinder is { } cylinder
+                    && kept.FixtureCylinder == cylinder) continue;
                 // The two sides of a cut tread or riser can be only 50 mm apart.
                 if (sep > 0.1 && keepFineSectionProfiles
                     && (edge.IsCut && IsStairBodyCategory(edge.CategoryId) || kept.IsCut && IsStairBodyCategory(kept.CategoryId))) continue;

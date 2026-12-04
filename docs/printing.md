@@ -1075,6 +1075,8 @@ and the frame openings, so glazed arrays can show the geometry behind the cover.
 The elevation uses the equipment material's authored shading colour when the RVT selects it instead of
 the appearance asset. Transparent covers keep their edges without an opaque face fill.
 Sections draw the silhouettes of supported round railing tubes from their placed cylindrical faces.
+Fine sections keep both silhouette edges of saved lighting-fixture cables through edge consolidation
+when the projected diameter fits inside the projection pen.
 Nested round balusters use the paired cylinder surfaces of their placed mesh nodes. At a joint in the
 same plane, the projected silhouettes meet without gaps. A baluster nearer the viewer still masks
 the part of a tube it covers. The railing occurrence projects its linked generated symbol once.

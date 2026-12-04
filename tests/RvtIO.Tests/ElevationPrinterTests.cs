@@ -2357,6 +2357,29 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_MainStairDetailKeepsBothSidesOfTheFixtureCable()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, element =>
+            element.CategoryId == (int)BuiltInCategory.OST_Views && element.Name == "Main Stair Detail");
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 20));
+
+        // The near roof and the fixture body delimit the two visible edges of the cable.
+        var sides = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_LightingFixtures
+            && edge.X1 is > 1821 and < 1827 && Math.Abs(edge.X1 - edge.X2) < 0.01
+            && Math.Abs(edge.Y1 - edge.Y2) > 500).OrderBy(edge => edge.X1).ToArray();
+        Assert.Equal(new[] { 1822.2935, 1825.2935 }, sides.Select(edge => Math.Round(edge.X1, 4)));
+        Assert.All(sides, side =>
+        {
+            Assert.Equal(2100.8543, Math.Min(side.Y1, side.Y2), 4);
+            Assert.Equal(2700.0, Math.Max(side.Y1, side.Y2), 4);
+        });
+    }
+
+    [SkippableFact]
     public void SampleFile_MainStairDetailClipsTheWindowBehindItsHostWall()
     {
         string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
