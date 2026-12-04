@@ -8,7 +8,7 @@ namespace RvtIO.Print;
 public static partial class PlanPrinter
 {
     private sealed record FurnitureFace(List<(double X, double Y)> Outer, List<List<(double X, double Y)>> Holes,
-        double MinX, double MaxX, double MinY, double MaxY);
+        double MinX, double MaxX, double MinY, double MaxY, GeoFace Source);
 
     internal static (double Bottom, double Cut, double Top)? GetPlanRange(RvtDocument document, int levelId, int? viewId)
     {
@@ -224,7 +224,7 @@ public static partial class PlanPrinter
             foreach (var inner in face.InnerVertices ?? [])
                 if (Project(inner, false) is { } hole) holes.Add(hole);
             result.Add(new(outer, holes, outer.Min(p => p.X), outer.Max(p => p.X),
-                outer.Min(p => p.Y), outer.Max(p => p.Y)));
+                outer.Min(p => p.Y), outer.Max(p => p.Y), face));
         }
         return result;
 

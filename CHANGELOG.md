@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Fit the above-cut dash pattern along the full projected side of an inclined stair top rail.
 - Print the above-cut outlines of supported inclined stair railing rods with the projected dash spacing.
 - Use the saved text background for supported descending stair-path labels in plans.
 - Omit the fallback plan wall outline when closed curtain components cover the full cut.

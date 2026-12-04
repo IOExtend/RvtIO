@@ -662,7 +662,9 @@ public static partial class PlanPrinter
             DrawSplit((edge.X1, edge.Y1), (edge.X2, edge.Y2), nosing, nosingAbove);
         AddMask(left.Concat(mark.Skip(1)).Concat(right.AsEnumerable().Reverse().Skip(1)));
 
-        int railStyle = Style(BuiltInCategory.OST_RailingTopRail), railAbove = Style(BuiltInCategory.OST_RailingTopRailAboveCut);
+        const BuiltInCategory topRailAboveCategory = BuiltInCategory.OST_RailingTopRailAboveCut;
+        int railStyle = Style(BuiltInCategory.OST_RailingTopRail), railAbove = Style(topRailAboveCategory);
+        bool showRailAbove = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId)?.Contains((int)topRailAboveCategory) != true;
         if (railStyle != 0 && railAbove != 0)
         {
             foreach (var rail in topRails)
@@ -675,8 +677,46 @@ public static partial class PlanPrinter
                     var mask = ElevationPrinter.ClipHalfPlane(ring, point => RailDistance(point) >= 0, RailDistance);
                     if (mask.Count >= 3) fills.Add(mask);
                 }
-                foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, (int)BuiltInCategory.OST_RailingTopRail))
-                    DrawSplit(ToFeet((edge.X1, edge.Y1)), ToFeet((edge.X2, edge.Y2)), railStyle, railAbove);
+                var aboveRail = new List<StairRailStroke>();
+                foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, (int)BuiltInCategory.OST_RailingTopRail,
+                    retainSource: true))
+                {
+                    Point p = ToFeet((edge.X1, edge.Y1)), q = ToFeet((edge.X2, edge.Y2));
+                    double dp = Distance(p), dq = Distance(q);
+                    if (dp >= 0 && dq >= 0)
+                    {
+                        AddStairLine(strokes, p, q, railStyle);
+                        continue;
+                    }
+                    if (dp > 0 || dq > 0)
+                    {
+                        Point intersection = Intersect(p, q, dp, dq);
+                        if (dp > 0)
+                        {
+                            AddStairLine(strokes, p, intersection, railStyle);
+                            p = intersection;
+                        }
+                        else
+                        {
+                            AddStairLine(strokes, intersection, q, railStyle);
+                            q = intersection;
+                        }
+                    }
+                    if (!showRailAbove) continue;
+                    var source = faces[edge.SourceRingEdge!.Value.Ring].Source;
+                    double projection = 1;
+                    if (source is { PlaneSurface: true, Normal: [var nx, var ny, var nz] })
+                    {
+                        double edgeX = q.X - p.X, edgeY = q.Y - p.Y;
+                        double dz = (nx * edgeX + ny * edgeY) / nz;
+                        double lengthSquared = edgeX * edgeX + edgeY * edgeY;
+                        if (lengthSquared > 0 && double.IsFinite(dz))
+                            projection = Math.Sqrt(lengthSquared / (lengthSquared + dz * dz));
+                    }
+                    aboveRail.Add(new((p.X * FeetToMillimetres, p.Y * FeetToMillimetres),
+                        (q.X * FeetToMillimetres, q.Y * FeetToMillimetres), railAbove, projection));
+                }
+                AddTopRailStrokes(aboveRail, strokes, railingStrokes);
                 savedTopRails.Add(rail.Id);
             }
         }
@@ -763,6 +803,52 @@ public static partial class PlanPrinter
     }
 
     internal sealed record StairRailStroke(Point Start, Point End, int StyleId, double Projection);
+
+    private static void AddTopRailStrokes(List<StairRailStroke> outline,
+        List<(double X1, double Y1, double X2, double Y2, int StyleId)> lines, List<StairRailStroke> inclined)
+    {
+        // Revit fits one pattern along a straight projected rail side, including its flat end at a turn.
+        var flat = outline.Where(edge => edge.Projection == 1).ToList();
+        foreach (var edge in outline.Where(edge => edge.Projection < 1))
+        {
+            Point start = Extend(edge.End, edge.Start);
+            Point end = Extend(start, edge.End);
+            inclined.Add(edge with { Start = start, End = end });
+        }
+        foreach (var edge in flat)
+            lines.Add((edge.Start.X, edge.Start.Y, edge.End.X, edge.End.Y, edge.StyleId));
+
+        Point Extend(Point origin, Point end)
+        {
+            const double tolerance = 1e-5; // Model millimetres.
+            while (true)
+            {
+                double dx = end.X - origin.X, dy = end.Y - origin.Y;
+                double length = Math.Sqrt(dx * dx + dy * dy);
+                int continuation = -1;
+                Point target = end;
+                for (int i = 0; i < flat.Count; i++)
+                {
+                    var candidate = flat[i];
+                    Point far;
+                    if (Same(end, candidate.Start)) far = candidate.End;
+                    else if (Same(end, candidate.End)) far = candidate.Start;
+                    else continue;
+
+                    double vx = far.X - end.X, vy = far.Y - end.Y;
+                    if (dx * vx + dy * vy <= 0 || Math.Abs(dx * vy - dy * vx) > tolerance * length) continue;
+                    if (continuation >= 0) return end;
+                    continuation = i;
+                    target = far;
+                }
+                if (continuation < 0) return end;
+                flat.RemoveAt(continuation);
+                end = target;
+            }
+
+            static bool Same(Point a, Point b) => Math.Abs(a.X - b.X) <= tolerance && Math.Abs(a.Y - b.Y) <= tolerance;
+        }
+    }
 
     private static void CollectInclinedStairRailStrokes(RvtDocument document, Element railing, int style,
         Func<Point, double> distance, List<StairRailStroke> strokes)
