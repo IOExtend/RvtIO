@@ -131,6 +131,101 @@ public static partial class ElevationPrinter
             return result.Count > 0 ? result : null;
         }
 
+        internal static IReadOnlyDictionary<byte, AmbientPatch>? PlantTerrainTones(
+            (double X0, double Y0, double X1, double Y1) crop,
+            List<(List<Point> Ring, List<List<Point>>? Holes)> terrain,
+            IReadOnlyDictionary<byte, List<List<Point>>> plants)
+        {
+            // The 1:100 Revit terrain controls constrain the filter's support and tonal range.
+            // Only coverage beyond the ambient tone already present in the diffuse panels adds shade.
+            const double radius = 19500;
+            const double backgroundCoverage = 0.17;
+            const double gain = 158;
+            double x0 = Math.Max(crop.X0, plants.Values.SelectMany(r => r).Min(r => r.Min(p => p.X)));
+            double y0 = Math.Max(crop.Y0, plants.Values.SelectMany(r => r).Min(r => r.Min(p => p.Y)));
+            double x1 = Math.Min(crop.X1, plants.Values.SelectMany(r => r).Max(r => r.Max(p => p.X)));
+            double y1 = Math.Min(crop.Y1, plants.Values.SelectMany(r => r).Max(r => r.Max(p => p.Y)));
+            if (!(x0 < x1 && y0 < y1)) return null;
+            double step = Math.Max(180, Math.Max(x1 - x0, y1 - y0) / 512);
+            int width = (int)Math.Ceiling((x1 - x0) / step), height = (int)Math.Ceiling((y1 - y0) / step);
+            int padding = (int)Math.Ceiling(radius / step);
+            int paddedWidth = width + 2 * padding, paddedHeight = height + 2 * padding;
+            double terrainX = x0 - padding * step, terrainY = y0 - padding * step;
+            var coverage = new byte[paddedWidth * paddedHeight];
+            var crossings = new List<double>();
+            foreach (var (ring, holes) in terrain)
+            {
+                int bottom = Index(ring.Min(p => p.Y), terrainY, paddedHeight);
+                int top = Index(ring.Max(p => p.Y), terrainY, paddedHeight);
+                for (int j = bottom; j < top; j++)
+                {
+                    double y = terrainY + (j + 0.5) * step;
+                    crossings.Clear();
+                    AddCrossings(ring, y, crossings);
+                    if (holes != null)
+                        foreach (var hole in holes) AddCrossings(hole, y, crossings);
+                    crossings.Sort();
+                    for (int k = 0; k + 1 < crossings.Count; k += 2)
+                    {
+                        int left = Index(crossings[k], terrainX, paddedWidth);
+                        int right = Index(crossings[k + 1], terrainX, paddedWidth);
+                        coverage.AsSpan(j * paddedWidth + left, right - left).Fill(1);
+                    }
+                }
+            }
+
+            int stride = paddedWidth + 1;
+            var prefix = new int[stride * paddedHeight];
+            for (int j = 0; j < paddedHeight; j++)
+            for (int i = 0; i < paddedWidth; i++)
+                prefix[j * stride + i + 1] = prefix[j * stride + i] + coverage[j * paddedWidth + i];
+            int diskHeight = (int)Math.Floor(radius / step);
+            var halfWidths = Enumerable.Range(-diskHeight, 2 * diskHeight + 1)
+                .Select(j => (int)Math.Floor(Math.Sqrt(Math.Pow(radius / step, 2) - j * j))).ToArray();
+            int diskArea = halfWidths.Sum(span => 2 * span + 1);
+            var shade = new byte[width * height];
+            for (int j = 0; j < height; j++)
+            for (int i = 0; i < width; i++)
+            {
+                int covered = 0;
+                for (int row = 0; row < halfWidths.Length; row++)
+                {
+                    int start = (j + padding + row - diskHeight) * stride + i + padding;
+                    int span = halfWidths[row];
+                    covered += prefix[start + span + 1] - prefix[start - span];
+                }
+                shade[j * width + i] = (byte)Math.Round(gain * Math.Max(0, (double)covered / diskArea - backgroundCoverage));
+            }
+
+            var result = new Dictionary<byte, AmbientPatch>();
+            foreach (var (gray, rings) in plants)
+            {
+                int left = Math.Clamp((int)Math.Floor((rings.Min(r => r.Min(p => p.X)) - x0) / step), 0, width);
+                int right = Math.Clamp((int)Math.Ceiling((rings.Max(r => r.Max(p => p.X)) - x0) / step), 0, width);
+                int bottom = Math.Clamp((int)Math.Floor((rings.Min(r => r.Min(p => p.Y)) - y0) / step), 0, height);
+                int top = Math.Clamp((int)Math.Ceiling((rings.Max(r => r.Max(p => p.Y)) - y0) / step), 0, height);
+                if (right <= left || top <= bottom) continue;
+                int w = right - left, h = top - bottom;
+                var pixels = new byte[3 * w * h];
+                bool changed = false;
+                for (int j = bottom; j < top; j++)
+                for (int i = left; i < right; i++)
+                {
+                    byte loss = shade[j * width + i];
+                    int pixel = ((top - 1 - j) * w + i - left) * 3;
+                    pixels[pixel] = pixels[pixel + 1] = pixels[pixel + 2] = (byte)Math.Max(0, gray - loss);
+                    changed |= loss != 0;
+                }
+                if (changed)
+                    result.Add(gray, new(new PdfRasterImage(w, h, pixels) { Interpolate = true },
+                        x0 + left * step, y0 + bottom * step, x0 + right * step, y0 + top * step));
+            }
+            return result.Count == 0 ? null : result;
+
+            int Index(double value, double origin, int limit) =>
+                Math.Clamp((int)Math.Ceiling((value - origin) / step - 0.5), 0, limit);
+        }
+
         private static void AddCrossings(List<Point> ring, double y, List<double> crossings)
         {
             for (int i = 0, j = ring.Count - 1; i < ring.Count; j = i++)

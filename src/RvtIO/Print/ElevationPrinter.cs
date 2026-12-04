@@ -144,6 +144,7 @@ public static partial class ElevationPrinter
         bool KeepDoorDepths = false,
         IReadOnlyList<List<(double X, double Y)>>? SectionBillboards = null,
         IReadOnlyDictionary<byte, List<List<(double X, double Y)>>>? PlantTones = null,
+        IReadOnlyDictionary<byte, AmbientPatch>? PlantTerrainTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, (double BaseY, double Light)>? ExteriorWallTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? ScreenTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
@@ -475,6 +476,8 @@ public static partial class ElevationPrinter
             ? document.RawData.ViewAmbientFractions?.GetValueOrDefault(planeView!.Id, 1) ?? 1 : 1;
         var plantFacets = new List<ElevationShadows.VisibleFacet>();
         var plantTones = new Dictionary<ElevationShadows.VisibleFacet, byte>();
+        var plantTerrain = plantAmbientFraction < 1 && lineScale == 100
+            ? new List<(List<(double X, double Y)> Ring, List<List<(double X, double Y)>>? Holes)>() : null;
         var detailGlass = paintDetailCuts && ambient != null
             ? new Dictionary<List<(double X, double Y)>, (double Gray, double Opacity)>()
             : null;
@@ -852,6 +855,10 @@ public static partial class ElevationPrinter
                                 standaloneSurface: element.SerializedSiteBoundary == null);
                         bool planarTerrain = upwardTerrain && (siteFace.PlaneSurface || siteVertices.Count == 3);
                         bool placedMaskTerrain = planarTerrain && terrainMaskCrop != null && PlacedSiteElement(element);
+                        if (plantTerrain != null && placedMaskTerrain
+                            && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
+                            plantTerrain.Add((world.Select(p => (Project(p, H, 1), Project(p, V, 1))).ToList(),
+                                siteFace.InnerVertices?.Select(ring => ring.Select(p => (Project(p, H), Project(p, V))).ToList()).ToList()));
                         bool clipTerrain = placedMaskTerrain || upwardTerrain && drawTerrainCut && skyGradient?.Ground != null;
                         var visible = clipSiteContext || clipTerrain
                             ? ClipBehind(world, planeOrigin, D) : world;
@@ -3061,6 +3068,7 @@ public static partial class ElevationPrinter
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
             : faces.OrderByDescending(face => face.Depth).ToList();
+        var visiblePlantTones = ElevationShadows.VisiblePlantTones(plantFacets, plantTones);
         return new ElevationContent(painted, distinctLevels, grids, context, edges, minX, minY, maxX, maxY,
             groundHatch, nativeLevels, nativeGrids, insulationLines, detailBreaks, layerHatches,
             CircularAnnotations.Project(document, planeView?.Id, H, V), surfaceHatches,
@@ -3078,7 +3086,10 @@ public static partial class ElevationPrinter
             WallClippedFaces: wallPaintVisibility?.ClippedFaces(),
             KeepDoorDepths: keepDoorDepths,
             SectionBillboards: sectionBillboards.Count > 0 ? sectionBillboards : null,
-            PlantTones: ElevationShadows.VisiblePlantTones(plantFacets, plantTones),
+            PlantTones: visiblePlantTones,
+            PlantTerrainTones: plantTerrain is { Count: > 0 } && visiblePlantTones is { Count: > 0 }
+                && sectionTerrainCrop is { } plantCrop
+                ? ScreenSpaceShadows.PlantTerrainTones(plantCrop, plantTerrain, visiblePlantTones) : null,
             ExteriorWallTones: exteriorWallTones.Count > 0 ? exteriorWallTones : null,
             ScreenTones: screenTones,
             Reinforcement: !hideModel && cut && planeView?.ViewCrop is { Active: true } barCrop
@@ -5756,8 +5767,16 @@ public static partial class ElevationPrinter
             page.FillPolygonUnion(rings, fill);
             if (content.PlantTones is { } shades)
                 foreach (var (gray, visible) in shades)
-                    page.FillPolygonUnion(visible.Select(ring => ClipToWindow(ring, clipX0, clipX1, clipY0, clipY1))
-                        .Where(ring => ring.Count >= 3).Select(ToPage), gray / 255.0);
+                {
+                    var clipped = visible.Select(ring => ClipToWindow(ring, clipX0, clipX1, clipY0, clipY1))
+                        .Where(ring => ring.Count >= 3).Select(ToPage).ToList();
+                    page.FillPolygonUnion(clipped, gray / 255.0);
+                    if (content.PlantTerrainTones?.GetValueOrDefault(gray) is not { } shade) continue;
+                    page.BeginPolygonClip(clipped, evenOdd: false);
+                    page.DrawImage(shade.Image, ToX(shade.X0), ToY(shade.Y0),
+                        (shade.X1 - shade.X0) / scale, (shade.Y1 - shade.Y0) / scale);
+                    page.EndClip();
+                }
             if (content.CastShadows != null)
             {
                 var shadedPlants = background.Select(ring => content.CastShadows.GetValueOrDefault(ring))

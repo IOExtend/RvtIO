@@ -7823,6 +7823,24 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void PlantTerrainTones_ShadeNearbyPlantingThroughTheCropButRespectTerrainOpenings()
+    {
+        List<(double X, double Y)> terrain = [(-40000, -40000), (40000, -40000), (40000, 0), (-40000, 0)];
+        List<(double X, double Y)> opening = [(-20000, -20000), (20000, -20000), (20000, 0), (-20000, 0)];
+        List<(double X, double Y)> plant = [(-1000, 1000), (1000, 1000), (1000, 18500), (-1000, 18500)];
+        var plants = new Dictionary<byte, List<List<(double X, double Y)>>> { [231] = [plant] };
+        var crop = (-1000d, 1000d, 1000d, 18500d);
+
+        var tones = ElevationPrinter.ScreenSpaceShadows.PlantTerrainTones(crop, [(terrain, null), (terrain, null)], plants);
+
+        var image = Assert.Single(tones!).Value.Image;
+        int stride = image.Width * 3;
+        Assert.All(image.Rgb[..stride], gray => Assert.Equal(231, gray));
+        Assert.All(image.Rgb[^stride..], gray => Assert.InRange(gray, (byte)178, (byte)195));
+        Assert.Null(ElevationPrinter.ScreenSpaceShadows.PlantTerrainTones(crop, [(terrain, [opening])], plants));
+    }
+
+    [Fact]
     public void PaneScreenShadows_UseVisiblePaneDepthAndRespectOpeningsAndScale()
     {
         List<(double X, double Y)> wall = [(1200, 0), (3300, 0), (3300, 1600), (1200, 1600)];
