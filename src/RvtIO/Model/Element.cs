@@ -1065,6 +1065,14 @@ namespace RvtIO.Model
         /// (<see cref="RvtIO.Parsing.NativeTypePointers"/>), so type guesses must not replace it.</summary>
         internal bool TypeFromNativePointer { get; set; }
 
+        /// <summary>The id of the graphic style or the category element that a guess of this element's type named (0: none did).
+        /// Neither is a type: the element has none through that guess, and no other guess puts a type in its place.</summary>
+        internal int TypeGuessOnNoType { get; set; }
+
+        /// <summary>The id of the graphic style or the category element that the guess of <see cref="TypeId"/> named (0: none did),
+        /// which leaves the element without a type id.</summary>
+        internal int TypeIdOnNoType { get; set; }
+
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>
         [JsonIgnore]

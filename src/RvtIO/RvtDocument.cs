@@ -132,6 +132,9 @@ public class RvtDocument
     /// </summary>
     private void SynthesizeMissingParams()
     {
+        // Graphic styles and category elements that the guess of an element named as its type: no type, but still the first
+        // element of their category that the guess of the elements after it finds, as a known type is.
+        var namedAsNoType = _info.Elements.Where(e => e.TypeGuessOnNoType > 0).Select(e => e.TypeGuessOnNoType).ToHashSet();
         foreach (var elem in _info.Elements)
         {
             // ELEM_CATEGORY_PARAM is always available in the Revit API; synthesized from CategoryId.
@@ -154,7 +157,10 @@ public class RvtDocument
 
             // ELEM_TYPE_PARAM for elements that don't have it but reference a type element:
             // walls often don't get it from the binary, but their References include the type ID.
-            if (elem.FamilyTypeId <= 0 && elem.References != null && elem.References.Count > 0)
+            // An element whose earlier guess named a graphic style or a category element has no type and gets no other guess;
+            // nor does a graphic style or a category element itself, which the file stores without one.
+            if (elem.FamilyTypeId <= 0 && elem.TypeGuessOnNoType == 0 && elem.NativeRecordClass is not (2050 or 632)
+                && elem.References != null && elem.References.Count > 0)
             {
                 // Look for a referenced element with same category that:
                 // a) is already known as a type (in _typeElementIds), OR
@@ -167,7 +173,7 @@ public class RvtDocument
                     if (refElem.CategoryId != elem.CategoryId) continue;
 
                     // Known type element: best match
-                    if (_typeElementIds.Contains(refId))
+                    if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))
                     {
                         candidateTypeId = refId;
                         break;
@@ -175,13 +181,19 @@ public class RvtDocument
                     // Same category, no bbox, no own type reference: likely a type definition
                     if (candidateTypeId == null
                         && (refElem.BoundingBox == null || refElem.BoundingBox.Length == 0)
-                        && refElem.FamilyTypeId <= 0)
+                        && refElem.FamilyTypeId <= 0 && refElem.TypeGuessOnNoType == 0)
                     {
                         candidateTypeId = refId;
                     }
                 }
 
-                if (candidateTypeId.HasValue)
+                // The best guess is a graphic style or a category element: that is no type, and no other element is put in its place.
+                if (candidateTypeId.HasValue && _elemById[candidateTypeId.Value].NativeRecordClass is 2050 or 632)
+                {
+                    elem.TypeGuessOnNoType = candidateTypeId.Value;
+                    namedAsNoType.Add(candidateTypeId.Value);
+                }
+                else if (candidateTypeId.HasValue)
                 {
                     elem.Parameters.Add(new Parameter
                     {
@@ -223,6 +235,13 @@ public class RvtDocument
             // level whose ELEM_TYPE_PARAM resolves to a wall type was renamed to that type, e.g. "8mm Head").
             if (elem.Category is "OST_Levels" or "OST_Views" or "OST_Grids" or "OST_Rooms" or "OST_Sheets"
                 or "OST_Areas" or "OST_TextNotes") continue;
+            // A graphic style (GStyleElem, class 2050) and a category element (class 632) have no type: a type link on
+            // them is a guess.
+            if (elem.NativeRecordClass is 2050 or 632) continue;
+            // A material (MaterialElem, class 2486) is a document definition, not an instance: its type parameter is a guess and
+            // never gives it a name, as in the name pass of the reader. An element that only carries the category of materials,
+            // which it gets from what it refers to, is no material.
+            if (elem.NativeRecordClass is 2486) continue;
             int typeId = elem.FamilyTypeId;
             if (typeId <= 0) continue;
             if (!_elemById.TryGetValue(typeId, out var typeElem)) continue;
