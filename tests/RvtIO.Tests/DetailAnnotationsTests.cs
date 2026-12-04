@@ -10,6 +10,53 @@ namespace RvtIO.Tests;
 
 public sealed class DetailAnnotationsTests
 {
+    [SkippableTheory]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, true, true)]
+    public void DrawSectionKeynotes_UsesSavedLeaderAndHonorsAnnotationVisibility(
+        bool hidden, bool cropAnnotations, bool opaqueOverflow, bool drawn)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        const int viewId = 10, tagId = 20, symbolId = 30;
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 2, 3, true);
+        var view = new Element { Id = viewId, ViewCrop = crop, ViewAnnotationCropActive = cropAnnotations };
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0,
+            0.013, 0.036, 31, 0x2481, (int)BuiltInParameter.KEYNOTE_NUMBER, "", "");
+        const string longNumber = "04.01-C0.001";
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            SectionKeynotes = new Dictionary<int, List<RevitFileInfo.SectionKeynote>>
+            {
+                [viewId] = [new(tagId, symbolId, opaqueOverflow ? longNumber : "04.01", "Masonry",
+                    [3, 2, 0], [1, 2, 0], [.5, 1.5, 0])],
+            },
+            SectionKeynoteStyles = new Dictionary<int, RevitFileInfo.SectionKeynoteStyle>
+            {
+                [symbolId] = new(label, 10, [-.02, -.008, 0, .02, .008, 0]),
+            },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = hidden ? [tagId] : [] },
+            OpaqueSymbolLabelStyles = opaqueOverflow ? new HashSet<int> { label.AttrId } : null,
+        });
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+
+        DetailAnnotations.DrawSectionKeynotes(page, document, view, crop, 10, 0, 0, 0, 0);
+
+        double start = 241.92;
+        if (opaqueOverflow)
+        {
+            start = 259.2 - page.MeasureText(longNumber, 10 * 25.4 / 72) * 72 / 25.4 / 2;
+            Assert.True(start < 241.92);
+        }
+        string firstLeg = FormattableString.Invariant($"{start:0.####} 172.8 m 86.4 172.8 l S");
+        Assert.Equal(drawn, page.Content.Contains(firstLeg, StringComparison.Ordinal));
+        Assert.Equal(drawn, page.Content.Contains("86.4 172.8 m 43.2 129.6 l S", StringComparison.Ordinal));
+        Assert.Equal(drawn, page.Content.Contains(" re S", StringComparison.Ordinal));
+        Assert.Equal(drawn, page.Content.Contains(" Tj", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("4", "A105", true, true, false)]
     [InlineData("Д-1", "A105", false, true, false)]

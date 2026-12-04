@@ -214,6 +214,71 @@ internal static class DetailAnnotations
         }
     }
 
+    internal static void DrawSectionKeynotes(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
+        double scale, double originX, double originY, double minX, double minY)
+    {
+        const int category = (int)BuiltInCategory.OST_KeynoteTags;
+        var data = document.RawData;
+        if (page.Owner.Font == null || data.SectionKeynotes?.GetValueOrDefault(view.Id) is not { Count: > 0 } tags
+            || data.SectionKeynoteStyles is not { Count: > 0 } styles
+            || data.ViewHiddenCategories?.GetValueOrDefault(view.Id)?.Contains(category) == true) return;
+
+        double ToX(double value) => originX + (value - minX) / scale;
+        double ToY(double value) => originY + (value - minY) / scale;
+        (double X, double Y) OnSheet(double[] point) => (ToX(Project(point, crop.Right)), ToY(Project(point, crop.Up)));
+        var rect = SheetComposer.ViewportAnnotationRect(view, crop, ToX, ToY);
+        var hidden = ViewPhaseVisibility.HiddenInView(data, view.Id);
+        var pen = PlanPrinter.PlanAnnotationWidth(document, category, 0.1);
+        bool? clipped = null;
+        foreach (var tag in tags.OrderBy(tag => tag.Id))
+        {
+            if (hidden?.Contains(tag.Id) == true || !styles.TryGetValue(tag.SymbolId, out var style)) continue;
+            var label = style.Label;
+            string value = label.ParamId == (int)BuiltInParameter.KEYNOTE_NUMBER ? tag.Number : tag.Text;
+            if (value.Length == 0) continue;
+            string text = label.Prefix + value + label.Suffix;
+            double size = style.FontPoints * PointsToMillimetres;
+            var (x, y) = OnSheet(tag.Head);
+            double labelX = x + label.Ox * FeetToMillimetres, labelY = y + label.Oy * FeetToMillimetres;
+            var bounds = style.Frame;
+            double left = x + bounds[0] * FeetToMillimetres, right = x + bounds[3] * FeetToMillimetres;
+            double bottom = y + bounds[1] * FeetToMillimetres, top = y + bounds[4] * FeetToMillimetres;
+            if (rect is { } clip && (left < clip.X0 || right > clip.X1 || bottom < clip.Y0 || top > clip.Y1)) continue;
+            clipped ??= SheetComposer.BeginViewportAnnotationClip(page, view, crop, ToX, ToY);
+
+            bool opaque = data.OpaqueSymbolLabelStyles?.Contains(label.AttrId) == true;
+            bool arial = data.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true;
+            if (tag.End is { } end)
+            {
+                var finish = OnSheet(end);
+                var bend = tag.Elbow is { } elbow ? OnSheet(elbow) : finish;
+                double dx = bend.X - x, dy = bend.Y - y;
+                // The first leg starts on the family frame, in the direction of the saved elbow.
+                double edge = dx < 0 ? left : right;
+                if (opaque && Math.Abs(dy) < 1e-6 && (label.Flags & 0xe00) == 0x400)
+                {
+                    // The label can be wider than the box. Its opaque background also cuts the horizontal leg.
+                    double width = arial && WindowsArialLayout.TryMeasure(text, size, out double measured, out _, true)
+                        ? measured : page.MeasureText(text, size);
+                    double textLeft = labelX - ((label.Flags & 0x80) != 0 ? width / 2
+                        : (label.Flags & 0x100) != 0 ? width : 0);
+                    edge = dx < 0 ? Math.Min(edge, textLeft) : Math.Max(edge, textLeft + width);
+                }
+                double tx = dx == 0 ? double.PositiveInfinity : (edge - x) / dx;
+                double ty = dy == 0 ? double.PositiveInfinity : ((dy < 0 ? bottom : top) - y) / dy;
+                double fraction = Math.Min(tx, ty);
+                if (fraction is >= 0 and < 1)
+                    page.DrawLine(x + fraction * dx, y + fraction * dy, bend.X, bend.Y, pen);
+                if (tag.Elbow != null) page.DrawLine(bend.X, bend.Y, finish.X, finish.Y, pen);
+            }
+
+            page.DrawRectangle(left, bottom, right - left, top - bottom, pen);
+            SheetComposer.DrawTitleBlockText(page, [text], labelX, labelY, size, label.Height * FeetToMillimetres,
+                label.Flags, 1, 0, 0, 1, opaque, arial, allowOtherArialSizes: true);
+        }
+        if (clipped == true) page.EndClip();
+    }
+
     internal static void DrawCallouts(PdfPage page, RvtDocument document, Element parent,
         ViewCropFrame parentCrop, double scale, double originX, double originY)
     {

@@ -334,6 +334,7 @@ internal static partial class TfBlockDeserializer
         "527:m_leader", "527:m_leaderEndCondition", "527:m_tagRelOffsetCondition", "527:m_isRelPosValid", "527:m_hideTagIn3DView",
         "527:m_oTagOrientationCell", "527:m_symbolId", "527:m_taggedEntitiesCell", "527:m_multiReferenceAnnotationId",
         "3936:m_isStraightLeader", "3936:m_needReconcile",
+        "2277:m_keyValue", "2277:m_keyValueVaries", "2277:m_keynoteText",
         "1990:m_dbViewId", "1990:m_dbDrawingId", "1990:m_viewportOrientation", "1990:m_clipping", "1990:m_detailNumber",
     ];
 
@@ -8145,7 +8146,7 @@ internal static partial class TfBlockDeserializer
                 if (capture != null) capture.SiteContours = contours;
                 return true;
             }
-            case (3936, "m_elbowOffset" or "m_endOffset") or (3934, "m_relHeadLocation") when c.RootClassId == 527
+            case (3936, "m_elbowOffset" or "m_endOffset") or (3934, "m_relHeadLocation") when c.RootClassId is 527 or 2277
                 && f is { Type: 14, Mods: 0, Ref: 171 } && capture != null:
                 for (int axis = 0; axis < 3; axis++)
                     capture.DoubleFields[$"{f.Declaring}:{f.Name}@{axis}"] = ReadF64(c);

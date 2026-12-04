@@ -23,6 +23,10 @@ public partial class RvtFileReader
             .Select(e => e.Id).ToHashSet();
         var structuralTags = new Dictionary<int, List<RevitFileInfo.StructuralSectionTag>>();
         var structuralSymbols = new HashSet<int>();
+        var keynotes = new Dictionary<int, List<RevitFileInfo.SectionKeynote>>();
+        var keynoteSymbols = new HashSet<int>();
+        var keynoteIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_KeynoteTags
+            && e.RootClassName == "KeynoteTag").ToDictionary(e => e.Id);
         var structuralTagCategories = info.Elements.Where(e => e.CategoryId is
             (int)BuiltInCategory.OST_StructuralColumnTags or (int)BuiltInCategory.OST_StructuralFramingTags
             or (int)BuiltInCategory.OST_StructuralFoundationTags).ToDictionary(e => e.Id, e => e.CategoryId!.Value);
@@ -74,6 +78,34 @@ public partial class RvtFileReader
                 || ViewPhaseVisibility.Hides(info, view, (int)id)) continue;
 
             int orientation = fields.GetValueOrDefault("3934:m_orientation", -1);
+            if (keynoteIds.TryGetValue((int)id, out var keynote) && keynote.OwnerViewId == view && sections.Contains(view)
+                && orientation == 0 && fields.GetValueOrDefault("2277:m_keyValueVaries", -1) == 0
+                && fields.GetValueOrDefault("527:m_symbolId") is > 0 and int keynoteSymbol
+                && keynote.TypeId == keynoteSymbol && Point3("3934:m_headLocation") is { } keynoteHead)
+            {
+                double[]? end = null, elbow = null;
+                int leader = fields.GetValueOrDefault("527:m_leader", -1);
+                if (leader == 1)
+                {
+                    if (fields.GetValueOrDefault("527:m_leaderEndCondition", -1) != 1
+                        || fields.GetValueOrDefault("527:m_tagRelOffsetCondition", -1) != 1
+                        || fields.GetValueOrDefault("527:m_isRelPosValid", -1) != 1
+                        || fields.GetValueOrDefault("3936:m_needReconcile", -1) != 0
+                        || Point3("3936:m_endOffset") is not { } endOffset) continue;
+                    end = KeynotePoint(keynoteHead, endOffset);
+                    int straight = fields.GetValueOrDefault("3936:m_isStraightLeader", -1);
+                    if (straight == 0 && Point3("3936:m_elbowOffset") is { } elbowOffset)
+                        elbow = KeynotePoint(keynoteHead, elbowOffset);
+                    else if (straight != 1) continue;
+                }
+                else if (leader != 0) continue;
+
+                if (!keynotes.TryGetValue(view, out var list)) keynotes.Add(view, list = []);
+                list.Add(new((int)id, keynoteSymbol, native.StringFields.GetValueOrDefault("2277:m_keyValue") ?? "",
+                    native.StringFields.GetValueOrDefault("2277:m_keynoteText") ?? "", keynoteHead, elbow, end));
+                keynoteSymbols.Add(keynoteSymbol);
+                continue;
+            }
             if (structuralTagCategories.TryGetValue((int)id, out int structuralCategory)
                 && sections.Contains(view) && orientation is 0 or 1
                 && fields.GetValueOrDefault("3934:m_isSpatialElementTag", -1) == 0
@@ -223,12 +255,12 @@ public partial class RvtFileReader
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
             && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0
             && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0 && structuralSymbols.Count == 0
-            && calloutHeads.Count == 0 && datumSymbols.Count == 0 && legendInstances.Count == 0)
+            && keynoteSymbols.Count == 0 && calloutHeads.Count == 0 && datumSymbols.Count == 0 && legendInstances.Count == 0)
             return;
 
         var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
             .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols)
-            .Union(structuralSymbols).Union(calloutHeads.Keys).Union(datumSymbols)
+            .Union(structuralSymbols).Union(keynoteSymbols).Union(calloutHeads.Keys).Union(datumSymbols)
             .Union(legendInstances.Select(element => element.TypeId));
         var contentKeys = new Dictionary<int, string>();
         foreach (int symbol in annotationSymbols)
@@ -254,7 +286,7 @@ public partial class RvtFileReader
                 datumHeadRadii.Add(symbol.Id, radius);
         }
         if (datumHeadRadii.Count > 0) info.CircularDatumHeadRadiiFeet = datumHeadRadii;
-        var elements = info.Elements.Where(e => symbols.Contains(e.Id) || plantingSymbols.Contains(e.Id))
+        var elements = info.Elements.Where(e => symbols.Contains(e.Id) || plantingSymbols.Contains(e.Id) || keynoteSymbols.Contains(e.Id))
             .ToDictionary(e => e.Id);
         var styles = new Dictionary<int, RevitFileInfo.PlanRoomTagStyle>();
         var openingStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle>();
@@ -262,6 +294,7 @@ public partial class RvtFileReader
         var propertyStyles = new Dictionary<int, IReadOnlyList<(TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>();
         var columnStyles = new Dictionary<int, (TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>();
         var structuralStyles = new Dictionary<int, RevitFileInfo.StructuralSectionTagStyle>();
+        var keynoteStyles = new Dictionary<int, RevitFileInfo.SectionKeynoteStyle>();
         var circularCalloutHeads = new HashSet<int>();
         foreach (int symbol in annotationSymbols)
         {
@@ -283,6 +316,18 @@ public partial class RvtFileReader
                     return (Label: label, text.FontPoints, text.Wrap);
                 })
                 .ToList();
+            if (keynoteSymbols.Contains(symbol))
+            {
+                if (graphics is { HasFill: false, Arcs.Count: 0, Lines.Count: 4 }
+                    && labels.Count == 1 && styled is [{ FontPoints: > 0, Label: var label } entry]
+                    && label.ParamId is (int)BuiltInParameter.KEYNOTE_NUMBER or (int)BuiltInParameter.KEYNOTE_TEXT
+                    && label.Parameters == null && label.Height is > 0 and < 1 && label.Width is > 0 and < 1
+                    && elements.GetValueOrDefault(symbol) is { BoundingBox: { Length: 6 } keynoteFrame } type
+                    && type.LookupParameter(BuiltInParameter.LEADER_ARROWHEAD)?.AsElementId() is not > 0
+                    && FrameMatchesBounds(graphics.Lines, keynoteFrame))
+                    keynoteStyles.Add(symbol, new(label, entry.FontPoints, keynoteFrame));
+                continue;
+            }
             if (structuralSymbols.Contains(symbol))
             {
                 if (graphics is { HasFill: false } && labels.Count == 1
@@ -353,6 +398,8 @@ public partial class RvtFileReader
         info.GraphicalColumnTagStyles = columnStyles;
         info.StructuralSectionTags = structuralTags;
         info.StructuralSectionTagStyles = structuralStyles;
+        info.SectionKeynotes = keynotes;
+        info.SectionKeynoteStyles = keynoteStyles;
         info.PlanRoomTagStyles = styles;
         info.PlanOpeningTags = openings;
         info.PlanLightingTags = lightingTags;
@@ -443,6 +490,9 @@ public partial class RvtFileReader
         return new(label, points, arial, gap is >= 0 and < 1 ? gap : 0,
             size is > 0 and < 1 ? size : 0, angle is > 0 and < Math.PI ? angle : 0);
     }
+
+    private static double[] KeynotePoint(double[] head, double[] offset) =>
+        [head[0] + offset[0], head[1] + offset[1], head[2] + offset[2]];
 
     private sealed class TagFamilyGraphics
     {

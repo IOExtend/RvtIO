@@ -238,6 +238,12 @@ namespace RvtIO.Model
             bool Vertical, double? StraightVerticalOffset, double[]? ElbowOffset, double[]? BoxAttachment);
         internal sealed record StructuralSectionTagStyle(Parsing.TfBlockDeserializer.TitleBlockLabel Label,
             double FontPoints, bool RegularArial, double LeaderGap, double ArrowSize, double ArrowAngle);
+        internal IReadOnlyDictionary<int, List<SectionKeynote>>? SectionKeynotes { get; set; }
+        internal IReadOnlyDictionary<int, SectionKeynoteStyle>? SectionKeynoteStyles { get; set; }
+        internal sealed record SectionKeynote(int Id, int SymbolId, string Number, string Text, double[] Head,
+            double[]? Elbow, double[]? End);
+        internal sealed record SectionKeynoteStyle(Parsing.TfBlockDeserializer.TitleBlockLabel Label,
+            double FontPoints, double[] Frame);
         internal IReadOnlyDictionary<int, List<SitePlantingTag>>? SitePlantingTags { get; set; }
         internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? SitePropertyTags { get; set; }
         internal IReadOnlyDictionary<int, IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>?

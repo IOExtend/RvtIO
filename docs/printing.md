@@ -652,6 +652,9 @@ default datum ends are clipped using its stored paper offsets around the model c
 heads and top grid bubbles use their saved family sizes at the resulting endpoints.
 Other heads and views without usable records use the existing fallback.
 
+Boxed horizontal keynotes in cropped section views use the saved family frame and text label. Their free-end
+leaders use the saved anchor, elbow and tip. The view's annotation crop and visibility control whether they print.
+
 A cropped section or detail can show a child callout placed on another sheet. The child crop supplies the rounded
 boundary with round-ended dashes and 1.5-point dots. The saved parent-view head point places the leader and tag. A bent
 leader uses its saved elbow to set the first leg from the rounded boundary and the second leg to the tag.
