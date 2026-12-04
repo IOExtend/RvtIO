@@ -549,6 +549,7 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, AreaSketchPlane> AreaReinforcementPlanes { get; } = new();
     public Dictionary<uint, bool> WireframePlans { get; } = new();
     public Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay { get; } = new();
+    public IReadOnlyDictionary<uint, ViewModelDisplay>? SectionDisplays { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }

@@ -931,6 +931,11 @@ boundary and its inner loops. In the Revit 2022 Typical Floor Wall Connection co
 region behind the lower curtain panel is 244 gray with the panel present and 253 with it hidden.
 Changing the glass graphics colour to black or white, or its transparency from 90 to 70, 80 or 100,
 does not change that region in the native export. The current material tint approximation yields 240.
+An explicit transparency override on the pane does change its Hidden Line fill. With a gray
+surface behind the pane, Revit covers it at 21% and blends it at 22%. At 100% the pane leaves the
+backing visible. RvtIO reads the section view's element and category transparency overrides and
+uses the element value when both are present. The override replaces the material tint with the
+neutral Hidden Line pane fill and applies the saved transparency to the backing.
 In opaque cropped details, planar walls, slabs and stairs occlude projected edges at
 the depth of the overlap. Saved hidden categories contribute neither projected geometry nor cut outlines.
 Coincident stair edges keep their individual depths until visibility is resolved.

@@ -396,6 +396,7 @@ namespace RvtIO.Model
         internal ViewModelBounds? OrthographicModelBounds { get; set; }
         internal bool HasSavedOrthographicProjection { get; set; }
         internal ViewModelDisplay? OrthographicDisplay { get; set; }
+        internal ViewModelDisplay? SectionDisplay { get; set; }
         internal ViewSolarStudy? SolarStudy { get; set; }
 
         internal bool? ViewAnnotationCropActive { get; set; }

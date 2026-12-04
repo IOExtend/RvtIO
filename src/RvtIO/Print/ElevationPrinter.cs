@@ -1012,6 +1012,11 @@ public static partial class ElevationPrinter
                 && !geometry.Faces.Any(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                     ?.SerializedMaterialTransparency is > 0))
                 overviewWallCasters.Add(element.Id);
+            int paneTransparency = 0;
+            if (savedDetailCallout && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
+                && planeView?.SectionDisplay is { } display && PlacedSiteElement(element))
+                paneTransparency = display.ElementTransparency?.GetValueOrDefault(element.Id) is > 0 and int percent
+                    ? percent : display.CategoryTransparency?.GetValueOrDefault(categoryId) ?? 0;
             bool screenPane = screenPaneOwners != null && PlacedSiteElement(element)
                 && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                 && geometry.Faces.All(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
@@ -1266,6 +1271,7 @@ public static partial class ElevationPrinter
                         is >= 0 and <= 0xffffff and int color
                     ? (((color & 255) * 0.2126 + ((color >> 8) & 255) * 0.7152 + (color >> 16) * 0.0722) / 255, transmission)
                     : null;
+                bool overridePane = paneTransparency > 0 && paneStyle.HasValue;
                 bool seeThrough = (preciseGroupDepth || groupedEquipment || roofInsert)
                     && (face.RenderStyleId ?? face.NestedRenderStyleId) is int faceMaterialId
                     && document.GetElement(faceMaterialId)?.SerializedMaterialTransparency is > 0;
@@ -1512,8 +1518,11 @@ public static partial class ElevationPrinter
                 if (sideGray.HasValue) faceFills.Add(points, sideGray);
                 if (paneStyle is { } pane)
                 {
-                    double opacity = Project(face.Normal, D, 1) < 0 ? 1 - pane.Transmission : 0;
-                    detailGlass!.Add(points, (pane.Gray, opacity));
+                    double viewTransmission = pane.Transmission;
+                    // Hidden Line treats small view transparency overrides as opaque.
+                    if (overridePane) viewTransmission = paneTransparency >= 22 ? paneTransparency / 100d : 0;
+                    double opacity = Project(face.Normal, D, 1) < 0 ? 1 - viewTransmission : 0;
+                    detailGlass!.Add(points, (overridePane ? 253 / 255d : pane.Gray, opacity));
                 }
                 if ((visibleEquipment || roundShaft && regularFineSection || shadeDoorFinish) && face.PlaneSurface
                     && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1) is { } faceMaterialElement)
@@ -1619,7 +1628,7 @@ public static partial class ElevationPrinter
                         (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors)
                     && HasGlazingPattern(face);
                 glazing?.Add(document, points, minDepth, corners.Max(point => Project(point, D, 1)),
-                    face.RenderStyleId ?? face.NestedRenderStyleId, glazedFace,
+                    face.RenderStyleId ?? face.NestedRenderStyleId, glazedFace && !overridePane,
                     coversBacking: regularFineSection && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels);
                 if (screenPane && face.PlaneSurface && Math.Abs(facing - 1) < 1e-9 && glazing?.IsPane(points) == true)
                     screenPaneOwners!.Add(element.Id);

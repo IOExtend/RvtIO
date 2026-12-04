@@ -8017,6 +8017,47 @@ public class ElevationPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 50, 0.5)]
+    [InlineData(21, 50, 1.0)]
+    [InlineData(22, 0, 0.78)]
+    [InlineData(100, 50, 0.0)]
+    public void Collect_UsesSavedCurtainPaneTransparencyInHiddenLineDetails(
+        int elementTransparency, int categoryTransparency, double opacity)
+    {
+        const int category = (int)BuiltInCategory.OST_CurtainWallPanels;
+        var view = SectionView(900, [10, 0, 0]);
+        view.SectionViewerId = 903;
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        var material = new Element
+        {
+            Id = 901, HasShadingAppearance = true, SerializedMaterialTransparency = 0.9,
+        };
+        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0);
+        var pane = QuadWall(902, [[8, 0, 0], [8, 4, 0], [8, 4, 4], [8, 0, 4]], [1, 0, 0], category);
+        var face = Assert.Single(pane.Geometry!.Faces);
+        face.RenderStyleId = material.Id;
+        face.PlaneSurface = true;
+        view.SectionDisplay = new ViewModelDisplay(2, true, true, 0)
+        {
+            ElementTransparency = new Dictionary<int, int> { [pane.Id] = elementTransparency },
+            CategoryTransparency = new Dictionary<int, int> { [category] = categoryTransparency },
+        };
+        var document = Document(view, pane, material);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            { [903] = (904, 20, null) };
+        document.RawData.DetailSectionViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
+            cropWindow: (-100, -100, 1300, 1300))!;
+
+        var (_, paneStyle) = Assert.Single(content.DetailGlass!);
+        Assert.Equal(253 / 255d, paneStyle.Gray);
+        Assert.Equal(opacity, paneStyle.Opacity, precision: 6);
+    }
+
     [Fact]
     public void DrawContent_PlacesLevelMarkersPastTheCropFrame()
     {

@@ -75,6 +75,7 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
 {
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
+    internal Dictionary<uint, ViewModelDisplay> SectionDisplays { get; } = [];
 }
 
 /// <summary>
@@ -188,6 +189,7 @@ internal static partial class RebarReader
         var joistType = schema.ByName("JoistSystemAttr")?.Id;
         var plan = schema.ByName("DBViewPlan")?.Id;
         var threeDimensionalView = schema.ByName("DBView3d")?.Id;
+        var sectionView = schema.ByName("DBViewSection")?.Id;
         var graphicalView = schema.ByName("DBViewGraphSchedColumn")?.Id;
         var graphicalViewport = schema.ByName("GCSViewport")?.Id;
         var pipeSettings = schema.ByName("RbsPipeSettingsElem")?.Id;
@@ -279,7 +281,7 @@ internal static partial class RebarReader
                         && field.QueueIndex == manager));
                 return;
             }
-            if (cls == threeDimensionalView)
+            if (cls == threeDimensionalView || cls == sectionView)
             {
                 var view = walker.Run(data, offset, size, cls);
                 if (view.Exact && view.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true
@@ -292,14 +294,23 @@ internal static partial class RebarReader
                         && Field("ViewDisplayModel.m_transparency", -1) is >= 0 and <= 100 and long transparency
                         && Field("ViewDisplayModel.m_edges", -1) is >= 0 and <= 1 and long edges)
                     {
-                        var hiddenCategories = ViewCategoryFilterReader.Read(walker, view, out bool? analyticalModelsExcluded);
-                        threeDimensionalDisplay.TryAdd(id, ViewTransparencyReader.Apply(walker, view,
+                        var display = ViewTransparencyReader.Apply(walker, view,
                             new((int)surfaces, edges == 1, Field("ViewDisplayModel.m_bShowSurfacePatterns", 0) == 1,
-                                (int)transparency)
+                                (int)transparency));
+                        if (cls == sectionView)
+                        {
+                            if (display.ElementTransparency is { Count: > 0 } || display.CategoryTransparency is { Count: > 0 })
+                                reinforcement.SectionDisplays.TryAdd(id, display);
+                        }
+                        else
+                        {
+                            var hiddenCategories = ViewCategoryFilterReader.Read(walker, view, out bool? analyticalModelsExcluded);
+                            threeDimensionalDisplay.TryAdd(id, display with
                             {
                                 HiddenCategories = hiddenCategories,
                                 AnalyticalModelsExcluded = analyticalModelsExcluded,
-                            }));
+                            });
+                        }
                     }
                 }
                 return;

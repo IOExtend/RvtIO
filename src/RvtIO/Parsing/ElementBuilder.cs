@@ -3355,7 +3355,11 @@ internal static partial class ElementBuilder
     {
         if (state == null || (state.ViewCropBlocks.Count == 0 && state.SectionViews.Count == 0)) return;
         var views = new Dictionary<int, Element>(info.Elements.Count);
-        foreach (var e in info.Elements) views[e.Id] = e;
+        foreach (var e in info.Elements)
+        {
+            views[e.Id] = e;
+            e.SectionDisplay = state.SectionDisplays?.GetValueOrDefault((uint)e.Id);
+        }
         foreach (var (viewerId, crop) in state.ViewCropBlocks)
         {
             if (state.SectionViews.GetValueOrDefault(viewerId).Viewdata?.ReferencedViewId != null) continue;
