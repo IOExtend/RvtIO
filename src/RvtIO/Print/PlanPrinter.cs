@@ -1212,7 +1212,7 @@ public static partial class PlanPrinter
         var colors = viewId is int planId ? document.RawData.ViewRoomColors?.GetValueOrDefault(planId) : null;
         HashSet<int>? resolvedCurtainWalls = null;
         var curtainProfiles = viewId is int curtainView && cutHeight is double curtainCut
-            ? CollectCurtainProfiles(document, curtainView, curtainCut, planRange?.Bottom, walls.Select(wall => wall.Id),
+            ? CollectCurtainProfiles(document, curtainView, curtainCut, planRange?.Bottom, walls,
                 out resolvedCurtainWalls) : null;
         return new PlanContent(walls, columns, grids, gaps, windowGaps, doorGaps, floorLoops, openingLoops, rooms,
             furniture, tags, minX, minY, maxX, maxY, roomPatterns, stairLines, railLines, furnitureLines, colors, furnitureFill)

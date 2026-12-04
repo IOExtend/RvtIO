@@ -12,11 +12,13 @@ public static partial class PlanPrinter
     private static readonly double[] WallCutNormal = [0, 0, 1], WallCutRight = [1, 0, 0], WallCutUp = [0, 1, 0];
 
     private static List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)> CollectCurtainProfiles(
-        RvtDocument document, int viewId, double cutHeight, double? bottom, IEnumerable<int> wallIds,
+        RvtDocument document, int viewId, double cutHeight, double? bottom,
+        List<(int Id, double X1, double Y1, double X2, double Y2, double Width)> walls,
         out HashSet<int>? resolvedWalls)
     {
         var result = new List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>();
         var drawnPanels = new HashSet<int>();
+        var cutRingsByHost = new Dictionary<int, List<List<(double X, double Y)>>>();
         var hiddenElements = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
         double[] origin = [0, 0, cutHeight * FeetToMillimetres];
@@ -44,6 +46,10 @@ public static partial class PlanPrinter
                     horizontal, vertical, requireClosed: true))
                 {
                     result.Add((part.CategoryId.Value, true, ring));
+                    int hostId = part.SerializedHostId.Value;
+                    if (!cutRingsByHost.TryGetValue(hostId, out var rings))
+                        cutRingsByHost[hostId] = rings = [];
+                    rings.Add(ring);
                     if (part.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
                         drawnPanels.Add(part.Id);
                 }
@@ -59,12 +65,15 @@ public static partial class PlanPrinter
             }
         }
         resolvedWalls = null;
-        foreach (int id in wallIds)
-            if (document.GetElement(id) is { SerializedCurtainPanelOrder.Length: > 0 } host
-                && ElevationPrinter.ResolveCurtainPanels(document, host) is { Complete: true } curtain
+        foreach (var wall in walls)
+            if (document.GetElement(wall.Id) is { SerializedCurtainPanelOrder: { Length: > 0 } order } host
+                && ElevationPrinter.ResolveCurtainPanels(document, host) is { } curtain
                 && curtain.Panels.Any(panel => drawnPanels.Contains(panel.Id))
-                && curtain.Panels.All(HasPlanRepresentation))
-                (resolvedWalls ??= []).Add(id);
+                && curtain.Panels.All(HasPlanRepresentation)
+                && (curtain.Complete || order.All(id => curtain.Panels.Any(panel => panel.Id == id)
+                        || IsCurtainPanelWithoutBounds(document, wall.Id, id))
+                    && cutRingsByHost.TryGetValue(wall.Id, out var rings) && CoversCurtainWallCut(wall, rings)))
+                (resolvedWalls ??= []).Add(wall.Id);
 
         return result;
 
@@ -74,6 +83,40 @@ public static partial class PlanPrinter
             || panel.BoundingBox is { Length: 6 } bounds && (bounds[2] >= cutHeight || bounds[5] <= cutHeight)
             || panel is { CategoryId: (int)BuiltInCategory.OST_Doors, OwnDoorPlanSymbols: { } door }
                 && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox) != null;
+    }
+
+    // Revit retains a panel instance in a cell too narrow for glass between the cut mullions.
+    // Only use the remaining sections where they cover the host's full length.
+    private static bool IsCurtainPanelWithoutBounds(RvtDocument document, int hostId, int id) =>
+        document.GetElement(id) is
+        {
+            CategoryId: (int)BuiltInCategory.OST_CurtainWallPanels, SerializedHostId: int owner,
+            IsDiscovered: false, NativeIsSymbol: not true, SerializedUnplacedOwnerId: not > 0,
+            BoundingBox: null, Geometry: { Faces.Count: 0, StoredNodeSummary: (0, 0) }
+        } && owner == hostId;
+
+    private static bool CoversCurtainWallCut(
+        (int Id, double X1, double Y1, double X2, double Y2, double Width) wall,
+        List<List<(double X, double Y)>> rings)
+    {
+        const double endpointResolution = 0.1;
+        double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
+        double length = Math.Sqrt(dx * dx + dy * dy);
+        if (!(length > 0) || !double.IsFinite(length)) return false;
+        double ux = dx / length, uy = dy / length;
+        double Along((double X, double Y) p) => (p.X - wall.X1) * ux + (p.Y - wall.Y1) * uy;
+        bool WithinWall((double X, double Y) p) =>
+            Math.Abs((p.X - wall.X1) * uy - (p.Y - wall.Y1) * ux) <= wall.Width / 2 + endpointResolution;
+
+        double coveredThrough = 0;
+        foreach (var (from, to) in rings.Where(ring => ring.All(WithinWall))
+            .Select(ring => (From: ring.Min(Along), To: ring.Max(Along))).OrderBy(span => span.From))
+        {
+            if (from > coveredThrough + endpointResolution) return false;
+            coveredThrough = Math.Max(coveredThrough, to);
+            if (coveredThrough >= length - endpointResolution) return true;
+        }
+        return false;
     }
 
     internal static Dictionary<int, List<(double X, double Y)>> CollectProjectedWallTops(

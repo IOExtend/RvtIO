@@ -490,6 +490,54 @@ public class PlanPrinterTests
         Assert.Equal(closed, page.Content.Contains("0.5102 w", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(8, true, true)]
+    [InlineData(8.25, true, false)]
+    [InlineData(8, false, false)]
+    public void CollectLevel_UsesCurtainCutsWhenMullionsCompleteTheHostCut(
+        double mullionStart, bool unbounded, bool resolved)
+    {
+        const int level = 10, view = 30, hostId = 20, paneId = 40, typeId = 41, unboundedId = 42;
+        const int panels = (int)BuiltInCategory.OST_CurtainWallPanels;
+        const int mullions = (int)BuiltInCategory.OST_CurtainWallMullions;
+        var host = Wall(hostId, level, 0, 0.5, 10, 0.5, 1);
+        host.TypeId = typeId;
+        host.SerializedCurtainPanelOrder = [paneId, unboundedId];
+        var type = new Element
+        {
+            Id = typeId, NativeRootClassName = "NewCurtainWallType", NativeRootClassChain = ["NewCurtainWallType"],
+        };
+        var pane = Part(paneId, panels, 0, 8);
+        var mullion = Part(43, mullions, mullionStart, 10);
+        var empty = new Element
+        {
+            Id = unboundedId, CategoryId = panels, SerializedHostId = hostId,
+            Geometry = new GeometryData { StoredNodeSummary = (0, 0), UnresolvedSymbol = true },
+            BoundingBox = unbounded ? null : [8, 0.4, 0, 10, 0.6, 8],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, pane, mullion, empty, type },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Equal(resolved, content.ResolvedCurtainWalls?.Contains(hostId) == true);
+        Assert.Equal(2, content.CurtainProfiles!.Count);
+
+        static Element Part(int id, int category, double start, double end)
+        {
+            var geometry = ExtrudePlanRing([(start, 0.4), (end, 0.4), (end, 0.6), (start, 0.6)]);
+            geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+            return new Element
+            {
+                Id = id, CategoryId = category, SerializedHostId = hostId, Geometry = geometry,
+                BoundingBox = [start, 0.4, 0, end, 0.6, 8],
+            };
+        }
+    }
+
     [Fact]
     public void CollectLevel_DrawsVisibleCurtainProfilesAtTheSavedPlanRange()
     {

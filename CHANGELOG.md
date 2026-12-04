@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Omit the fallback plan wall outline when closed curtain components cover the full cut.
 - Clip projected electrical equipment edges behind curtain panes in opaque fine sections.
 - Preserve projected roof edges visible through saved roof openings.
 - Preserve the glazing outlines of cut skylights and hide the frame edges behind the cut pane in opaque overview sections.

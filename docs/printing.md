@@ -84,6 +84,9 @@ view, using their stored centre and radius, view visibility and the Lines projec
 Plans cut supported closed curtain panels and mullions at the saved cut height and use their category cut pens.
 Horizontal mullions below the cut and within the saved plan range project their top face with the projection pen.
 Curtain outlines respect the viewport crop, category visibility, and hidden components and hosts.
+Some narrow curtain cells contain mullions and a saved panel record without drawable geometry. When the
+closed cuts of the panels and mullions cover the host from end to end, the plan prints those profiles
+without adding the fallback wall outline.
 Plans use closed column sections at the saved cut height, with the column category's cut pen and the
 material's supported drafting hatch. A matching vertical cylinder in the placed symbol supplies a
 circular outline. The bounding footprint provides the fallback when the cut is unavailable.
