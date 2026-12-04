@@ -84,6 +84,7 @@ public static partial class PlanPrinter
         IReadOnlyDictionary<string, uint>? RoomColors = null,
         List<List<(double X, double Y)>>? FurnitureFillRings = null)
     {
+        internal Dictionary<int, List<(double X, double Y)>>? RoomColorOutlines { get; init; }
         internal List<(DoorPlanSymbol Symbol, double[] Transform)>? DoorSymbols { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
         internal List<StairRailStroke>? StairRailStrokes { get; init; }
@@ -243,6 +244,7 @@ public static partial class PlanPrinter
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
             Foundations = foundations,
+            RoomColorOutlines = content.RoomColorOutlines?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
             LegacyStairLines = legacyStairLines,
@@ -1249,6 +1251,9 @@ public static partial class PlanPrinter
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = legacyStairLabels,
             LegacyStairCovers = legacyStairCovers,
+            RoomColorOutlines = colors is { Count: > 0 } && cutHeight is double roomCut
+                ? ExtendRoomColorsAtDoors(document, rooms, colors, wallById, roomCut, leftOut)
+                : null,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
             RailFillRings = railFillRings,
@@ -1540,10 +1545,16 @@ public static partial class PlanPrinter
                 DrawClippedOutline(canvas, outline, ToX, ToY, width, (PdfColor?)null, clipRect);
         }
 
-        foreach (var room in content.Rooms)
+        for (int i = 0; i < content.Rooms.Count; i++)
+        {
+            var room = content.Rooms[i];
             if (content.RoomColors?.ContainsKey(room.Name) ?? drawFallbackRoomGraphics)
-                canvas.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
+            {
+                var outline = content.RoomColorOutlines?.GetValueOrDefault(i) ?? room.Polygon;
+                canvas.DrawPolyline(outline.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
                     RoomFill(room.Name, content.RoomColors));
+            }
+        }
 
         // A room's floor material may name a surface pattern (the sunken living room's carpet names "Sand"):
         // the reference prints that hatch inside the room's colour fill, and both the material and the pattern

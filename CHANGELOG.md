@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Extend saved room color fills to the center of supported door openings in plans.
 - Print saved drafting cut patterns on single-layer walls in Medium and Fine architectural plans.
 - Project cast shadows from visible opaque railing geometry in site plans.
 - Print saved family outlines, preview labels and supported solid fills in placed sheet legends.

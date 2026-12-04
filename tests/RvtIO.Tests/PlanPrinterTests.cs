@@ -857,6 +857,77 @@ public class PlanPrinterTests
         Assert.Equal(5 * 304.8 * 4 * 304.8, Math.Abs(Area(footprint.Polygon)), 3);
     }
 
+    [Theory]
+    [InlineData("door", 2)]
+    [InlineData("door-hidden", 2)]
+    [InlineData("room-hidden", 1)]
+    [InlineData("wall-section", 2)]
+    [InlineData("ambiguous-section", 0)]
+    [InlineData("above-cut", 0)]
+    [InlineData("window", 0)]
+    [InlineData("no-scheme", 0)]
+    public void CollectLevel_ExtendsOnlyTheSavedRoomColorToTheDoorCentre(string situation, int expected)
+    {
+        const int level = 1, view = 30, host = 100, door = 200, north = 300, south = 301;
+        var wall = Wall(host, level, 0, 0, 10, 0, widthFeet: 1);
+        wall.TypeId = 50;
+        double low = situation == "above-cut" ? 6 : 0;
+        var opening = new Element
+        {
+            Id = door,
+            CategoryId = (int)(situation == "window" ? BuiltInCategory.OST_Windows : BuiltInCategory.OST_Doors),
+            SerializedHostId = host,
+            OwnSingleFamilyCutout = (201, host, [1, 0, 0, 0, 1, 0, 0, 0, 1, 2, -0.5, low],
+                new FamilyCutLoopData([[0, 0, 0], [2, 0, 0], [2, 0, 7], [0, 0, 7]], [0, 1, 0], 0)),
+            BoundingBox = [2, -0.6, low, 4.2, 0.6, low + 7],
+        };
+        if (situation is "wall-section" or "ambiguous-section")
+        {
+            opening.OwnSingleFamilyCutout = null;
+            wall.OwnWallCutoutInstanceIds = [opening.Id];
+            wall.Geometry = ExtrudePlanRing([(0, -0.5), (2, -0.5), (2, 0.5), (0, 0.5)]);
+            wall.Geometry.Faces.AddRange(ExtrudePlanRing([(4, -0.5), (10, -0.5), (10, 0.5), (4, 0.5)]).Faces);
+            if (situation == "ambiguous-section")
+                wall.Geometry.Faces.AddRange(ExtrudePlanRing([(2.9, -0.5), (3.1, -0.5), (3.1, 0.5), (2.9, 0.5)]).Faces);
+        }
+
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(level, "Level", 0), new Element { Id = view }, wall, opening,
+                Room(north, "North", [[0, 0.5, 0], [10, 0.5, 0], [10, 4, 0], [0, 4, 0]]),
+                Room(south, "South", [[0, -0.5, 0], [10, -0.5, 0], [10, -4, 0], [0, -4, 0]])],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 12, 0], [level, level, level]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>>
+                { [view] = situation == "door-hidden" ? [door] : situation == "room-hidden" ? [south] : [] },
+            ViewRoomColors = situation == "no-scheme" ? null : new Dictionary<int, IReadOnlyDictionary<string, uint>>
+                { [view] = new Dictionary<string, uint> { ["North"] = 0xff0000, ["South"] = 0xff } },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
+        Assert.Equal(expected, content.RoomColorOutlines?.Count ?? 0);
+        Assert.All(content.Rooms, room => Assert.DoesNotContain(room.Polygon, point => point.Y == 0));
+        if (expected == 0) return;
+        var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
+        foreach (var (index, ring) in content.RoomColorOutlines!)
+        {
+            Assert.Equal([(2 * 304.8, 0), (4 * 304.8, 0)], ring.Where(p => p.Y == 0).ToArray());
+            Assert.Equal([(0, -2 * 304.8), (0, -4 * 304.8)],
+                rotated.RoomColorOutlines![index].Where(p => p.X == 0 && p.Y < 0).ToArray());
+        }
+
+        static Element Room(int id, string name, List<double[]> polygon)
+        {
+            var room = new Element
+            {
+                Id = id, Name = name, CategoryId = (int)BuiltInCategory.OST_Rooms,
+                SerializedSpaceBoundary = new GeometryData { Faces = [new GeoFace { Normal = [0, 0, 1], OuterVertices = polygon }] },
+            };
+            Add(room, BuiltInParameter.ROOM_LEVEL_ID, StorageType.ElementId, level);
+            return room;
+        }
+    }
+
+
     [Fact]
     public void CollectLevel_ReadsTheFurnitureOutlines()
     {

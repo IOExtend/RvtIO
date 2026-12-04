@@ -1486,7 +1486,10 @@ Limits:
 | Room legend | the stored room legend instance anchors the first swatch, and its type sets the swatch dimensions. The printer sets text spacing relative to that size and follows view visibility. An incomplete element table can use fallback swatches below the plan |
 
 An explicitly unassigned room color scheme leaves the rooms unfilled. For supported solid room-name schemes,
-the plan fills rooms that have a matching entry. Floor surface patterns and room tags remain available.
+the plan fills rooms that have a matching entry. At a supported door in a straight wall, the color extends
+from the room's finish face to the center of the opening at the saved cut plane. This uses the door's
+cached cut loop or the unambiguous gap in the section of its saved host. Hiding a door leaves the color
+in the opening. The extension is applied to the color outline at print time.
 
 Medium and Fine architectural plans print drafting cut patterns for single-layer walls using the
 material's saved pattern and color, clipped to the wall's section at the plan cut plane. This includes
