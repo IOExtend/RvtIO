@@ -998,6 +998,11 @@ Where the saved frame faces contain glazing openings, the jamb ends at the neare
 An opaque frame also covers the recessed sash edges of its own window outside those openings.
 In overview elevations with surface patterns, curtain glazing clips projected stairs, railings, lighting
 fixtures and furniture where they pass behind the pane. Analytic round railing strokes use the same visibility test.
+In hidden-line overview sections, the curtain panel and mullion can each ink their common projected
+boundary. Preserve the panel edge along the mullion boundary when both components have the same saved
+curtain host. The host's coarse surface leaves its child outlines visible. Interior spans still go
+behind the mullion. On Technical School A2, hiding either category
+in Revit leaves one 0.1 mm stroke, and hiding both leaves neither.
 Elevations and building sections at 1:100 or coarser with a saved view plane draw placed planting and
 entourage from their projected mesh facets.
 In opaque building sections at these scales, nearer planar furniture faces clip the covered spans of

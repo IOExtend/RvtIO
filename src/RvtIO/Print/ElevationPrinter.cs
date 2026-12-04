@@ -592,6 +592,9 @@ public static partial class ElevationPrinter
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
+        // Hidden-line overview sections can ink the common boundary of a curtain panel and its mullion twice.
+        bool keepCurtainCategories = overviewSection && planeView != null
+            && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
@@ -2073,6 +2076,7 @@ public static partial class ElevationPrinter
         // Coincident nosing edges can lie at different depths. Keep the front candidate through occlusion.
         bool keepStairDepths = paintDetailCuts || overviewSection;
         var deduped = DedupeEdges(edgeFaces, D, cut ? planeOrigin : null, keepComponentDepths: drawTerrainCut,
+            keepCurtainCategories: keepCurtainCategories,
             fineSection: fineSection, keepStairDepths: keepStairDepths, railSeams: railSeams,
             keepDoorDepths: keepDoorDepths, keepDetailProfileDepths: paintDetailCuts,
             sharedWindowHost: !cut && keepWindowJambs ? SharesWindowHost : null);
@@ -2216,7 +2220,8 @@ public static partial class ElevationPrinter
             stairAssembly: overviewSection ? StairAssembly : null, furnitureCovers: furnitureCovers,
             mechanicalThroughContext: shadedElectricalView, opaqueOverviewSection: overviewSection && opaqueSection,
             opaqueFineSection: opaqueFineSection,
-            patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts);
+            patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts,
+            curtainHost: keepCurtainCategories ? id => document.GetElement(id)?.SerializedCurtainHostId : null);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -2231,7 +2236,8 @@ public static partial class ElevationPrinter
         if (drawTerrainCut)
         {
             var visibleComponentEdges = occluded.Where(edge => HasCoincidentComponents(edge.CategoryId, !cut))
-                .GroupBy(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))
+                .GroupBy(edge => (ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2),
+                    keepCurtainCategories && IsCurtainComponent(edge.CategoryId) ? edge.CategoryId : 0))
                 .Select(group => group.MinBy(edge => edge.MidDepth)!).ToList();
             occluded.RemoveAll(edge => HasCoincidentComponents(edge.CategoryId, !cut));
             foreach (var group in visibleComponentEdges.GroupBy(edge => edge.NearDepth))
@@ -2269,7 +2275,7 @@ public static partial class ElevationPrinter
             foreach (var core in joinedCores)
                 occluded = ResolveRoofWallCutJoins(occluded, [core.RoofRing], [core.WallRing],
                     viewPlaneDepth, (pnx, pny, pnz, poff), [core.Seam]);
-        List<CollectedEdge> edges = MergeOverlaps(occluded, CutWidth);
+        List<CollectedEdge> edges = MergeOverlaps(occluded, CutWidth, keepCurtainCategories);
         // Every visible edge inks, horizontals included: the reference prints the wall top, the slab and roof
         // outlines and the ground line. (An earlier rule dropped model horizontals because the reference's vector
         // layer lacks them вЂ” but on A101/A103/A104/A105 the reference carries the drawing as a raster image and only
@@ -2331,7 +2337,7 @@ public static partial class ElevationPrinter
         double strokeWidth = lineScale * projectedPen;
         if (window == null && !isDetail)
             edges = ConsolidateCoincident(edges, keepFineSectionProfiles: fineSection, strokeWidth: strokeWidth,
-                cutWidth: CutWidth, isometricStandIn: isometricStandIn);
+                cutWidth: CutWidth, isometricStandIn: isometricStandIn, keepCurtainCategories: keepCurtainCategories);
         if (roundElevationEdges is { Count: > 0 })
         {
             // Both sides of a round shaft are distinct even when they are closer than the merge tolerance.
@@ -3204,9 +3210,10 @@ public static partial class ElevationPrinter
         double[] viewDir, double[]? cutOrigin = null, bool keepComponentDepths = false,
         IReadOnlySet<int>? roofInsertFaces = null, bool fineSection = false, bool keepStairDepths = false,
         HashSet<(long Ax, long Ay, long Bx, long By)>? railSeams = null, bool keepDoorDepths = false,
-        bool keepDetailProfileDepths = false, Func<int, int, bool>? sharedWindowHost = null)
+        bool keepDetailProfileDepths = false, Func<int, int, bool>? sharedWindowHost = null,
+        bool keepCurtainCategories = false)
     {
-        var byEdge = new Dictionary<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End),
+        var byEdge = new Dictionary<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End, int Category),
             List<(int Face, int Vertex)>>();
         for (int f = 0; f < edgeFaces.Count; f++)
         {
@@ -3214,14 +3221,14 @@ public static partial class ElevationPrinter
             for (int i = 0; i < face.Points.Count; i++)
             {
                 if (face.IncomingEdges?[(i + 1) % face.Points.Count] == false) continue;
-                var key = EdgeKey(face.Points, face.Ring, PreserveDepth(face, i), i);
+                var key = EdgeKey(face.Points, face.Ring, PreserveDepth(face, i), i, face.CategoryId);
                 if (key.Edge.Ax == key.Edge.Bx && key.Edge.Ay == key.Edge.By) continue;
                 if (!byEdge.TryGetValue(key, out var members)) byEdge[key] = members = [];
                 members.Add((f, i));
             }
         }
         var edges = new List<CollectedEdge>();
-        var standing = new Dictionary<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End),
+        var standing = new Dictionary<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End, int Category),
             (int Face, int Vertex)>();
         for (int f = 0; f < edgeFaces.Count; f++)
         {
@@ -3236,7 +3243,7 @@ public static partial class ElevationPrinter
                 if (incomingEdges?[next] == false) continue;
                 var a = points[i];
                 var b = points[next];
-                var key = EdgeKey(points, ring, PreserveDepth(face, i), i);
+                var key = EdgeKey(points, ring, PreserveDepth(face, i), i, face.CategoryId);
                 if (key.Edge.Ax == key.Edge.Bx && key.Edge.Ay == key.Edge.By) continue;
                 var members = byEdge[key];
                 if (!standing.TryGetValue(key, out var copy)) standing[key] = copy = NearestCopy(members);
@@ -3403,20 +3410,21 @@ public static partial class ElevationPrinter
                 return sides.Contains(-1) && sides.Contains(1);
             });
 
-        ((long Ax, long Ay, long Bx, long By) Edge, long Start, long End) EdgeKey(
-            List<(double X, double Y)> points, List<double[]> ring, bool preserveDepth, int index)
+        ((long Ax, long Ay, long Bx, long By) Edge, long Start, long End, int Category) EdgeKey(
+            List<(double X, double Y)> points, List<double[]> ring, bool preserveDepth, int index, int categoryId = 0)
         {
             int next = (index + 1) % points.Count;
             var a = points[index];
             var b = points[next];
             var edge = ProjectedEdgeKey(a.X, a.Y, b.X, b.Y);
-            if (!preserveDepth || ring.Count != points.Count) return (edge, 0, 0);
+            int category = keepCurtainCategories && IsCurtainComponent(categoryId) ? categoryId : 0;
+            if (!preserveDepth || ring.Count != points.Count) return (edge, 0, 0, category);
 
             // A far component can share a projection with a nearer one that covers it.
             long da = (long)Math.Round(Project(ring[index], viewDir, 1) * 10);
             long db = (long)Math.Round(Project(ring[next], viewDir, 1) * 10);
             return edge.Ax == (long)Math.Round(a.X * 10) && edge.Ay == (long)Math.Round(a.Y * 10)
-                ? (edge, da, db) : (edge, db, da);
+                ? (edge, da, db, category) : (edge, db, da, category);
         }
     }
 
@@ -3431,9 +3439,12 @@ public static partial class ElevationPrinter
     private static bool ClipsAtBaluster(CollectedEdge edge, int maskCategory) =>
         maskCategory != (int)BuiltInCategory.OST_StairsRailingBaluster || IsRailingCategory(edge.CategoryId);
 
+    private static bool IsCurtainComponent(int categoryId) => categoryId is
+        (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions;
+
     private static bool HasCoincidentComponents(int categoryId, bool elevation) =>
         IsRailingCategory(categoryId)
-        || categoryId is (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions
+        || IsCurtainComponent(categoryId)
         || elevation && categoryId is (int)BuiltInCategory.OST_Walls
             or (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
 
@@ -3470,7 +3481,7 @@ public static partial class ElevationPrinter
         bool mechanicalThroughContext = false, bool opaqueOverviewSection = false,
         bool opaqueFineSection = false,
         bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null,
-        IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null)
+        IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null, Func<int, int?>? curtainHost = null)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -3698,6 +3709,15 @@ public static partial class ElevationPrinter
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
+                if (curtainHost != null && !edge.IsCut && IsCurtainComponent(edge.CategoryId)
+                    && curtainHost(source.ElementId) is > 0 and int host)
+                {
+                    // The decoded curtain children supply detail over their own coarse parent surface.
+                    if (elementId == host && categoryId == (int)BuiltInCategory.OST_Walls) return false;
+                    if (edge.CategoryId != categoryId && IsCurtainComponent(categoryId)
+                        && DistToPolygon(x, y, faces[f].Points) <= 0.01 && host == curtainHost(elementId))
+                        return false;
+                }
                 // Preserve a roof stroke that traces the boundary of a nearer slope whose
                 // faces contribute no outline. Interior spans still go behind the slope.
                 if (opaqueOverviewSection && clipsToStretches && !edge.IsCut
@@ -3898,9 +3918,9 @@ public static partial class ElevationPrinter
     /// coincident faces ink the same stretch several times, while the reference draws it once. Only true
     /// overlaps merge (touching ends stay separate); the plane key keeps different depths apart.</summary>
     internal static List<CollectedEdge> MergeOverlaps(List<CollectedEdge> edges,
-        Func<CollectedEdge, double>? cutWidth = null)
+        Func<CollectedEdge, double>? cutWidth = null, bool keepCurtainCategories = false)
     {
-        var groups = new Dictionary<(long Ang, long Off, long Nx, long Ny, long Nz, long Pln), List<CollectedEdge>>();
+        var groups = new Dictionary<(long Ang, long Off, long Nx, long Ny, long Nz, long Pln, int Category), List<CollectedEdge>>();
         foreach (var edge in edges)
         {
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1;
@@ -3913,7 +3933,8 @@ public static partial class ElevationPrinter
             double ang = Math.Atan2(dy, dx);
             double off = edge.X1 * -dy / len + edge.Y1 * dx / len;
             var key = ((long)Math.Round(ang * 360.0), (long)Math.Round(off * 10),
-                edge.Nx, edge.Ny, edge.Nz, edge.Off);
+                edge.Nx, edge.Ny, edge.Nz, edge.Off,
+                keepCurtainCategories && IsCurtainComponent(edge.CategoryId) ? edge.CategoryId : 0);
             if (!groups.TryGetValue(key, out var list)) groups[key] = list = new List<CollectedEdge>();
             list.Add(edge);
         }
@@ -3994,7 +4015,7 @@ public static partial class ElevationPrinter
     /// for both when their depths differ.</summary>
     internal static List<CollectedEdge> ConsolidateCoincident(List<CollectedEdge> edges,
         bool keepFineSectionProfiles = false, double strokeWidth = 0, Func<CollectedEdge, double>? cutWidth = null,
-        bool isometricStandIn = false)
+        bool isometricStandIn = false, bool keepCurtainCategories = false)
     {
         const double ToleranceMillimetres = 50.0, DuplicateMillimetres = 1.0;
         var survivors = new List<CollectedEdge>(edges.Count);
@@ -4011,6 +4032,8 @@ public static partial class ElevationPrinter
             for (int k = 0; k < survivors.Count; k++)
             {
                 var kept = survivors[k];
+                if (keepCurtainCategories && edge.CategoryId != kept.CategoryId && !edge.IsCut && !kept.IsCut
+                    && IsCurtainComponent(edge.CategoryId) && IsCurtainComponent(kept.CategoryId)) continue;
                 double kdx = kept.X2 - kept.X1, kdy = kept.Y2 - kept.Y1;
                 double klen = Math.Sqrt(kdx * kdx + kdy * kdy);
                 if (!(klen > 1e-9)) continue;

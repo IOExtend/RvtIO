@@ -26,6 +26,7 @@ API between minor releases.
 - Remove light antialiasing seams between cylindrical furniture facets that can be painted together.
 - Match the projection tone of aligned slab sides behind the section plane in fine detail callouts.
 - Reduce excessive shading on projected railing faces in saved detail views.
+- Keep the coincident outlines of curtain panels and their mullions in hidden-line overview sections.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.

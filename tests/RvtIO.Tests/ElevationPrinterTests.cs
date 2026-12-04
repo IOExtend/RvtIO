@@ -431,6 +431,41 @@ public class ElevationPrinterTests
         };
     }
 
+    [Theory]
+    [InlineData(true, true, true, false, true)]
+    [InlineData(true, true, true, true, true)]
+    [InlineData(false, true, true, false, false)]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(true, true, false, false, false)]
+    public void Collect_KeepsPanelOutlineAtItsOwnMullionBoundary(
+        bool hiddenLine, bool sameHost, bool atBoundary, bool includeHostSurface, bool panelVisible)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var panel = QuadWall(901, [[-3, 0, 0], [-3, 3, 0], [-3, 3, 2], [-3, 0, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_CurtainWallPanels);
+        panel.SerializedCurtainHostId = 905;
+        double bottom = atBoundary ? 0 : -1;
+        var mullion = QuadWall(902, [[-2, 0, bottom], [-2, 3, bottom], [-2, 3, 2], [-2, 0, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_CurtainWallMullions);
+        mullion.SerializedCurtainHostId = sameHost ? 905 : 906;
+        Assert.Single(panel.Geometry!.Faces).PlaneSurface = true;
+        Assert.Single(mullion.Geometry!.Faces).PlaneSurface = true;
+        var host = QuadWall(905, [[-1, -1, -1], [-1, 4, -1], [-1, 4, 3], [-1, -1, 3]], [1, 0, 0]);
+        Assert.Single(host.Geometry!.Faces).PlaneSurface = true;
+        var document = includeHostSurface ? Document(view, panel, mullion, host) : Document(view, panel, mullion);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "section",
+            planeView: view));
+
+        var bottomEdges = content.Edges.Where(edge => Math.Abs(edge.Y1) < 1e-6 && Math.Abs(edge.Y2) < 1e-6);
+        Assert.Equal(panelVisible, bottomEdges.Any(edge => edge.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels));
+        if (atBoundary)
+            Assert.Single(bottomEdges, edge => edge.CategoryId == (int)BuiltInCategory.OST_CurtainWallMullions);
+    }
+
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
