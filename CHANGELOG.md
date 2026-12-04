@@ -21,6 +21,7 @@ API between minor releases.
 - Clip projected wall fills and surface hatches behind nearer terrain in opaque overview sections.
 - Apply the ambient contribution of placed terrain to patterned walls in opaque overview sections.
 - Shade crossed planting panels near projected terrain in 1:100 building sections.
+- Keep the neutral projection tone on aligned curtain mullion ends in saved Fine callouts.
 - Use projected opaque walls to shade adjacent patterned walls in overview sections.
 - Extend solar study shadows on the saved ground plane to the view crop.
 - Hide wall fills and shadows behind the actual roof slope in lit overview elevations.

@@ -10836,6 +10836,10 @@ public class ElevationPrinterTests
     [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, false, true)]
     [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, true, true, true)]
     [InlineData(BuiltInCategory.OST_StairsRailingBaluster, false, false, true, true)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, false, true, false)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, false, false, true)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, true, true, true)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, false, false, true, true)]
     public void Collect_ShadesProjectedDetailSidesWithVisibleBlockers(
         BuiltInCategory category, bool detailView, bool crossesCut, bool edgeOn, bool shaded)
     {

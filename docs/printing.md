@@ -863,9 +863,12 @@ projection tone. These faces still contribute to ambient shading on nearby surfa
 In callouts saved as detail views, an upright slab side wholly behind the section plane receives ambient
 shading from blocker faces with nonzero area in the view projection. Native controls on Typical Floor Wall Connection
 show a neutral exterior deck side when nearby walls are hidden. Its tone is independent of the graphics material colour.
-The same projection rule applies to aligned opaque railing and baluster faces behind the cut. In the
-architectural sample, the end of the cast-iron balcony railing is nearly neutral in the native detail
-even when its material graphics colour is darkened.
+The same projection rule applies to aligned opaque railing, baluster and curtain mullion faces
+when the entire element lies behind the cut. In the architectural sample, the end of the cast-iron
+balcony railing is nearly neutral in the native detail even when its material graphics colour is
+darkened. The projected mullions in Typical Floor Wall Connection likewise retain their light
+tone when their metal graphics material is changed. Nearby faces with area in the view projection
+still contribute to their ambient shading.
 In fine section callouts with ambient shadows, a view-aligned wall face uses its saved graphics colour
 when its opaque material matches an explicit finish layer of the wall type and render appearance is disabled.
 Core materials and category defaults use the usual wall base.
@@ -924,7 +927,10 @@ saved ambient shadows composite supported view-aligned glazed panels and transpa
 their projected backing. The surface facing the view applies the material transmission once, with its
 model pattern and edges printed above it. On opaque walls in cropped details, the direct component
 decreases with the angle of incidence. The ambient tone visible through nearer glazing follows the pane
-boundary and its inner loops.
+boundary and its inner loops. In the Revit 2022 Typical Floor Wall Connection control, a blank
+region behind the lower curtain panel is 244 gray with the panel present and 253 with it hidden.
+Changing the glass graphics colour to black or white, or its transparency from 90 to 70, 80 or 100,
+does not change that region in the native export. The current material tint approximation yields 240.
 In opaque cropped details, planar walls, slabs and stairs occlude projected edges at
 the depth of the overlap. Saved hidden categories contribute neither projected geometry nor cut outlines.
 Coincident stair edges keep their individual depths until visibility is resolved.

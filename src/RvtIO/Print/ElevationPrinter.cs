@@ -1023,7 +1023,7 @@ public static partial class ElevationPrinter
                     SerializedMaterialUsesRenderAppearance: false, SerializedMaterialTransparency: 0 };
             bool projectedDetailBody = savedDetailCallout && physicalOccluder
                 && categoryId is ((int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StairsRailing
-                    or (int)BuiltInCategory.OST_StairsRailingBaluster)
+                    or (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions)
                 && geometry.Faces.All(face => face.OuterVertices is { Count: >= 3 } ring
                     && ring.All(point => Project(point, D) > viewPlaneDepth));
             var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
