@@ -938,6 +938,21 @@ date, location, project orientation and ambient and sunlight intensities. The di
 each panel. Projected depth determines which parts of the panels receive the tone where they overlap. The
 planting outlines print above the fills. Nearer terrain clips the visible fills, shade and outlines,
 including the boundaries of planting faces viewed edge-on.
+
+Native Revit 2022 exports of the architectural sample show that crossed RPC foliage also responds
+to projected scale and nearby geometry. At 1:100 the median tone of the isolated Longitudinal Section
+crown sample is 242 on an 8-bit gray scale. It is 216 at 1:50 and 251 at 1:200 after aligning the
+outlines. At 1:100, raising PDF export quality from 300 to 600 dpi changes those pixels by 0.09 gray
+levels on average. Changing the saved solar time leaves the foliage tones unchanged. Raising the tree
+8 ft at 1:100 lightens the crown by a median of seven gray levels when terrain is visible. With terrain
+hidden, the aligned crown differs by 0.08 gray levels on average.
+A projected terrain coverage probe calibrated on Longitudinal Section predicts the terrain's tone
+shift in Building Section with a mean absolute error of three gray levels on the sampled interior
+pixels. A distance-weighted world-space ray probe calibrated on the same section gives an error of
+22 at the saved height. The coverage result measures an isolated tree with terrain. A complete scene
+also includes neighboring plants and model geometry, and the printer still uses the diffuse panel
+approximation above.
+
 Discovered light-source construction faces are omitted from elevations and sections.
 Regular Fine Hidden Line sections shade planar lighting fixture faces over a neutral base.
 View-aligned faces sample nearby geometry and light through the section opening. In the native
