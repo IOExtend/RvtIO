@@ -25,6 +25,18 @@ public class RvtDocument
     /// <summary>Full local file path when opened via <see cref="Open"/>; null when opened via <see cref="OpenStream"/> or created via <see cref="FromInfo"/>.</summary>
     public string? SourcePath => _sourcePath;
 
+    /// <summary>For a family document, the element id of the family that owns the document; null for a project and for a
+    /// document whose owner cannot be read from its header. A family document has no loaded-family content to leave out, so
+    /// <see cref="RvtReaderOptions.ProjectElementsOnly"/> has no effect on it.</summary>
+    public int? FamilyOwnerId => _info.FamilyOwnerId;
+
+    /// <summary>The types of the family of a family document, as its records store them. Null for a project, for a family that
+    /// stores no types, and when the type table was not read exactly, which <see cref="FamilyTypesError"/> then says.</summary>
+    public RvtFamilyTypes? FamilyTypes => _info.Family?.Types;
+
+    /// <summary>Why the type table of a family document was not read; null when it was, or when the file holds none.</summary>
+    public string? FamilyTypesError => _info.Family?.TypesError;
+
     /// <summary>Project information (name, number, client, address, etc.).</summary>
     public ProjectInfo ProjectInformation => _projectInfo ??= FillProjectInformation(_info.ProjectInfo);
 

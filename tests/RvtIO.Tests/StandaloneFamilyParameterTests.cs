@@ -21,14 +21,14 @@ public sealed class StandaloneFamilyParameterTests : IDisposable
     private const int TypeComments = (int)BuiltInParameter.ALL_MODEL_TYPE_COMMENTS;
     private const int FormulaResultId = 75;
     private const int NestedFamilyId = 80, NestedTypeA = 81, NestedTypeB = 82;
-    private sealed record FamilyShape(BuiltInCategory Category, int? DimensionDriver = null, bool HasUnnamedType = false,
+    internal sealed record FamilyShape(BuiltInCategory Category, int? DimensionDriver = null, bool HasUnnamedType = false,
         string? UnnamedComment = null, bool Formula = false, bool CurrencyInstance = false);
     private const int UnitsId = 90, CostId = (int)BuiltInParameter.ALL_MODEL_COST, ElevationId = (int)BuiltInParameter.FAMILY_FREEINST_DEFAULT_ELEVATION;
     private const double MillimetreToFeet = 0.001 / 0.3048;
 
     /// <summary>A numeric built-in value row stored in both types and the active copy, with the units element and the PartAtom entry
     /// that go with it; the fixture holds exactly one display option, the one of this value.</summary>
-    private sealed record BuiltInNumber(int Id, string Element, string? DisplayName, string Type, string? Unit, double A, double B,
+    internal sealed record BuiltInNumber(int Id, string Element, string? DisplayName, string Type, string? Unit, double A, double B,
         string Spec, string UnitId, double Accuracy, Func<double, string> Text, bool Custom = false, UnitType Quantity = UnitType.UT_Length,
         bool UnitsElement = true, int DecimalSymbol = 0)
     {
@@ -856,11 +856,12 @@ public sealed class StandaloneFamilyParameterTests : IDisposable
         Assert.False(File.Exists(Output));
     }
 
-    private string CreateSource(bool readOnly = false, bool reporting = false, bool association = false, bool staleMetadata = false,
+    internal string CreateSource(bool readOnly = false, bool reporting = false, bool association = false, bool staleMetadata = false,
         int release = 2022, bool shared = false, string? blankType = null, string caption = "Proof", bool visible = true,
         string? forgeId = null, (string A, string B)? comments = null, bool importedImage = false, bool imageHolderMismatch = false,
         FamilyShape? shape = null, (int A, int B, bool Instance)? nested = null, bool staleMetadataGuid = false,
-        (int A, int B)? customImage = null, bool plainName = false, BuiltInNumber? number = null, string elementName = "Proof")
+        (int A, int B)? customImage = null, bool plainName = false, BuiltInNumber? number = null, string elementName = "Proof",
+        int headerOwner = OwnerId, int headerGroup = -1, (int Current, string? Second)? typeTable = null)
     {
         var references = customImage is { } values ? (values.A, values.B, false) : nested;
         importedImage |= customImage.HasValue;
@@ -960,7 +961,7 @@ public sealed class StandaloneFamilyParameterTests : IDisposable
         using (var header = global.CreateStream("Latest"))
             header.Write(PagedStreamCodec.Encode(new byte[8], Pack(w =>
             {
-                w.Write((ushort)30); WriteId(w, OwnerId, wide); WriteId(w, -1, wide);
+                w.Write((ushort)30); WriteId(w, headerOwner, wide); WriteId(w, headerGroup, wide);
                 if (unitsElement)
                 {
                     Pointer(w, 52); Pointer(w, 53); // the schema storage (empty) and the units tracking object that names the units element
@@ -1007,7 +1008,7 @@ public sealed class StandaloneFamilyParameterTests : IDisposable
             var records = new List<(ulong, ushort, byte[])>
             {
                 ((ulong)Id(OwnerId, wide), FamilyClass, FamilyBody(b, a, b, reporting, wide, comments, shape: shape, nested: references,
-                    number: number is null ? null : (number.Id, number.A, number.B))),
+                    number: number is null ? null : (number.Id, number.A, number.B), typeTable: typeTable)),
                 ((ulong)Id(ParameterId, wide), shared ? (ushort)35 : (ushort)29, Pack(w =>
                 {
                     WriteId(w, ParameterId, wide);
@@ -1144,7 +1145,8 @@ public sealed class StandaloneFamilyParameterTests : IDisposable
 
     private static byte[] FamilyBody(string active, string a, string b, bool reporting = false, bool wide = false,
         (string A, string B)? comments = null, (int A, int B)? images = null, FamilyShape? shape = null,
-        (int A, int B, bool Instance)? nested = null, (int Id, double A, double B)? number = null) => Pack(w =>
+        (int A, int B, bool Instance)? nested = null, (int Id, double A, double B)? number = null,
+        (int Current, string? Second)? typeTable = null) => Pack(w =>
     {
         WriteId(w, OwnerId, wide); Pointer(w, 20); Pointer(w, 22); w.Write(false); w.Write(false);
         WriteId(w, (int)(shape?.Category ?? BuiltInCategory.OST_GenericModel), wide); w.Write(false); Text(w, "Host"); Pointer(w, 46);
@@ -1158,10 +1160,13 @@ public sealed class StandaloneFamilyParameterTests : IDisposable
         }
         else
         {
-            w.Write(1); w.Write(2);
+            w.Write(typeTable?.Current ?? 1); w.Write(typeTable is (-1, null) ? 0 : 2);
         }
-        Text(w, "A"); Store(w, a, reporting, wide, comments?.A, images?.A, formula, nested?.A, nested?.Instance ?? false, currencyInstance, number is { } nA ? (nA.Id, nA.A) : null);
-        Text(w, "B"); Store(w, b, reporting, wide, comments?.B, images?.B, formula, nested?.B, nested?.Instance ?? false, currencyInstance, number is { } nB ? (nB.Id, nB.B) : null);
+        if (typeTable is not (-1, null))
+        {
+            Text(w, "A"); Store(w, a, reporting, wide, comments?.A, images?.A, formula, nested?.A, nested?.Instance ?? false, currencyInstance, number is { } nA ? (nA.Id, nA.A) : null);
+            Text(w, typeTable?.Second ?? "B"); Store(w, b, reporting, wide, comments?.B, images?.B, formula, nested?.B, nested?.Instance ?? false, currencyInstance, number is { } nB ? (nB.Id, nB.B) : null);
+        }
         if (shape?.DimensionDriver is int driver)
         {
             w.Write(1); WriteId(w, -1, wide); w.Write(0);

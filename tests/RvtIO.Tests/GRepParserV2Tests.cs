@@ -519,6 +519,40 @@ public class GRepParserV2Tests
         Assert.Single(rings);
     }
 
+    // Half a sphere bounded by its two meridians: at the poles the boundary has no edge with a length, so no edge gives
+    // the angles between the meridians.
+    [Fact]
+    public void TessellateRevolution_of_a_face_closed_through_both_poles_follows_the_sphere()
+    {
+        var profile = new GRepParserV2.ArcRec { C = [0, 0, 0], X = [0, 0, -1], Y = [1, 0, 0], R = 1 };
+        var surface = new GRepParserV2.SurfaceRec
+        {
+            Kind = GRepParserV2.SurfKind.Rev, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1],
+        };
+        var meridians = new List<(double U1, double V1, double U2, double V2)>();
+        for (int i = 0; i < 9; i++)
+        {
+            double low = Math.PI * i / 9, high = Math.PI * (i + 1) / 9;
+            meridians.Add((0, low, 0, high));
+            meridians.Add((Math.PI, high, Math.PI, low));
+        }
+        var trim = GRepParserV2.CloseRevolutionPoleEdges(meridians, profile);
+
+        var polygons = GRepParserV2.TessellateRevolution(new GRepParserV2.RingGraph(), surface, profile, trim, trim,
+            hasAuthoredTrim: true).ToList();
+
+        var points = polygons.SelectMany(polygon => polygon).ToList();
+        // The middle of the half reaches at least sin 80 degrees: the profile steps do not sample the equator itself.
+        Assert.InRange(points.Max(p => p[1]), 0.98, 1.0 + 1e-9);
+        Assert.InRange(points.Min(p => p[1]), -1e-9, 1e-9);
+        foreach (var polygon in polygons)
+        {
+            // The chords of the 20-degree profile steps stay within 0.025 of the unit sphere; a flat face does not.
+            double[] centre = [polygon.Average(p => p[0]), polygon.Average(p => p[1]), polygon.Average(p => p[2])];
+            Assert.InRange(Math.Sqrt(centre.Sum(x => x * x)), 0.975, 1.0 + 1e-9);
+        }
+    }
+
     [Fact]
     public void TrimTriangulation_PreservesExactInnerLoop()
     {

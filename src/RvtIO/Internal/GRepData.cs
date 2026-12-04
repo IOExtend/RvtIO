@@ -260,6 +260,7 @@ internal record GRepFace
         public double? QuadratureArea;
         public double? FileNormalZ;
         public double[]? PlaneX, PlaneY;
+        public ExactSurface? Surface;
 
         internal RareFields Copy() => (RareFields)MemberwiseClone();
 
@@ -276,7 +277,8 @@ internal record GRepFace
                 && ReferenceEquals(one.AlternativeOuterVertices, other.AlternativeOuterVertices)
                 && ReferenceEquals(one.MeshPlaneEnvelopeCorners, other.MeshPlaneEnvelopeCorners) && ReferenceEquals(one.MeshArcs, other.MeshArcs)
                 && Nullable.Equals(one.QuadratureArea, other.QuadratureArea) && Nullable.Equals(one.FileNormalZ, other.FileNormalZ)
-                && ReferenceEquals(one.PlaneX, other.PlaneX) && ReferenceEquals(one.PlaneY, other.PlaneY);
+                && ReferenceEquals(one.PlaneX, other.PlaneX) && ReferenceEquals(one.PlaneY, other.PlaneY)
+                && ReferenceEquals(one.Surface, other.Surface);
         }
     }
 
@@ -369,6 +371,14 @@ internal record GRepFace
     {
         get => _rare?.PlaneY;
         init { if (value != null || _rare != null) Rare.PlaneY = value; }
+    }
+
+    /// <summary>The surface a patch of a curved face lies on, read only where the faces are to be shown round (a family file);
+    /// null for every other face, and for a surface that is not read.</summary>
+    public ExactSurface? Surface
+    {
+        get => _rare?.Surface;
+        set { if (value != null || _rare != null) Rare.Surface = value; }
     }
 
     public GRepFace() { }

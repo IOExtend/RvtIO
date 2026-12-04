@@ -1,0 +1,131 @@
+namespace RvtIO.Internal;
+
+/// <summary>
+/// A curved surface of the file as a surface of revolution: a profile in the half plane of the radius and the height, turned
+/// about the axis <c>Z</c>. The profile is a line (a cylinder, a cone, a revolved line) or a circle (a revolved arc).
+/// </summary>
+internal sealed class ExactSurface
+{
+    private readonly double[] _origin, _x, _y, _z;
+    // The profile: with a radius of 0 the line through (_radial, _height) along the unit (_along, _up), else the circle about that point.
+    private readonly double _radial, _height, _along, _up, _radius;
+
+    private ExactSurface(double[] origin, double[] x, double[] y, double[] z, double radial, double height, double along, double up,
+        double radius)
+        => (_origin, _x, _y, _z, _radial, _height, _along, _up, _radius) = (origin, x, y, z, radial, height, along, up, radius);
+
+    /// <summary>The cylinder of radius |<paramref name="radius"/>| about the axis, or null when the frame is not of unit axes.</summary>
+    internal static ExactSurface? Cylinder(double[] origin, double[] x, double[] y, double[] z, double radius)
+        => double.IsFinite(radius) && radius != 0 ? Of(origin, x, y, z, Math.Abs(radius), 0, 0, 1, 0) : null;
+
+    /// <summary>The cone of the half angle about the axis with its apex at the origin, or null.</summary>
+    internal static ExactSurface? Cone(double[] origin, double[] x, double[] y, double[] z, double halfAngle)
+        => double.IsFinite(halfAngle) ? Of(origin, x, y, z, 0, 0, Math.Sin(halfAngle), Math.Cos(halfAngle), 0) : null;
+
+    /// <summary>The line through (radius, height) along (<paramref name="along"/>, <paramref name="up"/>) turned about the axis, or null.</summary>
+    internal static ExactSurface? RevolvedLine(double[] origin, double[] x, double[] y, double[] z, double radial, double height,
+        double along, double up)
+    {
+        double length = Math.Sqrt(along * along + up * up);
+        return length > 0 && double.IsFinite(length) ? Of(origin, x, y, z, radial, height, along / length, up / length, 0) : null;
+    }
+
+    /// <summary>The circle of <paramref name="radius"/> about (radius, height) turned about the axis (a torus, a sphere), or null.</summary>
+    internal static ExactSurface? RevolvedCircle(double[] origin, double[] x, double[] y, double[] z, double radial, double height,
+        double radius)
+        => double.IsFinite(radius) && radius != 0 ? Of(origin, x, y, z, radial, height, 0, 0, Math.Abs(radius)) : null;
+
+    private static ExactSurface? Of(double[] origin, double[] x, double[] y, double[] z, double radial, double height, double along,
+        double up, double radius)
+    {
+        static bool Unit(double[] a) => Math.Abs(Dot(a, a) - 1) < 1e-8;
+        if (!double.IsFinite(radial) || !double.IsFinite(height) || !origin.Take(3).All(double.IsFinite)
+            || !Unit(x) || !Unit(y) || !Unit(z) || Math.Abs(Dot(x, y)) > 1e-8 || Math.Abs(Dot(x, z)) > 1e-8 || Math.Abs(Dot(y, z)) > 1e-8)
+            return null;
+        return new((double[])origin.Clone(), (double[])x.Clone(), (double[])y.Clone(), (double[])z.Clone(), radial, height, along, up, radius);
+    }
+
+    /// <summary>The surface moved by a rigid placement of twelve values (see <c>GeoInstance.Transform</c>).</summary>
+    internal ExactSurface Placed(double[] t)
+    {
+        double[] Turn(double[] a) =>
+        [
+            a[0] * t[0] + a[1] * t[1] + a[2] * t[2], a[0] * t[3] + a[1] * t[4] + a[2] * t[5], a[0] * t[6] + a[1] * t[7] + a[2] * t[8],
+        ];
+        var origin = Turn(_origin);
+        for (int axis = 0; axis < 3; axis++) origin[axis] += t[9 + axis];
+        return new(origin, Turn(_x), Turn(_y), Turn(_z), _radial, _height, _along, _up, _radius);
+    }
+
+    /// <summary>The surface moved by a placement of twelve values that also scales it the same every way, or null for another
+    /// placement.</summary>
+    internal ExactSurface? Scaled(double[] t)
+    {
+        var moved = Placed(t);
+        double scale = Math.Sqrt(Dot(moved._x, moved._x));
+        if (!(scale > 0)) return null;
+        double[] Unit(double[] a) => [a[0] / scale, a[1] / scale, a[2] / scale];
+        // Axes that the placement stretches differently are no unit axes that are square to one another.
+        return Of(moved._origin, Unit(moved._x), Unit(moved._y), Unit(moved._z), _radial * scale, _height * scale, _along, _up,
+            _radius * scale);
+    }
+
+    /// <summary>The unit normal of the surface beside a point, or null where it has no one: on the axis only a normal along the
+    /// axis is the same from every side (the apex of a cone has another along each).</summary>
+    internal double[]? NormalAt(double[] point)
+    {
+        if (!TryLocate(point, out _, out var normal, out _, out _)) return null;
+        if (Math.Abs(Dot(normal, _z)) > 1 - 1e-9) return normal;
+        double[] d = [point[0] - _origin[0], point[1] - _origin[1], point[2] - _origin[2]];
+        double a = Dot(d, _x), b = Dot(d, _y);
+        // Nearer the axis than a millionth of a foot, the side the point is on is the noise of its numbers.
+        return a * a + b * b > 1e-12 ? normal : null;
+    }
+
+    /// <summary>Where a point stands on the surface: the nearest point of it, its unit normal there, the angle about the axis (NaN for
+    /// a point of the axis) and, for a revolved circle, the angle along the profile (else 0). False where the nearest point is not one.</summary>
+    internal bool TryLocate(double[] point, out double[] nearest, out double[] normal, out double turn, out double along)
+    {
+        double[] d = [point[0] - _origin[0], point[1] - _origin[1], point[2] - _origin[2]];
+        double a = Dot(d, _x), b = Dot(d, _y), h = Dot(d, _z), rho = Math.Sqrt(a * a + b * b);
+        bool onAxis = rho < 1e-9;
+        double cos = onAxis ? 1 : a / rho, sin = onAxis ? 0 : b / rho;
+        double best = double.PositiveInfinity, radial = 0, height = 0, outRadial = 0, outHeight = 0, side = 1;
+        along = 0;
+        // The point lies in the half plane of the profile at its own angle, or at the opposite angle with a negative radius.
+        foreach (double s in (ReadOnlySpan<double>)[1, -1])
+        {
+            double qr = s * rho - _radial, qh = h - _height, r, v, nr, nh, turned = 0;
+            if (_radius == 0)
+            {
+                double t = qr * _along + qh * _up;
+                (r, v, nr, nh) = (_radial + t * _along, _height + t * _up, -_up, _along);
+            }
+            else
+            {
+                double length = Math.Sqrt(qr * qr + qh * qh);
+                if (length < 1e-12) continue;
+                (nr, nh) = (qr / length, qh / length);
+                (r, v) = (_radial + _radius * nr, _height + _radius * nh);
+                turned = Math.Atan2(nh, nr);
+            }
+            double distance = (s * rho - r) * (s * rho - r) + (h - v) * (h - v);
+            // The other half plane is taken only when it is clearly nearer: for a sphere both hold the same circle, and the noise
+            // of the numbers would choose between them.
+            if (distance < best - 1e-14) (best, radial, height, outRadial, outHeight, side, along) = (distance, r, v, nr, nh, s, turned);
+        }
+        double[] Combine(double r, double v) =>
+        [
+            side * r * (cos * _x[0] + sin * _y[0]) + v * _z[0], side * r * (cos * _x[1] + sin * _y[1]) + v * _z[1],
+            side * r * (cos * _x[2] + sin * _y[2]) + v * _z[2],
+        ];
+        nearest = Combine(radial, height);
+        for (int axis = 0; axis < 3; axis++) nearest[axis] += _origin[axis];
+        normal = Combine(outRadial, outHeight);
+        turn = onAxis ? double.NaN : Math.Atan2(side * sin, side * cos);
+        // A point of the axis has no direction off it, so only a point of the surface there is one.
+        return double.IsFinite(best) && (!onAxis || best < 1e-14);
+    }
+
+    private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}

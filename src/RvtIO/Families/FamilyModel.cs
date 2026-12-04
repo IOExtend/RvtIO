@@ -1,0 +1,84 @@
+namespace RvtIO.Families;
+
+/// <summary>A coordinate of the family along one axis, in feet; an anchored one keeps its stored value.</summary>
+internal readonly record struct FamilyVariable(double Stored, bool Anchored);
+
+internal readonly record struct FamilyTerm(int Variable, int Coefficient);
+
+/// <summary>
+/// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.
+/// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
+/// holds only what the others leave free. An offset relation places an end of an extrusion from its sketch plane: its
+/// parameter may be zero or below, where a labelled dimension has to be above zero; so does an angle that its label holds.
+/// A segment the family is saved without a length of may have none in a type, but not less.
+/// </summary>
+internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
+    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MayBeEmpty = false);
+
+/// <summary>The variables of a profile vertex; the component along the axis of its extrusion is not used.</summary>
+internal readonly record struct FamilyVertex(int X, int Y, int Z);
+
+internal enum FamilyFaceKind { StartCap, EndCap, Side }
+
+internal readonly record struct FamilyFaceKey(FamilyFaceKind Kind, int Loop = -1, int Segment = -1);
+
+/// <summary>
+/// The segment of a profile loop from its corner to the next one when it is an arc about the point (<c>CenterU</c>,
+/// <c>CenterV</c>) of the radius <c>Radius</c>, in the two axes that follow the axis of the extrusion or the normal of the
+/// sketch plane of the revolution. Its ends lie on the
+/// axes through the centre: it starts in the direction <c>StartQuarter</c> (0, 1, 2, 3 for U, V, -U, -V) and turns
+/// <c>Quarters</c> (1 to 3) quarter turns the way <c>Way</c> says, 1 counter-clockwise seen from the end of the axis and -1
+/// clockwise. A face of its side, like the outline of an end, is made of <c>Facets</c> equal turns.
+/// </summary>
+internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int Radius, int Way, int StartQuarter, int Quarters,
+    int Facets);
+
+/// <summary>
+/// An extrusion of closed loops along <c>Axis</c> (0, 1 or 2 for X, Y or Z), from the variable <c>Start</c> to the
+/// variable <c>End</c>. <c>Arcs[loop][i]</c> is set when the segment of that loop that starts at its corner i is an arc;
+/// without arcs it is null.
+/// </summary>
+internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Start,
+    int End, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId, long? VisibilityParameterId,
+    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
+
+/// <summary>
+/// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
+/// lies in the plane of the sketch, whose normal runs along <c>Normal</c>. <c>AxisPosition</c> is the coordinate of the axis
+/// along the third axis and <c>PlanePosition</c> that of the plane along <c>Normal</c>, which is the coordinate along it of
+/// every corner. <c>Materials</c> is keyed by the curve of a loop (<see cref="FamilyFaceKind.Side"/>, loop, curve).
+/// <c>Arcs</c> is as that of an extrusion.
+/// </summary>
+internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Normal,
+    int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
+    long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
+
+/// <summary>
+/// A combination of forms: the shape of the family is that of the extrusions and revolutions <c>Members</c> names, which are
+/// all solid and always shown, and which no other combination holds. Its faces are those of its members, whole: the union
+/// is not trimmed where they overlap.
+/// </summary>
+internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members);
+
+/// <summary>
+/// A family loaded into the family and placed in it. <c>Origin</c> holds the variables of the three coordinates of the point
+/// it stands at; <c>Basis</c> its stand, the images in the frame of the family of the three axes of its symbol, which no type
+/// changes. <c>SymbolId</c> is the symbol the instance is of and <c>MasterSymbolId</c> the one that holds what its
+/// parameters are associated with. The shape of the family includes the shape of the instance, placed.
+/// </summary>
+internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSymbolId, IReadOnlyList<int> Origin,
+    double[][] Basis, long? VisibilityParameterId);
+
+/// <summary>The forms of a family and the relations that place them.</summary>
+internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
+    IReadOnlyList<FamilyExtrusion> Extrusions)
+{
+    public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
+
+    public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
+
+    public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
+}
+
+/// <summary>The value of every variable for one type, or why there is none.</summary>
+internal sealed record FamilySolution(double[]? Positions, RvtFamilyRefusal? Refusal);

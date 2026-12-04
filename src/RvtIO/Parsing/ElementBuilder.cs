@@ -589,7 +589,7 @@ internal static partial class ElementBuilder
     /// Apply a GInstance placement (rows: basisX, basisY, basisZ, origin - 12 doubles) to a
     /// symbol's geometry, producing world-space faces for the instance.
     /// </summary>
-    private static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly)
+    internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly)
     {
         if (t.Length < 12) return null;
         double[] MapCoordinates(double x, double y, double z) =>
@@ -635,6 +635,7 @@ internal static partial class ElementBuilder
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
                 Area = f.Area,
                 PlaneSurface = f.PlaneSurface,
+                Surface = rigid ? f.Surface?.Placed(t) : f.Surface?.Scaled(t),
                 NestedRenderStyleId = f.NestedRenderStyleId ?? f.RenderStyleId,
                 GeometryNode = f.GeometryNode,
                 NodeOrder = f.NodeOrder,
@@ -696,11 +697,15 @@ internal static partial class ElementBuilder
             || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])
             return source;
 
+        // The stored box and the stored corners of what lies on it differ in their last bits: a corner this close to a plane, in
+        // feet, is on it.
+        const double OnPlane = 1e-9;
+
         static bool Inside(double[] point, double[] box)
             => point.Length >= 3
-                && point[0] >= box[0] && point[0] <= box[3]
-                && point[1] >= box[1] && point[1] <= box[4]
-                && point[2] >= box[2] && point[2] <= box[5];
+                && point[0] >= box[0] - OnPlane && point[0] <= box[3] + OnPlane
+                && point[1] >= box[1] - OnPlane && point[1] <= box[4] + OnPlane
+                && point[2] >= box[2] - OnPlane && point[2] <= box[5] + OnPlane;
 
         foreach (var face in source.Faces)
             if (face.InnerVertices is { Count: > 0 }
@@ -719,9 +724,12 @@ internal static partial class ElementBuilder
             List<double[]> polygon, int axis, double limit, bool keepGreater, ref bool changed)
         {
             if (polygon.Count == 0) return polygon;
-            bool IsInside(double[] point) => keepGreater ? point[axis] >= limit : point[axis] <= limit;
+            bool IsInside(double[] point) => keepGreater ? point[axis] >= limit - OnPlane : point[axis] <= limit + OnPlane;
             double[] Intersect(double[] a, double[] b)
             {
+                // A side that leaves from a corner on the plane meets it at that corner.
+                if (Math.Abs(a[axis] - limit) <= OnPlane) return a;
+                if (Math.Abs(b[axis] - limit) <= OnPlane) return b;
                 double denominator = b[axis] - a[axis];
                 double t = denominator == 0 ? 0 : (limit - a[axis]) / denominator;
                 var point = new[]
@@ -804,6 +812,8 @@ internal static partial class ElementBuilder
                 face.OuterVertices = polygon;
                 face.Envelope = null;
                 face.QuadratureArea = null;
+                // The corners a cut makes are on the box, not on the surface of the face.
+                if (faceChanged) face.Surface = null;
                 result.Faces.Add(face);
             }
             else
@@ -819,6 +829,7 @@ internal static partial class ElementBuilder
                         ring.Select(point => (double[])point.Clone()).ToList()).ToList(),
                     Area = face.Area,
                     PlaneSurface = face.PlaneSurface,
+                    Surface = faceChanged ? null : face.Surface,
                     NestedRenderStyleId = face.NestedRenderStyleId ?? face.RenderStyleId,
                     GeometryNode = face.GeometryNode,
                     NodeOrder = face.NodeOrder,
@@ -1017,6 +1028,7 @@ internal static partial class ElementBuilder
                     MeshArcs = fp.MeshArcs,
                     QuadratureArea = fp.QuadratureArea,
                     CurvedSurface = fp.CurvedSurface,
+                    Surface = fp.Surface,
                     PlaneSurface = fp.PlaneSurface,
                     PlaneXAxis = fp.PlaneX,
                     PlaneYAxis = fp.PlaneY,
@@ -1028,6 +1040,7 @@ internal static partial class ElementBuilder
                     NodeOrder = fp.NodeOrder,
                     GeometryStyle = fp.GeometryStyle,
                     GInfoFlags = fp.GInfoFlags,
+                    GInfoTag = fp.GInfoTag ?? 0,
                 };
                 int added = geo.Faces.Count;
                 geo.Faces.Add(gf);
@@ -1064,6 +1077,7 @@ internal static partial class ElementBuilder
                 NodeOrder = fp.NodeOrder,
                 GeometryStyle = fp.GeometryStyle,
                 GInfoFlags = fp.GInfoFlags,
+                GInfoTag = fp.GInfoTag ?? 0,
             };
             if (fp.Envelope is { Length: 4 } env2)
             {
