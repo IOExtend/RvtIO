@@ -1930,11 +1930,11 @@ public static partial class PlanPrinter
         }
         var layout = ComputePageLayout(document, levelId, scale, options, phaseViewId, collected);
         PdfPage page = pdf.AddPage(layout.Paper);
-        DrawPlanSurface(new PdfPlanCanvas(page), document, layout, title, options);
+        DrawPlanSurface(new PdfPlanCanvas(page), document, layout, title, options, phaseViewId);
     }
 
     private static void DrawPlanSurface(IPlanCanvas canvas, RvtDocument document, PlanLayout layout, string? title,
-        PlanPrintOptions options)
+        PlanPrintOptions options, int? viewId = null)
     {
         if (canvas is PdfPlanCanvas pdfCanvas && !string.IsNullOrEmpty(title)) pdfCanvas.Page.OutlineTitle = title;
         if (options.DrawFrame)
@@ -1944,6 +1944,9 @@ public static partial class PlanPrinter
         }
 
         DrawContent(canvas, layout.Content, layout.EffectiveScale, layout.OffsetX, layout.OffsetY, 0.9, null, document);
+        if (viewId is int planViewId && canvas is PdfPlanCanvas planCanvas)
+            DetailAnnotations.DrawPlanBreakLines(planCanvas.Page, document, planViewId, layout.EffectiveScale,
+                layout.OffsetX, layout.OffsetY, layout.Content.MinX, layout.Content.MinY);
 
         // A title inside the frame: the level or view name and the scale. Drawn only when a font with the name's
         // characters was found; the standard PDF font cannot write Cyrillic.

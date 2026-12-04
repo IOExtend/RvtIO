@@ -1396,6 +1396,10 @@ Projected roof-opening outlines follow the plan's hidden-element list and saved 
 The printer checks the height of the loop after applying the instance transform, so a skylight above
 the range leaves the floor plan clear.
 
+Plan PDFs draw visible `M_Break Line` detail components using the stretched outline and mask from
+their computed family symbol. On sheets, the mask covers model graphics within the viewport crop.
+Saved notes and dimensions are drawn over the mask.
+
 In opaque plans, furniture silhouettes and their fills respect saved view-direction exclusions
 along the family's vertical axis when the placement keeps it vertical. If the filter leaves no
 projected model face, the printer keeps the model silhouette until it can read the substitute symbol.

@@ -167,6 +167,22 @@ internal static class DetailAnnotations
         return result;
     }
 
+    internal static void DrawPlanBreakLines(PdfPage page, RvtDocument document, int viewId,
+        double scale, double originX, double originY, double minX, double minY)
+    {
+        if (document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId)
+            ?.Contains((int)BuiltInCategory.OST_DetailComponents) == true) return;
+
+        foreach (var detail in BreakLines(document, viewId, [1, 0, 0], [0, 1, 0]))
+        {
+            page.DrawPolyline(detail.Mask.Select(ToPaper).ToArray(), 0, closed: true, fillGray: 1);
+            page.DrawPolyline(detail.Line.Select(ToPaper).ToArray(), 0.25);
+        }
+
+        (double X, double Y) ToPaper((double X, double Y) point) =>
+            (originX + (point.X - minX) / scale, originY + (point.Y - minY) / scale);
+    }
+
     internal static IEnumerable<ElevationPrinter.CollectedEdge> BattInsulation(
         double ax, double ay, double bx, double by, double width, bool mirrored)
     {

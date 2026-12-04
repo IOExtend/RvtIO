@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print placed break lines and mask covered model edges in plan views.
 - Shade exterior wall finishes in cropped section details using visible projections of nearby blockers.
 - Include terrain in the shade of view-aligned interior walls behind regular fine section cuts.
 - Print continuous roof hatches on opaque site plans using their own pen and saved material color.

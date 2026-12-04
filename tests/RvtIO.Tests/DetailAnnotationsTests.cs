@@ -357,6 +357,54 @@ public sealed class DetailAnnotationsTests
     }
 
     [Theory]
+    [InlineData(10, false, false, true)]
+    [InlineData(11, false, false, false)]
+    [InlineData(10, true, false, false)]
+    [InlineData(10, false, true, false)]
+    public void DrawPlanBreakLines_UsesItsViewsPlacedSymbolAndMasksBeforeDrawing(
+        int viewId, bool hideInstance, bool hideCategory, bool drawn)
+    {
+        const int owner = 10, instance = 20, symbol = 30;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            [
+                new Element { Id = owner },
+                new Element
+                {
+                    Id = instance,
+                    FamilyName = "M_Break Line",
+                    SerializedOwnerDbViewId = owner,
+                    Transform = new InstanceTransform
+                    {
+                        SymbolId = symbol, Origin = [1, 2, 0], BasisX = [1, 0, 0], BasisY = [0, 1, 0],
+                    },
+                },
+                new Element { Id = symbol, DetailBreak = new([(-1, 0), (0, 0.5), (1, 0)], 1) },
+            ],
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [owner] = hideInstance ? [instance] : [] },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+            {
+                [owner] = hideCategory ? [(int)BuiltInCategory.OST_DetailComponents] : [],
+            },
+        });
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        DetailAnnotations.DrawPlanBreakLines(page, document, viewId, 100, 10, 20, 304.8, 609.6);
+
+        if (!drawn)
+        {
+            Assert.Empty(page.Content);
+            return;
+        }
+
+        Assert.StartsWith("1 1 1 rg", page.Content, StringComparison.Ordinal);
+        Assert.Contains("36.9865 65.3329 l 19.7065 65.3329 l h f", page.Content, StringComparison.Ordinal);
+        Assert.EndsWith("19.7065 56.6929 m 28.3465 61.0129 l 36.9865 56.6929 l S\n",
+            page.Content, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(-0.5, -0.1)]
     [InlineData(0.7, 0.1)]
     public void BreakReferencePlanes_UseTheStretchedOutlineAndMaskSide(double maskY, double tipY)
