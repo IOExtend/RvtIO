@@ -2134,6 +2134,65 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShadedViewport_ProjectsGroundShadowsBeyondTheSectionBox(bool cropShadow)
+    {
+        const int scale = 100;
+        const double anchor = 100;
+        const double factor = 304.8 / scale;
+        const double casterHeight = 4;
+        var view = View(300, "Solar Analysis", 0);
+        var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1],
+            -10, -10, cropShadow ? 1 : 10, 10, cropShadow);
+        view.ViewCrop = camera;
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [1, -2, 2, -2, 6, -1], [true, true, true, true, true, true]);
+        var floor = new Element
+        {
+            Id = 400,
+            CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new()
+            {
+                Faces = [new() { Normal = [0, 0, 1], OuterVertices = [
+                    [-1, -1, casterHeight], [3, -1, casterHeight], [3, 1, casterHeight], [-1, 1, casterHeight]] }],
+            },
+        };
+        var level = new Element { Id = 501 };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0d);
+        const uint first = (2024u << 20) | (3u << 16) | (20u << 11) | (14u << 6);
+        const uint last = (2024u << 20) | (3u << 16) | (22u << 11) | (16u << 6);
+        view.SolarStudy = new([-2, -2, 0, 4, 4, 6], 100, level.Id, 0, first, last, 3, 1, ShadowIntensity: 50);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, floor, level],
+            SharedTransformIsActiveLocation = true,
+            SharedTransform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+            SiteLatitudeRadians = 0,
+            SiteLongitudeRadians = 0,
+            SiteTimeZoneHours = 0,
+        });
+        var solar = SolarStudyOverlay.Create(document, view, camera, factor, _ => (0, 0, 0));
+        var sun = Assert.IsType<System.Numerics.Vector3>(solar?.ModelSunDirection);
+        double shiftX = -casterHeight * sun.X / sun.Z;
+        double shiftY = -casterHeight * sun.Y / sun.Z;
+        Assert.True(shiftX > 1);
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+
+        var frame = Assert.IsType<(double X, double Y, double Width, double Height)>(
+            ShadedViewport.Render(page, document, view, anchor, anchor, scale));
+
+        double expectedRight = anchor + factor * (cropShadow ? 1 : 1 + shiftX);
+        Assert.Equal(expectedRight, frame.X + frame.Width, 5);
+        if (cropShadow) return;
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        int column = (int)((anchor + factor * shiftX - frame.X) * image.Width / frame.Width);
+        int row = (int)((frame.Y + frame.Height - anchor - factor * shiftY) * image.Height / frame.Height);
+        int pixel = 3 * (row * image.Width + column);
+        Assert.Equal(new byte[] { 128, 128, 128 }, image.Rgb[pixel..(pixel + 3)]);
+    }
+
+    [Theory]
     [InlineData(null, 0, 64)]
     [InlineData(0, 0, 77)]
     [InlineData(0, 50, 109)]

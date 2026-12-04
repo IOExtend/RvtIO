@@ -44,7 +44,7 @@ public class ViewportShadowsTests
     }
 
     [Fact]
-    public void AppliesWorldSpaceGroundBoundsOnlyToArtificialReceivers()
+    public void ProjectsGroundAndModelShadowsWithAnOffsetCamera()
     {
         var camera = new ViewCropFrame(10, 20, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -10, -10, 10, 10, false);
         var shadows = new ViewportShadows(camera, Vector3.UnitZ, 50, 3);
@@ -53,9 +53,9 @@ public class ViewportShadowsTests
 
         shadows.Apply(rgb, [double.PositiveInfinity, double.PositiveInfinity, 7],
             [Receiver.FacingAway, Receiver.FacingAway, Receiver.FacingSun],
-            3, 1, -1.5, 0.5, 1, 1, 0, 0, 1, (x, y, z) => x == 10 && y == 20 && z == 3);
+            3, 1, -1.5, 0.5, 1, 1, 0, 0, 1);
 
-        Assert.Equal(new byte[] { 255, 128, 64 }, rgb.Where((_, i) => i % 3 == 0));
+        Assert.Equal(new byte[] { 128, 128, 64 }, rgb.Where((_, i) => i % 3 == 0));
     }
 
     [Theory]

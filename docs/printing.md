@@ -348,8 +348,8 @@ Opaque model geometry hides the compass ring and ticks where they lie behind the
 In the supported shaded lighting mode, the exposed single layer of the solar band blends its sunlit tint
 with the model or paper background using the same transmission.
 When the view enables lighting and cast shadows, opaque geometry casts shadows on model faces, terrain and the
-saved ground plane at the active hour using the saved shadow intensity. The section box also clips shadows on
-the saved ground plane. The solar annotation can be hidden independently.
+saved ground plane at the active hour using the saved shadow intensity. The section box clips the model geometry.
+Ground-plane shadows can extend beyond the section box up to the view crop. The solar annotation can be hidden independently.
 Graphics transparency is composited at each pixel in depth order over the lit geometry behind the panes.
 Panes use the saved material tint under solar lighting and receive cast shadows at their own depth. The front
 solar band tint follows the model or ground receiver's shadow tone. A curtain wall with all its saved panels

@@ -79,7 +79,7 @@ internal sealed class ViewportShadows
     // Return the same depth-aware shadow test for transparent surfaces composited after the opaque pass.
     internal Func<double, double, double, bool>? Apply(byte[] rgb, double[] depth, Receiver[] receivers, int columns, int rows,
         double left, double top, double stepX, double stepY, double anchorX, double anchorY, double scale,
-        Func<double, double, double, bool>? containsGroundPoint = null, bool[]? shadedPixels = null)
+        bool[]? shadedPixels = null)
     {
         // Approximate the tone of surfaces facing away from the active sun with the saved shadow strength.
         for (int pixel = 0; pixel < depth.Length; pixel++)
@@ -118,8 +118,6 @@ internal sealed class ViewportShadows
                     z = (_ground!.Value - x * _camera.Right[2] - y * _camera.Up[2]) / _camera.Look[2];
                 }
                 var point = WorldPoint(x, y, z);
-                if (groundPixel && containsGroundPoint?.Invoke(point.X + _camera.OriginX, point.Y + _camera.OriginY,
-                    point.Z + _camera.OriginZ) == false) continue;
                 if (Occluded(point)) Shade(pixel);
             }
         }

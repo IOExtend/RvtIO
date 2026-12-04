@@ -82,13 +82,6 @@ internal static class ShadedViewport
             double offset = sign * box.Offsets[i] + Dot(box.Origin[0], box.Origin[1], box.Origin[2], outward);
             return (Index: i, Outward: outward, Offset: offset);
         }).ToArray();
-        bool InsideModelBox(double x, double y, double z)
-        {
-            foreach (var (_, outward, offset) in planes)
-                if (Dot(x, y, z, outward) > offset + 1e-7) return false;
-            return true;
-        }
-
         bool ClipsRpcOutline(Element element, Element type)
         {
             if (!element.BoundingBoxIsHeaderOutline || !ValidOutline(element.BoundingBox)) return false;
@@ -620,7 +613,7 @@ internal static class ShadedViewport
         Func<double, double, double, bool>? shadedAt = null;
         if (shadows != null && shadowReceivers != null)
             shadedAt = shadows.Apply(rgbBytes, depth, shadowReceivers, columns, rows, left, top, stepX, stepY,
-                anchorX, anchorY, factor, InsideModelBox, solarShadows);
+                anchorX, anchorY, factor, solarShadows);
         CompositePanes();
         annotation?.Paint(rgbBytes, columns, rows, left, top, stepX, stepY, depth, solarShadows,
             shadows?.ShadowMultiplier ?? 1);
