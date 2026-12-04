@@ -2769,6 +2769,8 @@ public static partial class ElevationPrinter
             if (terrainMaskCrop.HasValue) terrainOcclusion.Sort();
             edges = terrainOcclusion.ClipEdges(edges, cut);
         }
+        if (patternedOverviewElevation && plantingOutlines != null)
+            edges = plantingOutlines.ClipProjectedEdges(edges);
         if (elevationTubes.Count > 0)
         {
             var visible = OccludeEdges(faces, faceOccluders, [.. tubeSourceFaces.Keys], keepWindowJambs: false,

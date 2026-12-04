@@ -6371,6 +6371,30 @@ public class ElevationPrinterTests
         Assert.Equal(area, site.Shade.Sum(PlanPrinter.SignedArea), 6);
     }
 
+    [Fact]
+    public void ClipProjectedEdgesBehindPlanting_KeepsForegroundAndAnnotationStrokes()
+    {
+        var outlines = new ElevationPrinter.ElevationShadows.PlantingOutlines([1, 0, 0], [0, 0, 1], [0, 1, 0], 0, null);
+        var tree = new ElevationPrinter.ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: true);
+        List<double[]> corners = [[25, 30, 0], [75, 30, 0], [50, 30, 100]];
+        outlines.AddFacet(tree, corners, [(25, 0), (75, 0), (50, 100)], new GeoFace { Normal = [0, -1, 0] }, corners);
+        outlines.AddTree(tree);
+        var pad = new ElevationPrinter.CollectedEdge(0, 20, 100, 20, 60, 60, 0, -1, 0, 0, 0, 0,
+            CategoryId: (int)BuiltInCategory.OST_BuildingPad, NearDepth: 60);
+        var foreground = pad with { NearDepth = 10 };
+        var annotation = pad with { ViewLineStyleId = 1 };
+        var cut = pad with { IsCut = true };
+
+        var visible = outlines.ClipProjectedEdges([pad, foreground, annotation, cut]);
+
+        Assert.Collection(visible,
+            first => { Assert.Equal(0, first.X1, 6); Assert.Equal(30, first.X2, 6); },
+            second => { Assert.Equal(70, second.X1, 6); Assert.Equal(100, second.X2, 6); },
+            stroke => Assert.Same(foreground, stroke),
+            stroke => Assert.Same(annotation, stroke),
+            stroke => Assert.Same(cut, stroke));
+    }
+
     [Theory]
     [InlineData(50, 60)]
     [InlineData(150, 0)]

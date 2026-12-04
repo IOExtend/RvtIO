@@ -596,6 +596,25 @@ public static partial class ElevationPrinter
                     AddOccluder(_model, h, v, d, points, normal, corner, depth, holes);
             }
 
+            internal List<CollectedEdge> ClipProjectedEdges(List<CollectedEdge> edges)
+            {
+                if (_trees.Count == 0) return edges;
+                var covers = _trees.SelectMany(tree => tree.Facets).OrderBy(facet => facet.Bounds.X0).ToList();
+                var visible = new List<CollectedEdge>(edges.Count);
+                foreach (var edge in edges)
+                {
+                    if (edge is not { FaceA: >= 0, IsCut: false, ViewLineStyleId: 0, NearDepth: double depth })
+                    {
+                        visible.Add(edge);
+                        continue;
+                    }
+                    var masks = NearerFacetMasks(edge, null, covers, depth, depth).ToList();
+                    if (masks.Count == 0) visible.Add(edge);
+                    else visible.AddRange(VisibleTerrainEdges([edge], masks, [], coverBoundary: false));
+                }
+                return visible;
+            }
+
             internal IEnumerable<CollectedEdge> Project(List<List<(double X, double Y)>> ground)
             {
                 if (_trees.Count == 0) yield break;
