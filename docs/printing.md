@@ -1417,6 +1417,11 @@ a partial layer. A rule accepted on that score alone is measuring an export arti
 the horizontal-edge, buried-work and railing-diagonal removals were reverted for exactly that reason. Judging
 those pages needs a raster-aware comparison (or a vector-only export of the reference).
 
+In A104, the soil hatch in West and Building Section uses the same six drafting grids as the Revit DXF.
+Revit's High and Presentation PDF exports rasterize these views at 300 and 600 dpi respectively. The same
+hatch shifts by up to 0.36 pt between those exports in sampled patches. At 600 dpi the Revit hatch and the
+RvtIO tiling pattern align to within one raster pixel in the same patches, with no vertical shift.
+
 **Raster score and residual attribution.** The scorer is `tools/parity/score.py`: render both PDFs at 100 dpi,
 take ink below 140, keep the thin line ink `ink & ~erosion(ink, 3x3)` and match it with a 5x5 square. On the same
 print it gives, page by page (A001, A101–A105): recall 98.65, 94.49, 94.10, 95.90, 96.27, 92.55% and precision
