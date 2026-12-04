@@ -38,6 +38,63 @@ public static partial class ElevationPrinter
         return planes.Count == 2 ? planes : null;
     }
 
+    private static List<CollectedEdge> ProjectEdgeOnBillboard(List<GeoFace> faces, List<BillboardPlane> planes,
+        double[] horizontal, double[] vertical, double[] view, double nearDepth, double? farDepth)
+    {
+        if (Math.Abs(vertical[2] - 1) > 1e-9 || Math.Abs(view[2]) > 1e-9) return [];
+        int sideIndex = planes.FindIndex(plane => Math.Abs(Along(plane, view)) < 1e-5);
+        if (sideIndex < 0) return [];
+        var side = planes[sideIndex];
+        var front = planes[1 - sideIndex];
+        var sideFaces = faces.Where(face => face.OuterVertices!.All(side.Contains)).ToList();
+        if (sideFaces.Count == 0) return [];
+        var positions = sideFaces.SelectMany(face => face.OuterVertices!)
+            .Select(point => Project(point, horizontal)).ToArray();
+        double left = positions.Min(), right = positions.Max();
+        if (right - left > BillboardPlane.Tolerance * FeetToMillimetres) return [];
+        double x = (left + right) / 2;
+        double frontDepth = (front.Offset * FeetToMillimetres - Along(front, horizontal) * x) / Along(front, view);
+        double far = farDepth ?? double.PositiveInfinity;
+        // The profile is visible in depth/height coordinates even though it collapses in the elevation.
+        var profile = ProjectRings(sideFaces, view);
+        var covers = frontDepth < nearDepth ? [] : ProjectRings(
+            faces.Where(face => face.OuterVertices!.All(front.Contains)), horizontal);
+        double split = covers.Count == 0 ? far : frontDepth;
+        var strokes = new List<CollectedEdge>();
+        foreach (var edge in OutlineJoinedRings(profile, (int)BuiltInCategory.OST_Entourage, coverOppositeEdges: true))
+        {
+            if (ClipSegment(edge.X1, edge.Y1, edge.X2, edge.Y2,
+                nearDepth, double.NegativeInfinity, Math.Min(split, far), double.PositiveInfinity,
+                out _, out double nearStart, out _, out double nearEnd))
+                strokes.Add(edge with { X1 = x, X2 = x, Y1 = nearStart, Y2 = nearEnd });
+            if (split < far && ClipSegment(edge.X1, edge.Y1, edge.X2, edge.Y2,
+                Math.Max(split, nearDepth), double.NegativeInfinity, far, double.PositiveInfinity,
+                out _, out double farStart, out _, out double farEnd))
+            {
+                var projected = edge with { X1 = x, X2 = x, Y1 = farStart, Y2 = farEnd };
+                strokes.AddRange(VisibleTerrainEdges([projected], covers, [], coverBoundary: false));
+            }
+        }
+        return MergeOverlaps(strokes);
+
+        static double Along(BillboardPlane plane, double[] direction) =>
+            plane.X * direction[0] + plane.Y * direction[1];
+
+        List<List<(double X, double Y)>> ProjectRings(IEnumerable<GeoFace> source, double[] axis)
+        {
+            var rings = new List<List<(double X, double Y)>>();
+            foreach (var face in source)
+            {
+                var ring = face.OuterVertices!.Select(point => (Project(point, axis), Project(point, vertical))).ToList();
+                double area = PlanPrinter.SignedArea(ring);
+                if (Math.Abs(area) < 1e-6) continue;
+                if (area < 0) ring.Reverse();
+                rings.Add(ring);
+            }
+            return rings;
+        }
+    }
+
     private static (List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges)? ProjectSectionBillboard(
         List<GeoFace> faces, List<BillboardPlane> planes, double[] horizontal, double[] vertical, double[] view,
         double planeDepth)

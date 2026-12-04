@@ -4791,7 +4791,39 @@ public class ElevationPrinterTests
             edge.X1 == 0 && edge.Y1 == 0 && edge.X2 == end && edge.Y2 == end
             || edge.X2 == 0 && edge.Y2 == 0 && edge.X1 == end && edge.Y1 == end);
         Assert.Equal(extraPlane, hasDiagonal);
-        if (!extraPlane) Assert.Equal(4, edges.Count);
+        if (!extraPlane)
+            Assert.Equal(4, edges.Count(edge => edge.X1 != FeetToMillimetres || edge.X2 != FeetToMillimetres));
+    }
+
+    [Theory]
+    [InlineData(1, 0.5)]
+    [InlineData(3, 2)]
+    public void Collect_ProjectsTheVisiblePartOfAnEdgeOnEntouragePanel(double sideDepth, double visibleBottom)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        int category = (int)BuiltInCategory.OST_Entourage;
+        var figure = QuadWall(600, [[0, 2, 0], [2, 2, 0], [2, 2, 2]], [0, -1, 0], category);
+        figure.SerializedOwnElementClassId = 1794;
+        var faces = figure.Geometry!.Faces;
+        faces[0].PolygonMesh = true;
+        faces.AddRange([
+            new() { OuterVertices = [[0, 2, 0], [2, 2, 2], [0, 2, 2]], Normal = [0, -1, 0], PolygonMesh = true },
+            new() { OuterVertices = [[1, sideDepth, 0.5], [1, sideDepth + 0.5, 0.5], [1, sideDepth + 0.5, 3]],
+                Normal = [1, 0, 0], PolygonMesh = true },
+            new() { OuterVertices = [[1, sideDepth, 0.5], [1, sideDepth + 0.5, 3], [1, sideDepth, 3]],
+                Normal = [1, 0, 0], PolygonMesh = true },
+        ]);
+
+        var content = ElevationPrinter.Collect(Document(view, figure), "south", planeView: view)!;
+
+        var edge = Assert.Single(content.SiteOutlines!, edge => edge.CategoryId == category
+            && edge.X1 == FeetToMillimetres && edge.X2 == edge.X1);
+        Assert.Equal(visibleBottom * FeetToMillimetres, Math.Min(edge.Y1, edge.Y2), 6);
+        Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.Y1, edge.Y2), 6);
     }
 
     [Theory]

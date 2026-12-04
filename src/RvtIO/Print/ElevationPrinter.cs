@@ -719,6 +719,16 @@ public static partial class ElevationPrinter
                             ? OutlineJoinedRings(siteSilhouettes.Skip(silhouetteStart).ToList(),
                                 entourageCategory, coverOppositeEdges: true)
                             : SiteWireEdges(wireFaces, H, V, D, viewPlaneDepth, cutMesh);
+                        if (outlineBillboard && !cut)
+                        {
+                            var side = ProjectEdgeOnBillboard(placedGeometry.Faces, billboardPlanes!, H, V, D,
+                                viewPlaneDepth, farClipDepth);
+                            if (side.Count > 0)
+                            {
+                                var outline = entourageEdges.ToList();
+                                entourageEdges = outline.Concat(side.SelectMany(edge => UncoveredCollinearSpans(edge, outline, 0.1)));
+                            }
+                        }
                         // A one-sided mesh can project a silhouette when its facets face away or are edge-on.
                         if (!outlineBillboard && wholeMesh && wireFaces.All(face => face.Facing >= -1e-6))
                             entourageEdges = entourageEdges.Concat(OutlineJoinedRings(

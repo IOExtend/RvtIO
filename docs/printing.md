@@ -950,6 +950,8 @@ that lies fully behind the cut plane with only back-facing or edge-on triangles,
 outlines the projected silhouette, without adding its triangulation diagonals.
 In elevations, an entourage mesh within the view's depth limits keeps the exposed silhouette of
 both sides. The printer adds only the spans missing from the front-facing wire mesh.
+For a crossed entourage figure seen edge-on, the printer projects the upright panel's outline
+within those depth limits. The second panel masks any part of the outline behind it.
 With saved cast lighting, materialless entourage triangles and their projected shadows are painted over
 farther model faces. Nearer model and planting facets still clip their visible area.
 In opaque vertical overview sections, a crossed entourage figure that intersects the cutting plane

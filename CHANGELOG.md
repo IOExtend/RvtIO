@@ -19,6 +19,7 @@ API between minor releases.
 - Restore cylindrical furniture outlines alongside their visible model edges in opaque Fine sections.
 - Omit tessellation seams between same-facing facets of a furniture cylinder in opaque Fine sections.
 - Complete the outer contour of uncut entourage meshes in elevations where back-facing facets extend past the visible wire mesh.
+- Print exposed edge-on panels of crossed entourage figures in orthographic elevations.
 - Mask deeper projected geometry behind verified closed wall cuts in Fine overview sections.
 - Draw saved wall layer boundaries in Fine overview sections and keep their through openings clear.
 - Print thin lighting fixture suspensions from their saved geometry in opaque Fine building sections.
