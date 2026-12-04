@@ -368,9 +368,14 @@ public static partial class ElevationPrinter
         double shaftPatternPen = document.RawData.PenWidthTable is { } patternPens
             && PenWidths.TryPenWidth(patternPens, 1, viewportScale ?? viewScale, out double shaftWidth)
             ? shaftWidth : 0.18;
-        var shadows = !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
-            ? ElevationShadows.Create(document.RawData.ViewGroundShadows?.GetValueOrDefault(planeView!.Id), H, V, D)
+        var sunSettings = !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
+            ? document.RawData.ViewGroundShadows?.GetValueOrDefault(planeView!.Id)
             : null;
+        var shadows = ElevationShadows.Create(sunSettings, H, V, D);
+        // A visible floor face can cast a shadow only if it reaches above the saved sun ground level.
+        double floorShadowLevel = shadows != null && sunSettings is { GroundLevel: > 0 } light
+            && document.GetElement(light.GroundLevel)?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value
+                is double groundLevel && double.IsFinite(groundLevel) ? groundLevel : double.NegativeInfinity;
         var elevationTerrainCrop = !cut && !stairsOnly && planeView?.ViewCrop is { Active: true } terrainCrop
             && SheetComposer.ViewBasisMatches(planeView, terrainCrop) ? SheetComposer.CropContentRect(terrainCrop)
             : ((double X0, double Y0, double X1, double Y1)?)null;
@@ -1175,7 +1180,8 @@ public static partial class ElevationPrinter
                 // Placed cable rails retain their curved sides as mesh facets.
                 bool railingCaster = castRailingShadow && (face.PlaneSurface || meshMarker != 0);
                 if (shadows != null && (railingCaster || face.PlaneSurface && (categoryId is ((int)BuiltInCategory.OST_Walls
-                    or (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Stairs)
+                    or (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Stairs)
+                    || categoryId == (int)BuiltInCategory.OST_Floors && vertices.Any(vertex => vertex[2] > floorShadowLevel)
                     || castColumnShadow && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is not > 0)))
                     shadows.AddCaster(face, corners, clipOnTerrain: !cut,

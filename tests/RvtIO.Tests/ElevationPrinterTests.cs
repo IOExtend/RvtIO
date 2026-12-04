@@ -294,6 +294,31 @@ public class ElevationPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(-0.005, 0, false)]
+    [InlineData(0, 0, false)]
+    [InlineData(0.005, 0, true)]
+    [InlineData(-0.005, -1, true)]
+    [InlineData(0.005, 1, false)]
+    public void Collect_FloorCastsShadowOnlyAboveTheSavedSunGroundLevel(double height, double ground, bool casts)
+    {
+        var view = SectionView(920, [0, 0, 0]);
+        var level = new Element { Id = 921, CategoryId = (int)BuiltInCategory.OST_Levels };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, ground);
+        var floor = QuadWall(922, [[-3, -2, height], [-1, -2, height], [-1, 2, height], [-3, 2, height]],
+            [0, 0, 1], (int)BuiltInCategory.OST_Floors);
+        floor.Geometry!.Faces[0].PlaneSurface = true;
+        var wall = QuadWall(923, [[-4, -1, -4], [-4, 1, -4], [-4, 1, 0], [-4, -1, 0]], [1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        var document = Document(view, level, floor, wall);
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+            { [view.Id] = (Math.PI, Math.PI / 4, level.Id, 60) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "east", planeView: view));
+
+        Assert.Equal(casts, content.CastShadows is { Count: > 0 });
+    }
+
     private static Element SectionView(int id, double[] origin)
     {
         return new Element

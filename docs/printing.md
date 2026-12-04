@@ -463,6 +463,8 @@ inks as the two silhouettes of its cylinder.
 In patterned elevations with cast shadows, a round pile entirely between the view planes uses the tangents of
 its saved analytic cylinder when both caps match it. The pile has one continuous fill and a shadow receiver
 at the cylinder axis depth, so adjacent facets leave no seams in either fill.
+Floor faces in a lit elevation cast shadows when they extend above the ground level saved in the view's sun
+settings. Floor faces below that level still project and hide geometry behind them.
 On a sheet, the projected model of an elevation or section viewport leaves out the categories its view hides, as
 saved in the file: their elements neither print nor hide other lines. Levels and grids are drawn separately and
 follow only the view's hidden elements. A section with a decoded crop prints visible standalone and system

@@ -14,6 +14,7 @@ API between minor releases.
 - Draw saved ceiling layer boundaries in closed cuts on cropped Fine sections, including nested stair details.
 - Keep saved roof openings clear and draw the layer boundaries on either side in supported Fine sections.
 - Draw verified round piles as a continuous surface between their saved cylinder tangents in lit elevations.
+- Use the saved sun ground level to limit floor shadows in elevations.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.
