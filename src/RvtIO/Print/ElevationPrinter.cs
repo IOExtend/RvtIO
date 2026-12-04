@@ -1836,7 +1836,15 @@ public static partial class ElevationPrinter
                         allowUncutCurvedPatches: categoryId == (int)BuiltInCategory.OST_Floors)
                     : null;
                 int priorBoundaries = layerBoundaries?.Count ?? 0;
-                if (!overviewWallCut || wallCutRings != null)
+                if (viewDetail is 2 or 3 && wallCutRings is { Count: > 0 }
+                    && document.GetElement(element.TypeId)?.SerializedHostTypeLayers is [{ RawMaterialId: > 0 } singleWallLayer]
+                    && !HasNestedSectionRings(wallCutRings))
+                {
+                    foreach (var ring in wallCutRings)
+                        DetailAnnotations.AddMaterialCutHatch(layerHatches, document, singleWallLayer.RawMaterialId,
+                            ring, H, V, viewOrigin, penWidth: overviewWallCut ? 0.1 : null);
+                }
+                else if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
                         paintDetailCuts || hasClosedWallCut && detailCallout || drawSectionWallLayers || horizontalCutRings != null

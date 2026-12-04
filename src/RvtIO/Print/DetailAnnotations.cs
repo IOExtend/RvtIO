@@ -37,8 +37,12 @@ internal static class DetailAnnotations
     internal static void AddMaterialCutHatch(List<LayerHatch> output, RvtDocument document, int materialId,
         List<(double X, double Y)> ring, double[] right, double[] up, double[] viewOrigin, double? penWidth = null)
     {
-        if (CutGrids(document, materialId) is { } grids)
-            output.Add(new(ring, grids, Project(viewOrigin, right), Project(viewOrigin, up), penWidth));
+        if (CutGrids(document, materialId) is not { } grids) return;
+        int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(materialId) ?? 0;
+        PdfColor? color = rgb is > 0 and <= 0xffffff
+            ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d)
+            : null;
+        output.Add(new(ring, grids, Project(viewOrigin, right), Project(viewOrigin, up), penWidth, color));
     }
 
     internal static void AddLayerHatches(List<LayerHatch> output, RvtDocument document, Element host,

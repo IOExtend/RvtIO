@@ -901,6 +901,8 @@ casters are clipped at the saved view plane before casting onto terrain. The sit
 also apply to sloping terrain. Closer terrain facets
 mask shadows on the terrain behind them. In cropped elevations, placed terrain also clips planar building faces,
 their patterns and cast shadows, and the portions of projected edges known to lie behind the terrain.
+In supported medium and fine sections, the material of a single-layer wall fills its closed cut profile
+with the saved drafting pattern and cut-pattern color.
 Overview elevations with surface patterns also clip projected model edges where a visible planting facet lies
 in front of the entire edge depth. Datum and annotation strokes retain their own visibility.
 A common vector fill joins the shadows across visible facets. In a cropped elevation the saved view plane also

@@ -4250,6 +4250,49 @@ public class ElevationPrinterTests
         Assert.Equal(clipsFloor ? [(0d, 1d), (3d, 4d)] : new[] { (0d, 4d) }, spans);
     }
 
+    [Theory]
+    [InlineData(10, 3, true)]
+    [InlineData(10, 1, false)]
+    [InlineData(13, 3, false)]
+    public void Collect_HatchesTheClosedCutOfASingleLayerWall(double planeX, int detailLevel, bool expected)
+    {
+        var view = SectionView(900, [planeX, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        view.ViewCrop = new ViewCropFrame(planeX, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -5, -1, 5, 5, true);
+        var wall = new Element
+        {
+            Id = 901, TypeId = 902, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = ZoneBox(0, 3, -0.5, 0.5), BoundingBox = [8, -0.5, 0, 12, 0.5, 3],
+        };
+        var type = new Element
+        {
+            Id = 902,
+            SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(1), 1, -1, 700, -1, 0, 1)],
+        };
+        var doc = Document(view, wall, type);
+        doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        doc.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.0025, 0.0275], 0);
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [700] = (703, -1, null) };
+        doc.RawData.MaterialCutPatternColors = new Dictionary<int, int> { [700] = 0x787878 };
+        doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [703] = ("Concrete", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(doc, "section", planeView: view));
+
+        if (expected)
+        {
+            var hatch = Assert.Single(content.LayerHatches!);
+            Assert.Same(grid, Assert.Single(hatch.Grids));
+            Assert.Equal(3 * FeetToMillimetres * FeetToMillimetres, Math.Abs(PlanPrinter.SignedArea(hatch.Polygon)), 6);
+            Assert.Equal(new PdfColor(120 / 255d, 120 / 255d, 120 / 255d), hatch.Color);
+        }
+        else
+            Assert.Empty(content.LayerHatches ?? []);
+    }
+
     [Fact]
     public void AddLayerLines_SubdividesAWallPairByItsTypeStack()
     {
