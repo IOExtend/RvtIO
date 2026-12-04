@@ -22,7 +22,7 @@ public partial class RvtFileReader
         catch (FormatException) { return null; }
         using var shipped = typeof(RvtFileReader).Assembly.GetManifestResourceStream("RvtIO.Resources.r22_schemas.json");
         if (shipped == null) return null;
-        var transcoder = new R22Transcoder(source, TfSchemaReader.ReadShipped2022(shipped), width, ids);
+        var transcoder = new R22Transcoder(source, TfSchemaReader.ReadShipped2022(shipped), width, ids: ids, forReader: true);
         var rewritten = new List<byte[]>(chunks.Count);
         // The unit of work is a stream: each partition stream and each framed stream the rewrite reads.
         int streamCount = partitionStreams.Count + framedStreams.Count(frame => frame != null);
