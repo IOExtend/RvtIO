@@ -215,6 +215,7 @@ each step as the input for the next one.
 Older Revit releases cannot represent every newer record. A conversion with
 known omitted record owners requires `--allow-loss` and a JSON `--report`.
 The report lists affected record owners and known project and analytical omissions.
+When a report is requested, the CLI publishes the RVT after saving the report.
 Review the report and open the output in the target Revit release before relying
 on it. `--restore-legacy-analytics` applies only when writing Revit 2022 from a
 Revit 2023 or later project. It requires an earlier Revit 2022 revision of the

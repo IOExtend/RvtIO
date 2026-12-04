@@ -19,6 +19,8 @@ internal static class DowngradeCommand
     internal const string ReportSchema = "rvtio-downgrade-check/1";
     internal const string WriteReportSchema = "rvtio-downgrade/1";
 
+    private sealed class ReportWriteFailedException : Exception { }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -103,7 +105,13 @@ internal static class DowngradeCommand
             try
             {
                 written = DowngradeWriter.Write(source, profile, outputPath, rule, includeOmittedAnalytics: reportPath is not null,
-                    restoreLegacyAnalytics: restoreLegacyAnalytics, allowLoss: allowLoss);
+                    restoreLegacyAnalytics: restoreLegacyAnalytics, allowLoss: allowLoss,
+                    beforePublish: reportPath is null ? null : prepared =>
+                    {
+                        if (WriteReport(error, reportPath, WriteReportBody(result, sourceName, profileName, prepared),
+                                RvtExitCodes.Success) != RvtExitCodes.Success)
+                            throw new ReportWriteFailedException();
+                    });
                 if (written.RestoredAnalyticalMembers is { } restored)
                     output.WriteLine($"Restored analytical members: {restored.Count.ToString(inv)}. Panels: {(written.RestoredAnalyticalPanels?.Count ?? 0).ToString(inv)}. Point supports: {(written.RestoredPointSupports?.Count ?? 0).ToString(inv)}. Line supports: {(written.RestoredLineSupports?.Count ?? 0).ToString(inv)}.");
                 if (written.RestoredAnalyticalOpenings is { Count: > 0 } openings)
@@ -112,6 +120,10 @@ internal static class DowngradeCommand
                 if (boundaries > 0)
                     error.WriteLine($"warning: Downgrade omits {boundaries.ToString(inv)} boundary conditions. See omittedProjectElements in the write report.");
                 output.WriteLine($"Downgraded: {Path.GetFileName(written.OutputPath)} (release {written.SourceRelease} to {written.TargetRelease}, {written.EditedClasses.ToString(inv)} classes edited, {written.ReplacedStreams.ToString(inv)} streams replaced)");
+            }
+            catch (ReportWriteFailedException)
+            {
+                return RvtExitCodes.Usage;
             }
             catch (DowngradeRefusedException exception)
             {
@@ -137,10 +149,8 @@ internal static class DowngradeCommand
                 };
                 return WriteReport(error, reportPath, failed, RvtExitCodes.InputError);
             }
-            if (!check)
-                return WriteReport(error, reportPath, WriteReportBody(result, sourceName, profileName, written), RvtExitCodes.Success);
-            output.WriteLine("Check and write done" + (reportPath == null ? "." : $" except the report {reportPath}."));
-            return WriteReport(error, reportPath, WriteReportBody(result, sourceName, profileName, written), RvtExitCodes.Success);
+            if (check) output.WriteLine("Check and write done.");
+            return RvtExitCodes.Success;
         }
 
         output.WriteLine("Check only: no file was written" + (reportPath == null ? "." : $" except the report {reportPath}."));

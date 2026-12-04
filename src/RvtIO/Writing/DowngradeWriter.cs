@@ -30,7 +30,7 @@ internal static class DowngradeWriter
 
     internal static DowngradeWriteResult Write(
         string sourcePath, string profilePath, string outputPath, GuidRule rule, bool includeOmittedAnalytics = false,
-        bool restoreLegacyAnalytics = false, bool allowLoss = false)
+        bool restoreLegacyAnalytics = false, bool allowLoss = false, Action<DowngradeWriteResult>? beforePublish = null)
     {
         var planResult = DowngradePlanner.Plan(sourcePath, profilePath, rule);
         if (restoreLegacyAnalytics && (planResult.SourceRelease < 2023 || planResult.TargetRelease != 2022))
@@ -38,12 +38,14 @@ internal static class DowngradeWriter
                 "Legacy analytical restoration requires a Revit 2023 or newer source and its historical Revit 2022 project as the target profile.");
         int sourceWidth = SchemaRelease.IdWidth(planResult.SourceRelease)!.Value;
         int targetWidth = SchemaRelease.IdWidth(planResult.TargetRelease)!.Value;
-        return Transcode(sourcePath, profilePath, outputPath, planResult, sourceWidth, targetWidth, includeOmittedAnalytics, restoreLegacyAnalytics, allowLoss);
+        return Transcode(sourcePath, profilePath, outputPath, planResult, sourceWidth, targetWidth,
+            includeOmittedAnalytics, restoreLegacyAnalytics, allowLoss, beforePublish);
     }
 
     private static DowngradeWriteResult Transcode(
         string sourcePath, string profilePath, string outputPath, DowngradePlanner.Result planResult,
-        int sourceWidth, int targetWidth, bool includeOmittedAnalytics, bool restoreLegacyAnalytics, bool allowLoss)
+        int sourceWidth, int targetWidth, bool includeOmittedAnalytics, bool restoreLegacyAnalytics, bool allowLoss,
+        Action<DowngradeWriteResult>? beforePublish)
     {
         var plan = planResult.Plan;
         SchemaDocument sourceDoc, profileDoc;
@@ -495,16 +497,18 @@ internal static class DowngradeWriter
             throw new DowngradeRefusedException("loss-not-allowed",
                 $"The conversion omits records for {omittedOwners.Count} owners. Use --allow-loss with --report to write the file and review the omissions.");
 
-        var rewrite = ContainerRewriter.Rewrite(sourcePath, outputPath, replacements,
-            temporary => Verify(temporary, planResult.TargetRelease, profileSchemaBytes));
-
-        return new DowngradeWriteResult(outputPath, planResult.SourceRelease, planResult.TargetRelease, plan.Edits.Count,
-            rewrite.Replaced, omittedProjectElements, omittedOwners.Order().ToArray(), includeOmittedAnalytics && analysis.Count != 0 ? analysis : null,
+        var result = new DowngradeWriteResult(outputPath, planResult.SourceRelease, planResult.TargetRelease, plan.Edits.Count,
+            replacements.Count, omittedProjectElements, omittedOwners.Order().ToArray(), includeOmittedAnalytics && analysis.Count != 0 ? analysis : null,
             restoreLegacyAnalytics ? restored?.Members ?? [] : null, restoreLegacyAnalytics ? restored?.PointSupports ?? [] : null,
             restoreLegacyAnalytics ? restored?.Panels ?? [] : null, restoreLegacyAnalytics ? restored?.Openings ?? [] : null,
             restoreLegacyAnalytics ? restored?.LineSupports ?? [] : null,
             restoreLegacyAnalytics ? restored?.AttachedNodes ?? [] : null, archivedEnergyAnalysisRecords,
             restoreLegacyAnalytics ? restored?.LineLoads ?? [] : null);
+
+        ContainerRewriter.Rewrite(sourcePath, outputPath, replacements,
+            temporary => Verify(temporary, planResult.TargetRelease, profileSchemaBytes),
+            beforePublish is null ? null : () => beforePublish(result));
+        return result;
 
         void Subtract(string name, int count)
         {
