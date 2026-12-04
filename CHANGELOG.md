@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print saved sliding door leaf symbols and frame cuts in plans.
 - Extend saved room color fills to the center of supported door openings in plans.
 - Print saved drafting cut patterns on single-layer walls in Medium and Fine architectural plans.
 - Project cast shadows from visible opaque railing geometry in site plans.

@@ -862,6 +862,8 @@ public class PlanPrinterTests
     [InlineData("door-hidden", 2)]
     [InlineData("room-hidden", 1)]
     [InlineData("wall-section", 2)]
+    [InlineData("pocket-section", 2)]
+    [InlineData("part-of-wall", 2)]
     [InlineData("ambiguous-section", 0)]
     [InlineData("above-cut", 0)]
     [InlineData("window", 0)]
@@ -881,20 +883,25 @@ public class PlanPrinterTests
                 new FamilyCutLoopData([[0, 0, 0], [2, 0, 0], [2, 0, 7], [0, 0, 7]], [0, 1, 0], 0)),
             BoundingBox = [2, -0.6, low, 4.2, 0.6, low + 7],
         };
-        if (situation is "wall-section" or "ambiguous-section")
+        if (situation is "wall-section" or "pocket-section" or "ambiguous-section")
         {
             opening.OwnSingleFamilyCutout = null;
             wall.OwnWallCutoutInstanceIds = [opening.Id];
-            wall.Geometry = ExtrudePlanRing([(0, -0.5), (2, -0.5), (2, 0.5), (0, 0.5)]);
+            if (situation == "pocket-section") opening.BoundingBox![0] = 1;
+            wall.Geometry = situation == "pocket-section"
+                ? ExtrudePlanRing([(0, -0.5), (2, -0.5), (2, -0.2), (1, -0.2),
+                    (1, 0.2), (2, 0.2), (2, 0.5), (0, 0.5)])
+                : ExtrudePlanRing([(0, -0.5), (2, -0.5), (2, 0.5), (0, 0.5)]);
             wall.Geometry.Faces.AddRange(ExtrudePlanRing([(4, -0.5), (10, -0.5), (10, 0.5), (4, 0.5)]).Faces);
             if (situation == "ambiguous-section")
                 wall.Geometry.Faces.AddRange(ExtrudePlanRing([(2.9, -0.5), (3.1, -0.5), (3.1, 0.5), (2.9, 0.5)]).Faces);
         }
 
+        double northStart = situation == "part-of-wall" ? 3 : 0;
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
             Elements = [Level(level, "Level", 0), new Element { Id = view }, wall, opening,
-                Room(north, "North", [[0, 0.5, 0], [10, 0.5, 0], [10, 4, 0], [0, 4, 0]]),
+                Room(north, "North", [[northStart, 0.5, 0], [10, 0.5, 0], [10, 4, 0], [northStart, 4, 0]]),
                 Room(south, "South", [[0, -0.5, 0], [10, -0.5, 0], [10, -4, 0], [0, -4, 0]])],
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 12, 0], [level, level, level]) },
             ViewHiddenElements = new Dictionary<int, HashSet<int>>
@@ -910,8 +917,9 @@ public class PlanPrinterTests
         var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
         foreach (var (index, ring) in content.RoomColorOutlines!)
         {
-            Assert.Equal([(2 * 304.8, 0), (4 * 304.8, 0)], ring.Where(p => p.Y == 0).ToArray());
-            Assert.Equal([(0, -2 * 304.8), (0, -4 * 304.8)],
+            double start = situation == "pocket-section" ? 1 : situation == "part-of-wall" && content.Rooms[index].Name == "North" ? 3 : 2;
+            Assert.Equal([(start * 304.8, 0), (4 * 304.8, 0)], ring.Where(p => p.Y == 0).ToArray());
+            Assert.Equal([(0, -start * 304.8), (0, -4 * 304.8)],
                 rotated.RoomColorOutlines![index].Where(p => p.X == 0 && p.Y < 0).ToArray());
         }
 
@@ -3006,6 +3014,62 @@ public class PlanPrinterTests
         Assert.Equal(savedSymbol ? 2 : directional ? 0 : 1, Count(page.Content, " l S"));
         Assert.Equal(savedSymbol || !directional, page.Content.Contains(" c ", StringComparison.Ordinal));
         Assert.Equal(!savedSymbol && !directional, page.Content.Contains("0.4 G", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, false, true, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, true, false)]
+    public void CollectLevel_CutsVisibleFramesForAPlacedLinearDoorSymbol(bool hideDoor, bool hideFrame,
+        bool drawsDoor, bool drawsFrame)
+    {
+        const int view = 30, level = 1, frameStyle = 70;
+        const int frameCategory = (int)BuiltInCategory.OST_DoorsFrameMullionProjection;
+        var (wall, door) = DoorWithPlanSymbol(directional: true);
+        var transform = door.OwnDoorPlanSymbols!.Value.Transform;
+        door.OwnDoorPlanSymbols = ([
+            new DoorPlanSymbol(null, [
+                new GRepParserV2.ArcRec { C = [0, 0, 0], X = [1, 0, 0], T1 = 1 },
+                new GRepParserV2.ArcRec { C = [1, 0, 0], X = [0, 1, 0], T1 = 0.1 },
+                new GRepParserV2.ArcRec { C = [1, 0.1, 0], X = [-1, 0, 0], T1 = 1 },
+                new GRepParserV2.ArcRec { C = [0, 0.1, 0], X = [0, -1, 0], T1 = 0.1 },
+            ])
+        ], transform);
+        Assert.Null(PlanPrinter.SelectDoorPlanSymbol(door.OwnDoorPlanSymbols.Value.Symbols, transform, 5,
+            door.BoundingBox, allowProjection: true));
+        var geometry = ExtrudePlanRing([(4, -0.5), (4.2, -0.5), (4.2, 0.5), (4, 0.5)]);
+        foreach (var face in geometry.Faces)
+        {
+            face.PlaneSurface = true;
+            face.GeometryStyle = frameStyle;
+        }
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        door.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(level, "First", 0), wall, door],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([1], [level]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hideDoor ? [door.Id] : [] },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view] = hideFrame ? [frameCategory] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [frameStyle] = (frameCategory, -1, 2, 1, 0, 0) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
+        var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
+        Assert.Equal(drawsDoor, content.DoorSymbols is { Count: > 0 });
+        Assert.Equal(drawsFrame, content.DoorFrameCuts is { Count: > 0 });
+        if (drawsDoor)
+        {
+            var saved = Assert.Single(rotated.DoorSymbols!);
+            Assert.Equal(transform[10], saved.Transform[9]);
+            Assert.Equal(-transform[9], saved.Transform[10]);
+        }
+        if (drawsFrame)
+        {
+            var ring = Assert.Single(content.DoorFrameCuts!);
+            Assert.Equal(ring.Select(p => (p.Y, -p.X)), Assert.Single(rotated.DoorFrameCuts!));
+        }
     }
 
     [Theory]

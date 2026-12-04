@@ -73,7 +73,7 @@ public static partial class PlanPrinter
             return (Math.Min(s, t), Math.Max(s, t));
         }
 
-        // A pocket door can cut more than one family loop. Use a fully open interval of the wall section,
+        // A pocket door can cut more than one family loop. Use the opening through the wall axis,
         // bounded by wall pieces on both ends, and require the wall's saved cutout to name this door.
         var host = document.GetElement(hostId);
         if (host?.OwnWallCutoutInstanceIds?.Contains(door.Id) != true
@@ -85,7 +85,17 @@ public static partial class PlanPrinter
             gaps = [];
             if (ReadWallCut(host, cutPlane) is { } cut)
             {
-                var occupied = cut.Rings.Select(ring => (From: ring.Min(wall.Along), To: ring.Max(wall.Along))).ToList();
+                // The recess of a pocket door is open at the wall axis even where its outer skins remain.
+                // The wall fills painted above the room color still mask the solid parts at the finishes.
+                double[] axisOrigin = [wall.Origin.X, wall.Origin.Y, 0];
+                double[] across = [-wall.Axis.Y, wall.Axis.X, 0];
+                var occupied = cut.Rings.SelectMany(ring => ElevationPrinter.CutChords(
+                    ring.Select(point => new[] { point.X, point.Y, 0d }).ToList(), axisOrigin, across))
+                    .Select(chord =>
+                    {
+                        double a = wall.Along((chord.A[0], chord.A[1])), b = wall.Along((chord.B[0], chord.B[1]));
+                        return (From: Math.Min(a, b), To: Math.Max(a, b));
+                    }).ToList();
                 gaps = SplitWall(wall.To, occupied)
                     .Where(gap => gap.From > RoomFinishTolerance && gap.To < wall.To - RoomFinishTolerance).ToList();
             }
@@ -121,13 +131,12 @@ public static partial class PlanPrinter
                 double along = opening.Along(a), span = opening.Along(b) - along;
                 if (Math.Abs(span) <= RoomFinishTolerance || area * n * span <= 0) continue;
 
-                // Follow the original edge direction and extend only along a finish that spans the whole opening.
+                // A wall pocket can cross the endpoint of a room finish. Extend only the portion shared
+                // by this finish edge and the opening, in the direction of the room outline.
                 double begin = span > 0 ? opening.From : opening.To, end = span > 0 ? opening.To : opening.From;
-                double start = (begin - along) / span, finish = (end - along) / span;
-                double tolerance = RoomFinishTolerance / Math.Abs(span);
-                if (start < -tolerance || finish > 1 + tolerance) continue;
-                additions.Add((Math.Clamp(start, 0, 1), Math.Clamp(finish, 0, 1),
-                    opening.Centre(begin), opening.Centre(end)));
+                double start = Math.Max(0, (begin - along) / span), finish = Math.Min(1, (end - along) / span);
+                if ((finish - start) * Math.Abs(span) <= RoomFinishTolerance) continue;
+                additions.Add((start, finish, opening.Centre(along + start * span), opening.Centre(along + finish * span)));
             }
             double through = 0;
             foreach (var addition in additions.OrderBy(value => value.Start))

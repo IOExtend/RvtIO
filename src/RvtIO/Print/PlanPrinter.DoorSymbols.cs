@@ -1,5 +1,6 @@
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
+using RvtIO.Model;
 using RvtIO.Pdf;
 
 namespace RvtIO.Print;
@@ -30,7 +31,8 @@ public static partial class PlanPrinter
             return null;
 
         if (allowProjection && bounds is { Length: 6 } && bounds[5] < worldCut)
-            return symbols is [{ CutRange: null } projection] ? projection : null;
+            return symbols is [{ CutRange: null } projection] && projection.Curves.Any(curve => curve.R > 0)
+                ? projection : null;
 
         double localCut = worldCut - matrix[11];
         DoorPlanSymbol? found = null;
@@ -44,6 +46,32 @@ public static partial class PlanPrinter
             found = symbol;
         }
         return found;
+    }
+
+    private static List<List<(double X, double Y)>>? CollectDoorFrameCuts(RvtDocument document, Element door,
+        double cutHeight, IReadOnlySet<int>? hiddenCategories)
+    {
+        const int frameCategory = (int)BuiltInCategory.OST_DoorsFrameMullionProjection;
+        if (hiddenCategories?.Contains(frameCategory) == true
+            || door.Geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
+                PlacedSymbolClipped: false, UntriangulatedFaces: 0 } geometry
+            || document.RawData.GraphicsStylePens is not { } styles) return null;
+
+        var result = new List<List<(double X, double Y)>>();
+        double[] plane = [0, 0, cutHeight * FeetToMillimetres];
+        foreach (var solid in geometry.BrepSolids)
+        {
+            if (!solid.IsClosed || solid.FaceIndices.Count == 0
+                || solid.FaceIndices.Any(index => (uint)index >= geometry.Faces.Count)) continue;
+            var faces = solid.FaceIndices.Select(index => geometry.Faces[index]).ToArray();
+            if (faces.Any(face => face.ExcludedFromTopPlan || !face.PlaneSurface
+                    || !styles.TryGetValue(face.GeometryStyle, out var style) || style.CategoryId != frameCategory))
+                continue;
+            if (ElevationPrinter.ClosedSectionWithOpenings(faces, plane, WallCutNormal, WallCutRight, WallCutUp)
+                is { } cuts)
+                result.AddRange(cuts);
+        }
+        return result.Count > 0 ? result : null;
     }
 
     internal static void DrawDoorPlanSymbol(PdfPage page, DoorPlanSymbol symbol, double[] matrix, double scale,

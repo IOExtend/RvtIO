@@ -2285,11 +2285,34 @@ internal static partial class GRepParserV2
                     break;
                 curves.Add(curve);
             }
-            if (curves.Count == group.Count() && curves.Any(curve => curve.R > 0)
-                && curves.Any(curve => curve.R == 0))
+            if (curves.Count != group.Count()) continue;
+            bool swing = curves.Any(curve => curve.R > 0) && curves.Any(curve => curve.R == 0);
+            if (swing || IsRectangularDoorOutline(curves))
                 symbols.Add(new(cutRange, curves));
         }
         return symbols.Count == 0 ? null : symbols;
+    }
+
+    private static bool IsRectangularDoorOutline(IReadOnlyList<ArcRec> curves)
+    {
+        if (curves.Count != 4 || curves.Any(curve => curve.R != 0)) return false;
+        const double tolerance = 1e-8;
+        for (int i = 0; i < curves.Count; i++)
+        {
+            var edge = curves[i];
+            var next = curves[(i + 1) % curves.Count];
+            double length = double.Hypot(edge.X[0], edge.X[1]);
+            double nextLength = double.Hypot(next.X[0], next.X[1]);
+            double dot = edge.X[0] * next.X[0] + edge.X[1] * next.X[1];
+            if (!double.IsFinite(dot) || Math.Abs(dot) > tolerance * length * nextLength) return false;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                double end = edge.C[axis] + edge.T1 * edge.X[axis];
+                double start = next.C[axis] + next.T0 * next.X[axis];
+                if (!(Math.Abs(end - start) <= tolerance)) return false;
+            }
+        }
+        return true;
     }
 
     private static bool IsHorizontalPlanCondition(Cur c, int condition,

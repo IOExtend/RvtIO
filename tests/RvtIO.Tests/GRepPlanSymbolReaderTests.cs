@@ -407,6 +407,27 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Equal(Math.PI / 2, symbol.Curves[1].T1);
     }
 
+    [Theory]
+    [InlineData(6, false, true)]
+    [InlineData(7, false, false)]
+    [InlineData(6, true, false)]
+    public void DoorPlanSymbols_ReadTheClosedLeafOutlineFromTheAboveView(int comparison, bool open, bool expected)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Direction(filter, comparison, [0, 0, 1]);
+        frame.PlanCurve(filter, Line([0, 0, 0], [1, 0, 0], 0, 3));
+        frame.PlanCurve(filter, Line([3, 0, 0], [0, 1, 0], 0, 0.125));
+        frame.PlanCurve(filter, Line([3, 0.125, 0], [-1, 0, 0], 0, 3));
+        frame.PlanCurve(filter, Line([0, 0.125, 0], [0, -1, 0], 0, open ? 0.1 : 0.125));
+
+        var symbols = GRepParserV2.ReadDoorPlanSymbols(frame.Cur);
+        if (expected)
+            Assert.Equal(4, Assert.Single(symbols!).Curves.Count);
+        else
+            Assert.Null(symbols);
+    }
+
     [Fact]
     public void DoorPlanSymbols_TakeTheCutRangeOfARangeCondition()
     {

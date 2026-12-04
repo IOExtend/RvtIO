@@ -1488,7 +1488,8 @@ Limits:
 An explicitly unassigned room color scheme leaves the rooms unfilled. For supported solid room-name schemes,
 the plan fills rooms that have a matching entry. At a supported door in a straight wall, the color extends
 from the room's finish face to the center of the opening at the saved cut plane. This uses the door's
-cached cut loop or the unambiguous gap in the section of its saved host. Hiding a door leaves the color
+cached cut loop or the unambiguous gap along the wall axis in the section of its saved host. The wall
+cut masks the solid parts of pocket door recesses. Hiding a door leaves the color
 in the opening. The extension is applied to the color outline at print time.
 
 Medium and Fine architectural plans print drafting cut patterns for single-layer walls using the
@@ -1498,6 +1499,8 @@ the concrete foundation wall on the A102 Level 1 plan. The view can hide wall cu
 Doors draw saved leaf lines and circular swing arcs using the computed family variant and its
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.
+Sliding door leaves can use a saved rectangular symbol. The visible frame is cut from closed solids in its
+frame subcategory and printed using its cut pen.
 Wall openings come from the family's cut loop. The swing approximation covers cut-loop openings
 without a matching symbol.
 On a sheet, a plan leaves out the walls, columns, floors and rooms that its view hides, by element or by category, as

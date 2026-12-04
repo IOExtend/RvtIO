@@ -86,6 +86,7 @@ public static partial class PlanPrinter
     {
         internal Dictionary<int, List<(double X, double Y)>>? RoomColorOutlines { get; init; }
         internal List<(DoorPlanSymbol Symbol, double[] Transform)>? DoorSymbols { get; init; }
+        internal List<List<(double X, double Y)>>? DoorFrameCuts { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
         internal List<StairRailStroke>? StairRailStrokes { get; init; }
         internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
@@ -245,6 +246,15 @@ public static partial class PlanPrinter
             RebarPaths = rebarPaths,
             Foundations = foundations,
             RoomColorOutlines = content.RoomColorOutlines?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
+            DoorSymbols = content.DoorSymbols?.Select(door =>
+            {
+                var transform = (double[])door.Transform.Clone();
+                for (int column = 0; column < 3; column++)
+                    (transform[column], transform[column + 3]) = Map(transform[column], transform[column + 3]);
+                (transform[9], transform[10]) = Map(transform[9], transform[10]);
+                return (door.Symbol, transform);
+            }).ToList(),
+            DoorFrameCuts = content.DoorFrameCuts?.Select(MapPolygon).ToList(),
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
             LegacyStairLines = legacyStairLines,
@@ -697,6 +707,7 @@ public static partial class PlanPrinter
         var doorGaps = new List<(int HostId, double From, double To)>();
         List<ElevationPrinter.CollectedEdge>? windowPlanEdges = null;
         List<(DoorPlanSymbol Symbol, double[] Transform)>? doorSymbols = null;
+        List<List<(double X, double Y)>>? doorFrameCuts = null;
         var tags = new List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)>();
         foreach (var insert in document.Elements)
         {
@@ -728,6 +739,9 @@ public static partial class PlanPrinter
                 && SelectDoorPlanSymbol(display.Symbols, display.Transform, height, insert.BoundingBox) is { } symbol)
             {
                 (doorSymbols ??= []).Add((symbol, display.Transform));
+                if (symbol.Curves.All(curve => curve.R == 0)
+                    && CollectDoorFrameCuts(document, insert, height, hiddenCategories) is { } frames)
+                    (doorFrameCuts ??= []).AddRange(frames);
                 savedDoor = true;
                 if (Environment.GetEnvironmentVariable("RVTIO_DEBUG_DOOR") == "1")
                     Console.WriteLine($"[door] level={levelId} view={viewId} insert={insert.Id} " +
@@ -1254,7 +1268,7 @@ public static partial class PlanPrinter
             RoomColorOutlines = colors is { Count: > 0 } && cutHeight is double roomCut
                 ? ExtendRoomColorsAtDoors(document, rooms, colors, wallById, roomCut, leftOut)
                 : null,
-            DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
+            DoorSymbols = doorSymbols, DoorFrameCuts = doorFrameCuts, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
             RailFillRings = railFillRings,
             GenericModelLines = genericModelLines,
@@ -1889,9 +1903,20 @@ public static partial class PlanPrinter
             }
         }
 
+        if (document != null && content.DoorFrameCuts is { Count: > 0 } frames)
+        {
+            const int category = (int)BuiltInCategory.OST_DoorsFrameMullionProjection;
+            double width = PenWidths.TryGetWidth(document, category, true, scaleDenominator, out double pen) ? pen : 0.18;
+            foreach (var frameCut in frames)
+                DrawClippedOutline(canvas, frameCut, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect,
+                    ink: ContextInk(category, true));
+        }
         if (page != null && content.DoorSymbols is { Count: > 0 } savedDoors)
             foreach (var saved in savedDoors)
-                DrawDoorPlanSymbol(page, saved.Symbol, saved.Transform, scale, ToX, ToY, clipRect);
+                DrawDoorPlanSymbol(page, saved.Symbol, saved.Transform, scale, ToX, ToY, clipRect,
+                    saved.Symbol.Curves.All(curve => curve.R == 0) && document != null
+                        && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, true, scaleDenominator, out double pen)
+                        ? pen : 0.18);
 
         foreach (var door in content.DoorGaps)
         {
