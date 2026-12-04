@@ -2586,7 +2586,11 @@ residual is not missing geometry in most places:
   colours of the cladding and plasterboard and disabling the cladding's render appearance also preserved them.
   RvtIO's ambient trace hit faces of the floor and return wall projected edge-on. Excluding every edge-on
   blocker for the aligned exterior finish made the detail brighter than Revit and increased its 144 dpi
-  grayscale MAE from 13.51 to 15.35. The renderer retains its previous ambient pass.
+  grayscale MAE from 13.51 to 15.35. For an aligned, patterned exterior finish in a section callout, the
+  printer checks whether an edge-on hit is visible from the section plane. The first nearer opaque face
+  screens the hit. This keeps visible side faces in the ambient pass. The Main Stair Detail's 144 dpi
+  grayscale MAE falls to 13.37. Its 100 dpi line recall moves from 93.88% to 93.83% across the whole sheet
+  while the emitted strokes stay the same.
 
 
 | Sheet | Printed | Still different |

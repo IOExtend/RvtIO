@@ -1616,6 +1616,10 @@ public static partial class ElevationPrinter
                         screenWallReceivers.Add(points, depth);
                     bool exposedFinish = exposedWallFinish is int finishMaterial
                         && face.RenderStyleId == finishMaterial && Math.Abs(facing - 1) < 1e-9;
+                    bool patternedExteriorFinish = wallFaceLayers is { Length: > 1 }
+                        && wallFaceLayers[0] is { RawFunction: 4 or 5, RawMaterialId: > 0 and int exteriorSurface }
+                        && face.RenderStyleId == exteriorSurface && Math.Abs(facing - 1) < 1e-9
+                        && surfacePatterns.ContainsKey(points);
                     ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, sideGray ?? 1,
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
@@ -1624,7 +1628,7 @@ public static partial class ElevationPrinter
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
                                     || exteriorFinish is int outside && face.RenderStyleId == outside)),
-                        distanceFalloff: exposedFinish,
+                        distanceFalloff: exposedFinish, visibleEdgeOccludersOnly: patternedExteriorFinish,
                         attachedRoofIds: exposedFinish ? element.SerializedWallTopAttachmentTargets : null,
                         excludeSamplesBehindCut: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Floors
                             && Math.Abs(face.Normal[2]) <= 1e-6,

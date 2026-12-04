@@ -23,7 +23,7 @@ public static partial class ElevationPrinter
             double Gray, bool OrientDirectLight, bool IgnoreStairExitHits, bool IgnoreEdgeOnHits,
             bool ExcludeSamplesBehindCut, bool DistanceFalloff, int[]? AttachedRoofIds,
             (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane,
-            bool SampleTerrainToSectionPlane)> _receivers = [];
+            bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
@@ -53,12 +53,12 @@ public static partial class ElevationPrinter
             bool ignoreEdgeOnHits = false,
             bool excludeSamplesBehindCut = false, bool distanceFalloff = false, int[]? attachedRoofIds = null,
             (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false,
-            bool sampleTerrainToSectionPlane = false)
+            bool sampleTerrainToSectionPlane = false, bool visibleEdgeOccludersOnly = false)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
-                    exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane));
+                    exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane, visibleEdgeOccludersOnly));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -80,9 +80,10 @@ public static partial class ElevationPrinter
             float visibleSpan = (float)Math.Min(crop.X1 - crop.X0, crop.Y1 - crop.Y0);
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
                 excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane,
-                sampleTerrainToSectionPlane) in _receivers)
+                sampleTerrainToSectionPlane, visibleEdgeOccludersOnly) in _receivers)
             {
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
+                (Node Root, float CutDepth)? view = visibleEdgeOccludersOnly ? (tree, (float)cutDepth) : null;
                 sampled.Clear();
                 behindCut.Clear();
                 double left = Math.Max(crop.X0, polygon.Min(p => p.X));
@@ -176,7 +177,7 @@ public static partial class ElevationPrinter
                         float distance = sampleToSectionPlane ? rayReach : reach;
                         var rayOrigin = receiver + normal * RayBias;
                         if (!terrainProjectionOnly && FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, ignoreEdgeOnHits,
-                            attachedRoofIds, ref distance))
+                            attachedRoofIds, ref distance, view: view))
                         {
                             if (distance < reach)
                             {
@@ -277,13 +278,16 @@ public static partial class ElevationPrinter
 
         private static bool FindHit(Node node, Occluder[] faces, Vector3 origin, Vector3 direction, bool ignoreStairExitHits,
             bool ignoreEdgeOnHits,
-            int[]? attachedRoofIds, ref float limit, bool terrainOnly = false)
+            int[]? attachedRoofIds, ref float limit, bool terrainOnly = false,
+            (Node Root, float CutDepth)? view = null)
         {
             if (!HitsBounds(node.Min, node.Max, origin, direction, limit)) return false;
             if (node.Left != null)
             {
-                bool left = FindHit(node.Left, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits, attachedRoofIds, ref limit, terrainOnly);
-                bool right = FindHit(node.Right!, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits, attachedRoofIds, ref limit, terrainOnly);
+                bool left = FindHit(node.Left, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits,
+                    attachedRoofIds, ref limit, terrainOnly, view);
+                bool right = FindHit(node.Right!, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits,
+                    attachedRoofIds, ref limit, terrainOnly, view);
                 return left || right;
             }
             bool found = false;
@@ -304,6 +308,14 @@ public static partial class ElevationPrinter
                 var (x, y) = Flat(point, face.Axis);
                 if (PointInPolygon(x, y, face.Outline) && face.Holes?.Any(hole => PointInPolygon(x, y, hole)) != true)
                 {
+                    if (view is { } section && Math.Abs(face.Normal.Z) < 1e-6f)
+                    {
+                        // An edge-on hit can still cast a shadow when the section has an unobstructed view of it.
+                        var cameraRay = new Vector3(point.X, point.Y, section.CutDepth);
+                        float depth = point.Z - section.CutDepth - RayBias;
+                        if (depth <= 0 || FindHit(section.Root, faces, cameraRay, Vector3.UnitZ, false, false,
+                            null, ref depth)) continue;
+                    }
                     limit = distance;
                     found = true;
                 }

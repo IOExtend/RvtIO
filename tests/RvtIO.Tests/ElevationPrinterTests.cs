@@ -7186,6 +7186,29 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void AmbientOcclusion_CanLimitEdgeOnBlockersToHitsVisibleFromTheSection(
+        bool coveredByForeground, bool checkVisibility, bool shaded)
+    {
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));
+        ambient.AddReceiver([(0, 0), (10, 0), (10, 10), (0, 10)], null,
+            System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ,
+            visibleEdgeOccludersOnly: checkVisibility);
+        ambient.AddOccluder([new(-15, -500, -40), new(-15, 500, -40),
+            new(-15, 500, -500), new(-15, -500, -500)], System.Numerics.Vector3.UnitX);
+        if (coveredByForeground)
+            ambient.AddOccluder([new(-10000, -10000, -1800), new(10000, -10000, -1800),
+                new(10000, 10000, -1800), new(-10000, 10000, -1800)], System.Numerics.Vector3.UnitZ);
+
+        // The first plane can hide the side from the section even though it is too far away to shade the wall.
+        var tones = ambient.Calculate(cutDepth: -2000);
+        Assert.Equal(shaded, tones is { Count: > 0 });
+    }
+
+    [Theory]
     [InlineData(6000, -3000, true)]
     [InlineData(2000, -3000, false)]
     [InlineData(6000, -2000, false)]

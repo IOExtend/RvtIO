@@ -32,6 +32,7 @@ API between minor releases.
 - Print saved reference callout boundaries, leaders and labels for drafting views placed on sheets.
 - Print boxed keynotes and their saved free-end leaders in cropped section views.
 - Keep model level ends at the model crop margin in details with an active annotation crop.
+- Check section visibility of edge-on ambient blockers on patterned exterior wall finishes in detail callouts.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.
