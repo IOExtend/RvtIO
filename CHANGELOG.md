@@ -230,6 +230,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Respect top-plan family visibility when casting site equipment shadows.
 - Use the saved view-relative light direction when casting shadows in site plans.
 
 - Retain curved profiles of closed ruled furniture in opaque overview sections and clip them at their actual depth.

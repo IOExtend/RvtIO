@@ -1020,6 +1020,7 @@ View-relative lighting uses the view's right, up and depth axes for the saved az
 At a fixed azimuth, the altitude changes the shadow displacement along the view's up axis only.
 A zero altitude can still cast shadows along the view's right axis.
 Opaque planar frame faces of visible hosted skylights in the saved view range also cast shadows.
+Site equipment casts shadows from faces that pass the saved top-plan visibility filter.
 Visible opaque railing facets below the site cut plane can cast shadows, including the saved facets of thin
 rail wires. Facets excluded by the saved top-plan filter are skipped. Copies of owned top-rail faces defer
 to the top rail's own visibility. Thin shadows remain vector fills, so their fine raster coverage can differ

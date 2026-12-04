@@ -770,7 +770,7 @@ public class SitePrinterTests
     }
 
     [Fact]
-    public void SiteShadows_ProjectVisibleEquipmentOntoTheSavedGroundPlane()
+    public void SiteShadows_ProjectOnlyVisibleEquipmentFacesOntoTheSavedGroundPlane()
     {
         var level = new Element { Id = 10 };
         level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "LEVEL_ELEV", StorageType.Double, 0d));
@@ -780,7 +780,12 @@ public class SitePrinterTests
                 "VIEW_DETAIL_LEVEL", StorageType.Integer, 1));
         var equipment = Topography(11, [0, 0, 5], [4, 0, 5], [4, 4, 5], [0, 4, 5]);
         equipment.CategoryId = (int)BuiltInCategory.OST_Site;
-        equipment.BoundingBox = [0, 0, 5, 4, 4, 5];
+        equipment.BoundingBox = [0, 0, 5, 4, 4, 10];
+        equipment.Geometry!.Faces.Add(new GeoFace
+        {
+            Normal = [0, 0, 1], ExcludedFromTopPlan = true,
+            OuterVertices = [[0, 0, 10], [4, 0, 10], [4, 4, 10], [0, 4, 10]],
+        });
         equipment.PlacedPlanFixtureGraphics = new([], [],
             CoarseProjection: new([new([0, 0, 5], [4, 0, 5], 57)], []));
         var document = RvtDocument.FromInfo(new RevitFileInfo

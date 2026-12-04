@@ -60,6 +60,7 @@ public static partial class SitePrinter
                 continue;
             foreach (var face in added ?? geometry.Faces)
             {
+                if ((equipment || railing) && face.ExcludedFromTopPlan) continue;
                 // shortcut: use planar faces wholly below the cut, pending cut-solid reconstruction for shadows.
                 if (face.CurvedSurface || face.OuterVertices is not { Count: >= 3 } outer
                     || outer.Any(point => !Valid(point) || point[2] > cut)
@@ -68,8 +69,7 @@ public static partial class SitePrinter
                     continue;
                 // The saved railing includes copies of its owned top rail faces. Let the
                 // independently visible TopRail control those shadows, even when it is hidden.
-                if (railing && (face.ExcludedFromTopPlan
-                    || document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                if (railing && (document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is > 0
                     || topRailFaces![(element.Id, face.GeometryNode)].Any(top => SameRailingFace(face, top))))
                     continue;
