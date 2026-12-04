@@ -4779,10 +4779,12 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(-0.5, 3)]
-    [InlineData(0.5, 0)]
-    [InlineData(2.0, 3)]
-    public void Collect_PreservesOnlyTheUncoveredEdgesOfAPlacedPolygonMesh(double coverDepth, int edgeCount)
+    [InlineData(-0.5, false, 3)]
+    [InlineData(0.5, false, 0)]
+    [InlineData(2.0, false, 3)]
+    [InlineData(0.5, true, 2)]
+    public void Collect_PreservesOnlyTheUncoveredEdgesOfAPlacedPolygonMesh(
+        double coverDepth, bool opening, int edgeCount)
     {
         var view = new Element
         {
@@ -4795,6 +4797,10 @@ public class ElevationPrinterTests
         mesh.Geometry!.Faces[0].PolygonMesh = true;
         var cover = QuadWall(601, [[-1, coverDepth, -1], [3, coverDepth, -1], [3, coverDepth, 3], [-1, coverDepth, 3]],
             [0, -1, 0]);
+        cover.Geometry!.Faces[0].PlaneSurface = true;
+        if (opening)
+            cover.Geometry.Faces[0].InnerVertices =
+                [[[0.1, coverDepth, 0.5], [0.1, coverDepth, 1.5], [1.9, coverDepth, 1.5], [1.9, coverDepth, 0.5]]];
         var content = Assert.IsType<ElevationPrinter.ElevationContent>(
             ElevationPrinter.Collect(Document(view, mesh, cover), "south", planeView: view));
         if (coverDepth < 0)
@@ -4803,6 +4809,12 @@ public class ElevationPrinterTests
             Assert.Equal(2 * FeetToMillimetres, content.MaxX - content.MinX, 6);
         }
         Assert.Equal(edgeCount, content.SiteOutlines!.Count);
+        if (opening)
+            Assert.All(content.SiteOutlines, edge =>
+            {
+                Assert.Equal(0.5 * FeetToMillimetres, Math.Min(edge.Y1, edge.Y2), 6);
+                Assert.Equal(1.5 * FeetToMillimetres, Math.Max(edge.Y1, edge.Y2), 6);
+            });
     }
 
     [Theory]

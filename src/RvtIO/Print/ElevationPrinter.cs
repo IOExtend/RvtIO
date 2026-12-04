@@ -2765,7 +2765,7 @@ public static partial class ElevationPrinter
                 .Concat(site.WireMesh
                     ? siteModelMasks.Where(mask => mask.Near >= viewPlaneDepth && mask.Far < site.Near)
                         .Select(mask => mask.Points)
-                    : faces.Select(face => face.Points)), [])).ToList();
+                    : faces.Select(face => face.Points)), [], openings: site.WireMesh ? paintOpenings : null)).ToList();
         if (plantingOutlines != null || terrainOutlines != null)
         {
             var ground = groundHatch != null ? GroundSpans(groundHatch, groundHatch.BaseY).ToList() : [];
