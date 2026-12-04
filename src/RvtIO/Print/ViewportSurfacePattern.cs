@@ -6,20 +6,22 @@ internal sealed class ViewportSurfacePattern
 {
     private readonly (FillHatch.ModelGrid Model, double Cos, double Sin, double Period)[] _grids;
     private readonly double _width;
+    private readonly int? _unlitColor;
     internal int Color { get; }
 
-    private ViewportSurfacePattern(IEnumerable<FillHatch.ModelGrid> grids, double width, int color)
+    private ViewportSurfacePattern(IEnumerable<FillHatch.ModelGrid> grids, double width, int color, int? unlitColor = null)
     {
         _grids = grids.Select(grid => (grid, Math.Cos(grid.Angle), Math.Sin(grid.Angle), grid.Segments?.Sum() ?? 0)).ToArray();
         _width = width;
+        _unlitColor = unlitColor;
         Color = color == 0xffffff ? 0xfefefe : color;
     }
 
     internal static ViewportSurfacePattern? Create(RvtDocument document, GeoFace face,
-        Func<double[], (double X, double Y)> project, double offsetX, double offsetY, double width)
+        Func<double[], (double X, double Y)> project, double offsetX, double offsetY, double width, int? unlitColor = null)
     {
-        IReadOnlyList<FillHatch.ModelGrid>? grids = FillHatch.ProjectModelGrid(document, face, project) is { } solid
-            ? [solid] : FillHatch.ProjectDashedModelGrids(document, face, project);
+        var solid = FillHatch.ProjectModelGrid(document, face, project);
+        IReadOnlyList<FillHatch.ModelGrid>? grids = solid != null ? [solid] : FillHatch.ProjectDashedModelGrids(document, face, project);
         if (grids == null) return null;
         int color = 0;
         if ((face.RenderStyleId ?? face.NestedRenderStyleId) is int materialId
@@ -27,7 +29,29 @@ internal sealed class ViewportSurfacePattern
             && material.SurfacePatternId == face.ModelPattern?.PatternId
             && material.SurfacePatternColor is >= 0 and <= 0xffffff and int savedColor)
             color = savedColor;
-        return new(grids.Select(grid => grid with { X = grid.X + offsetX, Y = grid.Y + offsetY }), width, color);
+        return new(grids.Select(grid => grid with { X = grid.X + offsetX, Y = grid.Y + offsetY }),
+            width, color, solid != null ? unlitColor : null);
+    }
+
+    internal ViewportSurfacePattern ForRaster(double stepX, double stepY, double depthX, double depthY)
+    {
+        if (_unlitColor is not int unlit) return this;
+
+        var (grid, cos, sin, _) = _grids[0];
+        double depthAlongLine = depthX * cos + depthY * sin;
+        double projectedLength = 1 / Math.Sqrt(1 + depthAlongLine * depthAlongLine);
+        // The solar raster paints narrow model strokes with the unlit material as their background.
+        // The projected half-pen attenuates the stroke color within a raster pixel.
+        double pixelWidth = Math.Sqrt(stepX * stepY);
+        double opacity = _width * projectedLength / (2 * pixelWidth);
+        if (opacity >= 1) return this;
+        int Blend(int shift)
+        {
+            int background = (unlit >> shift) & 255, foreground = (Color >> shift) & 255;
+            return (int)Math.Round(background + (foreground - background) * opacity);
+        }
+        double sampleWidth = Math.Max(Math.Abs(sin) * stepX, Math.Abs(cos) * stepY);
+        return new([grid], sampleWidth, Blend(0) | Blend(8) << 8 | Blend(16) << 16);
     }
 
     internal static ViewportSurfacePattern? CreateDraftingCut(RvtDocument document, int materialId,

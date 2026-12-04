@@ -426,7 +426,7 @@ internal static class ShadedViewport
                 {
                     int pen = category == (int)BuiltInCategory.OST_Roofs ? (int)BuiltInCategory.OST_RoofsSurfacePattern : category;
                     pattern = ViewportSurfacePattern.Create(document, face, ProjectVector, patternOrigin.X, patternOrigin.Y,
-                        Pen(pen).Width);
+                        Pen(pen).Width, sceneLight.HasValue && materialId > 0 ? material.Color : null);
                 }
                 // shortcut: saved planar boundary loops, until non-planar source edges are projected.
                 ViewportSurfaceEdges? edges = showEdges && face.PlaneSurface && face.SourceLoops is { Count: > 0 } loops
@@ -558,6 +558,13 @@ internal static class ShadedViewport
         Array.Fill(depth, double.PositiveInfinity);
         Array.Fill(rgbBytes, byte.MaxValue);
         double stepX = width / columns, stepY = height / rows;
+        for (int i = 0; i < surfaces.Count; i++)
+        {
+            var surface = surfaces[i];
+            if (surface.Pattern is not { } pattern) continue;
+            var rasterPattern = pattern.ForRaster(stepX, stepY, surface.DepthX * factor, surface.DepthY * factor);
+            if (rasterPattern != pattern) surfaces[i] = surface with { Pattern = rasterPattern };
+        }
         var crossings = new List<double>();
         int FirstRow(Surface surface) => RasterIndex((top - surface.Rings[0].Max(p => p.Y)) / stepY, rows);
         int LastRow(Surface surface) => RasterIndex((top - surface.Rings[0].Min(p => p.Y)) / stepY, rows);

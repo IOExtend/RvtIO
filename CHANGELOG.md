@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Reproduce the tone of narrow model surface patterns in lit solar studies, including oblique roof faces.
 - Print saved material hatches and colors in closed cuts of single-layer walls in supported medium and fine sections.
 - Hide projected model edge spans behind nearer planting in patterned overview elevations.
 - Restore shadows on visible RPC planting from foreground RPC instances whose display meshes cross the elevation view plane.

@@ -67,6 +67,27 @@ public class FillPatternTests
         Assert.Equal(0, pattern.Coverage(23.048, 17.7, 0.05, 0.05), 8);
     }
 
+    [Theory]
+    [InlineData(0, 0x3c005a)]
+    [InlineData(1.7320508075688772, 0x1e0087)]
+    public void NarrowSolarPatternUsesMaterialColorAndProjectedStrokeLength(double depth, int color)
+    {
+        var doc = DocumentWithPattern(new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 1, [], 1, 0));
+        var face = new GeoFace { RenderStyleId = 10, ModelPattern = new(8, [0, 0, 0], [1, 0, 0], [0, 1, 0]) };
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
+        {
+            [10] = (CutPatternId: -1, SurfacePatternId: 8, SurfacePatternColor: 0x780000),
+        };
+        var pattern = ViewportSurfacePattern.Create(doc, face, p => (p[0], p[1]), 0, 0, 0.1, 0x0000b4);
+        Assert.NotNull(pattern);
+
+        var raster = pattern.ForRaster(0.1, 0.1, depth, 0);
+
+        Assert.Equal(color, raster.Color);
+        Assert.Equal(1, raster.Coverage(0, 0, 0.1, 0.1), 8);
+        Assert.Equal(0, raster.Coverage(0, 0.5, 0.1, 0.1), 8);
+    }
+
     private static RvtDocument DocumentWithPattern(params TfBlockDeserializer.PatternGrid[] grids)
     {
         var doc = RvtDocument.FromInfo(new RevitFileInfo());

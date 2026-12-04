@@ -355,6 +355,9 @@ Panes use the saved material tint under solar lighting and receive cast shadows 
 solar band tint follows the model or ground receiver's shadow tone. A curtain wall with all its saved panels
 resolved draws the panels and mullions. Solar studies use a 300 dpi raster with a maximum of 3072 pixels per axis.
 The view's surface-pattern switch controls continuous and dashed model grids anchored to their saved face placement.
+For narrow continuous model patterns in a lit solar study, the raster mixes the saved foreground pattern color with
+the unlit material color. The projected length of a stroke determines its opacity at raster resolution. The resulting
+tone can approach the lit face color on a foreshortened surface.
 The edge switch adds saved planar boundary loops. Solar studies also draw saved primary and secondary
 contours on visible opaque terrain faces and the outline of terrain cut by the section box. These markings
 use the projection pens and follow the painted faces,
