@@ -7457,6 +7457,60 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(3, true, true)]
+    [InlineData(2, true, false)]
+    [InlineData(3, false, false)]
+    public void Collect_FineOverviewKeepsTheOutlineOfASmallClosedPlumbingFixture(int detail, bool closed, bool visible)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        const int sides = 20;
+        const double radius = 0.035;
+        var ring = Enumerable.Range(0, sides).Select(i =>
+        {
+            double angle = i * Math.Tau / sides;
+            return new[] { -2 + radius * Math.Cos(angle), radius * Math.Sin(angle), 1d };
+        }).ToList();
+        var top = ring.Select(point => new[] { point[0], point[1], 2d }).ToList();
+        var faces = Enumerable.Range(0, sides).Select(i =>
+        {
+            int next = (i + 1) % sides;
+            double angle = (i + 0.5) * Math.Tau / sides;
+            return new GeoFace
+            {
+                OuterVertices = [ring[i], ring[next], top[next], top[i]],
+                Normal = [Math.Cos(angle), Math.Sin(angle), 0], GeometryNode = 11, MeshMarker = 1,
+            };
+        }).ToList();
+        faces.Add(new() { OuterVertices = [.. ring.AsEnumerable().Reverse()], Normal = [0, 0, -1], PlaneSurface = true });
+        faces.Add(new() { OuterVertices = top, Normal = [0, 0, 1], PlaneSurface = true });
+        var fixture = new Element
+        {
+            Id = 601, CategoryId = (int)BuiltInCategory.OST_PlumbingFixtures,
+            Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] },
+        };
+        fixture.Geometry.MeshNodes = [new GeometryNode(11, 0,
+        [
+            new BrFace
+            {
+                Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+                Cylinder = new() { Origin = [-2, 0, 1], Axis = [0, 0, 1], Ref = [1, 0, 0],
+                    Radius = radius, UScale = 1, HeightLo = 0, HeightHi = 1, AngleLo = 0, AngleHi = Math.Tau },
+            },
+        ], 1)];
+        var backing = QuadWall(602, [[-4, -1, 0], [-4, 1, 0], [-4, 1, 3], [-4, -1, 3]], [1, 0, 0]);
+        var document = Document(view, fixture, backing);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var section = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var verticals = section.Edges.Where(edge => edge.CategoryId == fixture.CategoryId
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - FeetToMillimetres) < 1e-6).ToList();
+        Assert.Equal(visible ? 2 : 0, verticals.Count);
+        Assert.All(verticals, edge => Assert.Equal(radius * FeetToMillimetres, Math.Abs(edge.X1), 6));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Topography, false, false, true)]
     [InlineData(BuiltInCategory.OST_Topography, true, false, false)]
     [InlineData(BuiltInCategory.OST_Floors, false, false, true)]

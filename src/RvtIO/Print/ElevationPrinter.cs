@@ -545,7 +545,7 @@ public static partial class ElevationPrinter
         var elevationCutEdges = new List<CollectedEdge>();
         List<List<(double X, double Y)>>? elevationFloorCuts = patternedOverviewElevation ? [] : null;
         var meshSilhouettes = new List<CollectedEdge>();
-        var furnitureStandIns = new HashSet<int>();
+        var meshStandIns = new HashSet<int>();
         var componentSilhouettes = new List<CollectedEdge>();
         var supplementalSilhouettes = new HashSet<int>();
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
@@ -965,8 +965,10 @@ public static partial class ElevationPrinter
                     furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves ? farClipDepth : null)
                 : null;
             if (meshSilhouette != null && fineFurniture) supplementalSilhouettes.Add(element.Id);
+            bool finePlumbing = viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
             IReadOnlySet<int>? fixtureOutlineFaces = null;
-            if (overviewSection && opaqueSection && (overviewFurnitureMesh || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
+            if (overviewSection && opaqueSection && (overviewFurnitureMesh || finePlumbing
+                    || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
                 && PlacedSiteElement(element) && ProjectAdditionalSilhouette(document, element, geometry, H, V, D,
                     viewPlaneDepth, farClipDepth, hiddenCategories, out bool componentOutlines, out fixtureOutlineFaces)
                     is { } additional)
@@ -975,12 +977,13 @@ public static partial class ElevationPrinter
                 else
                 {
                     meshSilhouette = additional;
-                    supplementalSilhouettes.Add(element.Id);
+                    if (!finePlumbing) supplementalSilhouettes.Add(element.Id);
                 }
             }
             if (meshSilhouette != null) meshSilhouettes.AddRange(meshSilhouette);
-            if (meshSilhouette != null && overviewFurnitureMesh && !supplementalSilhouettes.Contains(element.Id))
-                furnitureStandIns.Add(element.Id);
+            if (meshSilhouette != null && (overviewFurnitureMesh || finePlumbing)
+                && !supplementalSilhouettes.Contains(element.Id))
+                meshStandIns.Add(element.Id);
             bool castColumnShadow = shadows != null && categoryId == (int)BuiltInCategory.OST_StructuralColumns
                 && PlacedSiteElement(element);
             bool shadeDoorFinish = keepDoorDepths && ambient != null && categoryId == (int)BuiltInCategory.OST_Doors
@@ -2468,14 +2471,13 @@ public static partial class ElevationPrinter
                         && ClipsAtBaluster(edge, faceOccluders[mask.Key].CategoryId))
                     .Select(mask => faces[mask.Key].Points), [], coverBoundary: false)
                 : new[] { edge };
-        if (furnitureStandIns.Count > 0)
+        if (meshStandIns.Count > 0)
         {
-            // An overview silhouette stands in only for furniture that inks no line of its own: it has no interior
-            // edges, so replacing printed furniture with it would lose them.
+            // An overview silhouette stands in for a mesh only when its regular edges leave it without ink.
             var inking = edges.Where(edge => !edge.IsCut && edge.FaceA >= 0)
                 .Select(edge => faceOccluders[edge.FaceA].ElementId).ToHashSet();
             meshSilhouettes.RemoveAll(edge => edge.SilhouetteOwnerId is int owner
-                && furnitureStandIns.Contains(owner) && inking.Contains(owner));
+                && meshStandIns.Contains(owner) && inking.Contains(owner));
         }
         if (meshCovers != null && meshSilhouettes.Count > 0)
         {

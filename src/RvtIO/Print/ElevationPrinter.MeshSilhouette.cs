@@ -174,6 +174,12 @@ public static partial class ElevationPrinter
             }
         }
 
+        if (element.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures)
+            return nodes.Any(node => node.Faces.Any(face => face.SurfaceKind is SurfaceKind.Cylinder or SurfaceKind.Revolved))
+                ? ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth,
+                    element.Id, element.CategoryId.Value, allowEdgeOnOpenings: true, allowUnassignedEdgeOnFaces: false)
+                : null;
+
         HashSet<int>? outlineFaces = null;
         if (!furniture)
         {

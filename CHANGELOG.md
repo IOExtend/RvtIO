@@ -328,6 +328,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Restore the visible outlines of supported closed lighting fixtures in opaque building sections, including
   shades formed by straight revolved surfaces, planar caps and cylindrical rims. Hide internal facet joints
   on those rims.
+- Restore the outline of small closed plumbing meshes that leave no regular edges in Fine overview sections.
 - Restore visible bent furniture frame outlines alongside their existing lines in opaque building sections.
 - Keep projected roof lines on the unoutlined boundaries of their own slopes in building sections.
 - Split legacy stair risers at each intersection with the printed zigzag.

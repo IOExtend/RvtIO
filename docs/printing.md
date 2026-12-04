@@ -952,6 +952,9 @@ also draw their visible projected silhouette. Closed shades with planar caps, cy
 revolved sides contribute their own part of the silhouette. The projected union accounts for the rest of the
 fixture. Joints between facets on the same side of a smooth rim are hidden before projection can discard one
 of those facets. Saved interior and mounting edges remain visible where the section allows them.
+In opaque overview sections saved at Fine detail, complete closed plumbing meshes can contribute a projected
+outline when the regular face projection leaves the fixture without ink. This recovers small fittings such as
+the kitchen tap on A103 while allowing the usual edges to carry the interior detail of larger fixtures.
 Elevations and sections print supported window and door opening symbols from the placed family's saved
 lines. Paired direction filters select the visible side. A saved detail-level condition applies where present.
 The graphics style supplies the width, colour and paper dash lengths. The symbol lines go through visibility
