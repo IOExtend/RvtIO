@@ -4426,7 +4426,7 @@ public static partial class ElevationPrinter
         return hi > lo ? (lo, hi) : null;
     }
 
-    private static IEnumerable<CollectedEdge> UncoveredCollinearSpans(
+    internal static IEnumerable<CollectedEdge> UncoveredCollinearSpans(
         CollectedEdge edge, IReadOnlyList<CollectedEdge> covers, double tolerance)
     {
         bool horizontal = Math.Abs(edge.X2 - edge.X1) >= Math.Abs(edge.Y2 - edge.Y1);

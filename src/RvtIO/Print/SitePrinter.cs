@@ -247,7 +247,8 @@ public static partial class SitePrinter
     /// <summary>Draws the site with (MinX, MinY) at (originX, originY), one model unit per 1/scale.</summary>
     internal static void DrawContent(PdfPage page, SiteContent content, double scale, double originX, double originY,
         RvtDocument? document = null, bool opaqueGround = false, SiteGraphics? graphics = null, bool drawFallbackTags = true,
-        bool drawFallbackNorth = true, int? viewId = null, ViewCropFrame? basis = null)
+        bool drawFallbackNorth = true, int? viewId = null, ViewCropFrame? basis = null,
+        IEnumerable<List<(double X, double Y)>>? projectedWallTops = null)
     {
         double ToX(double x) => (x - content.MinX) / scale + originX;
         double ToY(double y) => (y - content.MinY) / scale + originY;
@@ -281,10 +282,30 @@ public static partial class SitePrinter
                 edgeLines[key] = (a, b);
             }
         }
+        var wallEdges = new List<ElevationPrinter.CollectedEdge>();
+        if (projectedWallTops != null)
+            foreach (var ring in projectedWallTops)
+                for (int i = 0; i < ring.Count; i++)
+                {
+                    var a = ring[i];
+                    var b = ring[(i + 1) % ring.Count];
+                    wallEdges.Add(new(ToX(a.X), ToY(a.Y), ToX(b.X), ToY(b.Y), 0, 0, -1, -1, 0, 0, 0, 0));
+                }
+
         foreach (var (key, count) in edges)
         {
             if (count != 1 || !edgeLines.TryGetValue(key, out var line)) continue;
-            page.DrawLine(line.A.Item1, line.A.Item2, line.B.Item1, line.B.Item2, 0.15, 0.45);
+            if (wallEdges.Count == 0)
+            {
+                page.DrawLine(line.A.X, line.A.Y, line.B.X, line.B.Y, 0.15, 0.45);
+                continue;
+            }
+
+            // A wall outline replaces only the shared part of a terrain perimeter.
+            var terrain = new ElevationPrinter.CollectedEdge(line.A.X, line.A.Y, line.B.X, line.B.Y,
+                0, 0, -1, -1, 0, 0, 0, 0);
+            foreach (var span in ElevationPrinter.UncoveredCollinearSpans(terrain, wallEdges, 0.1 / scale))
+                page.DrawLine(span.X1, span.Y1, span.X2, span.Y2, 0.15, 0.45);
         }
         if (graphics is { GroundShadows.Count: > 0 })
             page.FillPolygonUnion(graphics.GroundShadows.Select(ring => ring.Select(p => (ToX(p.X), ToY(p.Y))).ToList()),

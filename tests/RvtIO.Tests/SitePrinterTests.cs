@@ -215,6 +215,31 @@ public class SitePrinterTests
         Assert.Equal(2 * FeetToMillimetres, fallback.Radius, 6);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DrawContent_ClipsOnlyTerrainPerimeterSpansSharedWithWallTops(bool entire)
+    {
+        var site = new SitePrinter.SiteContent([[(0, 0), (2540, 0), (2540, 2540), (0, 2540)]],
+            [], [], [], 0, 0, 2540, 2540);
+        double start = entire ? 0 : 635;
+        double end = entire ? 2540 : 1905;
+        var page = new RvtIO.Pdf.PdfDocument().AddPage(RvtIO.Pdf.PdfPageSize.A4);
+
+        SitePrinter.DrawContent(page, site, 100, 0, 0, opaqueGround: true, drawFallbackTags: false,
+            drawFallbackNorth: false, projectedWallTops:
+            [
+                [(start, 0), (1270, 0), (1270, -254), (start, -254)],
+                [(1270, 0), (end, 0), (end, -254), (1270, -254)],
+                [(0, 2541), (2540, 2541), (2540, 2700), (0, 2700)],
+            ]);
+
+        Assert.DoesNotContain("0 0 m 72 0 l S", page.Content, StringComparison.Ordinal);
+        Assert.Equal(!entire, page.Content.Contains("0 0 m 18 0 l S", StringComparison.Ordinal));
+        Assert.Equal(!entire, page.Content.Contains("54 0 m 72 0 l S", StringComparison.Ordinal));
+        Assert.Contains("72 72 m 0 72 l S", page.Content, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Collect_UsesTheSiteViewsSavedCategoryVisibility()
     {

@@ -522,7 +522,7 @@ public static partial class SheetComposer
                     var outlines = document.RawData.PlanOutlineAnnotations?.GetValueOrDefault(viewId);
                     SitePrinter.DrawContent(page2, site, drawScale, siteDrawOriginX, siteDrawOriginY, document,
                         opaqueSite, graphics, drawFallbackTags: plantingTags.Count == 0, drawFallbackNorth: outlines == null,
-                        viewId: viewId, basis: basisCrop);
+                        viewId: viewId, basis: basisCrop, projectedWallTops: sitePlan?.ProjectedWallTops?.Values);
                     effectiveScale = (int)Math.Round(drawScale);
                     if (sitePlan is { } building)
                     {
