@@ -1278,8 +1278,11 @@ public static partial class ElevationPrinter
                         openFarCut = faceBound;
                     }
                 }
+                bool furnitureCylinderFacet = fineFurnitureMesh && !face.PlaneSurface && meshMarker != 0
+                    && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var furnitureSurface) == true
+                    && furnitureSurface.Radius > 0;
                 bool ambientBlocker = physicalOccluder && !roundShaft
-                    && (face.PlaneSurface || regularFineSection && corners.All(corner =>
+                    && (face.PlaneSurface || furnitureCylinderFacet || regularFineSection && corners.All(corner =>
                         Math.Abs(Project(corner, face.Normal, 1) - Project(corners[0], face.Normal, 1)) < 1e-6))
                     && (face.InnerLoops is not { Count: > 0 } || face.InnerVertices is { Count: > 0 })
                     && ((face.RenderStyleId ?? face.NestedRenderStyleId) is not (> 0 and int ambientMaterial)
@@ -1587,7 +1590,7 @@ public static partial class ElevationPrinter
                 var faceOpenings = paintOpenings.GetValueOrDefault(points);
                 if (detailGlass?.GetValueOrDefault(points).Opacity is > 0)
                     ambient!.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
-                if (ambientBlocker && face.PlaneSurface && !glazedFace && !neutralCalloutSlab
+                if (ambientBlocker && (face.PlaneSurface || furnitureCylinderFacet) && !glazedFace && !neutralCalloutSlab
                     && !(shadeDoorFinish && faceFills.ContainsKey(points)))
                 {
                     if (screenWallReceivers != null && categoryId == (int)BuiltInCategory.OST_Walls

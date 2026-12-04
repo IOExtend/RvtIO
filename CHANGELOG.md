@@ -22,6 +22,7 @@ API between minor releases.
 - Use projected opaque walls to shade adjacent patterned walls in overview sections.
 - Extend solar study shadows on the saved ground plane to the view crop.
 - Hide wall fills and shadows behind the actual roof slope in lit overview elevations.
+- Restore ambient shading on saved cylindrical furniture facets in fine section callouts.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.

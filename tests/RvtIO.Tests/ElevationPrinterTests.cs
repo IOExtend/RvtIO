@@ -10142,6 +10142,57 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, 0, true)]
+    [InlineData(false, true, 0, false)]
+    [InlineData(true, false, 0, false)]
+    [InlineData(true, true, 0.5, false)]
+    public void Collect_ShadesFurnitureFacetsWithASavedCylinderInAFineCallout(
+        bool cylinder, bool callout, double transparency, bool shaded)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        if (callout) view.SectionViewerId = 903;
+        var furniture = QuadWall(901, [[-3, 0, 0], [-3.5, 0.5, 0], [-3.5, 0.5, 2], [-3, 0, 2]],
+            [Math.Sqrt(0.5), Math.Sqrt(0.5), 0], (int)BuiltInCategory.OST_Furniture);
+        furniture.NativeRootClassName = "FamilyInstance";
+        furniture.NativeRootClassChain = ["FamilyInstance"];
+        var material = new Element { Id = 905, SerializedMaterialTransparency = transparency };
+        var facet = Assert.Single(furniture.Geometry!.Faces);
+        facet.RenderStyleId = material.Id;
+        facet.GeometryNode = 1;
+        facet.MeshMarker = 2;
+        if (cylinder)
+            furniture.Geometry.MeshNodes =
+            [
+                new GeometryNode(1, 0, [new BrFace
+                {
+                    Marker = 2, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+                    Cylinder = new CylinderSurface
+                    {
+                        Radius = 0.5, Origin = [-3.5, 0, 0], Axis = [0, 0, 1], Ref = [1, 0, 0],
+                        UScale = 0.5, AngleLo = 0, AngleHi = Math.PI / 2, HeightLo = 0, HeightHi = 2,
+                    },
+                }], 1),
+            ];
+        var blocker = QuadWall(902, [[-1, -5, -5], [-1, 5, -5], [-1, 5, 5], [-1, -5, 5]], [1, 0, 0]);
+        Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, furniture, blocker, material);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            { [903] = (904, 50, null) };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var section = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view));
+
+        var surface = Assert.Single(section.Faces, face => Math.Abs(face.Depth - 3.25 * FeetToMillimetres) < 1e-6);
+        var tone = section.AmbientTones?.GetValueOrDefault(surface.Points);
+        Assert.Equal(shaded, tone != null);
+        if (tone != null) Assert.Contains(tone.Image.Rgb, channel => channel < 250);
+    }
+
+    [Theory]
     [InlineData(20, 14, true, true, false, 0, true)]
     [InlineData(20, 22, true, true, false, 0, false)]
     [InlineData(10, 14, true, true, false, 0, false)]
