@@ -9810,16 +9810,20 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(0, false, true, false)]
-    [InlineData(1, false, true, true)]
-    [InlineData(null, false, true, true)]
-    [InlineData(0, null, true, true)]
-    [InlineData(0, false, false, true)]
-    [InlineData(0, true, true, false)]
-    [InlineData(0, true, false, true)]
-    [InlineData(1, true, true, true)]
+    [InlineData(0, false, true, false, false)]
+    [InlineData(1, false, true, true, false)]
+    [InlineData(null, false, true, true, false)]
+    [InlineData(0, null, true, true, false)]
+    [InlineData(0, false, false, true, false)]
+    [InlineData(0, true, true, false, false)]
+    [InlineData(0, true, false, true, false)]
+    [InlineData(1, true, true, true, false)]
+    [InlineData(0, false, true, false, true)]
+    [InlineData(0, true, true, false, true)]
+    [InlineData(0, null, true, true, true)]
+    [InlineData(0, false, false, true, true)]
     public void Collect_UsesProjectedAmbientOccludersForTheFinishesOfAnUnattachedExteriorWall(
-        int? topAttached, bool? exteriorFace, bool edgeOn, bool castsShadow)
+        int? topAttached, bool? exteriorFace, bool edgeOn, bool castsShadow, bool detail)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
@@ -9850,7 +9854,8 @@ public class ElevationPrinterTests
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: detail ? SheetComposer.CropContentRect(view.ViewCrop!) : null)!;
         var receiver = Assert.Single(content.Faces, face => Math.Abs(face.Depth + 8 * FeetToMillimetres) < 1e-6);
 
         Assert.Equal(castsShadow, content.AmbientTones?.ContainsKey(receiver.Points) == true);

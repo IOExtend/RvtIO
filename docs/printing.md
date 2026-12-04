@@ -829,8 +829,8 @@ placed geometry reduces the ambient light at sampled points. Regular cropped sec
 and other verified planar facets. An opaque hit inside the local sampling radius blocks its ray completely.
 View-aligned interior wall faces in regular fine sections also sample placed terrain as far as the saved section
 plane. This contribution reduces the illumination that reaches the wall through the section opening.
-For a view-aligned finish on either face of an exterior wall with an explicitly unattached top,
-only blockers with a projected face contribute to its ambient shadow.
+In regular fine sections and cropped opaque details, only blockers with a projected face contribute to ambient
+shadows on view-aligned interior or exterior finish layers of an exterior wall with an explicitly unattached top.
 On a view-aligned exterior finish of a wall with its top attached, the occlusion contribution decreases
 with the ray's distance to the blocker.
 When the wall's saved top-attachment steps identify a roof, its faces are excluded from ambient

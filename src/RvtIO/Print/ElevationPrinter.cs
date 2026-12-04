@@ -937,11 +937,12 @@ public static partial class ElevationPrinter
                 && element.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.Value is > 0 and int slabMaterial
                 && document.GetElement(slabMaterial) is { HasShadingAppearance: true,
                     SerializedMaterialUsesRenderAppearance: false, SerializedMaterialTransparency: 0 };
-            var wallType = opaqueFineSection && !detailPath && physicalOccluder
+            var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
                 && categoryId == (int)BuiltInCategory.OST_Walls
                 ? document.GetElement(element.TypeId) : null;
-            var wallFaceLayers = detailCallout ? wallType?.SerializedHostTypeLayers : null;
-            var unattachedExteriorWallLayers = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 1
+            var wallFaceLayers = detailCallout && !detailPath ? wallType?.SerializedHostTypeLayers : null;
+            var unattachedExteriorWallLayers = (regularFineSection || paintDetailCuts)
+                && wallType?.SerializedBasicWallTypeFunction == 1
                 && element.LookupParameter(BuiltInParameter.WALL_TOP_IS_ATTACHED)?.Value is 0
                 && wallType.SerializedHostTypeLayers is { Length: > 1 } layers ? layers : null;
             int? interiorFinish = unattachedExteriorWallLayers?[^1] is
