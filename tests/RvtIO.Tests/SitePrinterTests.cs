@@ -11,6 +11,8 @@ namespace RvtIO.Tests;
 public class SitePrinterTests
 {
     private const double FeetToMillimetres = 304.8;
+    private static readonly (double Azimuth, double Altitude, int GroundLevel, int Intensity) HorizontalLight =
+        (3 * Math.PI / 4, 0, 10, 60);
 
     [Theory]
     [InlineData(3, 4, false, "N", "36° 52' 12\"", "E")]
@@ -292,8 +294,14 @@ public class SitePrinterTests
         Assert.Equal((3 * FeetToMillimetres, 4 * FeetToMillimetres), (entry.X, entry.Y));
     }
 
-    [Fact]
-    public void RoofProjection_UsesViewRangeAndRelativeLight()
+    [Theory]
+    [InlineData(135, 0, 1d, 0d)]
+    [InlineData(135, 45, 1d, 1.4142135623730951)]
+    [InlineData(225, 45, -1d, 1.4142135623730951)]
+    [InlineData(180, 45, 0d, 1d)]
+    [InlineData(90, 45, null, null)]
+    [InlineData(45, 45, null, null)]
+    public void RoofProjection_UsesViewRangeAndRelativeLight(int azimuth, int altitude, double? shiftX, double? shiftY)
     {
         var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
         level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
@@ -310,16 +318,21 @@ public class SitePrinterTests
             },
             ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
             {
-                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
+                [20] = (azimuth * Math.PI / 180, altitude * Math.PI / 180, 10, 60),
             },
         });
 
         var roof = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, 20, null));
         Assert.Single(roof.Surfaces);
-        Assert.Equal(0.4, roof.ShadowGray, 8);
-        var shadow = Assert.Single(roof.GroundShadows);
-        Assert.Equal(-5 * FeetToMillimetres, shadow[0].X, 7);
-        Assert.Equal(0, shadow[0].Y, 7);
+        if (shiftX is double x && shiftY is double y)
+        {
+            Assert.Equal(0.4, roof.ShadowGray, 8);
+            var shadow = Assert.Single(roof.GroundShadows);
+            Assert.Equal(-5 * x * FeetToMillimetres, shadow.Min(point => point.X), 7);
+            Assert.Equal(-5 * y * FeetToMillimetres, shadow.Min(point => point.Y), 7);
+        }
+        else
+            Assert.Empty(roof.GroundShadows);
         Assert.Null(SitePrinter.CollectOpaqueGraphics(document, 21, null));
     }
 
@@ -437,7 +450,7 @@ public class SitePrinterTests
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
             ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
             {
-                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
+                [20] = HorizontalLight,
             },
             ViewHiddenElements = hidden ? new Dictionary<int, HashSet<int>> { [20] = [window.Id] } : null,
         });
@@ -494,8 +507,8 @@ public class SitePrinterTests
             },
             ViewGroundShadows = lighting ? new Dictionary<int, (double, double, int, int)>
             {
-                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
-                [21] = (Math.PI / 2, Math.PI / 4, 10, 60),
+                [20] = HorizontalLight,
+                [21] = HorizontalLight,
             } : null,
         });
 
@@ -542,7 +555,7 @@ public class SitePrinterTests
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
             ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
             {
-                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
+                [20] = HorizontalLight,
             },
             ViewHiddenElements = state == "hidden owner"
                 ? new Dictionary<int, HashSet<int>> { [20] = [owner.Id] } : null,
@@ -598,7 +611,7 @@ public class SitePrinterTests
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
             ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
             {
-                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
+                [20] = HorizontalLight,
             },
             ViewHiddenCategories = state == "hidden railing"
                 ? new Dictionary<int, HashSet<int>> { [20] = [railing.CategoryId!.Value] } : null,
@@ -646,7 +659,7 @@ public class SitePrinterTests
             },
             ViewGroundShadows = lighting ? new Dictionary<int, (double, double, int, int)>
             {
-                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
+                [20] = HorizontalLight,
             } : null,
             ViewHiddenCategories = new Dictionary<int, HashSet<int>>
             {
@@ -730,7 +743,7 @@ public class SitePrinterTests
         {
             Elements = { level, view, visible, below, masked, hidden },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([20, 20, 0], [10, 10, 10]) },
-            ViewGroundShadows = new Dictionary<int, (double, double, int, int)> { [viewId] = (Math.PI / 2, Math.PI / 4, 10, 60) },
+            ViewGroundShadows = new Dictionary<int, (double, double, int, int)> { [viewId] = HorizontalLight },
             ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = [hidden.Id] },
         });
 
@@ -774,7 +787,7 @@ public class SitePrinterTests
         {
             Elements = { level, views[0], views[1], equipment },
             PlanViewRanges = views.ToDictionary(view => view.Id, _ => (new[] { 20d, 20d, 0d }, new[] { 10, 10, 10 })),
-            ViewGroundShadows = views.ToDictionary(view => view.Id, _ => (Math.PI / 2, Math.PI / 4, 10, 60)),
+            ViewGroundShadows = views.ToDictionary(view => view.Id, _ => HorizontalLight),
             ViewHiddenElements = new Dictionary<int, HashSet<int>> { [views[1].Id] = [equipment.Id] },
         });
 
@@ -809,8 +822,8 @@ public class SitePrinterTests
             },
             ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
             {
-                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
-                [21] = (Math.PI / 2, Math.PI / 4, 10, 60),
+                [20] = HorizontalLight,
+                [21] = HorizontalLight,
             },
             ViewHiddenElements = new Dictionary<int, HashSet<int>> { [21] = [2] },
         });

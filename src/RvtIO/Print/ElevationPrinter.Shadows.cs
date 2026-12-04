@@ -45,14 +45,18 @@ public static partial class ElevationPrinter
         internal static ElevationShadows? Create((double Azimuth, double Altitude, int GroundLevel, int Intensity)? sun,
             double[] h, double[] v, double[] d)
         {
-            // Rays are parameterized by their depth into the view, so the light must come from the front.
-            if (sun is not { Intensity: > 0 } settings) return null;
-            double azimuth = settings.Azimuth;
-            double altitude = settings.Altitude;
+            if (sun is not { Intensity: > 0 } settings
+                || ViewRelativeShift(settings.Azimuth, settings.Altitude) is not { } shift) return null;
+            return new(h, v, d, shift.X, shift.Y, 1 - settings.Intensity / 100.0);
+        }
+
+        internal static (double X, double Y)? ViewRelativeShift(double azimuth, double altitude)
+        {
+            // The view-relative angles describe the light in screen coordinates, even in a plan.
+            // Rays enter the scene along the view depth and cast in the opposite screen direction.
             double forward = -Math.Cos(azimuth) * Math.Cos(altitude);
-            if (forward <= 1e-9) return null;
-            return new(h, v, d, Math.Sin(azimuth) * Math.Cos(altitude) / forward,
-                Math.Sin(altitude) / forward, 1 - settings.Intensity / 100.0);
+            if (!(forward > 1e-9)) return null;
+            return (Math.Sin(azimuth) * Math.Cos(altitude) / forward, Math.Sin(altitude) / forward);
         }
 
         internal void AddReceiver(List<(double X, double Y)> points, GeoFace face, double depth, bool roundShaft = false)

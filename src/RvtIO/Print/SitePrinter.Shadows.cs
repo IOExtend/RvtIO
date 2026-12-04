@@ -18,13 +18,9 @@ public static partial class SitePrinter
         double ground = double.NegativeInfinity, rightShift = 0, upShift = 0, gray = 1;
         if (document.RawData.ViewGroundShadows?.GetValueOrDefault(viewId) is { GroundLevel: > 0, Intensity: > 0 } sun
             && document.GetElement(sun.GroundLevel)?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value
-                is double level && double.IsFinite(level))
-        {
-            double dx = Math.Sin(sun.Azimuth) / Math.Tan(sun.Altitude);
-            double dy = -Math.Cos(sun.Azimuth) / Math.Tan(sun.Altitude);
-            if (double.IsFinite(dx) && double.IsFinite(dy))
-                (ground, rightShift, upShift, gray) = (level, dx, dy, 1 - sun.Intensity / 100d);
-        }
+                is double level && double.IsFinite(level)
+            && ElevationPrinter.ElevationShadows.ViewRelativeShift(sun.Azimuth, sun.Altitude) is { } shift)
+            (ground, rightShift, upShift, gray) = (level, shift.X, shift.Y, 1 - sun.Intensity / 100d);
         bool castShadows = double.IsFinite(ground);
         if (!castShadows && clippedFaces.Count == 0) return ([], 1);
         double[] right = basis?.Right ?? [1, 0, 0], up = basis?.Up ?? [0, 1, 0];

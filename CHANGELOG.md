@@ -230,6 +230,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Use the saved view-relative light direction when casting shadows in site plans.
+
 - Retain curved profiles of closed ruled furniture in opaque overview sections and clip them at their actual depth.
 - Restore chair-back mounting outlines in opaque overview sections by clipping against warped facets
   at local depth and omitting shared spans between facets of the same saved surface.

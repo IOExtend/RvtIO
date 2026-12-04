@@ -6546,7 +6546,7 @@ internal static partial class ElementBuilder
                     || !light.DoubleFields.TryGetValue("3878:m_dAzimuth", out double azimuth)
                     || !(azimuth >= 0 && azimuth <= 2 * Math.PI)
                     || !light.DoubleFields.TryGetValue("3878:m_dAltitude", out double altitude)
-                    || !(altitude > 0 && altitude <= Math.PI / 2)) continue;
+                    || !(altitude >= 0 && altitude <= Math.PI / 2)) continue;
                 groundShadows.Add((int)view, (azimuth, altitude, level, intensity));
             }
             rvtInfo.ViewGroundShadows = groundShadows;

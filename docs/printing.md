@@ -1016,6 +1016,9 @@ closed cut contours.
 Opaque site plans with supported lighting project shadows from planar roof, wall, floor, stair, terrain and pad faces.
 Site plans use placed model geometry for these surfaces and shadows. For elements in a family definition,
 their visible placement comes from the family occurrence.
+View-relative lighting uses the view's right, up and depth axes for the saved azimuth and altitude.
+At a fixed azimuth, the altitude changes the shadow displacement along the view's up axis only.
+A zero altitude can still cast shadows along the view's right axis.
 Opaque planar frame faces of visible hosted skylights in the saved view range also cast shadows.
 Visible opaque railing facets below the site cut plane can cast shadows, including the saved facets of thin
 rail wires. Facets excluded by the saved top-plan filter are skipped. Copies of owned top-rail faces defer
