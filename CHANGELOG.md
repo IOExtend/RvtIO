@@ -64,6 +64,7 @@ API between minor releases.
 - `RvtReaderOptions.FineCircularEdges` and `RvtSceneOptions.FineCircularEdges` (off by default). A circle where a cylinder meets a
   plane is sampled by default as Revit's low detail level samples it, a polygon of about eight sides for a pipe; with the option the
   faces take the finer points the file stores, so the circle looks round. The faces of other surfaces do not change.
+- Add experimental native RVT downgrade output using a target-release profile. The CLI writes a separate file and can report known omissions. Writing projects for Revit 2020 or 2021 requires a complete target project with unit data.
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
   `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see

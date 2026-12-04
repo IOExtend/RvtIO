@@ -17,6 +17,8 @@
       href: glb-export.md
     - name: Writing and save-as
       href: writing.md
+    - name: Shared parameter audit
+      href: shared-parameter-audit.md
     - name: Export report and exit codes
       href: export-report.md
     - name: Coverage report
