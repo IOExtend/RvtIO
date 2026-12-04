@@ -91,6 +91,9 @@ A straight section trace in an axis-aligned plan can print the supported filled 
 type supplies the symbols, their bounds fix the size on paper, and the placed viewport supplies
 the detail and sheet numbers.
 
+Horizontal title block labels with a saved regular Arial style use Windows Arial layout metrics
+at their saved size for alignment, wrapping and baselines. The PDF still embeds the vector font.
+
 ## Images
 
 The title block family's logo is read from the file: Revit keeps the placed image files in the partition streams, so the

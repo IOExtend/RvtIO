@@ -1401,6 +1401,8 @@ public static partial class SheetComposer
         }
         if (labels != null && page.Owner.Font is { } font)
         {
+            bool canMeasureArial = OperatingSystem.IsWindows()
+                && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase);
             foreach (var label in labels)
             {
                 string value = TitleBlockLabelValue(document, sheet, scaleText, label.ParamId);
@@ -1410,11 +1412,20 @@ public static partial class SheetComposer
                 double cap = document.RawData.TitleBlockCapHeightsFeet?.GetValueOrDefault(label.AttrId) ?? 0;
                 double sizeMm = SymbolLabelTextSize(font, height, cap);
                 double width = label.Width * FeetToMillimetres;
-                bool wrap = label.Wrap && width > 0 && page.MeasureText(value, sizeMm) > width;
-                var wrapped = PlanPrinter.WrapPlanNoteText(page, value, sizeMm, width, wrap);
+                bool useArialLayout = canMeasureArial && label.By == 0 && label.Bx > 0
+                    && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true;
+                bool wrap = label.Wrap && width > 0 && Measure(value) > width;
+                var wrapped = wrap && useArialLayout
+                    ? PlanPrinter.WrapDraftingNoteText(value, width, Measure)
+                    : PlanPrinter.WrapPlanNoteText(page, value, sizeMm, width, wrap);
                 DrawTitleBlockText(page, wrapped, label.Ox * FeetToMillimetres - originX,
                     label.Oy * FeetToMillimetres - originY, sizeMm, height * wrapped.Count,
-                    label.Flags, label.Bx, label.By, label.Hx, label.Hy);
+                    label.Flags, label.Bx, label.By, label.Hx, label.Hy,
+                    useArialLayout: useArialLayout, allowOtherArialSizes: true);
+
+                double Measure(string text) => useArialLayout
+                    && WindowsArialLayout.TryMeasureAtSize(text, sizeMm, out double measured, out _)
+                    ? measured : page.MeasureText(text, sizeMm);
             }
         }
     }
@@ -1430,7 +1441,7 @@ public static partial class SheetComposer
 
     internal static void DrawTitleBlockText(PdfPage page, IReadOnlyList<string> parts, double x, double y,
         double sizeMm, double height, int flags, double bx, double by, double ux, double uy, bool opaque = false,
-        bool useArialLayout = false)
+        bool useArialLayout = false, bool allowOtherArialSizes = false)
     {
         if (parts.Count == 0 || !(sizeMm > 0 && double.IsFinite(sizeMm))
             || !double.IsFinite(x) || !double.IsFinite(y)
@@ -1450,7 +1461,8 @@ public static partial class SheetComposer
             double lineX = x + ux * offset, lineY = y + uy * offset;
             if (Math.Abs(angle) < 1e-6)
             {
-                if (useArialLayout && WindowsArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth, out double layoutAscent))
+                if (useArialLayout && WindowsArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth,
+                    out double layoutAscent, allowOtherArialSizes))
                 {
                     double left = TextLeft(lineX, layoutWidth);
                     lineY += ascent - layoutAscent;

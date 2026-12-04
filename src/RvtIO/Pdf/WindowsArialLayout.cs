@@ -7,11 +7,12 @@ internal static class WindowsArialLayout
 {
     private const double MillimetresPerPixel = 25.4 / 384;
 
-    internal static bool TryMeasure(string text, double sizeMm, out double width, out double ascent)
+    internal static bool TryMeasure(string text, double sizeMm, out double width, out double ascent,
+        bool allowOtherSizes = false)
     {
         width = ascent = 0;
-        // The title block path only uses this layout at the verified 12 pt size.
-        return Math.Abs(sizeMm - 64 * MillimetresPerPixel) <= 1e-6
+        // Shared symbol annotations use the verified 12 pt layout. Title block labels use their saved size.
+        return (allowOtherSizes || Math.Abs(sizeMm - 64 * MillimetresPerPixel) <= 1e-6)
             && TryMeasureAtSize(text, sizeMm, out width, out ascent);
     }
 

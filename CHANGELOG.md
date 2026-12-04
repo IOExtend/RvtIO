@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Align horizontal regular Arial title block labels with their Windows layout metrics.
 - Print hosted window cut profiles and lower outlines with their saved plan pens.
 - Print saved sloped wall opening profiles in patterned elevations.
 - Print projected wall boundaries at the jogs of section views.

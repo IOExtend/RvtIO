@@ -1333,6 +1333,52 @@ public class SheetComposerTests
         Assert.DoesNotContain(Glyphs(" 1 : 100"), pageContent);
     }
 
+    [SkippableTheory]
+    [InlineData(0x100, 1, true, false)]
+    [InlineData(0x80, 0.5, true, false)]
+    [InlineData(0x100, 1, false, false)]
+    [InlineData(0x100, 1, true, true)]
+    [InlineData(0x100, 1, false, true)]
+    public void Render_SavedTitleBlockLabelsUseArialLayoutForRegularArialStyles(
+        int alignment, double widthFactor, bool regularArial, bool closeToWrapLimit)
+    {
+        const double size = 20 * 25.4 / 72;
+        const double heightFeet = 0.03;
+        const int symbolId = 300, styleId = 9;
+        string text = closeToWrapLimit ? "WWWW WWWW" : "WWWWWWWW";
+        string firstLine = closeToWrapLimit && regularArial ? "WWWW" : text;
+        var font = PdfFonts.TryFind(out _);
+        if (!string.Equals(font?.Name, "Arial", StringComparison.OrdinalIgnoreCase) || font == null
+            || !WindowsArialLayout.TryMeasureAtSize(text, size, out double fullLayoutWidth, out _)
+            || !WindowsArialLayout.TryMeasureAtSize(firstLine, size, out double layoutWidth, out double layoutAscent))
+            throw new SkipException("Windows Arial layout and the embedded Arial font are required.");
+
+        var sheet = Sheet(100, text, "Test");
+        double FontWidth(string value) => value.Sum(c => font.AdvanceOf(font.GlyphOf(c))) * size / font.UnitsPerEm;
+        double frameWidth = closeToWrapLimit ? (fullLayoutWidth + FontWidth(text)) / 2 / FeetToMillimetres : 0.5;
+        var label = new TfBlockDeserializer.TitleBlockLabel(1, 1, 0, 0, 1, 1, 0, heightFeet, frameWidth,
+            styleId, 0x200 | alignment, (int)BuiltInParameter.SHEET_NUMBER, "", "", Wrap: closeToWrapLimit);
+        var document = Document(sheet, TitleBlockType(symbolId), TitleBlock(301, sheet.Id, symbolId));
+        document.RawData.TitleBlockLines = new Dictionary<int, IReadOnlyList<(double, double, double, double, int)>>
+            { [symbolId] = [(0, 0, 1, 0, 0)] };
+        document.RawData.TitleBlockLabels = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>>
+            { [symbolId] = [label] };
+        document.RawData.TitleBlockCapHeightsFeet = new Dictionary<int, double>
+            { [styleId] = size * font.CapHeight / font.UnitsPerEm / FeetToMillimetres };
+        if (regularArial) document.RawData.RegularArialSymbolLabelStyles = new HashSet<int> { styleId };
+
+        double width = regularArial ? layoutWidth : FontWidth(firstLine);
+        double ascent = regularArial ? layoutAscent : font.Ascent * size / font.UnitsPerEm;
+        double x = (FeetToMillimetres - width * widthFactor) * 72 / 25.4;
+        double y = (FeetToMillimetres - ascent) * 72 / 25.4;
+        string content = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+        string glyphs = string.Concat(firstLine.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        Assert.Contains(FormattableString.Invariant($"BT /F2 20 Tf {x:0.####} {y:0.####} Td <{glyphs}>"), content);
+        if (firstLine != text)
+            Assert.Contains(FormattableString.Invariant(
+                $"BT /F2 20 Tf {x:0.####} {y - heightFeet * 864:0.####} Td <{glyphs}>"), content);
+    }
+
     [Fact]
     public void Render_DrawsTheSuppliedImageOnItsViewport()
     {
