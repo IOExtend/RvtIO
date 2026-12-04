@@ -6285,6 +6285,7 @@ public class ElevationPrinterTests
     [InlineData("section", BuiltInCategory.OST_BuildingPad, 1, false, 0, false)]
     [InlineData("section", BuiltInCategory.OST_Walls, 1, true, 2, false)]
     [InlineData("section", BuiltInCategory.OST_Walls, 5, true, 0, false)]
+    [InlineData("section", BuiltInCategory.OST_Walls, 1, false, 0, false)]
     [InlineData("section", BuiltInCategory.OST_StructuralFoundation, 1, true, 2, false)]
     [InlineData("section", BuiltInCategory.OST_StructuralFoundation, 1, false, 0, false)]
     [InlineData("section", BuiltInCategory.OST_Floors, 1, true, 0, false)]
@@ -6319,8 +6320,7 @@ public class ElevationPrinterTests
             && Math.Abs(edge.Y1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - FeetToMillimetres) < 1e-6);
         Assert.Equal(firstVisibleX * FeetToMillimetres, Math.Min(bottom.X1, bottom.X2), 6);
         Assert.Equal(4 * FeetToMillimetres, Math.Max(bottom.X1, bottom.X2), 6);
-        bool clipsFace = firstVisibleX > 0 && (direction != "section"
-            || modelCategory is BuiltInCategory.OST_BuildingPad or BuiltInCategory.OST_StructuralFoundation);
+        bool clipsFace = firstVisibleX > 0;
         if (!clipsFace) Assert.Null(content.TerrainClippedFaces);
         else
         {

@@ -1599,7 +1599,8 @@ public static partial class ElevationPrinter
                 shadows?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 terrainOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 plantingOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
-                if (!cut || categoryId is ((int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
+                if (!cut || sectionTerrainCrop.HasValue && categoryId == (int)BuiltInCategory.OST_Walls
+                    || categoryId is (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation)
                     terrainOcclusion?.AddTarget(points, face, corners);
                 faceOpenings ??= (isRoof || preciseGroupDepth || solidInk.HasValue)
                     && face.InnerVertices is { Count: > 0 } holes
