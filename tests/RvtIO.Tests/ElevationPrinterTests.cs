@@ -6249,37 +6249,42 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, false, 0, true)]
-    [InlineData(false, false, 0, false)]
-    [InlineData(true, true, 0, false)]
-    [InlineData(true, false, 0.5, false)]
-    public void Collect_UsesTheSavedOpaqueFixtureFinishInAnAmbientFineSection(
-        bool ambientShadows, bool useRenderAppearance, double transparency, bool expected)
+    [InlineData(0, null, false)]
+    [InlineData(0x787878, null, false)]
+    [InlineData(0xf0f0f0, null, false)]
+    [InlineData(0x787878, 15d, true)]
+    [InlineData(0x787878, 22d, false)]
+    public void Collect_ShadesAFixtureThroughTheSectionOpening(int materialColor, double? wallX, bool hasShadow)
     {
-        var view = SectionView(900, [10, 0, 0]);
+        var view = SectionView(900, [20, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
-        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 5, 5, true);
+        view.ViewCrop = new ViewCropFrame(20, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 5, 5, true);
         var material = new Element
         {
-            Id = 901, HasShadingAppearance = true, SerializedMaterialUsesRenderAppearance = useRenderAppearance,
-            SerializedMaterialTransparency = transparency,
+            Id = 901, HasShadingAppearance = true, SerializedMaterialUsesRenderAppearance = false,
+            SerializedMaterialTransparency = 0,
         };
-        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x787878);
+        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, materialColor);
         var fixture = QuadWall(902, [[8, 1, 1], [8, 3, 1], [8, 3, 2], [8, 1, 2]], [1, 0, 0],
             (int)BuiltInCategory.OST_LightingFixtures);
         var face = Assert.Single(fixture.Geometry!.Faces);
         face.PlaneSurface = true;
         face.NestedRenderStyleId = material.Id;
         var document = Document(view, fixture, material);
+        if (wallX is double x)
+        {
+            var wall = QuadWall(903, [[x, -20, -20], [x, 20, -20], [x, 20, 20]], [-1, 0, 0]);
+            Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+            document = Document(view, fixture, material, wall);
+        }
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
-        if (ambientShadows) document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
-        if (expected)
-            Assert.Equal(120 / 255d, Assert.Single(content.FaceFills!).Value!.Value, 10);
-        else
-            Assert.Null(content.FaceFills);
+        var projected = Assert.Single(content.Faces, face => Math.Abs(face.Depth + 8 * FeetToMillimetres) < 1e-6);
+        Assert.Null(content.FaceFills);
+        Assert.Equal(hasShadow, content.AmbientTones?.ContainsKey(projected.Points) == true);
     }
 
     [Theory]

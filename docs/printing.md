@@ -834,7 +834,10 @@ date, location, project orientation and ambient and sunlight intensities. The di
 each panel. Projected depth determines which parts of the panels receive the tone where they overlap. The
 planting outlines print above the fills.
 Discovered light-source construction faces are omitted from elevations and sections.
-Regular fine sections with ambient shadows use the saved graphics colour for opaque planar fixture finishes when render appearance is disabled.
+Regular Fine Hidden Line sections shade planar lighting fixture faces over a neutral base.
+View-aligned faces sample nearby geometry and light through the section opening. In the native
+Stair Section, changing the pendant's graphics material color leaves its tone unchanged, while
+hiding surrounding model geometry lightens the fixture.
 Fine sections retain small planar faces of placed lighting fixtures, including the facets of thin
 suspensions. Coincident projections remain separate by depth until visibility is resolved.
 Opaque building sections saved with the Fine detail level retain these faces at overview scales as well.

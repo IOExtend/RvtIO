@@ -1334,6 +1334,8 @@ public static partial class ElevationPrinter
                     solidSurfaces.Add(points, ink);
                 bool projectedSlabSide = shadeStructuralSlab && face.PlaneSurface && facing > 0.5
                     && Math.Abs(face.Normal[2]) <= 1e-6;
+                bool projectedFixtureSide = regularFineSection && fineFixture && face.PlaneSurface
+                    && Math.Abs(facing - 1) < 1e-9;
                 bool neutralCalloutSlab = detailCallout && !paintDetailCuts && ambientBlocker && face.PlaneSurface
                     && categoryId == (int)BuiltInCategory.OST_Floors
                     && Project(face.Normal, D, 1) < -1 + 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
@@ -1353,14 +1355,6 @@ public static partial class ElevationPrinter
                         and >= 0 and <= 0xffffff)
                     sideGray = (0.2126 * (wallColour & 255) + 0.7152 * ((wallColour >> 8) & 255)
                         + 0.0722 * ((wallColour >> 16) & 255)) / 255;
-                if (regularFineSection && fineFixture && ambientBlocker && face.PlaneSurface && outline
-                    && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1) is
-                        { HasShadingAppearance: true, SerializedMaterialUsesRenderAppearance: false,
-                            SerializedMaterialTransparency: 0 } fixtureFinish
-                    && fixtureFinish.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value is int fixtureColour
-                        and >= 0 and <= 0xffffff)
-                    sideGray = (0.2126 * (fixtureColour & 255) + 0.7152 * ((fixtureColour >> 8) & 255)
-                        + 0.0722 * ((fixtureColour >> 16) & 255)) / 255;
                 if (sideGray.HasValue) faceFills.Add(points, sideGray);
                 if (paneStyle is { } pane)
                 {
@@ -1537,7 +1531,7 @@ public static partial class ElevationPrinter
                             && Math.Abs(face.Normal[2]) <= 1e-6,
                         exteriorWall: exteriorWallTones.TryGetValue(points, out var exteriorTone)
                             ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
-                        projectedSlabSide: projectedSlabSide);
+                        sampleToSectionPlane: projectedSlabSide || projectedFixtureSide);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)

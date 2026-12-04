@@ -22,7 +22,7 @@ public static partial class ElevationPrinter
         private readonly List<(List<Point> Polygon, List<List<Point>>? Holes, Vector3 Origin, Vector3 Normal,
             double Gray, bool OrientDirectLight, bool IgnoreStairExitHits, bool IgnoreEdgeOnHits,
             bool ExcludeSamplesBehindCut, bool DistanceFalloff, int[]? AttachedRoofIds,
-            (double Elevation, float Depth)? ExteriorWall, bool ProjectedSlabSide)> _receivers = [];
+            (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
@@ -51,12 +51,12 @@ public static partial class ElevationPrinter
             double gray = 1, bool orientDirectLight = false, bool ignoreStairExitHits = false,
             bool ignoreEdgeOnHits = false,
             bool excludeSamplesBehindCut = false, bool distanceFalloff = false, int[]? attachedRoofIds = null,
-            (double Elevation, float Depth)? exteriorWall = null, bool projectedSlabSide = false)
+            (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
-                    exteriorWall, projectedSlabSide));
+                    exteriorWall, sampleToSectionPlane));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -76,7 +76,7 @@ public static partial class ElevationPrinter
             Span<bool> behindCut = stackalloc bool[samples.Length];
             float visibleSpan = (float)Math.Min(crop.X1 - crop.X0, crop.Y1 - crop.Y0);
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
-                excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, projectedSlabSide) in _receivers)
+                excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane) in _receivers)
             {
                 sampled.Clear();
                 behindCut.Clear();
@@ -164,7 +164,7 @@ public static partial class ElevationPrinter
                     float reach = exteriorWall is { } wall && y < wall.Elevation
                         ? Math.Clamp(visibleSpan, AmbientReach, Math.Max(AmbientReach, z - wall.Depth))
                         : AmbientReach;
-                    float sectionDepth = projectedSlabSide ? z - (float)cutDepth : 0;
+                    float sectionDepth = sampleToSectionPlane ? z - (float)cutDepth : 0;
                     foreach (var ray in rays)
                     {
                         float rayReach = sectionDepth > reach && ray.Z < -1e-6f ? sectionDepth / -ray.Z : reach;
