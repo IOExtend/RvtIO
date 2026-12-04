@@ -408,6 +408,11 @@ contours from placed terrain surfaces with their Object Styles pens. Supported c
 anchor, direction, text size and project length format. Planting instances use their saved insertion points.
 RPC planting with a saved model height uses a circular plan mark with a radius of 27.5% of that height.
 The 16 spokes use the shared profile measured on the Revit sample export and follow the saved view basis.
+The native Site DXF at 1:200 uses an analytic circle at 27.666% of plant height and slightly different angles.
+In the supplied Revit PDF, the darker centre of sampled spokes is closer to the PDF-derived angles.
+Across the 16 RPC marks, using the DXF geometry in the printer raised the 360 dpi grayscale mean absolute error
+from 18.52 to 20.99. The two sampled RVT family-symbol display blocks decoded as crossed mesh panels
+without a supported horizontal line projection.
 Planting without RPC metadata retains the bounds-based mark.
 In lit elevations the saved RPC insertion point controls where the plant casts shadows. An RPC whose
 insertion point is in front of the view plane can shade the terrain and foliage of RPC plants whose insertion
