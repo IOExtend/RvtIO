@@ -3288,6 +3288,24 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void DrawContent_WhiteWallFootprintsPreserveTheWallOutline()
+    {
+        var document = Document(Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0));
+        var content = PlanPrinter.CollectLevel(document, 1)!;
+
+        string gray = Draw(false);
+        Assert.Contains("0.72 0.72 0.72 rg", gray, StringComparison.Ordinal);
+        Assert.Equal(gray.Replace("0.72 0.72 0.72 rg", "1 1 1 rg", StringComparison.Ordinal), Draw(true));
+
+        string Draw(bool white)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A3);
+            PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, whiteWallFill: white);
+            return page.Content;
+        }
+    }
+
+    [Fact]
     public void Render_DrawsAColumnAsAFilledRectangle()
     {
         var document = Document(Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0), Column(200, 1, 2, 2, 2.5, 2.5));

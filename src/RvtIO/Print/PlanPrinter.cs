@@ -1438,9 +1438,9 @@ public static partial class PlanPrinter
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
         bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
-        int? planLevelId = null) =>
+        int? planLevelId = null, bool whiteWallFill = false) =>
         DrawContent(new PdfPlanCanvas(page), content, scale, originX, originY, floorFill, sectionMarks, document, frame,
-            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics, planLevelId);
+            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics, planLevelId, whiteWallFill);
 
     /// <summary>Draws a plan on a canvas. Dashes, clipping to <paramref name="clipRect"/>, hatches, filled furniture and
     /// the tags and symbols that need the PDF writer are drawn on a PDF canvas only; an SVG canvas gets the plain
@@ -1452,7 +1452,7 @@ public static partial class PlanPrinter
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
         bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
-        int? planLevelId = null)
+        int? planLevelId = null, bool whiteWallFill = false)
     {
         PdfPage? page = (canvas as PdfPlanCanvas)?.Page;
         double ToX(double x) => (x - content.MinX) / scale + originX;
@@ -1558,9 +1558,9 @@ public static partial class PlanPrinter
         const int wallsCategory = (int)BuiltInCategory.OST_Walls;
         PdfColor? cutWallInk = ContextInk(wallsCategory, true);
         PdfColor? projectedWallInk = ContextInk(wallsCategory, false);
-        double wallShade = hiddenLine ? 1 : 0.72;
+        double wallShade = hiddenLine || whiteWallFill ? 1 : 0.72;
         var wallFill = new PdfColor(wallShade, wallShade, wallShade);
-        var wallCuts = wallShade == 1 && document != null && planViewId is int cutView
+        var wallCuts = hiddenLine && document != null && planViewId is int cutView
             ? CollectWallCuts(document, cutView, content) : [];
         var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
         if (content.LegacyStairLines is { Count: > 0 } stairLines)

@@ -545,7 +545,7 @@ public static partial class SheetComposer
                             if (polygon.Count >= 3) page2.DrawPolyline(polygon, 0, true, 0.45);
                         }
                         PlanPrinter.DrawContent(page2, wallsOnly, drawScale,
-                            wallsOriginX, wallsOriginY, 0.9, null, document);
+                            wallsOriginX, wallsOriginY, 0.9, null, document, whiteWallFill: opaqueSite);
 
                     }
                     if (graphics != null)
