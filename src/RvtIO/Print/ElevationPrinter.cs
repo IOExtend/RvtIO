@@ -426,6 +426,8 @@ public static partial class ElevationPrinter
             ? new AmbientGlazing(ambientLight, detailCallout) : null;
         bool paintDetailCuts = cut && isDetail && cropWindow != null && planeView != null
             && document.RawData.OpaquePlanViews?.Contains(planeView.Id) == true;
+        bool paintDetailSlabSides = paintDetailCuts && detailCallout && planeView != null
+            && document.RawData.DetailSectionViews?.Contains(planeView.Id) == true;
         bool opaqueSection = cut && planeView != null && document.RawData.OpaquePlanViews?.Contains(planeView.Id) == true;
         bool opaqueFineSection = opaqueSection && fineSection && sectionCrop != null;
         bool regularFineSection = opaqueFineSection && !detailPath && !detailCallout;
@@ -961,6 +963,10 @@ public static partial class ElevationPrinter
                 && element.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.Value is > 0 and int slabMaterial
                 && document.GetElement(slabMaterial) is { HasShadingAppearance: true,
                     SerializedMaterialUsesRenderAppearance: false, SerializedMaterialTransparency: 0 };
+            bool projectedDetailSlab = paintDetailSlabSides && physicalOccluder
+                && categoryId == (int)BuiltInCategory.OST_Floors
+                && geometry.Faces.All(face => face.OuterVertices is { Count: >= 3 } ring
+                    && ring.All(point => Project(point, D) > viewPlaneDepth));
             var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
                 && categoryId == (int)BuiltInCategory.OST_Walls
                 ? document.GetElement(element.TypeId) : null;
@@ -1412,11 +1418,11 @@ public static partial class ElevationPrinter
                     && Math.Abs(face.Normal[2]) <= 1e-6;
                 bool projectedFixtureSide = regularFineSection && fineFixture && face.PlaneSurface
                     && Math.Abs(facing - 1) < 1e-9;
-                bool neutralCalloutSlab = detailCallout && !paintDetailCuts && ambientBlocker && face.PlaneSurface
-                    && categoryId == (int)BuiltInCategory.OST_Floors
+                bool alignedSlabSide = ambientBlocker && face.PlaneSurface && categoryId == (int)BuiltInCategory.OST_Floors
                     && Project(face.Normal, D, 1) < -1 + 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
-                // The projected side prints at 253 even with a nearby opaque object in the native callout.
-                double? sideGray = neutralCalloutSlab ? 253 / 255d : null;
+                bool neutralCalloutSlab = detailCallout && !paintDetailCuts && alignedSlabSide;
+                bool projectedDetailSlabSide = projectedDetailSlab && alignedSlabSide;
+                double? sideGray = neutralCalloutSlab || projectedDetailSlabSide ? 253 / 255d : null;
                 if (structuralWallBaseY is double baseY && ambientBlocker
                     && face.RenderStyleId == structuralWallMaterial && Project(face.Normal, D, 1) < -1 + 1e-9
                     && minDepth > viewPlaneDepth && points.Any(point => point.Y > baseY)
@@ -1608,7 +1614,7 @@ public static partial class ElevationPrinter
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: Math.Abs(face.Normal[2]) <= 1e-6
+                        ignoreEdgeOnHits: projectedDetailSlabSide || Math.Abs(face.Normal[2]) <= 1e-6
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
                                     || exteriorFinish is int outside && face.RenderStyleId == outside)),

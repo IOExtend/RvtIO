@@ -24,6 +24,7 @@ API between minor releases.
 - Hide wall fills and shadows behind the actual roof slope in lit overview elevations.
 - Restore ambient shading on saved cylindrical furniture facets in fine section callouts.
 - Remove light antialiasing seams between cylindrical furniture facets that can be painted together.
+- Match the projection tone of aligned slab sides behind the section plane in fine detail callouts.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.

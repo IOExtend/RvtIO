@@ -299,6 +299,8 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? UnshadedHiddenLineViews { get; set; }
         internal IReadOnlyDictionary<int, int>? ViewHiddenLineModes { get; set; }
         internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
+        /// <summary>Section-based detail views identified by the saved section view kind.</summary>
+        internal IReadOnlySet<int>? DetailSectionViews { get; set; }
         internal IReadOnlyDictionary<int, bool>? SectionMaterialPatternViews { get; set; }
         internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
         // Saved Shading with Edges views, keyed by view id with their native DBViewSection kind.

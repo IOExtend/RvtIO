@@ -10180,6 +10180,46 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, false, true, true)]
+    public void Collect_ShadesProjectedDetailSlabSidesWithVisibleBlockers(
+        bool detailView, bool crossesCut, bool edgeOn, bool shaded)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 10);
+        view.SectionViewerId = 903;
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        var slab = QuadWall(901, [[-4, 0, 0], [-4, 4, 0], [-4, 4, 1], [-4, 0, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Floors);
+        Assert.Single(slab.Geometry!.Faces).PlaneSurface = true;
+        if (crossesCut)
+            slab.Geometry.Faces.Add(new GeoFace
+            {
+                OuterVertices = [[-4, 0, 1], [1, 0, 1], [1, 4, 1], [-4, 4, 1]],
+                Normal = [0, 0, 1], PlaneSurface = true,
+            });
+        var blocker = edgeOn
+            ? QuadWall(902, [[-5, -0.1, -5], [0, -0.1, -5], [0, -0.1, 5], [-5, -0.1, 5]], [0, 1, 0])
+            : QuadWall(902, [[-2, -5, -5], [-2, 5, -5], [-2, 5, 5], [-2, -5, 5]], [1, 0, 0]);
+        Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, slab, blocker);
+        if (detailView) document.RawData.DetailSectionViews = new HashSet<int> { view.Id };
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            { [903] = (904, 20, null) };
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "section",
+            planeView: view, isDetail: true, cropWindow: SheetComposer.CropContentRect(view.ViewCrop!)));
+
+        var side = Assert.Single(content.Faces, face => Math.Abs(face.Depth - 4 * FeetToMillimetres) < 1e-6).Points;
+        Assert.Equal(detailView && !crossesCut ? 253 / 255d : (double?)null, content.FaceFills?.GetValueOrDefault(side));
+        Assert.Equal(shaded, content.AmbientTones?.ContainsKey(side) == true);
+    }
+
+    [Theory]
     [InlineData(true, true, 0, true)]
     [InlineData(false, true, 0, false)]
     [InlineData(true, false, 0, false)]

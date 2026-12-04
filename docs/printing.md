@@ -821,6 +821,9 @@ At a saved roof cut pair, the wall and roof core junction uses the closed wall p
 cut seam with the roof. Other closed profiles of the same wall keep their own layer boundaries.
 With ambient shadows enabled, upright opaque slab sides parallel to the view plane print at the neutral
 projection tone. These faces still contribute to ambient shading on nearby surfaces.
+In callouts saved as detail views, an upright slab side wholly behind the section plane receives ambient
+shading from blocker faces with nonzero area in the view projection. Native controls on Typical Floor Wall Connection
+show a neutral exterior deck side when nearby walls are hidden. Its tone is independent of the graphics material colour.
 In fine section callouts with ambient shadows, a view-aligned wall face uses its saved graphics colour
 when its opaque material matches an explicit finish layer of the wall type and render appearance is disabled.
 Core materials and category defaults use the usual wall base.
@@ -843,6 +846,9 @@ and other verified planar facets. An opaque hit inside the local sampling radius
 Fine section callouts also sample ambient shadows on the saved mesh facets of opaque cylindrical furniture surfaces.
 Facets of the same cylinder can share one shaded image clipped to their combined outlines. The printer
 preserves separate fills when an intervening projected face overlaps the cylinder.
+For the cylindrical television housing in Main Stair Detail, analytic radial normals and denser ray
+sampling were evaluated against the native export. Both increased the mean absolute raster error on the
+housing at 288 dpi. Interpolation between the existing facet samples also increased that error.
 View-aligned interior wall faces in regular fine sections also sample placed terrain as far as the saved section
 plane. This contribution reduces the illumination that reaches the wall through the section opening.
 In regular fine sections and cropped opaque details, only blockers with a projected face contribute to ambient
