@@ -465,6 +465,9 @@ its saved analytic cylinder when both caps match it. The pile has one continuous
 at the cylinder axis depth, so adjacent facets leave no seams in either fill.
 Floor faces in a lit elevation cast shadows when they extend above the ground level saved in the view's sun
 settings. Floor faces below that level still project and hide geometry behind them.
+When two opaque wall faces overlap in a lit patterned elevation and either is oblique, the comparison uses
+their saved planes at each projected point. This keeps the wall and its shadows visible where it is closer to
+the view and preserves openings in the covering wall.
 On a sheet, the projected model of an elevation or section viewport leaves out the categories its view hides, as
 saved in the file: their elements neither print nor hide other lines. Levels and grids are drawn separately and
 follow only the view's hidden elements. A section with a decoded crop prints visible standalone and system

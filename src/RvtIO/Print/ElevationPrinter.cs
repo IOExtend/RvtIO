@@ -140,6 +140,7 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<List<(double X, double Y)>, double?>? FaceFills = null,
         IReadOnlyDictionary<List<(double X, double Y)>, (double Gray, double Opacity)>? DetailGlass = null,
         IReadOnlyDictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? TerrainClippedFaces = null,
+        IReadOnlyDictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? WallClippedFaces = null,
         bool KeepDoorDepths = false,
         IReadOnlyList<List<(double X, double Y)>>? SectionBillboards = null,
         IReadOnlyDictionary<byte, List<List<(double X, double Y)>>>? PlantTones = null,
@@ -510,6 +511,8 @@ public static partial class ElevationPrinter
         var sectionWallFaces = new Dictionary<int, (int TypeId, int MaterialId, double Depth)>();
         var detailWallOccluders = paintDetailCuts ? new List<(List<(double X, double Y)> Points, double Depth)>() : null;
         bool patternedOverviewElevation = !cut && drawTerrainCut && showSurfacePatterns;
+        var wallPaintVisibility = patternedOverviewElevation && shadows != null
+            ? new ElevationShadows.WallPaintVisibility(H, V, D) : null;
         bool drawElevationFloorLayers = patternedOverviewElevation && viewDetail == 3 && elevationTerrainCrop.HasValue
             && document.RawData.OpaquePlanViews?.Contains(planeView!.Id) == true;
         List<DetailAnnotations.LayerBoundary>? layerBoundaries =
@@ -1586,6 +1589,13 @@ public static partial class ElevationPrinter
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)
                     ambient.AddReceiver(points, faceOpenings, AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
                         glazedBackground);
+                if (wallPaintVisibility != null && categoryId == (int)BuiltInCategory.OST_Walls
+                    && PlacedSiteElement(element) && face.PlaneSurface && Math.Abs(face.Normal[2]) < 1e-9
+                    && facing > 1e-9
+                    && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)
+                    && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                        ?.SerializedMaterialTransparency == 0)
+                    wallPaintVisibility.Add(points, face, corners, depth, faceOpenings, Math.Abs(facing - 1) > 1e-9);
                 shadows?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 terrainOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 plantingOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
@@ -2900,6 +2910,7 @@ public static partial class ElevationPrinter
             FaceFills: faceFills.Count > 0 ? faceFills : null,
             DetailGlass: detailGlass is { Count: > 0 } ? detailGlass : null,
             TerrainClippedFaces: terrainOcclusion?.ClippedFaces(),
+            WallClippedFaces: wallPaintVisibility?.ClippedFaces(),
             KeepDoorDepths: keepDoorDepths,
             SectionBillboards: sectionBillboards.Count > 0 ? sectionBillboards : null,
             PlantTones: ElevationShadows.VisiblePlantTones(plantFacets, plantTones),
@@ -5488,8 +5499,10 @@ public static partial class ElevationPrinter
             var openings = content.FaceOpenings?.GetValueOrDefault(points);
             var rings = openings == null ? null : FaceRings(polygon, openings);
             var terrainVisible = content.TerrainClippedFaces?.GetValueOrDefault(points);
-            if (terrainVisible is { Count: 0 }) continue;
+            var wallVisible = content.WallClippedFaces?.GetValueOrDefault(points);
+            if (terrainVisible is { Count: 0 } || wallVisible is { Count: 0 }) continue;
             if (terrainVisible != null) page.BeginPolygonClip(terrainVisible.Select(ToPage), evenOdd: false);
+            if (wallVisible != null) page.BeginPolygonClip(wallVisible.Select(ToPage), evenOdd: false);
             if (content.DetailGlass?.TryGetValue(points, out var pane) == true)
                 page.FillPolygonUnion(rings ?? [polygon], pane.Gray, pane.Opacity);
             else if (content.SolidSurfaces?.TryGetValue(points, out var ink) == true)
@@ -5598,6 +5611,7 @@ public static partial class ElevationPrinter
                             modelGrid.Segments.Select(segment => segment / scale).ToArray()));
                 }
             }
+            if (wallVisible != null) page.EndClip();
             if (terrainVisible != null) page.EndClip();
         }
         if (content.ForegroundSite is { Rings.Count: > 0 } site)

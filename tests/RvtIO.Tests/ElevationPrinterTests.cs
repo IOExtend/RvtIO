@@ -319,6 +319,55 @@ public class ElevationPrinterTests
         Assert.Equal(casts, content.CastShadows is { Count: > 0 });
     }
 
+    [Theory]
+    [InlineData(5.5, false)]
+    [InlineData(5.5, true)]
+    [InlineData(5, false)]
+    [InlineData(4.5, false)]
+    public void Collect_ClipsAnObliqueWallAtTheActualDepthOfAnOpaqueWall(double alignedDepth, bool backFacing)
+    {
+        var view = SectionView(927, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var material = new Element { Id = 928, SerializedMaterialTransparency = 0 };
+        var oblique = QuadWall(929, [[-8, -4, 0], [-2, 4, 0], [-2, 4, 4], [-8, -4, 4]],
+            backFacing ? [-0.8, 0.6, 0] : [0.8, -0.6, 0]);
+        double depth = -alignedDepth;
+        var aligned = QuadWall(930, [[depth, -3, 0], [depth, 2, 0], [depth, 2, 4], [depth, -3, 4]], [1, 0, 0]);
+        aligned.Geometry!.Faces[0].InnerVertices =
+            [[[depth, -2.75, 1], [depth, -2.75, 3], [depth, -2.25, 3], [depth, -2.25, 1]]];
+        foreach (var wall in new[] { oblique, aligned })
+        {
+            var face = Assert.Single(wall.Geometry!.Faces);
+            face.PlaneSurface = true;
+            face.RenderStyleId = material.Id;
+        }
+        var document = Document(view, material, oblique, aligned);
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+            { [view.Id] = (Math.PI, Math.PI / 4, 1, 60) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "east", planeView: view));
+        var (outline, visible) = Assert.Single(content.WallClippedFaces!);
+
+        if (alignedDepth > 5)
+        {
+            Assert.Equal(-4 * FeetToMillimetres, outline.Min(point => point.X), 6);
+            Assert.False(VisibleAt(-2, 2));
+            Assert.True(VisibleAt(-2.5, 2));
+            Assert.True(VisibleAt(1, 2));
+            Assert.True(VisibleAt(-3.5, 2));
+        }
+        else
+        {
+            Assert.Equal(-3 * FeetToMillimetres, outline.Min(point => point.X), 6);
+            Assert.True(VisibleAt(-2, 2));
+            Assert.False(VisibleAt(1, 2));
+        }
+
+        bool VisibleAt(double x, double y) =>
+            visible.Any(ring => PlanPrinter.PointInPolygon(x * FeetToMillimetres, y * FeetToMillimetres, ring));
+    }
+
     private static Element SectionView(int id, double[] origin)
     {
         return new Element

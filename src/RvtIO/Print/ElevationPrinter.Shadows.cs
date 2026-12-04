@@ -148,6 +148,41 @@ public static partial class ElevationPrinter
             return result;
         }
 
+        internal sealed class WallPaintVisibility(double[] h, double[] v, double[] d)
+        {
+            private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique)> _covers = [];
+            private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique)> _faces = [];
+
+            internal void Add(List<(double X, double Y)> points, GeoFace face, List<double[]> corners,
+                double depth, List<List<(double X, double Y)>>? holes, bool oblique)
+            {
+                if (CreateVisibleFacet(h, v, d, points, face, corners) is not { } facet) return;
+                var order = (-depth, _faces.Count);
+                _faces.Add((facet, order, oblique));
+                var triangles = new List<VisibleFacet>();
+                AddOccluder(triangles, h, v, d, points, face.Normal, corners[0], depth, holes);
+                foreach (var triangle in triangles)
+                    _covers.Add((triangle, order, oblique));
+            }
+
+            internal Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? ClippedFaces()
+            {
+                if (!_faces.Any(face => face.Oblique)) return null;
+                var covers = _covers.OrderBy(cover => cover.Facet.Bounds.X0).ToList();
+                var clipped = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
+                foreach (var (facet, order, oblique) in _faces)
+                {
+                    // Walls painted later already hide the fill. Earlier walls need a per-point depth comparison.
+                    var earlier = covers.Where(cover => (oblique || cover.Oblique) && cover.Order.CompareTo(order) < 0)
+                        .Select(cover => cover.Facet);
+                    var visible = VisibleParts(facet, earlier);
+                    if (visible.Count != 1 || !ReferenceEquals(visible[0], facet.Points))
+                        clipped.Add(facet.Points, visible);
+                }
+                return clipped.Count > 0 ? clipped : null;
+            }
+        }
+
         internal sealed class TerrainOcclusion(double[] h, double[] v, double[] d, List<VisibleFacet>? facets = null)
         {
             private readonly List<VisibleFacet> _terrain = facets ?? [];
@@ -866,8 +901,7 @@ public static partial class ElevationPrinter
             return visible;
         }
 
-        private static List<List<(double X, double Y)>> VisibleParts(VisibleFacet facet,
-            List<VisibleFacet> facets)
+        private static List<List<(double X, double Y)>> VisibleParts(VisibleFacet facet, IEnumerable<VisibleFacet> facets)
         {
             List<List<(double X, double Y)>> visible = [facet.Points];
             // Intersect each covering facet with the half-plane where it is closer to the view.
