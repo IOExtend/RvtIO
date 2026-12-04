@@ -460,6 +460,8 @@ public class ElevationPrinterTests
     [InlineData(true, 100, "east", true, false)]
     [InlineData(true, 100, "east", false, true)]
     [InlineData(true, 100, "east", true, true, true)]
+    [InlineData(true, 100, "east", true, true, true, false, false, false, true)]
+    [InlineData(true, 100, "east", true, true, false, false, false, false, true)]
     [InlineData(false, 100, "east", false, true)]
     [InlineData(true, 100, "east", false, true, true)]
     [InlineData(true, 100, "east", false, true, false, true)]
@@ -468,7 +470,7 @@ public class ElevationPrinterTests
     [InlineData(true, 100, "east", false, true, false, false, false, true)]
     public void Collect_ProjectsThinRoundRailWithItsVerifiedPlacedFaces(bool matchingFaces, int scale,
         string direction = "section", bool inclined = false, bool surfacePatterns = false, bool occluded = false,
-        bool rotate = false, bool rotateAboutZ = false, bool generalPlacement = false)
+        bool rotate = false, bool rotateAboutZ = false, bool generalPlacement = false, bool glazedCover = false)
     {
         const double radius = 1d / 192;
         double rise = inclined ? 0.25 : 0;
@@ -539,8 +541,17 @@ public class ElevationPrinterTests
         // A rail turned about Z crosses the plane the usual wall stands in, so that wall is moved behind the whole rail.
         double wallDepth = occluded ? 9.5 : generalPlacement ? 4 : rotateAboutZ ? -2 : 8;
         var wall = QuadWall(4, [[wallDepth, -1, 0], [wallDepth, 12, 0], [wallDepth, 12, 7], [wallDepth, -1, 7]],
-            [1, 0, 0]);
-        var document = elevation ? Document(rail, symbol, wall) : Document(rail, symbol);
+            [1, 0, 0], (int)(glazedCover ? BuiltInCategory.OST_CurtainWallPanels : BuiltInCategory.OST_Walls));
+        RvtDocument document;
+        if (glazedCover)
+        {
+            var glass = new Element { Id = 5, SerializedMaterialTransparency = 0.9 };
+            var face = Assert.Single(wall.Geometry!.Faces);
+            face.PlaneSurface = true;
+            face.RenderStyleId = glass.Id;
+            document = Document(rail, symbol, wall, glass);
+        }
+        else document = elevation ? Document(rail, symbol, wall) : Document(rail, symbol);
         if (surfacePatterns) document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
         var content = ElevationPrinter.Collect(document, direction, planeView: view, isDetail: scale == 20);
         if (elevation)
@@ -8150,6 +8161,11 @@ public class ElevationPrinterTests
     [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 9, true)]
     [InlineData("east", BuiltInCategory.OST_StairsRailing, true, 6, false)]
     [InlineData("east", BuiltInCategory.OST_StairsRailing, false, 9, false)]
+    [InlineData("east", BuiltInCategory.OST_Stairs, true, 9, true)]
+    [InlineData("east", BuiltInCategory.OST_LightingFixtures, true, 9, true)]
+    [InlineData("east", BuiltInCategory.OST_LightingFixtures, true, 6, false)]
+    [InlineData("east", BuiltInCategory.OST_LightingFixtures, false, 9, false)]
+    [InlineData("east", BuiltInCategory.OST_Furniture, true, 9, true)]
     public void Collect_ClipsOnlyTheEdgeSpanBehindACurtainPane(
         string direction, BuiltInCategory category, bool opaque, double paneDepth, bool clipped)
     {

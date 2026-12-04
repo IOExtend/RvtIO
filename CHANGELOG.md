@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Hide projected lighting, furniture, stairs and thin round railing spans behind nearer curtain panes in overview elevations.
 - Clip projected planting outlines, fills and shade where nearer terrain covers the mesh.
 - Hide receding floor edges within coplanar opaque wall faces in sections.
 - Print the cut edges of vertical terrain sides at saved building pads in elevations.

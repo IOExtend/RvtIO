@@ -2750,7 +2750,8 @@ public static partial class ElevationPrinter
         }
         if (elevationTubeEdges.Count > 0)
         {
-            var visible = OccludeEdges(faces, faceOccluders, elevationTubeEdges, keepWindowJambs: false);
+            var visible = OccludeEdges(faces, faceOccluders, elevationTubeEdges, keepWindowJambs: false,
+                patternedOverviewElevation: patternedOverviewElevation);
             if (terrainOcclusion != null) visible = terrainOcclusion.ClipEdges(visible, cut: false, requireFace: false);
             var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
             foreach (var edge in ConsolidateCoincident(visible, strokeWidth: strokeWidth,
@@ -3480,7 +3481,8 @@ public static partial class ElevationPrinter
                 bool rail = MasksAsRailing(f);
                 bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                     && (sweepProfile || cover.DepthPlane != null && (wallEndBelowFloor || obliqueWallEdge
-                        || patternedOverviewElevation && stairProjection && !stairBody
+                        || patternedOverviewElevation && !edge.IsCut && (stairProjection
+                            || edge.CategoryId is (int)BuiltInCategory.OST_LightingFixtures or (int)BuiltInCategory.OST_Furniture)
                         || opaqueOverviewSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls));
                 bool clipAtFixture = opaqueFineSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Furniture
                     && cover.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures && cover.DepthPlane != null;

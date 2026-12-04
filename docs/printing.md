@@ -941,8 +941,8 @@ Elevations at 1:100 and coarser clip projected model geometry and its openings a
 view plane. Touching windows hosted by the same element retain their shared coplanar jambs.
 Where the saved frame faces contain glazing openings, the jamb ends at the nearer opaque sill.
 An opaque frame also covers the recessed sash edges of its own window outside those openings.
-In overview elevations with surface patterns, nearer curtain glazing clips only the portions of projected
-railing edges that lie behind the pane.
+In overview elevations with surface patterns, curtain glazing clips projected stairs, railings, lighting
+fixtures and furniture where they pass behind the pane. Analytic round railing strokes use the same visibility test.
 Elevations and building sections at 1:100 or coarser with a saved view plane draw placed planting and
 entourage from their projected mesh facets.
 In opaque building sections at these scales, nearer planar furniture faces clip the covered spans of
