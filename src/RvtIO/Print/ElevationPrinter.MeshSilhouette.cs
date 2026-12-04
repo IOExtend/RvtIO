@@ -119,17 +119,58 @@ public static partial class ElevationPrinter
 
     private static List<CollectedEdge>? ProjectAdditionalSilhouette(RvtDocument document, Element element,
         GeometryData geometry, double[] horizontal, double[] vertical, double[] direction, double planeDepth,
-        double? farDepth, IReadOnlySet<int>? hiddenCategories)
+        double? farDepth, IReadOnlySet<int>? hiddenCategories, out bool componentOutlines)
     {
+        componentOutlines = false;
         bool furniture = element.CategoryId == (int)BuiltInCategory.OST_Furniture;
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0, MeshNodes: { Count: > 0 } nodes }
             || geometry.BrepSolids.Any(solid => !solid.IsClosed)
             || nodes.Any(node => node.Ghost || node.Faces.Any(face =>
                 face.SurfaceKind is not (SurfaceKind.Plane or SurfaceKind.Cylinder or SurfaceKind.Revolved)))
-            || furniture && (nodes.Count < 2 || !nodes.Any(node => HasTubeBetweenBends(node.Faces)))
             || geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories)))
             return null;
+
+        if (furniture && (nodes.Count < 2 || !nodes.Any(node => HasTubeBetweenBends(node.Faces))))
+        {
+            componentOutlines = true;
+            if (geometry.BrepSolids.Count < 2) return null;
+            // Recover upright supports. Horizontal cylinders such as concealed shade rollers
+            // still use the whole-object projection.
+            var cylinders = nodes.SelectMany(node => node.Faces
+                .Where(face => face.Cylinder is { Radius: > 0, ConeHalfAngle: 0 } cylinder
+                    && IsUpright(cylinder.Axis, node.Placement))
+                .Select(face => (node.Node, (uint)face.Marker))).ToHashSet();
+            if (cylinders.Count == 0) return null;
+            var parts = new List<CollectedEdge>();
+            foreach (var solid in geometry.BrepSolids)
+            {
+                if (solid.FaceIndices.Count == 0
+                    || solid.FaceIndices.Any(index => (uint)index >= geometry.Faces.Count)) continue;
+                var component = solid.FaceIndices.Select(index => geometry.Faces[index]).ToList();
+                if (!component.Any(IsCylinder) || component.Any(face => !face.PlaneSurface && !IsCylinder(face))) continue;
+                var part = ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth,
+                    element.Id, element.CategoryId!.Value, allowEdgeOnOpenings: true, allowUnassignedEdgeOnFaces: false,
+                    componentFaces: solid.FaceIndices.ToHashSet());
+                if (part != null) parts.AddRange(part);
+            }
+            return parts.Count > 0 ? parts : null;
+
+            bool IsCylinder(GeoFace face) => cylinders.Contains((face.GeometryNode, face.MeshMarker));
+            bool IsUpright(double[] axis, double[]? placement)
+            {
+                var direction = placement is { Length: 12 } matrix
+                    ? new[]
+                    {
+                        axis[0] * matrix[0] + axis[1] * matrix[1] + axis[2] * matrix[2],
+                        axis[0] * matrix[3] + axis[1] * matrix[4] + axis[2] * matrix[5],
+                        axis[0] * matrix[6] + axis[1] * matrix[7] + axis[2] * matrix[8],
+                    }
+                    : axis;
+                double length = Math.Sqrt(Project(direction, direction, 1));
+                return length > 1e-9 && Math.Abs(Project(direction, vertical, 1)) >= (1 - 1e-9) * length;
+            }
+        }
 
         HashSet<int>? outlineFaces = null;
         if (!furniture)
@@ -193,7 +234,8 @@ public static partial class ElevationPrinter
 
     private static List<CollectedEdge>? ProjectSolidOutline(GeometryData geometry, double[] horizontal, double[] vertical,
         double[] direction, double planeDepth, double? farDepth, int elementId, int category,
-        bool allowEdgeOnOpenings, bool allowUnassignedEdgeOnFaces, IReadOnlySet<int>? outlineFaces = null)
+        bool allowEdgeOnOpenings, bool allowUnassignedEdgeOnFaces, IReadOnlySet<int>? outlineFaces = null,
+        IReadOnlySet<int>? componentFaces = null)
     {
         var assigned = geometry.BrepSolids!.SelectMany(solid => solid.FaceIndices).ToHashSet();
         if ((!allowUnassignedEdgeOnFaces && assigned.Count != geometry.Faces.Count)
@@ -202,7 +244,7 @@ public static partial class ElevationPrinter
 
         var rings = new List<List<(double X, double Y)>>();
         var depths = new List<double[]>();
-        var sourceFaces = outlineFaces == null ? null : new List<int>();
+        var sourceFaces = outlineFaces == null && componentFaces == null ? null : new List<int>();
         for (int i = 0; i < geometry.Faces.Count; i++)
         {
             var face = geometry.Faces[i];
@@ -230,26 +272,50 @@ public static partial class ElevationPrinter
         }
 
         var strokes = new List<CollectedEdge>();
-        foreach (var edge in OutlineJoinedRings(rings, category, coverOppositeEdges: true, retainSource: true))
+        var componentRings = componentFaces == null ? null : Enumerable.Range(0, rings.Count)
+            .Where(index => componentFaces.Contains(sourceFaces![index])).ToArray();
+        var coverFaces = componentFaces == null ? null : Enumerable.Range(0, rings.Count)
+            .Where(index => !componentFaces.Contains(sourceFaces![index]))
+            .Select(index => rings[index].Select((point, vertex) =>
+                new[] { point.X, point.Y, depths[index][vertex] }).ToList()).ToList();
+        var outlines = componentRings?.Select(index => rings[index]).ToList() ?? rings;
+        foreach (var edge in OutlineJoinedRings(outlines, category, coverOppositeEdges: true, retainSource: true))
         {
-            var (ringIndex, first) = edge.SourceRingEdge!.Value;
-            if (sourceFaces != null && !outlineFaces!.Contains(sourceFaces[ringIndex])) continue;
+            var (outlineIndex, first) = edge.SourceRingEdge!.Value;
+            int ringIndex = componentRings?[outlineIndex] ?? outlineIndex;
+            if (outlineFaces != null && !outlineFaces.Contains(sourceFaces![ringIndex])) continue;
             var ring = rings[ringIndex];
             int second = (first + 1) % ring.Count;
             var a = ring[first];
             var b = ring[second];
             double dx = b.X - a.X, dy = b.Y - a.Y;
             double lengthSquared = dx * dx + dy * dy;
-            double DepthAt(double x, double y) => depths[ringIndex][first]
-                + (depths[ringIndex][second] - depths[ringIndex][first])
-                    * ((x - a.X) * dx + (y - a.Y) * dy) / lengthSquared;
-            double start = DepthAt(edge.X1, edge.Y1), end = DepthAt(edge.X2, edge.Y2);
-            double mid = (start + end) / 2;
-            strokes.Add(edge with
+            double depth = depths[ringIndex][first];
+            double depthChange = depths[ringIndex][second] - depth;
+            double DepthAt(double x, double y) => depth
+                + depthChange * ((x - a.X) * dx + (y - a.Y) * dy) / lengthSquared;
+            IEnumerable<CollectedEdge> spans = [edge];
+            if (coverFaces is { Count: > 0 })
             {
-                Depth = mid, MidDepth = mid, NearDepth = Math.Min(start, end),
-                SourceRingEdge = null, SilhouetteOwnerId = elementId,
-            });
+                // A sibling solid can hide a component only where it lies closer than the outline.
+                double slope = depthChange / lengthSquared;
+                double[] origin = [a.X, a.Y, depth - 1];
+                double[] normal = [slope * dx, slope * dy, -1];
+                var covers = coverFaces.Select(face => ClipBehind(face, origin, normal)
+                    .Select(point => (X: point[0], Y: point[1])).ToList())
+                    .Where(ring => ring.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(ring)) > 1e-6);
+                spans = VisibleTerrainEdges([edge], covers, [], coverBoundary: false);
+            }
+            foreach (var span in spans)
+            {
+                double start = DepthAt(span.X1, span.Y1), end = DepthAt(span.X2, span.Y2);
+                double mid = (start + end) / 2;
+                strokes.Add(span with
+                {
+                    Depth = mid, MidDepth = mid, NearDepth = Math.Min(start, end),
+                    SourceRingEdge = null, SilhouetteOwnerId = elementId,
+                });
+            }
         }
         return strokes.Count > 0 ? strokes : null;
     }

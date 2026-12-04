@@ -499,6 +499,7 @@ public static partial class ElevationPrinter
         List<List<(double X, double Y)>>? elevationFloorCuts = patternedOverviewElevation ? [] : null;
         var meshSilhouettes = new List<CollectedEdge>();
         var furnitureStandIns = new HashSet<int>();
+        var componentSilhouettes = new List<CollectedEdge>();
         var supplementalSilhouettes = new HashSet<int>();
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
         var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
@@ -864,10 +865,14 @@ public static partial class ElevationPrinter
             if (meshSilhouette != null && fineFurniture) supplementalSilhouettes.Add(element.Id);
             if (overviewSection && opaqueSection && (overviewFurnitureMesh || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
                 && PlacedSiteElement(element) && ProjectAdditionalSilhouette(document, element, geometry, H, V, D,
-                    viewPlaneDepth, farClipDepth, hiddenCategories) is { } additional)
+                    viewPlaneDepth, farClipDepth, hiddenCategories, out bool componentOutlines) is { } additional)
             {
-                meshSilhouette = additional;
-                supplementalSilhouettes.Add(element.Id);
+                if (componentOutlines) componentSilhouettes.AddRange(additional);
+                else
+                {
+                    meshSilhouette = additional;
+                    supplementalSilhouettes.Add(element.Id);
+                }
             }
             if (meshSilhouette != null) meshSilhouettes.AddRange(meshSilhouette);
             if (meshSilhouette != null && overviewFurnitureMesh && !supplementalSilhouettes.Contains(element.Id))
@@ -2220,15 +2225,7 @@ public static partial class ElevationPrinter
                 .Where(owner => !supplementalSilhouettes.Contains(owner)).ToHashSet();
             edges.RemoveAll(edge => !edge.IsCut && edge.FaceA >= 0
                 && meshOwners.Contains(faceOccluders[edge.FaceA].ElementId));
-            var spans = new List<CollectedEdge>();
-            foreach (var group in meshSilhouettes.GroupBy(edge => (edge.NearDepth, edge.SilhouetteOwnerId)))
-            {
-                var covers = meshCovers.Where(face => face.ElementId != group.Key.SilhouetteOwnerId
-                    && face.FarDepth < group.Key.NearDepth - 1).Select(face => face.Points);
-                if (modelSectionMasks != null) covers = covers.Concat(modelSectionMasks);
-                spans.AddRange(VisibleTerrainEdges(group, covers, [], coverBoundary: false));
-            }
-            var visible = MergeOverlaps(OccludeEdges(faces, faceOccluders, spans, keepWindowJambs: false));
+            var visible = VisibleMeshOutlines(meshSilhouettes);
             if (supplementalSilhouettes.Count > 0)
             {
                 // Supplemental silhouettes keep the placed object's existing interior detail.
@@ -2237,6 +2234,24 @@ public static partial class ElevationPrinter
                     && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
             }
             edges.AddRange(visible);
+        }
+        if (meshCovers != null && componentSilhouettes.Count > 0)
+        {
+            var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
+            edges.AddRange(VisibleMeshOutlines(componentSilhouettes).Where(edge =>
+                inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))));
+        }
+        List<CollectedEdge> VisibleMeshOutlines(List<CollectedEdge> outlines)
+        {
+            var spans = new List<CollectedEdge>();
+            foreach (var group in outlines.GroupBy(edge => (edge.NearDepth, edge.SilhouetteOwnerId)))
+            {
+                var covers = meshCovers!.Where(face => face.ElementId != group.Key.SilhouetteOwnerId
+                    && face.FarDepth < group.Key.NearDepth - 1).Select(face => face.Points);
+                if (modelSectionMasks != null) covers = covers.Concat(modelSectionMasks);
+                spans.AddRange(VisibleTerrainEdges(group, covers, [], coverBoundary: false));
+            }
+            return MergeOverlaps(OccludeEdges(faces, faceOccluders, spans, keepWindowJambs: false));
         }
         if (terrainSideEdges.Count > 0)
         {

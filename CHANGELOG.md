@@ -32,6 +32,7 @@ API between minor releases.
 - Clip furniture edges to the spans covered by nearer translucent plumbing fixtures in opaque Fine sections.
 - Paint the saved entourage mesh and its cast shadows in front of farther model faces in lit elevations.
 - Print saved Medium plan symbols with concave masks for furniture whose model faces are all hidden from above.
+- Recover the visible outlines of upright cylindrical furniture supports in opaque overview sections.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls

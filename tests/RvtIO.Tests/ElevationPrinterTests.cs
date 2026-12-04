@@ -3020,6 +3020,65 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(6, true, 2)]
+    [InlineData(9, true, 0)]
+    [InlineData(6, false, 0)]
+    public void Collect_OutlinesSmallUprightFurniturePartOnlyInFrontOfTheBody(double bodyDepth, bool upright, int visible)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var geometry = ZoneBox(0, 2, -1, 1);
+        foreach (var face in geometry.Faces)
+            foreach (var point in face.OuterVertices!)
+                point[0] = bodyDepth + (point[0] - 10) / 8;
+        const double radius = 0.025;
+        var bottom = Rim(0.5);
+        var top = Rim(1.1);
+        int firstPart = geometry.Faces.Count;
+        geometry.Faces.Add(new GeoFace { OuterVertices = [.. bottom.AsEnumerable().Reverse()], Normal = Direction(0, 0, -1), PlaneSurface = true, GeometryNode = 32 });
+        geometry.Faces.Add(new GeoFace { OuterVertices = top, Normal = Direction(0, 0, 1), PlaneSurface = true, GeometryNode = 32 });
+        for (int i = 0; i < bottom.Count; i++)
+        {
+            int next = (i + 1) % bottom.Count;
+            double angle = (i + 0.5) * Math.PI / 4;
+            geometry.Faces.Add(new GeoFace
+            {
+                OuterVertices = [bottom[i], bottom[next], top[next], top[i]],
+                Normal = Direction(Math.Cos(angle), Math.Sin(angle), 0), GeometryNode = 32, MeshMarker = 1,
+            });
+        }
+        geometry.BrepSolids =
+        [
+            new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, firstPart)] },
+            new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(firstPart, geometry.Faces.Count - firstPart)] },
+        ];
+        geometry.MeshNodes = [new GeometryNode(32, 0,
+        [
+            new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+                Cylinder = new() { Origin = [8, 0, 0.5], Axis = [0, 0, 1], Ref = [1, 0, 0],
+                    Radius = radius, HeightLo = 0, HeightHi = 0.6, AngleLo = 0, AngleHi = 2 * Math.PI, UScale = 1 } },
+        ], 1, upright ? null : [1, 0, 0, 0, 0, -1, 0, 1, 0, 0, 0.8, 0.8])];
+        var furniture = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_Furniture, Geometry = geometry,
+            NativeRootClassName = "FamilyInstance", NativeRootClassChain = ["FamilyInstance"],
+        };
+        var document = Document(view, furniture);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(visible, content.Edges.Count(edge => edge.SilhouetteOwnerId == furniture.Id
+            && Math.Abs(Math.Sqrt(Math.Pow(edge.X2 - edge.X1, 2) + Math.Pow(edge.Y2 - edge.Y1, 2))
+                - 0.6 * FeetToMillimetres) < 1e-6));
+
+        List<double[]> Rim(double z) => Enumerable.Range(0, 8).Select(i =>
+            Point(8 + radius * Math.Cos(i * Math.PI / 4), radius * Math.Sin(i * Math.PI / 4), z)).ToList();
+        double[] Point(double x, double y, double z) => upright ? [x, y, z] : [x, 0.8 - z, 0.8 + y];
+        double[] Direction(double x, double y, double z) => upright ? [x, y, z] : [x, -z, y];
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Walls, false)]
     [InlineData(BuiltInCategory.OST_StructuralFoundation, true)]
     public void Collect_ClipsAGroundTrimmedProjectionAgainstNearerOpaqueFaces(BuiltInCategory category, bool opening)

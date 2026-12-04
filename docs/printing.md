@@ -1979,6 +1979,10 @@ residual is not missing geometry in most places:
   them and nothing lost; the other sheets do not change. At ink 140 the scorer moves A103 96.48/93.24 ->
   96.58/93.25 and A104 96.48/95.15 -> 96.51/95.14. The glasses on the A103 table still do not print.
 
+  An upright closed cylindrical furniture support can also contribute its own contour inside the silhouette of
+  the whole piece. This follows the placed axis and mesh. Nearer solids of the same furniture and other model
+  faces clip the contour. This recovers the metal posts inside the side-table body on A104's Building Section.
+
 - Appliances, light fixtures and the buried water tank printed with the wall cut pen where the section plane crosses
   them. Their categories have no cut style in the file, so there is no cut pen to use; the printer fell back to the
   wall's. They now draw with the projection pen, as the reference does, and a wall cut sharing a line keeps its heavy
