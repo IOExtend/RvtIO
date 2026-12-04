@@ -466,8 +466,15 @@ public static partial class SheetComposer
                         if (bestLevel is int levelId)
                             sitePlan = PlanPrinter.CollectLevel(document, levelId, phaseViewId: viewId);
                     }
+                    bool opaqueSite = document.RawData.OpaquePlanViews?.Contains(viewId) == true;
                     if (sitePlan != null && view?.ViewCrop is not { Active: true })
                         site = KeepSiteNearBuilding(site, sitePlan);
+                    if (opaqueSite && sitePlan != null && PlanPrinter.GetPlanRange(document, -1, viewId) is { } range)
+                        sitePlan = sitePlan with
+                        {
+                            ProjectedWallTops = PlanPrinter.CollectProjectedWallTops(document,
+                                sitePlan.Walls.Select(wall => wall.Id), sitePlan.Gaps, range.Bottom, range.Cut),
+                        };
                     // A site view whose crop basis is turned prints its plan turned: the Site view's crop Right is
                     // (0.7986, -0.6018), a -37 degree view, and the reference site plan is drawn turned with it.
                     // Project the graphics on the view's own axes; the tags and the north arrow stay upright.
@@ -510,7 +517,6 @@ public static partial class SheetComposer
                         siteDrawOriginX = frameX;
                         siteDrawOriginY = frameY;
                     }
-                    bool opaqueSite = document.RawData.OpaquePlanViews?.Contains(viewId) == true;
                     var graphics = opaqueSite ? SitePrinter.CollectOpaqueGraphics(document, viewId, basisCrop) : null;
                     var plantingTags = SitePrinter.CollectTags(document, viewId, basisCrop);
                     var outlines = document.RawData.PlanOutlineAnnotations?.GetValueOrDefault(viewId);
@@ -528,7 +534,10 @@ public static partial class SheetComposer
                             new List<(List<(double X, double Y)> Polygon, string Name, string Number, double AreaSquareFeet)>(),
                             new List<List<(double X, double Y)>>(),
                             new List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)>(),
-                            sitePlan.MinX, sitePlan.MinY, sitePlan.MaxX, sitePlan.MaxY);
+                            sitePlan.MinX, sitePlan.MinY, sitePlan.MaxX, sitePlan.MaxY)
+                        {
+                            ProjectedWallTops = building.ProjectedWallTops,
+                        };
                         // The house is filled dark on a site plan, the way the reference fills the building: the rooms
                         // of the level under its walls. Inside a crop the building origin comes from the crop, like
                         // the plan viewport's own origin; otherwise it is the site origin, as before.
@@ -545,7 +554,7 @@ public static partial class SheetComposer
                             if (polygon.Count >= 3) page2.DrawPolyline(polygon, 0, true, 0.45);
                         }
                         PlanPrinter.DrawContent(page2, wallsOnly, drawScale,
-                            wallsOriginX, wallsOriginY, 0.9, null, document, whiteWallFill: opaqueSite);
+                            wallsOriginX, wallsOriginY, 0.9, null, document, opaqueSiteViewId: opaqueSite ? viewId : null);
 
                     }
                     if (graphics != null)

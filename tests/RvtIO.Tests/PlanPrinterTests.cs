@@ -3300,9 +3300,39 @@ public class PlanPrinterTests
         string Draw(bool white)
         {
             var page = new PdfDocument().AddPage(PdfPageSize.A3);
-            PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, whiteWallFill: white);
+            PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, opaqueSiteViewId: white ? 30 : null);
             return page.Content;
         }
+    }
+
+    [Theory]
+    [InlineData(3, "0.2835 w", "0.5102 w")]
+    [InlineData(5, "0.5102 w", "0.2835 w")]
+    public void DrawContent_UsesTheProjectionPenForSiteWallsBelowTheCut(
+        double wallTop, string expectedPen, string otherPen)
+    {
+        const int viewId = 30, wallCategory = (int)BuiltInCategory.OST_Walls;
+        var wall = Wall(100, 1, 0, 0, 10, 0);
+        wall.BoundingBox = [0, -0.4, 0, 10, 0.4, wallTop];
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), wall],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [1, 1, 1]) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [10] = (wallCategory, -1, 1, 1, 0, -1),
+                [11] = (wallCategory, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.18 / 304.8] }, []),
+        });
+        var content = PlanPrinter.CollectLevel(document, 1)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, opaqueSiteViewId: viewId);
+
+        Assert.Contains(expectedPen, page.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain(otherPen, page.Content, StringComparison.Ordinal);
+        Assert.Contains("1 1 1 rg", page.Content, StringComparison.Ordinal);
     }
 
     [Fact]

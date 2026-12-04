@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Use the projection pen and saved top face for supported below-cut walls in opaque site views.
 - Fill wall footprints white in opaque site views.
 - Use the saved circular grid head label and its background style in plans, elevations and sections.
 - Print placed break lines and mask covered model edges in plan views.

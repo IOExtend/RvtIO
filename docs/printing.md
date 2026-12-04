@@ -397,6 +397,7 @@ as the terrain and keep their full extent when surrounding terrain is discarded.
 marks (T1, T2, ...). The sheet includes the north arrow and planting schedule.
 Placed terrain, planting and entourage respect the site view's saved element and category visibility.
 Opaque site viewports draw white wall footprints over terrain and ground shadows.
+Walls below the saved cut plane use the projection pen and, when available, the closed top-face outline.
 
 Cropped site viewports use the saved crop for the extent of the model. They draw stored primary and secondary
 contours from placed terrain surfaces with their Object Styles pens. Supported contour labels use the stored

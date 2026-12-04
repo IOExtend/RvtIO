@@ -1438,9 +1438,9 @@ public static partial class PlanPrinter
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
         bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
-        int? planLevelId = null, bool whiteWallFill = false) =>
+        int? planLevelId = null, int? opaqueSiteViewId = null) =>
         DrawContent(new PdfPlanCanvas(page), content, scale, originX, originY, floorFill, sectionMarks, document, frame,
-            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics, planLevelId, whiteWallFill);
+            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics, planLevelId, opaqueSiteViewId);
 
     /// <summary>Draws a plan on a canvas. Dashes, clipping to <paramref name="clipRect"/>, hatches, filled furniture and
     /// the tags and symbols that need the PDF writer are drawn on a PDF canvas only; an SVG canvas gets the plain
@@ -1452,7 +1452,7 @@ public static partial class PlanPrinter
         (double X0, double Y0, double X1, double Y1)? frame = null,
         (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
         bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
-        int? planLevelId = null, bool whiteWallFill = false)
+        int? planLevelId = null, int? opaqueSiteViewId = null)
     {
         PdfPage? page = (canvas as PdfPlanCanvas)?.Page;
         double ToX(double x) => (x - content.MinX) / scale + originX;
@@ -1557,8 +1557,9 @@ public static partial class PlanPrinter
             && planView?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2;
         const int wallsCategory = (int)BuiltInCategory.OST_Walls;
         PdfColor? cutWallInk = ContextInk(wallsCategory, true);
-        PdfColor? projectedWallInk = ContextInk(wallsCategory, false);
-        double wallShade = hiddenLine || whiteWallFill ? 1 : 0.72;
+        PdfColor? projectedWallInk = ContextInk(wallsCategory, false, useSavedStyle: opaqueSiteViewId.HasValue);
+        var siteRange = document != null ? GetPlanRange(document, -1, opaqueSiteViewId) : null;
+        double wallShade = hiddenLine || opaqueSiteViewId.HasValue ? 1 : 0.72;
         var wallFill = new PdfColor(wallShade, wallShade, wallShade);
         var wallCuts = hiddenLine && document != null && planViewId is int cutView
             ? CollectWallCuts(document, cutView, content) : [];
@@ -1596,16 +1597,20 @@ public static partial class PlanPrinter
             if (length < 1e-9) continue;
             double ux = dx / length, uy = dy / length;
             double nx = -uy * wall.Width / 2, ny = ux * wall.Width / 2;
+            bool projected = siteRange is { } range
+                && document?.GetElement(wall.Id)?.BoundingBox is { Length: 6 } bounds
+                && bounds[2] < bounds[5] && bounds[5] >= range.Bottom && bounds[5] < range.Cut;
             foreach (var (from, to) in SplitWall(length, content.Gaps.TryGetValue(wall.Id, out var list) ? list : null))
             {
                 double ax = wall.X1 + ux * from, ay = wall.Y1 + uy * from;
                 double bx = wall.X1 + ux * to, by = wall.Y1 + uy * to;
-                // The wall fill masks the plan geometry underneath before its cut edges are inked.
+                // The fill masks graphics beneath the wall footprint.
                 DrawClippedOutline(canvas,
                 [
                     (ax + nx, ay + ny), (bx + nx, by + ny),
                     (bx - nx, by - ny), (ax - nx, ay - ny),
-                ], ToX, ToY, wallLine, wallFill, clipRect, ink: cutWallInk);
+                ], ToX, ToY, projected ? wallProjectionLine : wallLine, wallFill, clipRect,
+                    ink: projected ? projectedWallInk : cutWallInk);
             }
         }
         if (page != null && document != null && planViewId is int wallView

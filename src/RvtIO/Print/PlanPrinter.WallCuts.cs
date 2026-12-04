@@ -76,7 +76,7 @@ public static partial class PlanPrinter
                 && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox) != null;
     }
 
-    private static Dictionary<int, List<(double X, double Y)>> CollectProjectedWallTops(
+    internal static Dictionary<int, List<(double X, double Y)>> CollectProjectedWallTops(
         RvtDocument document, IEnumerable<int> wallIds, Dictionary<int, List<(double From, double To)>> gaps,
         double bottom, double cutHeight)
     {
