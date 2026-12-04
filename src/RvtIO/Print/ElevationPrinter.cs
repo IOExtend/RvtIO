@@ -336,7 +336,8 @@ public static partial class ElevationPrinter
         var railingMaskDepths = new Dictionary<int, double>();
         var topRailEdges = new List<CollectedEdge>();
         var sweepProfiles = new List<CollectedEdge>();
-        var elevationTubeEdges = new List<CollectedEdge>();
+        var elevationTubes = new List<(CollectedEdge Edge, int Owner, List<GeoFace> Patches)>();
+        var elevationTubeOccluders = new Dictionary<(int Owner, GeoFace Face), int>();
         List<CollectedEdge>? jogEdges = jogs != null ? [] : null;
         var viewLines = new List<CollectedEdge>();
         // The chords where the cut plane slices through a face, in page coordinates: the cut profile of
@@ -1133,7 +1134,7 @@ public static partial class ElevationPrinter
                 ? CylinderFacetEdges(geometry, smoothSurfaces, D) : null;
             foreach (var (face, projectedSilhouette, shaft) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
-                maxElevationTubeDiameter, elevationTubeEdges, farClipDepth))
+                maxElevationTubeDiameter, elevationTubes, farClipDepth))
             {
                 bool roundShaft = projectRoundShafts && projectedSilhouette;
                 if (face.OuterVertices is not { Count: >= 3 } vertices
@@ -1608,6 +1609,8 @@ public static partial class ElevationPrinter
                             faceOpenings, seeThrough, exactStairProjectionDepth, windowFrameOpenings);
                     }
                 }
+                if (maxElevationTubeDiameter > 0 && meshMarker != 0 && element.SerializedBaseRailingSymbolId.HasValue)
+                    elevationTubeOccluders[(element.Id, face)] = faceOccluders.Count;
                 faceOccluders.Add((minDepth, element.Id, hostId, categoryId, occludingPlane,
                     FaceDepth.Of(corners, H, V, D),
                     !face.PlaneSurface && meshMarker != 0,
@@ -1883,7 +1886,7 @@ public static partial class ElevationPrinter
             ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneBounds, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories, shadedElectricalView, useSpaceOutlines: fineShadedElectricalSection)
             : null;
-        if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubeEdges.Count == 0)
+        if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubes.Count == 0)
         {
             if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0)
                 && zoneCrop is { } bounds)
@@ -1899,8 +1902,8 @@ public static partial class ElevationPrinter
                 }
             }
         }
-        if (elevationTubeEdges.Count > 0)
-            foreach (var edge in elevationTubeEdges)
+        if (elevationTubes.Count > 0)
+            foreach (var (edge, _, _) in elevationTubes)
             {
                 minX = Math.Min(minX, Math.Min(edge.X1, edge.X2)); maxX = Math.Max(maxX, Math.Max(edge.X1, edge.X2));
                 minY = Math.Min(minY, Math.Min(edge.Y1, edge.Y2)); maxY = Math.Max(maxY, Math.Max(edge.Y1, edge.Y2));
@@ -1951,6 +1954,24 @@ public static partial class ElevationPrinter
         }
         if (detailPath && viewScale <= 50 && rawChords.Count > 0)
             AddLayerLines(rawChords, document, cutChords, D, H, V, pnx, pny, pnz, poff, sectionedLayerChords);
+        var tubeSourceFaces = new Dictionary<CollectedEdge, HashSet<int>>(ReferenceEqualityComparer.Instance);
+        if (elevationTubes.Count > 0)
+        {
+            // The axis replaces its tube's outline. The patches still shade and cover other objects.
+            var replacedTubeOutlines = new HashSet<int>();
+            foreach (var (edge, owner, patches) in elevationTubes)
+            {
+                var indices = new HashSet<int>();
+                foreach (var patch in patches)
+                    if (elevationTubeOccluders.TryGetValue((owner, patch), out int index))
+                    {
+                        indices.Add(index);
+                        replacedTubeOutlines.Add(index);
+                    }
+                tubeSourceFaces.Add(edge, indices);
+            }
+            edgeFaces.RemoveAll(face => replacedTubeOutlines.Contains(face.FaceIndex));
+        }
         HashSet<(long Ax, long Ay, long Bx, long By)>? railSeams = fineSection ? [] : null;
         // Coincident nosing edges can lie at different depths. Keep the front candidate through occlusion.
         bool keepStairDepths = paintDetailCuts || overviewSection;
@@ -2748,13 +2769,16 @@ public static partial class ElevationPrinter
             if (terrainMaskCrop.HasValue) terrainOcclusion.Sort();
             edges = terrainOcclusion.ClipEdges(edges, cut);
         }
-        if (elevationTubeEdges.Count > 0)
+        if (elevationTubes.Count > 0)
         {
-            var visible = OccludeEdges(faces, faceOccluders, elevationTubeEdges, keepWindowJambs: false,
-                patternedOverviewElevation: patternedOverviewElevation);
+            var visible = OccludeEdges(faces, faceOccluders, [.. tubeSourceFaces.Keys], keepWindowJambs: false,
+                patternedOverviewElevation: patternedOverviewElevation, analyticEdgeFaces: tubeSourceFaces);
             if (terrainOcclusion != null) visible = terrainOcclusion.ClipEdges(visible, cut: false, requireFace: false);
             var inked = edges.Select(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToHashSet();
-            foreach (var edge in ConsolidateCoincident(visible, strokeWidth: strokeWidth,
+            var exposed = visible.GroupBy(edge => edge.NearDepth)
+                .SelectMany(group => VisibleTerrainEdges(group,
+                    plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), [])).ToList();
+            foreach (var edge in ConsolidateCoincident(exposed, strokeWidth: strokeWidth,
                 isometricStandIn: isometricStandIn))
                 if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
         }
@@ -3341,7 +3365,8 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<int, double>? furnitureCovers = null, bool ignoreArchitecturalContext = false,
         bool mechanicalThroughContext = false, bool opaqueOverviewSection = false,
         bool opaqueFineSection = false,
-        bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null)
+        bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null,
+        IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -3382,6 +3407,7 @@ public static partial class ElevationPrinter
         for (int number = 1; number <= edges.Count; number++)
         {
             var edge = edges[number - 1];
+            var analyticFaces = analyticEdgeFaces?.GetValueOrDefault(edge);
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
             // A wall end can continue below the slab that separates it from the glazed facade.
@@ -3472,7 +3498,7 @@ public static partial class ElevationPrinter
 
             void AddHiddenStretches(int f)
             {
-                if (f == edge.FaceA || f == edge.FaceB) return;
+                if (f == edge.FaceA || f == edge.FaceB || analyticFaces?.Contains(f) == true) return;
                 var (left, bottom, right, top) = boxes[f];
                 if (Math.Max(edge.X1, edge.X2) < left - 0.5 || Math.Min(edge.X1, edge.X2) > right + 0.5
                     || Math.Max(edge.Y1, edge.Y2) < bottom - 0.5 || Math.Min(edge.Y1, edge.Y2) > top + 0.5) return;
@@ -3563,7 +3589,7 @@ public static partial class ElevationPrinter
             bool CanHide(int f, double x, double y, out PlanarOcclusion? sloped)
             {
                 sloped = null;
-                if (f == edge.FaceA || f == edge.FaceB) return false;
+                if (f == edge.FaceA || f == edge.FaceB || analyticFaces?.Contains(f) == true) return false;
                 if (furnitureDepth is double lineDepth && furnitureCovers!.TryGetValue(f, out double farDepth)
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];

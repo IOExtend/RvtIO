@@ -1019,8 +1019,10 @@ The slab-edge and beam cut profiles mask the terrain hatch where they intersect.
 Fine opaque overview sections split layered floor cuts along saved openings before printing the
 material interfaces and hatches. Curved patches outside the cut plane leave the planar profiles valid.
 In patterned overview elevations, verified horizontal and inclined tubes no wider than the projection pen print once along
-their placed analytic axis. The view plane, nearer model faces and foreground terrain determine visibility.
-The tube strokes join the drawing after projected mesh edges are resolved.
+their placed analytic axis. The view plane, nearer model faces, planting and terrain determine visibility.
+The tube strokes join the drawing after projected mesh edges are resolved. A tube's own matched curved
+patches remain in the model shading and can cover other edges. Its axis stays visible wherever the rest
+of the model and terrain leave it exposed.
 If the first projected copy of a stair edge is hidden, a coincident nearer edge can supply the visible stroke
 after it passes the model and terrain visibility checks.
 Fine sections trim projected door and window outlines only along the portions covered by a wholly

@@ -462,6 +462,7 @@ public class ElevationPrinterTests
     [InlineData(true, 100, "east", true, true, true)]
     [InlineData(true, 100, "east", true, true, true, false, false, false, true)]
     [InlineData(true, 100, "east", true, true, false, false, false, false, true)]
+    [InlineData(true, 100, "east", false, true, false, false, false, false, false, true)]
     [InlineData(false, 100, "east", false, true)]
     [InlineData(true, 100, "east", false, true, true)]
     [InlineData(true, 100, "east", false, true, false, true)]
@@ -470,7 +471,8 @@ public class ElevationPrinterTests
     [InlineData(true, 100, "east", false, true, false, false, false, true)]
     public void Collect_ProjectsThinRoundRailWithItsVerifiedPlacedFaces(bool matchingFaces, int scale,
         string direction = "section", bool inclined = false, bool surfacePatterns = false, bool occluded = false,
-        bool rotate = false, bool rotateAboutZ = false, bool generalPlacement = false, bool glazedCover = false)
+        bool rotate = false, bool rotateAboutZ = false, bool generalPlacement = false, bool glazedCover = false,
+        bool facingFacetNormals = false)
     {
         const double radius = 1d / 192;
         double rise = inclined ? 0.25 : 0;
@@ -533,7 +535,9 @@ public class ElevationPrinterTests
             {
                 MeshMarker = !matchingFaces && facet == 0 ? 0 : face,
                 OuterVertices = ring.Select(Place).ToList(),
-                Normal = [1, 0, 0],
+                Normal = facingFacetNormals
+                    ? [Math.Cos((facet + 0.5) * Math.PI / 16), 0, -Math.Sin((facet + 0.5) * Math.PI / 16)]
+                    : [1, 0, 0],
             });
         }
 

@@ -8,7 +8,8 @@ public static partial class ElevationPrinter
 {
     private static IEnumerable<(GeoFace Face, bool FullProjection, RoundShaft? Shaft)> SectionFaces(RvtDocument document, Element element,
         GeometryData geometry, bool renderTubes, double[] horizontal, double[] vertical, double[] view, double[] origin,
-        bool renderRoundShafts, double maxElevationTubeDiameter, List<CollectedEdge> elevationTubeEdges,
+        bool renderRoundShafts, double maxElevationTubeDiameter,
+        List<(CollectedEdge Edge, int Owner, List<GeoFace> Patches)> elevationTubes,
         double? farDepth)
     {
         var replaced = new HashSet<GeoFace>();
@@ -77,9 +78,10 @@ public static partial class ElevationPrinter
                     // A tube narrower than its print stroke inks once along the placed analytic axis.
                     double At(double t, double[] direction) => Project(placedCentre, direction) + t * Project(axis, direction);
                     double mid = At((from + to) / 2, view);
-                    elevationTubeEdges.Add(new(At(from, horizontal), At(from, vertical), At(to, horizontal), At(to, vertical),
+                    var edge = new CollectedEdge(At(from, horizontal), At(from, vertical), At(to, horizontal), At(to, vertical),
                         mid, mid, -1, -1, 0, 0, 0, 0, false, element.CategoryId ?? 0,
-                        Math.Min(At(from, view), At(to, view))));
+                        Math.Min(At(from, view), At(to, view)));
+                    elevationTubes.Add((edge, element.Id, patches));
                     continue;
                 }
 
