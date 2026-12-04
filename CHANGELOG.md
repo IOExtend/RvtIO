@@ -27,6 +27,8 @@ API between minor releases.
 - Match the projection tone of aligned slab sides behind the section plane in fine detail callouts.
 - Reduce excessive shading on projected railing faces in saved detail views.
 - Keep the coincident outlines of curtain panels and their mullions in hidden-line overview sections.
+- Print saved masks, drafting patterns and outlines of placed detail components in sections and elevations.
+- Honor the saved setting that hides the model projection in section and elevation views.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.

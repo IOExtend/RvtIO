@@ -1066,9 +1066,12 @@ Section and elevation views print supported filled regions from the line loops s
 sketches. Drafting patterns use paper spacing and start at the saved view origin. The region type
 supplies its colors and whether it masks the model behind it. The viewport crop and detail break
 lines clip the result.
-Solid fills of model-scale detail components in sections and elevations use the loops of the
-placed symbol. The instance supplies the model transform, including for generated symbols whose
-geometry differs from the family type. The viewport and break-line masks also clip these fills.
+Model-scale detail components in sections and elevations use the placed symbol's loops, masking
+fills, drafting grids and supported outline pens. The instance supplies the model transform,
+including for generated symbols whose geometry differs from the family type. The viewport and
+break-line masks also clip these fills. A break line drawn from its dedicated profile is excluded
+from symbol painting. The section's saved Display Model setting can suppress the model projection
+while keeping the owned detailing and datums. Technical School A2 uses this setting in Detail At Parapet.
 Repeating details use the saved first placement, translation and count of the graphics array.
 The symbol's boundaries, masks and drafting hatches are drawn at each placement. Boundary strokes
 use the model pens for the view scale, and drafting grids share the view's paper origin.

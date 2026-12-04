@@ -132,4 +132,50 @@ public class FilledRegionPrintTests
         Assert.Contains("W* n\n", page.Content);
         Assert.Contains("f*\n", page.Content);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Draw_PaintsPlacedDetailMaskPatternAndOutlineUnlessHandledAsABreak(bool alreadyDrawn)
+    {
+        var view = new Element
+        {
+            Id = 5, ViewOrigin = [0, 0, 0],
+            ViewHorizontalDirection = [0, 1, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var detail = new Element
+        {
+            Id = 6,
+            SerializedOwnerDbViewId = view.Id,
+            Transform = new() { Origin = [0, 0, 0], BasisX = [0, 1, 0], BasisY = [0, 0, 1], BasisZ = [1, 0, 0] },
+            DetailSymbolFills = [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], 7, 100, 0,
+                Masking: true, Outline: [new([0, 0, 0], [1, 0, 0], 101)])],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, detail],
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [7] = ("Horizontal", [new(0, 0, 0, 0, 3 / 304.8, [], Target: 0)]),
+            },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [101] = (100, -1, 1, 1, 255, -3000010) },
+            PenWidthTable = (new Dictionary<int, double[]> { [10] = [0.5 / 864d] }, []),
+        });
+        var pdf = new PdfDocument();
+        var page = pdf.AddPage(PdfPageSize.A4);
+
+        FilledRegions.Draw(page, document, view, 10, 20, 30, 0, 0,
+            breaks: alreadyDrawn ? [new([], [], ElementId: detail.Id)] : null);
+
+        if (alreadyDrawn)
+        {
+            Assert.Empty(pdf.LinePatterns);
+            Assert.Equal("", page.Content);
+            return;
+        }
+        Assert.Single(pdf.LinePatterns);
+        Assert.Contains("1 1 1 rg", page.Content);
+        Assert.Contains("1 0 0 RG", page.Content);
+        Assert.True(page.Content.IndexOf(" scn\n", StringComparison.Ordinal) < page.Content.IndexOf("1 0 0 RG", StringComparison.Ordinal));
+    }
 }

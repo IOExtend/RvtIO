@@ -10,7 +10,7 @@ internal static class DetailAnnotations
     private const double FeetToMillimetres = 304.8;
     private const double PointsToMillimetres = 25.4 / 72;
 
-    internal sealed record BreakLine(List<(double X, double Y)> Line, List<(double X, double Y)> Mask);
+    internal sealed record BreakLine(List<(double X, double Y)> Line, List<(double X, double Y)> Mask, int? ElementId = null);
     internal sealed record LayerHatch(List<(double X, double Y)> Polygon,
         IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double AnchorX, double AnchorY, double? PenWidth = null,
         PdfColor? Color = null);
@@ -154,7 +154,7 @@ internal static class DetailAnnotations
             {
                 ToView(profile.Line[^1].X, profile.MaskY), ToView(profile.Line[0].X, profile.MaskY)
             };
-            result.Add(new(line, mask));
+            result.Add(new(line, mask, element.Id));
 
             (double X, double Y) ToView(double x, double y)
             {

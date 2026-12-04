@@ -432,6 +432,32 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(0, true)]
+    [InlineData(2, false)]
+    public void Collect_KeepsDetailLinesWhenTheViewHidesTheModel(int mode, bool drawWall)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        Add(view, BuiltInParameter.VIEW_MODEL_DISPLAY_MODE, StorageType.Integer, mode);
+        var wall = QuadWall(901, [[-2, 0, 0], [-2, 3, 0], [-2, 3, 2], [-2, 0, 2]], [1, 0, 0]);
+        var detail = new Element
+        {
+            Id = 902,
+            CategoryId = (int)BuiltInCategory.OST_Lines,
+            SerializedOwnerDbViewId = view.Id,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, 1, 1], EndPoint = [0, 2, 1] },
+        };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(
+            Document(view, wall, detail), "section", planeView: view, isDetail: true,
+            cropWindow: SheetComposer.CropContentRect(view.ViewCrop)));
+
+        Assert.Equal(drawWall, content.Faces.Count > 0);
+        Assert.Contains(content.Edges, edge => edge.CategoryId == (int)BuiltInCategory.OST_Lines);
+        Assert.Equal(drawWall, content.Edges.Any(edge => edge.CategoryId == (int)BuiltInCategory.OST_Walls));
+    }
+
+    [Theory]
     [InlineData(true, true, true, false, true)]
     [InlineData(true, true, true, true, true)]
     [InlineData(false, true, true, false, false)]

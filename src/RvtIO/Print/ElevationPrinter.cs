@@ -352,6 +352,7 @@ public static partial class ElevationPrinter
             double Nx, double Ny, double Nz, int TypeId, int CategoryId, double Depth)>();
         var wallChordSources = new Dictionary<int, (int WallId, int MaterialId)>();
         var wallCutRegions = new List<(int WallId, int MaterialId, List<(double X, double Y)> Ring)>();
+        bool hideModel = planeView?.LookupParameter(BuiltInParameter.VIEW_MODEL_DISPLAY_MODE)?.Value is 2;
         bool detailPath = window != null || isDetail || cropWindow != null;
         int viewScale = planeView?.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value is int scaleValue && scaleValue > 0
             ? scaleValue : 100;
@@ -370,7 +371,7 @@ public static partial class ElevationPrinter
         double shaftPatternPen = document.RawData.PenWidthTable is { } patternPens
             && PenWidths.TryPenWidth(patternPens, 1, viewportScale ?? viewScale, out double shaftWidth)
             ? shaftWidth : 0.18;
-        var sunSettings = !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
+        var sunSettings = !hideModel && !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
             ? document.RawData.ViewGroundShadows?.GetValueOrDefault(planeView!.Id)
             : null;
         var shadows = ElevationShadows.Create(sunSettings, H, V, D);
@@ -378,12 +379,12 @@ public static partial class ElevationPrinter
         double floorShadowLevel = shadows != null && sunSettings is { GroundLevel: > 0 } light
             && document.GetElement(light.GroundLevel)?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value
                 is double groundLevel && double.IsFinite(groundLevel) ? groundLevel : double.NegativeInfinity;
-        var elevationTerrainCrop = !cut && !stairsOnly && planeView?.ViewCrop is { Active: true } terrainCrop
+        var elevationTerrainCrop = !hideModel && !cut && !stairsOnly && planeView?.ViewCrop is { Active: true } terrainCrop
             && SheetComposer.ViewBasisMatches(planeView, terrainCrop) ? SheetComposer.CropContentRect(terrainCrop)
             : ((double X0, double Y0, double X1, double Y1)?)null;
         var shadowTerrainCrop = shadows != null ? elevationTerrainCrop : null;
         // shortcut: keep the unlit ground backdrop white until its terrain coverage is decoded.
-        (int Sky, int Horizon, int? Ground)? skyGradient = !cut && !stairsOnly && planeView is { ViewCrop.Active: true }
+        (int Sky, int Horizon, int? Ground)? skyGradient = !hideModel && !cut && !stairsOnly && planeView is { ViewCrop.Active: true }
             && Math.Abs(V[2] - 1) < 1e-9
             && document.RawData.ViewSkyGradients?.TryGetValue(planeView.Id, out var sky) == true
             ? (sky.Sky, sky.Horizon, shadowTerrainCrop != null ? sky.Ground : null)
@@ -415,9 +416,9 @@ public static partial class ElevationPrinter
         if (fineSection && window == null && sectionCrop == null && planeView?.ViewCrop is { Active: true } sectionViewCrop
             && SheetComposer.ViewBasisMatches(planeView, sectionViewCrop))
             sectionCrop = SheetComposer.CropContentRect(sectionViewCrop);
-        bool drawTerrainCut = planeOrigin.Length == 3 && !stairsOnly && !detailPath && viewScale >= 100;
+        bool drawTerrainCut = !hideModel && planeOrigin.Length == 3 && !stairsOnly && !detailPath && viewScale >= 100;
         bool overviewSection = cut && drawTerrainCut;
-        bool drawGround = drawTerrainCut || cut && !stairsOnly && sectionCrop != null;
+        bool drawGround = drawTerrainCut || !hideModel && cut && !stairsOnly && sectionCrop != null;
         bool detailCallout = planeView?.SectionViewerId is int sectionViewer
             && document.RawData.SectionViews?.GetValueOrDefault(sectionViewer).ParentViewId is > 0;
         // The backing surfaces are available in a full section, outside the detail cut-cap pipeline.
@@ -567,7 +568,7 @@ public static partial class ElevationPrinter
             && SheetComposer.ViewBasisMatches(planeView, terrainViewCrop)
             ? new ElevationShadows.TerrainOutlines(H, V, D, planeOrigin, farClipDepth,
                 sectionPerimeters: cut, elevationPerimeters: skyGradient != null) : null;
-        bool shadedElectricalView = farClipDepth.HasValue
+        bool shadedElectricalView = !hideModel && farClipDepth.HasValue
             && planeView is { ViewCrop.Active: true }
             && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 8
             && document.RawData.ShadedVerticalViewKinds?.TryGetValue(planeView.Id, out int viewKind) == true
@@ -600,7 +601,7 @@ public static partial class ElevationPrinter
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
         foreach (var element in document.Elements)
         {
-            if (hiddenElements?.Contains(element.Id) == true
+            if (hideModel && element.OwnerViewId != planeView!.Id || hiddenElements?.Contains(element.Id) == true
                 || element.CategoryId is int category && hiddenCategories?.Contains(category) == true) continue;
             // With an exact element table, neither a record outside it nor a family type places anything: the first
             // is loaded family content or a record the document no longer holds, and a type's geometry is in the
@@ -1981,14 +1982,17 @@ public static partial class ElevationPrinter
             }
         var zoneCrop = shadedElectricalView && planeView?.ViewCrop is { } engineeringCrop
             ? SheetComposer.CropContentRect(engineeringCrop) : sectionCrop;
-        var zoneBoundaries = (engineeringHiddenLine || shadedElectricalView)
+        var zoneBoundaries = !hideModel && (engineeringHiddenLine || shadedElectricalView)
             && zoneCrop is { } zoneBounds && planeView != null
             ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneBounds, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories, shadedElectricalView, useSpaceOutlines: fineShadedElectricalSection)
             : null;
         if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubes.Count == 0)
         {
-            if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0)
+            if (hideModel && planeView?.ViewCrop is { Active: true } modelHiddenCrop
+                && SheetComposer.ViewBasisMatches(planeView, modelHiddenCrop))
+                (minX, minY, maxX, maxY) = SheetComposer.CropContentRect(modelHiddenCrop);
+            else if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0)
                 && zoneCrop is { } bounds)
                 (minX, minY, maxX, maxY) = bounds;
             else
@@ -2976,7 +2980,7 @@ public static partial class ElevationPrinter
             PlantTones: ElevationShadows.VisiblePlantTones(plantFacets, plantTones),
             ExteriorWallTones: exteriorWallTones.Count > 0 ? exteriorWallTones : null,
             ScreenTones: screenTones,
-            Reinforcement: cut && planeView?.ViewCrop is { Active: true } barCrop
+            Reinforcement: !hideModel && cut && planeView?.ViewCrop is { Active: true } barCrop
                 && SheetComposer.ViewBasisMatches(planeView, barCrop)
                 ? CollectSectionRebar(document, H, V, D, viewPlaneDepth, farClipDepth,
                     SheetComposer.CropContentRect(barCrop), hiddenElements, hiddenCategories)
