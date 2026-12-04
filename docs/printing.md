@@ -747,6 +747,9 @@ to approximate their tone above their saved base level. For samples below that l
 and the depth to the cut plane bound the ray reach for ambient occlusion.
 When a projected end of a single-layer structural wall carries the finish of its joined wall, edge-on
 blockers are excluded from its ambient shading. Terrain still contributes up to the section plane.
+Regular fine sections retain the projected vertical terrain faces beside building pads, including small
+triangles within the view crop. Distance-weighted ambient shading includes the terrain toward the section
+plane. The ambient texture carries sampled tones to the edge of each triangle.
 A regular fine section uses verified closed wall cuts to mask backing fills, patterns, and edges.
 Separate cut profiles above and below an opening leave it clear. Fine section callouts also mask
 projected content behind verified closed floor cuts.

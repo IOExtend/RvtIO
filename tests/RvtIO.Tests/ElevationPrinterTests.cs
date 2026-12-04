@@ -2550,6 +2550,26 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_StairSectionKeepsShadedPadTerrainBelowTheSuspendedFloor()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, e =>
+            e.CategoryId == (int)BuiltInCategory.OST_Views && e.Name == "Stair Section");
+        var section = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 50));
+
+        // The small terrain facet covers the gap between the suspended floor and the pad.
+        const double x = -3600, y = -1400;
+        var side = Assert.Single(section.Context, shape => shape.Terrain
+            && ElevationPrinter.ClipToWindow(shape.Points, x - 1, x + 1, y - 1, y + 1).Count >= 3);
+        Assert.NotNull(section.AmbientTones);
+        var shade = Assert.Contains(side.Points, section.AmbientTones);
+        Assert.All(shade.Image.Rgb, tone => Assert.InRange(tone, (byte)170, (byte)220));
+    }
+
+    [SkippableFact]
     public void SampleFile_StairDetailWindowFramesTheStair()
     {
         // The Main Stair Detail window (2.6 x 1.9 m around the stair) clips the model to the stair

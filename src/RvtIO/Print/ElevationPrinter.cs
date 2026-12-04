@@ -862,9 +862,12 @@ public static partial class ElevationPrinter
                             var b = sitePoints[(i + 1) % sitePoints.Count];
                             siteArea += a.X * b.Y - b.X * a.Y;
                         }
-                        // Even small terrain facets cover the sky gradient when cast shadows are off.
-                        bool terrainFacet = placedMaskTerrain || !cut && planarTerrain;
-                        if (terrainFacet && terrainFillCrop is { } terrainBounds)
+                        // Small vertical facets of the terrain beside a pad still cover the section background.
+                        bool projectedPadTerrainSide = regularFineSection && verticalTerrainSide
+                            && siteFace.InnerLoops is not { Count: > 0 } && siteFace.InnerVertices is not { Count: > 0 };
+                        bool terrainFacet = placedMaskTerrain || !cut && planarTerrain || projectedPadTerrainSide;
+                        var contextCrop = projectedPadTerrainSide ? sectionCrop : terrainFillCrop;
+                        if (terrainFacet && contextCrop is { } terrainBounds)
                         {
                             if (Math.Abs(siteArea) < 1e-6 || sitePoints.All(p => p.X < terrainBounds.X0)
                                 || sitePoints.All(p => p.X > terrainBounds.X1) || sitePoints.All(p => p.Y < terrainBounds.Y0)
@@ -872,6 +875,13 @@ public static partial class ElevationPrinter
                         }
                         // Keep the size cutoff for other site context.
                         else if (Math.Abs(siteArea) / 2 < 500_000 || context.Count >= 3000) continue;
+                        if (projectedPadTerrainSide && ambient != null)
+                        {
+                            var normal = AmbientVector(siteFace.Normal, 1);
+                            if (normal.Z > 0) normal = -normal;
+                            ambient.AddReceiver(sitePoints, null, AmbientVector(visible[0], 1), normal,
+                                distanceFalloff: true, sampleTerrainToSectionPlane: true, extendToneAtBoundary: true);
+                        }
                         if (placedMaskTerrain)
                             terrainOcclusion!.AddSurface(sitePoints, siteFace, visible);
                         context.Add((sitePoints, visible.Average(point => Project(point, D, 1)),
@@ -5647,6 +5657,13 @@ public static partial class ElevationPrinter
             var polygon = points.Select(point => (X: ToX(point.X), Y: ToY(point.Y))).ToList();
             double fill = isTerrain && content.SkyGradient != null ? 1 : 0.9;
             page.DrawPolyline(polygon, 0, true, fill);
+            if (content.AmbientTones?.GetValueOrDefault(contextPoints) is { } terrainShade)
+            {
+                page.BeginPolygonClip([polygon]);
+                page.DrawImage(terrainShade.Image, ToX(terrainShade.X0), ToY(terrainShade.Y0),
+                    (terrainShade.X1 - terrainShade.X0) / scale, (terrainShade.Y1 - terrainShade.Y0) / scale);
+                page.EndClip();
+            }
             if (content.CastShadows?.GetValueOrDefault(contextPoints) is not { } shadow) continue;
             double winding = Math.Sign(PlanPrinter.SignedArea(points));
             if (winding == 0) continue;

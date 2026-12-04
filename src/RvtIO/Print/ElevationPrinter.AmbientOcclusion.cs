@@ -23,7 +23,7 @@ public static partial class ElevationPrinter
             double Gray, bool OrientDirectLight, bool IgnoreStairExitHits, bool IgnoreEdgeOnHits,
             bool ExcludeSamplesBehindCut, bool DistanceFalloff, int[]? AttachedRoofIds,
             (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane,
-            bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly)> _receivers = [];
+            bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly, bool ExtendToneAtBoundary)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
@@ -53,12 +53,13 @@ public static partial class ElevationPrinter
             bool ignoreEdgeOnHits = false,
             bool excludeSamplesBehindCut = false, bool distanceFalloff = false, int[]? attachedRoofIds = null,
             (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false,
-            bool sampleTerrainToSectionPlane = false, bool visibleEdgeOccludersOnly = false)
+            bool sampleTerrainToSectionPlane = false, bool visibleEdgeOccludersOnly = false, bool extendToneAtBoundary = false)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
-                    exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane, visibleEdgeOccludersOnly));
+                    exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane, visibleEdgeOccludersOnly,
+                    extendToneAtBoundary));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -76,16 +77,16 @@ public static partial class ElevationPrinter
             const int gridSize = 3;
             Span<(double X, double Y, bool OnFace)> samples = stackalloc (double, double, bool)[gridSize * gridSize];
             Span<bool> sampled = stackalloc bool[samples.Length];
-            Span<bool> behindCut = stackalloc bool[samples.Length];
+            Span<bool> extendTone = stackalloc bool[samples.Length];
             float visibleSpan = (float)Math.Min(crop.X1 - crop.X0, crop.Y1 - crop.Y0);
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
                 excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane,
-                sampleTerrainToSectionPlane, visibleEdgeOccludersOnly) in _receivers)
+                sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary) in _receivers)
             {
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 (Node Root, float CutDepth)? view = visibleEdgeOccludersOnly ? (tree, (float)cutDepth) : null;
                 sampled.Clear();
-                behindCut.Clear();
+                extendTone.Clear();
                 double left = Math.Max(crop.X0, polygon.Min(p => p.X));
                 double right = Math.Min(crop.X1, polygon.Max(p => p.X));
                 double bottom = Math.Max(crop.Y0, polygon.Min(p => p.Y));
@@ -150,7 +151,11 @@ public static partial class ElevationPrinter
                     var (x, y, onFace) = samples[i];
                     if (!onFace)
                     {
-                        if (hasSurfaceSample) continue;
+                        if (hasSurfaceSample)
+                        {
+                            extendTone[i] = extendToneAtBoundary;
+                            continue;
+                        }
                         // A thin frame may fall between every grid point.
                         var boundary = holes?.Find(hole => PointInPolygon(x, y, hole)) ?? polygon;
                         (x, y, _) = ClosestPolygonPoint(x, y, boundary);
@@ -159,7 +164,7 @@ public static partial class ElevationPrinter
                     if (excludeSamplesBehindCut && z > cutDepth + RayBias
                         && cutCaps?.Any(cap => PointInPolygon(x, y, cap)) == true)
                     {
-                        behindCut[i] = true;
+                        extendTone[i] = true;
                         continue;
                     }
                     sampled[i] = true;
@@ -217,10 +222,10 @@ public static partial class ElevationPrinter
                 }
                 if (hasShadow)
                 {
-                    // Extend valid tones across the cap in the texture so interpolation uses the visible slab.
-                    for (int i = 0; i < behindCut.Length; i++)
+                    // Keep interpolation next to a cut cap or face boundary within the range of sampled tones.
+                    for (int i = 0; i < extendTone.Length; i++)
                     {
-                        if (!behindCut[i]) continue;
+                        if (!extendTone[i]) continue;
                         int nearest = -1;
                         double best = double.PositiveInfinity;
                         for (int j = 0; j < sampled.Length; j++)
