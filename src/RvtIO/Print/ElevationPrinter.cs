@@ -1617,13 +1617,6 @@ public static partial class ElevationPrinter
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)
                     ambient.AddReceiver(points, faceOpenings, AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
                         glazedBackground);
-                if (wallPaintVisibility != null && categoryId == (int)BuiltInCategory.OST_Walls
-                    && PlacedSiteElement(element) && face.PlaneSurface && Math.Abs(face.Normal[2]) < 1e-9
-                    && facing > 1e-9
-                    && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)
-                    && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
-                        ?.SerializedMaterialTransparency == 0)
-                    wallPaintVisibility.Add(points, face, corners, depth, faceOpenings, Math.Abs(facing - 1) > 1e-9);
                 shadows?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 terrainOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
                 plantingOutlines?.AddModelOccluder(points, face.Normal, corners[0], depth, faceOpenings);
@@ -1638,6 +1631,19 @@ public static partial class ElevationPrinter
                     : null;
                 if (faceOpenings != null && solidInk.HasValue)
                     paintOpenings.TryAdd(points, faceOpenings);
+                if (wallPaintVisibility != null && face.PlaneSurface && facing > 1e-9
+                    && (isRoof || categoryId == (int)BuiltInCategory.OST_Walls)
+                    && PlacedSiteElement(element)
+                    && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0))
+                {
+                    double? transparency = document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                        ?.SerializedMaterialTransparency;
+                    bool roofCover = isRoof && face.Normal[2] > 1e-9 && transparency is not > 0;
+                    if (roofCover || categoryId == (int)BuiltInCategory.OST_Walls
+                        && face.Normal[2] >= -1e-9 && transparency == 0)
+                        wallPaintVisibility.Add(points, face, corners, depth, faces.Count - 1, faceOpenings,
+                            oblique: roofCover || Math.Abs(facing - 1) > 1e-9, roofCover: roofCover);
+                }
                 PlanarOcclusion? occludingPlane = null;
                 bool isWindowFrame = hasWindowFrame && IsWindowFrameFace(face);
                 bool verifiedDetailPlane = paintDetailCuts

@@ -368,6 +368,56 @@ public class ElevationPrinterTests
             visible.Any(ring => PlanPrinter.PointInPolygon(x * FeetToMillimetres, y * FeetToMillimetres, ring));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Collect_ClipsWallFillAtTheRoofDepthAndKeepsTheRoofOpening(bool transparentRoof, bool slopedCap)
+    {
+        var view = SectionView(931, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var material = new Element { Id = 932, SerializedMaterialTransparency = 0 };
+        var roofing = new Element { Id = 933, SerializedMaterialTransparency = transparentRoof ? 0.5 : 0 };
+        double wallRise = slopedCap ? 0.0625 : 0;
+        double wallNormalScale = 1 / Math.Sqrt(1 + wallRise * wallRise);
+        var wall = QuadWall(934, [[-5, -3, 0], [-5, 3, 0],
+            [-5 - 8 * wallRise, 3, 8], [-5 - 8 * wallRise, -3, 8]],
+            [wallNormalScale, 0, wallRise * wallNormalScale]);
+        double diagonal = Math.Sqrt(0.5);
+        var roof = QuadWall(935, [[-3, -2, 2], [-3, 2, 2], [-9, 2, 8], [-9, -2, 8]],
+            [diagonal, 0, diagonal], (int)BuiltInCategory.OST_Roofs);
+        var wallFace = Assert.Single(wall.Geometry!.Faces);
+        wallFace.PlaneSurface = true;
+        wallFace.RenderStyleId = material.Id;
+        var roofFace = Assert.Single(roof.Geometry!.Faces);
+        roofFace.PlaneSurface = true;
+        roofFace.RenderStyleId = roofing.Id;
+        roofFace.InnerVertices =
+            [[[-3.5, -0.5, 2.5], [-4.5, -0.5, 3.5], [-4.5, 0.5, 3.5], [-3.5, 0.5, 2.5]]];
+        var document = Document(view, material, roofing, wall, roof);
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+            { [view.Id] = (Math.PI, Math.PI / 4, 1, 60) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "east", planeView: view));
+
+        if (transparentRoof)
+        {
+            Assert.Null(content.WallClippedFaces);
+            return;
+        }
+        var (outline, visible) = Assert.Single(content.WallClippedFaces!);
+        Assert.Equal(-3 * FeetToMillimetres, outline.Min(point => point.X), 6);
+        Assert.False(VisibleAt(1, 3));
+        Assert.True(VisibleAt(0, 3));
+        Assert.True(VisibleAt(1, 6));
+        Assert.True(VisibleAt(2.5, 3));
+
+        bool VisibleAt(double x, double y) =>
+            visible.Any(ring => PlanPrinter.PointInPolygon(x * FeetToMillimetres, y * FeetToMillimetres, ring));
+    }
+
     private static Element SectionView(int id, double[] origin)
     {
         return new Element

@@ -752,6 +752,8 @@ the saved boundary, head and sheet reference.
 Elevations and sections that show surface patterns also project a supported roof's continuous model grid
 using its saved face axes and origin. Skylight holes interrupt the grid. Parallel opposite faces of a closed
 roof shell use their relative plane depth to keep the interior skin behind the patterned exterior.
+In lit overview elevations, the projected roof face clips the fills and shadows of walls behind it, including
+sloped wall caps. The roof's decoded openings leave the exposed wall surfaces visible.
 A curtain assembly with every native panel resolved prints the placed panels, doors and mullions.
 Openings from the inner loops of walls and elevation frames apply to both fill and edge visibility. Glass faces use their
 saved model pattern placement and material's dash grid, with the same instance transform as the face.

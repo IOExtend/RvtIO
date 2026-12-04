@@ -150,30 +150,37 @@ public static partial class ElevationPrinter
 
         internal sealed class WallPaintVisibility(double[] h, double[] v, double[] d)
         {
-            private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique)> _covers = [];
-            private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique)> _faces = [];
+            private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique, bool Roof)> _covers = [];
+            private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique, bool RoofOnly)> _faces = [];
 
             internal void Add(List<(double X, double Y)> points, GeoFace face, List<double[]> corners,
-                double depth, List<List<(double X, double Y)>>? holes, bool oblique)
+                double depth, int faceIndex, List<List<(double X, double Y)>>? holes, bool oblique,
+                bool roofCover = false)
             {
                 if (CreateVisibleFacet(h, v, d, points, face, corners) is not { } facet) return;
-                var order = (-depth, _faces.Count);
-                _faces.Add((facet, order, oblique));
+                var order = (-depth, faceIndex);
+                if (!roofCover)
+                {
+                    bool cap = face.Normal[2] > 1e-9;
+                    _faces.Add((facet, order, oblique, cap));
+                    if (cap) return;
+                }
                 var triangles = new List<VisibleFacet>();
                 AddOccluder(triangles, h, v, d, points, face.Normal, corners[0], depth, holes);
                 foreach (var triangle in triangles)
-                    _covers.Add((triangle, order, oblique));
+                    _covers.Add((triangle, order, oblique, roofCover));
             }
 
             internal Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? ClippedFaces()
             {
-                if (!_faces.Any(face => face.Oblique)) return null;
+                if (!_covers.Any(cover => cover.Oblique)) return null;
                 var covers = _covers.OrderBy(cover => cover.Facet.Bounds.X0).ToList();
                 var clipped = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
-                foreach (var (facet, order, oblique) in _faces)
+                foreach (var (facet, order, oblique, roofOnly) in _faces)
                 {
-                    // Walls painted later already hide the fill. Earlier walls need a per-point depth comparison.
-                    var earlier = covers.Where(cover => (oblique || cover.Oblique) && cover.Order.CompareTo(order) < 0)
+                    // Surfaces painted later already hide the fill. Earlier surfaces need a per-point depth comparison.
+                    var earlier = covers.Where(cover => (!roofOnly || cover.Roof)
+                        && (oblique || cover.Oblique) && cover.Order.CompareTo(order) < 0)
                         .Select(cover => cover.Facet);
                     var visible = VisibleParts(facet, earlier);
                     if (visible.Count != 1 || !ReferenceEquals(visible[0], facet.Points))
