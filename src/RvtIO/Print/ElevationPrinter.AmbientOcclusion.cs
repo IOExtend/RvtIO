@@ -22,15 +22,16 @@ public static partial class ElevationPrinter
         private readonly List<(List<Point> Polygon, List<List<Point>>? Holes, Vector3 Origin, Vector3 Normal,
             double Gray, bool OrientDirectLight, bool IgnoreStairExitHits, bool IgnoreEdgeOnHits,
             bool ExcludeSamplesBehindCut, bool DistanceFalloff, int[]? AttachedRoofIds,
-            (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane)> _receivers = [];
+            (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane,
+            bool SampleTerrainToSectionPlane)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
-            int Axis, List<Point> Outline, List<List<Point>>? Holes, bool FrontFaceOnly, int RoofId);
+            int Axis, List<Point> Outline, List<List<Point>>? Holes, bool FrontFaceOnly, int RoofId, bool Terrain);
         private sealed record Node(Vector3 Min, Vector3 Max, int Start, int Count, Node? Left, Node? Right);
 
         internal void AddOccluder(List<Vector3> ring, Vector3 normal, List<List<Vector3>>? holes = null,
-            bool frontFaceOnly = false, int roofId = 0)
+            bool frontFaceOnly = false, int roofId = 0, bool terrain = false)
         {
             if (ring.Count < 3 || !(normal.LengthSquared() > 0.5f)) return;
             Vector3 min = ring[0], max = ring[0];
@@ -44,19 +45,20 @@ public static partial class ElevationPrinter
             List<Point> Flatten(List<Vector3> points) => points.Select(point => Flat(point, axis)).ToList();
             var margin = new Vector3(RayBias);
             _occluders.Add(new(ring[0], normal, min - margin, max + margin, axis, Flatten(ring),
-                holes?.Select(Flatten).ToList(), frontFaceOnly, roofId));
+                holes?.Select(Flatten).ToList(), frontFaceOnly, roofId, terrain));
         }
 
         internal void AddReceiver(List<Point> polygon, List<List<Point>>? holes, Vector3 origin, Vector3 normal,
             double gray = 1, bool orientDirectLight = false, bool ignoreStairExitHits = false,
             bool ignoreEdgeOnHits = false,
             bool excludeSamplesBehindCut = false, bool distanceFalloff = false, int[]? attachedRoofIds = null,
-            (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false)
+            (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false,
+            bool sampleTerrainToSectionPlane = false)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
-                    exteriorWall, sampleToSectionPlane));
+                    exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -67,6 +69,7 @@ public static partial class ElevationPrinter
         {
             if (_receivers.Count == 0 || _occluders.Count == 0) return null;
             var occluders = _occluders.ToArray();
+            bool hasTerrain = occluders.Any(face => face.Terrain);
             var tree = Build(occluders, 0, occluders.Length);
             var result = new Dictionary<List<Point>, AmbientPatch>();
             Span<Vector3> rays = stackalloc Vector3[RayCount];
@@ -76,8 +79,10 @@ public static partial class ElevationPrinter
             Span<bool> behindCut = stackalloc bool[samples.Length];
             float visibleSpan = (float)Math.Min(crop.X1 - crop.X0, crop.Y1 - crop.Y0);
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
-                excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane) in _receivers)
+                excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane,
+                sampleTerrainToSectionPlane) in _receivers)
             {
+                bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 sampled.Clear();
                 behindCut.Clear();
                 double left = Math.Max(crop.X0, polygon.Min(p => p.X));
@@ -164,24 +169,37 @@ public static partial class ElevationPrinter
                     float reach = exteriorWall is { } wall && y < wall.Elevation
                         ? Math.Clamp(visibleSpan, AmbientReach, Math.Max(AmbientReach, z - wall.Depth))
                         : AmbientReach;
-                    float sectionDepth = sampleToSectionPlane ? z - (float)cutDepth : 0;
+                    float sectionDepth = sampleToSectionPlane || sampleTerrain ? z - (float)cutDepth : 0;
                     foreach (var ray in rays)
                     {
                         float rayReach = sectionDepth > reach && ray.Z < -1e-6f ? sectionDepth / -ray.Z : reach;
-                        float distance = rayReach;
-                        if (!FindHit(tree, occluders, receiver + normal * RayBias, ray, ignoreStairExitHits, ignoreEdgeOnHits,
+                        float distance = sampleToSectionPlane ? rayReach : reach;
+                        var rayOrigin = receiver + normal * RayBias;
+                        if (FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, ignoreEdgeOnHits,
                             attachedRoofIds, ref distance))
-                            continue;
-                        if (distance < reach)
                         {
-                            float relativeDistance = distance / reach;
-                            blocked += binaryVisibility && !distanceFalloff && reach == AmbientReach
-                                ? 1 : 1 - relativeDistance * relativeDistance;
+                            if (distance < reach)
+                            {
+                                float relativeDistance = distance / reach;
+                                blocked += binaryVisibility && !distanceFalloff && reach == AmbientReach
+                                    ? 1 : 1 - relativeDistance * relativeDistance;
+                            }
+                            if (sampleToSectionPlane && rayReach > reach)
+                            {
+                                float relativeDistance = distance / rayReach;
+                                sectionBlocked += 1 - relativeDistance * relativeDistance;
+                            }
                         }
-                        if (rayReach > reach)
+                        // Nearby interior geometry and the terrain reduce the section lighting independently.
+                        if (sampleTerrain && rayReach > reach)
                         {
-                            float relativeDistance = distance / rayReach;
-                            sectionBlocked += 1 - relativeDistance * relativeDistance;
+                            float terrainDistance = rayReach;
+                            if (FindHit(tree, occluders, rayOrigin, ray, false, false, null, ref terrainDistance, terrainOnly: true)
+                                && terrainDistance >= reach)
+                            {
+                                float relativeDistance = terrainDistance / rayReach;
+                                sectionBlocked += 1 - relativeDistance * relativeDistance;
+                            }
                         }
                     }
                     double ambientLoss = ambientFraction * blocked / RayCount;
@@ -258,19 +276,20 @@ public static partial class ElevationPrinter
 
         private static bool FindHit(Node node, Occluder[] faces, Vector3 origin, Vector3 direction, bool ignoreStairExitHits,
             bool ignoreEdgeOnHits,
-            int[]? attachedRoofIds, ref float limit)
+            int[]? attachedRoofIds, ref float limit, bool terrainOnly = false)
         {
             if (!HitsBounds(node.Min, node.Max, origin, direction, limit)) return false;
             if (node.Left != null)
             {
-                bool left = FindHit(node.Left, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits, attachedRoofIds, ref limit);
-                bool right = FindHit(node.Right!, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits, attachedRoofIds, ref limit);
+                bool left = FindHit(node.Left, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits, attachedRoofIds, ref limit, terrainOnly);
+                bool right = FindHit(node.Right!, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits, attachedRoofIds, ref limit, terrainOnly);
                 return left || right;
             }
             bool found = false;
             for (int i = node.Start; i < node.Start + node.Count; i++)
             {
                 ref readonly var face = ref faces[i];
+                if (terrainOnly && !face.Terrain) continue;
                 if (face.RoofId > 0 && attachedRoofIds != null && Array.IndexOf(attachedRoofIds, face.RoofId) >= 0)
                     continue;
                 if (ignoreEdgeOnHits && Math.Abs(face.Normal.Z) < 1e-6f) continue;

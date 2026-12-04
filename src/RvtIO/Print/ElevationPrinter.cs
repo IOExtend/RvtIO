@@ -819,7 +819,7 @@ public static partial class ElevationPrinter
                             && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
                             ambient.AddOccluder(visible.Select(point => AmbientVector(point, 1)).ToList(),
                                 AmbientVector(siteFace.Normal, 1), siteFace.InnerVertices?.Select(ring =>
-                                    ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList());
+                                    ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(), terrain: true);
                         var sitePoints = visible.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                         double siteArea = 0;
                         for (int i = 0; i < sitePoints.Count; i++)
@@ -1562,7 +1562,9 @@ public static partial class ElevationPrinter
                             && Math.Abs(face.Normal[2]) <= 1e-6,
                         exteriorWall: exteriorWallTones.TryGetValue(points, out var exteriorTone)
                             ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
-                        sampleToSectionPlane: projectedSlabSide || projectedFixtureSide);
+                        sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
+                        sampleTerrainToSectionPlane: regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
+                            && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)

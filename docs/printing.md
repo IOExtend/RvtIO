@@ -827,6 +827,8 @@ the dimensions of the embedded shadow tile and the sampled wall's median tones.
 Regular fine sections also approximate ambient shadows on supported planar opaque surfaces. Nearby
 placed geometry reduces the ambient light at sampled points. Regular cropped sections include placed terrain
 and other verified planar facets. An opaque hit inside the local sampling radius blocks its ray completely.
+View-aligned interior wall faces in regular fine sections also sample placed terrain as far as the saved section
+plane. This contribution reduces the illumination that reaches the wall through the section opening.
 For a view-aligned finish on either face of an exterior wall with an explicitly unattached top,
 only blockers with a projected face contribute to its ambient shadow.
 On a view-aligned exterior finish of a wall with its top attached, the occlusion contribution decreases

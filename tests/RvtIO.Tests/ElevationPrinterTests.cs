@@ -6774,6 +6774,32 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, -5000, true)]
+    [InlineData(true, true, -6500, false)]
+    [InlineData(true, false, -5000, false)]
+    [InlineData(false, true, -5000, false)]
+    public void AmbientOcclusion_SamplesTerrainUpToTheSectionPlaneIndependentlyOfModelFaces(
+        bool sampleTerrain, bool isTerrain, float terrainDepth, bool shaded)
+    {
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10), binaryVisibility: true);
+        ambient.AddReceiver([(0, 0), (10, 0), (10, 10), (0, 10)], null,
+            System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ, sampleTerrainToSectionPlane: sampleTerrain);
+        AddPlane(-2000, terrain: false);
+        AddPlane(terrainDepth, isTerrain);
+
+        var tones = ambient.Calculate(cutDepth: -6000);
+
+        if (shaded)
+            Assert.All(Assert.Single(tones!).Value.Image.Rgb, sample => Assert.InRange(sample, (byte)188, (byte)254));
+        else
+            Assert.Null(tones);
+
+        void AddPlane(float depth, bool terrain) =>
+            ambient.AddOccluder([new(-20000, -20000, depth), new(20000, -20000, depth),
+                new(20000, 20000, depth), new(-20000, 20000, depth)], System.Numerics.Vector3.UnitZ, terrain: terrain);
+    }
+
+    [Theory]
     [InlineData(false, false, true)]
     [InlineData(true, false, false)]
     [InlineData(true, true, true)]
