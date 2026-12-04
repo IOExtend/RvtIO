@@ -4617,6 +4617,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(2, 0.5)]
+    [InlineData(4, 2)]
+    public void Collect_PaintsEntourageMeshShadowsInFrontOfFartherFaces(double wallDepth, double shadedArea)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var mesh = QuadWall(600, [[0, 3, 0], [2, 3, 0], [0, 3, 2]], [0, -1, 0],
+            (int)BuiltInCategory.OST_Entourage);
+        mesh.SerializedOwnElementClassId = 1794;
+        mesh.Geometry!.Faces[0].PolygonMesh = true;
+        mesh.Geometry.Faces.Add(new GeoFace
+        {
+            OuterVertices = [[2, 1, 0], [4, 1, 0], [2, 1, 2]], Normal = [0, -1, 0], PolygonMesh = true,
+        });
+        var wall = QuadWall(601, [[0, wallDepth, 0], [1, wallDepth, 0], [1, wallDepth, 2], [0, wallDepth, 2]],
+            [0, -1, 0]);
+        var document = Document(view, mesh, wall);
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+        {
+            [view.Id] = (3 * Math.PI / 4, 0, 0, 60),
+        };
+
+        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+
+        var site = Assert.IsType<ElevationPrinter.VisibleSiteFacets>(content.ForegroundSite);
+        Assert.Equal(2, site.Sources.Count);
+        Assert.Equal(0.4, site.Light);
+        Assert.Equal(shadedArea, site.Shade.Sum(PlanPrinter.SignedArea) / (FeetToMillimetres * FeetToMillimetres), 6);
+    }
+
+    [Theory]
     [InlineData("south", 100, false)]
     [InlineData("south", 100, true)]
     [InlineData("section", 50, false)]

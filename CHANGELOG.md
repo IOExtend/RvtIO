@@ -30,6 +30,7 @@ API between minor releases.
 - Print placed entourage mesh outlines with a white silhouette in cropped opaque Fine sections.
 - Preserve visible furniture edges alongside the projected contour in Fine section callouts.
 - Clip furniture edges to the spans covered by nearer translucent plumbing fixtures in opaque Fine sections.
+- Paint the saved entourage mesh and its cast shadows in front of farther model faces in lit elevations.
 
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls

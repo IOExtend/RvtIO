@@ -647,9 +647,10 @@ public static partial class ElevationPrinter
                         if (face.OuterVertices is not { Count: >= 3 } vertices) continue;
                         var world = vertices.Select(point => new[] { point[0] * FeetToMillimetres,
                             point[1] * FeetToMillimetres, point[2] * FeetToMillimetres }).ToList();
-                        if (wireFaces != null && face.PolygonMesh
-                            && face.RenderStyleId == null && face.NestedRenderStyleId == null)
-                            wireFaces.Add((world, Project(face.Normal, D, 1)));
+                        bool entourageMesh = wireFaces != null && face.PolygonMesh
+                            && face.RenderStyleId == null && face.NestedRenderStyleId == null;
+                        if (entourageMesh)
+                            wireFaces!.Add((world, Project(face.Normal, D, 1)));
                         if (face.PlaneSurface || vertices.Count == 3)
                             siteLight?.AddCaster(face, world, siteOnly: !planting, planting: planting,
                                 groundOnly: groundOnly, castsOnVisiblePlanting: proxyBeforePlane,
@@ -691,7 +692,8 @@ public static partial class ElevationPrinter
                         if (outlineSiteObject) objectNear = Math.Min(objectNear, visible.Min(point => Project(point, D, 1)));
                         if (vertices.Count == 3 && !face.CurvedSurface)
                             siteLight?.AddVisibleFacet(ring, face, visible, planting, crossedBillboard,
-                                receivesOffscreenPlantShadows: rpcPlant && !groundOnly, retainedPlantId: retainedPlantId);
+                                receivesOffscreenPlantShadows: rpcPlant && !groundOnly, retainedPlantId: retainedPlantId,
+                                entourageMesh: entourageMesh);
                     }
                     if (tree != null) plantingOutlines!.AddTree(tree);
                     if (outlineSiteObject && siteSilhouettes.Count > silhouetteStart)

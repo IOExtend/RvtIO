@@ -22,7 +22,7 @@ public static partial class ElevationPrinter
         private readonly List<VisibleFacet> _unlitBillboardFacets = [];
         private readonly List<VisibleFacet> _terrainFacets = [];
         private readonly List<VisibleFacet> _planting = [];
-        private readonly List<VisibleFacet> _billboards = [];
+        private readonly List<VisibleFacet> _entourage = [];
         private readonly List<VisibleFacet> _modelOccluders = [];
         private TerrainOcclusion? _terrain;
         internal TerrainOcclusion Terrain => _terrain ??= new(h, v, d, _terrainFacets);
@@ -110,13 +110,13 @@ public static partial class ElevationPrinter
 
         internal void AddVisibleFacet(List<(double X, double Y)> points, GeoFace face, List<double[]> corners,
             bool planting = false, bool twoSidedBillboard = false, bool receivesShadow = true,
-            bool receivesOffscreenPlantShadows = false, int? retainedPlantId = null)
+            bool receivesOffscreenPlantShadows = false, int? retainedPlantId = null, bool entourageMesh = false)
         {
             var facet = CreateVisibleFacet(h, v, d, points, face, corners);
             if (facet == null) return;
             _visibleFacets.Add(facet);
             if (planting) _planting.Add(facet);
-            if (twoSidedBillboard) _billboards.Add(facet);
+            if (twoSidedBillboard || entourageMesh) _entourage.Add(facet);
             if (receivesShadow)
                 AddPlanarReceiver(points, face, corners, facet, twoSidedBillboard: twoSidedBillboard,
                     receivesOffscreenPlantShadows: receivesOffscreenPlantShadows, retainedPlantId: retainedPlantId);
@@ -651,16 +651,16 @@ public static partial class ElevationPrinter
 
         internal VisibleSiteFacets? ClipSiteFacetsToModel(Dictionary<List<(double X, double Y)>, CastShadow>? shadows)
         {
-            if ((_planting.Count == 0 && _billboards.Count == 0) || _modelOccluders.Count == 0) return null;
+            if ((_planting.Count == 0 && _entourage.Count == 0) || _modelOccluders.Count == 0) return null;
             _modelOccluders.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
             var sources = new HashSet<List<(double X, double Y)>>();
             var rings = new List<List<(double X, double Y)>>();
             var shade = new List<List<(double X, double Y)>>();
             foreach (var facet in _planting) AddVisible(facet, _modelOccluders);
-            if (_billboards.Count > 0)
+            if (_entourage.Count > 0)
             {
                 var covers = _modelOccluders.Concat(_planting).OrderBy(facet => facet.Bounds.X0).ToList();
-                foreach (var facet in _billboards) AddVisible(facet, covers);
+                foreach (var facet in _entourage) AddVisible(facet, covers);
             }
             return new(sources, rings, shade, light);
 
