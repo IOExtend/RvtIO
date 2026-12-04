@@ -675,7 +675,7 @@ public static partial class ElevationPrinter
                             wireFaces!.Add((world, Project(face.Normal, D, 1)));
                         if (face.PlaneSurface || vertices.Count == 3)
                             siteLight?.AddCaster(face, world, siteOnly: !planting, planting: planting,
-                                groundOnly: groundOnly, castsOnVisiblePlanting: proxyBeforePlane,
+                                groundOnly: groundOnly, castsOnVisiblePlanting: groundOnly,
                                 castsOnSoilCut: !groundOnly || !outlineBeforePlane, retainedPlantId: retainedPlantId);
                         var visible = clipProxyAtViewPlane ? ClipBehind(world, planeOrigin, D) : world;
                         if (farClipDepth is double siteBound) visible = ClipToDepth(visible, D, siteBound).Ring;

@@ -4540,6 +4540,49 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Collect_CrossingOffscreenRpcCastsShadowOnEligiblePlanting(bool rpcReceiver)
+    {
+        const int planting = (int)BuiltInCategory.OST_Planting;
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var type = new Element { Id = 903, CategoryId = planting, NativeIsSymbol = true };
+        Add(type, BuiltInParameter.RENDER_RPC_FILENAME, StorageType.String, "RPC tree");
+
+        var receiver = QuadWall(601, [[1, 1, 2], [3, 1, 2], [1, 1, 4]], [0, -1, 0], planting);
+        receiver.InstanceOriginXY = (1, 1);
+        if (rpcReceiver) receiver.TypeId = type.Id;
+
+        var caster = QuadWall(602, [[3, -1, 4], [5, -1, 4], [3, -1, 6]], [0, -1, 0], planting);
+        caster.TypeId = type.Id;
+        caster.InstanceOriginXY = (3, -1);
+        caster.Geometry!.Faces.Add(QuadWall(0, [[8, -1, 1], [9, 1, 1], [8, -1, 2]], [2, -1, 0])
+            .Geometry!.Faces[0]);
+
+        var document = Document(view, WallWithFace(603), receiver, caster, type);
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+        {
+            [view.Id] = (3 * Math.PI / 4, Math.Atan(Math.Sqrt(0.5)), 1, 60),
+        };
+
+        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+
+        if (rpcReceiver)
+        {
+            var shadow = Assert.Single(content.CastShadows!);
+            Assert.Same(content.SiteSilhouettes![0], shadow.Key);
+            Assert.Equal(2 * FeetToMillimetres * FeetToMillimetres,
+                PlanPrinter.SignedArea(Assert.Single(shadow.Value.Rings)), 6);
+        }
+        else
+            Assert.Null(content.CastShadows);
+    }
+
+    [Theory]
     [InlineData(1, true)]
     [InlineData(-0.5, false)]
     public void Collect_CastsOnlyOwnShadowOnRetainedRpcProxy(double extentDepth, bool retained)
