@@ -907,8 +907,6 @@ public static partial class PlanPrinter
             if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)
                 || IsHidden(insert)) continue;
             if (insert.OwnSingleFamilyCutout is not { } cutout || cutout.Transform is not { Length: 12 } matrix) continue;
-            // A roof opening projects a separate plan outline. Wall loops are used for the jambs.
-            bool roofOpening = document.GetElement(cutout.HostId)?.CategoryId == (int)BuiltInCategory.OST_Roofs;
             var points = new List<(double X, double Y)>(cutout.Loop.Vertices.Count);
             double low = double.PositiveInfinity, high = double.NegativeInfinity;
             foreach (var vertex in cutout.Loop.Vertices)
@@ -922,7 +920,7 @@ public static partial class PlanPrinter
                 high = Math.Max(high, z);
                 points.Add((wx, wy));
             }
-            if (planRange is { } range && (low > range.Top || roofOpening && high < range.Bottom)) continue;
+            if (planRange is { } range && (low > range.Top || high < range.Bottom)) continue;
             if (points.Count >= 3) openingLoops.Add(points);
         }
 
@@ -1809,7 +1807,8 @@ public static partial class PlanPrinter
             if (clipRect != null) page?.EndClip();
         }
 
-        DrawContextLines(content.RailLines, (int)BuiltInCategory.OST_StairsRailing, 0.3);
+        var topRailCategory = engineeringHiddenLine ? BuiltInCategory.OST_StairsRailing : BuiltInCategory.OST_RailingTopRail;
+        DrawContextLines(content.RailLines, (int)topRailCategory, 0.3, useSavedStyle: true);
 
         // A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the
         // wall and on the side of the building the door opens into.

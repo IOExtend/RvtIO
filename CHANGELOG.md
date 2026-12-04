@@ -237,6 +237,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Project small vertical facets of terrain beside building pads in fine sections and shade them from the saved scene.
 - Clip the upright edges of rounded steel columns at nearer faces in patterned elevations.
 - Draw model glazing marks with the saved fill-pattern pen at the viewport scale.
+- Use the saved top-rail pen in architectural plans and omit opening outlines below the plan range.
 - Project uncut specialty equipment and furniture systems with their saved face openings in opaque overview sections.
 - Retain small planar window profiles and clip their visible edges in opaque fine sections.
 - Keep both silhouette edges of lighting-fixture cables narrower than the projection pen in fine sections.

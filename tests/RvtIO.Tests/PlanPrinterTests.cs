@@ -57,6 +57,26 @@ public class PlanPrinterTests
         Assert.Contains(expectedFill, page.Content);
     }
 
+    [Fact]
+    public void DrawContent_UsesTheSavedTopRailPen()
+    {
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [80] = ((int)BuiltInCategory.OST_RailingTopRail, -1, 1, 2, 0, -3000010),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.4 / 864, 0.6 / 864] }, []),
+        });
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 2000, 1000,
+            RailLines: [(0, 0, 2000, 0)]);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document);
+
+        Assert.Contains("0.6 w\n0 G\n0 0 0 RG\n", page.Content);
+    }
+
     [Theory]
     [InlineData(4, true, true)]
     [InlineData(8, true, true)]
@@ -3166,6 +3186,26 @@ public class PlanPrinterTests
         Assert.Equal(visible, plan.WindowGaps.Count > 0);
         Assert.Equal(visible, plan.OpeningLoops.Count > 0);
         Assert.Equal(visible, plan.Tags.Count > 0);
+    }
+
+    [Theory]
+    [InlineData(-5, false)]
+    [InlineData(-4, true)]
+    [InlineData(-3, true)]
+    public void CollectLevel_ClipsWallOpeningOutlinesAtTheSavedBottomPlane(double sill, bool visible)
+    {
+        const int viewId = 30;
+        var window = MarkedOpening(200, BuiltInCategory.OST_Windows, 2, 4, "W1");
+        window.OwnSingleFamilyCutout!.Value.Transform[11] = sill;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0), window],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 6, 0], [1, 1, 1]) },
+        });
+
+        var plan = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 1, viewId));
+
+        Assert.Equal(visible, plan.OpeningLoops.Count > 0);
     }
 
     [Theory]
