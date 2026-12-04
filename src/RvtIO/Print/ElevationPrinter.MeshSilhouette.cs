@@ -334,4 +334,42 @@ public static partial class ElevationPrinter
         }
         return strokes.Count > 0 ? strokes : null;
     }
+
+    private sealed record PlumbingCover(double FarDepth, double Left, double Bottom, double Right, double Top,
+        List<List<(double X, double Y)>> Rings);
+
+    private static List<CollectedEdge> ClipBehindPlumbingOutlines(RvtDocument document, List<CollectedEdge> edges,
+        List<CollectedEdge> outlines, double[] horizontal, double[] vertical, double[] direction)
+    {
+        var covers = new List<PlumbingCover>();
+        foreach (int owner in outlines.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures)
+                     .Select(edge => edge.SilhouetteOwnerId!.Value).Distinct())
+        {
+            var faces = document.GetElement(owner)!.Geometry!.Faces;
+            if (faces.Any(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                    ?.SerializedMaterialTransparency is > 0))
+                continue;
+
+            // The closed projection has already verified that each visible face is complete and has no opening.
+            var rings = faces.Select(face => face.OuterVertices!.Select(point =>
+                    (X: Project(point, horizontal), Y: Project(point, vertical))).ToList())
+                .Where(ring => Math.Abs(PlanPrinter.SignedArea(ring)) >= 1e-6).ToList();
+            var vertices = rings.SelectMany(ring => ring);
+            covers.Add(new(faces.SelectMany(face => face.OuterVertices!).Max(point => Project(point, direction)),
+                vertices.Min(point => point.X), vertices.Min(point => point.Y),
+                vertices.Max(point => point.X), vertices.Max(point => point.Y), rings));
+        }
+        return covers.Count == 0 ? edges : edges.SelectMany(Clip).ToList();
+
+        IEnumerable<CollectedEdge> Clip(CollectedEdge edge)
+        {
+            if (edge.IsCut || edge.NearDepth is not double depth) return [edge];
+            var masks = covers.Where(cover => cover.FarDepth < depth - 1
+                    && cover.Left <= Math.Max(edge.X1, edge.X2) && cover.Right >= Math.Min(edge.X1, edge.X2)
+                    && cover.Bottom <= Math.Max(edge.Y1, edge.Y2) && cover.Top >= Math.Min(edge.Y1, edge.Y2))
+                .SelectMany(cover => cover.Rings).ToList();
+            return masks.Count == 0 ? [edge]
+                : VisibleTerrainEdges([edge], masks, [], coverBoundary: false, preserveDashOrigin: true);
+        }
+    }
 }

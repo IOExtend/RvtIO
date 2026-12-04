@@ -955,6 +955,8 @@ of those facets. Saved interior and mounting edges remain visible where the sect
 In opaque overview sections saved at Fine detail, complete closed plumbing meshes can contribute a projected
 outline when the regular face projection leaves the fixture without ink. This recovers small fittings such as
 the kitchen tap on A103 while allowing the usual edges to carry the interior detail of larger fixtures.
+The projected facets of an opaque fixture recovered this way clip spans of projection edges that lie
+entirely behind the fixture in the model.
 Elevations and sections print supported window and door opening symbols from the placed family's saved
 lines. Paired direction filters select the visible side. A saved detail-level condition applies where present.
 The graphics style supplies the width, colour and paper dash lengths. The symbol lines go through visibility

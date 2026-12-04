@@ -2487,6 +2487,7 @@ public static partial class ElevationPrinter
             edges.RemoveAll(edge => !edge.IsCut && edge.FaceA >= 0
                 && meshOwners.Contains(faceOccluders[edge.FaceA].ElementId));
             var visible = VisibleMeshOutlines(meshSilhouettes);
+            edges = ClipBehindPlumbingOutlines(document, edges, visible, H, V, D);
             if (supplementalSilhouettes.Count > 0)
             {
                 // Supplemental silhouettes keep the placed object's existing interior detail.

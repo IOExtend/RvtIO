@@ -7460,7 +7460,9 @@ public class ElevationPrinterTests
     [InlineData(3, true, true)]
     [InlineData(2, true, false)]
     [InlineData(3, false, false)]
-    public void Collect_FineOverviewKeepsTheOutlineOfASmallClosedPlumbingFixture(int detail, bool closed, bool visible)
+    [InlineData(3, true, true, true)]
+    public void Collect_FineOverviewKeepsTheOutlineOfASmallClosedPlumbingFixture(
+        int detail, bool closed, bool visible, bool transparent = false)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -7499,8 +7501,12 @@ public class ElevationPrinterTests
                     Radius = radius, UScale = 1, HeightLo = 0, HeightHi = 1, AngleLo = 0, AngleHi = Math.Tau },
             },
         ], 1)];
-        var backing = QuadWall(602, [[-4, -1, 0], [-4, 1, 0], [-4, 1, 3], [-4, -1, 3]], [1, 0, 0]);
-        var document = Document(view, fixture, backing);
+        var backing = QuadWall(602, [[-4, -1, 0], [-4, 1, 0], [-4, 1, 1.5], [-4, -1, 1.5]], [1, 0, 0]);
+        var foreground = QuadWall(603, [[-1, -0.02, 0.05], [-1, 0.02, 0.05], [-1, 0.02, 1.25], [-1, -0.02, 1.25]],
+            [1, 0, 0]);
+        var material = new Element { Id = 604, SerializedMaterialTransparency = transparent ? 0.5 : 0 };
+        foreach (var face in faces) face.RenderStyleId = material.Id;
+        var document = Document(view, fixture, backing, foreground, material);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
 
         var section = ElevationPrinter.Collect(document, "section", planeView: view)!;
@@ -7508,6 +7514,18 @@ public class ElevationPrinterTests
             && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - FeetToMillimetres) < 1e-6).ToList();
         Assert.Equal(visible ? 2 : 0, verticals.Count);
         Assert.All(verticals, edge => Assert.Equal(radius * FeetToMillimetres, Math.Abs(edge.X1), 6));
+        var behind = section.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_Walls
+            && edge.Y1 == 1.5 * FeetToMillimetres && edge.Y1 == edge.Y2).ToList();
+        bool hidesBacking = visible && !transparent;
+        Assert.Equal(hidesBacking ? 2 : 1, behind.Count);
+        if (hidesBacking)
+        {
+            Assert.Equal(-radius * FeetToMillimetres, behind.Where(e => e.X1 < 0).Max(e => Math.Max(e.X1, e.X2)), 6);
+            Assert.Equal(radius * FeetToMillimetres, behind.Where(e => e.X1 > 0).Min(e => Math.Min(e.X1, e.X2)), 6);
+        }
+        var inFront = Assert.Single(section.Edges, edge => edge.CategoryId == (int)BuiltInCategory.OST_Walls
+            && edge.Y1 == 1.25 * FeetToMillimetres && edge.Y1 == edge.Y2);
+        Assert.Equal(0.04 * FeetToMillimetres, Math.Abs(inFront.X2 - inFront.X1), 6);
     }
 
     [Theory]
