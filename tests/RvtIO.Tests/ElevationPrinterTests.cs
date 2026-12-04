@@ -2294,7 +2294,10 @@ public class ElevationPrinterTests
     [InlineData("section", 100, true, false, true)]
     [InlineData("section", 50, true, true, true)]
     [InlineData("section", 50, false, false, false)]
-    [InlineData("east", 100, true, false, false)]
+    [InlineData("east", 100, true, false, true)]
+    [InlineData("east", 100, true, true, true)]
+    [InlineData("east", 100, false, false, false)]
+    [InlineData("east", 50, true, false, false)]
     public void Collect_CutsTheVerticalSideOfTerrainAtItsSavedPad(
         string direction, int scale, bool linked, bool wallCoversSide, bool drawsSide)
     {
@@ -2311,12 +2314,10 @@ public class ElevationPrinterTests
         if (linked) topography.SerializedSiteBoundary = (surface.Id, pad.Id);
         const double sideX = 1.925859375;
         if (wallCoversSide)
-            wall.Geometry!.Faces.Add(new GeoFace
-            {
-                OuterVertices = [[9, sideX, 0], [11, sideX, 0], [11, sideX, 2], [9, sideX, 2]],
-                Normal = [0, 1, 0],
-                PlaneSurface = true,
-            });
+        {
+            wall.Geometry = ZoneBox(0, 2, sideX - 0.4, sideX);
+            wall.BoundingBox = [8, sideX - 0.4, 0, 12, sideX, 2];
+        }
         var document = Document(view, topography, pad, surface, wall);
         var content = Assert.IsType<ElevationPrinter.ElevationContent>(
             ElevationPrinter.Collect(document, direction, planeView: view));

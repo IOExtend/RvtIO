@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print the cut edges of vertical terrain sides at saved building pads in elevations.
 - Clip model casters at the elevation view plane before projecting shadows onto sloping terrain.
 - Project saved dashed material patterns around round shafts in orthographic views.
 - Align horizontal regular Arial title block labels with their Windows layout metrics.

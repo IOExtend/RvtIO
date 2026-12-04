@@ -480,11 +480,12 @@ public static partial class ElevationPrinter
             ? Project([farCrop.OriginX, farCrop.OriginY, farCrop.OriginZ], D) + farOffset * FeetToMillimetres : null;
         var plantingOutlines = drawTerrainCut && showSurfacePatterns
             ? new ElevationShadows.PlantingOutlines(H, V, D, viewPlaneDepth, shadows, terrainOcclusion, farClipDepth) : null;
-        // Revit clips legacy topography slightly behind the model section plane.
+        // Revit clips legacy topography slightly behind the model plane.
         const double legacyTerrainCutInsetFeet = 0.074140625;
-        double[]? terrainCutOrigin = cut && drawGround && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
+        double[]? insetTerrainPlane = drawGround && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
             ? [.. planeOrigin.Select((coordinate, i) => coordinate + D[i] * legacyTerrainCutInsetFeet * FeetToMillimetres)]
             : null;
+        double[]? terrainCutOrigin = cut ? insetTerrainPlane : null;
         var terrainEdges = new List<CollectedEdge>();
         var terrainSideEdges = new List<CollectedEdge>();
         var terrainPads = new List<(double From, double To)>();
@@ -781,7 +782,7 @@ public static partial class ElevationPrinter
                         && element.SerializedSiteBoundary is { } boundary
                         && document.GetElement(boundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad)
                         terrainOutlines!.AddPadBoundary(boundary.SurfaceId, siteGeometry.Faces);
-                    bool cutPadTerrainSide = terrainCutOrigin != null
+                    bool cutPadTerrainSide = insetTerrainPlane != null
                         && element.CategoryId == (int)BuiltInCategory.OST_Topography
                         && element.SerializedSiteBoundary is { } padBoundary
                         && document.GetElement(padBoundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad;
@@ -797,7 +798,8 @@ public static partial class ElevationPrinter
                         {
                             var profile = verticalTerrainSide ? terrainSideEdges : terrainEdges;
                             double cutDepth = verticalTerrainSide ? viewPlaneDepth + legacyTerrainCutInsetFeet * FeetToMillimetres : 0;
-                            foreach (var (a, b) in CutChords(world, terrainCutOrigin ?? planeOrigin, D))
+                            var terrainPlane = verticalTerrainSide ? insetTerrainPlane! : terrainCutOrigin ?? planeOrigin;
+                            foreach (var (a, b) in CutChords(world, terrainPlane, D))
                                 profile.Add(new CollectedEdge(Project(a, H, 1), Project(a, V, 1),
                                     Project(b, H, 1), Project(b, V, 1),
                                     cutDepth, cutDepth, -1, -1, 0, 0, 0, 0, true, (int)BuiltInCategory.OST_Topography));
@@ -2312,8 +2314,8 @@ public static partial class ElevationPrinter
         }
         if (terrainSideEdges.Count > 0)
         {
-            // The model cuts at the section plane cover coincident spans of the inset terrain side.
-            var modelCuts = edges.Where(edge => edge.IsCut).ToArray();
+            // Model cuts lie in front of the inset terrain side, including elevation cuts added below.
+            var modelCuts = edges.Where(edge => edge.IsCut).Concat(elevationCutEdges).ToArray();
             terrainEdges.AddRange(terrainSideEdges.SelectMany(side => UncoveredCollinearSpans(side, modelCuts, 0.1)));
         }
         if (terrainEdges.Count > 0)

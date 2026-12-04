@@ -665,8 +665,9 @@ and is clipped at the same section plane.
 Cropped construction sections also cut and hatch the site.
 The printed grade stays inside the model crop. The hatch uses the site material and clips around cut foundations.
 Its stroke width comes from the Topography Surface cut pen at the printed view scale.
-Upright sections use the same terrain plane to cut the vertical faces of legacy topography linked to a building pad.
-The terrain cut pen inks their visible spans at the view scale. Nearer model cuts cover coincident spans of the terrain side.
+Upright sections and elevations that cut terrain use the inset terrain plane for the vertical faces of
+legacy topography linked to a building pad. The terrain cut pen inks their visible spans at the view scale.
+Nearer model cuts cover coincident spans of the terrain side.
 In opaque hidden-line construction sections, closed wall, floor, foundation, pad and layered roof cut
 profiles use a white base. The base covers projected surfaces and clips the spans of model edges behind the cut.
 Material patterns and cut edges print above it. Faces with decoded openings preserve the projection through
