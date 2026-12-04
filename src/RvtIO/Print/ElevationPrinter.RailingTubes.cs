@@ -13,7 +13,13 @@ public static partial class ElevationPrinter
         double? farDepth)
     {
         var replaced = new HashSet<GeoFace>();
-        if (renderRoundShafts)
+        if (renderRoundShafts && element.CategoryId == (int)BuiltInCategory.OST_StructuralFoundation
+            && ProjectRoundFoundation(geometry, horizontal, vertical, view, origin, farDepth) is { } foundation)
+        {
+            yield return (foundation, true, null);
+            yield break;
+        }
+        if (renderRoundShafts && element.CategoryId != (int)BuiltInCategory.OST_StructuralFoundation)
             foreach (var (shaft, facets, projection) in ProjectRoundShafts(document, geometry, horizontal, vertical, view, origin,
                 element.CategoryId == (int)BuiltInCategory.OST_StructuralColumns, farDepth))
             {
@@ -146,6 +152,37 @@ public static partial class ElevationPrinter
                 && post.Any(face => face.MeshMarker == (uint)second.Marker))
                 yield return post;
         }
+    }
+
+    private static GeoFace? ProjectRoundFoundation(GeometryData geometry, double[] horizontal,
+        double[] vertical, double[] view, double[] origin, double? farDepth)
+    {
+        if (Math.Abs(vertical[2] - 1) > 1e-9 || origin.Length != 3
+            || geometry is not { BrepSolids: [{ IsClosed: true } solid], UnresolvedSymbol: false }
+            || solid.FaceIndices.Count != geometry.Faces.Count) return null;
+        var caps = geometry.Faces.Where(face => face is { PlaneSurface: true, CurvedSurface: false,
+            OuterVertices.Count: >= 3 } && Math.Abs(Math.Abs(face.Normal[2]) - 1) < 1e-9)
+            .OrderByDescending(face => face.OuterVertices![0][2]).ToArray();
+        if (caps is not [var upper, var lower]) return null;
+        var sides = geometry.Faces.Except(caps).ToArray();
+        if (PlanPrinter.VerticalFoundationCylinder(upper, lower, sides) is not { } cylinder
+            || sides.Select(face => face.RenderStyleId ?? face.NestedRenderStyleId).Distinct().ToArray()
+                is not [> 0 and int material]) return null;
+        double top = upper.OuterVertices![0][2], bottom = lower.OuterVertices![0][2];
+        double radius = cylinder.Radius;
+        var centre = cylinder.Origin;
+        double depth = Project(centre, view);
+        if (!(top > bottom) || depth - radius * FeetToMillimetres <= Project(origin, view, 1)
+            || depth + radius * FeetToMillimetres > farDepth) return null;
+
+        return new GeoFace
+        {
+            OuterVertices = [Tangent(-radius, bottom), Tangent(radius, bottom), Tangent(radius, top), Tangent(-radius, top)],
+            Normal = [-view[0], -view[1], -view[2]], PlaneSurface = true, RenderStyleId = material,
+        };
+
+        double[] Tangent(double offset, double height) =>
+            [centre[0] + horizontal[0] * offset, centre[1] + horizontal[1] * offset, height];
     }
 
     private static IEnumerable<(GeoFace Shaft, GeoFace[] Facets, RoundShaft Projection)> ProjectRoundShafts(RvtDocument document,

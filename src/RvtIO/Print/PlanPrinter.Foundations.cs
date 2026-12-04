@@ -64,26 +64,19 @@ public static partial class PlanPrinter
                 continue;
             }
 
-            // The vertical cylinder is stored in patches. Its paired caps verify that it is a full pile.
-            if ((!wireframe && !showHiddenPiles) || sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } origin,
-                    AnalyticCylinderRadius: > 0 and < double.PositiveInfinity and double radius }
-                || !origin.All(double.IsFinite)
-                || sides.Any(face => !face.CurvedSurface || face.AnalyticCylinderRadius != radius
-                    || face.AnalyticCylinderOrigin?.SequenceEqual(origin) != true
-                    || face.AnalyticCylinderAxis is not [var dx, var dy, var dz]
-                    || !(Math.Abs(dx) < 1e-9 && Math.Abs(dy) < 1e-9 && Math.Abs(Math.Abs(dz) - 1) < 1e-9))
-                || CircularFoundationCap(first, origin, radius) == null
-                || CircularFoundationCap(second, origin, radius) is not { } lowerCap)
+            if ((!wireframe && !showHiddenPiles) || VerticalFoundationCylinder(first, second, sides)
+                is not { } cylinder)
                 continue;
 
-            var (x, y) = InPlan(origin);
-            double radiusMm = radius * FeetToMillimetres;
+            var (x, y) = InPlan(cylinder.Origin);
+            double radiusMm = cylinder.Radius * FeetToMillimetres;
             if (wireframe)
                 projections.Add(new([], (x, y, radiusMm)));
             else
             {
-                var seam = lowerCap[0];
-                hiddenPiles.Add((top, x, y, radiusMm, Math.Atan2(seam[1] - origin[1], seam[0] - origin[0])));
+                var seam = cylinder.LowerCap[0];
+                hiddenPiles.Add((top, x, y, radiusMm,
+                    Math.Atan2(seam[1] - cylinder.Origin[1], seam[0] - cylinder.Origin[0])));
             }
         }
         foreach (var (height, x, y, radius, seam) in hiddenPiles)
@@ -91,6 +84,23 @@ public static partial class PlanPrinter
                 && ElevationPrinter.DistToPolygon(x, y, cover.Ring) >= radius))
                 projections.Add(new([], (x, y, radius), HiddenSeam: seam));
         return projections;
+    }
+
+    internal static (double[] Origin, double Radius, IReadOnlyList<double[]> LowerCap)? VerticalFoundationCylinder(
+        GeoFace upper, GeoFace lower, IReadOnlyList<GeoFace> sides)
+    {
+        // The two saved caps verify the full cylinder described by the side patches.
+        if (sides.Count == 0 || sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } origin,
+                AnalyticCylinderRadius: > 0 and < double.PositiveInfinity and double radius }
+            || !origin.All(double.IsFinite)
+            || sides.Any(face => !face.CurvedSurface || face.AnalyticCylinderRadius != radius
+                || face.AnalyticCylinderOrigin?.SequenceEqual(origin) != true
+                || face.AnalyticCylinderAxis is not [var dx, var dy, var dz]
+                || !(Math.Abs(dx) < 1e-9 && Math.Abs(dy) < 1e-9 && Math.Abs(Math.Abs(dz) - 1) < 1e-9))
+            || CircularFoundationCap(upper, origin, radius) == null
+            || CircularFoundationCap(lower, origin, radius) is not { } lowerCap)
+            return null;
+        return (origin, radius, lowerCap);
     }
 
     private static IReadOnlyList<double[]>? CircularFoundationCap(GeoFace cap, double[] origin, double radius)

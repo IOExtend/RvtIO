@@ -224,6 +224,76 @@ public class ElevationPrinterTests
         };
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Collect_ProjectsTheVerifiedOutlineOfARoundFoundationInLitElevations(bool circularCaps, bool lit)
+    {
+        var view = SectionView(910, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var centre = new[] { -4d, 1d, -2d };
+        double corner = Math.Sqrt(0.5);
+        double[][] bottom =
+        [
+            [-4 - corner, 1 - corner, -2], [-4 + corner, 1 - corner, -2],
+            [-4 + corner, 1 + corner, -2], [-4 - corner, 1 + corner, -2],
+        ];
+        var top = bottom.Select(point => new[] { point[0], point[1], 0d }).ToArray();
+        var faces = new List<GeoFace>
+        {
+            new() { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = [.. bottom] },
+            new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = [.. top] },
+        };
+        double[][] normals = [[0, -1, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0]];
+        for (int i = 0; i < bottom.Length; i++)
+        {
+            int next = (i + 1) % bottom.Length;
+            faces.Add(new()
+            {
+                CurvedSurface = true, Normal = normals[i], GeometryNode = 11, SourceFace = 11u + (uint)i / 2,
+                RenderStyleId = 10,
+                AnalyticCylinderAxis = [0, 0, 1], AnalyticCylinderOrigin = centre, AnalyticCylinderRadius = 1,
+                OuterVertices = [bottom[i], bottom[next], top[next], top[i]],
+            });
+        }
+        if (!circularCaps) faces[0].OuterVertices![0] = [-4, 1, -2];
+        const int category = (int)BuiltInCategory.OST_StructuralFoundation;
+        var pile = new Element
+        {
+            Id = 911, CategoryId = category,
+            Geometry = new()
+            {
+                Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }],
+                MeshNodes = [new GeometryNode(11, 0,
+                    [
+                        new BrFace { Marker = 11, SurfaceKind = SurfaceKind.Cylinder, Loops = [] },
+                        new BrFace { Marker = 12, SurfaceKind = SurfaceKind.Cylinder, Loops = [] },
+                    ], 1)],
+            },
+        };
+        var document = Document(view, pile);
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        if (lit)
+            document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+                { [view.Id] = (Math.PI, Math.PI / 4, 1, 60) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "east", planeView: view));
+        if (circularCaps && lit)
+        {
+            var face = Assert.Single(content.Faces);
+            Assert.Equal(0, face.Points.Min(point => point.X), 6);
+            Assert.Equal(2 * FeetToMillimetres, face.Points.Max(point => point.X), 6);
+            Assert.Equal(2, content.Edges.Count(edge => edge.CategoryId == category && Math.Abs(edge.X2 - edge.X1) < 1e-6));
+        }
+        else
+        {
+            Assert.NotEmpty(content.Faces);
+            Assert.All(content.Faces, face => Assert.All(face.Points,
+                point => Assert.InRange(point.X, (1 - corner) * FeetToMillimetres, (1 + corner) * FeetToMillimetres)));
+        }
+    }
+
     private static Element SectionView(int id, double[] origin)
     {
         return new Element

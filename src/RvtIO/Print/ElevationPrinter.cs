@@ -1127,7 +1127,8 @@ public static partial class ElevationPrinter
             bool projectRoundShafts = showSurfacePatterns && PlacedSiteElement(element)
                 && (patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_GenericModel
                     || categoryId == (int)BuiltInCategory.OST_StructuralColumns
-                        && (regularOpaqueSection || patternedOverviewElevation && shadows == null));
+                        && (regularOpaqueSection || patternedOverviewElevation && shadows == null)
+                    || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && !cut && shadows != null);
             bool shadeStair = ambient != null && IsStairBodyCategory(categoryId);
             var outwardStairFaces = shadeStair ? OutwardConvexStairFaces(geometry) : null;
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
@@ -1426,7 +1427,12 @@ public static partial class ElevationPrinter
                 if (siteSilhouettes != null)
                     siteModelMasks.Add((points, minDepth, corners.Max(point => Project(point, D, 1))));
                 if (shadows != null && face.PlaneSurface && Math.Abs(facing - 1) < 1e-9)
-                    shadows.AddReceiver(points, face, depth, roundShaft: roundShaft);
+                {
+                    if (roundShaft && categoryId == (int)BuiltInCategory.OST_StructuralFoundation)
+                        shadows.AddPlanarModelReceiver(points, face, corners, meshFacet: true);
+                    else
+                        shadows.AddReceiver(points, face, depth, roundShaft: roundShaft);
+                }
                 else if (!cut && shadows != null && Project(face.Normal, D, 1) < -1e-9
                     && (categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                         || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && PlacedSiteElement(element)
@@ -2024,7 +2030,8 @@ public static partial class ElevationPrinter
             double far = shaft.Depth + (shaft.Points.Max(p => p.X) - shaft.Points.Min(p => p.X)) / 2;
             bool BehindShaft(CollectedEdge edge) => !edge.IsCut && edge.NearDepth is double near
                 && near > far + 1 && Math.Abs(near - edge.MidDepth) < 1e-6;
-            if (faceOccluders[shaftIndex].CategoryId == (int)BuiltInCategory.OST_GenericModel)
+            if (faceOccluders[shaftIndex].CategoryId is (int)BuiltInCategory.OST_GenericModel
+                or (int)BuiltInCategory.OST_StructuralFoundation)
             {
                 deduped = deduped.SelectMany(edge => BehindShaft(edge)
                     ? VisibleTerrainEdges([edge], [shaft.Points], [], coverBoundary: false)
