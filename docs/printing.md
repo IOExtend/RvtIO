@@ -1644,6 +1644,10 @@ Revit's High and Presentation PDF exports rasterize these views at 300 and 600 d
 hatch shifts by up to 0.36 pt between those exports in sampled patches. At 600 dpi the Revit hatch and the
 RvtIO tiling pattern align to within one raster pixel in the same patches, with no vertical shift.
 
+In the A104 print at `a393873a`, 105,382 samples miss the Revit PDF's vector layer in `rvt_prt`.
+Of those, 78.34% fall within four pixels of thin Revit raster ink at 144 dpi. The samples include
+fine rail strokes in West and the outlines of glazing and other model geometry in Building Section.
+
 **Raster score and residual attribution.** The scorer is `tools/parity/score.py`: render both PDFs at 100 dpi,
 take ink below 140, keep the thin line ink `ink & ~erosion(ink, 3x3)` and match it with a 5x5 square. On the same
 print it gives, page by page (A001, A101–A105): recall 98.65, 94.49, 94.10, 95.90, 96.27, 92.55% and precision
@@ -1721,18 +1725,15 @@ residual is not missing geometry in most places:
   reduce to 379 triangles. Wired into the span clip it drops **nothing**: over the whole document not one railing
   bar span has its samples inside a railing shell, and the score equals the plain span clip (A103 96.4/92.6%,
   A104 96.6/93.7%, A105 92.8/93.0% against the baseline 95.9/93.5%, 96.3/95.5%, 92.6/93.6%). The bars the
-  reference omits are therefore not buried in the railing's own mass — they are separate geometry the reference
-  hides by some other rule, so a solid test cannot separate them. The feature is reverted; the remaining lead is
-  to find which element those bars belong to and why the reference drops that element in the West elevation.
+  trial introduced lie outside the railing's own mass. The solid test was reverted.
 
-- The extra A104 bars belong to element 933840, `BaseRailing "SH_1100mm"` (category −2000126), one of the four
-  railings of that type in the model. Instrumenting the drawn edges in the band 930–1180 × 315–380 pt names it
-  directly: six horizontal edges at page y = 464…469 mm, one per 100 mm rail, all at the same view depth. The
-  element is neither hidden nor filtered: `ViewHiddenElements` for view 8237 ("West") is empty, its created phase
-  86961 is the view's phase, its demolished phase is −1, and the view crop is active and contains the bars. So
-  the reference omits some of the railing's rails through hidden-line geometry, not through visibility settings,
-  and the "hidden element" lead is a dead end. The railing is a legitimate, visible element; the difference is
-  the same self-occlusion the earlier rules attacked.
+- A Revit 2022 export of A104 at 600 dpi with a blue projection override on railing 933840 identifies the
+  balcony bars in West. Hiding that railing removes the same bars. All 487 sampled DXF railing segments in
+  the West comparison window have a PDF stroke within 0.24 pt in RvtIO. The sampled long horizontal RvtIO
+  railing strokes also matched the DXF at that tolerance. The 3.175 mm model bars have paired DXF tangents
+  0.09 pt apart at 1:100. Widening the single analytic stroke to cover both tangents lowered A104 raster
+  precision from 95.40% to 92.84% while recall rose from 96.90% to 97.30%. In the full West crop it also raised
+  the error against both the supplied PDF and the 600 dpi export, so the wider stroke was reverted.
 
 - [Retracted attribution: the 346-389 x 1058-1102 pt block is the solar-panel array of the Longitudinal Section
   (view 247014), not a slab edge or a hatch. The material-pattern measurements that were tied to it below are
