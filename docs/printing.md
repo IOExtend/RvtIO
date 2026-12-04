@@ -561,8 +561,8 @@ onto the silhouette of the mass in front, and the reference draws that silhouett
 can show through the wall identified by the insert's stored host ID. A skylight can show through the
 decoded opening of its host roof face. For the host roof, depth is measured on the face beside the projected
 edge (at its midpoint under the older rule), so a nearer corner elsewhere on the slope cannot hide the window frame.
-Other roof faces can still hide it. Fine sections and elevations that see the skylight glazing edge-on keep
-coincident skylight edges at their model depths through occlusion.
+Other roof faces can still hide it. Fine sections, opaque overview sections and elevations that see the glazing
+edge-on keep coincident skylight edges at their model depths through occlusion.
 Opaque frame faces hide farther edges and transparent glazing leaves them visible. The visible edges are
 then merged in projection. Other inserts use a 500 mm clearance for their own faces to keep inset frame
 details visible. Faces of other elements use the standard depth tolerance. At 1:100 and coarser, adjacent windows on the same host keep

@@ -9656,12 +9656,14 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(80, true)]
-    public void Collect_SectionShowsSkylightFrameThroughGlazing(double transparency, bool visible)
+    [InlineData(50, 0, false)]
+    [InlineData(50, 80, true)]
+    [InlineData(100, 0, false)]
+    [InlineData(100, 80, true)]
+    public void Collect_SectionShowsSkylightFrameThroughGlazing(int scale, double transparency, bool visible)
     {
         var view = SectionView(900, [0, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
         var roof = QuadWall(600, [[-8, 0, 0], [-8, 4, 0], [-8, 4, 4], [-8, 0, 4]],
             [1, 0, 0], (int)BuiltInCategory.OST_Roofs);
         var skylight = QuadWall(601, [[-2, 1, 1], [-2, 2, 1], [-2, 2, 2], [-2, 1, 2]],
@@ -9673,8 +9675,10 @@ public class ElevationPrinterTests
         pane.PlaneSurface = true;
         pane.RenderStyleId = material.Id;
         skylight.Geometry!.Faces.Add(pane);
+        var document = Document(view, roof, skylight, material);
+        if (scale == 100) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
 
-        var content = ElevationPrinter.Collect(Document(view, roof, skylight, material), "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
         Assert.Equal(visible ? 4 : 0, content.Edges.Count(edge => edge.CategoryId == skylight.CategoryId
             && Math.Abs(edge.MidDepth - 2 * FeetToMillimetres) < 1e-6));
     }

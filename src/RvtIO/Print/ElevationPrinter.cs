@@ -1159,7 +1159,8 @@ public static partial class ElevationPrinter
                 && categoryId == (int)BuiltInCategory.OST_Windows && geometry.Faces.Any(IsWindowFrameFace);
             int? roofHostId = hostId is int host
                 && document.GetElement(host)?.CategoryId == (int)BuiltInCategory.OST_Roofs ? host : null;
-            bool roofInsert = roofHostId.HasValue && (fineSection || !cut && HasEdgeOnRoofGlazing(geometry.Faces));
+            bool roofInsert = roofHostId.HasValue && (fineSection || overviewSection && opaqueSection
+                || !cut && HasEdgeOnRoofGlazing(geometry.Faces));
             // Lit elevations need the structural column's original faces for cast shadows.
             bool projectRoundShafts = showSurfacePatterns && PlacedSiteElement(element)
                 && (patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_GenericModel
