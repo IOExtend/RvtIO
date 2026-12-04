@@ -108,6 +108,26 @@ public class ViewCropTests
         Assert.Equal([0, 1, 0], view.ViewCrop.Up);
     }
 
+    [Theory]
+    [InlineData(310, true)]
+    [InlineData(311, false)]
+    public void ApplyViewCrops_KeepsAReferenceBoundaryOnItsOwningMarker(int owner, bool attached)
+    {
+        var (state, view) = JoinedState();
+        var parent = new Element { Id = 310 };
+        var marker = new Element { Id = 55, SerializedOwnerDbViewId = owner };
+        var boundary = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], 10, 20, 30, 40, true);
+        state.ViewCropBlocks[55] = state.ViewCropBlocks[313];
+        state.ViewCropBlocks.Remove(313);
+        state.SectionViews[55] = (1, new(310, 0, null, CalloutHead: [35, 40, 0],
+            ReferencedViewId: view.Id, ReferenceBoundary: boundary));
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view, parent, marker] }, state);
+
+        Assert.Null(view.ViewCrop);
+        Assert.Equal(attached ? boundary : null, marker.ReferenceCallout?.Boundary);
+    }
+
     [Fact]
     public void ApplyViewCrops_InactiveBoundsKeepWholeModel()
     {
@@ -201,8 +221,11 @@ public class ViewCropTests
     [InlineData(true, -0.125, false, 105, true, true)]
     [InlineData(true, 0.125, true, 312, false, true)]
     [InlineData(true, 0.125, true, 312, false, false)]
+    [InlineData(true, 0.125, true, 312, false, true, true, true)]
+    [InlineData(true, 0.125, true, 312, false, true, true, false)]
     public void SectionViewer_ReadsAnnotationOffsetsAndParentCallout(
-        bool active, double left, bool hasCrop, int calloutView, bool straight, bool matchingAnchor)
+        bool active, double left, bool hasCrop, int calloutView, bool straight, bool matchingAnchor,
+        bool reference = false, bool boundaryActive = true)
     {
         const uint sectionId = 55;
         const ushort sectionClass = 3545, annotationOffsetsClass = 334;
@@ -215,10 +238,20 @@ public class ViewCropTests
         writer.Write(new byte[9 * 4]); // Element stores and pointers, all null or empty.
         writer.Write(sectionId);
         writer.Write(new byte[7 * 4 + 3]); // Other Element IDs and flags.
-        writer.Write(new byte[151]); // BoundedSpace.
+        foreach (double value in new double[]
+        {
+            1, 2, 3,                        // Origin.
+            0, 1, 0, 0, 0, 1, 1, 0, 0,      // Right, up, view direction.
+            6, 4, 9, 5, 0, 0,               // Upper and lower bounds by axis.
+        }) writer.Write(value);
+        writer.Write(new byte[] { 1, 1, 1, 1, 0, 0 });
+        writer.Write(boundaryActive);
         writer.Write(uint.MaxValue);
         writer.Write(annotationOffsetsClass);
-        writer.Write(new byte[7 * 8 + 4 * 4 + 2 + 3]); // Viewer placement, IDs, method and preceding flags.
+        writer.Write(new byte[7 * 8]); // Viewer placement.
+        writer.Write(345); // Viewed DBView ID.
+        writer.Write(new byte[3 * 4 + 2 + 2]); // Other IDs, method and flags preceding the reference flag.
+        writer.Write(reference);
         writer.Write(active);
         writer.Write(0u); // ViewLayout.
         writer.Write(0u); // Crop loops.
@@ -249,6 +282,17 @@ public class ViewCropTests
         bool hasCallout = calloutView == section.ParentViewId && (straight || matchingAnchor);
         Assert.Equal(hasCallout ? new[] { 1.25, 2.5, 3.75 } : null, section.CalloutHead);
         Assert.Equal(hasCallout && !straight ? new[] { 1.25, 2d, 3.5 } : null, section.CalloutElbow);
+        Assert.Equal(reference ? 345 : (int?)null, section.ReferencedViewId);
+        if (reference && boundaryActive)
+        {
+            var boundary = Assert.IsType<ViewCropFrame>(section.ReferenceBoundary);
+            Assert.Equal((1d, 2d, 3d), (boundary.OriginX, boundary.OriginY, boundary.OriginZ));
+            Assert.Equal((4d, 5d, 6d, 9d), (boundary.X0, boundary.Y0, boundary.X1, boundary.Y1));
+        }
+        else
+        {
+            Assert.Null(section.ReferenceBoundary);
+        }
     }
 
     [Fact]

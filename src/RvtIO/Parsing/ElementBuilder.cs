@@ -3353,11 +3353,12 @@ internal static partial class ElementBuilder
     /// crop frame keeps drawing the whole model in its viewport, as before.</summary>
     internal static void ApplyViewCrops(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || state.ViewCropBlocks.Count == 0) return;
+        if (state == null || (state.ViewCropBlocks.Count == 0 && state.SectionViews.Count == 0)) return;
         var views = new Dictionary<int, Element>(info.Elements.Count);
         foreach (var e in info.Elements) views[e.Id] = e;
         foreach (var (viewerId, crop) in state.ViewCropBlocks)
         {
+            if (state.SectionViews.GetValueOrDefault(viewerId).Viewdata?.ReferencedViewId != null) continue;
             // The stored viewed id is kept only when it names a real view: a wrong read offset degrades to no crop.
             if (!views.TryGetValue(crop.RawViewId, out var view) || view.ViewCrop != null) continue;
             double x0 = crop.BoundActive[1] ? crop.Offsets[1] : -10000;
@@ -3444,6 +3445,12 @@ internal static partial class ElementBuilder
                     view.SectionCallout = (data.ParentViewId, head, data.CalloutElbow);
             }
         }
+        foreach (var (markerId, section) in state.SectionViews)
+            if (section.Viewdata is { ReferencedViewId: int target, ParentViewId: > 0 and int parent,
+                    ReferenceBoundary: { } boundary, CalloutHead: { } head } data
+                && views.TryGetValue((int)markerId, out var marker) && marker.OwnerViewId == parent
+                && views.ContainsKey(parent) && views.ContainsKey(target))
+                marker.ReferenceCallout = (parent, target, boundary, head, data.CalloutElbow);
     }
 
     /// <summary>Plain text and position of the text notes decoded from their 0x0F83 blocks.</summary>

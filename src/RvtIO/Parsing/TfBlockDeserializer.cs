@@ -4713,7 +4713,9 @@ internal static partial class TfBlockDeserializer
         (double Left, double Right, double Top, double Bottom)? AnnotationCrop = null,
         double[]? CalloutHead = null,
         (double X, double Y)? TraceOrigin = null,
-        double[]? CalloutElbow = null);
+        double[]? CalloutElbow = null,
+        int? ReferencedViewId = null,
+        ViewCropFrame? ReferenceBoundary = null);
 
     internal static bool TryExtractSectionViewdata(
         byte[] d, int blockStart, uint dataSize, ushort classId, out SectionViewdata viewdata)
@@ -4757,6 +4759,9 @@ internal static partial class TfBlockDeserializer
             (double X, double Y)? traceOrigin = null;
             int annotationCropIndex = -1;
             bool annotationCropActive = false;
+            bool referenceViewer = false;
+            int referencedViewId = 0;
+            int boundaryOffset = -1;
             foreach (var field in fields)
             {
                 if (field is { Declaring: 2249, Name: "m_frontCut" }) break;
@@ -4785,8 +4790,18 @@ internal static partial class TfBlockDeserializer
                         // BoundedSpace inline struct in its exact measured layout (origin XYZ, basis 3xXYZ,
                         // offsets 3x2 doubles, active flags 3x2 bytes, use flag): the generic walk
                         // under-reads its composite arrays and misaligns every following field of a viewer root.
-                        for (int i = 0; i < 3; i++) ReadF64(cur);
-                        if (!cur.Take(72 + 48 + 6 + 1)) throw Fail;
+                        if (field is { Declaring: 621, Type: 14, Mods: 0, Ref: 553 })
+                            boundaryOffset = cur.Pos;
+                        if (!cur.Take(151)) throw Fail;
+                    }
+                    else if (field is { Declaring: 621, Name: "m_dbViewId", Type: 14, Mods: 0, Ref: 20 })
+                    {
+                        referencedViewId = ReadI32(cur);
+                    }
+                    else if (field is { Declaring: 621, Name: "m_bIsViewerReference", Type: 1, Mods: 0 })
+                    {
+                        if (!cur.Take(1)) throw Fail;
+                        referenceViewer = cur.D[cur.Pos - 1] == 1;
                     }
                     else if (field is { Declaring: 621, Name: "m_pAnnotationCropOffsets", Type: 14, Mods: 2 })
                     {
@@ -4820,7 +4835,11 @@ internal static partial class TfBlockDeserializer
             var annotationCrop = frontCut != null
                 ? ReadSectionDecorations(cur, queue, annotationCropActive ? annotationCropIndex : -1,
                     fields, parentViewId, out calloutHead, out calloutElbow) : null;
-            viewdata = new(parentViewId, coarserScale, frontCut, annotationCrop, calloutHead, traceOrigin, calloutElbow);
+            int? reference = referenceViewer && referencedViewId > 0 ? referencedViewId : null;
+            var boundary = reference.HasValue && boundaryOffset >= 0
+                ? ReadReferenceCalloutBoundary(d, boundaryOffset) : null;
+            viewdata = new(parentViewId, coarserScale, frontCut, annotationCrop, calloutHead, traceOrigin,
+                calloutElbow, reference, boundary);
             return true;
         }
         catch (DecodeFail) { failure = $"decodefail pos={cur.Pos}"; return false; }
@@ -4859,6 +4878,24 @@ internal static partial class TfBlockDeserializer
         {
             return null;
         }
+    }
+
+    private static ViewCropFrame? ReadReferenceCalloutBoundary(byte[] data, int start)
+    {
+        if (data[start + 144] != 1 || data[start + 145] != 1 || data[start + 146] != 1
+            || data[start + 147] != 1 || data[start + 150] != 1) return null;
+        var origin = Point(0);
+        var right = Point(3);
+        var up = Point(6);
+        var look = Point(9);
+        double x1 = Number(12), x0 = Number(13), y1 = Number(14), y0 = Number(15);
+        if (!origin.All(double.IsFinite) || !right.All(double.IsFinite) || !up.All(double.IsFinite)
+            || !look.All(double.IsFinite) || !double.IsFinite(x0) || !double.IsFinite(y0)
+            || !double.IsFinite(x1) || !double.IsFinite(y1) || x0 >= x1 || y0 >= y1) return null;
+        return new(origin[0], origin[1], origin[2], right, up, look, x0, y0, x1, y1, true);
+
+        double[] Point(int offset) => [Number(offset), Number(offset + 1), Number(offset + 2)];
+        double Number(int offset) => BitConverter.ToDouble(data, start + offset * sizeof(double));
     }
 
     private static (double Left, double Right, double Top, double Bottom)? ReadSectionDecorations(

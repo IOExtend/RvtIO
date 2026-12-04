@@ -656,7 +656,9 @@ A cropped section or detail can show a child callout placed on another sheet. Th
 boundary with round-ended dashes and 1.5-point dots. The saved parent-view head point places the leader and tag. A bent
 leader uses its saved elbow to set the first leg from the rounded boundary and the second leg to the tag.
 Supported circular heads use the saved family label placement. The target viewport and its owning sheet supply the
-detail and sheet numbers. Callouts draw in saved viewer ID order. In the roof connection, the view-owned batt
+detail and sheet numbers. A reference callout uses the marker's own boundary and leader, including when its target
+is a drafting view. Its reference text uses the saved label on the view type and the saved position on the head
+family. Callouts draw in saved viewer ID order. In the roof connection, the view-owned batt
 insulation supplies its axis and width, and the computed break-line symbols supply the stretched break path and masking side.
 The mask clips the covered model
 and insulation strokes before they reach the PDF. Perpendicular wall cuts and horizontal floor and ceiling cuts use

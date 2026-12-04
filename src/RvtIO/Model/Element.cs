@@ -404,6 +404,8 @@ namespace RvtIO.Model
         internal (double Left, double Right, double Top, double Bottom)? ViewAnnotationCrop { get; set; }
 
         internal (int ParentId, double[] Head, double[]? Elbow)? SectionCallout { get; set; }
+        internal (int ParentId, int TargetViewId, ViewCropFrame Boundary, double[] Head, double[]? Elbow)?
+            ReferenceCallout { get; set; }
 
         internal (double Width, double Scale, bool Mirrored)? DetailInsulation { get; set; }
         internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak { get; set; }

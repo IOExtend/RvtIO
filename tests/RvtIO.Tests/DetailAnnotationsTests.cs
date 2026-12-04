@@ -124,6 +124,54 @@ public sealed class DetailAnnotationsTests
         };
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DrawCallouts_UsesTheReferenceMarkerBoundaryAndTheDraftingViewport(bool hidden)
+    {
+        const int parentId = 20, draftingId = 30, typeId = 31, tagId = 32, headId = 33, markerId = 34, sheetId = 10;
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 100, 100, true);
+        var parent = new Element { Id = parentId, ViewCrop = crop };
+        var reference = crop with { X0 = 10, Y0 = 10, X1 = 20, Y1 = 20 };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                parent, new Element { Id = draftingId, TypeId = typeId },
+                new Element
+                {
+                    Id = markerId, SerializedOwnerDbViewId = parentId,
+                    ReferenceCallout = (parentId, draftingId, reference, [30, 17, 0], [25, 15, 0]),
+                },
+                new Element { Id = typeId, Parameters = { Param(BuiltInParameter.CALLOUT_TAG, tagId, StorageType.ElementId) } },
+                new Element
+                {
+                    Id = tagId,
+                    Parameters =
+                    {
+                        Param(BuiltInParameter.CALLOUT_CORNER_SHEET_RADIUS, 0.01, StorageType.Double),
+                        Param(BuiltInParameter.CALLOUT_ATTR_HEAD_TAG, headId, StorageType.ElementId),
+                    },
+                },
+                new Element { Id = headId, FamilyName = "M_Callout Head", BoundingBox = [0, 0, 0, 0.02, 0.02, 0] },
+                new Element { Id = sheetId, Parameters = { Param(BuiltInParameter.SHEET_NUMBER, "A2", StorageType.String) } },
+                new Element
+                {
+                    Id = 40, ViewportViewId = draftingId, SerializedOwnerDbViewId = sheetId,
+                    Parameters = { Param(BuiltInParameter.VIEWPORT_DETAIL_NUMBER, "5", StorageType.String) },
+                },
+            },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [parentId] = hidden ? [markerId] : [] },
+        });
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        DetailAnnotations.DrawCallouts(page, document, parent, crop, 50, 150, 350);
+
+        Assert.Equal(!hidden, page.Content.Contains("q 1 J 1 j", StringComparison.Ordinal));
+        Assert.Equal(!hidden, page.Content.Contains("(5) Tj", StringComparison.Ordinal));
+        Assert.Equal(!hidden, page.Content.Contains("(A2) Tj", StringComparison.Ordinal));
+    }
+
     private static Parameter Param(BuiltInParameter id, object value, StorageType storage) =>
         new() { Id = (int)id, Definition = new() { Id = (int)id }, StorageType = storage, Value = value };
 

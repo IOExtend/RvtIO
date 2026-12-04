@@ -229,23 +229,32 @@ internal static class DetailAnnotations
         // A zero-length dot in a callout boundary occupies 1.5 pt on paper.
         LinePatterns.TryGetDashes(document, (int)BuiltInCategory.OST_CalloutBoundary, out var points, minimumDotPoints: 1.5);
         double[] pattern = points.Select(value => value * PointsToMillimetres).ToArray();
-        var placements = new List<(Element Viewport, Element Child, string SheetNumber)>();
+        var references = document.Elements.Where(mark => mark.ReferenceCallout?.ParentId == parent.Id
+            && hidden?.Contains(mark.Id) != true).ToLookup(mark => mark.ReferenceCallout!.Value.TargetViewId);
+        var placements = new List<(int Id, Element Viewport, Element Child, string SheetNumber, ViewCropFrame Crop,
+            double[] Head, double[]? Elbow, bool Reference)>();
         foreach (var viewport in document.Elements)
         {
-            if (viewport.ViewportViewId is int viewId && viewport.OwnerViewId is > 0 and int sheetId
-                && document.GetElement(viewId) is { SectionCallout.ParentId: var parentId, ViewCrop.Active: true } child
-                && parentId == parent.Id && hidden?.Contains(viewId) != true
-                && (child.SectionViewerId is not int viewerId || hidden?.Contains(viewerId) != true)
-                && document.GetElement(sheetId)?.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is string sheetNumber)
-                placements.Add((viewport, child, sheetNumber));
+            if (viewport.ViewportViewId is not int viewId || viewport.OwnerViewId is not (> 0 and int sheetId)
+                || document.GetElement(viewId) is not { } child
+                || document.GetElement(sheetId)?.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is not string number)
+                continue;
+            if (child.SectionCallout is { } callout && child.ViewCrop is { Active: true } crop
+                && callout.ParentId == parent.Id && hidden?.Contains(viewId) != true
+                && (child.SectionViewerId is not int viewerId || hidden?.Contains(viewerId) != true))
+                placements.Add((child.SectionViewerId ?? child.Id, viewport, child, number, crop, callout.Head, callout.Elbow, false));
+            foreach (var mark in references[viewId])
+            {
+                var reference = mark.ReferenceCallout!.Value;
+                placements.Add((mark.Id, viewport, child, number, reference.Boundary, reference.Head, reference.Elbow, true));
+            }
         }
-        // The graphics belong to the model callouts. A later callout can cover an earlier one.
-        foreach (var (viewport, child, number) in placements.OrderBy(entry => entry.Child.SectionViewerId ?? entry.Child.Id))
+        // A later callout can cover an earlier one.
+        foreach (var (_, viewport, child, number, crop, anchor, bend, reference) in placements.OrderBy(entry => entry.Id))
         {
-            var callout = child.SectionCallout!.Value;
-            var crop = child.ViewCrop!;
             if (!SameAxis(crop.Right, parentCrop.Right) || !SameAxis(crop.Up, parentCrop.Up)) continue;
-            if (document.GetElement(child.TypeId)?.LookupParameter(BuiltInParameter.CALLOUT_TAG)?.Value is not int tagId
+            var type = document.GetElement(child.TypeId);
+            if (type?.LookupParameter(BuiltInParameter.CALLOUT_TAG)?.Value is not int tagId
                 || document.GetElement(tagId) is not { } tag
                 || tag.LookupParameter(BuiltInParameter.CALLOUT_CORNER_SHEET_RADIUS)?.Value is not double cornerFeet
                 || cornerFeet is <= 0 or > 1
@@ -260,9 +269,9 @@ internal static class DetailAnnotations
             if (right <= left || top <= bottom || right < x0 || top < y0 || left > x1 || bottom > y1) continue;
             left = ToX(left); right = ToX(right); bottom = ToY(bottom); top = ToY(top);
             double r = Math.Min(cornerFeet * FeetToMillimetres, Math.Min(right - left, top - bottom) / 2);
-            double hx = ToX(Project(callout.Head, parentCrop.Right)), hy = ToY(Project(callout.Head, parentCrop.Up));
-            var (ex, ey) = callout.Elbow is { } elbow
-                ? (ToX(Project(elbow, parentCrop.Right)), ToY(Project(elbow, parentCrop.Up))) : (hx, hy);
+            double hx = ToX(Project(anchor, parentCrop.Right)), hy = ToY(Project(anchor, parentCrop.Up));
+            var (ex, ey) = bend != null
+                ? (ToX(Project(bend, parentCrop.Right)), ToY(Project(bend, parentCrop.Up))) : (hx, hy);
             // The leader meets the rounded rectangle in the direction of its first vertex outside it.
             double qx = Math.Min(Math.Max(ex, left + r), right - r);
             double qy = Math.Min(Math.Max(ey, bottom + r), top - r);
@@ -272,7 +281,7 @@ internal static class DetailAnnotations
             dx /= length;
             dy /= length;
             double headDx = dx, headDy = dy;
-            if (callout.Elbow != null)
+            if (bend != null)
             {
                 headDx = hx - ex;
                 headDy = hy - ey;
@@ -297,17 +306,20 @@ internal static class DetailAnnotations
             Arc(left + r, bottom + r, 180);
             Arc(right - r, bottom + r, 270);
             page.DrawLine(qx + dx * r, qy + dy * r, ex, ey, leaderPen);
-            if (callout.Elbow != null) page.DrawLine(ex, ey, hx, hy, leaderPen);
+            if (bend != null) page.DrawLine(ex, ey, hx, hy, leaderPen);
             page.DrawPolyline(Circle(cx, cy, headRadius, 0, 360, 24), headPen, true, 1);
             page.DrawLine(cx - headRadius, cy, cx + headRadius, cy, headPen);
             string detail = viewport.LookupParameter(BuiltInParameter.VIEWPORT_DETAIL_NUMBER)?.Value as string ?? "";
             DrawLabel(BuiltInParameter.VIEWER_DETAIL_NUMBER, detail, cy + 1, 12);
             DrawLabel(BuiltInParameter.VIEWER_SHEET_NUMBER, number, cy - 4, 8);
+            if (reference && type.LookupParameter(BuiltInParameter.VIEWER_REFERENCE_LABEL_TEXT)?.Value is string label
+                && label.Length > 0)
+                DrawLabel(BuiltInParameter.VIEWER_REFERENCE_LABEL, label);
 
             void Arc(double x, double y, int angle) =>
                 page.DrawPolyline(Circle(x, y, r, angle, 90, 5), boundaryPen);
 
-            void DrawLabel(BuiltInParameter parameter, string value, double fallbackY, double fallbackPoints)
+            void DrawLabel(BuiltInParameter parameter, string value, double fallbackY = 0, double fallbackPoints = 0)
             {
                 if (page.Owner.Font is { } font
                     && document.RawData.TitleBlockLabels?.GetValueOrDefault(headId)?.FirstOrDefault(l => l.ParamId == (int)parameter)
@@ -321,7 +333,7 @@ internal static class DetailAnnotations
                         cx + label.Ox * FeetToMillimetres, cy + label.Oy * FeetToMillimetres,
                         SheetComposer.SymbolLabelTextSize(font, height, cap), height, label.Flags, 1, 0, 0, 1, opaque, arial);
                 }
-                else if (page.Owner.Font != null || value.All(c => c is >= ' ' and <= '~'))
+                else if (fallbackPoints > 0 && (page.Owner.Font != null || value.All(c => c is >= ' ' and <= '~')))
                     page.DrawText(value, cx, fallbackY, fallbackPoints * PointsToMillimetres, PdfTextAlignment.Center);
             }
         }
