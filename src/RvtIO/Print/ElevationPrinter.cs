@@ -2363,7 +2363,7 @@ public static partial class ElevationPrinter
             var roofEdges = DedupeEdges(edgeFaces.Where(face => roofInsertFaces.Contains(face.FaceIndex)).ToList(),
                 D, cut ? planeOrigin : null, roofInsertFaces: roofInsertFaces);
             var visibleRoofEdges = OccludeEdges(faces, faceOccluders, roofEdges, keepWindowJambs: false,
-                    roofInsertFaces: roofInsertFaces)
+                    roofInsertFaces: roofInsertFaces, roofInsertCutDepth: overviewSection && opaqueSection ? viewPlaneDepth : null)
                 .GroupBy(edge => ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))
                 .Select(group => group.MinBy(edge => edge.MidDepth)!).ToList();
             edges.RemoveAll(edge => roofInsertFaces.Contains(edge.FaceA));
@@ -3494,7 +3494,8 @@ public static partial class ElevationPrinter
         bool mechanicalThroughContext = false, bool opaqueOverviewSection = false,
         bool opaqueFineSection = false,
         bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null,
-        IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null, Func<int, int?>? curtainHost = null)
+        IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null, Func<int, int?>? curtainHost = null,
+        double? roofInsertCutDepth = null)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -3647,7 +3648,7 @@ public static partial class ElevationPrinter
                     && cover.DepthPlane is { } wallPlane
                     && Math.Abs(wallPlane.Dx - ownPlane.Dx) < 1e-9 && Math.Abs(wallPlane.Dy - ownPlane.Dy) < 1e-9
                     && Math.Abs(wallPlane.OriginDepth - ownPlane.OriginDepth) < 0.01;
-                if (cover.Transparent && !clipAtCurtainPane && !clipAtFixture)
+                if (cover.Transparent && !clipAtCurtainPane && !clipAtFixture && !CutRoofGlazing(f))
                 {
                     // A see-through face cuts no stretch out of an edge: it hides one whole or leaves it whole.
                     // shortcut: it still counts at its nearest corner, so one pane over the middle of a long edge takes
@@ -3742,6 +3743,11 @@ public static partial class ElevationPrinter
                 if ((ignoreArchitecturalContext || mechanicalThroughContext
                     && edge.CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment)
                     && IsElectricalViewBackground(categoryId)) return false;
+                // The glazing of a roof insert can meet its frame along the projected edge of a bevel.
+                // Only the interior of that face can cover the glazing line along the opening.
+                if (roofInsert && !edge.IsCut && source.Transparent && elementId == source.ElementId && cover.Plane != null
+                    && DistToPolygon(x, y, faces[f].Points) <= 1e-5)
+                    return false;
                 var plane = cover.Plane;
                 if (OwnWindowFrameOpenings(f) is { } frameOpenings)
                 {
@@ -3759,7 +3765,7 @@ public static partial class ElevationPrinter
                         && categoryId is ((int)BuiltInCategory.OST_ElectricalEquipment
                             or (int)BuiltInCategory.OST_IOSModelGroups)))
                 {
-                    if (plane.Transparent || plane.Openings?.Any(hole => PointInPolygon(x, y, hole)) == true)
+                    if (plane.Transparent && !CutRoofGlazing(f) || plane.Openings?.Any(hole => PointInPolygon(x, y, hole)) == true)
                         return false;
                     sloped = plane;
                 }
@@ -3787,6 +3793,12 @@ public static partial class ElevationPrinter
                 }
                 return true;
             }
+
+            // In overview, a sectioned pane hides the inset of its own frame behind the glass.
+            bool CutRoofGlazing(int f) =>
+                roofInsert && !edge.IsCut && roofInsertCutDepth is double cutDepth
+                && faceOccluders[f] is { Plane.Transparent: true } cover && cover.ElementId == source.ElementId
+                && Math.Abs(cover.MinDepth - cutDepth) <= 1e-6;
 
             // shortcut: keep the insert's inset detail until the occlusion pass handles glazing materials.
             double Clearance(int f) =>

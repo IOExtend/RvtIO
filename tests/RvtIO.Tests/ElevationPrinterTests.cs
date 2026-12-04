@@ -9684,6 +9684,62 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(50, 4)]
+    [InlineData(100, 0)]
+    public void Collect_OverviewSectionHidesFrameBehindCutSkylightGlazing(int scale, int visibleEdges)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        var roof = QuadWall(600, [[-8, 0, 0], [-8, 4, 0], [-8, 4, 4], [-8, 0, 4]],
+            [1, 0, 0], (int)BuiltInCategory.OST_Roofs);
+        var skylight = QuadWall(601, [[-2, 1, 2], [-2, 2, 2], [-2, 2, 2.5], [-2, 1, 2.5]],
+            [1, 0, 0], (int)BuiltInCategory.OST_Windows);
+        skylight.SerializedHostId = roof.Id;
+        var glass = new Element { Id = 603, SerializedMaterialTransparency = 80 };
+        var pane = QuadWall(602, [[1, 0, 0], [1, 3, 0], [-1, 3, 3], [-1, 0, 3]],
+            [3 / Math.Sqrt(13), 0, 2 / Math.Sqrt(13)]).Geometry!.Faces[0];
+        pane.PlaneSurface = true;
+        pane.RenderStyleId = glass.Id;
+        skylight.Geometry!.Faces.Add(pane);
+        var document = Document(view, roof, skylight, glass);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(visibleEdges, content.Edges.Count(edge => edge.CategoryId == skylight.CategoryId
+            && Math.Abs(edge.MidDepth - 2 * FeetToMillimetres) < 1e-6));
+    }
+
+    [Fact]
+    public void Collect_SectionKeepsSkylightGlazingEdgeAlongBevelBoundary()
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var roof = QuadWall(600, [[-8, 0, 0], [-8, 4, 0], [-8, 4, 4], [-8, 0, 4]],
+            [1, 0, 0], (int)BuiltInCategory.OST_Roofs);
+        var skylight = QuadWall(601, [[-2, 1, 1], [-2, 2, 1], [-2, 2, 2], [-2, 1, 2]],
+            [1, 0, 0], (int)BuiltInCategory.OST_Windows);
+        skylight.SerializedHostId = roof.Id;
+        var glass = new Element { Id = 603, SerializedMaterialTransparency = 80 };
+        skylight.Geometry!.Faces[0].PlaneSurface = true;
+        skylight.Geometry.Faces[0].RenderStyleId = glass.Id;
+        var bevel = QuadWall(602, [[-1, 0, 0], [-1, 2, 0], [-0.5, 2, 3], [-0.5, 0, 3]],
+            [6 / Math.Sqrt(37), 0, -1 / Math.Sqrt(37)]).Geometry!.Faces[0];
+        bevel.PlaneSurface = true;
+        skylight.Geometry.Faces.Add(bevel);
+        var document = Document(view, roof, skylight, glass);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var jamb = Assert.Single(content.Edges, edge => edge.CategoryId == skylight.CategoryId
+            && Math.Abs(edge.MidDepth - 2 * FeetToMillimetres) < 1e-6);
+        Assert.Equal(2 * FeetToMillimetres, jamb.X1, 6);
+        Assert.Equal(jamb.X1, jamb.X2, 6);
+        Assert.Equal(FeetToMillimetres, Math.Abs(jamb.Y1 - jamb.Y2), 6);
+    }
+
+    [Theory]
     [InlineData(0, 4)]
     [InlineData(0.25, 8)]
     public void Collect_ElevationHidesCoveredSkylightFrameWhenGlazingIsEdgeOn(double slope, int visibleEdges)
