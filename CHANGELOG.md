@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Exclude geometry stored inside family definitions from the visible surfaces and cast shadows of opaque site plans.
 - Keep thin railing and cable axes visible through their own mesh patches in overview elevations.
 - Hide projected lighting, furniture, stairs and thin round railing spans behind nearer curtain panes in overview elevations.
 - Clip projected planting outlines, fills and shade where nearer terrain covers the mesh.

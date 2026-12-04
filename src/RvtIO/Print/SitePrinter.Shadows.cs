@@ -44,7 +44,7 @@ public static partial class SitePrinter
                 && element.CategoryId is not ((int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Walls
                     or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Stairs
                     or (int)BuiltInCategory.OST_Topography or (int)BuiltInCategory.OST_BuildingPad)
-                || element.IsDiscovered || element.SerializedUnplacedOwnerId is > 0
+                || element.IsDiscovered || element.SerializedFamilyId is > 0 || element.SerializedUnplacedOwnerId is > 0
                 || element.NativeIsSymbol == true || element.RootClassIs("FamilySymbol")
                 || element.CategoryId is int category
                     && category is ((int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_Floors

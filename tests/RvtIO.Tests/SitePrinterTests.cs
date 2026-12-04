@@ -619,8 +619,11 @@ public class SitePrinterTests
         Assert.Null(SitePrinter.CollectOpaqueGraphics(document, views[1].Id, null));
     }
 
-    [Fact]
-    public void SiteShadows_UseRaisedTerrainAsBothReceiverAndCaster()
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(-1, true)]
+    [InlineData(30, false)]
+    public void SiteShadows_UseRaisedTerrainAsBothReceiverAndCaster(int? familyOwner, bool wallCasts)
     {
         var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
         level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
@@ -629,6 +632,7 @@ public class SitePrinterTests
         var wall = Topography(2, [5, 0, 2], [5, 4, 2], [5, 4, 5], [5, 0, 5]);
         wall.CategoryId = (int)BuiltInCategory.OST_Walls;
         wall.Geometry!.Faces[0].Normal = [1, 0, 0];
+        wall.SerializedFamilyId = familyOwner;
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
             Elements = { level, terrain, wall },
@@ -649,7 +653,7 @@ public class SitePrinterTests
         Assert.True(InShadow(view, -1));
         Assert.False(InShadow(view, -3));
         Assert.False(InShadow(view, 1));
-        Assert.True(InShadow(view, 3));
+        Assert.Equal(wallCasts, InShadow(view, 3));
 
         var hiddenWall = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, 21, null));
         Assert.True(InShadow(hiddenWall, -1));

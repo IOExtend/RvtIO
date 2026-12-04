@@ -907,6 +907,8 @@ whose saved element outline lies entirely in front of the plane are excluded fro
 The ground cut retains the eligible shadows under its hatch and clips them to the soil profile and the
 closed cut contours.
 Opaque site plans with supported lighting project shadows from planar roof, wall, floor, stair, terrain and pad faces.
+Site plans use placed model geometry for these surfaces and shadows. For elements in a family definition,
+their visible placement comes from the family occurrence.
 Opaque planar frame faces of visible hosted skylights in the saved view range also cast shadows.
 The closest visible receiving surface above the authored ground plane receives the shadow, including sloping terrain.
 Terrain edges also cast onto the ground plane outside the terrain mesh. The PDF joins the shadow facets in a single fill.

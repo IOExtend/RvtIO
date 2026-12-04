@@ -47,7 +47,7 @@ public static partial class SitePrinter
                     or (int)BuiltInCategory.OST_Floors
                     or (int)BuiltInCategory.OST_RailingTopRail or (int)BuiltInCategory.OST_GenericModel
                     or (int)BuiltInCategory.OST_Walls)
-                || element.IsDiscovered || hidden?.Contains(element.Id) == true
+                || element.IsDiscovered || element.SerializedFamilyId is > 0 || hidden?.Contains(element.Id) == true
                 || hiddenCategories?.Contains(element.CategoryId.Value) == true
                 || element.Geometry is not { Faces.Count: > 0 } geometry)
                 continue;
