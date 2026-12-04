@@ -7,7 +7,7 @@ namespace RvtIO.Print;
 
 public static partial class ElevationPrinter
 {
-    private readonly record struct SmoothSurface(int ElementId, int Node, int Marker, double Radius,
+    internal readonly record struct SmoothSurface(int ElementId, int Node, int Marker, double Radius,
         double X, double Y, double Z, double AxisX, double AxisY, double AxisZ);
 
     /// <summary>The curved surfaces of an element by the node and the marker its facets carry. The native faces of one

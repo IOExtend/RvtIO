@@ -151,7 +151,8 @@ public static partial class ElevationPrinter
         bool ShadedElectricalView = false,
         IReadOnlyDictionary<List<(double X, double Y)>, PdfColor>? SolidSurfaces = null,
         IReadOnlyList<(PdfColor Color, List<List<(double X, double Y)>> Rings)>? SolidCuts = null,
-        bool WhiteSiteSilhouettes = false);
+        bool WhiteSiteSilhouettes = false,
+        IReadOnlyDictionary<List<(double X, double Y)>, SmoothSurface>? FurnitureAmbientSurfaces = null);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -535,6 +536,8 @@ public static partial class ElevationPrinter
         var componentSilhouettes = new List<CollectedEdge>();
         var supplementalSilhouettes = new HashSet<int>();
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
+        var furnitureAmbientSurfaces = calloutFurnitureMeshes && ambient != null
+            ? new Dictionary<List<(double X, double Y)>, SmoothSurface>() : null;
         var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
             ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
             : null;
@@ -1278,9 +1281,10 @@ public static partial class ElevationPrinter
                         openFarCut = faceBound;
                     }
                 }
-                bool furnitureCylinderFacet = fineFurnitureMesh && !face.PlaneSurface && meshMarker != 0
+                SmoothSurface? furnitureCylinder = fineFurnitureMesh && !face.PlaneSurface && meshMarker != 0
                     && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var furnitureSurface) == true
-                    && furnitureSurface.Radius > 0;
+                    && furnitureSurface.Radius > 0 ? furnitureSurface : null;
+                bool furnitureCylinderFacet = furnitureCylinder.HasValue;
                 bool ambientBlocker = physicalOccluder && !roundShaft
                     && (face.PlaneSurface || furnitureCylinderFacet || regularFineSection && corners.All(corner =>
                         Math.Abs(Project(corner, face.Normal, 1) - Project(corners[0], face.Normal, 1)) < 1e-6))
@@ -1593,6 +1597,8 @@ public static partial class ElevationPrinter
                 if (ambientBlocker && (face.PlaneSurface || furnitureCylinderFacet) && !glazedFace && !neutralCalloutSlab
                     && !(shadeDoorFinish && faceFills.ContainsKey(points)))
                 {
+                    if (furnitureCylinder is { } cylinder)
+                        furnitureAmbientSurfaces?.Add(points, cylinder);
                     if (screenWallReceivers != null && categoryId == (int)BuiltInCategory.OST_Walls
                         && sideGray == null && Project(face.Normal, D, 1) < -1 + 1e-9)
                         screenWallReceivers.Add(points, depth);
@@ -2965,7 +2971,8 @@ public static partial class ElevationPrinter
             ShadedElectricalView: shadedElectricalView,
             SolidSurfaces: solidSurfaces.Count > 0 ? solidSurfaces : null,
             SolidCuts: solidCuts.Count > 0 ? solidCuts : null,
-            WhiteSiteSilhouettes: projectFineSectionEntourage);
+            WhiteSiteSilhouettes: projectFineSectionEntourage,
+            FurnitureAmbientSurfaces: furnitureAmbientSurfaces is { Count: > 0 } ? furnitureAmbientSurfaces : null);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -5509,8 +5516,21 @@ public static partial class ElevationPrinter
         double surfaceFill = unshadedHiddenLine || content.OpaqueSection ? 1 : faceFill;
         var surfaceTiles = new Dictionary<IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid>, List<PdfLinePattern>?>();
         var surfaceHatches = content.Hatch;
+        var cylinderFills = BatchFurnitureAmbient(content, scale, clipRect);
         foreach (var (points, _, _) in content.Faces)
         {
+            if (cylinderFills?.TryGetValue(points, out var cylinderFill) == true)
+            {
+                if (cylinderFill is { } batch)
+                {
+                    var batchShade = batch.Shade;
+                    page.BeginPolygonClip(batch.Rings.Select(ToPage), evenOdd: false);
+                    page.DrawImage(batchShade.Image, ToX(batchShade.X0), ToY(batchShade.Y0),
+                        (batchShade.X1 - batchShade.X0) / scale, (batchShade.Y1 - batchShade.Y0) / scale);
+                    page.EndClip();
+                }
+                continue;
+            }
             var pagePoints = points;
             if (clipRect.HasValue)
             {

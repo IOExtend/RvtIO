@@ -7411,6 +7411,44 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public void DrawContent_BatchesAdjacentFurnitureShadesWithoutReorderingOverlappingFaces(
+        bool overlaps, bool cropped, bool batched)
+    {
+        List<(double X, double Y)> left = [(0, 0), (200, 0), (200, 200), (0, 200)];
+        List<(double X, double Y)> right = [(200, 0), (400, 0), (400, 200), (200, 200)];
+        double leftOfInterveningFace = overlaps ? 175 : 425;
+        List<(double X, double Y)> intervening =
+            [(leftOfInterveningFace, 0), (450, 0), (450, 200), (leftOfInterveningFace, 200)];
+        var cylinder = new ElevationPrinter.SmoothSurface(1, 2, 0, 200, 0, 0, 0, 0, 0, 1);
+        var surfaces = new Dictionary<List<(double X, double Y)>, ElevationPrinter.SmoothSurface>
+            { [left] = cylinder, [right] = cylinder };
+        double firstShadeX = cropped ? 25 : 0;
+        var tones = new Dictionary<List<(double X, double Y)>, ElevationPrinter.AmbientPatch>
+        {
+            [left] = new(new PdfRasterImage(1, 1, [180, 180, 180]), firstShadeX, 0, 200, 200),
+            [right] = new(new PdfRasterImage(1, 1, [210, 210, 210]), 200, 0, 400, 200),
+        };
+        var content = new ElevationPrinter.ElevationContent(
+            [(left, 60, false), (intervening, 50, false), (right, 40, false)],
+            [], [], [], [], 0, 0, 450, 200, AmbientTones: tones, FurnitureAmbientSurfaces: surfaces);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        ElevationPrinter.DrawContent(page, content, 20, 10, 10,
+            clipRect: cropped ? (25, 0, 450, 200) : null);
+
+        Assert.Equal(batched ? 1 : 2, page.Images.Count);
+        if (batched)
+        {
+            var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+            Assert.Equal((byte)180, image.Rgb[0]);
+            Assert.Equal((byte)210, image.Rgb[^1]);
+        }
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_CurtainWallPanels, true, 0.9, true)]
     [InlineData(BuiltInCategory.OST_CurtainWallPanels, false, 0.9, false)]
     [InlineData(BuiltInCategory.OST_CurtainWallPanels, true, 0.0, false)]
