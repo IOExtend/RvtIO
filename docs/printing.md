@@ -2576,6 +2576,18 @@ residual is not missing geometry in most places:
   100/200 dpi grids report for those blocks is the thin-line sampling of the reference's embedded raster, the
   same effect documented for A104's boards.
 
+- In A105, the Main Stair Detail's vertical boards and the East soil hatch both matched the supplied Revit
+  print at 288 and 600 dpi within a 0.51 mm tolerance in the sampled areas. At 100 dpi, Revit's own High
+  and Presentation PDFs scored 85.68/91.18% in the board area and 47.83/51.35% in the soil patch. The
+  low-resolution comparison drops thin strokes at different positions depending on the export.
+- The board background still differs in the Main Stair Detail. Three open samples on two timber-clad walls
+  read gray 249 in the supplied PDF and in both Revit raster exports, versus 239–243 in RvtIO. Hiding the
+  adjacent floor, return wall or curtain mullion in Revit preserved those tones. Changing the graphics
+  colours of the cladding and plasterboard and disabling the cladding's render appearance also preserved them.
+  RvtIO's ambient trace hit faces of the floor and return wall projected edge-on. Excluding every edge-on
+  blocker for the aligned exterior finish made the detail brighter than Revit and increased its 144 dpi
+  grayscale MAE from 13.51 to 15.35. The renderer retains its previous ambient pass.
+
 
 | Sheet | Printed | Still different |
 |---|---|---|
