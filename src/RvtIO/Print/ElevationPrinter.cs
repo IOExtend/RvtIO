@@ -179,7 +179,8 @@ public static partial class ElevationPrinter
 
     internal sealed record NativeLevelLine(double Left, double HeadX, double HeadY, double LineEnd, double Radius,
         (double X, double Y)? Elbow, int SymbolId = 0, int LineCategory = 0);
-    internal sealed record NativeGridLine(double Bottom, double Top, double Radius, NativeGridLeader? Leader = null);
+    internal sealed record NativeGridLine(double Bottom, double Top, double Radius, NativeGridLeader? Leader = null,
+        int SymbolId = 0);
     internal sealed record NativeGridLeader(double EndY, (double X, double Y) Elbow, double HeadX);
 
     /// <summary>Projects the model geometry on the vertical plane of a direction. Null when the model has no face.</summary>
@@ -2818,7 +2819,7 @@ public static partial class ElevationPrinter
                         gridLeader = new NativeGridLeader(endY, elbow, headX);
                     }
                 }
-                nativeGrids.TryAdd(x, new NativeGridLine(bottom, top, radius, gridLeader));
+                nativeGrids.TryAdd(x, new NativeGridLine(bottom, top, radius, gridLeader, head.SymbolId));
             }
         }
         grids = grids.OrderBy(grid => grid.X).ToList();
@@ -6200,7 +6201,7 @@ public static partial class ElevationPrinter
                     page.DrawLine(elbowX, elbowY, headX, top, 0.1);
                 }
                 page.DrawPolyline(DatumCircle(headX, center, g.Radius, 25), 0.1, true);
-                page.DrawText(name, headX, center - 2.17, 18 * 25.4 / 72, PdfTextAlignment.Center);
+                DrawGridLabel(page, document, g.SymbolId, name, headX, center);
             }
         }
 
@@ -6246,32 +6247,55 @@ public static partial class ElevationPrinter
         }
     }
 
+    internal static void DrawGridLabel(PdfPage page, RvtDocument? document, int symbolId, string name,
+        double x, double y)
+    {
+        if (page.Owner.Font is { } font
+            && document?.RawData.TitleBlockLabels?.GetValueOrDefault(symbolId) is [var label]
+            && label.ParamId == (int)BuiltInParameter.DATUM_TEXT && IsHorizontalDatumLabel(label))
+        {
+            DrawSavedDatumLabel(page, document, font, label, name, x, y, allowOtherArialSizes: true);
+        }
+        else if (page.Owner.Font != null || name.All(c => c is >= ' ' and <= '~'))
+        {
+            page.DrawText(name, x, y - 2.17, 18 * 25.4 / 72, PdfTextAlignment.Center);
+        }
+    }
+
+    private static bool IsHorizontalDatumLabel(Parsing.TfBlockDeserializer.TitleBlockLabel label) =>
+        label is { Bx: 1, By: 0, Hx: 0, Hy: 1, Height: > 0 }
+        && double.IsFinite(label.Height) && double.IsFinite(label.Ox) && double.IsFinite(label.Oy);
+
     private static bool DrawSavedLevelLabels(PdfPage page, RvtDocument? document, int symbolId,
         double x, double y, string name, string elevation)
     {
         if (document?.RawData.TitleBlockLabels?.GetValueOrDefault(symbolId) is not [var first, var second] labels
             || first.ParamId == second.ParamId || page.Owner.Font is not { } font
             || labels.Any(label => (BuiltInParameter)label.ParamId is not (BuiltInParameter.DATUM_TEXT or BuiltInParameter.LEVEL_ELEV)
-                || label is not { Bx: 1, By: 0, Hx: 0, Hy: 1 } || !(label.Height > 0)
-                || !double.IsFinite(label.Height) || !double.IsFinite(label.Ox) || !double.IsFinite(label.Oy))) return false;
+                || !IsHorizontalDatumLabel(label))) return false;
 
         foreach (var label in labels)
-        {
-            string value = label.Prefix + (label.ParamId == (int)BuiltInParameter.DATUM_TEXT ? name : elevation) + label.Suffix;
-            double height = label.Height * FeetToMillimetres;
-            double cap = document.RawData.TitleBlockCapHeightsFeet?.GetValueOrDefault(label.AttrId) ?? 0;
-            double size = SheetComposer.SymbolLabelTextSize(font, height, cap);
-            double width = label.Width * FeetToMillimetres;
-            bool wrap = label.Wrap && width > 0 && page.MeasureText(value, size) > width;
-            var lines = PlanPrinter.WrapPlanNoteText(page, value, size, width, wrap);
-            bool opaque = document.RawData.OpaqueSymbolLabelStyles?.Contains(label.AttrId) == true;
-            bool useArialLayout = document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true
-                && font.Name.Equals("Arial", StringComparison.OrdinalIgnoreCase);
-            SheetComposer.DrawTitleBlockText(page, lines, x + label.Ox * FeetToMillimetres,
-                y + label.Oy * FeetToMillimetres, size, height * lines.Count, label.Flags,
-                label.Bx, label.By, label.Hx, label.Hy, opaque, useArialLayout);
-        }
+            DrawSavedDatumLabel(page, document, font, label,
+                label.ParamId == (int)BuiltInParameter.DATUM_TEXT ? name : elevation, x, y);
         return true;
+    }
+
+    private static void DrawSavedDatumLabel(PdfPage page, RvtDocument document, PdfTrueTypeFont font,
+        Parsing.TfBlockDeserializer.TitleBlockLabel label, string value, double x, double y, bool allowOtherArialSizes = false)
+    {
+        value = label.Prefix + value + label.Suffix;
+        double height = label.Height * FeetToMillimetres;
+        double cap = document.RawData.TitleBlockCapHeightsFeet?.GetValueOrDefault(label.AttrId) ?? 0;
+        double size = SheetComposer.SymbolLabelTextSize(font, height, cap);
+        double width = label.Width * FeetToMillimetres;
+        bool wrap = label.Wrap && width > 0 && page.MeasureText(value, size) > width;
+        var lines = PlanPrinter.WrapPlanNoteText(page, value, size, width, wrap);
+        bool opaque = document.RawData.OpaqueSymbolLabelStyles?.Contains(label.AttrId) == true;
+        bool useArialLayout = document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true
+            && font.Name.Equals("Arial", StringComparison.OrdinalIgnoreCase);
+        SheetComposer.DrawTitleBlockText(page, lines, x + label.Ox * FeetToMillimetres,
+            y + label.Oy * FeetToMillimetres, size, height * lines.Count, label.Flags,
+            label.Bx, label.By, label.Hx, label.Hy, opaque, useArialLayout, allowOtherArialSizes);
     }
 
     internal static List<(double X, double Y)> DatumCircle(double x, double y, double radius, int count)

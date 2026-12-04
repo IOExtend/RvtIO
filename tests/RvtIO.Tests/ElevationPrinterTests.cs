@@ -8574,6 +8574,38 @@ public class ElevationPrinterTests
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public void DrawNativeDatums_UsesTheGridHeadLabelSizeAndBackground(bool opaque)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        const int symbol = 10, style = 20;
+        var doc = Document();
+        doc.RawData.TitleBlockLabels = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>>
+        {
+            [symbol] = [new(0, 0, 0, 0, 1, 1, 0, 0.0234375, 0.06, style, 0x2481,
+                (int)BuiltInParameter.DATUM_TEXT, "", "")],
+        };
+        doc.RawData.TitleBlockCapHeightsFeet = new Dictionary<int, double>
+        {
+            [style] = 18d / 864 * font.CapHeight / font.UnitsPerEm,
+        };
+        doc.RawData.OpaqueSymbolLabelStyles = opaque ? new HashSet<int> { style } : new HashSet<int>();
+        var content = new ElevationPrinter.ElevationContent([], [], [(0, "A")], [], [],
+            0, -500, 500, 500, NativeGrids: new Dictionary<double, ElevationPrinter.NativeGridLine>
+            {
+                [0] = new(0, 500, 4, SymbolId: symbol),
+            });
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A1.Landscape);
+
+        ElevationPrinter.DrawNativeDatums(page, content, 100, 60, 50, doc, null);
+
+        Assert.Equal(opaque ? 1 : 0, CountOccurrences(page.Content, " 20.25 re f\n"));
+        Assert.Contains("BT /F2 18 Tf", page.Content, StringComparison.Ordinal);
+        Assert.Contains("h S", page.Content, StringComparison.Ordinal);
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void DrawNativeDatums_UsesSavedLevelLabelStyleAndMaskHeight(bool opaque)
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");

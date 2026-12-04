@@ -76,6 +76,7 @@ public static partial class PlanPrinter
             if (!(length > 0)) continue;
             dx /= length;
             dy /= length;
+            int symbolId = document.RawData.DatumHeads?.GetValueOrDefault(grid.TypeId)?.SymbolId ?? 0;
             var start = DrawEnd(grid.Start, -1, grid.StartBubble, grid.StartLeader);
             var end = DrawEnd(grid.End, 1, grid.EndBubble, grid.EndLeader);
             var pattern = document.RawData.GridCenterCategories?.GetValueOrDefault(grid.TypeId) is int category
@@ -99,8 +100,7 @@ public static partial class PlanPrinter
                 }
                 double cx = anchor.X + side * dx * grid.Radius, cy = anchor.Y + side * dy * grid.Radius;
                 page.DrawPolyline(ElevationPrinter.DatumCircle(cx, cy, grid.Radius, 25), 0.1, true);
-                if (page.Owner.Font != null || grid.Name.All(c => c is >= ' ' and <= '~'))
-                    page.DrawText(grid.Name, cx, cy - 2.17, 18 * ptToMm, PdfTextAlignment.Center);
+                ElevationPrinter.DrawGridLabel(page, document, symbolId, grid.Name, cx, cy);
                 return endOfLine;
             }
         }

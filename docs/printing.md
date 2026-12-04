@@ -1400,6 +1400,9 @@ Plan PDFs draw visible `M_Break Line` detail components using the stretched outl
 their computed family symbol. On sheets, the mask covers model graphics within the viewport crop.
 Saved notes and dimensions are drawn over the mask.
 
+Circular grid heads with a saved label use its text size, alignment and background in plans,
+elevations and sections. An opaque label masks the area behind its text.
+
 In opaque plans, furniture silhouettes and their fills respect saved view-direction exclusions
 along the family's vertical axis when the placement keeps it vertical. If the filter leaves no
 projected model face, the printer keeps the model silhouette until it can read the substitute symbol.
