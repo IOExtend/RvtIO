@@ -171,7 +171,7 @@ public static partial class ElevationPrinter
         List<(double X, double Y)> Outer, List<List<(double X, double Y)>> Holes);
 
     internal sealed record ModelHatch(IReadOnlyList<FillHatch.ModelGrid> Grids,
-        IReadOnlyList<List<(double X, double Y)>> Holes, PdfColor? Color = null);
+        IReadOnlyList<List<(double X, double Y)>> Holes, PdfColor? Color = null, double Width = 0.1);
 
     internal sealed record TerrainHatch(double AnchorX, double AnchorY, double BaseY,
         IReadOnlyList<CollectedEdge> Profile, IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid> Grids,
@@ -378,6 +378,8 @@ public static partial class ElevationPrinter
         double shaftPatternPen = document.RawData.PenWidthTable is { } patternPens
             && PenWidths.TryPenWidth(patternPens, 1, viewportScale ?? viewScale, out double shaftWidth)
             ? shaftWidth : 0.18;
+        double glassPatternWidth = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_FillPatterns,
+            false, viewportScale ?? viewScale, out double patternWidth) ? patternWidth : 0.1;
         var sunSettings = !hideModel && !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
             ? document.RawData.ViewGroundShadows?.GetValueOrDefault(planeView!.Id)
             : null;
@@ -1613,7 +1615,8 @@ public static partial class ElevationPrinter
                         ? FillHatch.ProjectModelGrid(document, face, InView) is { } modelGrid ? [modelGrid] : null
                         : FillHatch.ProjectDashedModelGrids(document, face, InView);
                     if (hatchGrids != null)
-                        modelHatches.Add(points, new ModelHatch(hatchGrids, ProjectOpenings(face).ToList(), wallPatternInk));
+                        modelHatches.Add(points, new ModelHatch(hatchGrids, ProjectOpenings(face).ToList(), wallPatternInk,
+                            glazedFace ? glassPatternWidth : 0.1));
                 }
                 // A saved opening is both a paint hole and a source of projection edges.
                 var bodyOpenings = (overviewFurnitureMesh || projectWholeFamily) && PlacedSiteElement(element) && outline
@@ -5887,12 +5890,13 @@ public static partial class ElevationPrinter
                 {
                     if (modelHatch.Color is { } color && modelGrid.Segments == null)
                         page.FillWithClippedParallelLines(modelRings, modelGrid.Spacing / scale, modelGrid.Angle,
-                            ToX(modelGrid.X), ToY(modelGrid.Y), 0.1, color);
+                            ToX(modelGrid.X), ToY(modelGrid.Y), modelHatch.Width, color);
                     else if (modelGrid.Segments == null)
-                        page.FillWithParallelLines(modelRings, modelGrid.Spacing / scale, modelGrid.Angle, ToX(modelGrid.X), ToY(modelGrid.Y), 0.1);
+                        page.FillWithParallelLines(modelRings, modelGrid.Spacing / scale, modelGrid.Angle,
+                            ToX(modelGrid.X), ToY(modelGrid.Y), modelHatch.Width);
                     else
                         page.FillWithLinePattern(modelRings, new PdfLinePattern(modelGrid.Spacing / scale, modelGrid.Angle,
-                            ToX(modelGrid.X), ToY(modelGrid.Y), 0.1, modelGrid.Shift / scale,
+                            ToX(modelGrid.X), ToY(modelGrid.Y), modelHatch.Width, modelGrid.Shift / scale,
                             modelGrid.Segments.Select(segment => segment / scale).ToArray()));
                 }
             }

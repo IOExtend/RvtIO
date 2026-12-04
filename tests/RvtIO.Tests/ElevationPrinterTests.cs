@@ -9297,6 +9297,11 @@ public class ElevationPrinterTests
         var material = new Element { Id = 606, SerializedMaterialTransparency = 0.9 };
         var document = Document(view, wall, curtain, type, glass, material);
         document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [607] = ((int)BuiltInCategory.OST_FillPatterns, -1, 1, 2, 0, 0),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.3 / 864, 0.6 / 864] }, []);
         document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material.Id] = (-1, 800, 0) };
         document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
         {
@@ -9307,7 +9312,9 @@ public class ElevationPrinterTests
         Assert.Equal(opening, content.FaceOpenings != null);
         Assert.Equal(complete ? 2 : 3, content.Faces.Count);
         Assert.Equal(visible, content.Edges.Any(edge => edge.CategoryId == panel));
-        var grid = Assert.Single(Assert.Single(content.ModelHatches!).Value.Grids);
+        var hatch = Assert.Single(content.ModelHatches!).Value;
+        Assert.Equal(0.6 * 25.4 / 72, hatch.Width, 6);
+        var grid = Assert.Single(hatch.Grids);
         Assert.Equal(2 * FeetToMillimetres, grid.Spacing, 6);
         Assert.Equal(0.5 * FeetToMillimetres, grid.Shift, 6);
     }

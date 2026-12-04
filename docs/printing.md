@@ -857,8 +857,9 @@ In fine section callouts with ambient shadows, a view-aligned wall face uses its
 when its opaque material matches an explicit finish layer of the wall type and render appearance is disabled.
 Core materials and category defaults use the usual wall base.
 In a fine section callout, the saved parent view identifies the detail. Its panes composite the
-material tint over the opaque view base, with surface marks and model edges drawn above them. In a fine
-opaque detail, a nearer transverse face of the host wall hides the spans of a projected window edge it covers.
+material tint over the opaque view base, with surface marks and model edges drawn above them. Model
+glazing marks take their width from the saved Fill Patterns projection pen at the viewport scale.
+In a fine opaque detail, a nearer transverse face of the host wall hides the spans of a projected window edge it covers.
 Opaque fine section callouts with ambient shadows also account for entirely glazed curtain panels
 in a screen-space depth pass clipped to the saved crop. The pass adds the contribution of visible
 panes to view-aligned walls with the default surface fill. The sampling extent follows the paper
@@ -866,6 +867,10 @@ scale and the added tone uses the remaining ambient light after the model-space 
 In the sample project's Hidden Line Main Stair Detail, the reference panel 977507 also changes the tone of
 the retaining wall outside its projected outline. In the tested view, this tone is independent of the panel
 material's graphics colour and transparency. The screen-space pass is an approximation of this effect.
+The pane's own gradient also survived material colour and transparency changes in native Hidden Line exports.
+Hiding the physical walls while keeping the curtain host deepened the pane tone by 5–9 grayscale levels in
+the sampled upper region. A local ambient-occlusion and screen-depth trial improved the upper half, but raised
+the grayscale error over the full pane. The flat tint remains the current approximation.
 In Revit, ambient shadows operate on the rendered view's image buffers. [Autodesk Revit API Developer's Guide](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-API/files/Revit_API_Developers_Guide/Basic_Interaction_with_Revit_Elements/Views/Revit_API_Revit_API_Developers_Guide_Basic_Interaction_with_Revit_Elements_Views_Displaying_Graphics_with_DirectContext3D_html.html)
 In controlled exports of the same wall and rectangular solid, the wall receives less darkening at
 1:30 and 1:40 than at 1:20. At a fixed view scale, PDF export settings from 72 to 600 dpi preserve
