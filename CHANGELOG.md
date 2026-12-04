@@ -6,8 +6,22 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
 ### Added
 
+- Export IFC4 Reference View 1.2 or Design Transfer View 1.0, with shared JSON and API configuration presets.
+  IFC2X3 remains the default schema.
+- Export binary glTF 2.0 with shared family meshes and Revit metadata. Element CSV uses the same identifiers as
+  GLB and reports quantities in SI units.
+- Compare Revit revisions with `rvtio diff`, inspect files and folders with `rvtio info`, and compare model
+  definitions against a Revit shared parameter file with `rvtio audit-shared-parameters`.
+- Print level plans as SVG. The sheet catalog exposes native 64-bit sheet and viewport IDs, and print
+  selectors accept native level, view and sheet IDs.
+- Support short CRCIO final pages when reading and rewriting framed Revit streams.
+- Export experimental native RVT downgrade output using a target-release profile. The CLI writes a separate
+  file and can report known omissions. Writing projects for Revit 2020 or 2021 requires a complete target
+  project with unit data.
 - `RvtDocument.FamilyOwnerId` names the owner family of a family document (`.rfa`). `ProjectElementsOnly` no longer
   leaves out the content of a family document: it was the whole model, so a scene of a family had no geometry.
 - The meshes and the scene of a family file show the family at its saved type: solid forms and nested families, without
@@ -53,9 +67,9 @@ API between minor releases.
 - The scene of a family file and the computed types of it draw a round form round: a circle of an extrusion or a surface of a
   revolution that the file keeps as a few flat faces (eight facets for the circles of the flanges of the valve, 18 for a revolution)
   is cut into 720 facets, so the volume of what is drawn is the exact volume to 1.3e-5 (the valve: the body to 1e-3, the ring and
-  the flanges to 1e-4 of the volumes Revit gives) and not a tenth below it. The saved type is drawn so too, as the other types are,
-  in place of the coarse meshes of its elements, so that the shape does not change when the type does. The members of a
-  combination keep their 18 facets, as Revit draws them. The faces that are checked against the file are those it stores, and
+  the flanges to 1e-4 of the volumes Revit gives). The scene reader smooths the saved type when it extracts the meshes.
+  The overload that accepts a `MeshSet` uses the supplied meshes for the saved type. The members of a combination keep
+  their 18 facets, as Revit draws them. The faces that are checked against the file are those it stores, and
   `ElementMeshes.ComputeFamilyType(document, index, smooth)` is the overload that gives the finer ones. A scene of a family has
   many more vertices than before (the valve: some 25 MB of viewer page for all its types, from 1.8 MB).
 - A parameter that drives a dimension or a form of a family and is given by a formula no longer makes the family refuse: each
@@ -64,7 +78,6 @@ API between minor releases.
 - `RvtReaderOptions.FineCircularEdges` and `RvtSceneOptions.FineCircularEdges` (off by default). A circle where a cylinder meets a
   plane is sampled by default as Revit's low detail level samples it, a polygon of about eight sides for a pipe; with the option the
   faces take the finer points the file stores, so the circle looks round. The faces of other surfaces do not change.
-- Add experimental native RVT downgrade output using a target-release profile. The CLI writes a separate file and can report known omissions. Writing projects for Revit 2020 or 2021 requires a complete target project with unit data.
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
   `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see
