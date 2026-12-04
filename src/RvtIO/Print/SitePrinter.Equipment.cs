@@ -8,7 +8,8 @@ namespace RvtIO.Print;
 public static partial class SitePrinter
 {
     private static PlanFixtureProjection? CollectEquipment(RvtDocument document, int viewId,
-        double bottom, double cut, IReadOnlySet<int>? hidden, out HashSet<int> shadowCasters)
+        double bottom, double cut, IReadOnlySet<int>? hidden, Dictionary<int, List<GeoFace>> addedCasters,
+        out HashSet<int> shadowCasters)
     {
         shadowCasters = [];
         int? detail = document.GetElement(viewId)?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
@@ -19,26 +20,39 @@ public static partial class SitePrinter
         var masks = new List<List<double[]>>();
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId is not ((int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_Site)
+            bool plumbing = element.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
+            if (element.CategoryId is not ((int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_Site
+                    or (int)BuiltInCategory.OST_PlumbingFixtures)
                 || element.IsDiscovered || element.SerializedUnplacedOwnerId is > 0
                 || element.NativeIsSymbol == true || element.RootClassIs("FamilySymbol")
                 || element.OwnerViewId is > 0 && element.OwnerViewId != viewId
                 || hidden?.Contains(element.Id) == true || hiddenCategories?.Contains(element.CategoryId.Value) == true
-                || element.BoundingBox is not { Length: 6 } box || !(box[2] >= bottom && box[5] <= cut)
+                || element.BoundingBox is not { Length: 6 } box || !(box[5] >= bottom && box[5] <= cut)
                 || element.PlacedPlanFixtureGraphics is not { } graphics)
                 continue;
 
             var projection = detail == 1 ? graphics.CoarseProjection : graphics.MediumProjection;
             if (projection == null) continue;
+            // A line-only plumbing symbol can stay in range while its body extends below it.
+            bool fullyInRange = box[2] >= bottom;
+            if (!fullyInRange && (!plumbing || projection.Masks.Count != 0 || !double.IsFinite(box[2]))) continue;
             var visibleLines = projection.Lines.Where(line =>
-                document.RawData.GraphicsStylePens?.TryGetValue(line.StyleId, out var style) != true
-                || hiddenCategories?.Contains(style.CategoryId) != true).ToArray();
+                (fullyInRange || InRange(line.Start) && InRange(line.End))
+                && (document.RawData.GraphicsStylePens?.TryGetValue(line.StyleId, out var style) != true
+                    || hiddenCategories?.Contains(style.CategoryId) != true)).ToArray();
             if (visibleLines.Length == 0) continue;
             lines.AddRange(visibleLines);
             masks.AddRange(projection.Masks);
             if (element.CategoryId == (int)BuiltInCategory.OST_Site) shadowCasters.Add(element.Id);
+            if (plumbing && projection.Masks.Count == 0 && element.Geometry is { } geometry)
+            {
+                var visibleFaces = geometry.Faces.Where(face => !face.ExcludedFromTopPlan && face.GeometryNode >= 0).ToList();
+                if (visibleFaces.Count > 0) addedCasters.Add(element.Id, visibleFaces);
+            }
         }
         return lines.Count == 0 ? null : new(lines, masks);
+
+        bool InRange(double[] point) => point[2] >= bottom && point[2] <= cut;
     }
 
     private static void DrawEquipment(PdfPage page, RvtDocument document, SiteGraphics graphics, ViewCropFrame? basis,

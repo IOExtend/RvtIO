@@ -298,10 +298,10 @@ internal static partial class ElementBuilder
     {
         foreach (var element in elements)
         {
-            bool siteEquipment = element.CategoryId is (int)BuiltIns.BuiltInCategory.OST_ElectricalEquipment or (int)BuiltIns.BuiltInCategory.OST_Site;
+            bool siteProjection = element.CategoryId is (int)BuiltIns.BuiltInCategory.OST_ElectricalEquipment
+                or (int)BuiltIns.BuiltInCategory.OST_Site or (int)BuiltIns.BuiltInCategory.OST_PlumbingFixtures;
             bool lighting = element.CategoryId == (int)BuiltIns.BuiltInCategory.OST_LightingFixtures;
-            if (!siteEquipment && !lighting && element.CategoryId is not ((int)BuiltIns.BuiltInCategory.OST_PlumbingFixtures
-                or (int)BuiltIns.BuiltInCategory.OST_Furniture)
+            if (!siteProjection && !lighting && element.CategoryId != (int)BuiltIns.BuiltInCategory.OST_Furniture
                 || element.ValidatedOriginalFamilySymbolId is not int symbolId
                 || state.GrepBlocks.GetValueOrDefault((uint)element.Id)?.Instances is not [var placement]
                 || placement.SymbolElemId != symbolId
@@ -314,7 +314,7 @@ internal static partial class ElementBuilder
             var medium = lighting && placement.Transform[8] < 0
                 ? source.MediumUndersideProjection ?? source.MediumProjection
                 : source.MediumProjection;
-            if (element.Geometry is { Faces.Count: > 0 } && medium == null && (!siteEquipment || source.CoarseProjection == null))
+            if (element.Geometry is { Faces.Count: > 0 } && medium == null && (!siteProjection || source.CoarseProjection == null))
                 continue;
 
             (double Bottom, double Top)? heightRange = null;
@@ -337,7 +337,7 @@ internal static partial class ElementBuilder
             element.PlacedPlanFixtureGraphics = new(
                 source.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),
                 source.Masks.Select(ring => ring.Select(Place).ToList()).ToList(),
-                PlaceProjection(medium), siteEquipment ? PlaceProjection(source.CoarseProjection) : null)
+                PlaceProjection(medium), siteProjection ? PlaceProjection(source.CoarseProjection) : null)
                 { PlacedHeightRange = heightRange };
 
             PlanFixtureProjection? PlaceProjection(PlanFixtureProjection? projection) => projection == null ? null : new(

@@ -656,6 +656,51 @@ public class SitePrinterTests
     }
 
     [Fact]
+    public void SitePlumbing_ShowsInRangeSymbolAndCastsOnlyTheVisibleModelShadow()
+    {
+        const int viewId = 20;
+        const int category = (int)BuiltInCategory.OST_PlumbingFixtures;
+        var level = new Element { Id = 10 };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "LEVEL_ELEV", StorageType.Double, 0d));
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL,
+            "VIEW_DETAIL_LEVEL", StorageType.Integer, 1));
+        var visible = Tank(21, 4);
+        var below = Tank(22, -0.1);
+        var masked = Tank(23, 6);
+        masked.PlacedPlanFixtureGraphics!.CoarseProjection!.Masks.Add([[0, 0, 6], [2, 0, 6], [2, 2, 6]]);
+        var hidden = Tank(24, 8);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, view, visible, below, masked, hidden },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([20, 20, 0], [10, 10, 10]) },
+            ViewGroundShadows = new Dictionary<int, (double, double, int, int)> { [viewId] = (Math.PI / 2, Math.PI / 4, 10, 60) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = [hidden.Id] },
+        });
+
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, viewId, null));
+        var projection = Assert.IsType<RvtIO.Internal.PlanFixtureProjection>(graphics.Equipment);
+        Assert.Equal(new[] { 0d, 0d, 4d }, Assert.Single(projection.Lines).Start);
+        Assert.Empty(projection.Masks);
+        var shadow = Assert.Single(graphics.GroundShadows);
+        Assert.Equal(-4 * FeetToMillimetres, shadow.Min(point => point.X), 6);
+        Assert.Equal(-2 * FeetToMillimetres, shadow.Max(point => point.X), 6);
+
+        static Element Tank(int id, double symbolHeight)
+        {
+            var element = Topography(id, [0, 0, 4], [2, 0, 4], [2, 2, 4], [0, 2, 4]);
+            var excluded = Topography(id, [10, 0, 4], [15, 0, 4], [15, 2, 4], [10, 2, 4]).Geometry!.Faces[0];
+            excluded.ExcludedFromTopPlan = true;
+            element.Geometry!.Faces.Add(excluded);
+            element.CategoryId = category;
+            element.BoundingBox = [0, 0, -5, 15, 2, 9];
+            element.PlacedPlanFixtureGraphics = new([], [],
+                CoarseProjection: new([new([0, 0, symbolHeight], [2, 0, symbolHeight], 57)], []));
+            return element;
+        }
+    }
+
+    [Fact]
     public void SiteShadows_ProjectVisibleEquipmentOntoTheSavedGroundPlane()
     {
         var level = new Element { Id = 10 };

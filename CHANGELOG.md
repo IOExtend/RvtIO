@@ -604,6 +604,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Fine model sections preserve visible door jambs at their original depths and print saved finishes on opaque doors.
 - Regular fine sections shade the open areas of supported glass panes using nearby model geometry.
 - Site plans print saved electrical and site equipment symbols, including photovoltaic panels and wind turbines.
+- Site plans print saved plumbing symbols within the view range, including tanks that extend below it.
+  Top-visible model surfaces of line-only fixtures cast shadows with the saved site lighting.
 - Visible site equipment with supported symbols casts shadows using the saved site lighting.
 - Site plans size RPC planting marks from the saved plant height and draw the common radial profile.
 

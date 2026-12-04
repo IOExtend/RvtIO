@@ -110,19 +110,22 @@ public class PlanFixtureGraphicsTests
     }
 
     [Fact]
-    public void CoarseProjection_IsPlacedForSiteEquipmentOnly()
+    public void CoarseProjection_IsPlacedForCategoriesShownOnSitePlans()
     {
         var (furniture, furnitureState) = Fixture();
         var (equipment, equipmentState) = Fixture(category: (int)BuiltInCategory.OST_ElectricalEquipment);
         var (site, siteState) = Fixture(category: (int)BuiltInCategory.OST_Site);
+        var (plumbing, plumbingState) = Fixture(category: (int)BuiltInCategory.OST_PlumbingFixtures);
 
         Apply(furniture, furnitureState);
         Apply(equipment, equipmentState);
         Apply(site, siteState);
+        Apply(plumbing, plumbingState);
 
         Assert.Null(furniture.PlacedPlanFixtureGraphics!.CoarseProjection);
         Assert.Equal(new double[] { 10, 23, 30 }, Assert.Single(equipment.PlacedPlanFixtureGraphics!.CoarseProjection!.Lines).End);
         Assert.NotNull(site.PlacedPlanFixtureGraphics!.CoarseProjection);
+        Assert.Equal(new double[] { 10, 23, 30 }, Assert.Single(plumbing.PlacedPlanFixtureGraphics!.CoarseProjection!.Lines).End);
     }
 
     [Theory]

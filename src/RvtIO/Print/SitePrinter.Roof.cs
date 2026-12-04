@@ -112,7 +112,7 @@ public static partial class SitePrinter
             if (railFaces is { Count: > 0 }) addedCasters.Add(element.Id, railFaces);
         }
 
-        var equipment = CollectEquipment(document, viewId, range.Bottom, range.Cut, hidden, out var equipmentCasters);
+        var equipment = CollectEquipment(document, viewId, range.Bottom, range.Cut, hidden, addedCasters, out var equipmentCasters);
         var surfaceFaces = surfaces.Select(entry => entry.Face).ToHashSet();
         var (shadows, gray) = CollectShadows(document, viewId, basis, range.Cut, hidden, equipmentCasters,
             addedCasters, opaquePanes, surfaceFaces, clippedFaces, out var surfaceShadows, out var visibility);
