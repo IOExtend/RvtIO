@@ -1190,7 +1190,7 @@ public static partial class ElevationPrinter
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
             int? hostId = isInsert
                 && element.SerializedHostId is > 0 ? element.SerializedHostId : null;
-            bool hasWindowFrame = !cut && keepWindowJambs && hostId.HasValue
+            bool hasWindowFrame = keepWindowJambs && (!cut || overviewSection && opaqueSection) && hostId.HasValue
                 && categoryId == (int)BuiltInCategory.OST_Windows && geometry.Faces.Any(IsWindowFrameFace);
             int? roofHostId = hostId is int host
                 && document.GetElement(host)?.CategoryId == (int)BuiltInCategory.OST_Roofs ? host : null;
@@ -3963,7 +3963,7 @@ public static partial class ElevationPrinter
             List<List<(double X, double Y)>>? OwnWindowFrameOpenings(int f)
             {
                 var cover = faceOccluders[f];
-                return keepWindowJambs && edge.ViewLineStyleId == 0
+                return keepWindowJambs && !edge.IsCut && edge.ViewLineStyleId == 0
                     && edge.CategoryId == (int)BuiltInCategory.OST_Windows
                     && cover.ElementId == source.ElementId && !cover.Transparent
                     && cover.Plane?.WindowFrameOpenings is { Count: > 0 } openings ? openings : null;

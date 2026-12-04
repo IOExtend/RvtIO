@@ -241,6 +241,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Draw saved plumbing symbols without masks alongside the model faces that remain visible in medium-detail opaque plans.
 - Mask geometry beneath projected top rails in opaque plans using their saved horizontal top faces.
 - Project the whole triangular entourage mesh across the section plane and hide its covered wire edges.
+- Hide projected sash edges behind their own opaque window frames in overview sections.
 - Project uncut specialty equipment and furniture systems with their saved face openings in opaque overview sections.
 - Retain small planar window profiles and clip their visible edges in opaque fine sections.
 - Keep both silhouette edges of lighting-fixture cables narrower than the projection pen in fine sections.

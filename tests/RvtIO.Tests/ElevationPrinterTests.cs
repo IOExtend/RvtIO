@@ -9113,11 +9113,14 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(1, false, 1, 3)]
-    [InlineData(0.25, false, 0.5, 3.5)]
-    [InlineData(1, true, 0.5, 3.5)]
+    [InlineData("south", 1, false, 1, 3)]
+    [InlineData("south", 0.25, false, 0.5, 3.5)]
+    [InlineData("south", 1, true, 0.5, 3.5)]
+    [InlineData("section", 1, false, 1, 3)]
+    [InlineData("section", 0.25, false, 0.5, 3.5)]
+    [InlineData("section", 1, true, 0.5, 3.5)]
     public void Collect_ClipsARecessedSashAtItsOwnOpaqueFrameOpening(
-        double sashDepth, bool transparentFrame, double bottom, double top)
+        string direction, double sashDepth, bool transparentFrame, double bottom, double top)
     {
         int category = (int)BuiltInCategory.OST_Windows;
         var window = QuadWall(601, [[0, 0.5, 0], [4, 0.5, 0], [4, 0.5, 4], [0, 0.5, 4]], [0, 1, 0], category);
@@ -9134,9 +9137,11 @@ public class ElevationPrinterTests
                 [2, sashDepth, 3.5], [0.5, sashDepth, 3.5]],
         });
         var view = ElevationView(900, "South", 100);
+        var document = Document(window, view, material);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
 
         var content = Assert.IsType<ElevationPrinter.ElevationContent>(
-            ElevationPrinter.Collect(Document(window, view, material), "south", planeView: view));
+            ElevationPrinter.Collect(document, direction, planeView: view));
 
         double sashJambX = 2 * FeetToMillimetres;
         var jamb = Assert.Single(content.Edges, e => Math.Abs(e.X1 - sashJambX) < 1e-6

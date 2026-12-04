@@ -868,6 +868,8 @@ Core materials and category defaults use the usual wall base.
 In a fine section callout, the saved parent view identifies the detail. Its panes composite the
 material tint over the opaque view base, with surface marks and model edges drawn above them. Model
 glazing marks take their width from the saved Fill Patterns projection pen at the viewport scale.
+In opaque overview sections, the nearer opaque frame of a window hides the projected sash edges it
+covers. The frame's decoded openings leave the sash edges inside them visible.
 In a fine opaque detail, a nearer transverse face of the host wall hides the spans of a projected window edge it covers.
 Opaque fine section callouts with ambient shadows also account for entirely glazed curtain panels
 in a screen-space depth pass clipped to the saved crop. The pass adds the contribution of visible
