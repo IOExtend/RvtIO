@@ -663,6 +663,9 @@ by its source cut. The narrower edge keeps its own pen outside that span.
 Sections at 1:50 or larger with a usable model crop use the same cut patterns through the regular section
 projection path, including cropped stair sections. Opaque Fine sections also draw the saved ceiling layer
 boundaries where the closed cut matches the total thickness of the compound structure.
+When decoded roof openings divide a layered roof into separate closed cuts, the section ends its roof
+outlines and layer boundaries at the openings. For an oblique roof cut, the layer offsets are measured
+using the roof normal projected into the section plane.
 The site context in fine sections uses placed elements
 and is clipped at the same section plane.
 Cropped construction sections also cut and hatch the site.

@@ -1109,7 +1109,9 @@ public static partial class ElevationPrinter
             bool straightTopRail = fineSection && window == null && element.RootClassName == "TopRail" && geometry.Faces.Count == 6
                 && geometry.Faces.All(face => face.PlaneSurface && face.OuterVertices is { Count: 4 }
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 });
-            bool cutFaceOpenings = roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
+            bool splitRoofCut = roofCutRings is { Count: > 1 }
+                && geometry.Faces.Any(face => face.InnerVertices is { Count: > 0 });
+            bool cutFaceOpenings = splitRoofCut || roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
                 || hostOpeningRings != null || hasClosedWallCut;
             int firstChord = rawChords.Count;
             int firstFace = faces.Count;
@@ -1188,7 +1190,8 @@ public static partial class ElevationPrinter
                 // window-clipped polygon loses the vertex correspondence entirely. They are projected and kept
                 // below, next to the face they were carved from.
                 List<(double[] A, double[] B)>? chords = null;
-                if (cut && planeOrigin.Length == 3 && facing <= 0.5)
+                bool cutRoofOpeningFace = splitRoofCut && face.InnerVertices is { Count: > 0 };
+                if (cut && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
                     chords = cutFaceOpenings
                         ? CutFaceChords(face, corners, planeOrigin, D)
                         : CutChords(corners, planeOrigin, D);
@@ -1685,10 +1688,19 @@ public static partial class ElevationPrinter
                     double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
                     if (length > 1e-12) { nx /= length; ny /= length; nz /= length; }
                     var corner = corners[0];
+                    bool[]? inkedEdges = farRoofOutline ?? incomingEdges;
+                    if (cutRoofOpeningFace && chords is { Count: > 0 } && farRoofOutline == null)
+                    {
+                        // The hole-aware chords already supply the cut edge of this face.
+                        inkedEdges = corners.Select((point, i) => (incomingEdges?[i] ?? true)
+                            && (Math.Abs(Project(point, D, 1) - viewPlaneDepth) > 1e-6
+                                || Math.Abs(Project(corners[(i + corners.Count - 1) % corners.Count], D, 1)
+                                    - viewPlaneDepth) > 1e-6)).ToArray();
+                    }
                     var projectedFace = new ProjectionFace(points, corners, depth,
                         (long)Math.Round(nx * 1000), (long)Math.Round(ny * 1000), (long)Math.Round(nz * 1000),
                         (long)Math.Round((nx * corner[0] + ny * corner[1] + nz * corner[2]) * 2.0),
-                        faces.Count - 1, element.CategoryId ?? 0, farRoofOutline ?? incomingEdges)
+                        faces.Count - 1, element.CategoryId ?? 0, inkedEdges)
                     {
                         Surface = !face.PlaneSurface && meshMarker != 0
                             && smoothSurfaces?.TryGetValue((face.GeometryNode, meshMarker), out var surface) == true
@@ -1808,7 +1820,7 @@ public static partial class ElevationPrinter
                     || !AddTaperedRoofLayers(layerBoundaries, roofCutRings, roofStack, variableLayer, H, V, roofCrop,
                         document, roofHatches, planeView?.ViewOrigin))
                     AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
-                        document, roofHatches, planeView?.ViewOrigin, element.Id);
+                        document, roofHatches, planeView?.ViewOrigin, element.Id, splitRoofCut);
                 if (layerBoundaries.Count > prior)
                 {
                     modelSectionMasks?.AddRange(roofCutRings);
@@ -4086,9 +4098,19 @@ public static partial class ElevationPrinter
             int TypeId, int CategoryId, double Depth)> chords,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers,
         double[] right, double[] up, double[] direction, (double X0, double Y0, double X1, double Y1) crop,
-        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, int hostId)
+        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, int hostId, bool splitCut)
     {
         var sides = chords.ToArray();
+        if (splitCut)
+        {
+            // The two ends of a roof opening split each intersected skin plane into several chords.
+            sides = sides.DistinctBy(side =>
+            {
+                double nx = side.Nx * right[0] + side.Ny * right[1] + side.Nz * right[2];
+                double ny = side.Nx * up[0] + side.Ny * up[1] + side.Nz * up[2];
+                return (side.Nx, side.Ny, side.Nz, Math.Round(nx * side.X1 + ny * side.Y1, 6));
+            }).ToArray();
+        }
         var tops = sides.Where(side => side.Nz > 0.01).Take(3).ToArray();
         if (tops.Length is 0 or > 2) return;
         // A common high end and eaves on opposite sides identify a single ridge.
@@ -4113,7 +4135,7 @@ public static partial class ElevationPrinter
         var planes = new List<(double[] Normal, double Distance)>();
         foreach (var top in tops)
         {
-            if (Math.Abs(top.Nx * direction[0] + top.Ny * direction[1] + top.Nz * direction[2]) >= 1e-6
+            if ((!splitCut && Math.Abs(top.Nx * direction[0] + top.Ny * direction[1] + top.Nz * direction[2]) >= 1e-6)
                 || sides.Where(bottom => top.Nx * bottom.Nx + top.Ny * bottom.Ny + top.Nz * bottom.Nz < -1 + 1e-6)
                     .Take(2).ToArray() is not [var bottom])
                 return;
@@ -4150,7 +4172,9 @@ public static partial class ElevationPrinter
                             hatches!.Add(new(band, grids, Project(viewOrigin!, right), Project(viewOrigin!, up)));
                     }
                     if (!drawBoundary) continue;
-                    var origin = new[] { normal[0] * (distance - offset), normal[1] * (distance - offset), 0d };
+                    // Projecting the unit roof normal into an oblique section shortens it.
+                    double step = (distance - offset) / (normal[0] * normal[0] + normal[1] * normal[1]);
+                    var origin = new[] { normal[0] * step, normal[1] * step, 0d };
                     foreach (var (a, b) in CutChords(profile, origin, normal))
                     {
                         double x1 = a[0], y1 = a[1], x2 = b[0], y2 = b[1];

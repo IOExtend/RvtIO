@@ -3821,6 +3821,68 @@ public class ElevationPrinterTests
             new(BitConverter.DoubleToInt64Bits(feet), 1, -1, 10, -1, 0, 1);
     }
 
+    [Fact]
+    public void Collect_SplitsObliqueRoofCutAndItsLayersAtTheSavedOpening()
+    {
+        const int category = (int)BuiltInCategory.OST_Roofs;
+        var view = SectionView(923, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        double drop = Math.Sqrt(2);
+        var roof = QuadWall(924, [Top(9, -2), Top(11, -2), Top(11, 2), Top(9, 2)], [-1, 0, 1], category);
+        roof.BoundingBox = [9, -2, 2 - drop, 11, 2, 4];
+        roof.TypeId = 925;
+        var faces = roof.Geometry!.Faces;
+        faces[0].InnerVertices = [[Top(9.5, -0.5), Top(9.5, 0.5), Top(10.5, 0.5), Top(10.5, -0.5)]];
+        faces.Add(new()
+        {
+            Normal = [1, 0, -1],
+            PlaneSurface = true,
+            OuterVertices = [Bottom(9, -2), Bottom(9, 2), Bottom(11, 2), Bottom(11, -2)],
+            InnerVertices = [[Bottom(9.5, -0.5), Bottom(10.5, -0.5), Bottom(10.5, 0.5), Bottom(9.5, 0.5)]],
+        });
+        faces.AddRange([
+            Side([0, -1, 0], (9, -2), (11, -2)),
+            Side([0, 1, 0], (11, 2), (9, 2)),
+            Side([-1, 0, 0], (9, 2), (9, -2)),
+            Side([1, 0, 0], (11, -2), (11, 2)),
+            Side([0, 1, 0], (10.5, -0.5), (9.5, -0.5)),
+            Side([0, -1, 0], (9.5, 0.5), (10.5, 0.5)),
+            Side([1, 0, 0], (9.5, -0.5), (9.5, 0.5)),
+            Side([-1, 0, 0], (10.5, 0.5), (10.5, -0.5)),
+        ]);
+        roof.Geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }];
+        var type = new Element { Id = roof.TypeId, SerializedHostTypeLayers = [Layer(0.25), Layer(0.5), Layer(0.25)] };
+        var doc = Document(view, roof, type);
+        doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var result = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(doc, "section",
+            planeView: view, isDetail: true, cropWindow: (-700, 0, 700, 1400), viewportScale: 20));
+
+        Assert.Equal(2, result.DetailCutFaces!.Count);
+        foreach (double fraction in new[] { 0, 0.25, 0.75, 1 })
+        {
+            double y = (3 - fraction * drop) * FeetToMillimetres;
+            bool cut = fraction is 0 or 1;
+            var spans = result.Edges.Where(edge => edge.CategoryId == category && edge.IsCut == cut
+                && Math.Abs(edge.Y1 - y) < 1e-6 && Math.Abs(edge.Y2 - y) < 1e-6)
+                .Select(edge => (Lo: Math.Min(edge.X1, edge.X2), Hi: Math.Max(edge.X1, edge.X2)))
+                .OrderBy(span => span.Lo);
+            Assert.Collection(spans,
+                span => { Assert.Equal(-2 * FeetToMillimetres, span.Lo, 6); Assert.Equal(-0.5 * FeetToMillimetres, span.Hi, 6); },
+                span => { Assert.Equal(0.5 * FeetToMillimetres, span.Lo, 6); Assert.Equal(2 * FeetToMillimetres, span.Hi, 6); });
+        }
+
+        static double[] Top(double x, double y) => [x, y, x - 7];
+        double[] Bottom(double x, double y) => [x, y, x - 7 - drop];
+        GeoFace Side(double[] normal, (double X, double Y) a, (double X, double Y) b) => new()
+        {
+            Normal = normal, PlaneSurface = true,
+            OuterVertices = [Top(a.X, a.Y), Bottom(a.X, a.Y), Bottom(b.X, b.Y), Top(b.X, b.Y)],
+        };
+        static RvtIO.Internal.RawCompoundStructureLayer Layer(double feet) =>
+            new(BitConverter.DoubleToInt64Bits(feet), 1, -1, 10, -1, 0, 1);
+    }
+
     [Theory]
     [InlineData(1, 1, false, true)]
     [InlineData(1, 1, true, true)]
