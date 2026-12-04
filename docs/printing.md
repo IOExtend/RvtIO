@@ -892,7 +892,9 @@ use the plane through the two projected tangents.
 The saved view plane also clips the casters for shadows on model surfaces and plants.
 An elevation projects the complete RPC planting proxy when its saved element outline reaches the view plane.
 Branches on the viewer's side can remain visible with the insertion point on either side.
-The same lighting projects building and placed site mesh shadows onto sloping topography. Closer terrain facets
+The same lighting projects building and placed site mesh shadows onto sloping topography. In elevations, model
+casters are clipped at the saved view plane before casting onto terrain. The site's offscreen RPC casting rules
+also apply to sloping terrain. Closer terrain facets
 mask shadows on the terrain behind them. In cropped elevations, placed terrain also clips planar building faces,
 their patterns and cast shadows, and the portions of projected edges known to lie behind the terrain.
 A common vector fill joins the shadows across visible facets. In a cropped elevation the saved view plane also

@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Clip model casters at the elevation view plane before projecting shadows onto sloping terrain.
 - Project saved dashed material patterns around round shafts in orthographic views.
 - Align horizontal regular Arial title block labels with their Windows layout metrics.
 - Print hosted window cut profiles and lower outlines with their saved plan pens.

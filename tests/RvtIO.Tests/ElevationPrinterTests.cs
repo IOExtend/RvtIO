@@ -6161,6 +6161,27 @@ public class ElevationPrinterTests
         Assert.Equal((100 - firstVisibleX) * 100, PlanPrinter.SignedArea(ring), 6);
     }
 
+    [Fact]
+    public void Project_ClipsModelCastersOnTerrainAndKeepsOffscreenPlantCasters()
+    {
+        var projector = new ElevationPrinter.ElevationShadows([1, 0, 0], [0, 0, 1], [0, 1, 0], 0, 0, 0.4);
+        var face = new GeoFace { Normal = [0, -1, 0] };
+        List<(double X, double Y)> terrain = [(0, 0), (100, 0), (100, 100), (0, 100)];
+        projector.AddTerrainReceiver(terrain, face, [[0, 200, 0], [100, 200, 0], [100, 200, 100], [0, 200, 100]]);
+        projector.AddCaster(face, [[0, -50, 0], [100, 50, 0], [100, 50, 100], [0, -50, 100]], clipOnTerrain: true);
+        projector.AddCaster(face, [[5, -100, 0], [25, -100, 0], [25, -100, 100], [5, -100, 100]],
+            planting: true, groundOnly: true);
+
+        var shadow = Assert.Single(projector.Project(0)!);
+        Assert.Same(terrain, shadow.Key);
+        var rings = shadow.Value.Rings.OrderBy(ring => ring.Min(p => p.X)).ToArray();
+        Assert.Equal(2, rings.Length);
+        Assert.Equal(5, rings[0].Min(p => p.X), 6);
+        Assert.Equal(25, rings[0].Max(p => p.X), 6);
+        Assert.Equal(50, rings[1].Min(p => p.X), 6);
+        Assert.Equal(100, rings[1].Max(p => p.X), 6);
+    }
+
     [Theory]
     [InlineData(true, true, true)]
     [InlineData(true, false, false)]

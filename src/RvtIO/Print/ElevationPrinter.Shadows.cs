@@ -28,7 +28,8 @@ public static partial class ElevationPrinter
         internal TerrainOcclusion Terrain => _terrain ??= new(h, v, d, _terrainFacets);
         private sealed record ShadowCaster(List<double[]> Outer, List<List<double[]>> Holes,
             (double X0, double Y0, double X1, double Y1) Bounds, double MinDepth, bool SiteOnly, bool ProjectsToSoilCut,
-            bool GroundOnly, int? RoofId, bool VerifiedOpaque, bool CastsOnVisiblePlanting, int? RetainedPlantId);
+            bool GroundOnly, int? RoofId, bool VerifiedOpaque, bool CastsOnVisiblePlanting, int? RetainedPlantId,
+            bool ClipOnTerrain);
         private sealed record Receiver(List<(double X, double Y)> Face, GeoFace Geometry,
             double A, double B, double C, double MaxDepth, bool Site,
             (double X0, double Y0, double X1, double Y1) LightBounds, VisibleFacet? Facet = null, bool SoilCut = false,
@@ -700,7 +701,8 @@ public static partial class ElevationPrinter
 
         internal void AddCaster(GeoFace face, List<double[]> corners, bool siteOnly = false, bool planting = false,
             bool groundOnly = false, int? roofId = null, bool verifiedOpaque = false,
-            bool castsOnVisiblePlanting = false, bool castsOnSoilCut = true, int? retainedPlantId = null)
+            bool castsOnVisiblePlanting = false, bool castsOnSoilCut = true, int? retainedPlantId = null,
+            bool clipOnTerrain = false)
         {
             if (face.InnerLoops is { Count: > 0 } && face.InnerVertices is not { Count: > 0 }) return;
             var outer = corners.Select(point => LightCoordinates(point, 1)).ToList();
@@ -713,7 +715,7 @@ public static partial class ElevationPrinter
             bool projectsToSoilCut = planting && castsOnSoilCut && Dot(face.Normal, d) >= -1e-6;
             _casters.Add(new(outer, holes, Bounds(outer.Select(point => (point[0], point[1]))),
                 outer.Min(point => point[2]), siteOnly, projectsToSoilCut, groundOnly, roofId, verifiedOpaque,
-                castsOnVisiblePlanting, retainedPlantId));
+                castsOnVisiblePlanting, retainedPlantId, clipOnTerrain));
         }
 
         internal Dictionary<List<(double X, double Y)>, CastShadow>? Project(double viewDepth)
@@ -722,7 +724,8 @@ public static partial class ElevationPrinter
             var facets = _visibleFacets.OrderBy(facet => facet.Bounds.X0).ToList();
             _terrainFacets.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
             var visibleCasters = new List<ShadowCaster>();
-            if (facets.Count > 0 || _receivers.Any(receiver => !receiver.Site))
+            if (facets.Count > 0 || _receivers.Any(receiver => !receiver.Site)
+                || _casters.Any(caster => caster.ClipOnTerrain))
             {
                 double[] near = [0, 0, viewDepth], away = [0, 0, 1];
                 foreach (var caster in _casters)
@@ -740,7 +743,7 @@ public static partial class ElevationPrinter
                     });
                 }
             }
-            List<ShadowCaster>? plantingCasters = null;
+            List<ShadowCaster>? plantingCasters = null, terrainCasters = null;
             ILookup<int?, ShadowCaster>? retainedPlantCasters = null;
             foreach (var receiver in _receivers)
             {
@@ -767,11 +770,15 @@ public static partial class ElevationPrinter
                         .ToLookup(caster => caster.RetainedPlantId);
                     casters = retainedPlantCasters[plant];
                 }
+                else if (site && (facet == null || terrain))
+                {
+                    casters = soilCut ? _casters : terrainCasters ??= visibleCasters.Where(caster => caster.ClipOnTerrain)
+                        .Concat(_casters.Where(caster => !caster.ClipOnTerrain)).ToList();
+                }
                 else
-                    casters = site && (facet == null || terrain) ? _casters
-                        : receivesOffscreenPlantShadows
-                            ? plantingCasters ??= visibleCasters.Concat(_casters.Where(caster => caster.CastsOnVisiblePlanting)).ToList()
-                            : visibleCasters;
+                    casters = receivesOffscreenPlantShadows
+                        ? plantingCasters ??= visibleCasters.Concat(_casters.Where(caster => caster.CastsOnVisiblePlanting)).ToList()
+                        : visibleCasters;
                 foreach (var caster in casters)
                 {
                     if (caster.RoofId != roofId || meshFacet && !caster.VerifiedOpaque

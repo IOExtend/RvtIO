@@ -1171,8 +1171,8 @@ public static partial class ElevationPrinter
                     or (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Stairs)
                     || castColumnShadow && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is not > 0)))
-                    shadows.AddCaster(face, corners, verifiedOpaque:
-                        document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1) is
+                    shadows.AddCaster(face, corners, clipOnTerrain: !cut,
+                        verifiedOpaque: document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1) is
                             { HasShadingAppearance: true, SerializedMaterialUsesRenderAppearance: false,
                                 SerializedMaterialTransparency: 0 });
                 if (!cut && shadows != null && roofHostId is int roof && face.PlaneSurface
