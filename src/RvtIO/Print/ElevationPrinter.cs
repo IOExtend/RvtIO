@@ -4336,7 +4336,7 @@ public static partial class ElevationPrinter
         }
     }
 
-    private static List<List<(double X, double Y)>>? ClosedSectionWithOpenings(IReadOnlyList<GeoFace> faces,
+    internal static List<List<(double X, double Y)>>? ClosedSectionWithOpenings(IReadOnlyList<GeoFace> faces,
         double[] origin, double[] direction, double[] horizontal, double[] vertical, bool allowUncutCurvedPatches = false)
     {
         if (faces.Any(face => face.OuterVertices is not { Count: >= 3 } outer

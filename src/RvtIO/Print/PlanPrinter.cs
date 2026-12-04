@@ -101,6 +101,7 @@ public static partial class PlanPrinter
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
         internal HashSet<int>? ResolvedCurtainWalls { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? WindowPlanEdges { get; init; }
         internal List<FramingProfile>? FramingProfiles { get; init; }
         internal List<FramingFloorCover>? FramingFloorCovers { get; init; }
     }
@@ -249,6 +250,12 @@ public static partial class PlanPrinter
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
             ResolvedCurtainWalls = content.ResolvedCurtainWalls,
+            WindowPlanEdges = content.WindowPlanEdges?.Select(edge =>
+            {
+                var (ax, ay) = Map(edge.X1, edge.Y1);
+                var (bx, by) = Map(edge.X2, edge.Y2);
+                return edge with { X1 = ax, Y1 = ay, X2 = bx, Y2 = by };
+            }).ToList(),
             ColumnProfiles = content.ColumnProfiles?.ToDictionary(entry => entry.Key, entry =>
             {
                 var profile = entry.Value;
@@ -678,6 +685,7 @@ public static partial class PlanPrinter
         var gaps = new Dictionary<int, List<(double From, double To)>>();
         var windowGaps = new List<(int HostId, double From, double To)>();
         var doorGaps = new List<(int HostId, double From, double To)>();
+        List<ElevationPrinter.CollectedEdge>? windowPlanEdges = null;
         List<(DoorPlanSymbol Symbol, double[] Transform)>? doorSymbols = null;
         var tags = new List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)>();
         foreach (var insert in document.Elements)
@@ -687,6 +695,16 @@ public static partial class PlanPrinter
             // A hidden door or window leaves its opening in the wall: the opening is the wall's, and only what the
             // insert itself draws (its leaf, glass, symbol and tag) is dropped.
             bool hiddenInsert = IsHidden(insert);
+            bool isWindow = insert.CategoryId == (int)BuiltInCategory.OST_Windows;
+            bool savedWindow = false;
+            if (!hiddenInsert && isWindow && insert.SerializedHostId is int hostId
+                && wallById.ContainsKey(hostId) && cutHeight is double windowCut
+                && CollectWindowPlanEdges(document, insert, windowCut, planRange?.Bottom, hiddenCategories)
+                    is { } savedWindowEdges)
+            {
+                (windowPlanEdges ??= []).AddRange(savedWindowEdges);
+                savedWindow = true;
+            }
             if (Environment.GetEnvironmentVariable("RVTIO_DEBUG_DOOR") == "2" && viewId == 312)
                 Console.WriteLine($"[ins] id={insert.Id} cat={insert.CategoryId} '{insert.Name}' mark=" +
                     $"'{insert.LookupParameter(BuiltInParameter.DOOR_NUMBER)?.Value}' host={insert.SerializedHostId} " +
@@ -738,11 +756,13 @@ public static partial class PlanPrinter
             if (!gaps.TryGetValue(wall.Id, out var list)) gaps[wall.Id] = list = new List<(double From, double To)>();
             list.Add((from, to));
             if (hiddenInsert) continue;
-            if (insert.CategoryId == (int)BuiltInCategory.OST_Windows) windowGaps.Add((wall.Id, from, to));
+            if (isWindow)
+            {
+                if (!savedWindow) windowGaps.Add((wall.Id, from, to));
+            }
             else if (!savedDoor) doorGaps.Add((wall.Id, from, to));
             // The tag of a door is its mark, the tag of a window its type mark: both are placed beside the opening on
             // the side it opens into.
-            bool isWindow = insert.CategoryId == (int)BuiltInCategory.OST_Windows;
             string mark = isWindow
                 ? TypeMarkOf(document, insert) ?? insert.LookupParameter(BuiltInParameter.ALL_MODEL_MARK)?.Value as string ?? ""
                 : insert.LookupParameter(BuiltInParameter.ALL_MODEL_MARK)?.Value as string ?? "";
@@ -1216,6 +1236,7 @@ public static partial class PlanPrinter
                 ? CollectProjectedWallTops(document, walls.Select(wall => wall.Id), gaps, wallRange.Bottom, wallRange.Cut)
                 : null,
             CurtainProfiles = curtainProfiles, ResolvedCurtainWalls = resolvedCurtainWalls,
+            WindowPlanEdges = windowPlanEdges,
         };
     }
 
@@ -1634,7 +1655,7 @@ public static partial class PlanPrinter
             }
         }
 
-        // A window is a light line across its opening on the wall axis, the glass of the plan.
+        // A window without a saved profile uses a light line across its opening on the wall axis.
         foreach (var (hostId, from, to) in content.WindowGaps)
         {
             if (!wallById.TryGetValue(hostId, out var wall)) continue;
@@ -1645,6 +1666,22 @@ public static partial class PlanPrinter
             canvas.DrawLine(ToX(wall.X1 + ux * from), ToY(wall.Y1 + uy * from),
                 ToX(wall.X1 + ux * to), ToY(wall.Y1 + uy * to), 0.15, 0.35);
         }
+        if (document != null && content.WindowPlanEdges is { Count: > 0 } windowEdges)
+            foreach (var group in windowEdges.GroupBy(edge => (edge.CategoryId, edge.IsCut)).OrderBy(group => group.Key.IsCut))
+            {
+                var (category, isCut) = group.Key;
+                double width = PenWidths.TryGetWidth(document, category, isCut, scaleDenominator, out double savedWidth)
+                    ? savedWidth : furnitureLine;
+                var ink = ContextInk(category, isCut, useSavedStyle: true);
+                foreach (var edge in group)
+                {
+                    var (x0, y0, x1, y1) = (edge.X1, edge.Y1, edge.X2, edge.Y2);
+                    if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                        clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+                    if (ink is PdfColor color) canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width, color);
+                    else canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
+                }
+            }
 
         // A level-only print has no owning view and keeps the footprint-based room labels.
         if (canvas.CanDrawText && !(page != null && DrawPlanRoomTags(page, document, planViewId, ToX, ToY))

@@ -3083,6 +3083,60 @@ public class PlanPrinterTests
         Assert.Equal(visible, plan.Tags.Count > 0);
     }
 
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public void CollectLevel_PrintsClosedStyledWindowProfilesAndKeepsTheHostOpening(
+        bool closed, bool hideWindow, bool hideFrameStyle)
+    {
+        const int viewId = 30, frameStyle = 70, frameCategory = (int)BuiltInCategory.OST_WindowsFrameMullionProjection;
+        var window = MarkedOpening(200, BuiltInCategory.OST_Windows, 2, 4, "W1");
+        window.SerializedHostId = 100;
+        var geometry = ExtrudePlanRing([(2, 0.1), (4, 0.1), (4, 0.4), (2, 0.4)]);
+        foreach (var face in geometry.Faces)
+        {
+            face.PlaneSurface = true;
+            face.GeometryStyle = frameStyle;
+            foreach (var point in face.OuterVertices!.Where(point => point[2] == 8))
+                point[1] = point[1] < 0.25 ? 0.2 : 0.3;
+        }
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        window.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), Wall(100, 1, 0, 0.25, 10, 0.25, 1), window],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [1, 1, 1]) },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = hideWindow ? [window.Id] : [] },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = hideFrameStyle ? [frameCategory] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [frameStyle] = (frameCategory, -1, 1, 1, 0, -1),
+                [71] = (frameCategory, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.18 / 304.8] }, []),
+        });
+
+        var plan = PlanPrinter.CollectLevel(document, 1, viewId)!;
+        Assert.Single(plan.Gaps[100]);
+        Assert.Equal(!closed && !hideWindow, plan.WindowGaps.Count > 0);
+        var edges = plan.WindowPlanEdges ?? [];
+        if (!closed || hideWindow || hideFrameStyle)
+        {
+            Assert.Empty(edges);
+            return;
+        }
+        Assert.Equal(4, edges.Count(edge => edge.IsCut));
+        Assert.Contains(edges, edge => !edge.IsCut && edge.Y1 == edge.Y2 && Math.Abs(edge.Y1 - 30.48) < 1e-6);
+        Assert.All(edges, edge => Assert.Equal(frameCategory, edge.CategoryId));
+        var rotated = PlanPrinter.InViewBasis(plan, [0, 1, 0], [-1, 0, 0]);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        PlanPrinter.DrawContent(page, rotated, 100, 20, 20, document: document, planViewId: viewId);
+        Assert.Contains("0.2835 w", page.Content);
+        Assert.Contains("0.5102 w", page.Content);
+    }
+
     // A saved tag of the view's own, or none, over a wall with a door D1 and a window W1; counts the texts drawn. The door
     // is hidden through its category or through its own id.
     private static int OpeningTagTexts(bool savedDoorTag, bool doorsHidden, bool windowTagged = false,

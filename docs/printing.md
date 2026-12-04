@@ -164,6 +164,9 @@ panels and its visible cells have plan geometry, the printer uses the component 
 plan cut. A wall with unresolved cells retains the fallback outline.
 The saved top plane excludes a hosted opening whose cut loop lies entirely above the view.
 This keeps the windows of upper storeys from cutting a continuous wall in a lower plan.
+Hosted windows with closed, styled planar solids print the frame, sash and glazing profiles at the
+saved cut height. The projection below the cut uses the visible outlines of those solids within
+the plan range. Each component uses its saved cut and projection pen.
 
 Medium and Fine architectural Hidden Line plans draw the boundaries of saved compound wall layers.
 For a closed cut of a straight wall, the saved flip determines which side is exterior and the
