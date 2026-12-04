@@ -2380,6 +2380,26 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_MainStairDetailPrintsVisibleSillUpToTheWall()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, element =>
+            element.CategoryId == (int)BuiltInCategory.OST_Views && element.Name == "Main Stair Detail");
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 20));
+
+        // Revit shows 30 mm of the 92 mm sill on this side of the wall.
+        const double sillStart = 2768.40602, wallEdge = 2798.40602, sillHeight = 3005;
+        var sill = Assert.Single(content.Edges, edge =>
+            edge.CategoryId == (int)BuiltInCategory.OST_Windows && !edge.IsCut
+            && Math.Abs(edge.Y1 - sillHeight) < 0.001 && Math.Abs(edge.Y2 - sillHeight) < 0.001
+            && Math.Abs(Math.Min(edge.X1, edge.X2) - sillStart) < 0.001);
+        Assert.Equal(wallEdge, Math.Max(sill.X1, sill.X2), 4);
+    }
+
+    [SkippableFact]
     public void SampleFile_MainStairDetailClipsTheWindowBehindItsHostWall()
     {
         string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");

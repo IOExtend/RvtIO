@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Retain small planar window profiles and clip their visible edges in opaque fine sections.
 - Keep both silhouette edges of lighting-fixture cables narrower than the projection pen in fine sections.
 - Hide projected window edges behind transverse faces of their host wall in opaque fine details.
 - Fit the above-cut dash pattern along the full projected side of an inclined stair top rail.

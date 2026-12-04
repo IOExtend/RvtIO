@@ -1385,7 +1385,10 @@ public static partial class ElevationPrinter
                     projected += a.X * b.Y - b.X * a.Y;
                 }
                 bool roundServiceFront = shadedRoundService && Project(face.Normal, D, 1) < -1e-9;
-                bool fineFace = roundServiceFront || fineFixtureCylinder || visibleEquipment && face.PlaneSurface
+                // A small planar sash or sill face still carries a visible edge in a fine section.
+                bool fineWindowFace = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Windows
+                    && face.PlaneSurface && facing > 1 - 1e-9;
+                bool fineFace = roundServiceFront || fineFixtureCylinder || fineWindowFace || visibleEquipment && face.PlaneSurface
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
                         || corners.All(corner => Math.Abs(Project(corner, face.Normal, 1)
                             - Project(corners[0], face.Normal, 1)) < 1e-6));

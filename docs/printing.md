@@ -1077,6 +1077,8 @@ the appearance asset. Transparent covers keep their edges without an opaque face
 Sections draw the silhouettes of supported round railing tubes from their placed cylindrical faces.
 Fine sections keep both silhouette edges of saved lighting-fixture cables through edge consolidation
 when the projected diameter fits inside the projection pen.
+Opaque fine sections retain small saved planar window faces viewed square-on. The hidden-line
+pass clips their visible sash and sill edges where nearer model faces intervene.
 Nested round balusters use the paired cylinder surfaces of their placed mesh nodes. At a joint in the
 same plane, the projected silhouettes meet without gaps. A baluster nearer the viewer still masks
 the part of a tube it covers. The railing occurrence projects its linked generated symbol once.
