@@ -631,6 +631,10 @@ entourage wires and the single lines of thin rails are not cut, so an element th
 them past it. 3D and plan views are not clipped this way, and printing an elevation on its own reads none of it. Which
 shadows Revit casts from geometry past the plane was not checked: an element wholly past it casts none here.
 
+A triangular entourage proxy that crosses the near plane of a section uses the whole placed mesh for linework.
+Nearer facets of the same proxy hide the parts of each more distant edge that they cover. This reproduces the
+visible wire mesh of the car in A104 Building Section, including the front silhouette below the windscreen.
+
 In Revit 2022, through the API, the three values were set on a copy of rst_basic and each view was exported: they
 are the values the file stores, 1 closes a wall cut by the plane with a vertical line and 2 leaves its edges open.
 On the 68 elevation, section and detail views of the five samples, the rule gives Revit's mode on every view, and

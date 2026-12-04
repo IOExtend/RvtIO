@@ -521,6 +521,45 @@ public static partial class ElevationPrinter
             }
         }
 
+        // A section shows the whole entourage proxy where it meets the cut plane. Its nearer
+        // mesh facets hide farther edges, including lines from the other side of the plane.
+        internal static IEnumerable<CollectedEdge> ProjectVisibleEntourageWire(
+            List<(List<double[]> Points, GeoFace Face, double Facing)> faces, double[] h, double[] v, double[] d)
+        {
+            var covers = new List<VisibleFacet>();
+            foreach (var (corners, face, _) in faces)
+            {
+                var ring = corners.Select(point => (Dot(point, h), Dot(point, v))).ToList();
+                if (HasArea(ring) && CreateVisibleFacet(h, v, d, ring, face, corners) is { } facet)
+                    covers.Add(facet);
+            }
+            covers.Sort((left, right) => left.Bounds.X0.CompareTo(right.Bounds.X0));
+
+            var meshEdges = new HashSet<(Pt3 A, Pt3 B)>();
+            var inked = new HashSet<(long Ax, long Ay, long Bx, long By)>();
+            foreach (var (corners, _, _) in faces)
+            {
+                for (int i = 0; i < corners.Count; i++)
+                {
+                    var a = corners[i];
+                    var b = corners[(i + 1) % corners.Count];
+                    var start = Pt3.From(a);
+                    var end = Pt3.From(b);
+                    if (meshEdges.Contains((end, start)) || !meshEdges.Add((start, end))) continue;
+                    var edge = new CollectedEdge(Dot(a, h), Dot(a, v), Dot(b, h), Dot(b, v),
+                        0, 0, -1, -1, 0, 0, 0, 0, false, (int)BuiltInCategory.OST_Entourage);
+                    var projection = ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2);
+                    if (projection.Ax == projection.Bx && projection.Ay == projection.By) continue;
+                    var masks = NearerFacetMasks(edge, null, covers, Dot(a, d), Dot(b, d));
+                    foreach (var span in VisibleTerrainEdges([edge], masks, [], coverBoundary: true))
+                    {
+                        var key = ProjectedEdgeKey(span.X1, span.Y1, span.X2, span.Y2);
+                        if ((key.Ax != key.Bx || key.Ay != key.By) && inked.Add(key)) yield return span;
+                    }
+                }
+            }
+        }
+
         private static (double Lo, double Hi)? DepthInterval(double depth, double delta, double near, double far)
         {
             if (Math.Abs(delta) < 1e-9) return depth >= near && depth <= far ? (0, 1) : null;

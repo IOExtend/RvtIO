@@ -683,7 +683,7 @@ public static partial class ElevationPrinter
                         ? new ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: clipProxyAtViewPlane) : null;
                     var wireFaces = element.CategoryId == (int)BuiltInCategory.OST_Entourage
                         && element.RootClassIs("FamilyInstance")
-                        ? new List<(List<double[]> Points, double Facing)>() : null;
+                        ? new List<(List<double[]> Points, GeoFace Face, double Facing)>() : null;
                     var billboardPlanes = wireFaces != null ? CrossedBillboardPlanes(placedGeometry.Faces) : null;
                     bool crossedBillboard = billboardPlanes != null;
                     bool shadePlant = planting && plantAmbientFraction < 1 && CrossedBillboardPlanes(placedGeometry.Faces) != null;
@@ -707,7 +707,7 @@ public static partial class ElevationPrinter
                         bool entourageMesh = wireFaces != null && face.PolygonMesh
                             && face.RenderStyleId == null && face.NestedRenderStyleId == null;
                         if (entourageMesh)
-                            wireFaces!.Add((world, Project(face.Normal, D, 1)));
+                            wireFaces!.Add((world, face, Project(face.Normal, D, 1)));
                         if (face.PlaneSurface || vertices.Count == 3)
                             siteLight?.AddCaster(face, world, siteOnly: !planting, planting: planting,
                                 groundOnly: groundOnly, castsOnVisiblePlanting: groundOnly,
@@ -766,13 +766,18 @@ public static partial class ElevationPrinter
                         double near = wireFaces.Min(face => face.Points.Min(point => Project(point, D, 1)));
                         bool cutMesh = cut && near < viewPlaneDepth;
                         bool wholeMesh = !cutMesh && wireFaces.Count == placedGeometry.Faces.Count;
+                        bool wholeSectionProxy = cutMesh && !crossedBillboard && wireFaces.Count == placedGeometry.Faces.Count
+                            && wireFaces.All(face => face.Points.Count == 3)
+                            && wireFaces.Any(face => face.Points.Any(point => Project(point, D, 1) >= viewPlaneDepth));
                         bool outlineBillboard = wholeMesh && crossedBillboard;
                         const int entourageCategory = (int)BuiltInCategory.OST_Entourage;
                         var visiblePanels = outlineBillboard && !cut && !billboardPlanes!.Any(plane => plane.IsEdgeOn(D))
                             ? ProjectBillboard(placedGeometry.Faces, billboardPlanes!, H, V, D,
                                 clipProxyAtViewPlane ? viewPlaneDepth : null, farClipDepth)
                             : null;
-                        var entourageEdges = outlineBillboard
+                        var entourageEdges = wholeSectionProxy
+                            ? ElevationShadows.ProjectVisibleEntourageWire(wireFaces, H, V, D)
+                            : outlineBillboard
                             ? (IEnumerable<CollectedEdge>?)visiblePanels?.Edges ?? OutlineJoinedRings(
                                 siteSilhouettes.Skip(silhouetteStart).ToList(),
                                 entourageCategory, coverOppositeEdges: true)
@@ -4972,11 +4977,11 @@ public static partial class ElevationPrinter
         (point[0] * basis[0] + point[1] * basis[1] + point[2] * basis[2]) * units;
 
     private static IEnumerable<CollectedEdge> SiteWireEdges(
-        List<(List<double[]> Points, double Facing)> faces, double[] horizontal, double[] vertical,
+        List<(List<double[]> Points, GeoFace Face, double Facing)> faces, double[] horizontal, double[] vertical,
         double[] direction, double planeDepth, bool cutMesh)
     {
         var edges = new HashSet<(long Ax, long Ay, long Bx, long By)>();
-        foreach (var (points, facing) in faces)
+        foreach (var (points, _, facing) in faces)
         {
             if (!cutMesh && facing >= 0) continue;
             for (int i = 0; i < points.Count; i++)

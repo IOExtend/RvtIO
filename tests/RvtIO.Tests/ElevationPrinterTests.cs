@@ -5757,6 +5757,34 @@ public class ElevationPrinterTests
         Assert.DoesNotContain(edges, edge => edge.X1 == FeetToMillimetres && edge.X2 == edge.X1);
     }
 
+    [Fact]
+    public void Collect_ProjectsAnIntersectedEntourageMeshWithItsOwnHiddenLinesRemoved()
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var mesh = QuadWall(600, [[0, -1, 0], [4, -1, 0], [0, -1, 4]], [0, -1, 0],
+            (int)BuiltInCategory.OST_Entourage);
+        mesh.SerializedOwnElementClassId = 1794;
+        mesh.Geometry!.Faces[0].PolygonMesh = true;
+        mesh.Geometry.Faces.Add(new GeoFace
+        {
+            OuterVertices = [[0.5, 1, 0.5], [1, 1, 0.5], [0.5, 1, 1]],
+            Normal = [0, -1, 0], PolygonMesh = true,
+        });
+
+        var wall = QuadWall(601, [[8, 2, 0], [10, 2, 0], [10, 2, 4], [8, 2, 4]], [0, -1, 0]);
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(Document(view, mesh, wall), "section", planeView: view));
+
+        var edges = Assert.IsType<List<ElevationPrinter.CollectedEdge>>(content.SiteOutlines);
+        Assert.Equal(3, edges.Count);
+        Assert.Equal(4 * FeetToMillimetres, edges.Max(edge => Math.Max(edge.X1, edge.X2)), 6);
+        Assert.All(edges, edge => Assert.True(edge.X1 == 0 || edge.X2 == 0));
+    }
+
     [Theory]
     [InlineData(2, true, true)]
     [InlineData(2, false, false)]
