@@ -16,6 +16,7 @@ API between minor releases.
 - Draw verified round piles as a continuous surface between their saved cylinder tangents in lit elevations.
 - Use the saved sun ground level to limit floor shadows in elevations.
 - Resolve overlapping oblique wall fills by their face depths in lit patterned elevations.
+- Keep oblique stair risers from being darkened by edge-on faces in section cuts.
 - Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
 - End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
 - Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.

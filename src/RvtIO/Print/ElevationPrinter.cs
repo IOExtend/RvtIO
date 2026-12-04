@@ -1571,10 +1571,10 @@ public static partial class ElevationPrinter
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: (stairIntersectsCut
-                            || interiorFinish is int inside && face.RenderStyleId == inside
-                            || exteriorFinish is int outside && face.RenderStyleId == outside) && Math.Abs(facing - 1) < 1e-9
-                            && Math.Abs(face.Normal[2]) <= 1e-6,
+                        ignoreEdgeOnHits: Math.Abs(face.Normal[2]) <= 1e-6
+                            && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
+                                && (interiorFinish is int inside && face.RenderStyleId == inside
+                                    || exteriorFinish is int outside && face.RenderStyleId == outside)),
                         distanceFalloff: exposedFinish,
                         attachedRoofIds: exposedFinish ? element.SerializedWallTopAttachmentTargets : null,
                         excludeSamplesBehindCut: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Floors

@@ -1592,6 +1592,42 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_StairsRuns, true, true, false)]
+    [InlineData(BuiltInCategory.OST_StairsRuns, true, false, true)]
+    [InlineData(BuiltInCategory.OST_StairsRuns, false, true, true)]
+    [InlineData(BuiltInCategory.OST_Walls, true, true, true)]
+    public void Collect_ShadesAnObliqueCutStairWithProjectedOccluders(
+        BuiltInCategory category, bool crossesSection, bool edgeOn, bool castsShadow)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
+        double normal = 1 / Math.Sqrt(5);
+        var riser = QuadWall(901, [[-3, -1, 0], [-4, 1, 0], [-4, 1, 0.5], [-3, -1, 0.5]],
+            [2 * normal, normal, 0], (int)category);
+        Assert.Single(riser.Geometry!.Faces).PlaneSurface = true;
+        if (crossesSection)
+            riser.Geometry.Faces.Add(new GeoFace
+            {
+                Normal = [0, 0, 1], PlaneSurface = true,
+                OuterVertices = [[-1, -1, 8], [1, -1, 8], [1, 1, 8], [-1, 1, 8]],
+            });
+        var blocker = edgeOn
+            ? QuadWall(902, [[-5, -5, -0.1], [0, -5, -0.1], [0, 5, -0.1], [-5, 5, -0.1]], [0, 0, 1],
+                (int)BuiltInCategory.OST_Floors)
+            : QuadWall(902, [[-1, -5, -5], [-1, 5, -5], [-1, 5, 5], [-1, -5, 5]], [1, 0, 0]);
+        Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, riser, blocker);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var face = Assert.Single(content.Faces, item => Math.Abs(item.Depth - 3.5 * FeetToMillimetres) < 1e-6);
+        Assert.Equal(castsShadow, content.AmbientTones?.ContainsKey(face.Points) == true);
+    }
+
+    [Theory]
     [InlineData(-2, -1, false)]
     [InlineData(-2, 0, false)]
     [InlineData(-2, 1, true)]
