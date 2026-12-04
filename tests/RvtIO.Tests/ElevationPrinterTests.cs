@@ -2523,6 +2523,33 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_StairSectionShadesTheFinishedStructuralWallEndFromTerrain()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, e =>
+            e.CategoryId == (int)BuiltInCategory.OST_Views && e.Name == "Stair Section");
+        var wall = document.GetElement(628523);
+        var finish = Assert.Single(wall!.Geometry!.Faces, face => face.Normal[0] > 0.9999);
+        var vertices = finish.OuterVertices!;
+        double left = vertices.Min(p => p[1]) * FeetToMillimetres;
+        double right = vertices.Max(p => p[1]) * FeetToMillimetres;
+        double bottom = vertices.Min(p => p[2]) * FeetToMillimetres;
+        double top = vertices.Max(p => p[2]) * FeetToMillimetres;
+
+        var section = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 50));
+        Assert.NotNull(section.AmbientTones);
+        var patch = Assert.Single(section.AmbientTones.Values, shade =>
+            Math.Abs(shade.X0 - left) < 0.01 && Math.Abs(shade.X1 - right) < 0.01
+            && Math.Abs(shade.Y0 - bottom) < 0.01 && Math.Abs(shade.Y1 - top) < 0.01);
+        // The floor obscures the upper texture samples. Check the exposed band below it.
+        int bottomRow = (patch.Image.Height - 1) * patch.Image.Width * 3;
+        Assert.All(patch.Image.Rgb[bottomRow..], tone => Assert.InRange(tone, (byte)238, (byte)249));
+    }
+
+    [SkippableFact]
     public void SampleFile_StairDetailWindowFramesTheStair()
     {
         // The Main Stair Detail window (2.6 x 1.9 m around the stair) clips the model to the stair

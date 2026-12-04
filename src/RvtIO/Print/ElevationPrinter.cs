@@ -1649,11 +1649,14 @@ public static partial class ElevationPrinter
                         && wallFaceLayers[0] is { RawFunction: 4 or 5, RawMaterialId: > 0 and int exteriorSurface }
                         && face.RenderStyleId == exteriorSurface && Math.Abs(facing - 1) < 1e-9
                         && surfacePatterns.ContainsKey(points);
+                    bool joinedWallEndFinish = structuralWallMaterial is int coreMaterial && alignedUprightSide
+                        && face.RenderStyleId is > 0 and int endFinish && endFinish != coreMaterial
+                        && HasJoinedWallEndFinish(document, element, face.Normal, endFinish);
                     ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, sideGray ?? 1,
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: projectedDetailSide || Math.Abs(face.Normal[2]) <= 1e-6
+                        ignoreEdgeOnHits: projectedDetailSide || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
                                     || exteriorFinish is int outside && face.RenderStyleId == outside)),
@@ -1664,7 +1667,8 @@ public static partial class ElevationPrinter
                         exteriorWall: exteriorWallTones.TryGetValue(points, out var exteriorTone)
                             ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
-                        sampleTerrainToSectionPlane: regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
+                        sampleTerrainToSectionPlane: joinedWallEndFinish
+                            || regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
                             && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
@@ -4750,6 +4754,19 @@ public static partial class ElevationPrinter
             return vertices.All(point => Project(point, direction) > depth + tolerance)
                 || vertices.All(point => Project(point, direction) < depth - tolerance);
         }
+    }
+
+    private static bool HasJoinedWallEndFinish(RvtDocument document, Element wall, double[] normal, int finish)
+    {
+        if (wall.Location is not { CurveType: "Line", Direction.Length: 3 } axis) return false;
+        double alignment = Project(normal, axis.Direction!, 1);
+        if (Math.Abs(alignment) < 1 - 1e-9) return false;
+
+        int end = alignment > 0 ? 1 : 0;
+        return wall.SerializedWallEndJoins?.Any(join => join.End == end && join.ElementId != wall.Id
+            && document.GetElement(join.ElementId) is { CategoryId: (int)BuiltInCategory.OST_Walls } neighbor
+            && document.GetElement(neighbor.TypeId)?.SerializedHostTypeLayers?.Any(layer =>
+                layer.RawFunction is 4 or 5 && layer.RawMaterialId == finish) == true) == true;
     }
 
     internal static bool HasNestedSectionRings(List<List<(double X, double Y)>> rings) =>

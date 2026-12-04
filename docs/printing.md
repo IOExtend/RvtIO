@@ -745,9 +745,11 @@ For supported opaque floors, ambient shading combines nearby blockers with dista
 from the floor side to the section plane. Projected single-layer exterior structural walls use the saved ambient intensity
 to approximate their tone above their saved base level. For samples below that level, the section crop
 and the depth to the cut plane bound the ray reach for ambient occlusion.
-A regular fine section also paints a white cut face for a closed wall solid where the section plane yields
-a single closed ring. A fine section callout uses the same rule for closed floor solids. The cut face
-covers the projected surfaces and edges behind that ring.
+When a projected end of a single-layer structural wall carries the finish of its joined wall, edge-on
+blockers are excluded from its ambient shading. Terrain still contributes up to the section plane.
+A regular fine section uses verified closed wall cuts to mask backing fills, patterns, and edges.
+Separate cut profiles above and below an opening leave it clear. Fine section callouts also mask
+projected content behind verified closed floor cuts.
 Fine overview sections also use verified closed wall profiles as cut masks. A through opening
 that divides the cut into separate closed regions stays clear between those regions.
 When the saved view shows material patterns, the layer boundaries of those walls follow the decoded
@@ -1143,8 +1145,6 @@ faces hide only the stretches they cover. A warped facet occludes at the depth o
 projected outline. Edges at distinct depths stay separate through occlusion. When neighboring facets of
 one saved surface subdivide a shared edge differently, the common spans are suppressed while visible
 outlines and boundaries between saved surfaces remain.
-Fine opaque sections use each verified closed piece of a wall cut to mask backing fills, projected
-patterns, and edges. Separate pieces above and below an opening leave that opening clear.
 In fine opaque cropped details, coincident vertical railing and curtain-wall mullion edges retain their native depths through clipping.
 A nearer solid can mask the middle of a post while its upper and lower spans remain visible.
 Fine sections retain separately visible edges of the same thin rail profile when consolidating

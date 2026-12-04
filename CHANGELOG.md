@@ -233,6 +233,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - Restore chair-back mounting outlines in opaque overview sections by clipping against warped facets
   at local depth and omitting shared spans between facets of the same saved surface.
 - Mask projected patterns and edges behind disconnected closed wall cuts in fine sections.
+- Shade a structural wall end that carries its joined wall's finish with projected blockers and terrain.
 - Project uncut specialty equipment and furniture systems with their saved face openings in opaque overview sections.
 - Retain small planar window profiles and clip their visible edges in opaque fine sections.
 - Keep both silhouette edges of lighting-fixture cables narrower than the projection pen in fine sections.
