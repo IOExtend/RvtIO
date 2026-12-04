@@ -159,7 +159,9 @@ patches define the same radius and axis.
 
 In Hidden Line plans, a visible wall from another level contributes its closed body section when
 its height spans the saved cut plane. The section keeps the breaks for openings at that height.
-Curtain panels and mullions supply their own profiles.
+Curtain panels and mullions supply their own profiles. When a curtain wall's saved grid resolves all
+panels and its visible cells have plan geometry, the printer uses the component profiles for the
+plan cut. A wall with unresolved cells retains the fallback outline.
 The saved top plane excludes a hosted opening whose cut loop lies entirely above the view.
 This keeps the windows of upper storeys from cutting a continuous wall in a lower plan.
 

@@ -100,6 +100,7 @@ public static partial class PlanPrinter
         internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
         internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
+        internal HashSet<int>? ResolvedCurtainWalls { get; init; }
         internal List<FramingProfile>? FramingProfiles { get; init; }
         internal List<FramingFloorCover>? FramingFloorCovers { get; init; }
     }
@@ -247,6 +248,7 @@ public static partial class PlanPrinter
             ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
+            ResolvedCurtainWalls = content.ResolvedCurtainWalls,
             ColumnProfiles = content.ColumnProfiles?.ToDictionary(entry => entry.Key, entry =>
             {
                 var profile = entry.Value;
@@ -1188,6 +1190,10 @@ public static partial class PlanPrinter
         CollectRailingLines(document, levelId, viewId, savedTopRails, IsHidden, railLines);
 
         var colors = viewId is int planId ? document.RawData.ViewRoomColors?.GetValueOrDefault(planId) : null;
+        HashSet<int>? resolvedCurtainWalls = null;
+        var curtainProfiles = viewId is int curtainView && cutHeight is double curtainCut
+            ? CollectCurtainProfiles(document, curtainView, curtainCut, planRange?.Bottom, walls.Select(wall => wall.Id),
+                out resolvedCurtainWalls) : null;
         return new PlanContent(walls, columns, grids, gaps, windowGaps, doorGaps, floorLoops, openingLoops, rooms,
             furniture, tags, minX, minY, maxX, maxY, roomPatterns, stairLines, railLines, furnitureLines, colors, furnitureFill)
         {
@@ -1209,8 +1215,7 @@ public static partial class PlanPrinter
                 && document.RawData.UnshadedHiddenLineViews?.Contains(wallView) == true
                 ? CollectProjectedWallTops(document, walls.Select(wall => wall.Id), gaps, wallRange.Bottom, wallRange.Cut)
                 : null,
-            CurtainProfiles = viewId is int curtainView && cutHeight is double curtainCut
-                ? CollectCurtainProfiles(document, curtainView, curtainCut, planRange?.Bottom) : null,
+            CurtainProfiles = curtainProfiles, ResolvedCurtainWalls = resolvedCurtainWalls,
         };
     }
 
@@ -1558,7 +1563,8 @@ public static partial class PlanPrinter
             ? projectionWidth : wallLine;
         foreach (var wall in content.Walls)
         {
-            if (wallCuts.ContainsKey(wall.Id)) continue;
+            if (wallCuts.ContainsKey(wall.Id)
+                || document != null && content.ResolvedCurtainWalls?.Contains(wall.Id) == true) continue;
             if (content.ProjectedWallTops?.TryGetValue(wall.Id, out var top) == true)
             {
                 DrawClippedOutline(canvas, top, ToX, ToY, wallProjectionLine, wallFill, clipRect, ink: projectedWallInk);

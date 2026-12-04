@@ -208,6 +208,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Omit duplicate wall outlines in plans when resolved curtain panels supply the cut profiles.
 - Mask projected model edges behind verified closed stair cuts in Fine section callouts.
 - Shade projected lighting fixtures in Fine Hidden Line sections using the section opening and a neutral base.
 - Print visible junctions between planar faces of closed site solids, including the blade edges of wind turbines.

@@ -446,6 +446,50 @@ public class PlanPrinterTests
             $"{(20 + (x * 304.8 - content.MinX) / 100) * 72 / 25.4:0.####} {(20 - content.MinY / 100) * 72 / 25.4:0.####}");
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void DrawContent_OmitsTheWallBodyWhenItsCurtainPanelsSupplyThePlanCut(bool complete, bool closed)
+    {
+        const int level = 10, view = 30, hostId = 20, paneId = 40, typeId = 41;
+        const int walls = (int)BuiltInCategory.OST_Walls;
+        const int panels = (int)BuiltInCategory.OST_CurtainWallPanels;
+        var host = Wall(hostId, level, 0, 0.5, 10, 0.5, 1);
+        host.TypeId = typeId;
+        host.SerializedCurtainPanelOrder = complete ? [paneId] : [paneId, 999];
+        var type = new Element
+        {
+            Id = typeId, NativeRootClassName = "NewCurtainWallType",
+            NativeRootClassChain = ["NewCurtainWallType"],
+        };
+        var geometry = ExtrudePlanRing([(0, 0.45), (10, 0.45), (10, 0.55), (0, 0.55)]);
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        var pane = new Element
+        {
+            Id = paneId, CategoryId = panels, SerializedHostId = hostId,
+            Geometry = geometry, BoundingBox = [0, 0.45, 0, 10, 0.55, 8],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, pane, type },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = (panels, -1, 2, 1, 0, -1),
+                [71] = (walls, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.18 / 304.8, 0.25 / 304.8] }, []),
+        });
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+        var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
+        Assert.Equal(complete && closed, rotated.ResolvedCurtainWalls?.Contains(hostId) == true);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        PlanPrinter.DrawContent(page, rotated, 100, 20, 20, document: document, planViewId: view);
+        Assert.Equal(!complete || !closed, page.Content.Contains("0.7087 w", StringComparison.Ordinal));
+        Assert.Equal(closed, page.Content.Contains("0.5102 w", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void CollectLevel_DrawsVisibleCurtainProfilesAtTheSavedPlanRange()
     {

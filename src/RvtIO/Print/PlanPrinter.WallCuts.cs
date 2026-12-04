@@ -12,9 +12,11 @@ public static partial class PlanPrinter
     private static readonly double[] WallCutNormal = [0, 0, 1], WallCutRight = [1, 0, 0], WallCutUp = [0, 1, 0];
 
     private static List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)> CollectCurtainProfiles(
-        RvtDocument document, int viewId, double cutHeight, double? bottom)
+        RvtDocument document, int viewId, double cutHeight, double? bottom, IEnumerable<int> wallIds,
+        out HashSet<int>? resolvedWalls)
     {
         var result = new List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>();
+        var drawnPanels = new HashSet<int>();
         var hiddenElements = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
         double[] origin = [0, 0, cutHeight * FeetToMillimetres];
@@ -40,7 +42,11 @@ public static partial class PlanPrinter
             {
                 foreach (var ring in ElevationPrinter.ClosedSectionRings(geometry.Faces, origin, direction,
                     horizontal, vertical, requireClosed: true))
+                {
                     result.Add((part.CategoryId.Value, true, ring));
+                    if (part.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
+                        drawnPanels.Add(part.Id);
+                }
             }
             else
             {
@@ -52,7 +58,22 @@ public static partial class PlanPrinter
                     result.Add((part.CategoryId.Value, false, top.OuterVertices!.Select(InPlan).ToList()));
             }
         }
+        resolvedWalls = null;
+        foreach (int id in wallIds)
+            if (document.GetElement(id) is { SerializedCurtainPanelOrder.Length: > 0 } host
+                && ElevationPrinter.ResolveCurtainPanels(document, host) is { Complete: true } curtain
+                && curtain.Panels.Any(panel => drawnPanels.Contains(panel.Id))
+                && curtain.Panels.All(HasPlanRepresentation))
+                (resolvedWalls ??= []).Add(id);
+
         return result;
+
+        bool HasPlanRepresentation(Element panel) =>
+            drawnPanels.Contains(panel.Id) || hiddenElements?.Contains(panel.Id) == true
+            || panel.CategoryId is int category && hiddenCategories?.Contains(category) == true
+            || panel.BoundingBox is { Length: 6 } bounds && (bounds[2] >= cutHeight || bounds[5] <= cutHeight)
+            || panel is { CategoryId: (int)BuiltInCategory.OST_Doors, OwnDoorPlanSymbols: { } door }
+                && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox) != null;
     }
 
     private static Dictionary<int, List<(double X, double Y)>> CollectProjectedWallTops(
@@ -104,7 +125,8 @@ public static partial class PlanPrinter
         if (PlanCutHeight(document, viewId) is not double cutHeight) return result;
         double[] origin = [0, 0, cutHeight * FeetToMillimetres];
         foreach (var wall in content.Walls)
-            if (ReadWallCut(document.GetElement(wall.Id), origin) is { } cut
+            if (content.ResolvedCurtainWalls?.Contains(wall.Id) != true
+                && ReadWallCut(document.GetElement(wall.Id), origin) is { } cut
                 && PreserveWallOpenings(wall, cut.Rings, content.Gaps.GetValueOrDefault(wall.Id)))
                 result[wall.Id] = cut;
         return result;
