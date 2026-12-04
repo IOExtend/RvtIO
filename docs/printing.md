@@ -750,6 +750,8 @@ blockers are excluded from its ambient shading. Terrain still contributes up to 
 Regular fine sections retain the projected vertical terrain faces beside building pads, including small
 triangles within the view crop. Distance-weighted ambient shading includes the terrain toward the section
 plane. The ambient texture carries sampled tones to the edge of each triangle.
+In patterned elevations, an upright at the join between a rounded structural column facet and its flat side
+is clipped where nearer faces cover it. The visible span continues below the occluding face.
 A regular fine section uses verified closed wall cuts to mask backing fills, patterns, and edges.
 Separate cut profiles above and below an opening leave it clear. Fine section callouts also mask
 projected content behind verified closed floor cuts.

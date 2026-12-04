@@ -3691,6 +3691,11 @@ public static partial class ElevationPrinter
             bool obliqueWallEdge = patternedOverviewElevation && !edge.IsCut
                 && edge.CategoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(dy) < 1e-6
                 && ownPlane != null && Math.Abs(ownPlane.Dx) > 1e-6;
+            // A rounded steel profile can meet a flat side at an upright with an exact, constant depth.
+            bool columnUpright = patternedOverviewElevation && edge.CategoryId == (int)BuiltInCategory.OST_StructuralColumns
+                && !edge.IsCut && Math.Abs(dx) < 1e-6 && edge.NearDepth is double columnDepth
+                && Math.Abs(columnDepth - edge.MidDepth) < 1e-6
+                && edge.FaceA >= 0 && edge.FaceB >= 0 && IsMeshFacet(edge.FaceA) != IsMeshFacet(edge.FaceB);
             bool clipsToStretches = length > 1e-9
                 // The depth along the edge has to be known: it lies on a flat face or stands at one depth.
                 && (ownPlane != null || edge.IsCut || edge.ViewLineStyleId > 0
@@ -3699,7 +3704,7 @@ public static partial class ElevationPrinter
                 // edges, and only the midpoint rule hides some of those strokes. Structural framing, the round braces,
                 // is clipped; the rest can follow once such a surface inks its silhouette only.
                 && (edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
-                    || edge.EdgeDepth != null || !IsMeshFacet(edge.FaceA) && !IsMeshFacet(edge.FaceB));
+                    || columnUpright || edge.EdgeDepth != null || !IsMeshFacet(edge.FaceA) && !IsMeshFacet(edge.FaceB));
             if (!clipsToStretches)
             {
                 double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;

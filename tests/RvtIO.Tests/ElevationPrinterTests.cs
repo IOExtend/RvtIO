@@ -2570,6 +2570,25 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_EastClipsTheSteelColumnBehindTheUpperWall()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path is null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, e =>
+            e.CategoryId == (int)BuiltInCategory.OST_Views && e.Name == "East");
+        var elevation = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "east", planeView: view, viewportScale: 100));
+
+        var uprights = elevation.Edges.Where(edge =>
+            edge.CategoryId == (int)BuiltInCategory.OST_StructuralColumns
+            && Math.Abs(edge.X1 - edge.X2) < 1e-6 && edge.X1 is > 2798 and < 2926).ToList();
+        Assert.Contains(uprights, edge => Math.Min(edge.Y1, edge.Y2) < 5500
+            && Math.Abs(Math.Max(edge.Y1, edge.Y2) - 5700) < 0.1);
+        Assert.DoesNotContain(uprights, edge => Math.Max(edge.Y1, edge.Y2) > 5700.1);
+    }
+
+    [SkippableFact]
     public void SampleFile_StairDetailWindowFramesTheStair()
     {
         // The Main Stair Detail window (2.6 x 1.9 m around the stair) clips the model to the stair
