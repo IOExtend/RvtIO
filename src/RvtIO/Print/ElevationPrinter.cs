@@ -156,9 +156,14 @@ public static partial class ElevationPrinter
 
     internal sealed record SurfaceHatches(double AnchorX, double AnchorY,
         IReadOnlyDictionary<List<(double X, double Y)>, (Parsing.TfBlockDeserializer.PatternGrid Grid, double Width)> Faces,
-        IReadOnlyDictionary<List<(double X, double Y)>, IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid>> DashedFaces,
+        IReadOnlyDictionary<List<(double X, double Y)>, DashedSurfaceHatch> DashedFaces,
         bool UseClippedLines,
         IReadOnlyDictionary<List<(double X, double Y)>, List<SurfaceHatchRegion>>? Regions = null);
+
+    internal sealed record RoundShaft(double CenterX, double Radius, double AnchorX);
+
+    internal sealed record DashedSurfaceHatch(IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid> Grids,
+        RoundShaft? Shaft, double PenWidth);
 
     internal sealed record SurfaceHatchRegion(Parsing.TfBlockDeserializer.PatternGrid Grid,
         List<(double X, double Y)> Outer, List<List<(double X, double Y)>> Holes);
@@ -358,7 +363,10 @@ public static partial class ElevationPrinter
         var exteriorWallTones = new Dictionary<List<(double X, double Y)>, (double BaseY, double Light)>();
         var roundShaftFaces = new HashSet<int>();
         var paintOpenings = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
-        var dashedSurfacePatterns = new Dictionary<List<(double X, double Y)>, IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid>>();
+        var dashedSurfacePatterns = new Dictionary<List<(double X, double Y)>, DashedSurfaceHatch>();
+        double shaftPatternPen = document.RawData.PenWidthTable is { } patternPens
+            && PenWidths.TryPenWidth(patternPens, 1, viewportScale ?? viewScale, out double shaftWidth)
+            ? shaftWidth : 0.18;
         var shadows = !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
             ? ElevationShadows.Create(document.RawData.ViewGroundShadows?.GetValueOrDefault(planeView!.Id), H, V, D)
             : null;
@@ -1121,7 +1129,7 @@ public static partial class ElevationPrinter
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
             var furnitureFacetEdges = fineFurniture && meshSilhouette != null && smoothSurfaces != null
                 ? CylinderFacetEdges(geometry, smoothSurfaces, D) : null;
-            foreach (var (face, projectedSilhouette) in SectionFaces(document, element, geometry,
+            foreach (var (face, projectedSilhouette, shaft) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
                 maxElevationTubeDiameter, elevationTubeEdges, farClipDepth))
             {
@@ -1335,7 +1343,7 @@ public static partial class ElevationPrinter
                     && document.RawData.FillPatterns?.TryGetValue(surfaceMaterial.SurfacePatternId, out var surfacePattern) == true
                     && surfacePattern.Grids.Count > 0
                     && surfacePattern.Grids.All(grid => grid is { Target: 0, Orientation: 0, Segments.Length: > 0 }))
-                    dashedSurfacePatterns.Add(points, surfacePattern.Grids);
+                    dashedSurfacePatterns.Add(points, new(surfacePattern.Grids, shaft, shaft == null ? 0.1 : shaftPatternPen));
                 bool inclinedWallTop = (!cut || overviewSection && opaqueSection)
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                     && face.Normal[2] > 1e-9 && Project(face.Normal, D, 1) < -1e-9;
@@ -5464,14 +5472,22 @@ public static partial class ElevationPrinter
                 }
                 page.EndClip();
             }
-            if (surfaceHatches?.DashedFaces.TryGetValue(points, out var grids) == true)
+            if (surfaceHatches?.DashedFaces.TryGetValue(points, out var dashedHatch) == true)
             {
-                if (!surfaceTiles.TryGetValue(grids, out var tiles))
+                var grids = dashedHatch.Grids;
+                double anchorY = ToY(surfaceHatches.AnchorY);
+                if (dashedHatch.Shaft is { } shaft)
+                    FillHatch.DrawOnCylinder(page, polygon, grids, ToX(shaft.CenterX), shaft.Radius / scale,
+                        ToX(shaft.AnchorX), anchorY, dashedHatch.PenWidth);
+                else
                 {
-                    tiles = FillHatch.DraftingTiles(grids, ToX(surfaceHatches.AnchorX), ToY(surfaceHatches.AnchorY), 0.1);
-                    surfaceTiles.Add(grids, tiles);
-                }
+                    if (!surfaceTiles.TryGetValue(grids, out var tiles))
+                    {
+                        tiles = FillHatch.DraftingTiles(grids, ToX(surfaceHatches.AnchorX), anchorY, dashedHatch.PenWidth);
+                        surfaceTiles.Add(grids, tiles);
+                    }
                     foreach (var tile in tiles ?? []) page.FillWithLinePattern([polygon], tile);
+                }
             }
             if (modelHatch != null)
             {

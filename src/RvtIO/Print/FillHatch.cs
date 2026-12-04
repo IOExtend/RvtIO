@@ -92,6 +92,63 @@ internal static class FillHatch
             page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, width);
     }
 
+    internal static void DrawOnCylinder(PdfPage page, IReadOnlyList<(double X, double Y)> polygon,
+        IReadOnlyList<TfBlockDeserializer.PatternGrid> grids, double axisX, double radius,
+        double anchorX, double anchorY, double width)
+    {
+        if (!grids.All(grid => double.IsFinite(grid.Angle) && double.IsFinite(grid.OriginX)
+            && double.IsFinite(grid.OriginY) && double.IsFinite(grid.Shift)
+            && Math.Abs(grid.Offset) * FeetToMillimetres is > 0.1 and < double.PositiveInfinity
+            && grid.Segments.All(length => length >= 0)
+            && grid.Segments.Sum() * FeetToMillimetres is > 0 and < double.PositiveInfinity))
+            return;
+
+        double half = width / 2;
+        double Unroll(double x) => axisX + radius * Math.Asin(Math.Clamp((x - axisX) / radius, -1, 1));
+        double left = Unroll(polygon.Min(p => p.X)) - half, right = Unroll(polygon.Max(p => p.X)) + half;
+        double bottom = polygon.Min(p => p.Y) - half, top = polygon.Max(p => p.Y) + half;
+        (double X, double Y)[] envelope = [(left, bottom), (right, bottom), (right, top), (left, top)];
+        page.BeginPolygonClip([polygon]);
+        page.FillPolygonUnion(Strokes([envelope], grids, anchorX, anchorY).Select(ProjectStroke), 0);
+        page.EndClip();
+
+        // Project the entire round-ended stroke so both its length and pen footprint compress at the tangents.
+        IReadOnlyList<(double X, double Y)> ProjectStroke((double X1, double Y1, double X2, double Y2) stroke)
+        {
+            double angle = Math.Atan2(stroke.Y2 - stroke.Y1, stroke.X2 - stroke.X1);
+            double nx = -Math.Sin(angle) * half, ny = Math.Cos(angle) * half;
+            // Bound the error of a chord approximating the projected sides to 0.005 mm on paper.
+            int divisions = Math.Max(1, (int)Math.Ceiling(Math.Abs(stroke.X2 - stroke.X1) / Math.Sqrt(0.04 * radius)));
+            var rim = new List<(double X, double Y)>(18 + 2 * (divisions - 1));
+            Cap(stroke.X2, stroke.Y2, angle - Math.PI / 2);
+            Side(stroke.X2 + nx, stroke.Y2 + ny, stroke.X1 + nx, stroke.Y1 + ny);
+            Cap(stroke.X1, stroke.Y1, angle + Math.PI / 2);
+            Side(stroke.X1 - nx, stroke.Y1 - ny, stroke.X2 - nx, stroke.Y2 - ny);
+            return rim;
+
+            void Cap(double x, double y, double start)
+            {
+                for (int i = 0; i <= 8; i++)
+                {
+                    double a = start + i * Math.PI / 8;
+                    Add(x + half * Math.Cos(a), y + half * Math.Sin(a));
+                }
+            }
+
+            void Side(double x0, double y0, double x1, double y1)
+            {
+                for (int i = 1; i < divisions; i++)
+                {
+                    double t = (double)i / divisions;
+                    Add(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+                }
+            }
+
+            void Add(double x, double y) => rim.Add((axisX + radius *
+                Math.Sin(Math.Clamp((x - axisX) / radius, -Math.PI / 2, Math.PI / 2)), y));
+        }
+    }
+
     internal static List<PdfLinePattern>? DraftingTiles(IReadOnlyList<TfBlockDeserializer.PatternGrid> grids,
         double anchorX, double anchorY, double width)
     {

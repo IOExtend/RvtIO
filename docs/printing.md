@@ -844,6 +844,10 @@ boundary and its inner loops.
 In opaque cropped details, planar walls, slabs and stairs occlude projected edges at
 the depth of the overlap. Saved hidden categories contribute neither projected geometry nor cut outlines.
 Coincident stair edges keep their individual depths until visibility is resolved.
+Dashed drafting patterns on verified round shafts follow the cylinder's arc. The view origin
+sets the pattern phase after radial projection onto the cylinder. The orthographic view compresses
+both the strokes and their rounded pen footprint toward the silhouette.
+
 Placed site objects print clipped silhouettes behind the model. Cropped opaque overview sections with surface
 patterns, ambient shadows and a supported still solar setting shade crossed planting panels using the saved
 date, location, project orientation and ambient and sunlight intensities. The diffuse tone uses either side of

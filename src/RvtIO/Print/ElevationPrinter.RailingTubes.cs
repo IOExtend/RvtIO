@@ -6,18 +6,18 @@ namespace RvtIO.Print;
 
 public static partial class ElevationPrinter
 {
-    private static IEnumerable<(GeoFace Face, bool Tube)> SectionFaces(RvtDocument document, Element element,
+    private static IEnumerable<(GeoFace Face, bool FullProjection, RoundShaft? Shaft)> SectionFaces(RvtDocument document, Element element,
         GeometryData geometry, bool renderTubes, double[] horizontal, double[] vertical, double[] view, double[] origin,
         bool renderRoundShafts, double maxElevationTubeDiameter, List<CollectedEdge> elevationTubeEdges,
         double? farDepth)
     {
         var replaced = new HashSet<GeoFace>();
         if (renderRoundShafts)
-            foreach (var (shaft, facets) in ProjectRoundShafts(document, geometry, horizontal, vertical, view, origin,
+            foreach (var (shaft, facets, projection) in ProjectRoundShafts(document, geometry, horizontal, vertical, view, origin,
                 element.CategoryId == (int)BuiltInCategory.OST_StructuralColumns, farDepth))
             {
                 replaced.UnionWith(facets);
-                yield return (shaft, true);
+                yield return (shaft, true, projection);
             }
         if ((renderTubes || maxElevationTubeDiameter > 0) && element.SerializedBaseRailingSymbolId is int id
             && document.GetElement(id) is { NativeRecordClass: 492, Geometry: { } source }
@@ -84,15 +84,15 @@ public static partial class ElevationPrinter
                 }
 
                 if (ProjectTube(patches) is { } tube)
-                    yield return (tube, true);
+                    yield return (tube, true, null);
             }
             if (renderTubes)
                 foreach (var post in NestedRoundBalusterFaces(geometry))
                     if (!replaced.Overlaps(post) && ProjectTube(post) is { } tube)
-                        yield return (tube, true);
+                        yield return (tube, true, null);
         }
         foreach (var face in geometry.Faces)
-            if (!replaced.Contains(face)) yield return (face, false);
+            if (!replaced.Contains(face)) yield return (face, false, null);
 
         GeoFace? ProjectTube(List<GeoFace> patches)
         {
@@ -146,7 +146,7 @@ public static partial class ElevationPrinter
         }
     }
 
-    private static IEnumerable<(GeoFace Shaft, GeoFace[] Facets)> ProjectRoundShafts(RvtDocument document,
+    private static IEnumerable<(GeoFace Shaft, GeoFace[] Facets, RoundShaft Projection)> ProjectRoundShafts(RvtDocument document,
         GeometryData geometry, double[] horizontal, double[] vertical, double[] view, double[] origin, bool column,
         double? farDepth)
     {
@@ -198,12 +198,18 @@ public static partial class ElevationPrinter
             // shortcut: the silhouette uses tangent depth, replace it when cylindrical depth tests are supported.
             double[] Edge(double offset, double height) =>
                 [middle[0] + horizontal[0] * offset, middle[1] + horizontal[1] * offset, height];
+            double centerX = Project(centre, horizontal);
+            double radiusMillimetres = radius * FeetToMillimetres;
+            // A view-aligned drafting grid starts at the radial projection of the view origin.
+            double angle = Math.Atan2(Project(origin, horizontal, 1) - centerX,
+                Project(centre, view) - Project(origin, view, 1));
+            var projection = new RoundShaft(centerX, radiusMillimetres, centerX + radiusMillimetres * angle);
             yield return (new GeoFace
             {
                 OuterVertices = [Edge(-halfWidth, bottom), Edge(halfWidth, bottom), Edge(halfWidth, top),
                     Edge(-halfWidth, top)],
                 Normal = [-view[0], -view[1], -view[2]], PlaneSurface = true, RenderStyleId = material,
-            }, facets);
+            }, facets, projection);
 
             bool HasTangent(int side, double height)
             {

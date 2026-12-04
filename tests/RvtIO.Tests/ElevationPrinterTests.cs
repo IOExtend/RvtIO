@@ -673,7 +673,13 @@ public class ElevationPrinterTests
             var face = Assert.Single(content.Faces, face => content.Hatch!.DashedFaces.ContainsKey(face.Points));
             Assert.Equal((centreAcross - halfWidth) * FeetToMillimetres, face.Points.Min(point => point.X), 5);
             Assert.Equal((centreAcross + halfWidth) * FeetToMillimetres, face.Points.Max(point => point.X), 5);
-            Assert.Same(grid, Assert.Single(Assert.Single(content.Hatch!.DashedFaces).Value));
+            var hatch = Assert.Single(content.Hatch!.DashedFaces).Value;
+            Assert.Same(grid, Assert.Single(hatch.Grids));
+            var shaft = Assert.IsType<ElevationPrinter.RoundShaft>(hatch.Shaft);
+            Assert.Equal(centreAcross * FeetToMillimetres, shaft.CenterX, 6);
+            Assert.Equal(FeetToMillimetres, shaft.Radius, 6);
+            double viewAngle = Math.Atan2(-centreAcross, -Place(axisOrigin)[0]);
+            Assert.Equal((centreAcross + viewAngle) * FeetToMillimetres, shaft.AnchorX, 6);
             if (genericModel || elevation)
             {
                 var outline = content.Edges.Where(edge => edge.CategoryId == column.CategoryId
@@ -2374,7 +2380,7 @@ public class ElevationPrinterTests
         var crop = (-1500.0, -1000.0, 1500.0, 1500.0);
         var content = ElevationPrinter.Collect(document, "section", planeView: view,
             isDetail: detail, cropWindow: detail ? crop : null)!;
-        if (showPatterns && !detail) Assert.Equal(materialGrid, Assert.Single(Assert.Single(content.Hatch!.DashedFaces).Value));
+        if (showPatterns && !detail) Assert.Equal(materialGrid, Assert.Single(Assert.Single(content.Hatch!.DashedFaces).Value.Grids));
         else Assert.Null(content.Hatch);
         var mask = Assert.Single(content.GroundHatch!.SectionMasks!);
         Assert.Equal(4, mask.Count);
@@ -2417,7 +2423,7 @@ public class ElevationPrinterTests
             var hatch = Assert.Single(elevation.LayerHatches!);
             Assert.Same(wallRing, hatch.Polygon);
             Assert.Same(cutGrid, Assert.Single(hatch.Grids));
-            Assert.Same(materialGrid, Assert.Single(Assert.Single(elevation.Hatch!.DashedFaces).Value));
+            Assert.Same(materialGrid, Assert.Single(Assert.Single(elevation.Hatch!.DashedFaces).Value.Grids));
         }
         else
         {

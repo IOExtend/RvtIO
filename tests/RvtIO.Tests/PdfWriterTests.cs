@@ -304,6 +304,24 @@ public class PdfWriterTests
     }
 
     [Fact]
+    public void CylindricalDraftingDash_ProjectsItsRoundCapAlongTheShaft()
+    {
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        List<(double X, double Y)> polygon = [(10, 6), (30, 6), (30, 14), (10, 14)];
+        const double feetToMillimetres = 304.8;
+        var grid = new RvtIO.Parsing.TfBlockDeserializer.PatternGrid(0, 0, 0, 0,
+            20 / feetToMillimetres, [2 / feetToMillimetres, 50 / feetToMillimetres]);
+
+        RvtIO.Print.FillHatch.DrawOnCylinder(page, polygon, [grid], 20, 10, 25, 10, 0.2);
+
+        // The right round cap reaches 7.1 mm along the arc, then projects into the page plane.
+        double right = (20 + 10 * Math.Sin(0.71)) * 72 / 25.4;
+        double y = 10 * 72 / 25.4;
+        Assert.Contains(FormattableString.Invariant($"{right:0.####} {y:0.####} l"), page.Content);
+        Assert.Contains("W* n", page.Content);
+    }
+
+    [Fact]
     public void DashedLineFill_UsesTheSavedPeriodAndSignedRowShift()
     {
         var pdf = new PdfDocument();
