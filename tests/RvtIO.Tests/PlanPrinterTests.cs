@@ -2033,17 +2033,22 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(2, 2.0, 1.5, false, true)]
-    [InlineData(2, 3.5, 1.5, false, false)]
-    [InlineData(2, 2.0, 2.5, false, false)]
-    [InlineData(2, 2.0, 1.5, true, false)]
-    [InlineData(3, 2.0, 1.5, false, false)]
+    [InlineData(2, 2.0, 1.5, false, true, false, true)]
+    [InlineData(2, 3.5, 1.5, false, true, false, false)]
+    [InlineData(2, 2.0, 2.5, false, true, false, false)]
+    [InlineData(2, 2.0, 1.5, true, true, false, false)]
+    [InlineData(3, 2.0, 1.5, false, true, false, false)]
+    [InlineData(2, 2.0, 1.5, false, false, true, true)]
+    [InlineData(2, 2.0, 1.5, false, true, true, false)]
     public void CollectLevel_UsesMediumFurnitureSymbolWhenTheMaskCoversTheSurvivingBody(
-        int detail, double right, double height, bool hidden, bool drawsSymbol)
+        int detail, double right, double height, bool hidden, bool bodyVisible, bool concave, bool drawsSymbol)
     {
         const int viewId = 700, furnitureId = 800;
         var view = new Element { Id = viewId };
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        List<double[]> mask = concave
+            ? [[1, 1, 2], [3, 1, 2], [2, 1.8, 2], [3, 3, 2], [1, 3, 2]]
+            : [[1, 1, 2], [3, 1, 2], [3, 3, 2], [1, 3, 2]];
         var furniture = new Element
         {
             Id = furnitureId, CategoryId = (int)BuiltInCategory.OST_Furniture,
@@ -2059,13 +2064,14 @@ public class PlanPrinterTests
                     },
                     new GeoFace
                     {
+                        ExcludedFromTopPlan = !bodyVisible,
                         OuterVertices = [[1.5, 1.5, height], [right, 1.5, height], [right, 2, height], [1.5, 2, height]],
                     },
                 ],
             },
             PlacedPlanFixtureGraphics = new PlanFixtureGraphics([], [], new PlanFixtureProjection(
                 [new StyledModelLine([1, 1, 2], [3, 1, 2], 55)],
-                [[[1, 1, 2], [3, 1, 2], [3, 3, 2], [1, 3, 2]]])),
+                [mask])),
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {

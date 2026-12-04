@@ -140,7 +140,14 @@ public static partial class PlanPrinter
     }
 
     private static bool FixtureProjectionCoversBody(PlanFixtureProjection projection, GeometryData geometry)
-        => projection.Masks is [{ Count: >= 3 } mask] && HorizontalMaskCoversBody(mask, geometry);
+    {
+        if (projection.Masks is not [{ Count: >= 3 } mask]) return false;
+        // When the family hides every model face from above, the saved symbol owns the plan.
+        // Its mask can be concave because it has no surviving model faces to cover.
+        return geometry.Faces.All(face => face.ExcludedFromTopPlan)
+            ? Math.Abs(SignedArea(mask.Select(InPlan).ToList())) >= 1e-8
+            : HorizontalMaskCoversBody(mask, geometry);
+    }
 
     private static bool HorizontalMaskCoversBody(List<double[]> mask, GeometryData geometry)
     {
