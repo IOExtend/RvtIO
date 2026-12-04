@@ -2357,6 +2357,33 @@ public class ElevationPrinterTests
     }
 
     [SkippableFact]
+    public void SampleFile_MainStairDetailClipsTheWindowBehindItsHostWall()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The architectural sample RVT is not available.");
+        var document = RvtDocument.Open(path);
+        var view = Assert.Single(document.Elements, element =>
+            element.CategoryId == (int)BuiltInCategory.OST_Views && element.Name == "Main Stair Detail");
+        // Match the collection used when this stair detail is placed on A105.
+        ElevationPrinter.ElevationContent Collect() => Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 20));
+
+        // The native control exposes this jamb only when the host wall is hidden.
+        const double jambX = -3323.59398;
+        bool IsLongJamb(ElevationPrinter.CollectedEdge edge) =>
+            edge.CategoryId == (int)BuiltInCategory.OST_Windows
+            && Math.Abs(edge.X1 - jambX) < 0.01 && Math.Abs(edge.X2 - jambX) < 0.01
+            && Math.Abs(edge.Y1 - edge.Y2) > 1000;
+
+        Assert.DoesNotContain(Collect().Edges, IsLongJamb);
+
+        var hidden = document.RawData.ViewHiddenElements?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? [];
+        hidden[view.Id] = [.. (hidden.GetValueOrDefault(view.Id) ?? []), 428745];
+        document.RawData.ViewHiddenElements = hidden;
+        Assert.Contains(Collect().Edges, IsLongJamb);
+    }
+
+    [SkippableFact]
     public void SampleFile_StairDetailWindowFramesTheStair()
     {
         // The Main Stair Detail window (2.6 x 1.9 m around the stair) clips the model to the stair

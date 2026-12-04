@@ -1682,7 +1682,11 @@ public static partial class ElevationPrinter
                         - Project(corners[0], face.Normal, 1)) < 1e-6);
                 bool exactStairProjectionDepth = overviewSection && face.PlaneSurface
                     && (IsStairBodyCategory(categoryId) || categoryId == (int)BuiltInCategory.OST_Walls);
-                if (isRoof || verifiedDetailPlane || exactStairProjectionDepth || isWindowFrame
+                bool transverseHostWallFace = opaqueFineSection && (paintDetailCuts || detailCallout && viewScale < 100)
+                    && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
+                    && element.Location is { CurveType: "Line", Direction.Length: 3 } wallAxis
+                    && Math.Abs(Project(face.Normal, wallAxis.Direction!, 1)) >= 1 - 1e-9;
+                if (isRoof || verifiedDetailPlane || exactStairProjectionDepth || isWindowFrame || transverseHostWallFace
                     || face.PlaneSurface && (preciseGroupDepth || hasPaintOpenings || faceOpenings != null || roofInsert))
                 {
                     var normal = face.Normal;
@@ -1698,7 +1702,7 @@ public static partial class ElevationPrinter
                             -(normal[0] * H[0] + normal[1] * H[1] + normal[2] * H[2]) / nd,
                             -(normal[0] * V[0] + normal[1] * V[1] + normal[2] * V[2]) / nd,
                             (normal[0] * corner[0] + normal[1] * corner[1] + normal[2] * corner[2]) / nd,
-                            faceOpenings, seeThrough, exactStairProjectionDepth, windowFrameOpenings);
+                            faceOpenings, seeThrough, exactStairProjectionDepth, windowFrameOpenings, transverseHostWallFace);
                     }
                 }
                 if (maxElevationTubeDiameter > 0 && meshMarker != 0 && element.SerializedBaseRailingSymbolId.HasValue)
@@ -3469,7 +3473,7 @@ public static partial class ElevationPrinter
 
     private sealed record PlanarOcclusion(double Dx, double Dy, double OriginDepth,
         List<List<(double X, double Y)>>? Openings, bool Transparent, bool ExactStairProjectionDepth,
-        List<List<(double X, double Y)>>? WindowFrameOpenings = null)
+        List<List<(double X, double Y)>>? WindowFrameOpenings = null, bool TransverseHostWallFace = false)
     {
         internal double DepthAt(double x, double y) => OriginDepth + Dx * x + Dy * y;
     }
@@ -3787,8 +3791,10 @@ public static partial class ElevationPrinter
                     sloped = plane;
                 if (elementId == source.HostId)
                 {
-                    // shortcut: exempt the host wall until its openings are projected.
-                    if (categoryId == (int)BuiltInCategory.OST_Walls
+                    // In a fine detail, a transverse wall face can stand in front of the window it hosts.
+                    bool hidesWindow = !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Windows
+                        && plane?.TransverseHostWallFace == true && !cover.Transparent;
+                    if (categoryId == (int)BuiltInCategory.OST_Walls && !hidesWindow
                         || plane?.Openings?.Any(hole => PointInPolygon(x, y, hole)) == true) return false;
                     if (plane != null) sloped = plane;
                 }

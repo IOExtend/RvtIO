@@ -847,7 +847,8 @@ In fine section callouts with ambient shadows, a view-aligned wall face uses its
 when its opaque material matches an explicit finish layer of the wall type and render appearance is disabled.
 Core materials and category defaults use the usual wall base.
 In a fine section callout, the saved parent view identifies the detail. Its panes composite the
-material tint over the opaque view base, with surface marks and model edges drawn above them.
+material tint over the opaque view base, with surface marks and model edges drawn above them. In a fine
+opaque detail, a nearer transverse face of the host wall hides the spans of a projected window edge it covers.
 Opaque fine section callouts with ambient shadows also account for entirely glazed curtain panels
 in a screen-space depth pass clipped to the saved crop. The pass adds the contribution of visible
 panes to view-aligned walls with the default surface fill. The sampling extent follows the paper

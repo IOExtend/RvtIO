@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Hide projected window edges behind transverse faces of their host wall in opaque fine details.
 - Fit the above-cut dash pattern along the full projected side of an inclined stair top rail.
 - Print the above-cut outlines of supported inclined stair railing rods with the projected dash spacing.
 - Use the saved text background for supported descending stair-path labels in plans.
