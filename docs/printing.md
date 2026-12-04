@@ -2677,6 +2677,20 @@ residual is not missing geometry in most places:
   grayscale MAE falls to 13.37. Its 100 dpi line recall moves from 93.88% to 93.83% across the whole sheet
   while the emitted strokes stay the same.
 
+- Further Main Stair Detail controls separated the cladding pattern from background tone. Suppressing wall
+  surface patterns left the gray background in place. The sampled board strokes followed the same grid
+  within 0.3 paper points. The isolated upper and lower walls both rendered at gray 253 away from their
+  strokes. Setting the native view's sunlight to either 0% or 100%, or its cast-shadow intensity to 0%,
+  preserved the saved raster in the measured detail.
+- Hiding only topography raised the mean board background by 1.2 to 3.4 gray levels in the measured bands.
+  Hiding building pads or planting and entourage preserved those backgrounds. The current ambient-caster
+  trace attributes the upper wall's local model-space shading entirely to a projected floor slab.
+  In the native control, hiding that slab raised the three upper-wall background samples by 0.4 to 0.6 gray levels.
+  The terrain contribution and the existing slab contribution must both be accounted for. Applying the
+  existing terrain rays to the callout improved the measured lower-right board strip but increased the
+  detail's 144 dpi grayscale MAE from 14.04 to 14.18. Denser wall sampling increased it to 14.87. Applying
+  the section visibility check to every ambient hit left the measured detail raster unchanged.
+
 
 | Sheet | Printed | Still different |
 |---|---|---|
