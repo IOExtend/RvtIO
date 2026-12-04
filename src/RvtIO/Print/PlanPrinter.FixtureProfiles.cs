@@ -11,7 +11,7 @@ public static partial class PlanPrinter
         double Left, double Bottom, double Right, double Top, double MaxZ);
 
     private static List<(double X1, double Y1, double X2, double Y2)>? FixtureProfiles(
-        GeometryData geometry, bool respectTopPlanVisibility = false)
+        GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false)
     {
         if (geometry is not { BrepSolids.Count: > 1, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
@@ -32,7 +32,8 @@ public static partial class PlanPrinter
                 if ((uint)index >= faces.Count || !members.Add(index)) return null;
                 // The reader can deduplicate an identical face referenced by different closed solids.
                 assigned.Add(index);
-                if (respectTopPlanVisibility && faces[index].ExcludedFromTopPlan) continue;
+                if (respectTopPlanVisibility && faces[index].ExcludedFromTopPlan
+                    || ignoreInactiveNodes && faces[index].GeometryNode < 0) continue;
                 visibleFaces.Add(index);
                 if (decoded) decoded = AddFacets(faces[index], facets);
             }

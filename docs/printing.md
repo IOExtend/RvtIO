@@ -1456,9 +1456,11 @@ Plumbing fixtures represented by saved 2D family geometry draw the visible symbo
 saved graphics styles, placed by the instance transform. Opaque views also draw decoded background
 masks from closed face loops. Both follow the plan view range and hidden-element list. At medium
 detail, supported plumbing families whose model body is excluded from the top view draw their
-saved top-view regions, masking surfaces and symbolic lines, arcs and ellipses. Furniture uses
-the same projection when the family hides all model faces from above, including symbols with
-concave masks. If model faces remain visible, the saved mask must be convex and cover them.
+saved top-view regions, masking surfaces and symbolic lines, arcs and ellipses. A plumbing symbol
+with no mask can combine saved linework with active model faces that remain visible from above,
+as in a water tank with a symbolic body and a modeled cap. Furniture uses the same projection
+when the family hides all model faces from above, including symbols with concave masks. If
+furniture model faces remain visible, the saved mask must be convex and cover them.
 
 Generic model families whose body lies below the plan cut use the projected silhouette of their
 model faces, with the same visibility rules as furniture.

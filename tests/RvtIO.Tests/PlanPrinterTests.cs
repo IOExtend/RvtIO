@@ -2049,6 +2049,49 @@ public class PlanPrinterTests
         Assert.Single(plan.FurnitureFillRings!);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CollectLevel_CombinesLineOnlyFixtureSymbolsWithVisibleModelFaces(bool visibleCap)
+    {
+        const int viewId = 700;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 2);
+        var body = new GeoFace
+        {
+            GeometryNode = 1, ExcludedFromTopPlan = true,
+            OuterVertices = [[1, 1, 1], [6, 1, 1], [6, 3, 1], [1, 3, 1]],
+        };
+        var inactiveCap = new GeoFace
+        {
+            GeometryNode = -2, OuterVertices = [[4, 1, 2], [5, 1, 2], [5, 2, 2], [4, 2, 2]],
+        };
+        var cap = new GeoFace
+        {
+            GeometryNode = 3, OuterVertices = [[1, 1, 2], [2, 1, 2], [2, 2, 2], [1, 2, 2]],
+        };
+        var fixture = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_PlumbingFixtures, BoundingBox = [1, 1, 0, 6, 3, 2],
+            Geometry = new GeometryData { Faces = visibleCap ? [body, inactiveCap, cap] : [body, inactiveCap] },
+            PlacedPlanFixtureGraphics = new PlanFixtureGraphics([], [], new PlanFixtureProjection(
+                [new StyledModelLine([1, 3, 1], [6, 3, 1], 55)], [])),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(500, "Main", 0), Wall(600, 500, 0, 0, 10, 0), view, fixture],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [500, 500, 500]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+        });
+
+        var plan = PlanPrinter.CollectLevel(document, 500, viewId)!;
+
+        Assert.Equal(55, Assert.Single(plan.FixtureLines!).StyleId);
+        Assert.Equal(visibleCap, plan.FurnitureLines is { Count: > 0 });
+        Assert.Equal(visibleCap, plan.FurnitureFillRings is { Count: 1 });
+        Assert.All(plan.FurnitureLines ?? [], line => Assert.True(Math.Max(line.X1, line.X2) < 3 * 304.8));
+    }
+
     [SkippableTheory]
     [InlineData(false, true)]
     [InlineData(true, false)]

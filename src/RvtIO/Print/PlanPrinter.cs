@@ -1044,12 +1044,16 @@ public static partial class PlanPrinter
                 if (element.RootClassName == "FamilySymbol"
                     || !FurnitureInView(element, levelId, planRange))
                     continue;
-                if (opaqueFurniture && planRange != null && planDetail == 2
-                    && element.PlacedPlanFixtureGraphics?.MediumProjection is { Masks.Count: > 0 } projection
+                bool plumbingFixture = element.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
+                var projection = opaqueFurniture && planRange != null && planDetail == 2
                     && geometry.Faces.Any(face => face.ExcludedFromTopPlan)
-                    && (element.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures
+                    ? element.PlacedPlanFixtureGraphics?.MediumProjection : null;
+                bool lineOnlyFixture = plumbingFixture && projection is { Masks.Count: 0, Lines.Count: > 0 };
+                bool replaceBody = projection is { Masks.Count: > 0 }
+                    && (plumbingFixture
                         ? geometry.Faces.All(face => face.ExcludedFromTopPlan || face.GeometryNode < 0)
-                        : FixtureProjectionCoversBody(projection, geometry)))
+                        : FixtureProjectionCoversBody(projection, geometry));
+                if (projection != null && (replaceBody || lineOnlyFixture))
                 {
                     foreach (var line in projection.Lines)
                         (fixtureLines ??= []).Add((line.Start[0] * FeetToMillimetres, line.Start[1] * FeetToMillimetres,
@@ -1060,7 +1064,7 @@ public static partial class PlanPrinter
                         if (SignedArea(ring) < 0) ring.Reverse();
                         furnitureFill.Add(ring);
                     }
-                    continue;
+                    if (replaceBody) continue;
                 }
                 bool framingMember = element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming;
                 if (framingMember && opaqueFurniture && planDetail == 3 && planRange is { } framingRange
@@ -1075,11 +1079,16 @@ public static partial class PlanPrinter
                     continue;
                 }
                 bool planFurniture = opaqueFurniture && element.CategoryId == (int)BuiltInCategory.OST_Furniture;
-                var faces = planFurniture
-                    ? FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan)) : null;
+                var faces = planFurniture || lineOnlyFixture
+                    ? FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan
+                        && (!lineOnlyFixture || face.GeometryNode >= 0))) : null;
                 // A direction filter can replace the entire model with a symbol. Until that
                 // symbol is decoded, retain the model silhouette when no faces can project.
-                if (faces is not { Count: > 0 }) faces = FurnitureFaces(geometry.Faces);
+                if (faces is not { Count: > 0 })
+                {
+                    if (lineOnlyFixture) continue;
+                    faces = FurnitureFaces(geometry.Faces);
+                }
                 bool containedFixture = opaqueFurniture && planRange is { } fixtureRange
                     && element.BoundingBox is { Length: 6 } fixtureBounds
                     && fixtureBounds[2] >= fixtureRange.Bottom && fixtureBounds[5] <= fixtureRange.Cut
@@ -1093,7 +1102,8 @@ public static partial class PlanPrinter
                         * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
                     : 5.0;
                 var outline = (containedFixture
-                    ? FixtureProfiles(geometry, respectTopPlanVisibility: planFurniture) : null)
+                    ? FixtureProfiles(geometry, respectTopPlanVisibility: planFurniture || lineOnlyFixture,
+                        ignoreInactiveNodes: lineOnlyFixture) : null)
                     ?? SilhouetteLines(faces, cell);
                 if (outline.Count == 0) continue;
                 double sMinX = outline.Min(s => Math.Min(s.X1, s.X2));
