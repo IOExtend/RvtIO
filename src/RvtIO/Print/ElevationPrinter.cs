@@ -3484,6 +3484,13 @@ public static partial class ElevationPrinter
                         || opaqueOverviewSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls));
                 bool clipAtFixture = opaqueFineSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Furniture
                     && cover.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures && cover.DepthPlane != null;
+                bool coplanarWallOverFloor = (opaqueFineSection || opaqueOverviewSection) && !edge.IsCut
+                    && edge.CategoryId == (int)BuiltInCategory.OST_Floors && ownPlane != null
+                    && Math.Abs(ownPlane.Dx * dx + ownPlane.Dy * dy) > 0.01
+                    && cover.CategoryId == (int)BuiltInCategory.OST_Walls && !cover.Transparent
+                    && cover.DepthPlane is { } wallPlane
+                    && Math.Abs(wallPlane.Dx - ownPlane.Dx) < 1e-9 && Math.Abs(wallPlane.Dy - ownPlane.Dy) < 1e-9
+                    && Math.Abs(wallPlane.OriginDepth - ownPlane.OriginDepth) < 0.01;
                 if (cover.Transparent && !clipAtCurtainPane && !clipAtFixture)
                 {
                     // A see-through face cuts no stretch out of an edge: it hides one whole or leaves it whole.
@@ -3494,7 +3501,7 @@ public static partial class ElevationPrinter
                     return;
                 }
                 // A face that nowhere stands in front of any of the edge has no stretch to take.
-                if ((cover.DepthPlane != null || cover.Plane == null)
+                if (!coplanarWallOverFloor && (cover.DepthPlane != null || cover.Plane == null)
                     && farthest - (cover.DepthPlane?.Near ?? cover.MinDepth) - (Clearance(f) - 1) <= 1) return;
                 parameters.Clear();
                 parameters.Add(0);
@@ -3514,6 +3521,12 @@ public static partial class ElevationPrinter
                     double x = edge.X1 + dx * (from + to) / 2, y = edge.Y1 + dy * (from + to) / 2;
                     if (!Within(polygon, x, y) || !CanHide(f, x, y, out var sloped) || IsNeighbourPaneBeside(f))
                         continue;
+                    // An oblique wall face covers coplanar floor edges running into the section.
+                    if (coplanarWallOverFloor)
+                    {
+                        if (DistToPolygon(x, y, polygon) > 0.01) stretches.Add((from, to, false));
+                        continue;
+                    }
                     // How far the face stands in front of the edge, past what an insert is allowed to be set back by.
                     // Linear between two parameters.
                     double Lead(double at)

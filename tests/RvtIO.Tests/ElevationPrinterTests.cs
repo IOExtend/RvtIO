@@ -4202,6 +4202,39 @@ public class ElevationPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(true, true, 0, true)]
+    [InlineData(false, true, 0, false)]
+    [InlineData(true, true, -0.25, false)]
+    [InlineData(true, false, 0, false)]
+    public void Collect_ClipsTheCoplanarFloorSideThroughAnOpaqueWall(
+        bool opaque, bool oblique, double wallOffset, bool clipsFloor)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 5, 4, true);
+        double Depth(double y) => oblique ? 10 - y : 9;
+        double[] normal = oblique ? [Math.Sqrt(0.5), Math.Sqrt(0.5), 0] : [1, 0, 0];
+        var floor = QuadWall(901, [[Depth(0), 0, 1], [Depth(4), 4, 1], [Depth(4), 4, 2], [Depth(0), 0, 2]],
+            normal, (int)BuiltInCategory.OST_Floors);
+        var wall = QuadWall(902, [[Depth(1) + wallOffset, 1, 0], [Depth(3) + wallOffset, 3, 0],
+            [Depth(3) + wallOffset, 3, 3], [Depth(1) + wallOffset, 1, 3]], normal);
+        Assert.Single(floor.Geometry!.Faces).PlaneSurface = true;
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, floor, wall);
+        if (opaque) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "section", planeView: view));
+        var spans = content.Edges.Where(edge => edge.CategoryId == floor.CategoryId && !edge.IsCut
+                && Math.Abs(edge.Y1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y2 - edge.Y1) < 1e-6)
+            .Select(edge => (Start: Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 6),
+                End: Math.Round(Math.Max(edge.X1, edge.X2) / FeetToMillimetres, 6)))
+            .OrderBy(span => span.Start);
+        Assert.Equal(clipsFloor ? [(0d, 1d), (3d, 4d)] : new[] { (0d, 4d) }, spans);
+    }
+
     [Fact]
     public void AddLayerLines_SubdividesAWallPairByItsTypeStack()
     {
