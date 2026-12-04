@@ -4967,6 +4967,34 @@ public class ElevationPrinterTests
         Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.Y1, edge.Y2), 6);
     }
 
+    [Fact]
+    public void Collect_KeepsTheNearEdgeOfAnObliqueCrossedBillboardInElevation()
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var figure = QuadWall(600, [[0, 2, 0], [4, 4, 0], [4, 4, 2]], [-0.5, 1, 0],
+            (int)BuiltInCategory.OST_Entourage);
+        figure.SerializedOwnElementClassId = 1794;
+        var faces = figure.Geometry!.Faces;
+        faces[0].PolygonMesh = true;
+        faces.AddRange([
+            new() { OuterVertices = [[0, 2, 0], [4, 4, 2], [0, 2, 2]], Normal = [-0.5, 1, 0], PolygonMesh = true },
+            new() { OuterVertices = [[1, 5, 0], [3, 1, 0], [3, 1, 2]], Normal = [2, 1, 0], PolygonMesh = true },
+            new() { OuterVertices = [[1, 5, 0], [3, 1, 2], [1, 5, 2]], Normal = [2, 1, 0], PolygonMesh = true },
+        ]);
+
+        var content = ElevationPrinter.Collect(Document(view, figure), "south", planeView: view)!;
+        var edges = content.SiteOutlines!;
+        double exposedX = 3 * FeetToMillimetres;
+        var nearEdge = Assert.Single(edges, edge => edge.X1 == exposedX && edge.X2 == exposedX);
+        Assert.Equal(0, Math.Min(nearEdge.Y1, nearEdge.Y2), 6);
+        Assert.Equal(2 * FeetToMillimetres, Math.Max(nearEdge.Y1, nearEdge.Y2), 6);
+        Assert.DoesNotContain(edges, edge => edge.X1 == FeetToMillimetres && edge.X2 == edge.X1);
+    }
+
     [Theory]
     [InlineData(2, true, true)]
     [InlineData(2, false, false)]

@@ -10,6 +10,7 @@ public static partial class ElevationPrinter
         internal const double Tolerance = 0.1 / FeetToMillimetres;
 
         internal bool Contains(double[] point) => Math.Abs(X * point[0] + Y * point[1] - Offset) <= Tolerance;
+        internal bool IsEdgeOn(double[] view) => Math.Abs(X * view[0] + Y * view[1]) < 1e-5;
     }
 
     /// <summary>Recognize two perpendicular upright planes, with optional triangles at their base.</summary>
@@ -42,7 +43,7 @@ public static partial class ElevationPrinter
         double[] horizontal, double[] vertical, double[] view, double nearDepth, double? farDepth)
     {
         if (Math.Abs(vertical[2] - 1) > 1e-9 || Math.Abs(view[2]) > 1e-9) return [];
-        int sideIndex = planes.FindIndex(plane => Math.Abs(Along(plane, view)) < 1e-5);
+        int sideIndex = planes.FindIndex(plane => plane.IsEdgeOn(view));
         if (sideIndex < 0) return [];
         var side = planes[sideIndex];
         var front = planes[1 - sideIndex];
@@ -103,16 +104,30 @@ public static partial class ElevationPrinter
         var depths = faces.SelectMany(face => face.OuterVertices!).Select(point => Project(point, view)).ToArray();
         if (depths.Min() >= planeDepth || depths.Max() <= planeDepth) return null;
 
+        return ProjectBillboard(faces, planes, horizontal, vertical, view);
+    }
+
+    private static (List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges)? ProjectBillboard(
+        List<GeoFace> faces, List<BillboardPlane> planes, double[] horizontal, double[] vertical, double[] view,
+        double? nearDepth = null, double? farDepth = null)
+    {
+        if (Math.Abs(vertical[2] - 1) > 1e-9 || Math.Abs(view[2]) > 1e-9) return null;
+        double[]? nearOrigin = nearDepth is double near
+            ? [view[0] * near, view[1] * near, view[2] * near] : null;
         List<List<(double X, double Y)>>[] panels = [[], []];
         foreach (var face in faces)
         {
             var vertices = face.OuterVertices!;
-            var ring = vertices.Select(point => (Project(point, horizontal), Project(point, vertical))).ToList();
+            int panel = planes.FindIndex(plane => vertices.All(plane.Contains));
+            if (panel < 0) continue;
+            var ring = nearOrigin == null && farDepth == null
+                ? vertices.Select(point => (Project(point, horizontal), Project(point, vertical))).ToList()
+                : ClipAndProject(vertices);
+            if (ring.Count < 3) continue;
             double area = PlanPrinter.SignedArea(ring);
             if (Math.Abs(area) < 1e-6) continue;
             if (area < 0) ring.Reverse();
-            int panel = planes.FindIndex(plane => vertices.All(plane.Contains));
-            if (panel >= 0) panels[panel].Add(ring);
+            panels[panel].Add(ring);
         }
         var rings = panels.SelectMany(panel => panel).ToList();
         if (rings.Count == 0) return null;
@@ -124,10 +139,18 @@ public static partial class ElevationPrinter
 
         var (offsetA, slopeA) = ProjectedDepth(planes[0]);
         var (offsetB, slopeB) = ProjectedDepth(planes[1]);
-        // The upright panels exchange depth order at one horizontal coordinate in the section.
+        // The upright panels exchange depth order at one horizontal coordinate in the view.
         var visible = VisiblePanel(0, 1, offsetA - offsetB, slopeA - slopeB).ToList();
         visible.AddRange(VisiblePanel(1, 0, offsetB - offsetA, slopeB - slopeA));
         return (rings, visible);
+
+        List<(double X, double Y)> ClipAndProject(List<double[]> vertices)
+        {
+            var ring = vertices.Select(point => point.Select(value => value * FeetToMillimetres).ToArray()).ToList();
+            if (nearOrigin != null) ring = ClipBehind(ring, nearOrigin, view);
+            if (farDepth is double far) ring = ClipToDepth(ring, view, far).Ring;
+            return ring.Select(point => (Project(point, horizontal, 1), Project(point, vertical, 1))).ToList();
+        }
 
         (double Offset, double Slope) ProjectedDepth(BillboardPlane plane)
         {

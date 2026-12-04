@@ -723,8 +723,13 @@ public static partial class ElevationPrinter
                         bool wholeMesh = !cutMesh && wireFaces.Count == placedGeometry.Faces.Count;
                         bool outlineBillboard = wholeMesh && crossedBillboard;
                         const int entourageCategory = (int)BuiltInCategory.OST_Entourage;
+                        var visiblePanels = outlineBillboard && !cut && !billboardPlanes!.Any(plane => plane.IsEdgeOn(D))
+                            ? ProjectBillboard(placedGeometry.Faces, billboardPlanes!, H, V, D,
+                                clipProxyAtViewPlane ? viewPlaneDepth : null, farClipDepth)
+                            : null;
                         var entourageEdges = outlineBillboard
-                            ? OutlineJoinedRings(siteSilhouettes.Skip(silhouetteStart).ToList(),
+                            ? (IEnumerable<CollectedEdge>?)visiblePanels?.Edges ?? OutlineJoinedRings(
+                                siteSilhouettes.Skip(silhouetteStart).ToList(),
                                 entourageCategory, coverOppositeEdges: true)
                             : SiteWireEdges(wireFaces, H, V, D, viewPlaneDepth, cutMesh);
                         if (outlineBillboard && !cut)
