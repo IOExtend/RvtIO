@@ -221,6 +221,96 @@ public class ProjectElementsOnlyOptionTests
         return native;
     }
 
+    /// <summary>Once the elements are built, the state the read holds for a record that was not built goes. Of the parsed
+    /// parameters, what a later pass can still ask for under such an id stays: those of an id of the element table or of the
+    /// workset table (it ends as an empty element), of a record that names the group instance it defines, of the definition of
+    /// a family parameter, of id 0 and of an id above the positive integers, and those of whatever one of these holds, or an
+    /// id of the two tables that is none of the records left out, or an element no reach followed.</summary>
+    [Fact]
+    public void Release_DropsTheStateOfTheRecordsLeftOut_ButForWhatALaterPassCanStillAskFor()
+    {
+        const uint Built = 10, OfTheTable = 20, OfTheWorksets = 21, OfTheWorksetsAlone = 22, OfTheTableAlone = 23, Template = 30,
+            ParameterDefinition = 31, BlockAlone = 40, Dropped = 50, HeldByTheDropped = 51, Zero = 0, AboveTheIntegers = 0x8000_0001;
+        // each held by one that stays: in a field, among the element ids or among the integers of its parsed parameters
+        const uint HeldByTheTableId = 60, HeldTwoSteps = 61, HeldByTheWorksetId = 62, HeldByTheWorksetIdAlone = 63, HeldByTheTemplate = 64,
+            HeldByTheDefinition = 65, HeldByZero = 66, HeldAboveTheIntegers = 67, HeldByTheBlockAlone = 68, HeldByTheNegativeId = 69,
+            HeldByTheTableIdAlone = 70;
+        const int NegativeId = -5;
+        uint[] held = [HeldByTheTableId, HeldTwoSteps, HeldByTheWorksetId, HeldByTheWorksetIdAlone, HeldByTheTemplate, HeldByTheDefinition,
+            HeldByZero, HeldAboveTheIntegers, HeldByTheBlockAlone, HeldByTheNegativeId, HeldByTheTableIdAlone];
+        uint[] leftOut = [OfTheTable, OfTheWorksets, Template, ParameterDefinition, Dropped, HeldByTheDropped, Zero, AboveTheIntegers, .. held];
+        // not among the records left out: a built element, a definition that is a block alone, an element whose id is not
+        // positive, and an id only the workset table or only the element table knows, which has no record and got no element
+        uint[] withoutARecord = [OfTheWorksetsAlone, OfTheTableAlone];
+        uint[] others = [Built, BlockAlone, unchecked((uint)NegativeId), .. withoutARecord];
+        uint[] all = [.. others, .. leftOut];
+        var state = new ParsingState { RecordsNotReferredTo = [Dropped] };
+        state.ElemTable[Built] = 0;
+        state.ElemTable[OfTheTable] = 0;
+        state.ElemTable[OfTheTableAlone] = 0;
+        state.ElemWorksets[OfTheWorksets] = 0;
+        state.ElemWorksets[OfTheWorksetsAlone] = 0;
+        state.BlockOnlyIds.Add(BlockAlone);
+        foreach (uint id in all)
+        {
+            state.NativeParams[id] = Native();
+            if (!withoutARecord.Contains(id)) state.Records[id] = new ElementRecord { ElemId = id };
+            state.HeaderCategories[id] = 1;
+            state.HeaderDesignOptions[id] = 1;
+            state.HeaderBoundingBoxes[id] = null;
+        }
+        state.NativeParams[OfTheTable] = Native(("602:m_idSegment", (int)HeldByTheTableId));
+        state.NativeParams[HeldByTheTableId] = Native(("3170:m_typeId", (int)HeldTwoSteps));
+        state.NativeParams[OfTheWorksets] = Native(("m_any", (int)HeldByTheWorksetId));
+        state.NativeParams[OfTheWorksetsAlone] = Native(("3556#0:m_idSystem", (int)HeldByTheWorksetIdAlone));
+        state.NativeParams[OfTheTableAlone] = Native(("3556#0:m_idSystem", (int)HeldByTheTableIdAlone));
+        state.NativeParams[Template] = Native(("1333:m_definingGroupInstId", 7), ("m_any", (int)HeldByTheTemplate));
+        state.NativeParams[ParameterDefinition] = Native(("2870:m_pParamDef.class", 2866), ("m_any", (int)HeldByTheDefinition));
+        state.NativeParams[Zero] = Native(("m_any", (int)HeldByZero));
+        state.NativeParams[AboveTheIntegers] = Native(("m_any", (int)HeldAboveTheIntegers));
+        state.NativeParams[BlockAlone].ElementIds.Add((1, (int)HeldByTheBlockAlone));
+        state.NativeParams[unchecked((uint)NegativeId)].Ints.Add((1, (int)HeldByTheNegativeId));
+        state.NativeParams[Dropped] = Native(("m_any", (int)HeldByTheDropped));
+
+        int dropped = RvtFileReader.ReleaseRecordsLeftOut(state, [.. leftOut],
+            [new Element { Id = (int)Built }, new Element { Id = (int)BlockAlone }, new Element { Id = NegativeId }]);
+
+        Assert.Equal(2, dropped);
+        Assert.Equal(all.Except([Dropped, HeldByTheDropped]).Order(), state.NativeParams.Keys.Order());
+        Assert.Equal(others.Except(withoutARecord).Order(), state.Records.Keys.Order());
+        Assert.Equal(others.Concat([OfTheTable, OfTheWorksets]).Order(), state.HeaderBoundingBoxes.Keys.Order());
+        Assert.Empty(state.HeaderCategories);
+        Assert.Empty(state.HeaderDesignOptions);
+        Assert.Null(state.RecordsNotReferredTo);
+    }
+
+    /// <summary>The element of id 0 is no source of the reach, which follows positive ids: what its parsed parameters hold
+    /// stays.</summary>
+    [Fact]
+    public void Release_KeepsWhatTheElementOfIdZeroHolds()
+    {
+        var state = new ParsingState();
+        state.NativeParams[0] = Native(("m_any", 60));
+        state.NativeParams[60] = Native();
+        state.NativeParams[61] = Native();
+
+        Assert.Equal(1, RvtFileReader.ReleaseRecordsLeftOut(state, [60, 61], [new Element { Id = 0 }]));
+        Assert.Equal([0u, 60u], state.NativeParams.Keys.Order());
+    }
+
+    /// <summary>A pass of the finalization returns early when no record was parsed: a table that held records keeps them
+    /// rather than become empty.</summary>
+    [Fact]
+    public void Release_DoesNotEmptyTheTableOfParsedRecords()
+    {
+        var state = new ParsingState();
+        state.NativeParams[50] = Native();
+        state.NativeParams[51] = Native();
+
+        Assert.Equal(0, RvtFileReader.ReleaseRecordsLeftOut(state, [50, 51], []));
+        Assert.Equal([50u, 51u], state.NativeParams.Keys.Order());
+    }
+
     /// <summary>An id outside the table is reached through the type of an element, its references, an integer parameter, the
     /// ids its records name, a symbol its geometry places and the material of a face; an id of the table is not.</summary>
     [Fact]

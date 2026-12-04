@@ -49,10 +49,12 @@ public class RvtReaderOptions
     /// the read, so that the model is built with less memory in use. For a caller that keeps only the result of the read, such as a
     /// document opened with <see cref="RvtDocument.Open"/>; the model that is read is the same. It applies to a file read in the
     /// layout the reader ships (a file of Revit 2022 or of an unknown release) and to a file that <see cref="R22Layout"/> rewrote
-    /// into that layout. A file that is read by its own class schema without the rewrite keeps its streams as without the option,
-    /// and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them. With the option the reader also
-    /// drops, for a file of any layout, the geometry blocks it decoded and its per-element tables as soon as the elements hold
-    /// what was read from them. Off by default.</summary>
+    /// into that layout; of a rewritten file the streams of the file itself go earlier, once its element records are read, and
+    /// the rewritten ones before the model is built. A file that is read by its own class schema without the rewrite keeps its
+    /// streams as without the option, and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them.
+    /// With the option the reader also drops, for a file of any layout, the geometry blocks it decoded and its per-element
+    /// tables as soon as the elements hold what was read from them. Where <see cref="ProjectElementsOnly"/> leaves records
+    /// unbuilt, it drops what it holds for them as well. Off by default.</summary>
     public bool ReleasePartitions { get; set; }
 
     /// <summary>Build only the elements of the project: those of its element table that are no content of the document of a
@@ -86,8 +88,34 @@ public class RvtReaderOptions
     /// symbols placed in the model. With the option they are not kept: <see cref="Model.GeometryData.Faces"/> of such an element
     /// builds them again, the same faces, when it is first read. A consumer that draws the instance from the symbol and its
     /// placement, as a scene does, never reads them, and on a model of many instances they are most of the faces in memory.
-    /// A consumer that reads the faces of every element pays for building them twice. Off by default.</summary>
+    /// An element whose symbols were cut to its bounding box is drawn from the faces that are left and keeps them, unless
+    /// <see cref="UndrawnFacesOnDemand"/> is on and the element is never drawn. A consumer that reads the faces of every
+    /// element pays for building them twice. Off by default.</summary>
     public bool PlacedFacesOnDemand { get; set; }
+
+    /// <summary>The faces a surface is tessellated into repeat the corners of their neighbours, and each face holds its corners
+    /// as arrays of its own. With the option the vertices of one geometry block that are equal bit for bit are one array, which
+    /// the faces share: the coordinates, the faces and their vertex lists are the same, and on a model of pipes many of the
+    /// vertex arrays are not kept twice. For a consumer that only reads the geometry, as a scene does: writing into a vertex
+    /// of one face in place then moves it in every face that shares it. Off by default.</summary>
+    public bool ShareEqualVertices { get; set; }
+
+    /// <summary>Some elements are never drawn by a mesh extraction: a group template and its members, an element outside an exact
+    /// element table (a record found outside it, a definition that is a geometry block alone) and, with
+    /// <see cref="ProjectElementsOnly"/>, the content of the document of a loaded family. Nothing on the way to a scene reads
+    /// the faces of such an element unless an element that may be drawn places it whole: a symbol that is placed as its box
+    /// only, or that nothing places, is read by no one. With the option such an element does not keep the faces of its own
+    /// geometry block, when the block is faces alone, holds fewer than 128 bytes for each of them, and the element is not a
+    /// wall, a floor, a curtain panel or a mullion (the read measures those from their faces). The element keeps a copy of the
+    /// bytes of the block instead, and <see cref="Model.GeometryData.Faces"/> decodes it again and builds the same faces when
+    /// it is first read. With <see cref="DetailLevelQuantities"/> off, a block of such an element that no placement reads
+    /// gives its faces up inside the read itself (when all blocks are decoded, and a large one as soon as it is decoded), so
+    /// the peak memory of the read is lower too, not only what the document holds. With <see cref="PlacedFacesOnDemand"/> on
+    /// as well, such an element whose geometry is its symbols placed gives up those faces also where the symbols were cut to
+    /// its bounding box, when they are at least as many as the faces of the blocks that build them again. On a model with
+    /// drawings imported into its families those are most of the faces in memory. A consumer that reads the faces of every
+    /// element pays for decoding those blocks twice. Off by default.</summary>
+    public bool UndrawnFacesOnDemand { get; set; }
 
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }

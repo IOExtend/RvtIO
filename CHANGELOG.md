@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Add experimental native RVT downgrade output using a target-release profile. The CLI writes a separate file and can report known omissions. Writing projects for Revit 2020 or 2021 requires a complete target project with unit data.
+
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
   `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see
@@ -52,11 +54,32 @@ API between minor releases.
   same faces, when it is first read. The element, its parameters and its bounding box are the same. A consumer that draws
   an instance from its symbol and its placement never reads those faces; one that reads the faces of every element builds
   them twice.
+- `RvtReaderOptions.ShareEqualVertices` (off by default). The vertices of one geometry block that are equal bit for bit are
+  one array, which its faces share, instead of an array for every corner of every face. The coordinates, the faces and
+  their vertex lists are the same. For a consumer that only reads the geometry: writing into a vertex of one face in place
+  then moves it in every face that shares it.
+- `RvtReaderOptions.UndrawnFacesOnDemand` (off by default). An element that a mesh extraction never draws (a group template
+  or one of its members, an element outside an exact element table, and with `ProjectElementsOnly` the content of the
+  document of a loaded family) and that no element which may be drawn places whole does not keep the faces of its own
+  geometry block, when the block is faces alone and holds fewer than 128 bytes for each of them, and the element is not a
+  wall, a floor, a curtain panel or a mullion. It keeps a copy of the bytes of the block, and `GeometryData.Faces` decodes
+  it again and builds the same faces when it is first read. The element, its parameters and its bounding box are the same.
+  With `DetailLevelQuantities` off, a block of such an element that no placement reads gives its faces up inside the read
+  itself (when all blocks are decoded, and a large one as soon as it is decoded), which lowers the peak memory of the read
+  and not only what the document holds. With `PlacedFacesOnDemand` on as well, such an element whose geometry is its
+  symbols placed gives up those faces also where the symbols were cut to its bounding box (an element that may be drawn is
+  drawn from them and keeps them). On a model with drawings imported into its families those are most of the faces in
+  memory; a consumer that reads the faces of every element decodes those blocks twice.
 
 ### Changed
 
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.PlacedFacesOnDemand`: a scene draws
   an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ShareEqualVertices`: a scene reads
+  the vertices and writes none. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.UndrawnFacesOnDemand`: a scene
+  reads the faces of the elements it draws and of the symbols they place. The scene is unchanged and is read with less
+  memory.
 - The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
   pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
 - With `RvtReaderOptions.ResolveCurrentCopies` (the default), after the stale copies of the records of a framed partition
@@ -72,6 +95,16 @@ API between minor releases.
 - With `RvtReaderOptions.ReleasePartitions` the reader also drops the geometry blocks it decoded and its per-element tables
   as soon as the elements hold what was read from them, instead of at the end of the read. The model is the same. The
   cache of placed family symbols now ends with the last pass that places symbols, in every read.
+- With `RvtReaderOptions.ProjectElementsOnly` and `RvtReaderOptions.ReleasePartitions` together, once the elements are built
+  the reader drops what it holds for the records that were not built: their records, their header outlines and their parsed
+  parameters, and the header categories and design options of every record, which only the creation of an element reads.
+  Of the parsed parameters, what a later pass can still ask for under such an id stays: those of an id of the element table,
+  of the definition of a family parameter, of a record that names the group instance it defines, and of what these hold.
+  The model is the same.
+- A geometry block whose measures are decoded on demand keeps the bytes of the block for that and no longer the whole state
+  of its decoding with the decompressed partition it was read from. A face of a block is completed in place instead of
+  being copied, and gets the arrays the schema-driven decoder never fills only when they are read. The model is the same
+  and is read with less memory.
 - `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
   the peak memory and the time of reading a scene of a Revit 2022 file. Apart from three things that can differ for such a
   file, the elements, instances, geometries, property sets and levels of the scene are the same. A material can get the
@@ -97,6 +130,34 @@ API between minor releases.
   `StorageType` is kept, which holds every declared value.
 - The patches a cylindrical face is tessellated into share one copy of the origin, the axis and the reference direction of
   its cylinder instead of holding a copy each, which lowers the memory of reading a model with many pipes.
+- The named fields the reader keeps for each record it has parsed are, once the record is stored, a list of keys shared by
+  the records with the same keys and an array of values for each record, instead of a dictionary for each record. The model
+  is the same and is read with less memory.
+- A face keeps what few faces hold (what a planar face of the file carries besides its polygon, and the envelope, the
+  area, the inner loops and the edge indices of a `GeoFace`) in an object of its own, made when the first of those is
+  given a value. The properties of `GeoFace` are unchanged; a model of pipes, whose faces are patches of cylinders, is
+  read with less memory.
+- Reading in a browser (a WebAssembly build compiled ahead of time) takes less time; the model is the same. A decoder
+  that cannot read a field throws a new exception object each time instead of one kept for its thread: that runtime adds
+  the frames of each throw to the trace the object already carries, so the cost of the throws grew with the square of their
+  number. The read of a model no longer catches an exception inside a `finally` block and no longer builds its elements in
+  a generic method: that runtime leaves such a method, and the body of a parallel loop in it, to its interpreter. The edits
+  of a record that is rewritten into the Revit 2022 layout are put in order by a loop instead of a query.
+- A file of a later release that `R22Layout` rewrites is read with less memory when `ReleasePartitions` is set; the model
+  is the same. The streams of the file itself are released once its element records are read instead of just before the
+  model is built; with `ResolveCurrentCopies` off they stay until the stream walk is over when the file has walls, text
+  notes or dimensions, whose types then depend on the walk. The rewritten records of the project are held once, in the
+  rewritten streams, instead of a second time on their own, and are rewritten once. The rewrite reads a stream as the
+  chunks it is held in instead of making one array of the whole stream.
+- The release of the partition streams empties the lists of their chunks, not only the lists of the streams. Where the
+  collector finds the objects in use by scanning the stack conservatively, as in a browser, a list that a word of the stack
+  still points at kept every chunk of its stream to the end of the read.
+- Reading in a browser takes less time where the geometry of the elements is built; the model is the same. A browser
+  runtime that is compiled ahead of time has no compiled code for a query over numbers or structs, for the .NET sort of a
+  struct, for the default comparer of a tuple key, or for an array of structs read through a list interface, and ran them
+  in its interpreter. The faces of a solid are renumbered, the loops of a profile are gathered and told apart as outer
+  loops and holes, and the nodes that have a polygon are collected by loops; the corners of a face are sorted by code of
+  the reader, and the dictionaries that are looked up for every vertex compare their keys with a comparer of the reader.
 
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 

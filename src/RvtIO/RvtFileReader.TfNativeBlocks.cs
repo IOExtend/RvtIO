@@ -96,7 +96,7 @@ public partial class RvtFileReader
                         datum.XVector, datum.Envelope, datum.Origin, datum.YVector);
                 if (values is not { Count: > 0 }) values = null;
                 hasNative |= values != null;
-                return new Update(values, grid, decodedRoot, Level: level);
+                return new Update(values?.Stored(state.NativeFieldLayouts), grid, decodedRoot, Level: level);
             }
 
             if (state.R22View && root && TfBlockDeserializer.IsSubclassOf(cls, 1794))

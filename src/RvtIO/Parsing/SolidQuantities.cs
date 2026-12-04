@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -41,7 +42,7 @@ internal static class SolidQuantities
     internal static Shell? OfSingleClosedShell(GeometryData? geometry)
     {
         // faces left to be built on demand were measured before they were dropped
-        if (geometry?.FacesOnDemand is { } left) return left.Shell;
+        if (geometry?.FacesOnDemand is { ShellMeasured: true } left) return left.Shell;
         if (geometry?.BrepSolids is not { Count: 1 } solids || !solids[0].IsClosed) return null;
         var faces = new List<List<List<double[]>>>(); // face -> loops (outer first) -> points
         foreach (int index in solids[0].FaceIndices)
@@ -150,7 +151,7 @@ internal static class SolidQuantities
     /// <summary>Numbers the points of a shell, one number per position within <see cref="VertexTolerance"/>.</summary>
     private sealed class VertexIndex
     {
-        private readonly Dictionary<(long, long, long), List<(double[] Point, int Id)>> _cells = new();
+        private readonly Dictionary<(long, long, long), List<(double[] Point, int Id)>> _cells = new(LongTripleComparer.Instance);
         private int _count;
 
         public int Id(double[] point)

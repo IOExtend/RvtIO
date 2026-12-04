@@ -442,7 +442,7 @@ public static class ElementMeshes
         var points = new List<(double X, double Y)>();
         var loops = new List<int[]>(rings.Count);
         var outerFlags = new bool[rings.Count];
-        double expectedArea = 0;
+        double expectedArea = 0, outerArea = 0;
         for (int ringIndex = 0; ringIndex < rings.Count; ringIndex++)
         {
             var ring = rings[ringIndex];
@@ -459,8 +459,9 @@ public static class ElementMeshes
             outerFlags[ringIndex] = ringIndex == 0;
             double ringArea = Math.Abs(GeTess.SignedArea(projected));
             expectedArea += ringIndex == 0 ? ringArea : -ringArea;
+            // the points of the first loop are the projected points of the first ring
+            if (ringIndex == 0) outerArea = ringArea;
         }
-        double outerArea = Math.Abs(GeTess.SignedArea(loops[0].Select(index => points[index]).ToList()));
 
         var triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
         double coveredArea = 0;

@@ -63,18 +63,40 @@ internal static partial class ElementBuilder
 
     /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
     /// whole, gives up the faces it was just given. They are built again by the same two placements, from the same blocks, when
-    /// <see cref="GeometryData.Faces"/> is read; the facts kept are what the readers on the way to a scene ask of the faces.</summary>
+    /// <see cref="GeometryData.Faces"/> is read; the facts kept are what the readers on the way to a scene ask of the faces.
+    /// Symbols clipped to the box of the element are drawn from these faces, so they stay, unless the element is never drawn
+    /// (see <see cref="FacesAreNeverRead"/>): the same placements clip them the same when they are read.</summary>
     private static void LeavePlacedFacesToDemand(Element elem, uint elemId, GRepData? grep, ParsingState state, bool transformOnly)
     {
         if (state.PlacedFaces is not { } source
-            || elem.Geometry is not { ExactMappedInstances.Count: > 0, PlacedSymbolClipped: false, PlacedSymbolBox: false } geometry
+            || elem.Geometry is not { ExactMappedInstances.Count: > 0, PlacedSymbolBox: false } geometry
+            || geometry.PlacedSymbolClipped && !FacesAreNeverRead(elem, elemId, state)
             || geometry.FacesOnDemand != null || geometry.Faces is not { Count: > 0 } faces)
             return;
 
         // what the two placements read: the block of the element and, through every nested instance, the blocks of the symbols
-        if (grep != null) Keep(elemId, state.GrepBlocks, source.Blocks);
+        var roots = new List<uint>(2);
+        if (grep != null) roots.Add(elemId);
         if (transformOnly && state.FamilyInstanceTransforms.TryGetValue(elemId, out var placement) && placement.SymbolId > 0)
-            Keep((uint)placement.SymbolId, state.GrepBlocks, source.Blocks);
+            roots.Add((uint)placement.SymbolId);
+        // A symbol cut down to a few faces would have its whole block held for those few: clipped faces are given up only
+        // when they are at least as many as the faces of the blocks that build them again. Every block counts, also one
+        // that another element holds already, so that the answer does not depend on the order the elements are built in.
+        if (geometry.PlacedSymbolClipped)
+        {
+            var read = new HashSet<uint>();
+            long held = 0;
+            void Count(uint owner)
+            {
+                if (!state.GrepBlocks.TryGetValue(owner, out var block) || !read.Add(owner)) return;
+                held += block.FaceCount;
+                foreach (var instance in block.Instances)
+                    if (instance.SymbolElemId > 0) Count((uint)instance.SymbolElemId);
+            }
+            foreach (uint root in roots) Count(root);
+            if (held > faces.Count) return;
+        }
+        foreach (uint root in roots) Keep(root, state.GrepBlocks, source.Blocks);
         static void Keep(uint owner, Dictionary<uint, GRepData> decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> kept)
         {
             if (!decoded.TryGetValue(owner, out var block) || !kept.TryAdd(owner, block)) return;
@@ -82,15 +104,14 @@ internal static partial class ElementBuilder
                 if (instance.SymbolElemId > 0) Keep((uint)instance.SymbolElemId, decoded, kept);
         }
 
-        var facts = new GeometryData.FaceFacts(faces.Count, faces.Any(face => face.GeometryNode > 0),
-            faces.All(face => face.GInfoFlags is uint flags && (flags & ProductRules.FaceFillFlag) == 0),
-            SolidQuantities.OfSingleClosedShell(geometry));
-        geometry.LeaveFacesToDemand(facts, PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
+        if (geometry.PlacedSymbolClipped) Interlocked.Increment(ref source.LeftClipped.Value);
+        geometry.LeaveFacesToDemand(FactsOf(geometry, faces), PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
     }
 
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
     private static Func<List<GeoFace>> PlacedFacesOf(ParsingState.PlacedFaceSource source, GRepData? grep, uint elemId, int id, bool transformOnly) => () =>
     {
+        Interlocked.Increment(ref source.Rebuilt.Value);
         var again = new Element { Id = id };
         var from = source.State;
         if (grep != null)
@@ -109,7 +130,7 @@ internal static partial class ElementBuilder
     private static void ExpandTransformOnlyInstanceGeometry(
         Element elem, uint elemId, ParsingState state, GeometryDetail detail = GeometryDetail.Fine)
     {
-        if ((elem.Geometry?.Faces?.Count ?? 0) >= 3) return;
+        if (FaceCountOf(elem.Geometry) >= 3) return;
         if (!state.FamilyInstanceTransforms.TryGetValue(elemId, out var fi)) return;
         if (fi.SymbolId <= 0 || fi.SymbolId == elem.Id) return;
         var placedBox = new StrongBox<bool>();
@@ -123,7 +144,7 @@ internal static partial class ElementBuilder
             return;
         }
         elem.Geometry ??= new GeometryData();
-        bool hadOwnFaces = elem.Geometry.Faces.Count > 0;
+        bool hadOwnFaces = FaceCountOf(elem.Geometry) > 0;
         AppendPlacedGeometry(elem.Geometry, placed);
         if (placedBox.Value) elem.Geometry.PlacedSymbolBox = true;
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
@@ -185,7 +206,7 @@ internal static partial class ElementBuilder
     {
         if (SymbolDiagPath == null) return;
         string block = state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)
-            ? $"present faces={symbol.Faces.Count} instances={symbol.Instances.Count} "
+            ? $"present faces={symbol.FaceCount} instances={symbol.Instances.Count} "
                 + $"box=[{string.Join(',', symbol.BoundingBox ?? [])}]"
             : "absent";
         File.AppendAllText(SymbolDiagPath,
@@ -285,15 +306,9 @@ internal static partial class ElementBuilder
         {
             if (!state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)) return null;
             symbol = SelectDetailGeometry(symbol, detail)!;
-            if (symbol.Faces.Count > scaledComponentFaceBudget && IsRescaledPlacement(transform))
+            if (symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform))
             {
-                // The most frequent face material and graphics style of the replaced component (the
-                // smaller id on a tie).
-                static int MostFrequent(IEnumerable<int> values) => values.GroupBy(value => value)
-                    .OrderByDescending(group => group.Count()).ThenBy(group => group.Key)
-                    .Select(group => group.Key).FirstOrDefault(-1);
-                int material = MostFrequent(symbol.Faces.Select(face => face.RenderStyleId ?? 0).Where(id => id > 0));
-                int style = MostFrequent(symbol.Faces.Select(face => face.GeometryStyle).Where(id => id > 0));
+                var (material, style) = MostFrequentMaterialAndStyle(symbol);
                 if (placedBox != null) placedBox.Value = true;
                 return BuildPlacedBox(symbol.BoundingBox, transform, material > 0 ? material : null, style);
             }
@@ -301,7 +316,7 @@ internal static partial class ElementBuilder
 
             var cache = state.SymbolPlacementGeometry;
             GeometryData? own;
-            if (symbol.Faces.Count == 0) own = null;
+            if (symbol.FaceCount == 0) own = null;
             else if (cache == null) own = BuildGeometryData(symbol, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
             else
             {
@@ -386,17 +401,28 @@ internal static partial class ElementBuilder
         if (geometry.BrepSolids is not { Count: > 0 }) return;
         var solidKeys = new HashSet<string>(StringComparer.Ordinal);
         var uniqueSolids = new List<GeoBrepSolid>();
+        var taken = new HashSet<int>();
         foreach (var solid in geometry.BrepSolids)
         {
-            var mapped = solid.FaceIndices
-                .Where(index => (uint)index < oldToNew.Length)
-                .Select(index => oldToNew[index]).Distinct().OrderBy(index => index).ToList();
+            var mapped = new List<int>(solid.FaceIndices.Count);
+            taken.Clear();
+            foreach (int index in solid.FaceIndices)
+                if ((uint)index < oldToNew.Length && taken.Add(oldToNew[index])) mapped.Add(oldToNew[index]);
+            Ordering.Ascending(CollectionsMarshal.AsSpan(mapped));
             if (mapped.Count < 4) continue;
             string key = $"{solid.IsClosed}:{string.Join(',', mapped)}";
             if (solidKeys.Add(key))
-                uniqueSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                uniqueSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
         }
         geometry.BrepSolids = uniqueSolids.Count > 0 ? uniqueSolids : null;
+    }
+
+    /// <summary>The list without the room it was given for the numbers that were then left out: a model keeps one such
+    /// list for every solid.</summary>
+    private static List<int> Exact(List<int> list)
+    {
+        list.Capacity = list.Count;
+        return list;
     }
 
     private sealed class ExactFaceComparer : IEqualityComparer<GeoFace>
@@ -632,13 +658,15 @@ internal static partial class ElementBuilder
         if (faceMap != null && sym.BrepSolids is { } solids)
         {
             outGeo.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in solids)
             {
-                var mapped = solid.FaceIndices
-                    .Where(i => (uint)i < (uint)faceMap.Length && faceMap[i] > 0)
-                    .Select(i => faceMap[i] - 1).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                foreach (int i in solid.FaceIndices)
+                    if ((uint)i < (uint)faceMap.Length && faceMap[i] > 0 && taken.Add(faceMap[i] - 1)) mapped.Add(faceMap[i] - 1);
                 if (mapped.Count >= 4)
-                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }
             if (outGeo.BrepSolids.Count == 0) outGeo.BrepSolids = null;
         }
@@ -816,16 +844,19 @@ internal static partial class ElementBuilder
         if (source.BrepSolids is { Count: > 0 })
         {
             result.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in source.BrepSolids)
             {
-                var mapped = solid.FaceIndices.Where(oldToNew.ContainsKey)
-                    .Select(index => oldToNew[index]).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                bool anyClipped = false;
+                foreach (int index in solid.FaceIndices)
+                {
+                    if (oldToNew.TryGetValue(index, out int newIndex) && taken.Add(newIndex)) mapped.Add(newIndex);
+                    anyClipped |= clippedFaces.Contains(index);
+                }
                 if (mapped.Count >= 4)
-                    result.BrepSolids.Add(new GeoBrepSolid
-                    {
-                        FaceIndices = mapped,
-                        IsClosed = solid.IsClosed && !solid.FaceIndices.Any(clippedFaces.Contains),
-                    });
+                    result.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed && !anyClipped });
             }
             if (result.BrepSolids.Count == 0) result.BrepSolids = null;
         }
@@ -842,7 +873,8 @@ internal static partial class ElementBuilder
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct QuantizedCorner(long X, long Y, long Z) : IComparable<QuantizedCorner>
     {
-        public int CompareTo(QuantizedCorner other) => (X, Y, Z).CompareTo((other.X, other.Y, other.Z));
+        public int CompareTo(QuantizedCorner other) =>
+            X != other.X ? X.CompareTo(other.X) : Y != other.Y ? Y.CompareTo(other.Y) : Z.CompareTo(other.Z);
     }
 
     /// <summary>Equality key of the quantized corner multiset. Base64 keeps the opening separators outside the ring alphabet.</summary>
@@ -854,7 +886,8 @@ internal static partial class ElementBuilder
             var p = cs[i];
             corners[i] = new((long)Math.Round(p[0] * 1e4), (long)Math.Round(p[1] * 1e4), (long)Math.Round(p[2] * 1e4));
         }
-        corners.Sort();
+        // not Span.Sort: see Ordering
+        Ordering.Ascending(corners);
         return Convert.ToBase64String(MemoryMarshal.AsBytes(corners));
     }
 
@@ -1073,7 +1106,9 @@ internal static partial class ElementBuilder
         }
 
         // Revit exports every Geometry node as a solid.
-        var nodesWithPolygons = geo.Faces.Select(face => face.GeometryNode).Where(node => node > 0).ToHashSet();
+        var nodesWithPolygons = new HashSet<int>();
+        foreach (var polygonFace in geo.Faces)
+            if (polygonFace.GeometryNode > 0) nodesWithPolygons.Add(polygonFace.GeometryNode);
         var ghostNodes = grep.Faces.Where(face => face.GeometryNode > 0 && !nodesWithPolygons.Contains(face.GeometryNode))
             .GroupBy(face => face.GeometryNode)
             .Where(group => group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
@@ -1093,13 +1128,15 @@ internal static partial class ElementBuilder
         if (grep.Solids.Count > 0)
         {
             geo.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in grep.Solids)
             {
-                var mapped = solid.FaceIndices
-                    .Where(i => (uint)i < (uint)grepFaceToGeoFace.Length)
-                    .Select(i => grepFaceToGeoFace[i]).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                foreach (int i in solid.FaceIndices)
+                    if ((uint)i < (uint)grepFaceToGeoFace.Length && taken.Add(grepFaceToGeoFace[i])) mapped.Add(grepFaceToGeoFace[i]);
                 if (mapped.Count >= 4)
-                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }
             if (geo.BrepSolids.Count == 0) geo.BrepSolids = null;
         }
@@ -1153,7 +1190,7 @@ internal static partial class ElementBuilder
 
     public static void AddComputedBipsFromGeometry(Element elem, GRepData grep, ParsingState state)
     {
-        if (grep.Faces.Count == 0) return;
+        if (grep.FaceCount == 0) return;
         // Face-derived quantities hold only for slab-like categories (floors/ceilings/roofs/foundations).
         bool slabLike = elem.CategoryId is -2000032 or -2000038 or -2000035 or -2001300;
         if (!slabLike) return;
@@ -1282,7 +1319,6 @@ internal static partial class ElementBuilder
             && !cat.Contains("Specialty") && !cat.Contains("Entourage"))
             return;
 
-        var existingBips = new HashSet<int>(elem.Parameters.Select(p => p.Id));
         double dx = box[3] - box[0];
         double dy = box[4] - box[1];
         double dz = box[5] - box[2];
@@ -1299,11 +1335,17 @@ internal static partial class ElementBuilder
             elem.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, value));
             (elem.BoundingBoxDimensionParamIds ??= new HashSet<int>()).Add(id);
         }
-        if (!existingBips.Contains(-1001301) && width > 1e-6) // GENERIC_WIDTH
+        // Each id is tested once, before its own add, so a live scan sees what a snapshot of the ids would.
+        bool Has(int id)
+        {
+            foreach (var p in elem.Parameters) if (p.Id == id) return true;
+            return false;
+        }
+        if (!Has(-1001301) && width > 1e-6) // GENERIC_WIDTH
             AddApproximate(-1001301, "GENERIC_WIDTH", width);
-        if (!existingBips.Contains(-1001300) && height > 1e-6) // GENERIC_HEIGHT
+        if (!Has(-1001300) && height > 1e-6) // GENERIC_HEIGHT
             AddApproximate(-1001300, "GENERIC_HEIGHT", height);
-        if (!existingBips.Contains(-1001302) && thickness > 1e-6) // GENERIC_THICKNESS
+        if (!Has(-1001302) && thickness > 1e-6) // GENERIC_THICKNESS
             AddApproximate(-1001302, "GENERIC_THICKNESS", thickness);
     }
 
@@ -1452,7 +1494,7 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepDataForElem, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(elemId, grepDataForElem, state);
             ExpandInstanceGeometry(elem, grepDataForElem, state);
         }
 
@@ -1477,6 +1519,7 @@ internal static partial class ElementBuilder
 
         ApplyOwnWallPlanarBody(elem, state);
         LeavePlacedFacesToDemand(elem, elemId, grepDataForElem, state, transformOnly: true);
+        LeaveUndrawnFacesToDemand(elem, elemId, state);
         return elem;
     }
 
@@ -3382,14 +3425,7 @@ internal static partial class ElementBuilder
         var groupOfMember = new Dictionary<int, int>();
         foreach (var (group, members) in state.GroupMembers.OrderBy(pair => pair.Key))
             foreach (int member in members) groupOfMember.TryAdd(member, (int)group);
-        var templateIds = new HashSet<int>();
-        foreach (var native in state.NativeParams.Values)
-            if (native.Fields.TryGetValue("1333:m_definingGroupInstId", out int defining) && defining > 0)
-            {
-                templateIds.Add(defining);
-                if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
-                    foreach (int member in templateMembers) templateIds.Add(member);
-            }
+        var templateIds = GroupTemplateIds(state);
         bool hasZeroPhase = Parameter.HasZeroProjectPhase(info, state);
         bool hasZeroDimStyle = Parameter.HasZeroDimensionStyle(info, state);
         if (info.Elements.Count > 0)
@@ -4548,7 +4584,7 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepData, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(eid, grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -4591,6 +4627,7 @@ internal static partial class ElementBuilder
 
         ApplyOwnWallPlanarBody(elem, state);
         LeavePlacedFacesToDemand(elem, eid, grepData, state, transformOnly: true);
+        LeaveUndrawnFacesToDemand(elem, eid, state);
         return elem;
     }
 
@@ -4607,7 +4644,7 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepData, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(bid, grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -4626,6 +4663,7 @@ internal static partial class ElementBuilder
 
         ApplyOwnWallPlanarBody(elem, state);
         LeavePlacedFacesToDemand(elem, bid, grepData, state, transformOnly: false);
+        LeaveUndrawnFacesToDemand(elem, bid, state);
         rvtInfo.Elements.Add(elem);
     }
 
@@ -7006,15 +7044,9 @@ internal static partial class ElementBuilder
             if (e.CategoryId is int c && c != -1 && e.Category != null && !nameByCat.ContainsKey(c))
                 nameByCat[c] = e.Category;
 
-        bool useHeader = state.WideSchema?.Release == 2027 && !state.R22View;
         foreach (var e in info.Elements)
         {
-            if (e.Id < 0) continue;
-            int cat;
-            if (state.CurrentFramedCategories.GetValueOrDefault((uint)e.Id) is int current) cat = current;
-            else if (useHeader && e.NativeHeaderCategoryId is int header && header != -1) cat = header;
-            else if (!state.ElemClassIdx.TryGetValue((uint)e.Id, out var cls)
-                || !TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out cat)) continue;
+            if (CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) is not int cat) continue;
             if (e.CategoryId == cat && (e.Id != 0 || e.Parameters.Any(p => p.Id == -1140362))) continue;
             e.CategoryId = cat;
             if (nameByCat.TryGetValue(cat, out var nm) || BuiltInCategoryNames.Lookup.TryGetValue(cat, out nm)) e.Category = nm;
@@ -7025,6 +7057,17 @@ internal static partial class ElementBuilder
             if (cpm != null) { cpm.Value = cat; cpm.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, cat));
         }
+    }
+
+    /// <summary>The category <see cref="FixCategoryFromClassIdx"/> gives an element whatever category it has: that of its
+    /// framed record, of its header in a file of Revit 2027 read by its own schema, or of its class. Null when it has none.</summary>
+    internal static int? CategoryOfClass(int id, int? nativeHeaderCategoryId, ParsingState state)
+    {
+        if (id < 0) return null;
+        if (state.CurrentFramedCategories.GetValueOrDefault((uint)id) is int current) return current;
+        if (state.WideSchema?.Release == 2027 && !state.R22View && nativeHeaderCategoryId is int header && header != -1) return header;
+        return state.ElemClassIdx.TryGetValue((uint)id, out var cls) && TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out int category)
+            ? category : null;
     }
 
     /// <summary>An instance's category equals its type's category.</summary>
@@ -9186,8 +9229,9 @@ internal static partial class ElementBuilder
             return;
         }
 
+        // The direction of the first face chooses between candidates: without them the block is not read for it.
         double[]? worldDir = null;
-        if (state.GrepBlocks.TryGetValue(elemId, out var grep) && grep.Faces.Count > 0)
+        if (candidates is { Count: > 0 } && state.GrepBlocks.TryGetValue(elemId, out var grep) && grep.Faces.Count > 0)
         {
             worldDir = grep.Faces[0].XVector;
         }

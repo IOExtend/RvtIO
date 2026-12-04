@@ -22,15 +22,23 @@ public partial class RvtFileReader
         catch (FormatException) { return null; }
         using var shipped = typeof(RvtFileReader).Assembly.GetManifestResourceStream("RvtIO.Resources.r22_schemas.json");
         if (shipped == null) return null;
-        var transcoder = new R22Transcoder(source, TfSchemaReader.ReadShipped2022(shipped), width, ids);
+        var transcoder = new R22Transcoder(source, TfSchemaReader.ReadShipped2022(shipped), width, ids: ids, forReader: true);
         var rewritten = new List<byte[]>(chunks.Count);
         // The unit of work is a stream: each partition stream and each framed stream the rewrite reads.
         int streamCount = partitionStreams.Count + framedStreams.Count(frame => frame != null);
         int streamsDone = 0;
         progress?.Report(new("r22-layout", 0, streamCount));
-        foreach (var stream in partitionStreams)
+        // A frame reads its records from the chunks of its stream. Where it does, the rewritten frame reads them from the
+        // rewritten chunks in the same way, and the stream says where it wrote each block.
+        var rewrittenStreams = new List<byte[]>[partitionStreams.Count];
+        var placedBlocks = new Dictionary<long, R22Transcoder.Placed>?[partitionStreams.Count];
+        for (int index = 0; index < partitionStreams.Count; index++)
         {
-            rewritten.AddRange(transcoder.Stream(stream, out var stats));
+            var stream = partitionStreams[index];
+            if (index < framedStreams.Count && framedStreams[index] is { } frameOfTheStream
+                && ReferenceEquals(frameOfTheStream.Segments, stream))
+                placedBlocks[index] = new();
+            rewritten.AddRange(rewrittenStreams[index] = transcoder.Stream(stream, out var stats, placedBlocks[index]));
             diag?.WriteLine($"Revit 2022 layout: {stats.Records} records ({stats.RecordsRewritten} rewritten), "
                 + $"{stats.RootBlocks} root blocks ({stats.RootBlocksRewritten}), {stats.OtherBlocks} other blocks ({stats.OtherBlocksRewritten}), "
                 + $"{stats.UnparsedBytes} bytes outside the section grammar");
@@ -43,10 +51,14 @@ public partial class RvtFileReader
         int partitionChunkCount = rewritten.Count;
         rewritten.AddRange(chunks.Skip(partitionStreams.Sum(s => s.Count)));
         var framed = new List<PartitionFraming.Framed?>(framedStreams.Count);
-        foreach (var frame in framedStreams)
+        for (int index = 0; index < framedStreams.Count; index++)
         {
+            var frame = framedStreams[index];
             if (frame == null) { framed.Add(null); continue; }
-            var rewrittenFrame = transcoder.Framed(frame, out var stats);
+            var stats = new R22Transcoder.Stats();
+            var rewrittenFrame = index < placedBlocks.Length && placedBlocks[index] is { } placed
+                ? transcoder.FramedOver(frame, rewrittenStreams[index], placed, out stats) : null;
+            rewrittenFrame ??= transcoder.Framed(frame, out stats);
             framed.Add(rewrittenFrame);
             if (rewrittenFrame != null)
                 diag?.WriteLine($"Revit 2022 layout of the project block: {stats.RootBlocks} root blocks ({stats.RootBlocksRewritten} rewritten), "

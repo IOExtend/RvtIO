@@ -94,6 +94,11 @@ public static class RvtSceneReader
             DetailLevelQuantities = false,
             // An instance is drawn from its symbol and its placement: the faces of the symbol placed in the model are not kept.
             PlacedFacesOnDemand = true,
+            // A scene reads the vertices and writes none: the equal ones of a block need not be kept apart.
+            ShareEqualVertices = true,
+            // An element that is never drawn and that nothing places whole keeps no faces of its own, and none of the
+            // symbols it places.
+            UndrawnFacesOnDemand = true,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
         };

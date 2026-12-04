@@ -133,7 +133,7 @@ public class PageCodecTests
     // Last page lengths and what the rule gives for them, worked out by hand: D is the smallest odd number with D * 2036 >= 8 * (length + 2)
     // and the stored length is ceil(D * 2047 / 8) (for example 67 * 2047 = 137,149 bits = 17,143.6 bytes).
     [Theory]
-    [InlineData(16_541, 67, 17_144)]
+    [InlineData(16_542, 67, 17_144)]
     [InlineData(17_049, 67, 17_144)]
     [InlineData(17_050, 69, 17_656)]
     [InlineData(20_000, 79, 20_215)]
@@ -161,10 +161,10 @@ public class PageCodecTests
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
-    [InlineData(16_540)]
+    [InlineData(43)]
     [InlineData(PageData)]
     [InlineData(PageData + 1)]
-    [InlineData(PageData + 16_540)]
+    [InlineData(PageData + 43)]
     [InlineData(2 * PageData)]
     [InlineData(3 * PageData)]
     public void Encode_RefusesALastPageItDoesNotWrite(int length)
@@ -173,15 +173,15 @@ public class PageCodecTests
     }
 
     [Theory]
-    [InlineData(0, 16_541)]
-    [InlineData(1, 16_540)]
-    [InlineData(16_540, 1)]
-    [InlineData(16_541, 0)]
+    [InlineData(0, 44)]
+    [InlineData(1, 43)]
+    [InlineData(43, 1)]
+    [InlineData(44, 0)]
     [InlineData(PageData - 1, 0)]
-    [InlineData(PageData, 16_541)]
-    [InlineData(PageData + 1, 16_540)]
-    [InlineData(PageData + 16_541, 0)]
-    [InlineData(2 * PageData, 16_541)]
+    [InlineData(PageData, 44)]
+    [InlineData(PageData + 1, 43)]
+    [InlineData(PageData + 44, 0)]
+    [InlineData(2 * PageData, 44)]
     [InlineData(3 * PageData - 1, 0)]
     public void NaturalPadding_GivesTheBytesThatMakeALastPageThatIsWritten(int length, int padding)
     {
@@ -194,7 +194,8 @@ public class PageCodecTests
         // The sizes around every boundary of the layout, a few pages, and random ones.
         var sizes = new SortedSet<int>
         {
-            0, 1, 2, 3, 255, 4_096, 16_539, 16_540, 16_541, 16_542, PageData - 2, PageData - 1, PageData, PageData + 1,
+            0, 1, 2, 3, 43, 44, 105, 106, 255, 256, 257, 548, 549, 1_274, 1_275, 4_096, 5_081, 5_082,
+            16_539, 16_540, 16_541, 16_542, PageData - 2, PageData - 1, PageData, PageData + 1,
             PageData + 16_540, PageData + 16_541, 2 * PageData - 1, 2 * PageData, 2 * PageData + 1, 3 * PageData + 17_000,
         };
         var random = new Random(2024);
@@ -217,6 +218,34 @@ public class PageCodecTests
         Assert.NotNull(body);
         Assert.True(body.Length >= padded.Length);
         Assert.Equal(padded, body[..padded.Length]);
+    }
+
+    [Theory]
+    [InlineData(44, 65, 10, 4, 0x19, 82)]
+    [InlineData(88, 65, 15, 4, 0x19, 122)]
+    [InlineData(89, 67, 15, 4, 0x19, 126)]
+    [InlineData(105, 77, 15, 4, 0x19, 145)]
+    [InlineData(106, 65, 19, 5, 0x29, 155)]
+    [InlineData(256, 79, 31, 5, 0x29, 307)]
+    [InlineData(257, 65, 38, 6, 0x61, 309)]
+    [InlineData(548, 77, 63, 6, 0x61, 607)]
+    [InlineData(549, 65, 75, 7, 0xC1, 610)]
+    [InlineData(1_274, 85, 127, 7, 0xC1, 1_350)]
+    [InlineData(1_275, 65, 167, 9, 0x221, 1_357)]
+    [InlineData(5_081, 81, 511, 9, 0x221, 5_174)]
+    [InlineData(5_082, 65, 637, 11, 0xA01, 5_176)]
+    [InlineData(16_541, 65, 2_047, 11, 0xA01, 16_632)]
+    public void Encode_SelectsTheShortLayoutAtItsBoundaries(int length, int lanes, int codeBits, int parityBits,
+        int generator, int storedLength)
+    {
+        byte[] content = Pattern(length);
+        byte[] stored = PageCodec.Encode(content);
+        var layout = new PageCodecReference.ShortTailLayout(lanes, codeBits, parityBits, generator);
+        Assert.Equal(storedLength, stored.Length);
+        Assert.Equal(content, stored[..length]);
+        Assert.True(PageCodecReference.MatchesShortTail(stored, layout));
+        Assert.Equal(PageCodecReference.Encode(content), stored);
+        Assert.Equal(new PageCheck(PageCheckStatus.Valid, 0), PageCodec.Verify(stored));
     }
 
     [Fact]
@@ -274,8 +303,51 @@ public class PageCodecTests
         byte[] stored = PageCodec.Encode(Random(PageData + 20_000, 41));
         Assert.Equal(PageCheckStatus.UnsupportedTail, PageCodec.Verify(stored[..^1]).Status);
         Assert.Equal(PageCheckStatus.UnsupportedTail, PageCodec.Verify([.. stored, 0]).Status);
+        Assert.Equal(new PageCheck(PageCheckStatus.UnsupportedTail, 0), PageCodec.Verify(stored[..81]));
         Assert.Equal(new PageCheck(PageCheckStatus.UnsupportedTail, 0), PageCodec.Verify(stored[..100]));
         Assert.Equal(new PageCheck(PageCheckStatus.UnsupportedTail, 0), PageCodec.Verify(stored[..(PageStride - 1)]));
+    }
+
+    // For a single bit in lane 0, divide y^(p + 2^p - 1 - k) by the generator.
+    // The remainder bits start at D * (k - p), in lane 0 of each parity plane.
+    [Theory]
+    [InlineData(82, 65, 10, 4, 0x19, new[] { 390, 520 })]
+    [InlineData(130, 69, 15, 4, 0x19, new[] { 759, 966 })]
+    [InlineData(179, 65, 22, 5, 0x29, new[] { 1105, 1170 })]
+    [InlineData(268, 69, 31, 5, 0x29, new[] { 1794, 2001 })]
+    [InlineData(399, 65, 49, 6, 0x61, new[] { 2925, 2990, 3120 })]
+    [InlineData(607, 77, 63, 6, 0x61, new[] { 4389, 4774 })]
+    [InlineData(618, 65, 76, 7, 0xC1, new[] { 4485, 4550, 4680, 4810 })]
+    [InlineData(1_096, 69, 127, 7, 0xC1, new[] { 8280, 8694 })]
+    [InlineData(1_365, 65, 168, 9, 0x221, new[] { 10400, 10660, 10725, 10790, 10855 })]
+    [InlineData(4_280, 67, 511, 9, 0x221, new[] { 33634, 33969 })]
+    [InlineData(5_225, 65, 643, 11, 0xA01, new[] { 41210, 41275, 41340, 41470, 41535 })]
+    [InlineData(16_502, 65, 2_031, 11, 0xA01, new[] { 131300, 131365, 131430, 131560, 131625, 131690, 131820, 131885 })]
+    public void Verify_ChecksNativeShortTailParityAndPadding(int size, int lanes, int codeBits,
+        int parityBits, int generator, int[] parityPositions)
+    {
+        var layout = new PageCodecReference.ShortTailLayout(lanes, codeBits, parityBits, generator);
+        byte[] tail = WithBits(size, [0, .. parityPositions]);
+        Assert.Contains(layout, PageCodecReference.ShortTailLayouts(tail));
+        Assert.Equal(new PageCheck(PageCheckStatus.Valid, 0), PageCodec.Verify(tail));
+
+        byte[] content = Random(PageData, size);
+        byte[] stored = [.. content, .. PageCodec.FullPageTrailer(content), .. tail];
+        Assert.Equal(new PageCheck(PageCheckStatus.Valid, 1), PageCodec.Verify(stored));
+
+        foreach (int bit in new[] { 0, layout.DataEnd - 1, layout.DataEnd, layout.ParityEnd - 1, size * 8 - 1 }.Distinct())
+        {
+            byte mask = (byte)(1 << (bit % 8));
+            tail[bit / 8] ^= mask;
+            stored[PageStride + bit / 8] ^= mask;
+            Assert.False(PageCodecReference.MatchesShortTail(tail, layout));
+            Assert.Equal(new PageCheck(PageCheckStatus.BadTail, 0), PageCodec.Verify(tail));
+            Assert.Equal(new PageCheck(PageCheckStatus.BadTail, 1), PageCodec.Verify(stored));
+            tail[bit / 8] ^= mask;
+            stored[PageStride + bit / 8] ^= mask;
+        }
+        stored[0] ^= 1;
+        Assert.Equal(new PageCheck(PageCheckStatus.BadPage, 0), PageCodec.Verify(stored));
     }
 
     [Fact]

@@ -71,14 +71,28 @@ internal static partial class GRepParserV2
                 bool firstFace = edge.FaceA == face;
                 // The original coedges precede the mesh refinements shared with neighbouring faces.
                 if (rawOnly && edge.RawInterior == null) return null;
-                var samples = rawOnly ? edge.RawInterior!.Prepend(edge.RawStart).Append(edge.RawEndP) : edge.AuthoredPoints();
-                var points = samples.Select(point => firstFace ? (point.UA, point.VA) : (point.UB, point.VB)).ToList();
+                List<(double U, double V)> points;
+                if (rawOnly)
+                {
+                    var interior = edge.RawInterior!;
+                    points = new(interior.Count + 2) { Side(edge.RawStart, firstFace) };
+                    foreach (var point in interior) points.Add(Side(point, firstFace));
+                    points.Add(Side(edge.RawEndP, firstFace));
+                }
+                else
+                {
+                    var samples = edge.AuthoredView();
+                    points = new(samples.Count);
+                    for (int i = 0; i < samples.Count; i++) points.Add(Side(samples[i], firstFace));
+                }
                 coedges.Add(new FaceArea.Coedge(points, edge.Flags, !firstFace, edge.Handle));
                 current = firstFace ? edge.NextA : edge.NextB;
             }
             if (closeEndPole && !CloseRuledEndPole(coedges, first)) return null;
         }
         return coedges;
+
+        static (double U, double V) Side(EdgeUV point, bool firstFace) => firstFace ? (point.UA, point.VA) : (point.UB, point.VB);
     }
 
     internal static bool CloseRuledEndPole(List<FaceArea.Coedge> coedges, int first)
