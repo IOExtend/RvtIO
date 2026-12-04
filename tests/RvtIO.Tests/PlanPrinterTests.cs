@@ -2306,6 +2306,18 @@ public class PlanPrinterTests
             && Math.Abs(line.X1 - outerRailX) < 0.001 && Math.Abs(line.X2 - outerRailX) < 0.001);
         Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_RailingTopRailAboveCut
             && Math.Abs(line.X1 - outerRailX) < 0.001 && Math.Abs(line.X2 - outerRailX) < 0.001);
+        var wireStrokes = Assert.IsType<List<PlanPrinter.StairRailStroke>>(content.StairRailStrokes);
+        Assert.Equal(16, wireStrokes.Count);
+        Assert.All(wireStrokes, stroke =>
+        {
+            Assert.Equal((int)BuiltInCategory.OST_StairsRailingAboveCut, styles[stroke.StyleId].CategoryId);
+            Assert.Equal(0.877418, stroke.Projection, 6);
+            Assert.Equal(stroke.Start.X, stroke.End.X, 7);
+        });
+        Assert.Equal(2, wireStrokes.Select(stroke => Math.Round(stroke.Start.X, 5)).Distinct().Count());
+        document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+            { [312] = [(int)BuiltInCategory.OST_StairsRailingAboveCut] };
+        Assert.Null(PlanPrinter.CollectLevel(document, 311, 312)!.StairRailStrokes);
         Assert.DoesNotContain(content.Furniture, ring => ring.All(point => point.X > 11600 && point.X < 13100));
         var exterior = document.GetElement(513309)!.SerializedStairRunInput!.Plan!.Treads;
         Assert.Equal(4, exterior.Length);

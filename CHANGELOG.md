@@ -229,6 +229,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print the above-cut outlines of supported inclined stair railing rods with the projected dash spacing.
 - Use the saved text background for supported descending stair-path labels in plans.
 - Omit the fallback plan wall outline when closed curtain components cover the full cut.
 - Clip projected electrical equipment edges behind curtain panes in opaque fine sections.

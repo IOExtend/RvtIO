@@ -522,8 +522,8 @@ public static partial class PlanPrinter
 
     private static bool CollectSavedStair(RvtDocument document, Element stair, int viewId, int levelId,
         (double Bottom, double Cut, double Top) range,
-        IEnumerable<Element> topRails, HashSet<int> savedTopRails,
-        List<List<Point>> fills, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
+        IEnumerable<Element> topRails, IEnumerable<Element> railings, HashSet<int> savedTopRails,
+        List<List<Point>> fills, List<StairRailStroke> railingStrokes, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
     {
         // shortcut: one run with linear side paths, extend when other run layouts decode.
         if (stair.SerializedStairCore is not [{ ClassId: 3708 } component]
@@ -680,6 +680,10 @@ public static partial class PlanPrinter
                 savedTopRails.Add(rail.Id);
             }
         }
+        int railsAbove = Style(BuiltInCategory.OST_StairsRailingAboveCut);
+        if (railsAbove != 0)
+            foreach (var railing in railings)
+                CollectInclinedStairRailStrokes(document, railing, railsAbove, Distance, railingStrokes);
         return true;
 
         static Point ToFeet(Point point) => (point.X / FeetToMillimetres, point.Y / FeetToMillimetres);
@@ -755,6 +759,64 @@ public static partial class PlanPrinter
                 previous = next;
             }
             return above.Count > 1;
+        }
+    }
+
+    internal sealed record StairRailStroke(Point Start, Point End, int StyleId, double Projection);
+
+    private static void CollectInclinedStairRailStrokes(RvtDocument document, Element railing, int style,
+        Func<Point, double> distance, List<StairRailStroke> strokes)
+    {
+        if (railing.SerializedBaseRailingSymbolId is not int symbolId
+            || document.GetElement(symbolId) is not { NativeRecordClass: 492, Geometry.BrepSolids: { } solids } symbol
+            || railing.Geometry?.Instances?.Where(instance => instance.SymbolId == symbolId).Take(2).ToArray()
+                is not [{ Transform: { Length: 12 } transform }]
+            || !ElementBuilder.IsRigidPlacement(transform)) return;
+
+        const double tolerance = 1e-7;
+        var geometry = symbol.Geometry!;
+        foreach (var solid in solids)
+        {
+            if (!solid.IsClosed || solid.FaceIndices.Any(index => (uint)index >= geometry.Faces.Count)) continue;
+            var faces = solid.FaceIndices.Select(index => geometry.Faces[index]).ToArray();
+            var sides = faces.Where(face => face.AnalyticCylinderAxis is { Length: 3 })
+                .DistinctBy(face => face.SourceFace).ToArray();
+            if (sides is not [var first, var second] || first.SourceFace == 0 || second.SourceFace == 0
+                || first.AnalyticCylinderOrigin is not { Length: 3 } origin
+                || second.AnalyticCylinderOrigin is not { Length: 3 } otherOrigin
+                || !(first.AnalyticCylinderRadius > 0)
+                || first.AnalyticCylinderRadius != second.AnalyticCylinderRadius
+                || !origin.SequenceEqual(otherOrigin)
+                || !first.AnalyticCylinderAxis!.SequenceEqual(second.AnalyticCylinderAxis!)) continue;
+
+            var centre = ElementBuilder.TransformGeometryPoint(origin, transform);
+            var axis = ElementBuilder.TransformGeometryPoint(first.AnalyticCylinderAxis!, transform);
+            double dx = axis[0] - transform[9], dy = axis[1] - transform[10], dz = axis[2] - transform[11];
+            double xy = Math.Sqrt(dx * dx + dy * dy);
+            if (!(xy > tolerance) || !(Math.Abs(dz) > tolerance)) continue;
+            double projection = xy / Math.Sqrt(xy * xy + dz * dz);
+            double alongX = dx / xy, alongY = dy / xy;
+            var vertices = faces.Where(face => face.OuterVertices != null).SelectMany(face => face.OuterVertices!)
+                .Select(point => ElementBuilder.TransformGeometryPoint(point, transform)).ToArray();
+
+            // At the extremal lateral planes the cylinder is tangent to the plan view.
+            double Along(double[] point) => point[0] * alongX + point[1] * alongY;
+            double Across(double[] point) => (point[1] - centre[1]) * alongX - (point[0] - centre[0]) * alongY;
+            foreach (double offset in new[] { -first.AnalyticCylinderRadius, first.AnalyticCylinderRadius })
+            {
+                var tangent = vertices.Where(point => Math.Abs(Across(point) - offset) < tolerance).ToArray();
+                var a = tangent.MinBy(Along);
+                var b = tangent.MaxBy(Along);
+                if (a == null || b == null || !(Along(b) - Along(a) > tolerance)) continue;
+                Point p = (a[0], a[1]), q = (b[0], b[1]);
+                double dp = distance(p), dq = distance(q);
+                if (!(dp * dq < 0)) continue;
+                double fraction = dp / (dp - dq);
+                Point cut = (p.X + fraction * (q.X - p.X), p.Y + fraction * (q.Y - p.Y));
+                Point above = dp < 0 ? p : q;
+                strokes.Add(new((cut.X * FeetToMillimetres, cut.Y * FeetToMillimetres),
+                    (above.X * FeetToMillimetres, above.Y * FeetToMillimetres), style, projection));
+            }
         }
     }
 

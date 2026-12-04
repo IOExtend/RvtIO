@@ -177,7 +177,7 @@ public static partial class PlanPrinter
     internal static void DrawFixtureLines(PdfPage page, RvtDocument? document,
         List<(double X1, double Y1, double X2, double Y2, int StyleId)> lines,
         double scale, double fallbackWidth, Func<double, double> toX, Func<double, double> toY,
-        (double X0, double Y0, double X1, double Y1)? clip)
+        (double X0, double Y0, double X1, double Y1)? clip, double dashProjection = 1)
     {
         foreach (var group in lines.GroupBy(line => line.StyleId))
         {
@@ -201,7 +201,13 @@ public static partial class PlanPrinter
                     bounds.X0, bounds.Y0, bounds.X1, bounds.Y1, out a, out b, out c, out d))
                     continue;
                 if (dashes != null)
-                    page.SetDashPoints(LinePatterns.FitEndpointDashes(Math.Sqrt((c - a) * (c - a) + (d - b) * (d - b)) / scale * 72 / 25.4, dashes));
+                {
+                    double lengthPoints = Math.Sqrt((c - a) * (c - a) + (d - b) * (d - b)) / scale * 72 / 25.4;
+                    var fitted = LinePatterns.FitEndpointDashes(lengthPoints / dashProjection, dashes);
+                    if (dashProjection != 1)
+                        fitted = fitted.Select(value => value * dashProjection).ToArray();
+                    page.SetDashPoints(fitted);
+                }
                 page.DrawLine(toX(a), toY(b), toX(c), toY(d), pen, color);
                 if (dashes != null) page.ResetDash();
             }

@@ -1214,7 +1214,9 @@ The attached top rail projects through the same opening when it lies below the p
 top faces mask the parts of each nosing they cover at that nosing's elevation.
 Other views and run layouts use the horizontal faces of the treads and landings.
 An owned top rail with a decoded projection follows the host stair's cut line. The printer fills its
-projected faces below the cut and inks the exposed boundary with the rail's projection styles.
+projected faces below the cut and inks the exposed boundary with the rail's projection styles. For inclined
+round rods crossing that cut, the printer projects the saved cylindrical sides above the cut and fits
+the saved railing dash pattern along the 3D stroke before projecting it onto the plan.
 On an upper floor plan, the view's own `StairsPathElement` places the automatic descending arrow for a
 single straight flight below the cut. For a sketched flight crossing the lower clip, the saved centre
 path runs from the last physical nosing to the first nosing at or above the view's cut offset measured

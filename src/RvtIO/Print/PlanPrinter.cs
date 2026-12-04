@@ -86,6 +86,7 @@ public static partial class PlanPrinter
     {
         internal List<(DoorPlanSymbol Symbol, double[] Transform)>? DoorSymbols { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
+        internal List<StairRailStroke>? StairRailStrokes { get; init; }
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
@@ -282,6 +283,11 @@ public static partial class PlanPrinter
                 var a = Map(line.X1, line.Y1);
                 var b = Map(line.X2, line.Y2);
                 return (a.X, a.Y, b.X, b.Y, line.Cut);
+            }).ToList(),
+            StairRailStrokes = content.StairRailStrokes?.Select(line => line with
+            {
+                Start = Map(line.Start.X, line.Start.Y),
+                End = Map(line.End.X, line.End.Y),
             }).ToList(),
             FixtureLines = content.FixtureLines?.Select(line =>
             {
@@ -944,6 +950,13 @@ public static partial class PlanPrinter
         bool electricalPlan = IsElectrical(planViewElement);
         var savedStairs = new HashSet<int>();
         var savedTopRails = new HashSet<int>();
+        var stairRailStrokes = new List<StairRailStroke>();
+        var stairRailings = opaqueFurniture && planRange != null
+            && hiddenCategories?.Contains((int)BuiltInCategory.OST_StairsRailingAboveCut) != true
+            ? document.Elements.Where(rail => rail is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
+                    SerializedRailingStairHostId: > 0, SerializedBaseRailingSymbolId: > 0 } && !IsHidden(rail))
+                .ToLookup(rail => rail.SerializedRailingStairHostId.GetValueOrDefault())
+            : null;
         var stairTopRails = opaqueFurniture && planRange != null
             ? (from rail in document.Elements
                where rail is { CategoryId: (int)BuiltInCategory.OST_RailingTopRail, RootClassName: "TopRail",
@@ -1022,7 +1035,7 @@ public static partial class PlanPrinter
                 && opaqueFurniture && viewId is int planView && planRange is { } stairRange
                 && OnLevel(element, levelId)
                 && CollectSavedStair(document, element, planView, levelId, stairRange, stairTopRails?[element.Id] ?? [],
-                    savedTopRails, furnitureFill, ref fixtureLines))
+                    stairRailings?[element.Id] ?? [], savedTopRails, furnitureFill, stairRailStrokes, ref fixtureLines))
             {
                 savedStairs.Add(element.Id);
                 continue;
@@ -1226,6 +1239,7 @@ public static partial class PlanPrinter
             LegacyStairLabels = legacyStairLabels,
             LegacyStairCovers = legacyStairCovers,
             DoorSymbols = doorSymbols, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
+            StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
             FramingFloorCovers = framingProfiles?.Any(profile => profile.Fill.HasValue) == true && planRange is { } coverRange
@@ -1757,6 +1771,11 @@ public static partial class PlanPrinter
         }
         if (page != null && content.FixtureLines is { Count: > 0 } fixtureLines)
             DrawFixtureLines(page, document, fixtureLines, scale, furnitureLine, ToX, ToY, clipRect);
+        if (page != null && content.StairRailStrokes is { Count: > 0 } stairRailStrokes)
+            foreach (var group in stairRailStrokes.GroupBy(line => line.Projection))
+                DrawFixtureLines(page, document,
+                    group.Select(line => (line.Start.X, line.Start.Y, line.End.X, line.End.Y, line.StyleId)).ToList(),
+                    scale, furnitureLine, ToX, ToY, clipRect, group.Key);
 
         if (page != null && content.FixtureCircles is { Count: > 0 } fixtureCircles)
         {
