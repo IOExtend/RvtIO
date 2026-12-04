@@ -246,6 +246,9 @@ API between minor releases.
   from. An element that placed that definition, or a later build from the block, could hold the same data twice, and which
   elements did could differ between two reads of one file. The IFC export uses this data for triangle-set bodies and for
   some base quantities.
+- The rewrite of a Revit 2023 or later file into the 2022 layout keeps the fields it adds at the end of an object when
+  the object that follows has no Revit 2022 class and is cut out. Those fields were lost, which shifted the data after
+  them.
 - A graphic style (`GStyleElem`) no longer gets a name from bytes that only look like one, from a string stored near its
   id or from a linked type, and no `FamilyName` through such a link. The class stores no name and has no type, so its
   `FamilyName` is now `null`, and so is its `Name` unless the element name table of the file holds one. String built-in

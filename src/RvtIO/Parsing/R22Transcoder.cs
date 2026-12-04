@@ -636,7 +636,7 @@ internal sealed class R22Transcoder
                     c.Cutting = true;
                     ReadObject(c, tag);
                     c.Cutting = false;
-                    c.Edits.RemoveAll(e => e.Start > start || (e.Start == start && (_forReader || e.End > start)));
+                    c.Edits.RemoveAll(e => e.Start > start || (e.Start == start && e.End > start));
                     c.Edits.Add(new(start, c.Pos, []));
                     for (int j = mark; j < c.Queue.Count; j++) c.Queue[j] = (c.Queue[j].Tag, true);
                     c.Slot = -1;
