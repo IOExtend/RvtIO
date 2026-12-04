@@ -563,6 +563,62 @@ public class SitePrinterTests
     }
 
     [Theory]
+    [InlineData("visible", 2, 6)]
+    [InlineData("hidden top rail", 2, 4)]
+    [InlineData("excluded face", 5, 6)]
+    [InlineData("transparent face", 5, 6)]
+    [InlineData("hidden railing", 0, 0)]
+    public void SiteRailingShadows_RespectFaceAndOwnerVisibility(string state, double min, double max)
+    {
+        var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var roof = Topography(1, [0, 0, 5], [9, 0, 5], [9, 4, 5], [0, 4, 5]);
+        roof.CategoryId = (int)BuiltInCategory.OST_Roofs;
+        var railing = Topography(2, [4, 1, 7], [6, 1, 7], [6, 2, 7], [4, 2, 7]);
+        railing.CategoryId = (int)BuiltInCategory.OST_StairsRailing;
+        railing.NativeRootClassName = "BaseRailing";
+        var body = railing.Geometry!.Faces[0];
+        body.ExcludedFromTopPlan = state == "excluded face";
+        if (state == "transparent face") body.NestedRenderStyleId = 4;
+        var material = new Element { Id = 4, SerializedMaterialTransparency = 0.9 };
+        var top = Topography(3, [7, 1, 7], [8, 1, 7], [8, 2, 7], [7, 2, 7]);
+        top.CategoryId = (int)BuiltInCategory.OST_RailingTopRail;
+        top.NativeRootClassName = "TopRail";
+        top.SerializedOwningElementId = railing.Id;
+        top.Geometry!.Faces[0].PlaneSurface = true;
+        railing.Geometry.Faces.Add(new GeoFace
+        {
+            Normal = [0, 0, 1], PlaneSurface = true,
+            OuterVertices = [[7, 1, 7], [8, 1, 7], [8, 2, 7], [7, 2, 7]],
+        });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, roof, railing, top, material },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
+            ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+            {
+                [20] = (Math.PI / 2, Math.PI / 4, 10, 60),
+            },
+            ViewHiddenCategories = state == "hidden railing"
+                ? new Dictionary<int, HashSet<int>> { [20] = [railing.CategoryId!.Value] } : null,
+            ViewHiddenElements = state == "hidden top rail"
+                ? new Dictionary<int, HashSet<int>> { [20] = [top.Id] } : null,
+        });
+
+        var graphics = SitePrinter.CollectOpaqueGraphics(document, 20, null)!;
+        var receivingRoof = Assert.Single(graphics.Surfaces, surface => surface.Category == BuiltInCategory.OST_Roofs);
+        if (max == 0)
+        {
+            Assert.Null(receivingRoof.Shadows);
+            return;
+        }
+        var points = receivingRoof.Shadows!.SelectMany(ring => ring);
+        Assert.Equal(min * FeetToMillimetres, points.Min(point => point.X), 6);
+        Assert.Equal(max * FeetToMillimetres, points.Max(point => point.X), 6);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void SiteFloorProjection_ClipsAtTheTerrainPlaneAndRetainsCastShadows(bool lighting)

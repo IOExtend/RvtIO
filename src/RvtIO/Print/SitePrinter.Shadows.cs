@@ -33,14 +33,24 @@ public static partial class SitePrinter
         var sourceFaces = new Dictionary<List<(double X, double Y)>, GeoFace>();
         var paneCovers = new List<ElevationPrinter.ElevationShadows.VisibleFacet>();
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
+        var topRailFaces = castShadows ? document.Elements
+            .Where(element => element is { CategoryId: (int)BuiltInCategory.OST_RailingTopRail,
+                RootClassName: "TopRail", SerializedOwningElementId: > 0, IsDiscovered: false,
+                NativeIsSymbol: not true, SerializedUnplacedOwnerId: not > 0, Geometry.Faces.Count: > 0 })
+            .SelectMany(element => element.Geometry!.Faces, (element, face) => (element, face))
+            .ToLookup(entry => (entry.element.SerializedOwningElementId!.Value, entry.face.GeometryNode),
+                entry => entry.face) : null;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
 
         foreach (var element in document.Elements)
         {
             bool equipment = equipmentCasters.Contains(element.Id);
+            bool railing = castShadows && element.CategoryId == (int)BuiltInCategory.OST_StairsRailing
+                && element.RootClassName == "BaseRailing"
+                && hiddenCategories?.Contains((int)BuiltInCategory.OST_StairsRailing) != true;
             var added = addedCasters.GetValueOrDefault(element.Id);
-            if (!equipment && added == null
+            if (!equipment && !railing && added == null
                 && element.CategoryId is not ((int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Walls
                     or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Stairs
                     or (int)BuiltInCategory.OST_Topography or (int)BuiltInCategory.OST_BuildingPad)
@@ -60,6 +70,13 @@ public static partial class SitePrinter
                     || face.InnerLoops is { Count: > 0 } && face.InnerVertices is not { Count: > 0 }
                     || face.InnerVertices?.Any(ring => ring.Count < 3 || ring.Any(point => !Valid(point))) == true)
                     continue;
+                // The saved railing includes copies of its owned top rail faces. Let the
+                // independently visible TopRail control those shadows, even when it is hidden.
+                if (railing && (face.ExcludedFromTopPlan
+                    || document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                        ?.SerializedMaterialTransparency is > 0
+                    || topRailFaces![(element.Id, face.GeometryNode)].Any(top => SameRailingFace(face, top))))
+                    continue;
 
                 bool aboveGround = outer.Any(point => point[2] > ground);
                 if (!aboveGround && clippedFaces.Count == 0) continue;
@@ -76,7 +93,7 @@ public static partial class SitePrinter
                         minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
                     }
                 }
-                if (equipment || added != null && element.CategoryId != (int)BuiltInCategory.OST_RailingTopRail
+                if (equipment || railing || added != null && element.CategoryId != (int)BuiltInCategory.OST_RailingTopRail
                     && !surfaceFaces.Contains(face)
                     || face.Normal is not { Length: 3 } normal || !(normal[2] > 1e-9)) continue;
                 var source = surfaceFaces.Contains(face) ? face : null;
@@ -162,5 +179,17 @@ public static partial class SitePrinter
             [vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres, vertex[2] * FeetToMillimetres];
 
         static bool Valid(double[] vertex) => vertex.Length == 3 && vertex.All(double.IsFinite);
+    }
+
+    private static bool SameRailingFace(GeoFace body, GeoFace top)
+    {
+        var bodyHoles = body.InnerVertices ?? [];
+        var topHoles = top.InnerVertices ?? [];
+        return top.OuterVertices is { } outline && SameRing(body.OuterVertices!, outline)
+            && bodyHoles.Count == topHoles.Count
+            && bodyHoles.Zip(topHoles).All(pair => SameRing(pair.First, pair.Second));
+
+        static bool SameRing(List<double[]> first, List<double[]> second) =>
+            first.Count == second.Count && first.Zip(second).All(pair => pair.First.SequenceEqual(pair.Second));
     }
 }

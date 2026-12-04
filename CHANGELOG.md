@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Project cast shadows from visible opaque railing geometry in site plans.
 - Print saved family outlines, preview labels and supported solid fills in placed sheet legends.
 - Print span-direction legend symbols with their saved dimensions and family type visibility.
 - Continue saved wall and roof core layers across supported joined cuts in construction details and opaque Fine sections.

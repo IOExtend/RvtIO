@@ -1017,6 +1017,10 @@ Opaque site plans with supported lighting project shadows from planar roof, wall
 Site plans use placed model geometry for these surfaces and shadows. For elements in a family definition,
 their visible placement comes from the family occurrence.
 Opaque planar frame faces of visible hosted skylights in the saved view range also cast shadows.
+Visible opaque railing facets below the site cut plane can cast shadows, including the saved facets of thin
+rail wires. Facets excluded by the saved top-plan filter are skipped. Copies of owned top-rail faces defer
+to the top rail's own visibility. Thin shadows remain vector fills, so their fine raster coverage can differ
+from a Revit raster export.
 The closest visible receiving surface above the authored ground plane receives the shadow, including sloping terrain.
 Terrain edges also cast onto the ground plane outside the terrain mesh. The PDF joins the shadow facets in a single fill.
 Roof shadows retain their receiving face and print above that face's fill and below its surface pattern.
