@@ -1488,6 +1488,10 @@ Limits:
 An explicitly unassigned room color scheme leaves the rooms unfilled. For supported solid room-name schemes,
 the plan fills rooms that have a matching entry. Floor surface patterns and room tags remain available.
 
+Medium and Fine architectural plans print drafting cut patterns for single-layer walls using the
+material's saved pattern and color, clipped to the wall's section at the plan cut plane. This includes
+the concrete foundation wall on the A102 Level 1 plan. The view can hide wall cut patterns.
+
 Doors draw saved leaf lines and circular swing arcs using the computed family variant and its
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.

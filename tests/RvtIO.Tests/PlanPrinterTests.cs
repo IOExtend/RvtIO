@@ -159,12 +159,15 @@ public class PlanPrinterTests
     [Theory]
     [InlineData(8, 2, true, false, true, true)]
     [InlineData(4, 2, true, false, true, true)]
-    [InlineData(1, 2, true, false, true, false)]
+    [InlineData(1, 2, true, false, true, true)]
+    [InlineData(1, 3, true, false, true, true)]
+    [InlineData(1, 1, true, false, true, false)]
+    [InlineData(1, 2, true, true, true, false)]
     [InlineData(8, 1, true, false, true, false)]
     [InlineData(8, 2, false, false, true, false)]
     [InlineData(8, 2, true, true, true, false)]
     [InlineData(8, 2, true, false, false, false)]
-    public void DrawContent_ClipsTheSavedWallMaterialPatternInMediumEngineeringPlans(
+    public void DrawContent_ClipsTheSavedSingleLayerWallMaterialPatternInDetailedPlans(
         int discipline, int detail, bool hiddenLine, bool hidePattern, bool oneLayer, bool drawsPattern)
     {
         const int levelId = 10, viewId = 30, typeId = 40, materialId = 50, patternId = 60;
@@ -195,7 +198,7 @@ public class PlanPrinterTests
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
             clipRect: (2 * 304.8, 0.1 * 304.8, 8 * 304.8, 0.9 * 304.8), drawFallbackDimensions: false);
 
-        const string color = "0.6667 0.6667 1 RG\n";
+        string color = discipline == 1 ? "0 0 1 RG\n" : "0.6667 0.6667 1 RG\n";
         Assert.Equal(drawsPattern ? 2 : 0, page.Content.Split(color, StringSplitOptions.None).Length - 1);
         if (drawsPattern)
         {

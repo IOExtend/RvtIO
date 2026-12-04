@@ -1660,7 +1660,8 @@ public static partial class PlanPrinter
             bool drawLayerBoundaries = planView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1
                 && planView.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2 or 3;
             DrawWallCuts(page, document, cutProfiles, ToX, ToY, wallLine, clipRect, cutWallInk,
-                mediumEngineeringPlan && patternsVisible, drawLayerBoundaries, patternsVisible);
+                patternsVisible && (mediumEngineeringPlan || drawLayerBoundaries), drawLayerBoundaries, patternsVisible,
+                halftoneCutPatterns: mediumEngineeringPlan);
         }
         if (content.WireframeWalls is { Count: > 0 } wireframeWalls)
             DrawWireframeWalls(canvas, document, wireframeWalls, scaleDenominator, ToX, ToY, clipRect);

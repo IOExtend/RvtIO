@@ -224,7 +224,7 @@ public static partial class PlanPrinter
     private static void DrawWallCuts(PdfPage page, RvtDocument document, IEnumerable<WallCut> cuts,
         Func<double, double> toX, Func<double, double> toY, double width,
         (double X0, double Y0, double X1, double Y1)? clip, PdfColor? ink, bool drawCutPatterns,
-        bool drawLayerBoundaries, bool drawLayerPatterns)
+        bool drawLayerBoundaries, bool drawLayerPatterns, bool halftoneCutPatterns)
     {
         foreach (var ring in cuts.SelectMany(cut => cut.Rings))
         {
@@ -240,7 +240,7 @@ public static partial class PlanPrinter
                 && document.GetElement(sameType.Key)?.SerializedHostTypeLayers is [{ RawMaterialId: > 0 } layer]
                 && document.RawData.MaterialPatterns?.GetValueOrDefault(layer.RawMaterialId) is { CutPatternId: > 0 } material
                 && document.RawData.MaterialCutPatternColors?.TryGetValue(layer.RawMaterialId, out int rgb) == true)
-                DrawPlanDraftingHatch(page, document, material.CutPatternId, rgb, rings, toX, toY, clip, halftone: true);
+                DrawPlanDraftingHatch(page, document, material.CutPatternId, rgb, rings, toX, toY, clip, halftone: halftoneCutPatterns);
             if (drawLayerBoundaries)
                 foreach (var cut in sameType)
                     DrawWallLayers(page, document, cut, toX, toY, clip, ink, drawLayerPatterns);
