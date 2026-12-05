@@ -464,6 +464,8 @@ public static partial class ElevationPrinter
             && document.RawData.ViewAmbientLight?.TryGetValue(planeView!.Id, out overviewLight) == true
             && overviewLight is > 0 and < 1
             ? new AmbientOcclusion(overviewLight, terrainLightCrop, terrainProjectionOnly: true) : null;
+        const double overviewGlassGray = 253 / 255d;
+        var overviewGlassPanes = overviewTerrainAmbient == null ? null : new HashSet<List<(double X, double Y)>>();
         bool screenShadows = ambient != null && glazing != null && detailCallout;
         var screenPaneOwners = screenShadows ? new HashSet<int>() : null;
         var screenFloorOwners = screenShadows ? new HashSet<int>() : null;
@@ -1513,11 +1515,11 @@ public static partial class ElevationPrinter
                 bool projectedDetailSide = projectedDetailBody && alignedUprightSide;
                 double? sideGray = neutralCalloutSlab || projectedDetailSide ? 253 / 255d : null;
                 // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
-                if (overviewWindow && paneTransparency == 0 && face.PlaneSurface
+                bool overviewGlass = overviewWindow && paneTransparency == 0 && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1e-9
                     && document.RawData.GraphicsStyles?.GetValueOrDefault(face.GeometryStyle).Category
-                        == (int)BuiltInCategory.OST_WindowsGlassProjection)
-                    sideGray = 253 / 255d;
+                        == (int)BuiltInCategory.OST_WindowsGlassProjection;
+                if (overviewGlass) sideGray = overviewGlassGray;
                 if (structuralWallBaseY is double baseY && ambientBlocker
                     && face.RenderStyleId == structuralWallMaterial && Project(face.Normal, D, 1) < -1 + 1e-9
                     && minDepth > viewPlaneDepth && points.Any(point => point.Y > baseY)
@@ -1700,6 +1702,13 @@ public static partial class ElevationPrinter
                     if (openings.Count > 0) paintOpenings.Add(points, openings);
                 }
                 var faceOpenings = paintOpenings.GetValueOrDefault(points);
+                if (overviewGlass)
+                {
+                    overviewGlassPanes!.Add(points);
+                    overviewTerrainAmbient!.AddReceiver(points, faceOpenings,
+                        AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
+                        overviewGlassGray, sampleTerrainToSectionPlane: true);
+                }
                 if (detailGlass?.GetValueOrDefault(points).Opacity is > 0)
                     ambient!.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
                 if (ambientBlocker && (face.PlaneSurface || furnitureCylinderFacet) && !glazedFace && !neutralCalloutSlab
@@ -3061,7 +3070,7 @@ public static partial class ElevationPrinter
                 && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
         }
         var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth)
-            ?? overviewTerrainAmbient?.Calculate(cutDepth: viewPlaneDepth);
+            ?? overviewTerrainAmbient?.Calculate(cutDepth: viewPlaneDepth, windowGlass: overviewGlassPanes);
         var screenCasters = screenPaneOwners ?? overviewWallCasters;
         var screenTones = screenCasters is { Count: > 0 } && screenWallReceivers is { Count: > 0 }
             && (overviewWallCasters != null ? sectionTerrainCrop : sectionCrop) is { } screenCrop
@@ -3069,6 +3078,17 @@ public static partial class ElevationPrinter
                 .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
                     screenCasters, screenWallReceivers, ambientTones)
             : null;
+        if (overviewGlassPanes is { Count: > 0 } && ambientTones != null)
+        {
+            var merged = screenTones?.ToDictionary() ?? [];
+            foreach (var pane in overviewGlassPanes)
+            {
+                if (!modelHatches.ContainsKey(pane) || !ambientTones.TryGetValue(pane, out var tone)) continue;
+                (detailGlass ??= [])[pane] = (overviewGlassGray, 1);
+                merged[pane] = tone;
+            }
+            screenTones = merged;
+        }
         if (screenFloorOwners is { Count: > 0 } && patternedWallReceivers is { Count: > 0 }
             && sectionCrop is { } floorScreenCrop)
         {

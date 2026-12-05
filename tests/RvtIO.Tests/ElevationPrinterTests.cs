@@ -7684,6 +7684,31 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void AmbientOcclusion_UsesTheGlassResponseOnlyForTerrainLitWindowPanes()
+    {
+        var crop = (-600d, 0d, 600d, 1600d);
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.8, crop, terrainProjectionOnly: true);
+        List<(double X, double Y)> window = [(-500, 500), (500, 500), (500, 1500), (-500, 1500)];
+        var wall = window.ToList();
+        var center = new System.Numerics.Vector3(0, 0, 2500);
+        var normal = -System.Numerics.Vector3.UnitZ;
+        ambient.AddReceiver(window, null, center, normal, gray: 253 / 255d, sampleTerrainToSectionPlane: true);
+        ambient.AddReceiver(wall, null, center, normal, gray: 253 / 255d, sampleTerrainToSectionPlane: true);
+        Assert.Null(ambient.Calculate(windowGlass: new HashSet<List<(double X, double Y)>> { window }));
+
+        ambient.AddOccluder([new(-10000, 0, 0), new(10000, 0, 0),
+            new(10000, 0, 10000), new(-10000, 0, 10000)], System.Numerics.Vector3.UnitY, terrain: true);
+        var original = ambient.Calculate()!;
+        var shaded = ambient.Calculate(windowGlass: new HashSet<List<(double X, double Y)>> { window })!;
+
+        Assert.Equal(original[wall].Image.Rgb, shaded[wall].Image.Rgb);
+        var glassPixels = shaded[window].Image.Rgb;
+        Assert.All(glassPixels, sample => Assert.Equal(0, (253 - sample) % 2));
+        Assert.True(glassPixels.Average(sample => sample) > original[window].Image.Rgb.Average(sample => sample));
+        Assert.Contains(glassPixels, sample => sample < 253);
+    }
+
+    [Fact]
     public void AmbientOcclusion_OrientsDirectLightOnWallsOutsideNearerGlazing()
     {
         var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));

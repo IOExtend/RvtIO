@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Apply terrain ambient shading to projected window glass in ambient-lit Hidden Line overview sections.
 - Print projected glass and the saved openings in its window frame in ambient-lit Hidden Line overview sections.
 - Print saved sliding door leaf symbols and frame cuts in plans.
 - Extend saved room color fills to the center of supported door openings in plans.

@@ -67,7 +67,8 @@ public static partial class ElevationPrinter
             _glass.Add(new(polygon, holes, farDepth));
 
         internal IReadOnlyDictionary<List<Point>, AmbientPatch>? Calculate(
-            IReadOnlyList<List<Point>>? cutCaps = null, double cutDepth = 0)
+            IReadOnlyList<List<Point>>? cutCaps = null, double cutDepth = 0,
+            IReadOnlySet<List<Point>>? windowGlass = null)
         {
             if (_receivers.Count == 0 || _occluders.Count == 0) return null;
             var occluders = _occluders.ToArray();
@@ -85,6 +86,7 @@ public static partial class ElevationPrinter
                 sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary, excludeProjectedFloor) in _receivers)
             {
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
+                bool shadeWindowGlass = windowGlass?.Contains(polygon) == true;
                 (Node Root, float CutDepth)? view = visibleEdgeOccludersOnly ? (tree, (float)cutDepth) : null;
                 sampled.Clear();
                 extendTone.Clear();
@@ -214,6 +216,10 @@ public static partial class ElevationPrinter
                     // Approximate the reduced light through the section opening separately from contact shadows.
                     double sectionLight = 1 - (1 - ambientFraction) * sectionBlocked / RayCount;
                     byte tone = ToTone(baseLinear * (1 - ambientLoss - directLightLoss) * sectionLight);
+                    // The native topography visibility controls show a weaker response on glass with
+                    // uniform tones two sRGB levels apart.
+                    if (shadeWindowGlass)
+                        tone = (byte)(unshaded - 2 * Math.Round((unshaded - tone) * 0.63 / 2));
                     int pixel = i * 3;
                     rgb[pixel] = rgb[pixel + 1] = rgb[pixel + 2] = tone;
                     if (throughGlass != null)

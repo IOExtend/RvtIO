@@ -586,6 +586,11 @@ the frame's saved inner rings to expose the panes. The linework uses the existin
 depth rules. In the architectural sample, the surrounding model darkens this base to 251 or 249.
 Material color and material transparency controls preserve the default tone. Hiding a window or
 setting its view transparency to 100% exposes the backing in Revit.
+Terrain shades these panes through the same section-plane projection used for walls. In the architectural
+sample’s Building Section, hiding topography lightens the first three panes by about 3–4 sRGB levels.
+The glazing response uses the aggregate change from the four native pane controls and rounds solid
+tones to the two-level steps observed in the export. Opening marks retain their saved fill pattern
+and draw over the shaded pane.
 Faces of other elements use the standard depth tolerance. At 1:100 and coarser, adjacent windows on the same host keep
 their vertical junction when the incident faces project to opposite sides of it. Actual overlapping faces
 still occlude. Elevations and sections omit viewport annotation geometry and skip discovered material,
