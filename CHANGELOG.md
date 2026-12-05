@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Screen hidden stair back faces when shading upright risers in sections through the stair.
 - Print the visible frame edges of roof-hosted windows in solar studies.
 - Print the visible edges of solar study railings with their full projection pen.
 - Clip solar study guides behind opaque model geometry.

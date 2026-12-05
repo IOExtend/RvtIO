@@ -1071,6 +1071,11 @@ with a projected face, including for risers oblique to the view. A native export
 confirmed that the light surface below the lower treads in the sample's Main Stair Detail belongs to
 an oblique riser. Edge-on stair and slab faces otherwise over-darken the riser
 in the model-space approximation.
+For these receivers, a back face of a verified closed convex stair solid contributes only when
+the section plane has a clear view of the sampled hit. In the A105 Main Stair Detail, a native
+projection colour override identifies the exposed lower riser. The rear faces of the turn above it
+are screened by nearer model faces. This lowers the mean absolute gray error in the riser crop
+from 11.20 to 5.04 at 288 dpi.
 The saved ambient and direct light
 levels determine how much of the surface illumination can be blocked this way. Samples behind
 nearer faces contribute to interpolation on the visible part of the same surface. When the regular sample

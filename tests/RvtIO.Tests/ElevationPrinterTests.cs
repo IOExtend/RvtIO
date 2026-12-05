@@ -8161,6 +8161,28 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(false, true, true, true)]
+    public void AmbientOcclusion_ScreensTheHiddenBackOfAClosedStairBody(
+        bool closedStairFace, bool cutStairReceiver, bool coveredFromSection, bool castsShadow)
+    {
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));
+        var viewAxis = System.Numerics.Vector3.UnitZ;
+        ambient.AddOccluder([new(-100, -100, -20), new(100, -100, -20),
+            new(100, 100, -20), new(-100, 100, -20)], viewAxis, frontFaceOnly: closedStairFace);
+        if (coveredFromSection)
+            ambient.AddOccluder([new(-1000, -1000, -1800), new(1000, -1000, -1800),
+                new(1000, 1000, -1800), new(-1000, 1000, -1800)], -viewAxis);
+        List<(double X, double Y)> receiver = [(0, 0), (10, 0), (10, 10), (0, 10)];
+        ambient.AddReceiver(receiver, null, System.Numerics.Vector3.Zero, -viewAxis, ignoreStairExitHits: true,
+            ignoreEdgeOnHits: cutStairReceiver);
+
+        Assert.Equal(castsShadow, ambient.Calculate(cutDepth: -2000)?.ContainsKey(receiver) == true);
+    }
+
+    [Theory]
     [InlineData(-15, true, false)]
     [InlineData(10, true, true)]
     [InlineData(-15, false, true)]

@@ -98,6 +98,7 @@ public static partial class ElevationPrinter
                 bool terrainOnly = terrainProjectionOnly || terrainLightingOnly;
                 bool shadeWindowGlass = windowGlass?.Contains(polygon) == true;
                 (Node Root, float CutDepth, double? FloorTopLimit)? view = visibleEdgeOccludersOnly
+                    || ignoreStairExitHits && ignoreEdgeOnHits
                     ? (tree, (float)cutDepth, null) : null;
                 sampled.Clear();
                 extendTone.Clear();
@@ -355,11 +356,12 @@ public static partial class ElevationPrinter
                 var (x, y) = Flat(point, face.Axis);
                 if (PointInPolygon(x, y, face.Outline) && face.Holes?.Any(hole => PointInPolygon(x, y, hole)) != true)
                 {
-                    if (view is { } section && Math.Abs(face.Normal.Z) < 1e-6f
+                    bool stairBack = ignoreStairExitHits && ignoreEdgeOnHits && face.FrontFaceOnly && face.Normal.Z > 1e-6f;
+                    if (view is { } section && (Math.Abs(face.Normal.Z) < 1e-6f || stairBack)
                         && (section.FloorTopLimit is not double wallBase
                             || face.FloorTop is float top && top < wallBase - RayBias))
                     {
-                        // An edge-on hit can still cast a shadow when the section has an unobstructed view of it.
+                        // The section screens hidden edge-on hits and back faces of closed stair bodies.
                         var cameraRay = new Vector3(point.X, point.Y, section.CutDepth);
                         float depth = point.Z - section.CutDepth - RayBias;
                         if (depth <= 0 || FindHit(section.Root, faces, cameraRay, Vector3.UnitZ, false, false,
