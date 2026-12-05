@@ -92,6 +92,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         bool seenSymbolParameter = false;
         bool seenDesignOption = false, hasDesignOptionName = false, isMainModel = false;
         int? firstBuiltInTypeParameterValue = null;
+        int firstTypeVote = -1;
         int? productPhase = null, exportToIfc = null, exportTypeToIfc = null;
         bool seenExportToIfc = false, seenExportTypeToIfc = false;
         DimensionValue height = default, panelHeight = default, width = default, panelWidth = default;
@@ -134,13 +135,21 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 case BuiltInParameter.SCHEDULE_LEVEL_PARAM:
                     hasScheduleLevel = true;
                     break;
-                case BuiltInParameter.ELEM_TYPE_PARAM when !seenTypeParameter:
-                    seenTypeParameter = true;
-                    firstBuiltInTypeParameterValue = parameter.Value as int?;
-                    break;
-                case BuiltInParameter.SYMBOL_ID_PARAM when !seenSymbolParameter:
-                    seenSymbolParameter = true;
-                    if (parameter.Value is int and <= 0) localRules |= Element.LocalParameterRules.UnresolvedSymbolId;
+                case BuiltInParameter.ELEM_TYPE_PARAM:
+                case BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM:
+                case BuiltInParameter.SYMBOL_ID_PARAM:
+                    if (firstTypeVote < 0 && parameter.Value is int candidate && candidate > 1000)
+                        firstTypeVote = candidate;
+                    if (parameter.Id == (int)BuiltInParameter.ELEM_TYPE_PARAM && !seenTypeParameter)
+                    {
+                        seenTypeParameter = true;
+                        firstBuiltInTypeParameterValue = parameter.Value as int?;
+                    }
+                    if (parameter.Id == (int)BuiltInParameter.SYMBOL_ID_PARAM && !seenSymbolParameter)
+                    {
+                        seenSymbolParameter = true;
+                        if (parameter.Value is int and <= 0) localRules |= Element.LocalParameterRules.UnresolvedSymbolId;
+                    }
                     break;
                 case BuiltInParameter.DESIGN_OPTION_ID when !seenDesignOption:
                     seenDesignOption = true;
@@ -178,7 +187,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (NeedsOtherDimension(height, panelHeight) || NeedsOtherDimension(width, panelWidth))
             localRules |= Element.LocalParameterRules.PanelDimensions;
         archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, workset,
-            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
+            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue, firstTypeVote,
             new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName);
         ClearOutput();
         return archived;
@@ -330,6 +339,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public int FamilyTypeId { get; private set; }
         public int FamilyAndTypeReferenceId { get; private set; }
         public int? FirstBuiltInTypeParameterValue { get; private set; }
+        public int FirstTypeVote { get; private set; }
         public Parameter.ZeroReferenceKinds ZeroReferences { get; private set; }
         public int FirstPositiveCreatedPhase { get; private set; }
         public Element.ArchivedPhaseParameter CreatedPhase { get; private set; }
@@ -379,7 +389,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         internal void Save(ReadOnlySpan<byte> data, List<Parameter> parameters, Parameter.ZeroReferenceKinds zeroReferences,
             int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase,
             Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
-            Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
+            Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue, int firstTypeVote,
             Element.ProductParameterValues productParameters, bool needsMainModelName)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
@@ -391,6 +401,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             FamilyTypeId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: false);
             FamilyAndTypeReferenceId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: true);
             FirstBuiltInTypeParameterValue = firstBuiltInTypeParameterValue;
+            FirstTypeVote = firstTypeVote;
             ZeroReferences = zeroReferences;
             FirstPositiveCreatedPhase = firstPhase;
             CreatedPhase = createdPhase;

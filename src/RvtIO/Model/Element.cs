@@ -1969,6 +1969,7 @@ namespace RvtIO.Model
             int FamilyTypeId { get; }
             int FamilyAndTypeReferenceId { get; }
             int? FirstBuiltInTypeParameterValue { get; }
+            int FirstTypeVote { get; }
             Parameter.ZeroReferenceKinds ZeroReferences { get; }
             int FirstPositiveCreatedPhase { get; }
             ArchivedPhaseParameter CreatedPhase { get; }
@@ -2007,6 +2008,20 @@ namespace RvtIO.Model
                     if (parameter.Id == (int)BuiltIns.BuiltInParameter.ELEM_TYPE_PARAM)
                         return parameter.Value as int?;
                 return null;
+            }
+        }
+
+        // The type vote considers all three built-in IDs in parameter order and ignores small IDs.
+        internal int FirstTypeVote
+        {
+            get
+            {
+                if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                    return archived.FirstTypeVote;
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id is -1002050 or -1002052 or -1002000 && parameter.Value is int id && id > 1000)
+                        return id;
+                return -1;
             }
         }
 

@@ -8,6 +8,39 @@ namespace RvtIO.Tests;
 public class ElementParameterArchiveTests
 {
     [Theory]
+    [InlineData(1000, 2301, 2302, 2301)]
+    [InlineData(1000, -1, 2302, 2302)]
+    [InlineData(2400, 2301, 2302, 2400)]
+    [InlineData(1000, 0, 1000, -1)]
+    public void TypeVotingKeepsParameterOrderWithoutReadingScratch(int first, int family, int symbol, int expected)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Id = 2001,
+            Parameters =
+            [
+                new() { Id = 12345, Value = 9900 },
+                new() { Id = -1002050, Value = first },
+                new() { Id = -1002052, Value = family },
+                new() { Id = -1002000, Value = symbol },
+            ],
+        };
+        var unresolved = new Element { Id = 2002, References = [2302, 2301, 2400] };
+        var info = new RevitFileInfo { Elements = [element, unresolved] };
+        Assert.Equal(expected, element.FirstTypeVote);
+        archive.Archive(element);
+
+        Assert.Equal(expected, element.FirstTypeVote);
+        Assert.Equal(first, element.FirstBuiltInTypeParameterValue);
+        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(item => item.Id));
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(expected, unresolved.FirstTypeVote);
+    }
+
+    [Theory]
     [InlineData(-1, -4, false, true)]
     [InlineData(-4, 3, false, true)]
     [InlineData(3, -1, false, false)]

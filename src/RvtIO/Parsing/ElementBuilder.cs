@@ -1777,18 +1777,6 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>
-    /// The real type element id of an element (ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM /
-    /// SYMBOL_ID_PARAM), or -1 if not resolved. Only real element ids (&gt; 1000) count.
-    /// </summary>
-    private static int TypeParamOf(Element e)
-    {
-        foreach (var p in e.ReadParameters)
-            if (p.Id is -1002050 or -1002052 or -1002000 && p.Value is int v && v > 1000)
-                return v;
-        return -1;
-    }
-
-    /// <summary>
     /// Resolve ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM / SYMBOL_ID_PARAM to the real type
     /// element id for instances whose binary body didn't carry it.
     /// </summary>
@@ -1814,7 +1802,7 @@ internal static partial class ElementBuilder
         {
             if (e.CategoryId != -2000261 || e.ReadReferences is not { Count: > 0 }) continue;
             int t = e.ReadReferences[0];
-            if (t <= 0 || TypeParamOf(e) > 0) continue;
+            if (t <= 0 || e.FirstTypeVote > 0) continue;
             t = TypeOfGuess(e, t);
             if (t <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", t);
@@ -1833,7 +1821,7 @@ internal static partial class ElementBuilder
         var seenRefs = new HashSet<int>();
         foreach (var e in info.Elements)
         {
-            int t = TypeParamOf(e);
+            int t = e.FirstTypeVote;
             if (t > 0) seed.Add(t);
             if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
             if (e.ReadReferences is not { Count: > 0 }) continue;
