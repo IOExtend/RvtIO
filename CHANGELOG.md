@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print exposed internal planar steps of closed specialty equipment in architectural plans.
 - Print visible component outlines of closed-solid specialty equipment in architectural hidden-line plans.
 - Print saved straight room separation lines in architectural hidden-line plans.
 - Project the exposed perimeter of building pads in architectural hidden-line plans that hide topography.

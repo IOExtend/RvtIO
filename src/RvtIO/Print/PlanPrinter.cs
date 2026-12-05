@@ -1169,7 +1169,7 @@ public static partial class PlanPrinter
                     : 5.0;
                 var outline = (containedFixture || projectedEquipment
                     ? FixtureProfiles(geometry, respectTopPlanVisibility: filterTopPlan,
-                        ignoreInactiveNodes: lineOnlyFixture) : null)
+                        ignoreInactiveNodes: lineOnlyFixture, includePlanarSteps: projectedEquipment) : null)
                     ?? SilhouetteLines(faces, cell);
                 if (outline.Count == 0) continue;
                 double sMinX = outline.Min(s => Math.Min(s.X1, s.X2));

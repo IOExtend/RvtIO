@@ -2372,6 +2372,82 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void CollectLevel_PrintsOnlyExposedSpansOfAnEquipmentStep(bool overhang, bool separateCover)
+    {
+        const int viewId = 700, levelId = 500;
+        var geometry = new GeometryData { BrepSolids = [] };
+        if (overhang)
+            AddPrism([(0, 0), (7, 0), (7, 6), (1, 6), (1, 5), (6, 5), (6, 2), (3, 2), (3, 1), (0, 1)], 1, 6);
+        else
+            AddPrism([(0, 0), (6, 0), (6, 4), (3, 4), (3, 2), (0, 2)], 1, 6);
+        if (separateCover)
+            AddPrism([(2, 5), (4, 5), (4, 6), (2, 6)], 3, 4);
+
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE,
+            "VIEW_DISCIPLINE", StorageType.Integer, 1));
+        var equipment = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_SpecialityEquipment,
+            NativeRootClassName = "FamilyInstance", BoundingBox = [0, 1, 0, overhang ? 7 : 6, 6, 6],
+            Geometry = geometry,
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(levelId, "Main", 0), Wall(600, levelId, 0, -1, 10, -1), view, equipment },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([3, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+        });
+
+        var lines = PlanPrinter.CollectLevel(document, levelId, viewId)!.FurnitureLines!;
+        var step = lines.Where(line => Near(line.X1, 3) && Near(line.X2, 3)).OrderBy(line => line.Y1).ToArray();
+        if (overhang)
+            Assert.Empty(step);
+        else if (separateCover)
+            Assert.Collection(step, line => AssertSpan((line.Y1, line.Y2), 1, 3),
+                line => AssertSpan((line.Y1, line.Y2), 4, 6));
+        else
+        {
+            var span = Assert.Single(step);
+            AssertSpan((span.Y1, span.Y2), 1, 6);
+        }
+
+        static bool Near(double millimetres, double feet) => Math.Abs(millimetres - 304.8 * feet) < 1e-5;
+
+        static void AssertSpan((double Start, double End) span, double start, double end)
+        {
+            Assert.True(Near(span.Start, start));
+            Assert.True(Near(span.End, end));
+        }
+
+        void AddPrism((double X, double Z)[] profile, double near, double far)
+        {
+            int start = geometry.Faces.Count;
+            var front = profile.Select(p => new[] { p.X, near, p.Z }).ToList();
+            var back = profile.Select(p => new[] { p.X, far, p.Z }).ToList();
+            geometry.Faces.Add(new GeoFace { PlaneSurface = true, Normal = [0, -1, 0], OuterVertices = front });
+            geometry.Faces.Add(new GeoFace { PlaneSurface = true, Normal = [0, 1, 0], OuterVertices = back });
+            for (int i = 0; i < profile.Length; i++)
+            {
+                int j = (i + 1) % profile.Length;
+                geometry.Faces.Add(new GeoFace
+                {
+                    PlaneSurface = true, Normal = [Math.Sign(profile[j].Z - profile[i].Z), 0,
+                        Math.Sign(profile[i].X - profile[j].X)], OuterVertices = [front[i], front[j], back[j], back[i]],
+                });
+            }
+            geometry.BrepSolids!.Add(new GeoBrepSolid
+            {
+                FaceIndices = Enumerable.Range(start, geometry.Faces.Count - start).ToList(), IsClosed = true,
+            });
+        }
+    }
+
+    [Theory]
     [InlineData(2, false, true)]
     [InlineData(1, false, false)]
     [InlineData(3, false, false)]

@@ -11,10 +11,12 @@ public static partial class PlanPrinter
         double Left, double Bottom, double Right, double Top, double MaxZ);
 
     private static List<(double X1, double Y1, double X2, double Y2)>? FixtureProfiles(
-        GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false)
+        GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false,
+        bool includePlanarSteps = false)
     {
-        if (geometry is not { BrepSolids.Count: > 1, UnresolvedSymbol: false, PlacedSymbolBox: false,
+        if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
+            || geometry.BrepSolids.Count == 1 && !includePlanarSteps
             || geometry.BrepSolids.Any(solid => !solid.IsClosed || solid.FaceIndices.Count == 0))
             return null;
 
@@ -81,6 +83,18 @@ public static partial class PlanPrinter
                     AddVisible(edge, source.Start, source.End, otherFacets);
             }
 
+            if (includePlanarSteps)
+            {
+                var covers = group.Concat(otherFacets).ToList();
+                foreach (var (a, b) in FixturePlanarSteps(faceIndices.Select(index => faces[index])))
+                {
+                    var start = InPlan(a);
+                    var end = InPlan(b);
+                    AddVisible(new(start.X, start.Y, end.X, end.Y, 0, 0, -1, -1, 0, 0, 0, 0),
+                        a, b, covers);
+                }
+            }
+
             double height = faceIndices.Max(index =>
                 faces[index].OuterVertices!.Max(point => point[2]));
             foreach (int index in faceIndices)
@@ -130,6 +144,42 @@ public static partial class PlanPrinter
                 segments.Add((span.X1, span.Y1).CompareTo((span.X2, span.Y2)) <= 0 ? span
                     : span with { X1 = span.X2, Y1 = span.Y2, X2 = span.X1, Y2 = span.Y1 });
         }
+    }
+
+    private static IEnumerable<(double[] Start, double[] End)> FixturePlanarSteps(IEnumerable<GeoFace> faces)
+    {
+        var edges = new Dictionary<((long, long, long), (long, long, long)),
+            (double[] Start, double[] End, bool Top, int Count, bool Step)>();
+        foreach (var face in faces)
+        {
+            if (face is not { PlaneSurface: true, Normal: [_, _, var z], OuterVertices: { } outer }
+                || !(z > 1 - 1e-6 || Math.Abs(z) < 1e-6)) continue;
+            bool top = z > 0.5;
+            foreach (var loop in (face.InnerVertices ?? []).Prepend(outer))
+                for (int i = 0; i < loop.Count; i++)
+                {
+                    var a = loop[i];
+                    var b = loop[(i + 1) % loop.Count];
+                    var first = Vertex(a);
+                    var second = Vertex(b);
+                    if (first.Item1 == second.Item1 && first.Item2 == second.Item2) continue;
+                    var key = first.CompareTo(second) < 0 ? (first, second) : (second, first);
+                    edges[key] = edges.TryGetValue(key, out var edge)
+                        ? (edge.Start, edge.End, edge.Top, edge.Count + 1, edge.Top != top)
+                        : (a, b, top, 1, false);
+                }
+        }
+
+        // The shared boundary of an upward cap and a vertical face is a model edge, even when
+        // both project inside one solid's outline. Later depth clipping discards its buried spans.
+        foreach (var edge in edges.Values)
+            if (edge.Count == 2 && edge.Step)
+                yield return (edge.Start, edge.End);
+
+        static (long, long, long) Vertex(double[] point) =>
+            ((long)Math.Round(point[0] * FeetToMillimetres * 100),
+                (long)Math.Round(point[1] * FeetToMillimetres * 100),
+                (long)Math.Round(point[2] * FeetToMillimetres * 100));
     }
 
     private static (List<double[]> Outer, List<List<double[]>> Holes) ResampleFixtureArcs(

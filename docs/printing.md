@@ -1616,6 +1616,9 @@ when its saved faces are all eligible for the top view. Surfaces above a line hi
 Architectural hidden-line plans also use these profiles for specialty equipment contained between the
 saved bottom and top planes. Equipment that crosses the cutting plane retains the visible component
 outlines, including the refrigerator and oven profiles in the Revit DXF for A102.
+The boundary shared by an upward planar cap and a vertical face also prints inside the projection
+of a closed equipment body. Surfaces of the same body and of neighboring components hide covered
+spans. This preserves the oven's interior step in the A102 kitchen plan.
 Native surface tessellation supplies the outline when a folded polygon cannot be triangulated in its
 local projection.
 
