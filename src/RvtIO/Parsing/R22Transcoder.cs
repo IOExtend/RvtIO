@@ -766,8 +766,7 @@ internal sealed class R22Transcoder
         int n = c.ObjectStarts.Count;
         if (n == 0) return Apply(c.D, offset, objectEnd, c.Edits);
         int rootEnd = c.ObjectStarts[0];
-        var bySlot = new List<Edit>[n + 1];
-        for (int i = 0; i <= n; i++) bySlot[i] = [];
+        var bySlot = new List<Edit>?[n + 1];
         foreach (var edit in c.Edits)
         {
             int slot = edit.Slot is int objectSlot ? objectSlot + 1 : 0;
@@ -786,7 +785,7 @@ internal sealed class R22Transcoder
                 }
                 slot = found + 1;
             }
-            bySlot[slot].Add(edit);
+            (bySlot[slot] ??= []).Add(edit);
         }
 
         var order = new List<int>();
@@ -805,24 +804,24 @@ internal sealed class R22Transcoder
         Children(-1);
         for (int i = 0; i < order.Count; i++) Children(order[i]);
 
-        int length = EditedLength(rootEnd - offset, bySlot[0]);
+        int length = EditedLength(rootEnd - offset, CollectionsMarshal.AsSpan(bySlot[0]));
         foreach (int q in order)
         {
             int end = q + 1 < n ? c.ObjectStarts[q + 1] : objectEnd;
-            length = checked(length + EditedLength(end - c.ObjectStarts[q], bySlot[q + 1]));
+            length = checked(length + EditedLength(end - c.ObjectStarts[q], CollectionsMarshal.AsSpan(bySlot[q + 1])));
         }
         var output = new byte[length];
-        int written = ApplyTo(c.D, offset, rootEnd, bySlot[0], output);
+        int written = ApplyTo(c.D, offset, rootEnd, CollectionsMarshal.AsSpan(bySlot[0]), output);
         foreach (int q in order)
         {
             int start = c.ObjectStarts[q];
             int end = q + 1 < n ? c.ObjectStarts[q + 1] : objectEnd;
-            written += ApplyTo(c.D, start, end, bySlot[q + 1], output.AsSpan(written));
+            written += ApplyTo(c.D, start, end, CollectionsMarshal.AsSpan(bySlot[q + 1]), output.AsSpan(written));
         }
         return output;
     }
 
-    private static int EditedLength(int length, List<Edit> edits)
+    private static int EditedLength(int length, ReadOnlySpan<Edit> edits)
     {
         foreach (var edit in edits)
             length = checked(length + edit.Replacement.Length - (edit.End - edit.Start));
@@ -830,28 +829,31 @@ internal sealed class R22Transcoder
     }
 
     /// <summary>The bytes <c>[start, end)</c> with the edits applied (insertions sort before the replacement that starts at the same place).</summary>
-    private static byte[] Apply(byte[] data, int start, int end, List<Edit> edits)
+    private static byte[] Apply(byte[] data, int start, int end, List<Edit> edits) =>
+        ApplyEdits(data, start, end, CollectionsMarshal.AsSpan(edits));
+
+    private static byte[] ApplyEdits(byte[] data, int start, int end, Span<Edit> edits)
     {
         var output = new byte[EditedLength(end - start, edits)];
         ApplyTo(data, start, end, edits, output);
         return output;
     }
 
-    private static int ApplyTo(byte[] data, int start, int end, List<Edit> edits, Span<byte> output)
+    private static int ApplyTo(byte[] data, int start, int end, Span<Edit> edits, Span<byte> output)
     {
         // The edits are added as the bytes are read, so they come nearly in order: an insertion sort moves few of them, and
         // it keeps the order of equal ones as the ordering by two keys did. A loop also stays in compiled code in the
         // browser, where the ordering of a list of structs by its keys runs through the interpreter.
-        var ordered = edits.ToArray();
-        for (int i = 0; i < ordered.Length; i++)
+        // Each caller owns this range and discards it after writing the bytes.
+        for (int i = 0; i < edits.Length; i++)
         {
-            var edit = ordered[i];
+            var edit = edits[i];
             int j = i - 1;
-            for (; j >= 0 && After(ordered[j], edit); j--) ordered[j + 1] = ordered[j];
-            ordered[j + 1] = edit;
+            for (; j >= 0 && After(edits[j], edit); j--) edits[j + 1] = edits[j];
+            edits[j + 1] = edit;
         }
         int at = 0, source = start;
-        foreach (var e in ordered)
+        foreach (var e in edits)
         {
             int gap = e.Start - source;
             if (gap < 0 || e.End > end) throw new Fail("overlapping edits");
@@ -1132,7 +1134,7 @@ internal sealed class R22Transcoder
         {
             if (bySource[j] < 0) { composed.Write(MissingField(j)); continue; }
             var (start, end, from, to) = spans[bySource[j]];
-            composed.Write(Apply(c.D, start, end, c.Edits.GetRange(from, to - from)));
+            composed.Write(ApplyEdits(c.D, start, end, CollectionsMarshal.AsSpan(c.Edits).Slice(from, to - from)));
         }
         c.Edits.RemoveRange(regionEdits, c.Edits.Count - regionEdits);
         c.Edits.Add(new(regionStart, c.Pos, composed.ToArray(), c.Slot));
