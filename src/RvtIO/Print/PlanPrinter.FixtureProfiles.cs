@@ -14,7 +14,8 @@ public static partial class PlanPrinter
 
     private static List<(double X1, double Y1, double X2, double Y2)>? FixtureProfiles(
         GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false,
-        bool includePlanarSteps = false, bool includeCircularSteps = false)
+        bool includePlanarSteps = false, bool includeCircularSteps = false,
+        IReadOnlyList<FixtureFacet>? furnitureCovers = null)
     {
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
@@ -22,7 +23,7 @@ public static partial class PlanPrinter
             return null;
 
         var circularSteps = includeCircularSteps ? FixtureCircularSteps(geometry) : null;
-        bool drawSolidProfiles = geometry.BrepSolids.Count > 1 || includePlanarSteps;
+        bool drawSolidProfiles = geometry.BrepSolids.Count > 1 || includePlanarSteps || furnitureCovers is { Count: > 0 };
         if (!drawSolidProfiles && circularSteps == null) return null;
 
         var groups = new List<(List<FixtureFacet> Facets, List<int> FaceIndices)>();
@@ -65,7 +66,8 @@ public static partial class PlanPrinter
         for (int i = 0; i < groups.Count; i++)
         {
             var (group, faceIndices) = groups[i];
-            var otherFacets = groups.Where((_, index) => index != i).SelectMany(part => part.Facets).ToList();
+            var otherFacets = groups.Where((_, index) => index != i).SelectMany(part => part.Facets)
+                .Concat(furnitureCovers ?? []).ToList();
             var rings = group.Select(facet => facet.Ring).ToList();
             var sources = group.SelectMany(facet => Enumerable.Range(0, facet.Ring.Count).Select(vertex =>
             {
@@ -153,7 +155,9 @@ public static partial class PlanPrinter
             }
         }
 
-        if (segments.Count == 0) return null;
+        // A successful projection can be completely covered by a nearer mask.
+        if (segments.Count == 0)
+            return furnitureCovers is { Count: > 0 } && groups.Count > 0 ? [] : null;
         return ElevationPrinter.MergeOverlaps(segments).Select(edge =>
             (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
 

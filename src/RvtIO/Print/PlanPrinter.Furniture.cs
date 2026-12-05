@@ -155,6 +155,31 @@ public static partial class PlanPrinter
             : TopMaskCoversBody(mask, geometry);
     }
 
+    private static List<FixtureFacet> CollectFurnitureMaskCovers(RvtDocument document, int levelId,
+        (double Bottom, double Cut, double Top) range, Func<Element, bool> isHidden)
+    {
+        var covers = new List<FixtureFacet>();
+        foreach (var element in document.Elements)
+        {
+            if (element is not { CategoryId: (int)BuiltInCategory.OST_Furniture,
+                    PlacedPlanFixtureGraphics.MediumProjection: { Masks: [var mask] } projection }
+                || element.RootClassName == "FamilySymbol" || isHidden(element)
+                || !FurnitureInView(element, levelId, range)
+                || mask.Count < 3 || mask.Any(point => point.Length != 3 || !point.All(double.IsFinite)))
+                continue;
+
+            double height = mask[0][2];
+            if (height < range.Bottom || height > range.Cut || mask.Any(point => Math.Abs(point[2] - height) > 1e-8)
+                || element.Geometry is not { Faces.Count: > 0 } geometry
+                || !geometry.Faces.Any(face => face.ExcludedFromTopPlan)
+                || !FixtureProjectionCoversBody(projection, geometry))
+                continue;
+
+            AddFixtureFacet(mask, mask.Select(InPlan).ToList(), covers, -1, 0);
+        }
+        return covers;
+    }
+
     private static bool TopMaskCoversBody(List<double[]> mask, GeometryData geometry, double[]? normal = null)
     {
         var ring = mask.Select(InPlan).ToList();

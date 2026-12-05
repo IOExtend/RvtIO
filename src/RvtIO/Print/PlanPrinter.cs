@@ -1008,6 +1008,8 @@ public static partial class PlanPrinter
             Grow(edge.X2, edge.Y2);
         }
         int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
+        var furnitureMasks = opaqueFurniture && planDetail == 2 && planRange is { } furnitureRange
+            ? CollectFurnitureMaskCovers(document, levelId, furnitureRange, IsHidden) : [];
         bool electricalPlan = IsElectrical(planViewElement);
         const int roomSeparatorCategory = (int)BuiltInCategory.OST_RoomSeparationLines;
         List<ElevationPrinter.CollectedEdge>? roomSeparators = null;
@@ -1184,10 +1186,17 @@ public static partial class PlanPrinter
                         * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
                     : 5.0;
                 bool genericModel = element.CategoryId == (int)BuiltInCategory.OST_GenericModel;
+                List<FixtureFacet>? covers = null;
+                if (planFurniture && containedFixture && furnitureMasks.Count > 0 && element.BoundingBox is { } body)
+                {
+                    covers = furnitureMasks.Where(mask => mask.MaxZ > body[2]
+                        && mask.Right > body[0] * FeetToMillimetres && mask.Left < body[3] * FeetToMillimetres
+                        && mask.Top > body[1] * FeetToMillimetres && mask.Bottom < body[4] * FeetToMillimetres).ToList();
+                }
                 var outline = containedFixture || projectedEquipment
                     ? FixtureProfiles(geometry, respectTopPlanVisibility: filterTopPlan,
                         ignoreInactiveNodes: lineOnlyFixture, includePlanarSteps: projectedEquipment,
-                        includeCircularSteps: genericModel) : null;
+                        includeCircularSteps: genericModel, furnitureCovers: covers) : null;
                 if (outline == null)
                     outline = SilhouetteLines(faces, cell);
                 else if (genericModel && geometry.BrepSolids?.Count == 1)

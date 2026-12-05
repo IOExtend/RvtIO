@@ -1728,6 +1728,9 @@ with no mask can combine saved linework with active model faces that remain visi
 as in a water tank with a symbolic body and a modeled cap. Furniture uses the same projection
 when the family hides all model faces from above, including symbols with concave masks. If
 furniture model faces remain visible, the saved mask must be convex and cover them.
+In opaque medium-detail plans, a drawn horizontal furniture mask can cover the profiles of nearby
+furniture. The mask uses its placed elevation, so the covered parts of a chair seat disappear under
+the tabletop while the outline above it stays visible.
 
 Generic model families whose body lies below the plan cut use the projected silhouette of their
 model faces, with the same visibility rules as furniture.

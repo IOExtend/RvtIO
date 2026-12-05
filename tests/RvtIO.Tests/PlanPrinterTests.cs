@@ -2847,6 +2847,69 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(2, 3, 1, false, 2)]
+    [InlineData(2, 3, 2, false, 3)]
+    [InlineData(2, 3, 3, false, 3)]
+    [InlineData(2, 3, 1, true, 3)]
+    [InlineData(0, 5, 1, false, 0)]
+    public void CollectLevel_ClipsFurnitureBehindAnOpaqueSymbolAtItsSavedHeight(
+        double left, double right, double bodyHeight, bool hideMask, double visibleLength)
+    {
+        const int level = 500, viewId = 700, coverId = 801;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 2);
+        List<double[]> mask = [[left, 0, 2], [right, 0, 2], [right, 3, 2], [left, 3, 2]];
+        var cover = new Element
+        {
+            Id = coverId, CategoryId = (int)BuiltInCategory.OST_Furniture,
+            NativeRootClassName = "FamilyInstance", BoundingBox = [left, 0, 0, right, 3, 2],
+            Geometry = new GeometryData
+            {
+                Faces = [new GeoFace { OuterVertices = mask, ExcludedFromTopPlan = true }],
+            },
+            PlacedPlanFixtureGraphics = new PlanFixtureGraphics([], [], new PlanFixtureProjection([], [mask])),
+        };
+
+        List<double[]> bottom = [[1, 1, 0], [4, 1, 0], [4, 2, 0], [1, 2, 0]];
+        var top = bottom.Select(point => new[] { point[0], point[1], bodyHeight }).ToList();
+        List<GeoFace> faces =
+            [new() { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = bottom },
+             new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = top }];
+        for (int i = 0; i < top.Count; i++)
+        {
+            int next = (i + 1) % top.Count;
+            faces.Add(new GeoFace
+            {
+                PlaneSurface = true, Normal = [top[next][1] - top[i][1], top[i][0] - top[next][0], 0],
+                OuterVertices = [bottom[i], bottom[next], top[next], top[i]],
+            });
+        }
+        var body = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_Furniture,
+            NativeRootClassName = "FamilyInstance", BoundingBox = [1, 1, 0, 4, 2, bodyHeight],
+            Geometry = new GeometryData
+            {
+                Faces = faces,
+                BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), view, body, cover },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [level, level, level]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = hideMask ? [coverId] : [] },
+        });
+
+        var lines = PlanPrinter.CollectLevel(document, level, viewId)!.FurnitureLines!;
+        double length = lines.Where(line => Math.Abs(line.Y1 - 304.8) < 1e-5 && Math.Abs(line.Y2 - 304.8) < 1e-5)
+            .Sum(line => Math.Abs(line.X2 - line.X1));
+        Assert.InRange(length, visibleLength * 304.8 - 5, visibleLength * 304.8 + 5);
+        if (visibleLength == 0) Assert.Empty(lines);
+    }
+
+    [Theory]
     [InlineData(-4, false, true, true)]
     [InlineData(-4, false, false, true)]
     [InlineData(500, false, true, false)]
