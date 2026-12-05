@@ -117,17 +117,40 @@ internal static class DowngradePartitionRewriter
         }
     }
 
+    internal sealed class InspectionResults(R22Transcoder.DropReferenceLog references, int limit)
+    {
+        private readonly record struct VerifiedRecord(long Offset, R22Transcoder.DropReferenceLog.Range References);
+        private readonly List<VerifiedRecord> _verified = [];
+        internal int Count => _verified.Count;
+
+        internal byte[]? InspectPayload(PartitionFraming.Record record, R22Transcoder transcoder)
+        {
+            if (Count == limit) return transcoder.Payload(record.Body);
+            var payload = transcoder.PayloadWithDropReferences(record.Body, references, out var range);
+            if (range is { } complete) _verified.Add(new(record.Offset, complete));
+            return payload;
+        }
+
+        internal bool RemainsWritable(long offset, IReadOnlySet<ulong> dropped, ref int next)
+        {
+            while (next < _verified.Count && _verified[next].Offset < offset) next++;
+            return next < _verified.Count && _verified[next].Offset == offset
+                && references.UnaffectedBy(_verified[next].References, dropped);
+        }
+    }
+
     /// <summary>Finds additional owners whose records a rewrite would leave out.</summary>
     internal static HashSet<ulong> Inspect(
         Stream stored, PartitionFraming.Tags tags, int width, R22Transcoder transcoder, MemoryStream chainBuffer,
         IReadOnlySet<ulong>? knownDropped = null, Dictionary<int, uint>? keptCounts = null,
-        Action<PartitionFraming.Record>? observe = null, string? censusPartition = null)
+        Action<PartitionFraming.Record>? observe = null, string? censusPartition = null,
+        InspectionResults? previousInspection = null)
     {
         ulong terminator = width == 8 ? ulong.MaxValue : uint.MaxValue;
         var dropped = new HashSet<ulong>();
         var blockDropped = new HashSet<ulong>();
         var kept = new HashSet<ulong>();
-        int block = -1;
+        int block = -1, nextPrev = 0;
         bool countKept = keptCounts != null && knownDropped is { Count: > 0 };
         if (!PartitionFraming.WalkStream(stored, tags, width, record =>
         {
@@ -152,7 +175,15 @@ internal static class DowngradePartitionRewriter
             if (transcoder.HasSourceClass(tag))
             {
                 shouldDrop = !transcoder.CanWriteRecord(tag, isElement);
-                if (!shouldDrop) shouldDrop = transcoder.Payload(record.Body) is null;
+                if (!shouldDrop)
+                {
+                    if (previousInspection == null)
+                        shouldDrop = transcoder.Payload(record.Body) is null;
+                    else if (knownDropped == null)
+                        shouldDrop = previousInspection.InspectPayload(record, transcoder) is null;
+                    else if (!previousInspection.RemainsWritable(record.Offset, knownDropped, ref nextPrev))
+                        shouldDrop = transcoder.Payload(record.Body) is null;
+                }
             }
             if (shouldDrop)
             {

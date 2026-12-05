@@ -71,6 +71,16 @@ public class R22TranscoderTests
         });
         var transcoder = new R22Transcoder(schema, schema, 4);
         Assert.Equal(record, transcoder.Payload(record, 0, record.Length));
+        var log = new R22Transcoder.DropReferenceLog(8);
+        Assert.Equal(record, transcoder.PayloadWithDropReferences(record, log, out var proof));
+        Assert.NotNull(proof);
+        Assert.True(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 8 }));
+        Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 7 }));
+        Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 42 }));
+
+        var limited = new R22Transcoder.DropReferenceLog(1);
+        Assert.Equal(record, transcoder.PayloadWithDropReferences(record, limited, out var incomplete));
+        Assert.Null(incomplete);
 
         var walker = new WideBlockWalker(schema, (owner, field) => WideBlockWalker.AllItemsKeyPrefix + owner.Name + "." + field.Name, []);
         var walk = walker.Run(record, 0, record.Length, 30);

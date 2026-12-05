@@ -144,18 +144,33 @@ internal static class DowngradeWriter
         var knownOwners = new HashSet<ulong>();
         var knownDropped = new HashSet<ulong>();
         ElementCensus? projectElements = new(sourceDoc, sourceWidth);
+        // The browser reads the same immutable File on each pass. Keep bounded evidence
+        // from the first pass so the closure need only revisit records affected by omissions.
+        const int inspectionLimit = 2_097_152;
+        const int referenceLimit = 4_194_304;
+        int remainingInspections = inspectionLimit;
+        R22Transcoder.DropReferenceLog? dropReferences = OperatingSystem.IsBrowser()
+            ? new(referenceLimit) : null;
+        var inspections = new Dictionary<string, DowngradePartitionRewriter.InspectionResults>(StringComparer.OrdinalIgnoreCase);
         // The last copy in numeric partition order supplies the class for the omissions report.
         foreach (var (path, open) in sourcePartitions.OrderBy(p =>
                      int.Parse(p.Path.AsSpan("Partitions/".Length), System.Globalization.CultureInfo.InvariantCulture)))
         {
             using var partition = open();
             string name = path["Partitions/".Length..];
+            var inspection = dropReferences != null && remainingInspections > 0
+                ? new DowngradePartitionRewriter.InspectionResults(dropReferences, remainingInspections) : null;
             knownDropped.UnionWith(DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
                 observe: record =>
                 {
                     knownOwners.Add(record.Owner);
                     projectElements.Observe(record, name);
-                }, censusPartition: planResult.CountInWriter ? name : null));
+                }, censusPartition: planResult.CountInWriter ? name : null, previousInspection: inspection));
+            if (inspection is { Count: > 0 })
+            {
+                inspections.Add(path, inspection);
+                remainingInspections -= inspection.Count;
+            }
             if (planResult.CountInWriter) projectElements.CheckClassTags();
         }
         if (planResult.CountInWriter && afterCensus is not null)
@@ -194,7 +209,7 @@ internal static class DowngradeWriter
                 using var partition = open();
                 var ownersByBlock = new Dictionary<int, uint>();
                 added.UnionWith(DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
-                    knownDropped, ownersByBlock));
+                    knownDropped, ownersByBlock, previousInspection: inspections.GetValueOrDefault(path)));
                 survivingOwnersByPartition.Add(path, ownersByBlock);
             }
             if (sourceElemRows is not null)
@@ -214,6 +229,9 @@ internal static class DowngradeWriter
             knownDropped.UnionWith(added);
             transcoder.SetDroppedElementIds(knownDropped);
         }
+
+        inspections.Clear();
+        dropReferences = null;
 
         byte[] patchedBfi;
         try { patchedBfi = BasicFileInfoPatcher.Patch(sourceBfi, planResult.SourceRelease, planResult.TargetRelease, sourceBfiProfile); }

@@ -524,6 +524,46 @@ internal sealed class R22Transcoder
     }
 
 
+    /// <summary>Positive IDs read by a conversion against an empty dropped set.</summary>
+    internal sealed class DropReferenceLog(int limit)
+    {
+        internal readonly record struct Range(int Start, int Count);
+        private readonly List<ulong> _ids = [];
+        private int _start;
+        private bool _overflow;
+
+        internal void Begin()
+        {
+            _start = _ids.Count;
+            _overflow = false;
+        }
+
+        internal void Add(long id)
+        {
+            if (id <= 0 || _overflow) return;
+            ulong value = (ulong)id;
+            if (_ids.Count > _start && _ids[^1] == value) return;
+            if (_ids.Count == limit) _overflow = true;
+            else _ids.Add(value);
+        }
+
+        internal Range? End(bool success)
+        {
+            int count = _ids.Count - _start;
+            if (success && !_overflow) return new Range(_start, count);
+            _ids.RemoveRange(_start, count);
+            return null;
+        }
+
+        internal bool UnaffectedBy(Range range, IReadOnlySet<ulong> dropped)
+        {
+            if (dropped.Count == 0) return true;
+            foreach (ulong id in CollectionsMarshal.AsSpan(_ids).Slice(range.Start, range.Count))
+                if (dropped.Contains(id)) return false;
+            return true;
+        }
+    }
+
     private sealed class Context(byte[] data, int pos, int end)
     {
         public readonly byte[] D = data;
@@ -544,6 +584,7 @@ internal sealed class R22Transcoder
         public bool NeedsValidation;
         public bool Cutting;
         public bool LegacyHostedLoad;
+        public DropReferenceLog? DropReferences;
         public IReadOnlyDictionary<int, byte[]>? DailySchedules;
         public bool InArray;
         /// <summary>Inside a counted array, also through inline structures (its items must keep their stored order).</summary>
@@ -582,6 +623,17 @@ internal sealed class R22Transcoder
             ? Payload(segment.Array!, segment.Offset, segment.Count)
             : Payload(data.ToArray(), 0, data.Length);
 
+    internal byte[]? PayloadWithDropReferences(ReadOnlyMemory<byte> data, DropReferenceLog log,
+        out DropReferenceLog.Range? references)
+    {
+        log.Begin();
+        byte[]? result = MemoryMarshal.TryGetArray(data, out var segment)
+            ? Payload(segment.Array!, segment.Offset, segment.Count, out _, log)
+            : Payload(data.ToArray(), 0, data.Length, out _, log);
+        references = log.End(result is not null);
+        return result;
+    }
+
     /// <summary>The payload in the 2022 layout with every byte after the object copied unchanged (a stream that holds one
     /// class object followed by opaque data), or null when the object cannot be rewritten.</summary>
     internal byte[]? PayloadWithTail(byte[] data, int offset, int size, out string? failure)
@@ -596,9 +648,13 @@ internal sealed class R22Transcoder
     }
 
     /// <param name="failure">Why the payload cannot be rewritten (the root class and the first rule that failed), null when it can.</param>
-    internal byte[]? Payload(byte[] data, int offset, int size, out string? failure)
+    internal byte[]? Payload(byte[] data, int offset, int size, out string? failure) =>
+        Payload(data, offset, size, out failure, null);
+
+    private byte[]? Payload(byte[] data, int offset, int size, out string? failure, DropReferenceLog? dropReferences)
     {
-        byte[]? rewritten = PayloadObject(data, offset, size, out int objectEnd, out failure);
+        byte[]? rewritten = PayloadObject(data, offset, size, out int objectEnd, out failure,
+            dropReferences: dropReferences);
         if (rewritten is null) return null;
         if (objectEnd != offset + size)
         {
@@ -609,7 +665,8 @@ internal sealed class R22Transcoder
         return rewritten;
     }
 
-    private byte[]? PayloadObject(byte[] data, int offset, int size, out int objectEnd, out string? failure, bool validateTarget = false)
+    private byte[]? PayloadObject(byte[] data, int offset, int size, out int objectEnd, out string? failure,
+        bool validateTarget = false, DropReferenceLog? dropReferences = null)
     {
         failure = null;
         objectEnd = offset;
@@ -623,6 +680,7 @@ internal sealed class R22Transcoder
         var c = new Context(data, offset + 2, offset + size)
         {
             LegacyHostedLoad = _legacyHostedLoads.Contains(rootClass),
+            DropReferences = dropReferences,
         };
         if (_energyScheduleWalker is not null && _source[rootClass].Name == "EnergyAnalysisDetailModel")
             c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, data, offset, size, rootClass);
@@ -1033,6 +1091,7 @@ internal sealed class R22Transcoder
                 if (kind >= 0)
                 {
                     long id = browserOrganizations.GetValueOrDefault(kind, -1);
+                    c.DropReferences?.Add(id);
                     if (id > 0 && _droppedElements.Contains((ulong)id)) id = -1;
                     if (_targetIdentifierWidth == 4 && (id < int.MinValue || id > uint.MaxValue))
                         throw new Fail("id beyond 32 bits: " + id);
@@ -1409,7 +1468,7 @@ internal sealed class R22Transcoder
             {
                 int p = Take(c, _sourceWidth);
                 bool narrow = _sourceWidth == 8 && _targetIdentifierWidth == 4;
-                if (!c.Cutting && (narrow || _droppedElements.Count > 0))
+                if (!c.Cutting && (narrow || _droppedElements.Count > 0 || c.DropReferences != null))
                 {
                     long id = _sourceWidth == 8 ? BitConverter.ToInt64(c.D, p) : BitConverter.ToUInt32(c.D, p);
                     if (narrow && _ids != null)
@@ -1417,6 +1476,8 @@ internal sealed class R22Transcoder
                         c.Edits.Add(new(p, p + _sourceWidth, BitConverter.GetBytes(_ids.Key(id))));
                         return;
                     }
+                    c.DropReferences?.Add(id);
+                    if (!narrow && _droppedElements.Count == 0) return;
                     bool dangling = id > 0 && _droppedElements.Contains((ulong)id);
                     // The index, rather than the value, identifies a unique document setting.
                     bool slot = IsUniqueElementSlot(declaring, f);
