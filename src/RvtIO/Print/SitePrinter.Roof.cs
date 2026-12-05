@@ -14,6 +14,7 @@ public static partial class SitePrinter
         IReadOnlyList<List<(double X, double Y)>> GroundShadows,
         double ShadowGray,
         PlanFixtureProjection? Equipment,
+        IReadOnlyDictionary<List<double[]>, List<List<(double X, double Y)>>> EquipmentShadows,
         IReadOnlyList<(DoorPlanSymbol Symbol, double[] Transform)> DoorSymbols);
     internal sealed record SiteSurface(List<List<(double X, double Y)>> Rings, FillHatch.ModelGrid? Grid,
         IReadOnlyList<List<(double X, double Y)>>? Glazing = null,
@@ -118,10 +119,12 @@ public static partial class SitePrinter
             if (railFaces is { Count: > 0 }) addedCasters.Add(element.Id, railFaces);
         }
 
-        var equipment = CollectEquipment(document, viewId, range.Bottom, range.Cut, hidden, addedCasters, out var equipmentCasters);
+        var equipment = CollectEquipment(document, viewId, range.Bottom, range.Cut, hidden, addedCasters,
+            out var equipmentCasters, out var equipmentShadowMasks);
         var surfaceFaces = surfaces.Select(entry => entry.Face).ToHashSet();
         var (shadows, gray) = CollectShadows(document, viewId, basis, range.Cut, hidden, equipmentCasters,
-            addedCasters, opaquePanes, surfaceFaces, clippedFaces, out var surfaceShadows, out var visibility);
+            addedCasters, opaquePanes, surfaceFaces, clippedFaces, equipmentShadowMasks,
+            out var surfaceShadows, out var visibility, out var equipmentShadows);
         var doors = CollectSiteDoorSymbols(document, viewId, basis, range, hidden, hiddenCategories);
         if (surfaces.Count == 0 && shadows.Count == 0 && equipment == null && doors.Count == 0) return null;
         var sorted = surfaces.OrderBy(entry => entry.RoofId == 0).ThenBy(entry => entry.Height).ToArray();
@@ -154,7 +157,7 @@ public static partial class SitePrinter
                 OmittedRoofEdges = omitted,
             };
         }
-        return new SiteGraphics(ordered, shadows, gray, equipment, doors);
+        return new SiteGraphics(ordered, shadows, gray, equipment, equipmentShadows, doors);
 
         // Match the projection's 0.1 mm endpoint precision in all three model axes.
         static (double X, double Y, double Z) RoofVertexKey(double[] point) =>

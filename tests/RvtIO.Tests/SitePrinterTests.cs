@@ -847,6 +847,45 @@ public class SitePrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(2d, true)]
+    [InlineData(6d, false)]
+    public void SiteEquipment_ReceivesShadowAtTheSavedMaskElevation(double elevation, bool shaded)
+    {
+        const int viewId = 20;
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL,
+            "VIEW_DETAIL_LEVEL", StorageType.Integer, 1));
+        var level = new Element { Id = 10 };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var wall = Topography(1, [5, 0, 0], [5, 6, 0], [5, 6, 5], [5, 0, 5]);
+        wall.CategoryId = (int)BuiltInCategory.OST_Walls;
+        wall.Geometry!.Faces[0].Normal = [1, 0, 0];
+        List<double[]> mask = [[-1, 1, elevation], [6, 1, elevation], [6, 4, elevation], [-1, 4, elevation]];
+        var panel = new Element
+        {
+            Id = 2,
+            CategoryId = (int)BuiltInCategory.OST_ElectricalEquipment,
+            BoundingBox = [-1, 1, elevation, 6, 4, elevation],
+            PlacedPlanFixtureGraphics = new([], [], CoarseProjection: new([new(mask[0], mask[1], 57)], [mask])),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, view, wall, panel },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([20, 20, 0], [10, 10, 10]) },
+            ViewGroundShadows = new Dictionary<int, (double, double, int, int)> { [viewId] = HorizontalLight },
+        });
+
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, viewId, null));
+        Assert.Equal(0, graphics.GroundShadows.SelectMany(ring => ring).Min(p => p.X), 3);
+        var shadows = graphics.EquipmentShadows[mask];
+        if (shaded)
+            Assert.Equal(elevation * FeetToMillimetres, shadows.SelectMany(ring => ring).Min(p => p.X), 3);
+        else
+            Assert.Empty(shadows);
+    }
+
     [Fact]
     public void SitePlumbing_ShowsInRangeSymbolAndCastsOnlyTheVisibleModelShadow()
     {

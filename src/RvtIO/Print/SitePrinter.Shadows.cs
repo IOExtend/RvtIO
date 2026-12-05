@@ -10,11 +10,14 @@ public static partial class SitePrinter
         RvtDocument document, int viewId, ViewCropFrame? basis, double cut, IReadOnlySet<int>? hidden,
         IReadOnlySet<int> equipmentCasters, IReadOnlyDictionary<int, List<GeoFace>> addedCasters,
         IReadOnlyList<GeoFace> opaquePanes, IReadOnlySet<GeoFace> surfaceFaces, IReadOnlySet<GeoFace> clippedFaces,
+        IReadOnlyList<List<double[]>> equipmentShadowMasks,
         out Dictionary<GeoFace, List<List<(double X, double Y)>>> surfaceShadows,
-        out Dictionary<GeoFace, List<List<(double X, double Y)>>> visibility)
+        out Dictionary<GeoFace, List<List<(double X, double Y)>>> visibility,
+        out Dictionary<List<double[]>, List<List<(double X, double Y)>>> equipmentShadows)
     {
         surfaceShadows = [];
         visibility = [];
+        equipmentShadows = [];
         double ground = double.NegativeInfinity, rightShift = 0, upShift = 0, gray = 1;
         if (document.RawData.ViewGroundShadows?.GetValueOrDefault(viewId) is { GroundLevel: > 0, Intensity: > 0 } sun
             && document.GetElement(sun.GroundLevel)?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value
@@ -119,6 +122,23 @@ public static partial class SitePrinter
             AddReceiver([World(minX, minY), World(maxX, minY), World(maxX, maxY), World(minX, maxY)], plane);
         }
 
+        var equipmentReceivers = new Dictionary<List<(double X, double Y)>, List<double[]>>();
+        if (castShadows)
+        {
+            // The horizontal mask is placed at the symbol's saved elevation. Its shadow is
+            // painted inside that mask, independently of the receivers behind the symbol.
+            var plane = new GeoFace { Normal = [0, 0, 1] };
+            foreach (var mask in equipmentShadowMasks)
+            {
+                if (mask.Count < 3 || mask.Any(point => !Valid(point))
+                    || mask.Any(point => Math.Abs(point[2] - mask[0][2]) > 1e-8)) continue;
+                var points = mask.Select(InView).Select(p => (p.X * FeetToMillimetres, p.Y * FeetToMillimetres)).ToList();
+                if (Math.Abs(PlanPrinter.SignedArea(points)) <= 1e-6) continue;
+                shadows.AddReceiver(points, plane, -mask[0][2] * FeetToMillimetres);
+                equipmentReceivers.Add(points, mask);
+            }
+        }
+
         var projected = castShadows ? shadows.Project(double.NegativeInfinity) : null;
         if (projected != null)
             foreach (var (facet, source) in sourceFaces)
@@ -127,7 +147,10 @@ public static partial class SitePrinter
                 if (!surfaceShadows.TryGetValue(source, out var rings)) surfaceShadows.Add(source, rings = []);
                 rings.AddRange(shadow.Rings);
             }
-        return (projected?.Values.SelectMany(shadow => shadow.Rings).ToList() ?? [], gray);
+        foreach (var (points, mask) in equipmentReceivers)
+            equipmentShadows[mask] = projected?.GetValueOrDefault(points)?.Rings ?? [];
+        return (projected?.Where(entry => !equipmentReceivers.ContainsKey(entry.Key))
+            .SelectMany(entry => entry.Value.Rings).ToList() ?? [], gray);
 
         void AddReceiverFacets(List<double[]> outer, GeoFace face, GeoFace? source, bool receivesShadow,
             bool paneCover = false, bool shadeBackFaces = false)

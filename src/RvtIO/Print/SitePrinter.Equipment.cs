@@ -9,9 +9,10 @@ public static partial class SitePrinter
 {
     private static PlanFixtureProjection? CollectEquipment(RvtDocument document, int viewId,
         double bottom, double cut, IReadOnlySet<int>? hidden, Dictionary<int, List<GeoFace>> addedCasters,
-        out HashSet<int> shadowCasters)
+        out HashSet<int> shadowCasters, out List<List<double[]>> shadowMasks)
     {
         shadowCasters = [];
+        shadowMasks = [];
         int? detail = document.GetElement(viewId)?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
         if (detail is not (1 or 2)) return null;
 
@@ -43,6 +44,8 @@ public static partial class SitePrinter
             if (visibleLines.Length == 0) continue;
             lines.AddRange(visibleLines);
             masks.AddRange(projection.Masks);
+            if (element.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipment)
+                shadowMasks.AddRange(projection.Masks);
             if (element.CategoryId == (int)BuiltInCategory.OST_Site) shadowCasters.Add(element.Id);
             if (plumbing && projection.Masks.Count == 0 && element.Geometry is { } geometry)
             {
@@ -60,6 +63,8 @@ public static partial class SitePrinter
     {
         var equipment = graphics.Equipment!;
         var masks = new List<List<(double X, double Y)>>();
+        var groundMasks = new List<List<(double X, double Y)>>();
+        var elevatedMasks = new List<(List<(double X, double Y)> Ring, List<List<(double X, double Y)>> Shadows)>();
         foreach (var mask in equipment.Masks)
         {
             var ring = mask.Select(point =>
@@ -71,18 +76,15 @@ public static partial class SitePrinter
             if (!double.IsFinite(area) || Math.Abs(area) < 1e-9) continue;
             if (area < 0) ring.Reverse();
             masks.Add(ring);
+            if (graphics.EquipmentShadows.TryGetValue(mask, out var shadows)) elevatedMasks.Add((ring, shadows));
+            else groundMasks.Add(ring);
         }
         if (masks.Count > 0)
         {
             page.FillPolygonUnion(masks, 1);
-            // The mask hides contours behind the symbol. Cast shadows can still cross it.
-            if (graphics.GroundShadows.Count > 0)
-            {
-                page.BeginPolygonClip(masks, evenOdd: false);
-                page.FillPolygonUnion(graphics.GroundShadows.Select(ring => ring.Select(p => (toX(p.X), toY(p.Y))).ToList()),
-                    graphics.ShadowGray);
-                page.EndClip();
-            }
+            DrawShadow(groundMasks, graphics.GroundShadows);
+            foreach (var (ring, shadows) in elevatedMasks)
+                DrawShadow([ring], shadows);
         }
 
         var lines = equipment.Lines.Select(line =>
@@ -92,6 +94,16 @@ public static partial class SitePrinter
             return (ax, ay, bx, by, line.StyleId);
         }).ToList();
         PlanPrinter.DrawFixtureLines(page, document, lines, scale, 0.1, toX, toY, null);
+
+        void DrawShadow(IReadOnlyList<List<(double X, double Y)>> clips,
+            IReadOnlyList<List<(double X, double Y)>> shadows)
+        {
+            if (clips.Count == 0 || shadows.Count == 0) return;
+            page.BeginPolygonClip(clips, evenOdd: false);
+            page.FillPolygonUnion(shadows.Select(ring => ring.Select(p => (toX(p.X), toY(p.Y))).ToList()),
+                graphics.ShadowGray);
+            page.EndClip();
+        }
 
         (double X, double Y) InView(double[] point) => basis == null
             ? (point[0] * FeetToMillimetres, point[1] * FeetToMillimetres)

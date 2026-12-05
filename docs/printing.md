@@ -486,7 +486,8 @@ graphics appearance explicitly specifies opacity.
 Supported planting tags use the family frame and label, the type mark, and the saved head and leader offsets.
 Supported line-and-arc annotations such as the north marker use their family curves, pens and saved placement.
 Coarse and medium site plans draw supported electrical and site equipment from saved top-view symbol curves
-and masks. Masks cover terrain contours, and the saved lighting still shades the equipment. Visible site
+and masks. Masks cover terrain contours. Horizontal electrical equipment masks receive cast shadows at
+their saved elevation. The ground behind them has its own shadow projection. Visible site
 equipment with a supported symbol can also cast shadows from its placed model faces.
 Coarse and medium site plans also draw saved plumbing symbols. A line-only symbol can extend over a
 body below the view range when its own lines lie within the range. For these symbols, site shadows use
