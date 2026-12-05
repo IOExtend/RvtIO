@@ -2,6 +2,7 @@ using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
+using Xunit.Sdk;
 
 namespace RvtIO.Tests;
 
@@ -40,6 +41,23 @@ public class RailingQuantitySourceTests
         Assert.Null(TfBlockDeserializer.ExtractOwnRailingQuantityInput(data, 0, BitConverter.ToUInt32(data, 8), 492));
         BitConverter.GetBytes(uint.MaxValue).CopyTo(data, 341);
         Assert.Null(TfBlockDeserializer.ExtractOwnRailingQuantityInput(data, 0, BitConverter.ToUInt32(data, 8), 492));
+    }
+
+    [SkippableFact]
+    public void SchoolSampleReadsTheSavedPlanLoopsOfAnAttachedRailing()
+    {
+        string path = TestFiles.TryFind("Technical_school-current_m.rvt")
+            ?? throw new SkipException("The Revit 2022 school sample is not available.");
+        var document = RvtDocument.Open(path);
+        var loops = Assert.Contains(181737, document.RawData.LegacyRailingPlans!);
+        Assert.Equal(10, loops.Length);
+        Assert.Equal(3, loops[0].Lines.Length);
+        Assert.Equal(6, loops[0].Heights.Length);
+        Assert.Equal(3438.02039, loops[0].Lines[0].X1 * 304.8, 5);
+        Assert.Equal(3925.93921, loops[0].Lines[0].Y2 * 304.8, 5);
+        Assert.Equal(2600.93921, loops[0].Lines[1].Y2 * 304.8, 5);
+        Assert.Equal(0.47950736927133536, loops[0].Heights[0], 9);
+        Assert.Equal(181700, document.GetElement(181737)?.SerializedRailingStairHostId);
     }
 
     [SkippableTheory]

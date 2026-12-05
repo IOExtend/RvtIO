@@ -6,48 +6,201 @@ API between minor releases.
 
 ## [Unreleased]
 
-### Changed
-
-- The printing docs say what is still not drawn (the plane of a section, the detail views without linework, the graphic
-  of the title block family, the schedules, the images other than the logo and the renderings, the crop region) and the
-  next steps; the public API docs list the image types, `PdfPage.DrawImage`, the 3D and rendering pages of
-  `ViewPrinter` and the section directions of `ElevationPrinter`.
-
 ### Added
 
-- CLI and API: `rvtio sheets` lists sheet parameters and filters sheets by them, ported from rvt-prt's `list --params/--where` (Unreleased after 0.1.0). `SheetRecord.Parameters` carries the text and whole-number project/shared parameters of each sheet as display strings (numbers with units stay out until their units are read); Yes/No parameters (`Appears In Sheet List` and project/shared parameters of Yes/No kind, named in `SheetRecord.YesNoParameters`) read as `Yes`/`No`. `rvtio sheets --where NAME=VALUE` (also `!=` and `~` for contains, `*`/`?` wildcards, repeatable, case-insensitive) keeps only matching sheets; on a Yes/No parameter `true/false/1/0` mean `Yes`/`No`, every other field compares literally. A misspelt name or an empty match exits with code 1. `--params` lists each kept sheet's parameters on standard error, `--csv` writes them as CSV, `--json` keeps the default JSON. New API: `SheetFilter.TryParse/Matches`, `SheetCatalog.FromFiltered`, `SheetFilter.AvailableNames`. New tests: `SheetFilterTests`.
+- Clip projected generic model outlines behind opaque casework in architectural plans.
+- Use the closed section cuts to screen hidden buried slab edges in wall shading.
+- Screen hidden stair back faces when shading upright risers in sections through the stair.
+- Print the visible frame edges of roof-hosted windows in solar studies.
+- Print the visible edges of solar study railings with their full projection pen.
+- Clip solar study guides behind opaque model geometry.
+- Draw round RPC planting outlines as curves in site plans.
+- Print continuous soil hatch grids and the saved cut-pattern color on elevations and sections.
+- Use the visible projected faces for ambient shading on railings and curtain mullions in Fine section callouts.
+- Shade oblique exterior wall cores from neighboring visible walls in overview sections.
+- Print interior creases and cylindrical rims on closed site solids.
+- Shade unpatterned exterior wall cores from placed terrain in opaque overview sections.
+- Draw self-shadows on planar faces of closed site solids in lit elevations.
+- Draw the compass axes to their full extent with the solar study's paper pen and ground-plane occlusion.
+- Print visible entourage mesh edges and use the cut pen where a solar section box clips a slab.
+- Draw site property boundaries over roofs and other model surfaces within the viewport crop.
+- Screen hidden floor edges below a projected exterior structural wall's base in Fine section ambient shading.
+- Use terrain geometry for pad ground shadows in Fine sections and callouts.
+- Hide entourage mesh wires behind nearer triangles of the same proxy in elevations.
+- Use the fixture projection pen where the base of a projection-only plumbing fixture meets a cut building pad in a Fine overview section.
+- Print closed site solids in front of farther model faces in opaque overview sections.
+- Shade visible site terrain that faces away from the saved light direction.
+- Ink the soil half of an inset terrain cut where it meets a cut wall or pad in an opaque section.
+- Clip horizontal projected floor edges behind curtain panes in patterned overview elevations.
+- Match the illuminated compass sector tone and draw the full tick marks in printed solar studies.
+- Clip projected door edges behind their host wall ends in opaque overview sections.
+- Remove the fallback curtain-wall cut outline when the saved glass and mullion cuts cover the section.
+- Clip projected window edges behind the ends of their host walls in overview elevations.
+- Exclude fill-pattern definition faces from overview linework and skip local extrusions with resolved placements in elevations and sections.
+- Keep visible small equipment faces in Fine overview sections, including appliance controls.
+- Draw the exposed boundary of closed stair solids at jogs in a section plane.
+- Print saved stair material cut patterns in Fine overview sections with the view's fill-pattern pen.
+- Match circular annotation borders at standard paper sizes and use the saved Arial layout for their captions.
+- Print the authored schedule caption and match the regular Arial title and instruction-band baselines.
+- Apply the saved element and category transparency to glazed curtain panels in regular fine sections.
+- Match the position, scale and colors of the solar study labels and print both date boundaries across years.
+- Draw the active sun as a split sphere and tint it where the solar band is in front.
+- Composite overlapping seasonal passes and intersecting sides of the solar study band.
+- Mask projected stair edges behind closed treads and risers in regular fine sections.
+- Use the neutral Hidden Line fill and projected blockers to shade upright furniture faces in fine sections.
+- Shade opaque door finishes in fine building sections using terrain visible through the section opening.
+- Draw the terrain cut pen on the soil side where a grade step meets a cut wall in an elevation.
+- Draw the projected part of a sloping wall below an architectural plan cut and exclude walls owned by family definitions from standalone plan linework.
+- Print exposed joints between coplanar floors assigned to other levels in architectural plans.
+- Preserve furniture silhouettes beside edge-on planar faces in architectural plans.
+- Restore the measured terrain shading strength on crossed planting panels in overview sections.
+- Shade projected exterior structural walls continuously from the saved ambient light and terrain in fine sections.
+- Print exposed internal planar steps of closed specialty equipment in architectural plans.
+- Print visible component outlines of closed-solid specialty equipment in architectural hidden-line plans.
+- Print saved straight room separation lines in architectural hidden-line plans.
+- Project the exposed perimeter of building pads in architectural hidden-line plans that hide topography.
+- Preserve the exposed white top of a projected wall and its joint with a coplanar floor in architectural plans.
+- Print visible upper edges of walls based on another level in architectural hidden-line floor plans.
+- Print the common ridge of adjoining faces on the same roof once in opaque site plans.
+- Use the neutral Hidden Line base and projected shadows for patterned exterior finishes in fine section callouts.
+- Preserve the shaded surfaces of rounded furniture ends in fine section callouts.
+- Account for blocked light from visible terrain on projected interior walls in fine sections.
+- Print saved nosings, risers and landing outlines for a single straight stair arriving on an upper plan, with the inclined top rails.
+- Shade curtain panes in saved detail callouts collected as full sections.
+- Conceal projected wall edges under continuous terrain at building pad boundaries.
+- Paint terrain-shaded entourage panels in front of farther surfaces in opaque overview sections.
+- Print the visible upright panel edges inside crossed entourage silhouettes in opaque overview sections.
+- Keep equipment visible through saved rectangular wall openings in elevations and sections.
+- Apply terrain ambient shading to projected window glass in ambient-lit Hidden Line overview sections.
+- Print projected glass and the saved openings in its window frame in ambient-lit Hidden Line overview sections.
+- Print saved sliding door leaf symbols and frame cuts in plans.
+- Extend saved room color fills to the center of supported door openings in plans.
+- Print saved drafting cut patterns on single-layer walls in Medium and Fine architectural plans.
+- Project cast shadows from visible opaque railing geometry in site plans.
+- Print saved family outlines, preview labels and supported solid fills in placed sheet legends.
+- Print span-direction legend symbols with their saved dimensions and family type visibility.
+- Continue saved wall and roof core layers across supported joined cuts in construction details and opaque Fine sections.
+- Draw saved ceiling layer boundaries in closed cuts on cropped Fine sections, including nested stair details.
+- Keep saved roof openings clear and draw the layer boundaries on either side in supported Fine sections.
+- Draw verified round piles as a continuous surface between their saved cylinder tangents in lit elevations.
+- Use the saved sun ground level to limit floor shadows in elevations.
+- Resolve overlapping oblique wall fills by their face depths in lit patterned elevations.
+- Keep oblique stair risers from being darkened by edge-on faces in section cuts.
+- Clip projected wall fills and surface hatches behind nearer terrain in opaque overview sections.
+- Apply the ambient contribution of placed terrain to patterned walls in opaque overview sections.
+- Shade crossed planting panels near projected terrain in 1:100 building sections.
+- Keep the neutral projection tone on aligned curtain mullion ends in saved Fine callouts.
+- Apply saved view transparency overrides to aligned curtain glazing in Hidden Line details.
+- Shade aligned curtain glazing from projected decks and railings in saved Hidden Line details.
+- Use projected opaque walls to shade adjacent patterned walls in overview sections.
+- Extend solar study shadows on the saved ground plane to the view crop.
+- Hide wall fills and shadows behind the actual roof slope in lit overview elevations.
+- Restore ambient shading on saved cylindrical furniture facets in fine section callouts.
+- Remove light antialiasing seams between cylindrical furniture facets that can be painted together.
+- Match the projection tone of aligned slab sides behind the section plane in fine detail callouts.
+- Reduce excessive shading on projected railing faces in saved detail views.
+- Keep the coincident outlines of curtain panels and their mullions in hidden-line overview sections.
+- Print saved masks, drafting patterns and outlines of placed detail components in sections and elevations.
+- Honor the saved setting that hides the model projection in section and elevation views.
+- Print saved reference callout boundaries, leaders and labels for drafting views placed on sheets.
+- Print boxed keynotes and their saved free-end leaders in cropped section views.
+- Keep model level ends at the model crop margin in details with an active annotation crop.
+- Check section visibility of edge-on ambient blockers on patterned exterior wall finishes in detail callouts.
+- Keep shared coplanar jambs where separate windows meet in an elevation on the same host.
+- End shared window-frame jambs at the near sill and omit the internal seams of the sill itself.
+- Clip recessed sash edges to the saved openings of their opaque window frames in overview elevations.
+- Print visible outlines of individual furniture components below the cut in opaque plans.
+- Restore cylindrical furniture outlines alongside their visible model edges in opaque Fine sections.
+- Omit tessellation seams between same-facing facets of a furniture cylinder in opaque Fine sections.
+- Complete the outer contour of uncut entourage meshes in elevations where back-facing facets extend past the visible wire mesh.
+- Print exposed edge-on panels of crossed entourage figures in orthographic elevations.
+- Mask deeper projected geometry behind verified closed wall cuts in Fine overview sections.
+- Draw saved wall layer boundaries in Fine overview sections and keep their through openings clear.
+- Print thin lighting fixture suspensions from their saved geometry in opaque Fine building sections.
+- Hide model edges and fills behind nearer terrain in cropped opaque elevations with cast shadows disabled.
+- Draw the saved floor layer boundaries in rectangular cuts in cropped opaque Fine elevations with surface patterns.
+- Mask deeper projected geometry behind verified closed floor cuts in opaque Fine overview sections.
+- Draw the terrain cut pen on the soil side of building pad cuts in patterned sections.
+- Clip projected railing spans behind nearer curtain glazing in overview elevations with surface patterns.
+- Print placed entourage mesh outlines with a white silhouette in cropped opaque Fine sections.
+- Preserve visible furniture edges alongside the projected contour in Fine section callouts.
+- Clip furniture edges to the spans covered by nearer translucent plumbing fixtures in opaque Fine sections.
+- Paint the saved entourage mesh and its cast shadows in front of farther model faces in lit elevations.
+- Print saved Medium plan symbols with concave masks for furniture whose model faces are all hidden from above.
+- Recover the visible outlines of upright cylindrical furniture supports in opaque overview sections.
+- Retain the full RPC planting outline in elevations when its saved extent reaches the view plane.
 
-- CLI: `rvtio print --where NAME=VALUE` (also `!=` and `~`, wildcards, repeatable) prints or lists only the sheets whose parameters match, as in `rvtio sheets --where`; it needs `--sheet`, `--all-sheets` or `--list-sheets`, and with `--sheet` a sheet prints when it is one of those numbered and matches the filters. New tests: `PrintCommandTests` filter cases.
+- Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
+  `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
+  `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see
+  [the public API](docs/public-api.md) for the phases.
+- Update verified Number and Slope parameters through existing associations between the two specs, including
+  the release-specific rules for Number parameters bound in the project.
 
-- CLI and API: `rvtio print <file.rvt> <out.pdf> [--level <id|name>] [--scale <n>] [--paper A4|A3|A2|A1|A0] [--list-levels]` and `RvtIO.Print.PlanPrinter` render the plan of one level to a PDF page from the decoded model: walls as their stored location line drawn two sides of the stored width apart (`WALL_ATTR_WIDTH_PARAM`; 100 mm when neither the wall nor its type stores one), columns as their bounding-box footprint, and grids clipped to the extent of the level. `--list-levels` prints the levels with a drawable wall or column and their stored elevation; without `--level` the level with the most of them is printed. The page is the smallest landscape A4 to A0 that holds the drawing at the scale (a larger drawing is scaled down to fit), with a frame at the margin and the drawing centred. A wall is cut at the openings of its hosted doors and windows: the cut loop of each insert, transformed to the model, leaves its stretch out, the wall is drawn in the pieces between the openings with a jamb at each cut, and a window gets a light line across the opening. The title (level name and scale) is written with an embedded TrueType font found on the machine (Arial, Segoe UI or Tahoma on Windows, DejaVu Sans on Linux, Arial or Helvetica Neue on macOS), which also makes Cyrillic text real, selectable PDF text; without such a font the page is drawn without a title. Sheets print too: `rvtio print --sheet <id|number> [--list-sheets]` renders a sheet page from the location curves of the elements the sheet owns (the page border, the title block frame and rules, tables), on the paper the linework spans (snapped to A4-A0 within 8 mm), with the sheet number and name written in a corner; `RvtIO.Print.SheetPrinter` is the API. A level line ends in the marker the reference export uses: a circle with an arrow head at the right of the drawing, the level name above and its height in millimetres below (Roof Line 6000, Level 2 3000, Ceiling 2700, Level 1 0, Level 1 Living Rm. -550, Foundation -800), each height printed once even though the project holds many level elements at the same height; the drawing reserves a label margin on the right.
+- Edit verified project and family parameters in local Revit 2020–2027 files without Revit. The API and CLI support single assignments and atomic batches, including supported clears, measured values, references, and verified family and global formulas. See the [writing guide](docs/writing.md).
+- Read a document, a file model or a scene from a readable, seekable stream with `RvtDocument.OpenStream`,
+  `RvtFileReader.ReadStream` and `RvtSceneReader.ReadStream`. The stream is read from its beginning whatever its
+  position and is only read: it is never written to, shortened or closed, also when it is writable. Errors are the
+  `RvtInputException` kinds of a path read, and a failure of the stream itself is thrown as it was. A document opened from
+  a stream has no `SourcePath`, so `SaveAs` throws and printing leaves out the images it takes from the file.
+- IFC export supports explicit centimetres (`cm`) and inches (`in`) in the CLI and API, with the corresponding square
+  and cubic units in both profiles. Default IFC output and JSON units are unchanged. Centimetre areas and volumes are
+  written in cm² and cm³ and declared as the conversion-based units `SQUARE CENTIMETRE` and `CUBIC CENTIMETRE`, as the
+  inch and foot units are.
+- `RvtReaderOptions.ReleasePartitions` releases the decompressed partition streams before the element model is built,
+  instead of keeping them to the end of the read. The model that is read is the same and is built with less memory in
+  use. It applies to a file of Revit 2022 or of an unknown release and to a file that `R22Layout` rewrote into that
+  layout. A file that is read by its own class schema keeps its streams when it is not rewritten, or when
+  `PreserveWideLayout` is set. Off by default.
+- `RvtReaderOptions.ProjectElementsOnly` builds the elements of the element table that are no content of the document of a
+  loaded family, the definitions that exist as a geometry block alone, and of the rest only what a built element refers to
+  (its type, an id among its references or integer parameters, a symbol its geometry places, the material of a face). The
+  rest is the content of the documents of the loaded families and records that are no longer in the document: a file of
+  Revit 2022 keeps it as records outside the element table and as elements of the table whose record names their family,
+  and built as elements it is most of the elements and of the memory of a large read. A family lists its own content, which
+  does not count as a reference to it; the content of a family modelled in place is the body of its instance and is built
+  as before. The geometry of what is not built is not decoded, and an element of the table that
+  is not built stays in the model as an id of the table without a record does. The other elements of the table keep their
+  geometry and the values of their own records; a value that a rule derives from all the elements of the model is derived
+  from the built ones, as it already is for a file read by its own class schema. It applies when the element table was
+  read exactly. Off by default.
+- `RvtReaderOptions.DetailLevelQuantities` (on by default). Off, the reader skips the measures of doors, windows and
+  structural columns at the Coarse and Medium detail levels, which only the IFC export reads, and with `ReleasePartitions` it
+  drops the geometry blocks it decoded before the finalization passes instead of after them. The elements, their parameters
+  and their geometry are the same. A document read without the measures exports other areas and volumes for those elements
+  to IFC, so the option is for a consumer that exports no IFC.
+- `RvtReaderOptions.PlacedFacesOnDemand` (off by default). An element whose geometry is exactly its symbols placed, an
+  instance of a family, does not keep the faces of those symbols placed in the model: `GeometryData.Faces` builds them, the
+  same faces, when it is first read. The element, its parameters and its bounding box are the same. A consumer that draws
+  an instance from its symbol and its placement never reads those faces; one that reads the faces of every element builds
+  them twice.
+- `RvtReaderOptions.ShareEqualVertices` (off by default). The vertices of one geometry block that are equal bit for bit are
+  one array, which its faces share, instead of an array for every corner of every face. The coordinates, the faces and
+  their vertex lists are the same. For a consumer that only reads the geometry: writing into a vertex of one face in place
+  then moves it in every face that shares it.
+- `RvtReaderOptions.UndrawnFacesOnDemand` (off by default). An element that a mesh extraction never draws (a group template
+  or one of its members, an element outside an exact element table, and with `ProjectElementsOnly` the content of the
+  document of a loaded family) and that no element which may be drawn places whole does not keep the faces of its own
+  geometry block, when the block is faces alone and holds fewer than 128 bytes for each of them, and the element is not a
+  wall, a floor, a curtain panel or a mullion. It keeps a copy of the bytes of the block, and `GeometryData.Faces` decodes
+  it again and builds the same faces when it is first read. The element, its parameters and its bounding box are the same.
+  With `DetailLevelQuantities` off, a block of such an element that no placement reads gives its faces up inside the read
+  itself (when all blocks are decoded, and a large one as soon as it is decoded), which lowers the peak memory of the read
+  and not only what the document holds. With `PlacedFacesOnDemand` on as well, such an element whose geometry is its
+  symbols placed gives up those faces also where the symbols were cut to its bounding box (an element that may be drawn is
+  drawn from them and keeps them). On a model with drawings imported into its families those are most of the faces in
+  memory; a consumer that reads the faces of every element decodes those blocks twice.
 
-A level line of an elevation ends in a level marker: a white circle with the height in metres (+0.000, +3.000, +6.000), as a Revit elevation notes its levels.
-
-An elevation also prints the dashed level lines with their names (Roof Line, Level 2, Ceiling, Level 1, Level 1 Living Rm., Foundation on the sample) and the grids that stand across the view, each with a bubble and its number; the page writer gained a dash pattern for them.
-
-A whole model prints with one option: `--all-views` writes every printable view (plans and compass elevations) and `--all-sheets` every numbered sheet, one page each. The PDF writer compresses its streams on request (`PdfDocument.Compress`): the six-sheet set dropped from 69 MB to 9.4 MB and the six-view set from 89 MB to 12.5 MB, and a viewer reads the Flate streams unchanged.
-
-Only a building section is printed (1:100 or wider): a detail section (1:10 to 1:50) would be drawn from the same whole-model projection, which is not the detail. A face whose projection is under 0.002 m2 is dropped, which cut the six-sheet set from 24.8 MB to 2.6 MB and the nine-view set to 2.3 MB without losing a line of the drawing.
-
-A stair section (a view whose name holds "stair", 1:20 to 1:50) is printed from the stairs alone: only the stairs, their railings and supports are projected, so the sheet shows the stair instead of the whole building. Measured on the Revit sample project: A105 carries its Stair Section and Main Stair Detail beside the East elevation.
-
-A sheet titles only the views it prints: a viewport whose view is a wall section at 1:20 or a schedule stays empty and untitled instead of drawing the whole-model projection, so A104 shows its West elevation and Building Section cleanly.
-
-A detail section (1:10 to 1:50) whose plane is decoded is printed too: the cut inside a window of about 3.0 x 2.2 metres around the point of its plane, only when its viewport sits on the drawable part of the page. The plane is looked for in every chunk, and the block layout takes precedence over the older signature, so the wall and roof sections of A104 decode as well as the building sections. New tests: `ViewPlaneTests`.
-
-A viewport record (class 0x07C6) also stores the reciprocal of the view scale: the reader decodes it as `Element.ViewportScale` (15 viewports of the sample match their view's scale exactly), and a sheet uses it when the view's own scale parameter is missing. New test: `ViewportScaleTests`.
-
-The plane of a view is decoded from the view's own block (class 0x3F8): a point of the plane, the view scale, the vertical axis and the camera direction. An elevation is projected on the exact axes of the view, and a section is cut at its plane — the geometry between the viewer and the plane is removed, the polygons crossing it are clipped and the faces behind it are filled grey. On the Revit sample project the Longitudinal Section of A103 now shows the rooms, walls and the stair cut at the section line, and the Building Section of A104 cuts the house the same way. `BlockParser` decodes the plane, `Element.ViewOrigin`/`ViewDirection`/`ViewHorizontalDirection`/`ViewVerticalDirection` carry it and `ElevationPrinter.Collect` takes it as its `planeView`. New tests: `ViewPlaneTests`.
+- Use `--viewport-image ID X Y WIDTH HEIGHT JPEG` when printing sheets to include native rendered graphics for a
+  specific viewport, including the solar study. Bounds are measured in sheet millimetres. The option needs `--sheet` or
+  `--all-sheets`. An image that cannot be read exits with code 2; a repeated ID, a blank path and bounds that cannot be
+  drawn exit with code 1 and the usage text, and a file that is not a JPEG, a file over 64 MiB and a viewport that is
+  not on the printed sheets exit with code 1 and a message that names the viewport by its ID.
+  `SheetComposer.RenderSheets` throws `ArgumentException` for the same invalid `ViewportImages` entries.
 
 A plan viewport whose view decoded a crop box draws the crop at the view's own scale, placed by the viewport offset the way Revit places it (sheet = offset + view / scale): the frame is the crop rectangle and the content is clipped to it, nothing is reduced to fit, so the scale stays true. Views without a decoded crop or with a rotated basis keep the whole-model frame. An elevation or section viewport draws its crop the same way once the collection used the view's own axes (checked against the decoded view plane); windowed details keep their enclosure. The viewer record's bounded space is found by its orthonormal basis rows, joined to its view through the stored viewed element id; sides whose bound is inactive fall back to ±10000 feet, and a rectangle reaching that bound counts as off. `Element.ViewCrop` carries the frame, `SheetComposer.TryCropFrame` maps it onto the sheet and `SheetComposer.ViewBasisMatches` checks the axes. New tests: `ViewCropTests`.
 
 Printed PDFs carry a document outline: one bookmark per titled page (the sheet number and name on sheets, the view or level name on view and plan pages), so a multi-sheet set navigates by its sheets. New API: `PdfPage.OutlineTitle`. New tests: `PdfWriterTests` bookmark cases.
-
-A stair detail (1:20) is cropped to the stair enclosure (a window of 130 x 95 mm on the page around the point of its plane), so it reads as the detail of a stair rather than as a wide cut of the floor.
-
-A stair detail (1:20) takes the right part of the sheet, the way the reference places its Main Stair Detail; its position is derived from the reference layout, not from the file (the file stores an off-page offset).
-
-A stair detail (1:20) prints the stair in its enclosure (the whole cut, not the stairs alone) and takes the right part of the sheet, the way the reference's Main Stair Detail does; a stair section (1:50) keeps projecting the stairs alone.
 
 Lines print with the weights of the document's Object Styles at the view scale: the reader decodes the graphics style of every category (pen number, color and line pattern of its projection and cut styles), the Line Weights table (model rows by inverted scale and the annotation pens) and the line patterns, and the plan and elevation painters ink walls and columns with the cut pen, faces of a section with the cut pen and of an elevation with the projection pen, grids and furniture with their own pens. Against the Revit export the line recall and precision are unchanged (the compare matches geometry, not width: A102 56.6%/52.3%, A103 31.2%/32.2%, A104 23.7%/31.6%, A105 20.6%/22.0%), but the strokes now match Revit's own widths (Walls cut pen 3 at 1:100 prints 0.25 mm, projection pen 1 prints 0.10 mm). New tests: `PensDecodeTests`.
 
@@ -57,126 +210,666 @@ Sheets draw the fixed texts and labels of their title block family symbol with t
 
 A site viewport whose view decoded a crop box draws the crop at its own scale like a plan viewport (axis-aligned basis only; the rotated site of the sample keeps the whole-model frame); the building origin inside the crop comes from the crop mapping, not from the site origin. Measured against the Revit export: A101 recall 5.5% -> 6.9%.
 
-A sheet places a view the file puts off the page (a stair section stored at x = 0, a detail outside the sheet) in the free space of the sheet, draws a view larger than its place at a scale that fits, and keeps every drawing inside the page; a stair section prints whole like a building section, not as a windowed detail. The site beyond a quarter of the building's breadth is dropped from the faded background, so a far tree does not shrink the building. Measured on the Revit sample project: A105 shows its Stair Section (cut) above the East elevation.
-
-The entourage (cars, people, the wind turbines of the site) is part of the faded background, not of the building: it no longer stretches the frame of an elevation. An elevation or a building section keeps to the third of the page its place holds, so the two views of A104 no longer merge into one band, and a detail viewport the file puts against the border is skipped. Measured on the Revit sample project: A104 shows the West elevation above the Building Section, both in their faded site.
-
-An elevation prints the site as its faded background: the plants, topography and site surfaces are projected as light shapes without outlines behind the building (faces of at least 0.5 m2, so the ground mesh does not bury the drawing), the way the reference export fades them. On the sample, A103's South elevation and Longitudinal Section now stand in their trees and ground.
-
-A section fills its faces grey, so the cut mass reads as a section instead of the white of an elevation (the elevation keeps its white faces). Measured on the Revit sample project: the Longitudinal Section of A103 reads as a cut.
-
-A section view prints as well: a view named "Section" is projected along the short axis of the building, the way a longitudinal section looks (the cutting plane itself is not decoded yet, so this is a projection, not a true cut). Measured on the Revit sample project: A103 now carries both the South elevation and the Longitudinal Section.
-
-Elevations print as pages too: `rvtio print --view South` and `RvtIO.Print.ElevationPrinter.Render` put one elevation on a page fitted to it, and `RvtIO.Print.ViewPrinter` prints a plan and an elevation into one document, one page each; `--list-views` lists elevations with their direction. A detail view of a plan (a DBViewPlan at 1:2 to 1:24) is no longer listed as the plan of its level.
-
-Elevations print: `RvtIO.Print.ElevationPrinter` projects every planar face of the model on the vertical plane of a compass view (North, South, East, West, taken from the view name until the view plane is decoded), paints it white from far to near and outlines the faces that look at the viewer; plants, topography and site surfaces are left out. `SheetComposer` draws such a viewport on its sheet. Measured on the Revit sample project: the South elevation prints on A103, the two-storey facade with balcony rail, columns and roof; a section is not printed yet.
-
-A door carries its mark in a circle beside the opening and a window its type mark in a hexagon, each on a leader line from the opening, the way a plan tags them (103, 46 ... on the sample).
-
-A door and a window carry their mark: the Mark parameter (103, 104, 202 ...) is written in a small circle beside the opening, on the side it opens into.
-
-A room is tagged the way the reference plan tags it: the number and the area in m² in a rounded white box at the middle of the room (the legend carries the names), instead of a circle with the name beside it.
-
-A room is filled with the colour the reference plan uses for its kind (master bedroom blue violet, master bath magenta, bedroom cyan, linen teal, hall blue, entry hall yellow, living light green, kitchen tan, laundry brown, mech green, bath green), so the plans read like the reference export's.
-
-A room is tagged the way a plan tags it: the room number in a white circle at the centre of the footprint, the room name and its area in m2 beside it.
-
-The site plan shows the entourage (cars, people) as their footprints from above, the way the reference plan shows a car on the drive.
-
-A site plan prints the contours of the terrain: the topography mesh is sliced at every half metre (a metre on a high site) and the slices are drawn over the wash under the planting, every fifth one an index contour drawn heavier, the way the reference shows the fall of the ground. New test: SiteContourTests.
-
-The house stands dark on the site plan: the rooms of the level with most walls are filled grey under its walls, the way the reference export fills the building on A101.
-
-The planting schedule of a site plan is a ruled table (border and a rule under the header), the way the reference draws it. Measured on private models: АР.rvt prints 11 sheets and 8 views, КР_maxah.rvt 11 and 11, АР_1_maxah.rvt its views (no numbered sheets), all without a failure.
-
-The planting schedule of a site plan has the columns of the reference export: Type Mark (T1, T2, ... in the order of the plan tags), Common Name and Count.
-
-The planting of a site plan is tagged the way the planting schedule tags it: T1, T2, ... on leader lines from the plants (up to two tags per kind), a north arrow stands at the lower right of the site, and the schedule sits under the view title, clear of the plan.
-
-A site plan carries a planting schedule under the plan: one row per kind of plant with its count (Honey Locust, Hawthorn, Lombardy Poplar, Red Maple, Red Ash, Scarlet Oak on the sample).
-
-A site view prints as a site plan: the topography as a light green wash with its outer edge inked (the edges shared by two mesh triangles are dropped), the planting as a circle with four spokes at its position and size, and the building footprint as the walls of the level with most walls. Measured on the Revit sample project: A101 is no longer empty.
-
-The stairs and railings of a level are outlined with the furniture (their horizontal tread and handrail faces), so a plan shows the stair runs and the railing lines.
-
-A plan draws the furniture too: the horizontal faces of the furniture, casework, plumbing fixtures and specialty equipment of the level are projected to the plan and outlined in light grey, duplicate outlines (a top and an underside) kept once. Measured on the Revit sample project: A102 shows the sofa, chairs, tables and kitchen counters of Level 1 and the beds and bathroom fittings of Level 2.
-
-A plan carries its dimensions on all four sides of the building (above, below, right and left between the neighbouring grids), the way the reference plan dimensions them; before it was above and right only.
-
-A wall is poche: the stretch between its two sides is filled grey under the outline, the way a printed plan fills a cut wall, instead of two thin lines.
-
-A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the wall, on the side of the building the door opens into (the side of the level centre), and the arc joins it to the other jamb.
-
-A plan also prints its dimension chains: between neighbouring grid lines a horizontal chain above the building and a vertical chain to its right, each with a tick and the distance in millimetres (rotated for the vertical chain), and a room legend below the plan with a colour swatch and the name of every kind of room. The PDF page gained rotated text for the vertical chain.
-
-A room is filled with a light colour by its name — a bath blue, a bedroom cyan, a living room green, a kitchen tan, a laundry brown, a hall yellow, a mechanical room plant green, a master bath magenta — which is what the reference export shows; the PDF page gained full RGB fills for them. An elevation notes the height of every level next to its name (Level 2 3000, Roof Line 6000).
-
-Plans draw the rooms too: the floor face of a room's decoded boundary is filled light and labelled with the room name and its area in m², centred on the footprint. Measured on the Revit sample project: thirteen rooms carry a boundary, and A102 shows Mech, Bath, Hall, Laundry and Living on Level 1 and Master Bedroom, Bedroom, Master Bath and Entry Hall on Level 2.
-
-Plans draw a grid bubble (a white circle with the grid name, "1" to "7" and "A" to "G" on the Revit sample project) at both ends of every grid line. Text now sets the non-stroking colour: after a white-filled bubble or floor the fill stayed white and the text disappeared.
-
-Plans draw the frames of the doors and windows whose cut loop is decoded and the sketch loops of the floors of the level, light under the walls. Measured on the Revit sample project: 25 opening frames and 6 floor loops are drawn; the plan is still sparse because only 60 of the 121 walls have a decoded location line and the rooms have no boundary to fill.
-
-A placed view is titled as Revit titles it: the viewport detail number in a circle, the view name beside it, the scale below and a rule over the title (1 Level 1 1:100, 2 Level 2 1:100 on A102).
-
-`rvtio print --view <name or id>` now prints a 3D view (isometric massing page) and a rendering (its image page), `--all-views` includes them, and `--list-views` lists them as 3d and rendering. ViewPrinter.OtherViews is the API.
-
-A 3D view placed on a sheet (the Solar Analysis of A101, a rendering without an image) prints as an isometric projection of the model from above the south west corner, white faces with their outlines: the massing the view stands for.
-
-A rendering view prints its image: the JPEG Revit stores in the block of the image symbol type (class 0x0890) is found among the partition streams (scanning every byte, as the blocks of the images are not aligned to the walked blocks), embedded with DCTDecode and placed at the offset of the viewport, clear of the title block strip. Measured on the Revit sample project: the title sheet A001 now carries the five renderings (Approach, From Yard, Kitchen, Living Room, Section Perspective) beside the title block, as in the reference export.
-
-The logo of the title block family is printed: the reader finds the PNG among the file's partition streams and decodes it (RGB, RGBA or palette, 8 bits per channel) to a raster, and the PDF writer embeds it (Flate, RGB) in the logo area of the strip, aspect preserved. New API: `PdfRasterImage` and `PdfPage.DrawImage`. Measured on the Revit sample project: the Autodesk logo appears on every sheet.
-
-The project information is read from the project information element when the project information stream does not carry it: RvtDocument.ProjectInformation now reports Name, Number, Client, Address, Status, Issue Date and Organization ("Sample House", "001-00", "Autodesk" on the sample), and the title block strip prints the organization, the project name and its number above the sheet information, as the reference export does.
-
-The title block strip now follows the reference layout: a logo area, a two-column consultant table (Consultant / Address / Phone / Fax / e-mail, empty fields), the revision table (No. / Description / Date), a project area and the sheet information rows.
-
-The title block strip notes the scale of the sheet (1:100 for A102, the most common scale of its placed views) beside its name, number, issue date, drawn-by and checked-by rows.
-
-A composed sheet now carries a title block strip on the right of the page: a logo area, the project area, a revision table (No. / Description / Date) and the sheet information rows (name, number, issue date, drawn by, checked by), all read from the sheet's parameters. The graphic of the title block family is still not decoded, so the strip is a stand-in. On A102: Plans, A102, 07/24/12, SM, JLH.
-
-A composed sheet carries a plain stamp in its lower-right corner: the sheet name, the issue date, the drawn-by and checked-by fields and the sheet number, all decoded from the sheet's own parameters (A102: Plans, 07/24/12, SM, JLH). The graphic of the title block family itself is still not decoded, so this is a stand-in that keeps a printed page identifiable.
-
-Sheets compose: `rvtio print --sheet <number>` puts every placed view on a page the size the title block spans (the extent of its type, snapped to A4 to A0), draws each plan at the viewport's stored offset at the view scale, labels the view with its name and scale and writes the sheet's own text notes; `RvtIO.Print.SheetComposer` is the API. Measured on the Revit sample project: six sheets, A001 and A101 to A105, print as six A1 pages (841 x 594 mm), and sheet A102 places "Level 1" at (180, 453) mm and "Level 2" at (530, 453) mm at 1:100, where the reference PDF export has them. The PDF writer now converts every coordinate from millimetres to the PDF unit (1/72 inch): the page box and the content share that unit, so a viewer used to show a drawing at a third of its size in the lower-left corner; with the conversion the drawing fills the page. A level, view, grid, room or sheet no longer takes the name of the type its ELEM_TYPE_PARAM resolves to (a level could be renamed to a wall type, e.g. "8mm Head").
-
-A viewport's own block (class 0x07C6) is decoded too: it holds the view the viewport displays (m_dbViewId at payload+0x8F) and the offset of that view on the sheet (m_offset at payload+0x47, feet), exposed as `Element.ViewportViewId` and `Element.ViewportOffset`. Measured on the Revit sample project: sheet A102 has viewport 382629 for view "Level 1" at 1:100 with offset (180, 453) mm and viewport 958041 for view "Level 2" at 1:100 with offset (530, 453) mm on an A1 page, which matches the positions the reference PDF export shows.
-
-The text of a sheet prints too: a text note's RTF string (class 0x0F83 block) is decoded to plain text with the position the block stores (feet) and the font size the RTF declares, exposed as `Element.Text`, `Element.TextPosition` and `Element.TextFontSizePoints`, and written at that position with the embedded font, so a title block prints with its labels. Measured on a building-services sample: a 210 x 297 mm sheet printed on A4 with 72 curves, a 420 x 297 mm sheet on A3 with 180 curves and 49 text strings (the stamp labels "Изм.", "Кол.уч.", "Лист", "Согласовано" among them); the text alignment inside its box and the placed views are not on the page yet. Measured on an architectural sample: 73 walls of one level at 1:100 fit A2 landscape and 36 of the 38 openings hosted by its walls cut them; door leaves, floors and other categories, annotations, the view crop, the view range and the sheet layout are still absent (listed in docs/printing.md). The 12 new tests build the level, walls, door, column and grid synthetically and check the paper choice, the wall outline, the opening cut, the column rectangle, the grid clipping, the font metrics and the Type0 objects, and skip the font tests when the machine has no TrueType font. No existing output changes.
-- API: `RvtIO.Pdf.PdfDocument` writes PDF 1.4 without a third-party library: pages of A4 to A0 or any size in millimetres, vector lines, polylines and rectangles with millimetre line widths, and single-line text in the standard Helvetica font (printable ASCII only; an embedded font for Cyrillic comes with the sheet renderer). `PdfPage.DrawLine`, `DrawPolyline`, `DrawRectangle` and `DrawText` work in millimetres from the lower-left corner, y up, the frame a printed sheet uses. This is the output layer of the sheet printing work (#18); no reader data is rendered into a page yet. Measured: a page of the decoded title block linework of one sheet is written as an A2 landscape PDF; the 10 tests parse the document back from its bytes and check the operators, the page boxes and the cross-reference offsets. No existing output changes.
-
-- API and CLI: `RvtIO.Sheets.SheetCatalog` lists the sheets of a file and the viewports placed on them, and reports what the release does not decode. A sheet is an element that carries the `Sheet Number` or `Sheet Name` parameter (class 995 of the Revit 2022 schema); the `OST_Sheets` category is not used, because every block whose class word is 0x03E3 takes it and one architectural sample has 14,354 elements of that category against 100 sheets. A `SheetRecord` carries the number, name, issue date, the drawn/designed/checked/approved by-lines, the view scale, the viewports of the sheet and the elements the sheet owns; a `ViewportRecord` carries its sheet and detail number. Ownership comes from the stored `m_ownerDBViewId`, now exposed as `Element.OwnerViewId` (null when no view owns the element). `SheetCatalog.Issues` names the missing pieces instead of hiding them: page size (kept in the title block family), view placement (the viewport block stores only the view title label origin), the displayed view (reached through the viewer element, schema class 621, which is not decoded), 2D content and the crop region. `rvtio sheets <file.rvt> [output.json]` writes the same catalog as JSON (exit code 0 written, 1 usage or an unwritable output path, 2 an unreadable file). The catalog exposes no coordinate, size or unit, because no sheet coordinate is decoded yet. Measured on one architectural sample of Revit 2022: 100 sheets, 97 viewports placed on sheets, 97 sheets with owned elements (12 to 143 each); on a second sample 17 sheets and 17 viewports, every sheet without a number. In a Revit 2024 and a Revit 2025 save of the same project the catalog is empty: the reader reads those files by their own class schema, maps neither the sheet class nor any viewport reference, and the tool reports the empty result on standard error; covering those view classes is future work. The full JSON and the compact JSON of the sample are byte-for-byte identical to the build before this entry (the public property is not serialized), and the 16 new library tests (one of them on a private project fixture, skipped without it) and 3 new CLI tests pass.
-- Tests: adds `IndependentInflaterCrossCheckTests` to cross-check every compressed `Formats/*`, `Global/*` and `Partitions/*` stream and gzip member (checked-in fixtures and synthetic multi-page `.rvt` containers in CI, plus public `.rvt` and `.rfa` samples when `RVTIO_TEST_FILES` is set) against `System.IO.Compression.DeflateStream`, asserting equal byte length, SHA-256 digest, CRC-32, gzip `ISIZE` trailer and format-9 segment `unc` and record counts while failing strictly on integrity mismatches independently of dictionary-chained or Deflate64 skip classification and reporting compared and skipped counts with reasons. (Closes #95)
-- Adds `--ifc-length-unit <mm|m|ft>` (`IfcExporter.LengthUnit` in the library) to override the length unit family declared in the IFC file (`Millimetre`, `Metre` or `Foot`), scale all coordinates, areas, volumes and base quantities consistently, and name `.SQUARE_METRE.` and `.CUBIC_METRE.` on the SI base units referenced by `Foot` area and volume conversion units across both profiles; omitting the setting keeps the project's stored length unit (or millimetres in the legacy profile) byte-for-byte unchanged, and unsupported unit names exit with code 1. Compact JSON keeps the project's formatted display units and full JSON keeps Revit's internal units. (Refs #51)
-- Export report and diagnostics: `streams[].unpackedBytes` (`StreamRecord.UnpackedBytes`) records the inflated byte size of every decoded stream alongside `rawBytes`, and `export.geometry` (`exact`, `approximated`, `boxOnly`, `none`) and `export.elements[]` (`GeometryQualityClass`, `ElementGeometryQuality`, `IfcExporter.ExportedElementQualities`) report the geometry quality class of each exported element in IFC, compact JSON and full JSON exports with totals that sum to `export.exported`. (Closes #96)
-- Adds `--ifc-timestamp <timestamp>` (an ISO-8601 timestamp or Unix epoch seconds; `IfcExporter.Timestamp` in the library) to write a fixed UTC timestamp into the STEP `FILE_NAME` header so repeated IFC exports of the same input are byte-for-byte identical, and adds CI-runnable corruption and fuzz tests over synthetic `.rvt` containers and inner streams with execution-time and memory-allocation bounds alongside full Windows, Linux and macOS CI test matrices. (Closes #39)
-
 ### Changed
 
-- Reading: a profile roof's own area is no longer computed from the faces of its geometry (`ProfileRoof` step history and G-element graph, read for the current IFC profile only). Since the current profile writes the stored host area as `ProjectedArea`, as Revit's exports do, nothing read it. Measured on six project files of Revit 2020, 2022 and 2024: the IFC of both profiles is identical.
-- Reading: in a file without its own class schema (Revit 2022) whose partition streams are read by their framing, the block reader, which collects the classes, geometry and other per-element facts of every element, reads the records of the project's own block as the framing lists them, in their current copy, instead of scanning the stream for anything that looks like a block. A record that runs into the next segment of its stream is read too; the blocks of the documents of loaded families, whose element ids repeat project ids, are no longer read as project elements. The geometry of a record that runs into the next segment or holds more than 1,000,000 bytes is not decoded, as the scan never reached it (the decoder takes up to minutes on such a record). Measured on 26 project files against the branch this starts from: the IFC and the compact JSON of 25 are identical; the export report of 22 differs in the elements it counts (ids that only a family document held are no longer counted) and in the category of ids that the Revit API does not return. In one architectural file 8 sketch lines change their length and 14 walls the name of their type: these elements keep two copies from different increments, which the increment table does not tell apart, and the reader now takes the other copy. Against Revit 2022, 5 of the 8 lengths are now right and 3 were right before (6465 of the 6482 sketch lines of the file are right, 6463 before), and the type name of the 14 walls is wrong both before and now. In the element list of `RvtDocument` of one test file (59,201 entries before), the 8,135 elements Revit returns keep their category, type, name, parameters and references; of the entries Revit does not return as elements, 49 without a category are gone and 50,738 change (fewer parameters on 50,564 of them, 3,737,513 parameters in all before and 3,161,540 now, and a name on 16,373). Not changed: which of two such copies is current. Refs #48.
-- Reading: a file with its own class schema (Revit 2020, 2021 and 2023 to 2027) whose partition streams are all read by their framing, read in the Revit 2022 layout (`RvtReaderOptions.R22Layout`, which the IFC export, the solid quantities of the compact JSON and `RvtSceneReader` use), has the records of the project's own block rewritten into that layout as the framing lists them, and the block reader reads those records instead of scanning the rewritten stream, as it does for a Revit 2022 file. Read without the Revit 2022 layout such a file is read as before. Measured on 30 such project files against the branch this starts from: the IFC of all 30 is identical, and so is the number of exported elements; the compact JSON of 29 is identical, and in one architectural file 48 detail components now write an empty Area and Volume, as the reference does for all 84 detail components of the file (36 before). The export report of 15 files differs: 2,848 ids that only a scan of the stream found are no longer counted, and the category of elements that Revit returns without one changes. On the three files Revit 2022 opens, Revit returns none of the 1,025 ids that are gone and all the elements it returns are still read; of the 13,493 elements whose category changes, 960 now have Revit's category, none lost it, and 12,533 have a category where Revit has none, before and now (before, most of them were walls: 14,364 walls in a file where Revit returns 540, now 878). Refs #48.
-- Reading: in the Revit 2022 view of a file with its own class schema whose partition streams are all read by their framing, the class root of every element is counted from the records of the project's own block, as for a Revit 2022 file, instead of by the stream walk, which counted the root of an element the element index had seeded once more, so that no such element counted its root once. The seed stays for a root the count leaves out, such as one whose rewrite into the Revit 2022 layout failed. Measured on the 30 files of the entry above against it: the compact JSON and the export report of all 30 are identical, and the IFC of 20 differs. Walls change their placement and body: in the Revit 2021, 2023 and 2024 saves of one architectural project 137 of 138, 167 of 169 and 154 of 169 changed walls are now written as in the Revit 2022 save of the project, and no wall that was written so before changes; in the Revit 2020 and 2025 saves of the test project all 48 walls are, 30 before. Against the reference IFC of 19 of the files, only the `BaseQuantities` `Length` of stair runs changes, which the runs now get as the Revit 2022 reader gives it: 30 runs in 9 files now have the reference's value, and 9 have one where the reference writes none (three runs of the same stairs in three saves, which the Revit 2022 save of the project writes so already). Refs #47.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.PlacedFacesOnDemand`: a scene draws
+  an instance of a family from its symbol and its placement. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ShareEqualVertices`: a scene reads
+  the vertices and writes none. The scene is unchanged and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.UndrawnFacesOnDemand`: a scene
+  reads the faces of the elements it draws and of the symbols they place. The scene is unchanged and is read with less
+  memory.
+- The spline through the samples of an edge is fitted on four cells of each row of its system instead of a cell for every
+  pair of samples. The curves are the same, bit for bit, and a long curve no longer allocates the square of its samples.
+- With `RvtReaderOptions.ResolveCurrentCopies` (the default), after the stale copies of the records of a framed partition
+  stream are removed, the reader holds the stream once: the frames read the records from the chunks that are left, instead
+  of the whole segments being kept beside them. The model is the same and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ReleasePartitions`, which lowers
+  the peak memory of reading a scene. The scene is unchanged.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read without `RvtReaderOptions.DetailLevelQuantities`: a scene
+  carries none of those measures. The scene is unchanged and is read with less memory and in less time.
+- A read that reports its progress walks the parameter stream in windows, as a read without an observer does, instead of
+  copying each stream into one buffer. `parameter-stream` is reported at the start, after each window of 8 MiB and at the
+  end, where it was reported about every mebibyte.
+- With `RvtReaderOptions.ReleasePartitions` the reader also drops the geometry blocks it decoded and its per-element tables
+  as soon as the elements hold what was read from them, instead of at the end of the read. The model is the same. The
+  cache of placed family symbols now ends with the last pass that places symbols, in every read.
+- With `RvtReaderOptions.ProjectElementsOnly` and `RvtReaderOptions.ReleasePartitions` together, once the elements are built
+  the reader drops what it holds for the records that were not built: their records, their header outlines and their parsed
+  parameters, and the header categories and design options of every record, which only the creation of an element reads.
+  Of the parsed parameters, what a later pass can still ask for under such an id stays: those of an id of the element table,
+  of the definition of a family parameter, of a record that names the group instance it defines, and of what these hold.
+  The model is the same.
+- A geometry block whose measures are decoded on demand keeps the bytes of the block for that and no longer the whole state
+  of its decoding with the decompressed partition it was read from. A face of a block is completed in place instead of
+  being copied, and gets the arrays the schema-driven decoder never fills only when they are read. The model is the same
+  and is read with less memory.
+- `RvtSceneReader.Read(path)` and `RvtSceneReader.ReadStream` read with `RvtReaderOptions.ProjectElementsOnly`, which lowers
+  the peak memory and the time of reading a scene of a Revit 2022 file. Apart from three things that can differ for such a
+  file, the elements, instances, geometries, property sets and levels of the scene are the same. A material can get the
+  other of its two names, its own or the one of its appearance: which one it gets depends on what refers to the material,
+  and what is not built no longer counts (the records outside the table never did for a file of another release). A grid
+  line of a record outside the element table is not in the scene, as it already is not in the IFC export; with
+  `RvtSceneOptions.IncludeDatumGeometry` the datum element of that grid is not in the scene either, with its instance,
+  geometry and property set. And an element that was taken for a type only because records that are not built named it as
+  theirs is no longer taken for one, so it takes the name of its own type as other instances do; with
+  `RvtSceneOptions.IncludeModelLinesAndReinforcement` this can change the name of a model line.
+  `RvtSceneReader.Read(document)` maps the document it is given as before.
+- The current IFC profile writes elements of the Vertical Circulation category as `IfcTransportElement` with an
+  `IfcTransportElementType` and `Pset_TransportElementCommon` instead of `IfcBuildingElementProxy`. Their body, ports
+  and `FireRating` are written as before. Elements of the category with fewer than four stored faces or without a type
+  are no longer skipped for want of an IFC class. The legacy profile is unchanged.
+- Reading reuses local family symbol geometry, builds independent elements in parallel, and reduces parameter and geometry
+  allocations during decoding and post-processing. Compact JSON prepares properties in bounded batches and writes them
+  in element ID order.
+- The reader inflates validated partition members in parallel, reuses a single partition walk for wall records, and skips
+  repeated geometry work during block recovery. Native parameter decoding keeps the original order of records for each owner.
+- A `Parameter` keeps its storage type and its flags in one field, which makes the object a machine word smaller on a 64-bit
+  runtime; a read holds one for every value of every element. Its properties are unchanged. Only the low byte of a
+  `StorageType` is kept, which holds every declared value.
+- The patches a cylindrical face is tessellated into share one copy of the origin, the axis and the reference direction of
+  its cylinder instead of holding a copy each, which lowers the memory of reading a model with many pipes.
+- The named fields the reader keeps for each record it has parsed are, once the record is stored, a list of keys shared by
+  the records with the same keys and an array of values for each record, instead of a dictionary for each record. The model
+  is the same and is read with less memory.
+- A face keeps what few faces hold (what a planar face of the file carries besides its polygon, and the envelope, the
+  area, the inner loops and the edge indices of a `GeoFace`) in an object of its own, made when the first of those is
+  given a value. The properties of `GeoFace` are unchanged; a model of pipes, whose faces are patches of cylinders, is
+  read with less memory.
+- Reading in a browser (a WebAssembly build compiled ahead of time) takes less time; the model is the same. A decoder
+  that cannot read a field throws a new exception object each time instead of one kept for its thread: that runtime adds
+  the frames of each throw to the trace the object already carries, so the cost of the throws grew with the square of their
+  number. The read of a model no longer catches an exception inside a `finally` block and no longer builds its elements in
+  a generic method: that runtime leaves such a method, and the body of a parallel loop in it, to its interpreter. The edits
+  of a record that is rewritten into the Revit 2022 layout are put in order by a loop instead of a query.
+- A file of a later release that `R22Layout` rewrites is read with less memory when `ReleasePartitions` is set; the model
+  is the same. The streams of the file itself are released once its element records are read instead of just before the
+  model is built; with `ResolveCurrentCopies` off they stay until the stream walk is over when the file has walls, text
+  notes or dimensions, whose types then depend on the walk. The rewritten records of the project are held once, in the
+  rewritten streams, instead of a second time on their own, and are rewritten once. The rewrite reads a stream as the
+  chunks it is held in instead of making one array of the whole stream.
+- The release of the partition streams empties the lists of their chunks, not only the lists of the streams. Where the
+  collector finds the objects in use by scanning the stack conservatively, as in a browser, a list that a word of the stack
+  still points at kept every chunk of its stream to the end of the read.
+- Reading in a browser takes less time where the geometry of the elements is built; the model is the same. A browser
+  runtime that is compiled ahead of time has no compiled code for a query over numbers or structs, for the .NET sort of a
+  struct, for the default comparer of a tuple key, or for an array of structs read through a list interface, and ran them
+  in its interpreter. The faces of a solid are renumbered, the loops of a profile are gathered and told apart as outer
+  loops and holes, and the nodes that have a polygon are collected by loops; the corners of a face are sorted by code of
+  the reader, and the dictionaries that are looked up for every vertex compare their keys with a comparer of the reader.
+
+- `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 
 ### Fixed
 
-- Printing: `rvtio print` refuses an output path that is the input file by file identity (`ExportReport.SameFile`), so a hard link, symbolic link or junction to the model is no longer truncated when the PDF is written; the PDF is written to a temporary file beside the target and moved over it, so a failed write leaves the target as it was. A regression test creates a hard link and checks that the model keeps its bytes.
-- Printing: a view the layout reduces to fit its place no longer claims its nominal scale. The title of a reduced plan, elevation or section, the scale row of the title block and the plan page title name the scale the geometry is printed at (a 100 ft wall at 1:100 reduced onto A4 prints at about 1:117 and says so); a drawing the layout moves or reduces is also kept inside the page frame and clear of the title block strip, annotations included. The title block strip is drawn over the drawings, so no line runs under it.
-- Parsing: the RTF reader decodes the standard `ansicpg` code page word (`ansicp` stays an alias), keeps each code page run apart so the bytes of two pages are not decoded together, and handles `\uNNNN` escapes with their `\ucN` fallback count (including `\uc0` and the group scope of `\ucN`), so a Unicode character is not decoded again with the code page bytes.
-- Reading: the triangulation of the trim loops of a face with inner loops (in the face's UV parameters) no longer takes minutes on finely sampled loops. The bridges to the inner loops tested every polygon vertex against every edge, the ear clipping scanned the ring from its start again for every ear and tested every vertex against each ear, and the collinear cleanup and the restoring of the boundary samples were quadratic too, all in decimal arithmetic: in a 164 MB project file one face of 21 loops and 6,604 vertices spent 228 s on its bridges alone (1.37 billion orientation tests), the triangulations of its two slowest faces took 280 s and 363 s, and `RvtDocument.Open` did not return within 16 minutes. The bridge candidates are now tried nearest first, only the vertices whose ear test can change are tested again, a k-d tree of the points finds those that can lie in an ear or on an edge, and horizontal bands of the edges answer the winding and bridge tests, with the steep edges that cross a whole band counted by their side of the point; the triangles and their order are unchanged. A comb of 2,400 tall notches around a hole (9,608 vertices) now triangulates in 0.24 s, with the result the earlier code gave in 41 s. A triangulation stops once it has spent 256 · n · (1 + log₂ n) + 2²⁶ orientation tests and visited index entries for n loop vertices; the face is then left out and counted instead of being drawn as its untrimmed surface grid, which would fill its holes and pass its outer trim: `ElementMeshes` reports the element as `MeshCoverage.Partial` with the face in `UntriangulatedFaces` (the scene adapter as `partial-geometry`, the export report as `approximated`), and a `DiagnosticOutput` line gives the loop and vertex counts. The file now opens in 143 s, and none of its faces runs out of its budget (the largest triangulation spends 2.7 % of it). Against the earlier triangulation the result is identical on all 2,060 trim triangulations of that file (its largest, of 4,910 to 8,657 vertices, included), on the 1,549 of 14 other project files of 5 to 141 MB and on 7,000 synthetic loop sets.
-- Reading: an element that has no history in the document's element table (`Global/ElemTable`), or whose history names no episode of the episode list, has no `UniqueId` (null). Before, it had the UniqueId of an episode taken from the first UniqueId-shaped text found in the strings of any element, followed by its own id; that episode is not the one that created the element, so the UniqueId was usually wrong, and so were the `SourceId` and `IfcGuid` that `RvtSceneReader` derives from it (the scene adapter now counts these elements in its `no-source-id` warning). The UniqueId of every element whose history is read is unchanged. Measured against Navisworks exports of 9 private projects, on the 28,438 elements that the NWC export and the `.rvt` file share (two of the projects read with the trim-loop triangulation fix of #223 applied, as they do not open in reasonable time without it): 24,362 right and 4,076 wrong before, 20,863 right, none wrong and 7,575 without a UniqueId now. Every element left without one is an element the reader found outside the element table, and every UniqueId that remains matches the NWC export. In one project the episode the old rule picked changed between 0.4.0 and this branch, which turned 235 right UniqueIds wrong. The IFC and the compact JSON of the 10 test projects are identical.
-- Reading and IFC export with current-copy resolution on workshared models: allowed `R22Transcoder.Stream` to traverse all-pruned recordless sections instead of stopping early and guarded `WriteRecord` / `WriteBlock` failure counters against null reasons; skipped the legacy 32-bit partition chunk scan for unrewritten 64-bit models in `RvtFileReader.ParseBlocks`; and ordered standalone `OST_SWallRectOpening` elements after their resolved host walls in `IfcExporter` (`Current` profile) using `SerializedHostId` first so resolved host-wall void relations never produce orphan openings. Still open in #192: the 18 `IfcSpace` / `IfcSpaceType` identities emitted only with `--keep-all-copies` on an affected native Revit 2022 workshared model and the per-sample before/after value-difference counts under default current-copy resolution. (Refs #192)
-- Reading: the `SeparateFacesWithDistinctOpenings` option belongs to the read it was given to. It was a static field that every read overwrote when it started, so two reads of one file that ran at the same time with different options (a scene or compact read with the option set and a default read, or tests of different classes in one process) gave the elements of both the face count of the one that started last: in a Revit 2022 test file the elements 680524 and 680539 have 1,984 faces without the option and 1,985 with it, and a read could return either. The option now travels with the read's own state. Nothing changes for reads that run one at a time: the IFC of both profiles is identical to the build before on six project files of Revit 2020, 2022 and 2024. The test `RvtWriterSampleTests.SaveAs_OnSupportedSampleFiles` failed in the full suite because of it.
-- CLI report path validation: compares existing files by device and inode on Linux (`statx`) and macOS (`fstat` / `fstat$INODE64`) in `ExportReport.SameFile`, matching Windows volume-and-file-index checks so hard links to the input or output file are refused as `--report` targets across platforms. (Closes #65)
-- Reading: resolved project phase order and zero-id `ProjectPhase` elements in framed and 32-bit files by reading `AllProjectPhases` (class `187`) from the project's framed root records instead of scanning embedded family blocks, routing duplicate `AllProjectPhases` copies across multi-partition files via `DocumentIncrementTable`, retaining valid row `0` across native Revit 2022 `ElemTableReader.ParseRows`, `ElementBuilder.ApplyExportIds`, and `ElementBuilder.ApplyNativeParams` alongside raw-scanner zero-id guards, and allowing `ProjectPhase` id `0` in `ElemTableReader`, `TfStreamWalker`, `TfBlockDeserializer`, `StairComponentSource`, `ElementBuilder`, and `ParseFramedBlocks`. (Closes #56)
-- IFC export, current profile: three rules copied from the ODA SDK 27.7 example exporter now follow Revit's exports, as the legacy profile already did. Columns with a `Pset_QuantityTakeOff.Reference` get `Pset_ReinforcementBarPitchOfColumn`. A roof's area in `Pset_RoofCommon` is `ProjectedArea`, the stored `HOST_AREA_COMPUTED`, where the current profile wrote it as `TotalArea` (with the area recomputed from the roof's own profile for an extrusion roof), and roof containers get it too. Stairs and stair flights get `NumberOfRiser` and `NumberOfTreads`. On a Revit 2022 model with Revit's IFC2X3 export, the column pitch set (3 of 3) and the stair and flight counts (12 of 12 values) now equal Revit's, none before; on `rac_advanced_sample_project` 2020 against Revit 2021's public IFC2X3 export the column pitch set equals Revit's on 176 of 176 columns and `ProjectedArea` on 4 of 5 roofs (none before). Revit's `TotalArea`, the live sloped area, is still not written. The legacy profile is unchanged.
-- IFC export: `Pset_RailingCommon.Height` of a railing is its type's top rail height in the current profile as in the legacy one (in the project's length unit), where the current profile wrote 0 (an `IfcPositiveLengthMeasure` must be positive, and no Revit export writes 0). On a Revit 2022 model with Revit's IFC2X3 export it now equals Revit's 1100 on 10 of 10 railings. Files read by their own class schema (Revit 2020, 2021 and 2023 and later) now read the type's `m_topRailHeight` too, which only the Revit 2022 layout did (measured on samples of Revit 2020, 2024 and 2025; 2021 and 2023 files were not run): `rac_advanced_sample_project` 2020 equals Revit 2021's public IFC2X3 export on its 9 comparable railings (1219.2; none before).
-- IFC export: a parameter named for a property with its set, such as `Pset_BeamCommon.LoadBearing`, now gives the value ahead of one named for the property alone, as in Revit's exporter (revit-ifc reads `Pset_X.Prop`, then `Prop`, then on a type the same names with `[Type]`). This covers `LoadBearing` of beams, braces, columns and column and beam types, `IsExternal` of types, railings and stairs, a mullion type's `Span`, a ceiling's `Finish`, the stair counts and dimensions a named parameter blocks, and the named `PitchAngle` that keeps the legacy profile from writing 0. The `IsExternal` of the other occurrences reads the set of its own class too (`Pset_MemberCommon`, `Pset_PlateCommon`, `Pset_ColumnCommon`, `Pset_SlabCommon`, `Pset_BeamCommon`, `Pset_RampCommon`, `Pset_DoorCommon`, `Pset_WindowCommon`), in both profiles; the classification a hosted element or a window inherits from its host still reads the property name alone. On walls and curtain walls a set-qualified `IsExternal` keeps the type function from giving the value of their own property, as the property name does. Nothing moves on files without such parameters.
-- IFC export, current profile: a curtain wall mullion's `Pset_MemberCommon.Span` is written from the same exact sources as in the legacy profile (the instance's Span or length parameter, else the length of its validated body), where the current profile wrote none. On Autodesk's `rac_advanced_sample_project` (the Revit 2020 sample against Revit 2021's public IFC2X3 export of it) it equals Revit's value on 3,205 of the 3,276 mullions and differs on none; the other 71 have no exact source and stay without it. On a Revit 2022 model with Revit's IFC2X3 export it equals Revit's on all 144. In both profiles a mullion parameter named `Pset_MemberCommon.Span` now gives the value ahead of one named `Span` and of the length, as it does in Revit's exporter.
-- Reading: a wall's top attachment (`JoinToRoofGStep` with `m_baseOrTop` 1, which gives `Pset_WallCommon.ExtendToStructure` and the Top is Attached parameter) is read whatever the `m_version` of the wall's geometry steps, where it was read only for the step versions of the files the layouts were taken from. `ExtendToStructure` now equals Revit's value on all 146 walls of Autodesk's `rac_advanced_sample_project` (the Revit 2020 sample against Revit 2021's public IFC2X3 export of it; 40 before), and a wall reads the same in every save of its project on the samples of Revit 2020 to 2025. The rule follows rvt-rs RE-228 and RE-284. A wall parameter named `Pset_WallCommon.ExtendToStructure` now gives the value ahead of one named `ExtendToStructure`, as it does in Revit's exporter.
-- IFC export, current profile: `Pset_WallCommon.LoadBearing` takes the value of a wall parameter named `Pset_WallCommon.LoadBearing` or `LoadBearing` where there is one; otherwise it is true only when the wall's Structural box (`WALL_STRUCTURAL_SIGNIFICANT`) is set and its Structural Usage is Bearing, false otherwise, and left out when either value is not read exactly. It was true on every wall. It now equals Revit's value on all 146 walls of Autodesk's `rac_advanced_sample_project` (the Revit 2020 sample against Revit 2021's public IFC2X3 export of it; none before) and on 55 of 55 walls of two Revit 2022 models with Revit's IFC2X3 exports (18 before). The rule follows rvt-rs RE-429.
-- IFC export (`--ifc-revit-parameters`, `--ifc-revit-parameter-groups`, and named property sets) and `RvtIO.Scene`: parameters that carry no value in Revit are left out instead of being written as sentinel numbers or synthesized defaults (`Parameter.HasRevitValue`). Unset values are recognised per storage type: `Double` values that are non-finite or have `|v| >= 1e29`, unresolved `ElementId` values (`-1`, uninitialized `0` without a resolved id-0 target, and non-positive pointers on unhosted host-id parameters such as `HOST_ID_PARAM` and `CURTAIN_WALL_PANEL_HOST_ID`, while valid resolved id-0 references such as project phase `0` and valid negative `ElementId` option and category values are preserved), `Integer` unset sentinels (including IFC export flags at `-1`, built-in non-integer parameters mis-tagged with `-1`, and unstored `0` placeholders), `String` unstored placeholders and null named-parameter text slots, `StorageType.None`, and `Parameter.IsApproximate` estimates; stored `0`, `0.0`, `false` and `""` are kept, and assigning `Parameter.Value` in downstream passes clears the placeholder flag. Full JSON (`--json-full`) and `RvtDocument` keep `Parameter.HasValue` (`Value != null`) unchanged for API compatibility, while compact JSON keeps its schedule-matching value gate. On two Revit 2023 samples (816 and 957 exported products), default IFC property single-values stay unchanged (218 and 438), `--ifc-revit-parameters` drops from 27,133 to 19,223 and from 47,677 to 32,227 (empty strings 7,892 to 33 and 15,401 to 2; `-1` sentinels to 0), and `--ifc-revit-parameter-groups` drops from 21,289 to 14,239 and from 34,539 to 20,876. (Closes #191)
-- Geometry meshing: scales the pole Jacobian degeneracy threshold in `RevolvedMesher.NormalAt` by the profile tangent magnitude so 1-ULP trigonometric differences at sphere poles fall through to the pole limit normal on Linux and macOS as on Windows instead of leaving duplicate pole vertices unmerged. (Refs #39)
-- Reading: resolves category (`-2000112` / `OST_Phases`), `ELEM_CATEGORY_PARAM` / `ELEM_CATEGORY_PARAM_MT`, validated name, and `SerializedOwnElementClassId` for the `id == 0` `ProjectPhase` element in 64-bit-id files under both read modes, even when its element header reports `-1`. (Closes #57)
+- Clip projected furniture profiles behind higher saved furniture masks in opaque plans.
+- Honor saved projection pen widths on visible furniture profiles in opaque plans.
+- Include terrain in the ambient shading of projected lighting fixtures in fine sections and callouts.
+- Draw analytic circular tangencies of transparent revolved fixtures in architectural hidden-line plans.
+- Draw the placed face outlines of revolved generic models in opaque plans.
+- Print recessed circular rims from generic-model solids in opaque plans.
+- Soften the transition into terrain shade on projected foliage in overview sections.
+- Clip straight top-rail edges where nearer faces cover them in Fine sections.
+- Sample foundation shading only where the projected face is visible in a Fine section callout.
+- Shade the part of a projected foundation wall below its saved base level separately in Fine section callouts.
+- Keep projected composite wall ends from picking up excessive shadows from edge-on geometry in Fine section callouts.
+- Avoid drawing the generated railing symbol a second time in section callouts that already contain its complete placement.
+
+- Mask projected surfaces and edges behind closed ceiling and curtain mullion cuts in Fine sections.
+- Clip overlapping opaque wall fills at their actual depth in overview sections.
+- Include terrain in the ambient tone of projected exterior wall faces below their saved base level in detail sections.
+- Use the saved Arial body style for grouped planting schedule rows.
+- Apply shadows from foreground RPC planting to visible trees whose saved outlines cross the elevation plane.
+- Exclude geometry inside family definitions from shaded views and solar study shadows.
+- Shade patterned exterior walls in fine callouts using projected floor silhouettes and terrain.
+- Respect top-plan family visibility when casting site equipment shadows.
+- Use the saved view-relative light direction when casting shadows in site plans.
+
+- Retain curved profiles of closed ruled furniture in opaque overview sections and clip them at their actual depth.
+- Restore chair-back mounting outlines in opaque overview sections by clipping against warped facets
+  at local depth and omitting shared spans between facets of the same saved surface.
+- Mask projected patterns and edges behind disconnected closed wall cuts in fine sections.
+- Shade a structural wall end that carries its joined wall's finish with projected blockers and terrain.
+- Project small vertical facets of terrain beside building pads in fine sections and shade them from the saved scene.
+- Clip the upright edges of rounded steel columns at nearer faces in patterned elevations.
+- Draw model glazing marks with the saved fill-pattern pen at the viewport scale.
+- Use the saved top-rail pen in architectural plans and omit opening outlines below the plan range.
+- Draw saved plumbing symbols without masks alongside the model faces that remain visible in medium-detail opaque plans.
+- Mask geometry beneath projected top rails in opaque plans using their saved horizontal top faces.
+- Project the whole triangular entourage mesh across the section plane and hide its covered wire edges.
+- Hide projected sash edges behind their own opaque window frames in overview sections.
+- Project uncut specialty equipment and furniture systems with their saved face openings in opaque overview sections.
+- Retain small planar window profiles and clip their visible edges in opaque fine sections.
+- Keep both silhouette edges of lighting-fixture cables narrower than the projection pen in fine sections.
+- Hide projected window edges behind transverse faces of their host wall in opaque fine details.
+- Fit the above-cut dash pattern along the full projected side of an inclined stair top rail.
+- Print the above-cut outlines of supported inclined stair railing rods with the projected dash spacing.
+- Use the saved text background for supported descending stair-path labels in plans.
+- Omit the fallback plan wall outline when closed curtain components cover the full cut.
+- Clip projected electrical equipment edges behind curtain panes in opaque fine sections.
+- Preserve projected roof edges visible through saved roof openings.
+- Preserve the glazing outlines of cut skylights and hide the frame edges behind the cut pane in opaque overview sections.
+- Resolve skylight frame visibility at the saved geometry depths in opaque overview sections.
+- Preserve sloped roof patterns where the roof is in front of projected walls in overview sections.
+- Omit the spans of terrain perimeter that coincide with projected wall outlines.
+- Use the projection pen and saved top face for supported below-cut walls in opaque site views.
+- Fill wall footprints white in opaque site views.
+- Use the saved circular grid head label and its background style in plans, elevations and sections.
+- Print placed break lines and mask covered model edges in plan views.
+- Shade exterior wall finishes in cropped section details using visible projections of nearby blockers.
+- Include terrain in the shade of view-aligned interior walls behind regular fine section cuts.
+- Print continuous roof hatches on opaque site plans using their own pen and saved material color.
+- Reproduce the tone of narrow model surface patterns in lit solar studies, including oblique roof faces.
+- Print saved material hatches and colors in closed cuts of single-layer walls in supported medium and fine sections.
+- Hide projected model edge spans behind nearer planting in patterned overview elevations.
+- Restore shadows on visible RPC planting from foreground RPC instances whose display meshes cross the elevation view plane.
+- Exclude geometry stored inside family definitions from the visible surfaces and cast shadows of opaque site plans.
+- Keep thin railing and cable axes visible through their own mesh patches in overview elevations.
+- Hide projected lighting, furniture, stairs and thin round railing spans behind nearer curtain panes in overview elevations.
+- Clip projected planting outlines, fills and shade where nearer terrain covers the mesh.
+- Hide receding floor edges within coplanar opaque wall faces in sections.
+- Print the cut edges of vertical terrain sides at saved building pads in elevations.
+- Clip model casters at the elevation view plane before projecting shadows onto sloping terrain.
+- Project saved dashed material patterns around round shafts in orthographic views.
+- Align horizontal regular Arial title block labels with their Windows layout metrics.
+- Print hosted window cut profiles and lower outlines with their saved plan pens.
+- Print saved sloped wall opening profiles in patterned elevations.
+- Print projected wall boundaries at the jogs of section views.
+- Preserve visible entourage outlines through saved model openings.
+- Keep visible outlines of both panels of oblique entourage figures in elevations.
+- Omit duplicate wall outlines in plans when resolved curtain panels supply the cut profiles.
+- Mask projected model edges behind verified closed stair cuts in Fine section callouts.
+- Shade projected lighting fixtures in Fine Hidden Line sections using the section opening and a neutral base.
+- Print visible junctions between planar faces of closed site solids, including the blade edges of wind turbines.
+- Print visible circular trims on revolved site solids, including wind turbine hubs.
+- Print the analytic outlines and material surface patterns of verified round structural columns in unlit overview elevations.
+- Preserve visible wall ends below cut slabs and curtain panes in patterned overview elevations.
+- Clip horizontal edges of oblique walls at curtain panes in patterned overview elevations.
+- Draw the saved terrain contours and section-box outlines in solar studies.
+- Match the angular alignment, shade and transparency of the solar study compass sectors to Revit.
+- Draw distinct daily solar guides for the start and end years with atmospheric refraction and 0.25 mm guide strokes.
+- Shade opaque solar study faces using the active sun direction and the saved material smoothness and shininess.
+- Print resolved curtain wall assemblies, shade transparent panes and the solar band over cast shadows, and rasterize solar studies at 300 dpi.
+- Draw visible countertop and cabinet profiles from closed casework solids within opaque plan ranges.
+- Draw the cut outlines of hollow generic models in opaque plans and preserve their openings in the cut fill.
+- Draw exposed horizontal face outlines through those openings below the plan cut.
+- Use projected ambient occluders on view-aligned exterior wall finishes with an unattached top in fine sections.
+- Draw saved wall layer boundaries within the verified cut profiles of fine section callouts.
+- Draw saved wall layer boundaries within verified closed cuts in regular opaque sections at Fine detail.
+- Clip saved floor layer boundaries and material bands to verified closed floor cuts in regular opaque sections at Fine detail.
+- Match the neutral projection tone of view-aligned slab sides in fine section callouts.
+- Cover projected fills behind verified wall cuts in fine section callouts and leave through openings clear.
+- Clip projected wall edges behind curtain panes in opaque overview sections.
+- Print the visible edges of inclined wall tops in elevations and opaque overview sections.
+- Project shadows onto inclined wall tops and exclude family-definition wall bodies from elevations and sections.
+- Restore self-shadows on RPC planting proxies retained in front of an elevation view plane.
+- Cast cable and other placed railing mesh shadows in elevations with saved lighting.
+- Retain small topography facets over the sky gradient in cropped elevations with cast shadows off.
+- Draw the exposed topography perimeter in cropped elevations with a saved sky gradient.
+- Print visible projected terrain folds in cropped overview elevations.
+- Retain exposed outlines of edge-on planting mesh faces where the view depth and nearer geometry allow them.
+- Print supported saved door leaf lines and swing arcs in site plans, with view-range and roof visibility.
+- Print supported circular caps of placed generic models and their cast shadows on opaque site plans.
+- Print saved drafting hatches on visible wall tops in opaque site plans, clipped by the geometry above them.
+- Print the exposed projected terrain perimeter in cropped overview sections, with saved depth clipping
+  and occlusion by nearer geometry and the cut ground.
+- Print continuous material drafting grids on projected wall faces in overview sections, with openings and
+  nearer geometry masking the hatch.
+- Restore the visible terrain boundaries at supported building pads in cropped overview elevations.
+- Restore the saved openings and rims of planar furniture faces in opaque overview sections.
+
+- Project the rounded edges and top crease of supported wall sweeps in opaque building sections.
+- Draw the visible silhouette of a roof slope clipped by the far plane of an opaque building section.
+- Print visible shallow roof ridges with the saved roof interior edge pen in building sections.
+- Restore the visible outlines of supported closed lighting fixtures in opaque building sections, including
+  shades formed by straight revolved surfaces, planar caps and cylindrical rims. Hide internal facet joints
+  on those rims.
+- Restore the outline of small closed plumbing meshes that leave no regular edges in Fine overview sections.
+- Clip projected lines behind the visible body of those opaque fixtures.
+- Restore visible bent furniture frame outlines alongside their existing lines in opaque building sections.
+- Keep projected roof lines on the unoutlined boundaries of their own slopes in building sections.
+- Split legacy stair risers at each intersection with the printed zigzag.
+- Clip architectural floor surface patterns to the visible part of a legacy stair flight.
+- Print saved legacy stair railing outlines and their above-cut line styles on lower plans.
+- Use the saved pens, break symbol and supported straight closed stringers in legacy stair plans.
+- Respect an explicitly unassigned room color scheme and the saved room legend on printed plans.
+- Use the saved top plane to exclude upper-storey wall openings from a plan.
+- Print material boundaries and drafting hatches in supported compound wall cuts in Medium and Fine architectural plans.
+- Draw pipe axes and connected fittings in Medium electrical plans using their saved annotation size.
+- Restore circular grid and level heads from saved family graphics, and clip model datum ends in cropped elevations.
+- Use saved level extents, heads and line styles in cropped overview sections across detail levels.
+- Restore saved leaders and shifted top grid heads in cropped overview sections.
+- Draw supported straight grids at their saved model extents when the plan crop is disabled.
+- Print dashed outlines of covered round piles in Coarse structural plans when hidden lines are enabled.
+- Print visible prismatic foundation caps in saved Coarse structural hidden-line plans.
+- Print the saved alternate unit on the second row of supported linear dimensions.
+- PDF print uses the saved Shading with Edges settings in bounded Fine electrical sections.
+  Architectural context prints in halftone. Pipe, fitting and flexible duct surfaces retain their
+  projected profiles, and supported HVAC zone boundaries use their saved spaces.
+- Print stepped HVAC zone outlines in Fine electrical sections from saved space geometry,
+  retaining authored limits and matching wall, floor and ceiling mid-planes.
+- Print section callout boundaries, tags and bent leaders from their saved head and elbow points.
+- Print plain text notes and their saved leaders in section viewports.
+- Print repeating detail components in sections and elevations with their saved spacing, masks and line styles.
+- Print solid fills from placed detail-family symbols in sections and elevations.
+- Print saved material hatches in closed slab, slab-edge and beam cuts in cropped hidden-line details.
+- Print floor material interfaces and hatches in fine overview sections across cuts interrupted by openings.
+- Print authored wall material hatches inside closed cuts in Fine overview sections at 1:100 and smaller.
+- Stop floor cut strokes at verified openings in Fine sections so the visible back edges keep their projection pen.
+- Print straight-edged filled regions in saved sections and elevations, with their stored drafting
+  patterns and masking, clipped by the viewport and authored break lines.
+- Print both sides of supported nested round balusters in sections and preserve continuous railing
+  tubes at joints in the same plane.
+
+- Print clipped shaded orthographic views using the saved camera, section box and category visibility.
+- Print saved straight analytical member segments in supported orthographic views on sheets.
+  Print supported 3D text notes and leaders from their saved positions and apply visible solid category fills.
+  Evaluate itemized schedule rows with supported built-in instance and type fields and saved text-prefix filters.
+
+- Print straight duct and pipe axes, saved fitting lines, equipment and grid heads in supported cropped Coarse mechanical plans.
+  Restore rectangular duct tap symbols from their connector positions and continuous shaded floor patterns from their face placements.
+  Read plan display and range settings after linework overrides and print saved floor surface patterns in architectural Hidden Line plans.
+  Size saved sheets of unplaced detail groups from their RVT bounds and print their model line weights.
+  Print supported pipe elbows at their saved annotation size and restore grid heads in cropped mechanical sections.
+  Use saved level extents and line styles in cropped sections and restore electrical section grids.
+  Apply the engineering discipline's default halftone to background contours in Hidden Line sections.
+  Apply the same halftone to supported model context strokes in Hidden Line engineering plans.
+  Print saved material cut patterns in closed single-layer wall profiles in Medium-detail engineering plans.
+  Cut visible walls that start on another level at the saved Hidden Line plan height.
+  Print saved straight risers and outlines of legacy sketched stairs on their upper Hidden Line plans.
+  Print the lower-plan break, solid risers and saved above-cut dashes for supported legacy sketched stairs.
+  Print saved ascent labels and follow the authored axis and pitch of straight up arrows on legacy stair plans.
+  Print closed cylindrical column cuts from instance-owned geometry and use the saved cut material and family
+  subcategory pen for structural columns in Medium-detail Hidden Line engineering plans.
+  Print visible HVAC zone boundaries from saved space sections and the adjacent slab mid-planes.
+
+- Print supported electrical equipment tags in cropped elevations and sections using the panel name,
+  the saved tag head and the label style of the family.
+- Print structural section labels from their saved type and family parameters, including rotation,
+  wrapping, supported vertical leaders and horizontal leaders with saved elbows.
+- Print saved solid surface and cut colors for framing and columns in Wireframe and Consistent Colors sections.
+- Print saved circular section callouts with their target detail and sheet numbers, including cross-sheet references.
+- Print supported linear dimensions in cropped sections and elevations, including authored equality labels.
+
+- Use the saved view plane, halftone architectural context and Object Styles on bounded Coarse electrical
+  elevations in Shading with Edges.
+
+- Print supported HVAC zone perimeters in shaded electrical elevations from saved space sections and
+  their room-bounding walls, floors and ceilings.
+
+- Print saved straight pipe axes, facing elbows and supported drop symbols in bounded Coarse electrical
+  elevations. Size connected symbols and axis gaps from the saved piping annotation settings.
+
+- Print saved continuous wall surface patterns in halftone on bounded Coarse electrical elevations
+  in Shading with Edges when the view enables surface patterns.
+
+- Print the ambient-only shade of unassigned equipment and duct faces in bounded Coarse electrical elevations.
+  In these views mechanical equipment remains visible through the halftone architectural context.
+
+- Print saved straight duct axes, rectangular Rise or Drop sections and Coarse duct fitting strokes on bounded
+  Coarse electrical elevations. Use the saved fitting annotation size at connected duct elbows and
+  horizontal taps, and draw supported vertical taps from the host axis.
+  Print flexible duct axes from their saved spline nodes in the same views.
+
+- Print two- and three-vertex arc wires from the owning plan and matchlines from their saved sketches, pens,
+  line patterns and annotation crops. Electrical plans use saved room graphics where available and omit
+  generated architectural room graphics. Medium-detail electrical plans use the saved range to select
+  lighting fixtures and print their facing family symbol, including closed circles in pendant symbols.
+  Coaxial bodies without plan linework print visible circular rims and revolved silhouettes.
+  Supported lighting fixture tags print the saved family label and the fixture type's mark.
+
+- Print saved legend lines and supported notes in their sheet viewports. Print sheet-owned lines and supported centered headings.
+- Print itemized structural column tables with supported built-in fields, including level names and formatted lengths.
+- Placed graphical column schedules print their grid, levels, column outlines, location marks and supported type tags.
+  Labels use the saved typeface and emphasis, and column outlines follow the joined solid bounds.
+  The outlines use the saved Structural Columns projection weight, colour and line pattern.
+  Category and instance projection overrides on the schedule apply independently to each property.
+  Round column bodies print their two vertical tangents with the saved scale-dependent model pen.
+- Print saved notes on uncropped plans and restore legacy stair linework when the owning stair is complete.
+- In opaque plans, project generic models above the cut when their geometry enters the saved view range.
+- Saved sections print the visible reinforcement paths at their stored model diameter and view scale.
+- Print supported embedded CAD detail curves, filled polylines and labels in drafting viewports.
+- Print saved planar CAD fills, continuous hatch grids and nested CAD block placements.
+- Print embedded CAD labels with their saved alignment and multiline spacing, and use their named font when available.
+- Drafting viewports on sheets print their stored detail lines, circular arcs and supported notes at the saved
+  position and scale.
+- Print horizontal drafting notes with bottom-left, middle-left or middle-right anchors, including their
+  wrapped text, uniform underlining and leaders.
+- Shaded orthographic sheet views apply the saved element and category surface transparency. Standalone
+  shape-driven bars in non-solid mode show through those surfaces using the saved Rebar projection pen.
+- Supported Flat Colors and Realistic 3D views on sheets print with the RVT camera, position, scale and
+  visibility. They use the material colours, crop and section box from the file.
+- Wireframe sheet plans draw standalone shape-driven reinforcement from its saved segments, bends and diameter.
+  Coarse detail uses centre lines, and Medium and Fine draw the projected outlines.
+- Wireframe sheet plans draw walls from another level using the saved plan range. Supported planar walls use the
+  cut or projection pen, and single-material cuts use their saved drafting hatch and color.
+- Wireframe sheet plans ink the stored outlines of vertical foundation caps and round piles in the plan range.
+  Caps use their saved drafting surface hatch and color when the view enables surface patterns.
+- Wireframe sheet plans project straight horizontal floor reinforcement from the stored bar paths and model diameter.
+  Coarse detail uses centre lines, and Medium and Fine use solid outlines. See [printing](docs/printing.md).
+- Uncropped plans with a saved model-XY frame keep their viewport origin and scale when the printed geometry
+  changes. Plans also project a floor's saved horizontal face and openings when its sketch is unavailable. See
+  [printing](docs/printing.md) for the five-model comparison.
+- Title-block PNG decoding returns RGB samples to the sheet composer, keeping Native Core independent of PDF types.
+- Elevations and sections draw the round parts of piles and columns from the patches of their own cylinders. The reader
+  now decodes those patches (and no longer places the family's symbol for them), and the print skipped every curved
+  patch, so the piles vanished from rst_basic sheet S206 and from rst_advanced sheet S-1.0. The patches of a pile or a
+  column ink as the facets of a placed symbol did: only the two silhouettes, no facet joints. The patches of other
+  categories stay out of the print, as before. See [printing](docs/printing.md).
+- Printed views follow their phase, phase filter and design options: plans, elevations, sections, the site plan and the
+  stand-in for a 3D view, on sheets and printed on their own, together with the tags of what they leave out. Before,
+  every phase and every design option printed on top of one another. A print without a view draws the last phase and
+  the primary options. A view that this leaves with nothing to project prints a page with its name. See
+  [printing](docs/printing.md#phases-and-design-options), also for the limits.
+- A plan on a sheet leaves out the walls, columns, floors and rooms that its view hides, by element or by category.
+  Before, only doors, windows, stairs and railings followed the view's hiding, so a wall that the view hid still
+  printed. No page of the 33 sample sheets changes.
+- A plan on a sheet reads the view range of a view that stores its level ids in two pairs (the cut plane and the top
+  clip from one level, the bottom clip and the view depth from another), and draws the structural framing that the
+  range shows, widening its extent and its grids to the beams; a plan with beams and no wall or column prints, both
+  members of an X brace and a long diagonal member are drawn, and a bottom clip stored against another level is read
+  from that level (railings too). Before, the two plan views of the rst_basic framing
+  sheet S101 had no range, so their beams were never drawn and their grids stopped at the columns. S101 recall at ink
+  180 rises from 23 % to 43 % (precision 96 % -> 82 %); the other 32 sample pages do not change. See
+  [printing](docs/printing.md), also for the limits.
+- The isometric stand-in for a 3D view now looks down on the model from above its south west corner, as intended.
+  Its up vector was wrong, so the sheet showed the model from below while its lines were ordered by depth from above.
+  Many lines are still missing from the stand-in.
+- In elevations, sections and the isometric stand-in for a 3D view, an edge whose depth along its length is known is
+  cut to the stretches that nearer faces leave visible, with a flat face read at its depth beside the edge. Before,
+  the middle of an edge decided for all of it and a face counted at its nearest corner, so one louvre across the
+  middle removed a whole brace, as with the cross braces on the South elevation of rst_basic sheet S206. Some lines
+  that the reference hides now print too, many of them in the stand-in. See-through faces and the edges of
+  tessellated surfaces other than structural framing keep the older rule.
+- Elevation, section and detail viewports on sheets apply the view's far clipping: elements wholly past the far
+  plane are left out and faces that cross it are cut, with or without a closing line as the view says. Before, they
+  drew everything past the view plane, such as the north wall on the South elevation of rst_basic sheet S206.
+- Elevation and section viewports on sheets leave out the categories their view hides in every display mode, not only
+  in regular fine sections and details with painted cuts. A view that hides parts to show their originals no longer
+  prints the parts as well. Printing an elevation on its own still reads none of the view's visibility.
+- With an exact element table, elevations, sections and the isometric stand-in for a 3D view leave out the Mass and
+  Mass Form records that a family owns. On sheet S206 of rst_basic, this and the hidden categories together bring
+  back the roof frame that a conceptual mass printed over on the South and West elevations.
+- Sections build exact occlusion planes for grouped electrical equipment and model groups, so the solar panels print
+  their frames, legs and cell grid.
+- Nearly parallel lines in elevations and sections merge only when they would print as one stroke, whatever their
+  depths, so pairs a few centimetres apart, such as a curtain mullion edge beside a nearer column edge or a third
+  frame line of a window, no longer lose one line. The isometric massing that stands in for a 3D view still keeps
+  only the nearer of two such lines at different depths.
+- Of the edges that project onto one another, elevations and sections print the nearest, so a face between the
+  copies no longer removes the only stroke.
+- The facet joints of a saved curved surface no longer print inside its outline.
+- Where two elements are cut along one line at one depth, the heavier cut pen prints.
+- Sections draw the categories Revit never cuts, such as furniture, specialty equipment and plumbing fixtures, with
+  the projection pen instead of the wall cut pen.
+- Elevations and sections of every kind leave out records outside an exact element table, such as the host wall of
+  a loaded window family, which printed near the origin and hid real linework.
+- With an exact element table, elevations and sections also leave out family types. Their geometry, in the family's
+  own coordinates, printed at the model origin, such as a second washing machine that hid a column outline.
+- Opaque overview sections print the contour of furniture whose small mesh facets inked no line, such as dining
+  chairs and bar stools.
+- Elevations, sections and shaded 3D viewports skip the polygon meshes of a subcategory the view hides, such as the
+  Light Source of lighting fixtures. Its mesh no longer prints as a bell of lines around a pendant lamp or hides the
+  lamp stem.
+- Which lines print in elevations and sections no longer depends on the order the edges were collected in, so
+  adding unrelated geometry to a view does not change which of two close lines survives.
+- Two parallel lines running opposite ways on both sides of the model origin are no longer merged into one, such as
+  the two jambs of a wall centred on the origin. Overlapping lines that run opposite ways along one line now merge.
+- A railing repeats every bar in its element and in the nested symbol it places; the copies project within a
+  millimetre of each other, so both were inked and the sheet carried a doubled line. The elevation now groups the
+  horizontal railing bars within a one-millimetre tolerance and keeps the copy nearest the viewer, leaving a
+  second bar more than 20 mm behind as its own line. Measured: raster line score A001 recall 98.6% → 98.7%,
+  A103 95.8% → 95.9% with precision 93.4% → 93.5%; A101, A102, A104 and A105 unchanged. New test:
+  `Collect_KeepsOneOfTwoCoincidentRailingBars`.
+- Clip projected wall and railing uprights behind opaque slab sides in fine sections.
+- Mask projected geometry behind closed floor cuts in fine section callouts.
+
+- Omit RPC planting cut by an active 3D section box plane using the placed type outline.
+- Draw and light both sides of RPC planting meshes in shaded views.
+- Print the saved daily and hourly boundaries of multi-day solar studies with their geometric horizon times.
+- Shade the exposed solar band from the saved sunlight intensity over the model and paper background.
+- Opaque model geometry can hide the solar compass markings behind it on the saved ground plane.
+- Shaded solar-study views use the saved sunlight intensity and active sun direction to tint vertical terrain cuts.
+- Orthographic shaded views print the saved soil cut hatch and colour on the section box's terrain faces.
+- Evaluated schedule rows with a supported uniform Arial style print with their Revit row pitch and text baseline.
+- Elevations and sections print supported drafting patterns on saved planar wall paint regions.
+- Fine section callouts include screen-space ambient shadows from glazed curtain panels onto visible walls.
+- Fine section callouts retain the contour of closed furniture meshes with saved cylindrical facets.
+- Opaque fine section callouts clip upright wall and railing strokes behind nearer slab sides facing the view.
+- Elevations use the topography cut pen on the soil side of a building pad's cut contour.
+- Elevations clip projected wall and foundation edges behind opaque faces after the ground cut trims them, including
+  upright edges in building pad excavations.
+- Opaque building sections clip window jambs and opening marks behind nearer furniture and preserve the dash phase.
+- Elevation soil cuts use the saved outline to exclude RPC plants that lie wholly in front of the view.
+- Regular fine sections use projected ambient shadows on aligned inner finishes of exterior walls with unattached tops.
+- Regular fine sections with ambient shadows use the saved graphics colour of opaque fixture finishes.
+- Section views shade upright, view-aligned risers of cut stairs using occluders with a visible projection.
+- Plans print view-owned horizontal detail circles and preserve the outline of thin projected generic-model facets.
+- Opaque plans print the projection and cut outlines of closed generic-model instances within the saved view range.
+- Lit elevations retain shadows from fully clipped RPC plants on visible RPC foliage.
+- Opaque fine sections tone projected single-layer exterior structural walls above their saved base level.
+  Below that level, ambient occlusion also samples more distant geometry within the section's crop and depth.
+- Glazed curtain panels in opaque fine sections cover surfaces behind them and use the saved ambient intensity.
+- Draw straight grid lines and their type's bubbles from the model extents when the plan stores an empty datum map.
+  A rectangular model crop uses a fixed paper-space margin for these endpoints.
+- Print supported saved dimensions in uncropped sheet plans. Omit generated dimension chains in
+  sheet plans without visible dimension elements.
+- Print displaced linear dimension labels, supported curved leaders and text below the measured
+  value. Draw witness extensions past the dimension line and use saved straight witness gaps.
+- Solar studies shade the exposed side of the solar band that faces away from the saved active sun.
+- Shaded 3D views honor saved model category visibility and clip ground-plane shadows at the section box.
+- Hidden-line site views print visible roof glazing inside the saved skylight openings.
+- Site views keep cast shadows on their receiving roof surfaces and cast shadows from opaque skylight frames.
+- Site views project visible horizontal stair treads and landings with their cast shadows.
+- Site views draw visible top rail outlines and project shadows from their planar faces.
+- Site views draw visible horizontal floor slabs and preserve skylight glazing over them.
+- Elevations hide covered skylight frame edges when the glazing is seen edge-on.
+- Elevations project shadows from opaque skylight frames onto their sloped host roofs.
+- Elevations project cast shadows onto oblique vertical wall faces using the saved light direction.
+- Elevations project shadows from explicitly opaque model faces onto planar mesh facets of structural foundations.
+- Cropped sections trim projected edges where a nearer cut stroke covers them.
+- Fine sections soften distant ambient shadows on exposed finishes of exterior walls with attached tops.
+- Fine sections use the saved top attachment to exclude the joined roof from ambient shading on the exterior finish.
+- In elevations, planar opaque faces of placed structural columns cast shadows using the saved light direction.
+- Cropped detail views clip model edges added by layer boundaries and roof-wall joins to the saved viewport.
+- Overview sections trim sloping railing lines behind nearer opaque wall faces.
+- Fine section callouts with ambient shadows use the saved graphics colour of supported wall finish layers.
+- Visible slab sides in opaque details shade from samples outside the nearer cut caps.
+- Opaque detail cuts use the projection pen on the shared boundary between touching roof and wall profiles.
+- Opaque fine section details preserve the visible spans of railing posts and curtain-wall mullions behind nearer model faces.
+- Elevations retain distinct railing profile edges when the same visible face separates them by more than the projection pen width.
+- Fine sections mask backing geometry at closed stair cuts and correct self-shadowing on verified convex stair solids.
+- Sheet schedules localize evaluated Yes/No cells for the Russian print UI culture.
+- Floor-plan room tags print the square-metre symbol in Cyrillic for the Russian print UI culture.
+- Floor plans place continuous section marks from their saved view-specific extents, including filled heads and tails on jogged traces.
+- Cropped section details shade oblique wall faces using their view angle and preserve the transmitted tone through nearer glazing.
+- Unshaded floor plans print supported wall tops below the cut with their saved outline and projection pen.
+- Fixture outlines in floor plans keep closed components that reference an identical deduplicated face.
+- Floor plans smooth curved fixture outlines using the native arcs of the placed horizontal faces.
+- Floor plans print closed sections of placed curtain panels and mullions with their saved category cut pens.
+  Horizontal mullions below the cut project their saved top faces within the plan range.
+- Descending sketched stairs project their attached top rails and clip nosings by the saved rail faces.
+- Regular fine sections cover surfaces behind simple closed wall cuts with the wall's cut face.
+- Fine hidden-line sections shade white structural slab sides using nearby geometry and the distance to the section plane.
+- Cropped construction details draw the stored layer interfaces of rectangular ceiling cuts.
+- Overlapping cut contours in opaque construction details preserve their saved pen widths along each span.
+- Nearer opaque faces clip round flue outlines in elevations and preserve the spans visible through decoded openings.
+- Continuous drafting lines on supported fine section surfaces keep their saved positions through PDF rendering.
+- Cropped opaque overview sections shade crossed planting panels from the saved solar position and ambient and sunlight intensities.
+- Opaque overview sections keep intersected crossed entourage figures whole and resolve their visible panel outlines.
+- Opaque overview sections print the visible outline of supported revolved assemblies behind the cut.
+- Regular fine sections print the visible silhouette of placed specialty equipment built from closed revolved meshes.
+- Fine model sections preserve visible door jambs at their original depths and print saved finishes on opaque doors.
+- Regular fine sections shade the open areas of supported glass panes using nearby model geometry.
+- Site plans print saved electrical and site equipment symbols, including photovoltaic panels and wind turbines.
+- Site plans print saved plumbing symbols within the view range, including tanks that extend below it.
+  Top-visible model surfaces of line-only fixtures cast shadows with the saved site lighting.
+- Visible site equipment with supported symbols casts shadows using the saved site lighting.
+- Site plans size RPC planting marks from the saved plant height and draw the common radial profile.
+
+- Site plans respect the saved visibility of terrain, planting and entourage categories. A view that hides Property Lines
+  prints neither the property boundaries nor their segment tags.
+- Floor plans leave out the leaf, glass, frame outline and mark of a door or window that the view hides, by element or
+  category, and keep its opening in the wall. Saved opening marks of hidden hosts are not printed, and the view's own
+  saved marks still stand in for the generated ones. Hidden stairs, railings and their top rails draw no outline.
+- Upper floor plans draw the descending arrow of supported sketched stairs along their saved centre paths.
+- Upper hidden-line plans draw saved nosings and mask room colour across the opening of a supported sketched stair run with a view-owned path.
+- Patterned overview elevations print the visible axes of verified horizontal and inclined railing tubes whose diameter is narrower than the projection pen.
+- Patterned overview elevations retain visible nearer copies of stair edges when a coincident farther projection was hidden.
+- In lit elevations, RPC planting inserted in front of the view plane retains its terrain shadows and is excluded from the shadow pass on visible model and planting surfaces.
+- Lit elevations use the saved light to shade the visible unlit faces of crossed-plane entourage, with depth clipping against the model and planting.
+- Elevations outline crossed-plane entourage display meshes without printing their triangulation diagonals.
+- Soil cut shadows in cropped elevations use the foreground planting facets that face the view plane.
+- Section callouts keep projected face indices paired with their depths until sloping wall edge clipping is complete.
+- Opaque plans draw saved top-view region edges, masks and symbolic curves for supported plumbing and furniture families at medium detail.
+- Opaque plan furniture respects saved geometry exclusions for the top view.
+- Opaque plans draw visible solid outlines and top opening rims of supported multi-solid fixtures.
+- Plan viewports omit projected roof-opening outlines outside their saved vertical range and for hidden inserts.
+- Patterned overview elevations restore verified round flue outlines and shade them using the saved light.
+- Cropped opaque section details use the projected depth of planar walls, slabs and stairs, preserve visible coincident stair edges, and retain silhouettes of placed site objects.
+- Cropped section details with saved ambient shadows show the backing through supported transparent glazing.
+- In cropped section details with saved ambient shadows, transparent mass surfaces preserve the backing visible through them.
+- Opaque cropped section details honor the view's saved hidden categories when projecting and cutting geometry.
+- Fine sections with ambient shadows apply the saved glazing tone where a pane has no opaque backing.
+- Regular cropped fine sections respect saved category visibility and keep the exposed spans of sloping wall edges.
+- Fine sections project verified round structural columns with their material patterns and mask their projection at closed pad cuts.
+- Opaque overview sections draw verified round column silhouettes with their surface patterns and use the exact element table for placed columns and casework.
+- Opaque overview sections also use the exact element table for furniture, plumbing fixtures, speciality equipment and structural foundations. Placed terrain clips projected building pads behind it.
+- Opaque overview sections at fine detail draw the saved floor layers and thin drafting hatches inside supported closed cuts.
+- Fine sections draw the saved layers and cut patterns of tapered roofs with a flat deck, including breaks at openings.
+- Opaque Fine sections respect decoded ceiling openings and use projection pens for the visible edges behind them.
+- Opaque Fine plans print fully projected framing from a covering top face and its saved solid projection style.
+- Projected framing uses the flange material’s solid surface fill when the view shows surface patterns. The projection pen strokes the outline.
+- Cropped opaque overview sections trim projected wall edges inside overlapping coplanar faces of the same wall type and material.
+- Patterned elevations and overview sections draw the open edges of placed planting meshes with their category pen, clipping them behind nearer geometry and the ground cut.
+- Fine sections omit internal handrail seams shared by coplanar faces, including repeated faces from embedded rail components.
+- Opaque fine sections use exact ownership to omit family definition geometry and retain exposed sloping wall edges in callouts.
+- Regular cropped fine sections exclude embedded family geometry when the project table is exact, clip edges behind round shafts, and mask projections behind closed floor cuts.
+- Regular cropped fine sections include placed terrain and verified planar facets in ambient occlusion.
+- Fine sections shade thin frames missed by the regular sampling grid and retain both edges of thin rails where visible around nearer posts.
+- Elevations clip shadows on convex terrain facets against the closer terrain.
+- Cropped elevations with cast terrain shadows hide supported planar faces and projection edges behind nearer placed terrain.
+- Cropped overview sections hide the projected wall edges and structural foundation faces and edges behind nearer placed terrain.
+- Cropped overview sections fill the placed terrain behind the section plane, including small facets between the larger polygons.
+- Overview sections keep the visible stair treads and compare nearby wall depth at the projected stair and railing edges.
+- Overview sections compare oblique stair risers at the projected tread position within the same native stair assembly.
+- Elevations with cast terrain shadows draw the saved ground colour below the horizon and clip cut terrain at the view plane.
+- Cropped elevations project foreground planting shadows onto the soil cut at the saved view plane.
+- Elevations respect authored shading colours on supported grouped electrical equipment and keep its transparent covers unfilled.
+- Straight section traces in plans print the supported filled head and tail, with the viewport detail and sheet numbers.
+- Plans use the saved cut height, material pattern and category pen for closed column profiles.
+- Elevations and sections omit discovered light-source construction faces. Regular fine sections with
+  saved ambient shadows shade supported opaque surfaces from nearby model geometry.
+- Fine section callouts use the saved glass tint over their opaque background.
+- Fine sections retain visible lighting fixture outlines and thin suspension geometry.
+- Fine section ambient shadows use the saved ambient and direct light levels. Occluded sample points
+  contribute to the tonal gradient across the exposed parts of the same face.
+- Unshaded sheet plans keep native wall ends and jambs when a closed model section preserves the saved hosted openings.
+- Unshaded sheet plans retain wall mitres from closed model cuts at the saved cut height.
+- Floor plan wall fills use a white base when the saved view uses unshaded hidden lines.
+- Axis-aligned floor plans on sheets draw saved circular elevation markers with one attached view and its sheet reference.
+- Supported level heads print names and elevations with their saved family label positions, sizes and backgrounds.
+- Elevation and section levels with model extents use their saved leader positions. The East elevation
+  on A105 aligns straight levels with the saved head column of the jogged levels.
+- Detail callout boundaries use round caps on their fitted dash segments.
+- Cropped hidden-line construction sections hide internal cut edges where walls of the same material
+  overlap in a closed profile.
+- Closed wall, floor, foundation and pad cuts in cropped hidden-line construction sections print a white
+  base behind their material hatches. Projected surfaces retain their view shading.
+- Construction sections with a saved crop print the terrain cut and its material hatch. The ground strip
+  is visible at the bottom of Typ. Wall Section on A104.
+- Fine sections clip door and window outlines at nearer railing faces. On A105 the visible jamb
+  segments in Stair Section and Main Stair Detail remain between the rails.
+- Title block revision tables with supported regular Arial styles use the saved header and body text sizes
+  for the heading and row heights, including tables with left-aligned headings. A hidden title section
+  preserves the visible column header and its styles.
+- Sections use the cut depths and jog positions of the saved front-cut trace. On A104 the deeper span
+  of Building Section reveals the terrace, floor and living room. Coincident projected outlines
+  underneath the cut strokes are clipped to their uncovered spans.
+- Cropped section details ink the original face edges while keeping the cropped polygons for fills and occlusion.
+- Sections draw saved right-only level heads and leaders with the model extent at the other end.
+- Elevations and sections draw visible window and door opening symbols from the saved direction filters,
+  including families whose opening marks apply at every detail level.
+- Elevations and sections ink coincident site mesh strokes once after clipping. On A104 this removes
+  repeated entourage strokes from West and Building Section and restores the outline of the figure
+  seen from behind using its saved mesh.
+
+- Elevations and sections respect saved hidden element lists. Fine section projections trim edges where they
+  pass behind the face of a stair tread or riser.
+
+- Elevations and sections omit viewport annotation geometry and meshes attached to discovered material,
+  constraint and reference plane records.
+  Fine sections preserve the distinct edges of cut stairs, runs and treads.
+
+- Fine sections show saved glazing patterns where recovered curtain panels cover the fallback faces of an
+  incomplete curtain assembly.
+
+- Fine sections keep coincident skylight frame edges at their model depths until hidden lines are resolved.
+  Transparent glazing leaves the visible edges of the frame behind it.
+
+- Fine sections clip placed site geometry at the section plane and omit unplaced site and planting symbols.
+  Regular fine sections with annotation cropping disabled use the saved full envelope for default grid heads.
+
+- Planting on elevations with cast shadows keeps its visible silhouette and shade in front of distant model
+  faces. Geometry closer to the viewer masks the covered portion of the planting.
+
+- Title-block text uses the family's font sizes and alignment. Labels wrap at their stored widths, and the scale
+  field shows a shared scale or the localized "As indicated" caption for mixed scales.
+
+- Site viewports draw saved terrain contours, roof footprints, cast shadows from model faces for supported view lighting, and
+  planting tags with their saved leaders. The north marker uses its family curves and saved placement.
+  Sloped terrain receives shadows and casts them beyond its edge onto the authored ground plane.
+  Primary and secondary terrain contours use their Object Styles pens. Supported roof patterns use the
+  saved face placement and leave skylight openings clear. Contour labels use their stored positions and directions.
+  Property boundaries fit the saved dash pattern to both ends. Supported segment tags show the bearing and
+  distance, including chord distances on arcs.
+
+- Fine sections print supported projected material patterns, including the stair views' timber cladding.
+  The Stair Section draws the saved callout for Main Stair Detail. Round railing tubes retain their
+  cylindrical silhouettes in fine sections. Cropped stair details use the saved annotation crop for default
+  grid and level ends. Straight top rails retain their native contours in fine sections, including when
+  the front and back faces project to the same outline.
+  Fine cropped stair sections use the saved cut patterns of their wall and floor layers.
+  Elevations and sections draw supported roof seam grids from the saved face placement and skylight openings.
+
+- Supported circular generic annotations print from the saved family fill, border and text. Sheet viewports
+  use the separate annotation crop, including on rotated site plans.
+
+- Opaque hidden-line sections with both shadow modes off use white model surfaces with their existing cut pens
+  and material patterns.
+
+- Supported viewport titles use their saved annotation-family geometry, font sizes, wrapping and display settings.
+  The extension line uses its stored placement and length.
+
+- Floor-plan door and window tags use their saved view anchors, annotation-family outlines, and instance or
+  type marks specified by the family labels.
+
+- Floor-plan room tags use their saved placement, supported leaders, and annotation family labels and frames. Area labels
+  use the project's display units.
+
+- Furniture and fixtures follow the saved floor plan range, including lowered levels. Opaque hidden-line
+  views mask room fills with the projected face boundaries, including holes. Hidden section marks stay hidden.
+
+- Cropped plans print supported linear dimension chains at their saved positions, with their witnesses, ticks
+  and project units. Horizontal text notes use their saved frames and leader geometry.
+
+- Cropped plan viewports print supported grid bubbles and leaders beyond the model crop from their saved datum
+  settings. Plan room fills and legend swatches use solid background colours saved in the view's room-name scheme.
+
+- Draw title-block PNGs from their saved placements and evaluate supported itemized schedule rows from stored
+  instance parameters. Render merged schedule text within its band.
+
+- Print rendered views at their saved paper size, project authored property boundaries onto the cropped site plan,
+  print rooms with curved boundaries, place room legends at their saved anchors, and include the building context
+  inside the stair section crop.
+
+- Cropped construction details draw stored straight callouts, batt insulation and computed break masks. Exact
+  wall and slab cuts can use the drafting cut patterns of their decoded layers.
+
+- Printing places cropped construction details by the stored viewport offset whenever the mapped crop
+  intersects the sheet. Details use their active annotation crop for default datum endpoints and print the
+  supported level and grid heads at their saved sizes. The four construction details on the Revit sample
+  sheet A104 now align with the reference export.
 
 - Sheets print their schedule tables: every per-sheet ScheduleInstance draws at its instance origin with the decoded columns, show flags and grid/outline pens of its DBViewSchedule, the stored title height and merged title bands, one header per stored body section and the stored body row count as grid (revision rows come from the model revisions explicitly present on the sheet, planting rows from the model planting). Decoding it fixed two root-walk gaps: the TableView color-to-category map and the ViewDisplayMgr inline structs. Measured against the Revit export of the sample: A001 recall 31.6% -> 92.6% at 100% precision, A101 recall 63.5% -> 71.0%, text 7.5% -> 17.8% on A001 and 27.8% -> 42.0% on A101. New tests: `ScheduleTableTests`.
 
@@ -272,7 +965,306 @@ The text of a sheet prints too: a text note's RTF string (class 0x0F83 block) is
 
 - Windows and doors ink through their host wall: a window sits inside its wall, whose face decodes with no opening, so the wall face up to half a metre in front of a window or door edge no longer hides it — before, the whole window vanished behind its own wall (the West elevation drew no windows at all in the sampled bay). A genuinely separate mass further in front still hides them. The sampled bay now draws the four window frames with their sashes where the reference draws them (its dashed diagonals are family symbolism with no decoded source — the types carry only degenerate points). Measured: raster line score recall 34.6% -> 35.7% (A104), 42.5% -> 42.8% (A103), 36.3% -> 36.8% (A105) with precision 56.3% -> 56.5%, 73.3% -> 73.0%, 73.5% -> 73.1%; `rvt_prt compare` recall up on A103-A105 (92.0%, 78.5%, 88.4%) with lower vector-only precision on the raster-backed pages. New test: `OccludeEdges_KeepsWindowsSetIntoTheirWall`. Full print suites 138/138 green on net8.0+net10.0.
 
-  Documented dead end: filling each subdivided layer span with its decoded cut pattern (Sand, Diagonal up 1.5 mm and the like resolve for the thin skins, while the structural core has none) added ~190 in of vector ink with zero recall gain on A104 (measured `rvt_prt` 79.1% / 64.1% -> 79.1% / 60.2% with the hatch, raster flat at 35.7% / 56.5%). The decoded patterns do not match what the reference draws inside these strips, so only the layer boundaries ink. No code ships for this; the ground hatch has no source either (the file holds no terrain mesh, the pad type has no material, no pattern is referenced by any ground element).
+- Plan fittings keep their inner loop: the bathtub's basin is an inner loop of its top face, and the face-union silhouette inks only the outer rim. The plan now draws each top face's inner loops after the silhouette (the reference shows the basin rim and the drain). Measured: raster line score A102 recall 93.86% -> 94.00%, precision unchanged 96.91%; other sheets unchanged. Test updated: `SampleFile_Level1FurnitureIsASilhouette` (over 90% of the lines are 5 mm grid edges, the rest are inner loops). Print test classes 593/593 green on net8.0+net10.0.
+
+  Documented dead end: filling each subdivided layer span with its decoded cut pattern (Sand, Diagonal up 1.5 mm and the like resolve for the thin skins, while the structural core has none) added ~190 in of vector ink with zero recall gain on A104 (measured `rvt_prt` 79.1% / 64.1% -> 79.1% / 60.2% with the hatch, raster flat at 35.7% / 56.5%). The decoded patterns do not match what the reference draws inside these strips, so only the layer boundaries ink.
+
+- Occlusion on elevations and sections uses the stored host wall ID for windows and doors. A deeply inset window or door stays visible through its own wall. A skylight can show through the decoded opening of its host roof face, while other faces of the roof can still hide it. Separate foreground elements use the standard depth tolerance, and faces within the insert keep their existing clearance for inset frame detail.
+
+- Coarse elevations and sections at 1:100 or smaller keep the shared jamb of adjacent windows on the same host. Faces that project across the jamb retain the usual occlusion rule.
+
+- Overview sections at 1:100 and coarser print the grade from the intersection with the decoded topography. Projected building faces and solid building-pad footprints clip out concealed spans before PDF export.
+
+- Overview elevations print the decoded grade at the stored view plane where it crosses a solid building pad. The pad footprint and model faces in front of the plane clip the grade line.
+
+- Overview elevations hatch the ground below the visible grade and building pad from the project's site cut material and poche base. Drafting grids use the view origin and the hatch is clipped to the viewport.
+
+- Overview sections use the same site cut material below the cut terrain and pads. Projected model faces clip the hatch strokes before PDF export.
+
+- Ground hatch rows join overlapping and touching terrain spans before placing the drafting dashes.
+
+- Elevations and sections print supported round datum heads at their saved positions. Levels use the view's stored endpoints and leaders. Grid heads use their family dimensions and authored vertical extents.
+
+- The model crop clips terrain and planting fills before the datum annotation strip.
+
+- IFC export with Revit parameters grouped (`--ifc-revit-parameter-groups`) no longer writes several properties of one
+  name in a property set. Entries of one name and value are merged into one property; if only one is left, it keeps the
+  plain name. If values differ, each remaining property gets ` [parameter id]` appended, then ` #2`, ` #3`, … if that
+  name is still taken.
+- IFC export preserves the base of a level-constrained wall whose location line already includes its base offset when its decoded body confirms the base and top. The current profile preserves separately closed sections of a straight wall across a full-height gap.
+- A family instance whose body was cut no longer gets a second copy of its solid from the type: the edges left over from
+  the surface before the cut are ignored on curved faces. In the current IFC profile, the `NetVolume` of a slab that is
+  not a stair part and has an open polygon shell now comes from the surface integrals of its solid nodes when every node
+  has them. A computed horizontal host area tells which side a planar face is on from the flags of the face in the file,
+  where they are read, because the outline of the face can be traced either way round.
+- Nest fixed MEP ports under their host with `IfcRelNests` in IFC4 and write directed port links from source to sink.
+- Avoid overflow when triangulating trimmed faces with 46,341 or more vertices after bridging.
+- A wall with no straight or arc location line, no faces or solids of its own and only a symbol placement that could not
+  be used no longer gets a solid computed from its bounding box: its `Geometry.Solids` stays empty and neither IFC
+  profile writes it, as its mesh already reports no geometry.
+- Read `Global` and `Formats` streams whose last page has exactly the length of a full page and holds no segment marker at the segment position.
+- Use the saved section plane in model millimetres to clip PDF geometry and place detail windows.
+- A closed solid with a trimmed ruled face now gets its volume and area from its surfaces in ordinary element reading,
+  so the current IFC profile no longer takes the `NetVolume` of a pile with such a solid from its tessellated faces.
+- Building an element no longer adds the node data of the symbols it places to the decoded geometry block it is built
+  from. An element that placed that definition, or a later build from the block, could hold the same data twice, and which
+  elements did could differ between two reads of one file. The IFC export uses this data for triangle-set bodies and for
+  some base quantities.
+
+## [0.6.3] - 2026-11-20
+
+### Fixed
+
+- Native NWC export preserves stair containers and their component IDs, circular model lines, and area
+  reinforcement outlines (#282, #283, #284).
+- Native NWC export includes authored grid lines and level outlines and keeps them hidden when the file
+  opens in Navisworks (#285).
+
+- Read the selected project-room record by its stored boundaries when current-copy resolution leaves it outside the
+  sequential scan. The current IFC profile also exports placed rooms with an explicitly empty number.
+- Recover text note and linear dimension types from their unique project records when the sequential scan misses them.
+- Keep room separation lines from inheriting a type from another line referenced by the current copy.
+
+### Changed
+
+- Both ready-to-run `RvtIO.Nwc` archives bundle NwcIO 0.17.0 for native visibility.
+
+## [0.6.2] - 2026-11-20
+
+### Added
+
+- The native RVT-to-NWC exporter keeps straight model and separation lines as NWC line segments. It meshes
+  reinforcement from decoded bar paths with the model's placements, including per-bar caches of free-form reinforcement.
+- Preserve 64-bit Revit element IDs in project reads, source-ID lookups and exports. JSON and Scene carry wide source
+  IDs as decimal text.
+- Read nested Extensible Storage entities in project elements and loaded family documents, including files with
+  32-bit element IDs. Full JSON includes the recovered entities.
+
+### Changed
+
+- The ready-to-run `RvtIO.Nwc` archives for .NET 8 and .NET 10 bundle NwcIO 0.16.0 for native line output.
+
+### Fixed
+
+- Report `element-id-range` with the offending ID if an RVT has wide element IDs and no project partition storage
+  to read the element records.
+
+## [0.6.1] - 2026-11-19
+
+### Changed
+
+- The ready-to-run `RvtIO.Nwc` archives bundle NwcIO 0.15.1, which reads the alternate Revit element ID flags
+  and shared fragment poses described in [NwcIO #261](https://github.com/IOExtend/NwcIO/issues/261).
+
+## [0.6.0] - 2026-11-19
+
+### Added
+
+- GitHub releases include ready-to-run `RvtIO.Nwc` archives for .NET 8 and .NET 10.
+  Use `--native` to export an NWC file that opens in Navisworks and NwcIO without Autodesk software on the export machine.
+- On Windows, the optional `--navisworks` mode can also generate a cache through an installed Navisworks Manage or Simulate.
+
+### Fixed
+
+- Reading an RVT whose element table contains an ID above `Int32.MaxValue` fails with `element-id-range`
+  and reports the offending ID before export.
+
+## [0.5.1] - 2026-11-19
+
+The optional [RvtIO.Nwc tool](docs/rvt-to-nwc.md) exports Revit project geometry and element properties to NWC
+using the NwcIO writer layout.
+
+### Added
+
+- `RvtIO.Scene` exports decoded straight Revit grid axes and their labels in scene coordinates.
+- `RvtIO.Scene` exports circular and multi-segment grid axes as connected paths with one datum label per axis.
+- `RvtDocument.GetBuildingStoreyCatalog()` exposes project building storeys and their assignments.
+  `RvtIO.Scene` writes those levels and the storey of each drawable element using the current IFC rules.
+
+### Fixed
+
+- The Revit 2027 reader computes Area and Volume for closed bodies with full ruled faces between
+  aligned circular arcs. It also recovers missing family volumes from visible closed bodies,
+  including straight extrusions with elliptical profile edges.
+- The Revit 2027 reader computes Area for straight extrusions with elliptical profile edges from
+  the distinct UV samples of both caps and the extruded length of each boundary.
+- Closed bodies with revolved elliptical and Hermite profiles contribute Area and Volume.
+- Supported closed bodies with rectangular Hermite faces now compute Area and Volume from the
+  refined facets.
+- The Revit 2027 reader measures trimmed ruled bodies from their original coedges before mesh
+  refinement. It also reads extrusion-roof Area from the tagged lower faces and measures planar
+  masses using the mean area of the upper and lower faces.
+
+## [0.5.0] - 2026-11-18
+
+### Changed
+
+- The native Revit reader, writer and scene adapter build independently of IFC, Compact JSON and PDF output.
+  The regular packages retain the public output APIs and CLI commands.
+
+- The printing docs say what is still not drawn (the plane of a section, the detail views without linework, the graphic
+  of the title block family, the schedules, the images other than the logo and the renderings, the crop region) and the
+  next steps; the public API docs list the image types, `PdfPage.DrawImage`, the 3D and rendering pages of
+  `ViewPrinter` and the section directions of `ElevationPrinter`.
+
+### Added
+
+- CLI and API: `rvtio sheets` lists sheet parameters and filters sheets by them, ported from rvt-prt's `list --params/--where` (Unreleased after 0.1.0). `SheetRecord.Parameters` carries the text and whole-number project/shared parameters of each sheet as display strings (numbers with units stay out until their units are read); Yes/No parameters (`Appears In Sheet List` and project/shared parameters of Yes/No kind, named in `SheetRecord.YesNoParameters`) read as `Yes`/`No`. `rvtio sheets --where NAME=VALUE` (also `!=` and `~` for contains, `*`/`?` wildcards, repeatable, case-insensitive) keeps only matching sheets; on a Yes/No parameter `true/false/1/0` mean `Yes`/`No`, every other field compares literally. A misspelt name or an empty match exits with code 1. `--params` lists each kept sheet's parameters on standard error, `--csv` writes them as CSV, `--json` keeps the default JSON. New API: `SheetFilter.TryParse/Matches`, `SheetCatalog.FromFiltered`, `SheetFilter.AvailableNames`. New tests: `SheetFilterTests`.
+
+- CLI: `rvtio print --where NAME=VALUE` (also `!=` and `~`, wildcards, repeatable) prints or lists only the sheets whose parameters match, as in `rvtio sheets --where`; it needs `--sheet`, `--all-sheets` or `--list-sheets`, and with `--sheet` a sheet prints when it is one of those numbered and matches the filters. New tests: `PrintCommandTests` filter cases.
+
+- CLI and API: `rvtio print <file.rvt> <out.pdf> [--level <id|name>] [--scale <n>] [--paper A4|A3|A2|A1|A0] [--list-levels]` and `RvtIO.Print.PlanPrinter` render the plan of one level to a PDF page from the decoded model: walls as their stored location line drawn two sides of the stored width apart (`WALL_ATTR_WIDTH_PARAM`; 100 mm when neither the wall nor its type stores one), columns as their bounding-box footprint, and grids clipped to the extent of the level. `--list-levels` prints the levels with a drawable wall or column and their stored elevation; without `--level` the level with the most of them is printed. The page is the smallest landscape A4 to A0 that holds the drawing at the scale (a larger drawing is scaled down to fit), with a frame at the margin and the drawing centred. A wall is cut at the openings of its hosted doors and windows: the cut loop of each insert, transformed to the model, leaves its stretch out, the wall is drawn in the pieces between the openings with a jamb at each cut, and a window gets a light line across the opening. The title (level name and scale) is written with an embedded TrueType font found on the machine (Arial, Segoe UI or Tahoma on Windows, DejaVu Sans on Linux, Arial or Helvetica Neue on macOS), which also makes Cyrillic text real, selectable PDF text; without such a font the page is drawn without a title. Sheets print too: `rvtio print --sheet <id|number> [--list-sheets]` renders a sheet page from the location curves of the elements the sheet owns (the page border, the title block frame and rules, tables), on the paper the linework spans (snapped to A4-A0 within 8 mm), with the sheet number and name written in a corner; `RvtIO.Print.SheetPrinter` is the API. A level line ends in the marker the reference export uses: a circle with an arrow head at the right of the drawing, the level name above and its height in millimetres below (Roof Line 6000, Level 2 3000, Ceiling 2700, Level 1 0, Level 1 Living Rm. -550, Foundation -800), each height printed once even though the project holds many level elements at the same height; the drawing reserves a label margin on the right.
+
+A level line of an elevation ends in a level marker: a white circle with the height in metres (+0.000, +3.000, +6.000), as a Revit elevation notes its levels.
+
+An elevation also prints the dashed level lines with their names (Roof Line, Level 2, Ceiling, Level 1, Level 1 Living Rm., Foundation on the sample) and the grids that stand across the view, each with a bubble and its number; the page writer gained a dash pattern for them.
+
+A whole model prints with one option: `--all-views` writes every printable view (plans and compass elevations) and `--all-sheets` every numbered sheet, one page each. The PDF writer compresses its streams on request (`PdfDocument.Compress`): the six-sheet set dropped from 69 MB to 9.4 MB and the six-view set from 89 MB to 12.5 MB, and a viewer reads the Flate streams unchanged.
+
+Only a building section is printed (1:100 or wider): a detail section (1:10 to 1:50) would be drawn from the same whole-model projection, which is not the detail. A face whose projection is under 0.002 m2 is dropped, which cut the six-sheet set from 24.8 MB to 2.6 MB and the nine-view set to 2.3 MB without losing a line of the drawing.
+
+A stair section (a view whose name holds "stair", 1:20 to 1:50) is printed from the stairs alone: only the stairs, their railings and supports are projected, so the sheet shows the stair instead of the whole building. Measured on the Revit sample project: A105 carries its Stair Section and Main Stair Detail beside the East elevation.
+
+A sheet titles only the views it prints: a viewport whose view is a wall section at 1:20 or a schedule stays empty and untitled instead of drawing the whole-model projection, so A104 shows its West elevation and Building Section cleanly.
+
+A detail section (1:10 to 1:50) whose plane is decoded is printed too: the cut inside a window of about 3.0 x 2.2 metres around the point of its plane, only when its viewport sits on the drawable part of the page. The plane is looked for in every chunk, and the block layout takes precedence over the older signature, so the wall and roof sections of A104 decode as well as the building sections. New tests: `ViewPlaneTests`.
+
+A viewport record (class 0x07C6) also stores the reciprocal of the view scale: the reader decodes it as `Element.ViewportScale` (15 viewports of the sample match their view's scale exactly), and a sheet uses it when the view's own scale parameter is missing. New test: `ViewportScaleTests`.
+
+The plane of a view is decoded from the view's own block (class 0x3F8): a point of the plane, the view scale, the vertical axis and the camera direction. An elevation is projected on the exact axes of the view, and a section is cut at its plane — the geometry between the viewer and the plane is removed, the polygons crossing it are clipped and the faces behind it are filled grey. On the Revit sample project the Longitudinal Section of A103 now shows the rooms, walls and the stair cut at the section line, and the Building Section of A104 cuts the house the same way. `BlockParser` decodes the plane, `Element.ViewOrigin`/`ViewDirection`/`ViewHorizontalDirection`/`ViewVerticalDirection` carry it and `ElevationPrinter.Collect` takes it as its `planeView`. New tests: `ViewPlaneTests`.
+
+A stair detail (1:20) is cropped to the stair enclosure (a window of 130 x 95 mm on the page around the point of its plane), so it reads as the detail of a stair rather than as a wide cut of the floor.
+
+A stair detail (1:20) takes the right part of the sheet, the way the reference places its Main Stair Detail; its position is derived from the reference layout, not from the file (the file stores an off-page offset).
+
+A stair detail (1:20) prints the stair in its enclosure (the whole cut, not the stairs alone) and takes the right part of the sheet, the way the reference's Main Stair Detail does; a stair section (1:50) keeps projecting the stairs alone.
+
+A sheet places a view the file puts off the page (a stair section stored at x = 0, a detail outside the sheet) in the free space of the sheet, draws a view larger than its place at a scale that fits, and keeps every drawing inside the page; a stair section prints whole like a building section, not as a windowed detail. The site beyond a quarter of the building's breadth is dropped from the faded background, so a far tree does not shrink the building. Measured on the Revit sample project: A105 shows its Stair Section (cut) above the East elevation.
+
+The entourage (cars, people, the wind turbines of the site) is part of the faded background, not of the building: it no longer stretches the frame of an elevation. An elevation or a building section keeps to the third of the page its place holds, so the two views of A104 no longer merge into one band, and a detail viewport the file puts against the border is skipped. Measured on the Revit sample project: A104 shows the West elevation above the Building Section, both in their faded site.
+
+An elevation prints the site as its faded background: the plants, topography and site surfaces are projected as light shapes without outlines behind the building (faces of at least 0.5 m2, so the ground mesh does not bury the drawing), the way the reference export fades them. On the sample, A103's South elevation and Longitudinal Section now stand in their trees and ground.
+
+A section fills its faces grey, so the cut mass reads as a section instead of the white of an elevation (the elevation keeps its white faces). Measured on the Revit sample project: the Longitudinal Section of A103 reads as a cut.
+
+A section view prints as well: a view named "Section" is projected along the short axis of the building, the way a longitudinal section looks (the cutting plane itself is not decoded yet, so this is a projection, not a true cut). Measured on the Revit sample project: A103 now carries both the South elevation and the Longitudinal Section.
+
+Elevations print as pages too: `rvtio print --view South` and `RvtIO.Print.ElevationPrinter.Render` put one elevation on a page fitted to it, and `RvtIO.Print.ViewPrinter` prints a plan and an elevation into one document, one page each; `--list-views` lists elevations with their direction. A detail view of a plan (a DBViewPlan at 1:2 to 1:24) is no longer listed as the plan of its level.
+
+Elevations print: `RvtIO.Print.ElevationPrinter` projects every planar face of the model on the vertical plane of a compass view (North, South, East, West, taken from the view name until the view plane is decoded), paints it white from far to near and outlines the faces that look at the viewer; plants, topography and site surfaces are left out. `SheetComposer` draws such a viewport on its sheet. Measured on the Revit sample project: the South elevation prints on A103, the two-storey facade with balcony rail, columns and roof; a section is not printed yet.
+
+A door carries its mark in a circle beside the opening and a window its type mark in a hexagon, each on a leader line from the opening, the way a plan tags them (103, 46 ... on the sample).
+
+A door and a window carry their mark: the Mark parameter (103, 104, 202 ...) is written in a small circle beside the opening, on the side it opens into.
+
+A room is tagged the way the reference plan tags it: the number and the area in m² in a rounded white box at the middle of the room (the legend carries the names), instead of a circle with the name beside it.
+
+A room is filled with the colour the reference plan uses for its kind (master bedroom blue violet, master bath magenta, bedroom cyan, linen teal, hall blue, entry hall yellow, living light green, kitchen tan, laundry brown, mech green, bath green), so the plans read like the reference export's.
+
+A room is tagged the way a plan tags it: the room number in a white circle at the centre of the footprint, the room name and its area in m2 beside it.
+
+The site plan shows the entourage (cars, people) as their footprints from above, the way the reference plan shows a car on the drive.
+
+A site plan prints the contours of the terrain: the topography mesh is sliced at every half metre (a metre on a high site) and the slices are drawn over the wash under the planting, every fifth one an index contour drawn heavier, the way the reference shows the fall of the ground. New test: SiteContourTests.
+
+The house stands dark on the site plan: the rooms of the level with most walls are filled grey under its walls, the way the reference export fills the building on A101.
+
+The planting schedule of a site plan is a ruled table (border and a rule under the header), the way the reference draws it. Measured on private models: АР.rvt prints 11 sheets and 8 views, КР_maxah.rvt 11 and 11, АР_1_maxah.rvt its views (no numbered sheets), all without a failure.
+
+The planting schedule of a site plan has the columns of the reference export: Type Mark (T1, T2, ... in the order of the plan tags), Common Name and Count.
+
+The planting of a site plan is tagged the way the planting schedule tags it: T1, T2, ... on leader lines from the plants (up to two tags per kind), a north arrow stands at the lower right of the site, and the schedule sits under the view title, clear of the plan.
+
+A site plan carries a planting schedule under the plan: one row per kind of plant with its count (Honey Locust, Hawthorn, Lombardy Poplar, Red Maple, Red Ash, Scarlet Oak on the sample).
+
+A site view prints as a site plan: the topography as a light green wash with its outer edge inked (the edges shared by two mesh triangles are dropped), the planting as a circle with four spokes at its position and size, and the building footprint as the walls of the level with most walls. Measured on the Revit sample project: A101 is no longer empty.
+
+The stairs and railings of a level are outlined with the furniture (their horizontal tread and handrail faces), so a plan shows the stair runs and the railing lines.
+
+A plan draws the furniture too: the horizontal faces of the furniture, casework, plumbing fixtures and specialty equipment of the level are projected to the plan and outlined in light grey, duplicate outlines (a top and an underside) kept once. Measured on the Revit sample project: A102 shows the sofa, chairs, tables and kitchen counters of Level 1 and the beds and bathroom fittings of Level 2.
+
+A plan carries its dimensions on all four sides of the building (above, below, right and left between the neighbouring grids), the way the reference plan dimensions them; before it was above and right only.
+
+A wall is poche: the stretch between its two sides is filled grey under the outline, the way a printed plan fills a cut wall, instead of two thin lines.
+
+A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the wall, on the side of the building the door opens into (the side of the level centre), and the arc joins it to the other jamb.
+
+A plan also prints its dimension chains: between neighbouring grid lines a horizontal chain above the building and a vertical chain to its right, each with a tick and the distance in millimetres (rotated for the vertical chain), and a room legend below the plan with a colour swatch and the name of every kind of room. The PDF page gained rotated text for the vertical chain.
+
+A room is filled with a light colour by its name — a bath blue, a bedroom cyan, a living room green, a kitchen tan, a laundry brown, a hall yellow, a mechanical room plant green, a master bath magenta — which is what the reference export shows; the PDF page gained full RGB fills for them. An elevation notes the height of every level next to its name (Level 2 3000, Roof Line 6000).
+
+Plans draw the rooms too: the floor face of a room's decoded boundary is filled light and labelled with the room name and its area in m², centred on the footprint. Measured on the Revit sample project: thirteen rooms carry a boundary, and A102 shows Mech, Bath, Hall, Laundry and Living on Level 1 and Master Bedroom, Bedroom, Master Bath and Entry Hall on Level 2.
+
+Plans draw a grid bubble (a white circle with the grid name, "1" to "7" and "A" to "G" on the Revit sample project) at both ends of every grid line. Text now sets the non-stroking colour: after a white-filled bubble or floor the fill stayed white and the text disappeared.
+
+Plans draw the frames of the doors and windows whose cut loop is decoded and the sketch loops of the floors of the level, light under the walls. Measured on the Revit sample project: 25 opening frames and 6 floor loops are drawn; the plan is still sparse because only 60 of the 121 walls have a decoded location line and the rooms have no boundary to fill.
+
+A placed view is titled as Revit titles it: the viewport detail number in a circle, the view name beside it, the scale below and a rule over the title (1 Level 1 1:100, 2 Level 2 1:100 on A102).
+
+`rvtio print --view <name or id>` now prints a 3D view (isometric massing page) and a rendering (its image page), `--all-views` includes them, and `--list-views` lists them as 3d and rendering. ViewPrinter.OtherViews is the API.
+
+A 3D view placed on a sheet (the Solar Analysis of A101, a rendering without an image) prints as an isometric projection of the model from above the south west corner, white faces with their outlines: the massing the view stands for.
+
+A rendering view prints its image: the JPEG Revit stores in the block of the image symbol type (class 0x0890) is found among the partition streams (scanning every byte, as the blocks of the images are not aligned to the walked blocks), embedded with DCTDecode and placed at the offset of the viewport, clear of the title block strip. Measured on the Revit sample project: the title sheet A001 now carries the five renderings (Approach, From Yard, Kitchen, Living Room, Section Perspective) beside the title block, as in the reference export.
+
+The logo of the title block family is printed: the reader finds the PNG among the file's partition streams and decodes it (RGB, RGBA or palette, 8 bits per channel) to a raster, and the PDF writer embeds it (Flate, RGB) in the logo area of the strip, aspect preserved. New API: `PdfRasterImage` and `PdfPage.DrawImage`. Measured on the Revit sample project: the Autodesk logo appears on every sheet.
+
+The project information is read from the project information element when the project information stream does not carry it: RvtDocument.ProjectInformation now reports Name, Number, Client, Address, Status, Issue Date and Organization ("Sample House", "001-00", "Autodesk" on the sample), and the title block strip prints the organization, the project name and its number above the sheet information, as the reference export does.
+
+The title block strip now follows the reference layout: a logo area, a two-column consultant table (Consultant / Address / Phone / Fax / e-mail, empty fields), the revision table (No. / Description / Date), a project area and the sheet information rows.
+
+The title block strip notes the scale of the sheet (1:100 for A102, the most common scale of its placed views) beside its name, number, issue date, drawn-by and checked-by rows.
+
+A composed sheet now carries a title block strip on the right of the page: a logo area, the project area, a revision table (No. / Description / Date) and the sheet information rows (name, number, issue date, drawn by, checked by), all read from the sheet's parameters. The graphic of the title block family is still not decoded, so the strip is a stand-in. On A102: Plans, A102, 07/24/12, SM, JLH.
+
+A composed sheet carries a plain stamp in its lower-right corner: the sheet name, the issue date, the drawn-by and checked-by fields and the sheet number, all decoded from the sheet's own parameters (A102: Plans, 07/24/12, SM, JLH). The graphic of the title block family itself is still not decoded, so this is a stand-in that keeps a printed page identifiable.
+
+Sheets compose: `rvtio print --sheet <number>` puts every placed view on a page the size the title block spans (the extent of its type, snapped to A4 to A0), draws each plan at the viewport's stored offset at the view scale, labels the view with its name and scale and writes the sheet's own text notes; `RvtIO.Print.SheetComposer` is the API. Measured on the Revit sample project: six sheets, A001 and A101 to A105, print as six A1 pages (841 x 594 mm), and sheet A102 places "Level 1" at (180, 453) mm and "Level 2" at (530, 453) mm at 1:100, where the reference PDF export has them. The PDF writer now converts every coordinate from millimetres to the PDF unit (1/72 inch): the page box and the content share that unit, so a viewer used to show a drawing at a third of its size in the lower-left corner; with the conversion the drawing fills the page. A level, view, grid, room or sheet no longer takes the name of the type its ELEM_TYPE_PARAM resolves to (a level could be renamed to a wall type, e.g. "8mm Head").
+
+A viewport's own block (class 0x07C6) is decoded too: it holds the view the viewport displays (m_dbViewId at payload+0x8F) and the offset of that view on the sheet (m_offset at payload+0x47, feet), exposed as `Element.ViewportViewId` and `Element.ViewportOffset`. Measured on the Revit sample project: sheet A102 has viewport 382629 for view "Level 1" at 1:100 with offset (180, 453) mm and viewport 958041 for view "Level 2" at 1:100 with offset (530, 453) mm on an A1 page, which matches the positions the reference PDF export shows.
+
+The text of a sheet prints too: a text note's RTF string (class 0x0F83 block) is decoded to plain text with the position the block stores (feet) and the font size the RTF declares, exposed as `Element.Text`, `Element.TextPosition` and `Element.TextFontSizePoints`, and written at that position with the embedded font, so a title block prints with its labels. Measured on a building-services sample: a 210 x 297 mm sheet printed on A4 with 72 curves, a 420 x 297 mm sheet on A3 with 180 curves and 49 text strings (the stamp labels "Изм.", "Кол.уч.", "Лист", "Согласовано" among them); the text alignment inside its box and the placed views are not on the page yet. Measured on an architectural sample: 73 walls of one level at 1:100 fit A2 landscape and 36 of the 38 openings hosted by its walls cut them; door leaves, floors and other categories, annotations, the view crop, the view range and the sheet layout are still absent (listed in docs/printing.md). The 12 new tests build the level, walls, door, column and grid synthetically and check the paper choice, the wall outline, the opening cut, the column rectangle, the grid clipping, the font metrics and the Type0 objects, and skip the font tests when the machine has no TrueType font. No existing output changes.
+- API: `RvtIO.Pdf.PdfDocument` writes PDF 1.4 without a third-party library: pages of A4 to A0 or any size in millimetres, vector lines, polylines and rectangles with millimetre line widths, and single-line text in the standard Helvetica font (printable ASCII only; an embedded font for Cyrillic comes with the sheet renderer). `PdfPage.DrawLine`, `DrawPolyline`, `DrawRectangle` and `DrawText` work in millimetres from the lower-left corner, y up, the frame a printed sheet uses. This is the output layer of the sheet printing work (#18); no reader data is rendered into a page yet. Measured: a page of the decoded title block linework of one sheet is written as an A2 landscape PDF; the 10 tests parse the document back from its bytes and check the operators, the page boxes and the cross-reference offsets. No existing output changes.
+
+- API and CLI: `RvtIO.Sheets.SheetCatalog` lists the sheets of a file and the viewports placed on them, and reports what the release does not decode. A sheet is an element that carries the `Sheet Number` or `Sheet Name` parameter (class 995 of the Revit 2022 schema); the `OST_Sheets` category is not used, because every block whose class word is 0x03E3 takes it and one architectural sample has 14,354 elements of that category against 100 sheets. A `SheetRecord` carries the number, name, issue date, the drawn/designed/checked/approved by-lines, the view scale, the viewports of the sheet and the elements the sheet owns; a `ViewportRecord` carries its sheet and detail number. Ownership comes from the stored `m_ownerDBViewId`, now exposed as `Element.OwnerViewId` (null when no view owns the element). `SheetCatalog.Issues` names the missing pieces instead of hiding them: page size (kept in the title block family), view placement (the viewport block stores only the view title label origin), the displayed view (reached through the viewer element, schema class 621, which is not decoded), 2D content and the crop region. `rvtio sheets <file.rvt> [output.json]` writes the same catalog as JSON (exit code 0 written, 1 usage or an unwritable output path, 2 an unreadable file). The catalog exposes no coordinate, size or unit, because no sheet coordinate is decoded yet. Measured on one architectural sample of Revit 2022: 100 sheets, 97 viewports placed on sheets, 97 sheets with owned elements (12 to 143 each); on a second sample 17 sheets and 17 viewports, every sheet without a number. In a Revit 2024 and a Revit 2025 save of the same project the catalog is empty: the reader reads those files by their own class schema, maps neither the sheet class nor any viewport reference, and the tool reports the empty result on standard error; covering those view classes is future work. The full JSON and the compact JSON of the sample are byte-for-byte identical to the build before this entry (the public property is not serialized), and the 16 new library tests (one of them on a private project fixture, skipped without it) and 3 new CLI tests pass.
+- Printing: the embedded title font prefers Arial's metric-compatible substitutes (Liberation Sans, Arimo) over DejaVu Sans on Linux, so a title wraps the same on every machine, and `RVTIO_FONTS` names extra folders of font files searched first (`:` on Linux/macOS, `;` on Windows), as in rvt-prt's `RVT_PRT_FONTS`. New tests: `PdfFontsTests`.
+
+- Tests: adds `IndependentInflaterCrossCheckTests` to cross-check every compressed `Formats/*`, `Global/*` and `Partitions/*` stream and gzip member (checked-in fixtures and synthetic multi-page `.rvt` containers in CI, plus public `.rvt` and `.rfa` samples when `RVTIO_TEST_FILES` is set) against `System.IO.Compression.DeflateStream`, asserting equal byte length, SHA-256 digest, CRC-32, gzip `ISIZE` trailer and format-9 segment `unc` and record counts while failing strictly on integrity mismatches independently of dictionary-chained or Deflate64 skip classification and reporting compared and skipped counts with reasons. (Closes #95)
+- Adds `--ifc-length-unit <mm|m|ft>` (`IfcExporter.LengthUnit` in the library) to override the length unit family declared in the IFC file (`Millimetre`, `Metre` or `Foot`), scale all coordinates, areas, volumes and base quantities consistently, and name `.SQUARE_METRE.` and `.CUBIC_METRE.` on the SI base units referenced by `Foot` area and volume conversion units across both profiles; omitting the setting keeps the project's stored length unit (or millimetres in the legacy profile) byte-for-byte unchanged, and unsupported unit names exit with code 1. Compact JSON keeps the project's formatted display units and full JSON keeps Revit's internal units. (Refs #51)
+- Export report and diagnostics: `streams[].unpackedBytes` (`StreamRecord.UnpackedBytes`) records the inflated byte size of every decoded stream alongside `rawBytes`, and `export.geometry` (`exact`, `approximated`, `boxOnly`, `none`) and `export.elements[]` (`GeometryQualityClass`, `ElementGeometryQuality`, `IfcExporter.ExportedElementQualities`) report the geometry quality class of each exported element in IFC, compact JSON and full JSON exports with totals that sum to `export.exported`. (Closes #96)
+- Adds `--ifc-timestamp <timestamp>` (an ISO-8601 timestamp or Unix epoch seconds; `IfcExporter.Timestamp` in the library) to write a fixed UTC timestamp into the STEP `FILE_NAME` header so repeated IFC exports of the same input are byte-for-byte identical, and adds CI-runnable corruption and fuzz tests over synthetic `.rvt` containers and inner streams with execution-time and memory-allocation bounds alongside full Windows, Linux and macOS CI test matrices. (Closes #39)
+
+- IFC export, current profile: a ceiling in pieces takes the area of the piece Revit's export names (rvt-rs RE-486, #1209): where a ceiling has no computed host area, `GrossCeilingArea` is the area of the piece holding its first top face (faces grouped by serialized `SourceFace`/`MeshMarker` within their geometry node), required to face a bottom piece of the same area within 0.1%, instead of the whole upper surface. With a sketch area or a single piece nothing changes. New tests: `CoveringFirstPieceTests`.
+- Printing: a plan stops a wall flat at the near face of the wall it joins (rvt-rs #1474, RE-488): a butt join (JoinType 0) to another wall of the level cuts back the overshoot past the partner's near face, orthogonal joins only, mutual end-to-end L corners, mitre joins, roof-joined walls and ambiguous ends keep the stored line. New tests: `PlanWallJoinCutbackTests` (5, synthetic T/L/mitre/roof-joined/start-end); on the 2022 and 2025 fixture projects every joined end is a mutual L corner, so no printed plan changes there.
+
+### Changed
+
+- Reading: a profile roof's own area is no longer computed from the faces of its geometry (`ProfileRoof` step history and G-element graph, read for the current IFC profile only). Since the current profile writes the stored host area as `ProjectedArea`, as Revit's exports do, nothing read it. Measured on six project files of Revit 2020, 2022 and 2024: the IFC of both profiles is identical.
+- Reading: in a file without its own class schema (Revit 2022) whose partition streams are read by their framing, the block reader, which collects the classes, geometry and other per-element facts of every element, reads the records of the project's own block as the framing lists them, in their current copy, instead of scanning the stream for anything that looks like a block. A record that runs into the next segment of its stream is read too; the blocks of the documents of loaded families, whose element ids repeat project ids, are no longer read as project elements. The geometry of a record that runs into the next segment or holds more than 1,000,000 bytes is not decoded, as the scan never reached it (the decoder takes up to minutes on such a record). Measured on 26 project files against the branch this starts from: the IFC and the compact JSON of 25 are identical; the export report of 22 differs in the elements it counts (ids that only a family document held are no longer counted) and in the category of ids that the Revit API does not return. In one architectural file 8 sketch lines change their length and 14 walls the name of their type: these elements keep two copies from different increments, which the increment table does not tell apart, and the reader now takes the other copy. Against Revit 2022, 5 of the 8 lengths are now right and 3 were right before (6465 of the 6482 sketch lines of the file are right, 6463 before), and the type name of the 14 walls is wrong both before and now. In the element list of `RvtDocument` of one test file (59,201 entries before), the 8,135 elements Revit returns keep their category, type, name, parameters and references; of the entries Revit does not return as elements, 49 without a category are gone and 50,738 change (fewer parameters on 50,564 of them, 3,737,513 parameters in all before and 3,161,540 now, and a name on 16,373). Not changed: which of two such copies is current. Refs #48.
+- Reading: a file with its own class schema (Revit 2020, 2021 and 2023 to 2027) whose partition streams are all read by their framing, read in the Revit 2022 layout (`RvtReaderOptions.R22Layout`, which the IFC export, the solid quantities of the compact JSON and `RvtSceneReader` use), has the records of the project's own block rewritten into that layout as the framing lists them, and the block reader reads those records instead of scanning the rewritten stream, as it does for a Revit 2022 file. Read without the Revit 2022 layout such a file is read as before. Measured on 30 such project files against the branch this starts from: the IFC of all 30 is identical, and so is the number of exported elements; the compact JSON of 29 is identical, and in one architectural file 48 detail components now write an empty Area and Volume, as the reference does for all 84 detail components of the file (36 before). The export report of 15 files differs: 2,848 ids that only a scan of the stream found are no longer counted, and the category of elements that Revit returns without one changes. On the three files Revit 2022 opens, Revit returns none of the 1,025 ids that are gone and all the elements it returns are still read; of the 13,493 elements whose category changes, 960 now have Revit's category, none lost it, and 12,533 have a category where Revit has none, before and now (before, most of them were walls: 14,364 walls in a file where Revit returns 540, now 878). Refs #48.
+- Reading: in the Revit 2022 view of a file with its own class schema whose partition streams are all read by their framing, the class root of every element is counted from the records of the project's own block, as for a Revit 2022 file, instead of by the stream walk, which counted the root of an element the element index had seeded once more, so that no such element counted its root once. The seed stays for a root the count leaves out, such as one whose rewrite into the Revit 2022 layout failed. Measured on the 30 files of the entry above against it: the compact JSON and the export report of all 30 are identical, and the IFC of 20 differs. Walls change their placement and body: in the Revit 2021, 2023 and 2024 saves of one architectural project 137 of 138, 167 of 169 and 154 of 169 changed walls are now written as in the Revit 2022 save of the project, and no wall that was written so before changes; in the Revit 2020 and 2025 saves of the test project all 48 walls are, 30 before. Against the reference IFC of 19 of the files, only the `BaseQuantities` `Length` of stair runs changes, which the runs now get as the Revit 2022 reader gives it: 30 runs in 9 files now have the reference's value, and 9 have one where the reference writes none (three runs of the same stairs in three saves, which the Revit 2022 save of the project writes so already). Refs #47.
+
+### Fixed
+
+- IFC2X3 export writes Site-category family instances as `IfcBuildingElementProxy` with their existing `GlobalId`. Exportable topography still supplies the project `IfcSite`. Refs #234.
+- Printing: `rvtio print` refuses an output path that is the input file by file identity (`ExportReport.SameFile`), so a hard link, symbolic link or junction to the model is no longer truncated when the PDF is written; the PDF is written to a temporary file beside the target and moved over it, so a failed write leaves the target as it was. A regression test creates a hard link and checks that the model keeps its bytes.
+- Printing: a view the layout reduces to fit its place no longer claims its nominal scale. The title of a reduced plan, elevation or section, the scale row of the title block and the plan page title name the scale the geometry is printed at (a 100 ft wall at 1:100 reduced onto A4 prints at about 1:117 and says so); a drawing the layout moves or reduces is also kept inside the page frame and clear of the title block strip, annotations included. The title block strip is drawn over the drawings, so no line runs under it.
+- Parsing: the RTF reader decodes the standard `ansicpg` code page word (`ansicp` stays an alias), keeps each code page run apart so the bytes of two pages are not decoded together, and handles `\uNNNN` escapes with their `\ucN` fallback count (including `\uc0` and the group scope of `\ucN`), so a Unicode character is not decoded again with the code page bytes.
+- Reading: the triangulation of the trim loops of a face with inner loops (in the face's UV parameters) no longer takes minutes on finely sampled loops. The bridges to the inner loops tested every polygon vertex against every edge, the ear clipping scanned the ring from its start again for every ear and tested every vertex against each ear, and the collinear cleanup and the restoring of the boundary samples were quadratic too, all in decimal arithmetic: in a 164 MB project file one face of 21 loops and 6,604 vertices spent 228 s on its bridges alone (1.37 billion orientation tests), the triangulations of its two slowest faces took 280 s and 363 s, and `RvtDocument.Open` did not return within 16 minutes. The bridge candidates are now tried nearest first, only the vertices whose ear test can change are tested again, a k-d tree of the points finds those that can lie in an ear or on an edge, and horizontal bands of the edges answer the winding and bridge tests, with the steep edges that cross a whole band counted by their side of the point; the triangles and their order are unchanged. A comb of 2,400 tall notches around a hole (9,608 vertices) now triangulates in 0.24 s, with the result the earlier code gave in 41 s. A triangulation stops once it has spent 256 · n · (1 + log₂ n) + 2²⁶ orientation tests and visited index entries for n loop vertices; the face is then left out and counted instead of being drawn as its untrimmed surface grid, which would fill its holes and pass its outer trim: `ElementMeshes` reports the element as `MeshCoverage.Partial` with the face in `UntriangulatedFaces` (the scene adapter as `partial-geometry`, the export report as `approximated`), and a `DiagnosticOutput` line gives the loop and vertex counts. The file now opens in 143 s, and none of its faces runs out of its budget (the largest triangulation spends 2.7 % of it). Against the earlier triangulation the result is identical on all 2,060 trim triangulations of that file (its largest, of 4,910 to 8,657 vertices, included), on the 1,549 of 14 other project files of 5 to 141 MB and on 7,000 synthetic loop sets.
+- Reading: an element that has no history in the document's element table (`Global/ElemTable`), or whose history names no episode of the episode list, has no `UniqueId` (null). Before, it had the UniqueId of an episode taken from the first UniqueId-shaped text found in the strings of any element, followed by its own id; that episode is not the one that created the element, so the UniqueId was usually wrong, and so were the `SourceId` and `IfcGuid` that `RvtSceneReader` derives from it (the scene adapter now counts these elements in its `no-source-id` warning). The UniqueId of every element whose history is read is unchanged. Measured against Navisworks exports of 9 private projects, on the 28,438 elements that the NWC export and the `.rvt` file share (two of the projects read with the trim-loop triangulation fix of #223 applied, as they do not open in reasonable time without it): 24,362 right and 4,076 wrong before, 20,863 right, none wrong and 7,575 without a UniqueId now. Every element left without one is an element the reader found outside the element table, and every UniqueId that remains matches the NWC export. In one project the episode the old rule picked changed between 0.4.0 and this branch, which turned 235 right UniqueIds wrong. The IFC and the compact JSON of the 10 test projects are identical.
+- Reading and IFC export with current-copy resolution on workshared models: allowed `R22Transcoder.Stream` to traverse all-pruned recordless sections instead of stopping early and guarded `WriteRecord` / `WriteBlock` failure counters against null reasons; skipped the legacy 32-bit partition chunk scan for unrewritten 64-bit models in `RvtFileReader.ParseBlocks`; and ordered standalone `OST_SWallRectOpening` elements after their resolved host walls in `IfcExporter` (`Current` profile) using `SerializedHostId` first so resolved host-wall void relations never produce orphan openings. Still open in #192: the 18 `IfcSpace` / `IfcSpaceType` identities emitted only with `--keep-all-copies` on an affected native Revit 2022 workshared model and the per-sample before/after value-difference counts under default current-copy resolution. (Refs #192)
+- Reading: the `SeparateFacesWithDistinctOpenings` option belongs to the read it was given to. It was a static field that every read overwrote when it started, so two reads of one file that ran at the same time with different options (a scene or compact read with the option set and a default read, or tests of different classes in one process) gave the elements of both the face count of the one that started last: in a Revit 2022 test file the elements 680524 and 680539 have 1,984 faces without the option and 1,985 with it, and a read could return either. The option now travels with the read's own state. Nothing changes for reads that run one at a time: the IFC of both profiles is identical to the build before on six project files of Revit 2020, 2022 and 2024. The test `RvtWriterSampleTests.SaveAs_OnSupportedSampleFiles` failed in the full suite because of it.
+- CLI report path validation: compares existing files by device and inode on Linux (`statx`) and macOS (`fstat` / `fstat$INODE64`) in `ExportReport.SameFile`, matching Windows volume-and-file-index checks so hard links to the input or output file are refused as `--report` targets across platforms. (Closes #65)
+- Reading: resolved project phase order and zero-id `ProjectPhase` elements in framed and 32-bit files by reading `AllProjectPhases` (class `187`) from the project's framed root records instead of scanning embedded family blocks, routing duplicate `AllProjectPhases` copies across multi-partition files via `DocumentIncrementTable`, retaining valid row `0` across native Revit 2022 `ElemTableReader.ParseRows`, `ElementBuilder.ApplyExportIds`, and `ElementBuilder.ApplyNativeParams` alongside raw-scanner zero-id guards, and allowing `ProjectPhase` id `0` in `ElemTableReader`, `TfStreamWalker`, `TfBlockDeserializer`, `StairComponentSource`, `ElementBuilder`, and `ParseFramedBlocks`. (Closes #56)
+- IFC export, current profile: three rules copied from the ODA SDK 27.7 example exporter now follow Revit's exports, as the legacy profile already did. Columns with a `Pset_QuantityTakeOff.Reference` get `Pset_ReinforcementBarPitchOfColumn`. A roof's area in `Pset_RoofCommon` is `ProjectedArea`, the stored `HOST_AREA_COMPUTED`, where the current profile wrote it as `TotalArea` (with the area recomputed from the roof's own profile for an extrusion roof), and roof containers get it too. Stairs and stair flights get `NumberOfRiser` and `NumberOfTreads`. On a Revit 2022 model with Revit's IFC2X3 export, the column pitch set (3 of 3) and the stair and flight counts (12 of 12 values) now equal Revit's, none before; on `rac_advanced_sample_project` 2020 against Revit 2021's public IFC2X3 export the column pitch set equals Revit's on 176 of 176 columns and `ProjectedArea` on 4 of 5 roofs (none before). Revit's `TotalArea`, the live sloped area, is still not written. The legacy profile is unchanged.
+- IFC export: `Pset_RailingCommon.Height` of a railing is its type's top rail height in the current profile as in the legacy one (in the project's length unit), where the current profile wrote 0 (an `IfcPositiveLengthMeasure` must be positive, and no Revit export writes 0). On a Revit 2022 model with Revit's IFC2X3 export it now equals Revit's 1100 on 10 of 10 railings. Files read by their own class schema (Revit 2020, 2021 and 2023 and later) now read the type's `m_topRailHeight` too, which only the Revit 2022 layout did (measured on samples of Revit 2020, 2024 and 2025; 2021 and 2023 files were not run): `rac_advanced_sample_project` 2020 equals Revit 2021's public IFC2X3 export on its 9 comparable railings (1219.2; none before).
+- IFC export: a parameter named for a property with its set, such as `Pset_BeamCommon.LoadBearing`, now gives the value ahead of one named for the property alone, as in Revit's exporter (revit-ifc reads `Pset_X.Prop`, then `Prop`, then on a type the same names with `[Type]`). This covers `LoadBearing` of beams, braces, columns and column and beam types, `IsExternal` of types, railings and stairs, a mullion type's `Span`, a ceiling's `Finish`, the stair counts and dimensions a named parameter blocks, and the named `PitchAngle` that keeps the legacy profile from writing 0. The `IsExternal` of the other occurrences reads the set of its own class too (`Pset_MemberCommon`, `Pset_PlateCommon`, `Pset_ColumnCommon`, `Pset_SlabCommon`, `Pset_BeamCommon`, `Pset_RampCommon`, `Pset_DoorCommon`, `Pset_WindowCommon`), in both profiles; the classification a hosted element or a window inherits from its host still reads the property name alone. On walls and curtain walls a set-qualified `IsExternal` keeps the type function from giving the value of their own property, as the property name does. Nothing moves on files without such parameters.
+- IFC export, current profile: a curtain wall mullion's `Pset_MemberCommon.Span` is written from the same exact sources as in the legacy profile (the instance's Span or length parameter, else the length of its validated body), where the current profile wrote none. On Autodesk's `rac_advanced_sample_project` (the Revit 2020 sample against Revit 2021's public IFC2X3 export of it) it equals Revit's value on 3,205 of the 3,276 mullions and differs on none; the other 71 have no exact source and stay without it. On a Revit 2022 model with Revit's IFC2X3 export it equals Revit's on all 144. In both profiles a mullion parameter named `Pset_MemberCommon.Span` now gives the value ahead of one named `Span` and of the length, as it does in Revit's exporter.
+- Reading: a wall's top attachment (`JoinToRoofGStep` with `m_baseOrTop` 1, which gives `Pset_WallCommon.ExtendToStructure` and the Top is Attached parameter) is read whatever the `m_version` of the wall's geometry steps, where it was read only for the step versions of the files the layouts were taken from. `ExtendToStructure` now equals Revit's value on all 146 walls of Autodesk's `rac_advanced_sample_project` (the Revit 2020 sample against Revit 2021's public IFC2X3 export of it; 40 before), and a wall reads the same in every save of its project on the samples of Revit 2020 to 2025. The rule follows rvt-rs RE-228 and RE-284. A wall parameter named `Pset_WallCommon.ExtendToStructure` now gives the value ahead of one named `ExtendToStructure`, as it does in Revit's exporter.
+- IFC export, current profile: `Pset_WallCommon.LoadBearing` takes the value of a wall parameter named `Pset_WallCommon.LoadBearing` or `LoadBearing` where there is one; otherwise it is true only when the wall's Structural box (`WALL_STRUCTURAL_SIGNIFICANT`) is set and its Structural Usage is Bearing, false otherwise, and left out when either value is not read exactly. It was true on every wall. It now equals Revit's value on all 146 walls of Autodesk's `rac_advanced_sample_project` (the Revit 2020 sample against Revit 2021's public IFC2X3 export of it; none before) and on 55 of 55 walls of two Revit 2022 models with Revit's IFC2X3 exports (18 before). The rule follows rvt-rs RE-429.
+- IFC export (`--ifc-revit-parameters`, `--ifc-revit-parameter-groups`, and named property sets) and `RvtIO.Scene`: parameters that carry no value in Revit are left out instead of being written as sentinel numbers or synthesized defaults (`Parameter.HasRevitValue`). Unset values are recognised per storage type: `Double` values that are non-finite or have `|v| >= 1e29`, unresolved `ElementId` values (`-1`, uninitialized `0` without a resolved id-0 target, and non-positive pointers on unhosted host-id parameters such as `HOST_ID_PARAM` and `CURTAIN_WALL_PANEL_HOST_ID`, while valid resolved id-0 references such as project phase `0` and valid negative `ElementId` option and category values are preserved), `Integer` unset sentinels (including IFC export flags at `-1`, built-in non-integer parameters mis-tagged with `-1`, and unstored `0` placeholders), `String` unstored placeholders and null named-parameter text slots, `StorageType.None`, and `Parameter.IsApproximate` estimates; stored `0`, `0.0`, `false` and `""` are kept, and assigning `Parameter.Value` in downstream passes clears the placeholder flag. Full JSON (`--json-full`) and `RvtDocument` keep `Parameter.HasValue` (`Value != null`) unchanged for API compatibility, while compact JSON keeps its schedule-matching value gate. On two Revit 2023 samples (816 and 957 exported products), default IFC property single-values stay unchanged (218 and 438), `--ifc-revit-parameters` drops from 27,133 to 19,223 and from 47,677 to 32,227 (empty strings 7,892 to 33 and 15,401 to 2; `-1` sentinels to 0), and `--ifc-revit-parameter-groups` drops from 21,289 to 14,239 and from 34,539 to 20,876. (Closes #191)
+- Geometry meshing: scales the pole Jacobian degeneracy threshold in `RevolvedMesher.NormalAt` by the profile tangent magnitude so 1-ULP trigonometric differences at sphere poles fall through to the pole limit normal on Linux and macOS as on Windows instead of leaving duplicate pole vertices unmerged. (Refs #39)
+- Reading: resolves category (`-2000112` / `OST_Phases`), `ELEM_CATEGORY_PARAM` / `ELEM_CATEGORY_PARAM_MT`, validated name, and `SerializedOwnElementClassId` for the `id == 0` `ProjectPhase` element in 64-bit-id files under both read modes, even when its element header reports `-1`. (Closes #57)
 
 ## [0.4.0] - 2026-11-13
 

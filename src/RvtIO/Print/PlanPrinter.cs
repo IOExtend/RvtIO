@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Pdf;
@@ -12,7 +13,7 @@ public sealed class PlanPrintOptions
     /// <summary>The paper size; null chooses the smallest of A4 to A0 that holds the drawing at the view scale.</summary>
     public PdfPageSize? PaperSize { get; set; }
 
-    /// <summary>The margin around the drawing, in millimetres.</summary>
+    /// <summary>The non-negative, finite margin around the drawing, in millimetres.</summary>
     public double MarginMillimetres { get; set; } = 10;
 
     /// <summary>The width in millimetres a wall is drawn with when neither the wall nor its type stores one.</summary>
@@ -26,7 +27,12 @@ public sealed class PlanPrintOptions
 /// <param name="LevelId">The element id of the level.</param>
 /// <param name="Name">The level name, when the reader decoded one.</param>
 /// <param name="ElevationFeet">The stored elevation in feet, null when the reader did not decode it.</param>
-public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet);
+public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet)
+{
+    /// <summary>Lossless decimal native 64-bit Revit element ID when the file renumbered it to fit <see cref="LevelId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceElementId { get; init; }
+}
 
 /// <summary>A view a plan can be printed for: a named plan view whose name or stored elevation matches a printable
 /// level. The scale is the view's own view scale.</summary>
@@ -34,7 +40,16 @@ public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet)
 /// <param name="Name">The view name.</param>
 /// <param name="LevelId">The level the plan of the view is drawn from.</param>
 /// <param name="Scale">The view scale denominator, 100 for 1:100.</param>
-public sealed record PlanView(int ViewId, string Name, int LevelId, int Scale);
+public sealed record PlanView(int ViewId, string Name, int LevelId, int Scale)
+{
+    /// <summary>Lossless decimal native 64-bit Revit element ID when the file renumbered it to fit <see cref="ViewId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceElementId { get; init; }
+
+    /// <summary>Lossless decimal native 64-bit Revit element ID of the plan's level when renumbered to fit <see cref="LevelId"/>; null when unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceLevelId { get; init; }
+}
 
 /// <summary>
 /// Prints plans to PDF pages from the data the reader decodes: walls as their location line with the stored thickness,
@@ -43,7 +58,7 @@ public sealed record PlanView(int ViewId, string Name, int LevelId, int Scale);
 /// geometry, not Revit's generated linework, so floors, stairs, annotations, room fills, dimensions, tags and the title
 /// block are not on the page yet (see the notes in docs/printing.md).
 /// </summary>
-public static class PlanPrinter
+public static partial class PlanPrinter
 {
     private const double FeetToMillimetres = 304.8;
 
@@ -62,10 +77,43 @@ public static class PlanPrinter
         List<List<(double X, double Y)>> Furniture,
         List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)> Tags,
         double MinX, double MinY, double MaxX, double MaxY,
-        List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids)>? RoomPatterns = null,
+        List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double TopZ)>? RoomPatterns = null,
         List<(double X1, double Y1, double X2, double Y2)>? StairLines = null,
         List<(double X1, double Y1, double X2, double Y2)>? RailLines = null,
-        List<(double X1, double Y1, double X2, double Y2)>? FurnitureLines = null);
+        List<(double X1, double Y1, double X2, double Y2)>? FurnitureLines = null,
+        IReadOnlyDictionary<string, uint>? RoomColors = null,
+        List<List<(double X, double Y)>>? FurnitureFillRings = null)
+    {
+        internal Dictionary<int, List<(double X, double Y)>>? RoomColorOutlines { get; init; }
+        internal List<(DoorPlanSymbol Symbol, double[] Transform)>? DoorSymbols { get; init; }
+        internal List<List<(double X, double Y)>>? DoorFrameCuts { get; init; }
+        internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
+        internal IReadOnlyDictionary<int, int>? FurnitureLineStyles { get; init; }
+        internal List<StairRailStroke>? StairRailStrokes { get; init; }
+        internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
+        internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
+        internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
+        internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
+        internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
+        internal List<PlanRebarPath>? RebarPaths { get; init; }
+        internal List<FoundationProjection>? Foundations { get; init; }
+        internal List<WireframeWall>? WireframeWalls { get; init; }
+        internal List<WallCut>? OtherLevelWallCuts { get; init; }
+        internal OtherLevelWallProjection? OtherLevelWalls { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? OtherLevelFloorJoints { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? PadEdges { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? RoomSeparators { get; init; }
+        internal List<LegacyStairStroke>? LegacyStairLines { get; init; }
+        internal List<LegacyStairLabel>? LegacyStairLabels { get; init; }
+        internal List<LegacyStairCover>? LegacyStairCovers { get; init; }
+        internal Dictionary<int, ColumnProfile>? ColumnProfiles { get; init; }
+        internal Dictionary<int, List<(double X, double Y)>>? ProjectedWallTops { get; init; }
+        internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
+        internal HashSet<int>? ResolvedCurtainWalls { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? WindowPlanEdges { get; init; }
+        internal List<FramingProfile>? FramingProfiles { get; init; }
+        internal List<FramingFloorCover>? FramingFloorCovers { get; init; }
+    }
 
     /// <summary>The same plan seen in a rotated view: every point is projected on the view's own axes, so a site
     /// plan whose crop basis is turned draws its building turned with it. Wall-relative data (gaps, door and
@@ -74,6 +122,12 @@ public static class PlanPrinter
     {
         (double X, double Y) Map(double x, double y) =>
             (x * right[0] + y * right[1], x * up[0] + y * up[1]);
+        ElevationPrinter.CollectedEdge MapEdge(ElevationPrinter.CollectedEdge edge)
+        {
+            var (x1, y1) = Map(edge.X1, edge.Y1);
+            var (x2, y2) = Map(edge.X2, edge.Y2);
+            return edge with { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2 };
+        }
         List<(double X, double Y)> MapPolygon(List<(double X, double Y)> polygon) =>
             polygon.Select(point => Map(point.X, point.Y)).ToList();
         var walls = content.Walls.Select(wall =>
@@ -107,7 +161,7 @@ public static class PlanPrinter
             return (point.X, point.Y, tag.Nx, tag.Ny, tag.Text, tag.IsWindow);
         }).ToList();
         var roomPatterns = content.RoomPatterns?
-            .Select(entry => (MapPolygon(entry.Polygon), entry.Grids)).ToList();
+            .Select(entry => (MapPolygon(entry.Polygon), entry.Grids, entry.TopZ)).ToList();
         var stairLines = content.StairLines?.Select(line =>
         {
             var a = Map(line.X1, line.Y1);
@@ -134,15 +188,148 @@ public static class PlanPrinter
         }
         foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
         foreach (var column in columns) Grow(column.Item1, column.Item2);
-        foreach (var polygon in floorLoops.Concat(openingLoops))
+        var framingProfiles = content.FramingProfiles?.Select(profile => profile with { Ring = MapPolygon(profile.Ring) }).ToList();
+        foreach (var profile in framingProfiles ?? [])
+            foreach (var point in profile.Ring) Grow(point.X, point.Y);
+        var projectedFloorOutlines = content.ProjectedFloorOutlines?.Select(MapPolygon).ToList();
+        var otherLevelFloorJoints = content.OtherLevelFloorJoints?.Select(MapEdge).ToList();
+        foreach (var edge in otherLevelFloorJoints ?? [])
+        {
+            Grow(edge.X1, edge.Y1);
+            Grow(edge.X2, edge.Y2);
+        }
+        var rebarPaths = content.RebarPaths?.Select(path => path with { Points = MapPolygon(path.Points) }).ToList();
+        var foundations = content.Foundations?.Select(foundation =>
+        {
+            (double X, double Y, double Radius)? circle = null;
+            double? hiddenSeam = null;
+            if (foundation.Circle is { } source)
+            {
+                var centre = Map(source.X, source.Y);
+                circle = (centre.X, centre.Y, source.Radius);
+                if (foundation.HiddenSeam is double seam)
+                {
+                    var direction = Map(Math.Cos(seam), Math.Sin(seam));
+                    hiddenSeam = Math.Atan2(direction.Y, direction.X);
+                }
+            }
+            return foundation with { Rings = foundation.Rings.Select(MapPolygon).ToList(), Circle = circle, HiddenSeam = hiddenSeam };
+        }).ToList();
+        var wireframeWalls = content.WireframeWalls?.Select(wall => wall with { Ring = MapPolygon(wall.Ring) }).ToList();
+        var legacyStairLines = content.LegacyStairLines?.Select(line =>
+        {
+            var a = Map(line.From.X, line.From.Y);
+            var b = Map(line.To.X, line.To.Y);
+            Grow(a.X, a.Y);
+            Grow(b.X, b.Y);
+            return line with { From = a, To = b,
+                RiserCover = line.RiserCover is { } cover ? MapStairCover(cover) : null };
+        }).ToList();
+        LegacyStairCover MapStairCover(LegacyStairCover cover) => cover with
+        {
+            LeftFoot = Map(cover.LeftFoot.X, cover.LeftFoot.Y), RightFoot = Map(cover.RightFoot.X, cover.RightFoot.Y),
+            LeftCut = Map(cover.LeftCut.X, cover.LeftCut.Y), RightCut = Map(cover.RightCut.X, cover.RightCut.Y),
+            Cut = cover.Cut with
+            {
+                From = Map(cover.Cut.From.X, cover.Cut.From.Y), To = Map(cover.Cut.To.X, cover.Cut.To.Y),
+            },
+        };
+        var otherLevelWallCuts = content.OtherLevelWallCuts?.Select(cut =>
+            cut with
+            {
+                Rings = cut.Rings.Select(MapPolygon).ToList(),
+                Exterior = cut.Exterior is { } side ? Map(side.X, side.Y) : null,
+            }).ToList();
+        foreach (var polygon in floorLoops.Concat(openingLoops).Concat(projectedFloorOutlines ?? [])
+            .Concat(rebarPaths?.Select(path => path.Points) ?? [])
+            .Concat(wireframeWalls?.Select(wall => wall.Ring) ?? [])
+            .Concat(otherLevelWallCuts?.SelectMany(cut => cut.Rings) ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
+        GrowFoundationBounds(foundations, Grow);
         foreach (var room in rooms)
             foreach (var point in room.polygon) Grow(point.X, point.Y);
         if (minX > maxX)
             return content with { MinX = content.MinX, MinY = content.MinY, MaxX = content.MaxX, MaxY = content.MaxY };
         return new PlanContent(walls, columns, grids, content.Gaps, content.WindowGaps, content.DoorGaps,
             floorLoops, openingLoops, rooms, furniture, tags, minX, minY, maxX, maxY,
-            roomPatterns, stairLines, railLines, furnitureLines);
+            roomPatterns, stairLines, railLines, furnitureLines, content.RoomColors,
+            content.FurnitureFillRings?.Select(MapPolygon).ToList())
+        {
+            RailFillRings = content.RailFillRings?.Select(MapPolygon).ToList(),
+            FramingProfiles = framingProfiles,
+            FramingFloorCovers = content.FramingFloorCovers?.Select(cover =>
+                cover with { Rings = cover.Rings.Select(MapPolygon).ToList() }).ToList(),
+            ProjectedFloorOutlines = projectedFloorOutlines,
+            RebarPaths = rebarPaths,
+            Foundations = foundations,
+            RoomColorOutlines = content.RoomColorOutlines?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
+            DoorSymbols = content.DoorSymbols?.Select(door =>
+            {
+                var transform = (double[])door.Transform.Clone();
+                for (int column = 0; column < 3; column++)
+                    (transform[column], transform[column + 3]) = Map(transform[column], transform[column + 3]);
+                (transform[9], transform[10]) = Map(transform[9], transform[10]);
+                return (door.Symbol, transform);
+            }).ToList(),
+            DoorFrameCuts = content.DoorFrameCuts?.Select(MapPolygon).ToList(),
+            WireframeWalls = wireframeWalls,
+            OtherLevelWallCuts = otherLevelWallCuts,
+            OtherLevelFloorJoints = otherLevelFloorJoints,
+            OtherLevelWalls = content.OtherLevelWalls is { } projection ? new(
+                projection.Tops.Select(top => new OtherLevelWallTop(MapPolygon(top.Ring),
+                    top.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList())).ToList(),
+                projection.WallEdges.Select(MapEdge).ToList(), projection.FloorJoints.Select(MapEdge).ToList()) : null,
+            PadEdges = content.PadEdges?.Select(MapEdge).ToList(),
+            RoomSeparators = content.RoomSeparators?.Select(MapEdge).ToList(),
+            LegacyStairLines = legacyStairLines,
+            LegacyStairLabels = content.LegacyStairLabels?.Select(label =>
+                label with { Anchor = Map(label.Anchor.X, label.Anchor.Y) }).ToList(),
+            LegacyStairCovers = content.LegacyStairCovers?.Select(MapStairCover).ToList(),
+            ProjectedWallTops = content.ProjectedWallTops?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
+            CurtainProfiles = content.CurtainProfiles?.Select(profile =>
+                (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
+            ResolvedCurtainWalls = content.ResolvedCurtainWalls,
+            WindowPlanEdges = content.WindowPlanEdges?.Select(MapEdge).ToList(),
+            ColumnProfiles = content.ColumnProfiles?.ToDictionary(entry => entry.Key, entry =>
+            {
+                var profile = entry.Value;
+                (double X, double Y, double Radius)? circle = null;
+                if (profile.Circle is { } source)
+                {
+                    var centre = Map(source.X, source.Y);
+                    circle = (centre.X, centre.Y, source.Radius);
+                }
+                return profile with { Ring = MapPolygon(profile.Ring), Circle = circle };
+            }),
+            DetailCircles = content.DetailCircles?.Select(circle =>
+            {
+                var center = Map(circle.X, circle.Y);
+                return (center.X, center.Y, circle.Radius);
+            }).ToList(),
+            FixtureCircles = content.FixtureCircles?.Select(circle =>
+            {
+                var center = Map(circle.X, circle.Y);
+                return (center.X, center.Y, circle.Radius);
+            }).ToList(),
+            GenericModelLines = content.GenericModelLines?.Select(line =>
+            {
+                var a = Map(line.X1, line.Y1);
+                var b = Map(line.X2, line.Y2);
+                return (a.X, a.Y, b.X, b.Y, line.Cut);
+            }).ToList(),
+            StairRailStrokes = content.StairRailStrokes?.Select(line => line with
+            {
+                Start = Map(line.Start.X, line.Start.Y),
+                End = Map(line.End.X, line.End.Y),
+            }).ToList(),
+            FurnitureLineStyles = content.FurnitureLineStyles,
+            FixtureLines = content.FixtureLines?.Select(line =>
+            {
+                var a = Map(line.X1, line.Y1);
+                var b = Map(line.X2, line.Y2);
+                return (a.X, a.Y, b.X, b.Y, line.StyleId);
+            }).ToList(),
+        };
     }
 
     /// <summary>The levels a plan can be printed for: those that own at least one wall or column with a location line,
@@ -166,7 +353,10 @@ public static class PlanPrinter
         {
             if (!byId.TryGetValue(levelId, out var level)) continue;
             double? elevation = level.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double value ? value : null;
-            levels.Add(new PlanLevel(levelId, level.Name, elevation));
+            levels.Add(new PlanLevel(levelId, level.Name, elevation)
+            {
+                SourceElementId = RvtIO.Sheets.SheetCatalog.SourceIdText(document.RawData, levelId, level),
+            });
         }
         levels.Sort((left, right) =>
         {
@@ -191,9 +381,15 @@ public static class PlanPrinter
             if (element.LookupParameter(BuiltInParameter.VIEW_NAME)?.Value is not string name || name.Length == 0)
                 continue;
             int? levelId = null;
+            string? sourceLevelId = null;
             foreach (var level in levels)
             {
-                if (string.Equals(level.Name, name, StringComparison.OrdinalIgnoreCase)) { levelId = level.LevelId; break; }
+                if (string.Equals(level.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    levelId = level.LevelId;
+                    sourceLevelId = level.SourceElementId;
+                    break;
+                }
             }
             // The elevation fallback is for a level plan named differently from its level ("Level 1 - Plan"); a site
             // view, a section or a 3D view shares the level elevation but is not the plan of that level.
@@ -205,6 +401,7 @@ public static class PlanPrinter
                     if (level.ElevationFeet is double levelElevation && Math.Abs(levelElevation - elevation) < 1e-6)
                     {
                         levelId = level.LevelId;
+                        sourceLevelId = level.SourceElementId;
                         break;
                     }
                 }
@@ -214,7 +411,11 @@ public static class PlanPrinter
             // A detail view of a plan is also a DBViewPlan and carries the plan's name; it is drawn at 1:2 to 1:24 and
             // is not the plan of the level.
             if (scale < 50) continue;
-            views.Add(new PlanView(element.Id, name, levelId.Value, scale));
+            views.Add(new PlanView(element.Id, name, levelId.Value, scale)
+            {
+                SourceElementId = RvtIO.Sheets.SheetCatalog.SourceIdText(document.RawData, element.Id, element),
+                SourceLevelId = sourceLevelId,
+            });
         }
         views.Sort((left, right) =>
         {
@@ -232,6 +433,7 @@ public static class PlanPrinter
     /// <param name="options">The paper and margin; null uses the defaults.</param>
     /// <exception cref="InvalidOperationException">The document has no level with a wall or column, or the level has
     /// nothing with a location line to draw.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scale is not positive, or the paper and margin cannot fit the plan.</exception>
     public static PdfDocument Render(RvtDocument document, int? levelId = null, int scale = 100,
         PlanPrintOptions? options = null)
     {
@@ -239,25 +441,89 @@ public static class PlanPrinter
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scale);
         options ??= new PlanPrintOptions();
 
-        if (levelId == null)
-        {
-            int? best = null;
-            int bestCount = 0;
-            var counts = new Dictionary<int, int>();
-            foreach (var element in document.Elements)
-            {
-                if (!IsWallOrColumn(element) || !HasDrawableGeometry(element)) continue;
-                if (LevelOf(element) is not int level) continue;
-                counts[level] = counts.TryGetValue(level, out int count) ? count + 1 : 1;
-                if (counts[level] > bestCount) { best = level; bestCount = counts[level]; }
-            }
-            if (best == null) throw new InvalidOperationException("The document has no level with a wall or column.");
-            levelId = best;
-        }
-
+        int resolvedLevelId = ResolveLevelId(document, levelId);
         var pdf = new PdfDocument { Font = PdfFonts.TryFind(out _), Compress = true };
-        AddPlanPage(pdf, document, levelId.Value, scale, document.GetElement(levelId.Value)?.Name, options);
+        AddPlanPage(pdf, document, resolvedLevelId, scale, document.GetElement(resolvedLevelId)?.Name, options);
         return pdf;
+    }
+
+    /// <summary>Prints the plan of a level to a UTF-8 SVG document sharing the geometry, layout, and scale rules of
+    /// <see cref="Render"/>.</summary>
+    /// <param name="document">The opened document.</param>
+    /// <param name="levelId">The level to print; null prints the level with the most walls and columns.</param>
+    /// <param name="scale">The view scale denominator: 100 prints 1:100, one model metre to ten millimetres of paper.</param>
+    /// <param name="options">The paper and margin; null uses the defaults.</param>
+    /// <exception cref="InvalidOperationException">The document has no level with a wall or column, or the level has
+    /// nothing with a location line to draw.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scale is not positive, or the paper and margin cannot fit the plan.</exception>
+    public static string RenderSvg(RvtDocument document, int? levelId = null, int scale = 100,
+        PlanPrintOptions? options = null)
+    {
+        using var stream = new MemoryStream();
+        WriteSvg(document, stream, levelId, scale, options);
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>Prints the plan of a level as UTF-8 SVG XML to <paramref name="output"/> (leaving the stream open).</summary>
+    /// <param name="document">The opened document.</param>
+    /// <param name="output">Writable destination stream.</param>
+    /// <param name="levelId">The level to print; null prints the level with the most walls and columns.</param>
+    /// <param name="scale">The view scale denominator: 100 prints 1:100, one model metre to ten millimetres of paper.</param>
+    /// <param name="options">The paper and margin; null uses the defaults.</param>
+    /// <exception cref="InvalidOperationException">The document has no level with a wall or column, or the level has
+    /// nothing with a location line to draw.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scale is not positive, or the paper and margin cannot fit the plan.</exception>
+    public static void WriteSvg(RvtDocument document, Stream output, int? levelId = null, int scale = 100,
+        PlanPrintOptions? options = null) =>
+        WriteSvg(document, output, levelId, scale, options, out _, out _);
+
+    internal static void WriteSvg(RvtDocument document, Stream output, int? levelId, int scale,
+        PlanPrintOptions? options, out PdfPageSize paper, out double effectiveScale)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scale);
+        options ??= new PlanPrintOptions();
+
+        int resolvedLevelId = ResolveLevelId(document, levelId);
+        string? title = document.GetElement(resolvedLevelId)?.Name;
+        var layout = ComputePageLayout(document, resolvedLevelId, scale, options);
+        paper = layout.Paper;
+        effectiveScale = layout.EffectiveScale;
+
+        using var svg = new SvgPlanCanvas(
+            output,
+            layout.Paper,
+            resolvedLevelId,
+            title,
+            scale,
+            layout.EffectiveScale,
+            options.MarginMillimetres,
+            layout.OffsetX,
+            layout.OffsetY,
+            layout.Content.MinX,
+            layout.Content.MinY,
+            layout.Content.MaxX,
+            layout.Content.MaxY);
+        DrawPlanSurface(svg, document, layout, title, options);
+    }
+
+    private static int ResolveLevelId(RvtDocument document, int? levelId)
+    {
+        if (levelId.HasValue) return levelId.Value;
+
+        int? best = null;
+        int bestCount = 0;
+        var counts = new Dictionary<int, int>();
+        var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, null);
+        foreach (var element in document.Elements)
+        {
+            if (!IsWallOrColumn(element) || !HasDrawableGeometry(element) || leftOut.Contains(element.Id)) continue;
+            if (LevelOf(element) is not int level) continue;
+            counts[level] = counts.TryGetValue(level, out int count) ? count + 1 : 1;
+            if (counts[level] > bestCount) { best = level; bestCount = counts[level]; }
+        }
+        return best ?? throw new InvalidOperationException("The document has no level with a wall or column.");
     }
 
     /// <summary>Prints one view to a one-page PDF document, at the view's own scale.</summary>
@@ -285,20 +551,116 @@ public static class PlanPrinter
         {
             if (!views.TryGetValue(viewId, out var view))
                 throw new InvalidOperationException($"View {viewId} is not a printable plan view (see PlanPrinter.Views).");
-            AddPlanPage(pdf, document, view.LevelId, view.Scale, view.Name, options);
+            AddPlanPage(pdf, document, view.LevelId, view.Scale, view.Name, options, view.ViewId);
         }
         if (pdf.Pages.Count == 0) throw new InvalidOperationException("No view was given to print.");
         return pdf;
     }
 
+    /// <summary>Shortens the ends of walls that stop at a joined wall, drawing them flat at the partner's near face
+    /// instead of through it (rvt-rs #1474 and RE-488): a butt join (JoinType 0, m_wallJoinType) whose end is not shared
+    /// with the partner's own end (a T stop, not an L corner both walls end at), on a wall with no top attachment and a
+    /// partner drawn on the same level with a straight location line. Only orthogonal joins move, only the overshoot past
+    /// the near face is taken back (never extended), and at most to a stub of the wall's own width. Mitre joins and
+    /// ambiguous ends (no single butt join, a partner off the level or without a line) keep the stored location line.</summary>
+    internal static List<(int Id, double X1, double Y1, double X2, double Y2, double Width)> CutBackJoinedEnds(
+        List<(int Id, double X1, double Y1, double X2, double Y2, double Width)> walls,
+        IReadOnlyDictionary<int, Element> elements)
+    {
+        if (walls.Count == 0) return walls;
+        var byId = new Dictionary<int, int>();
+        for (int i = 0; i < walls.Count; i++) byId[walls[i].Id] = i;
+        var result = walls.ToList();
+        for (int i = 0; i < result.Count; i++)
+        {
+            var wall = result[i];
+            if (!elements.TryGetValue(wall.Id, out var element)) continue;
+            if (element.SerializedWallJoinedToTop == true) continue;
+            if (element.SerializedWallEndJoins is not { Count: > 0 } joins) continue;
+            double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
+            double length = Math.Sqrt(dx * dx + dy * dy);
+            if (length < 1e-6) continue;
+            double ux = dx / length, uy = dy / length;
+            for (int end = 0; end < 2; end++)
+            {
+                var candidates = joins.Where(join => join.End == end && join.JoinType == 0).ToList();
+                if (candidates.Count != 1) continue;
+                var join = candidates[0];
+                if (!byId.TryGetValue(join.ElementId, out int partnerIndex) || partnerIndex == i) continue;
+                var partner = result[partnerIndex];
+                if (!elements.TryGetValue(partner.Id, out var partnerElement)) continue;
+                double pdx = partner.X2 - partner.X1, pdy = partner.Y2 - partner.Y1;
+                double partnerLength = Math.Sqrt(pdx * pdx + pdy * pdy);
+                if (partnerLength < 1e-6) continue;
+                double vx = pdx / partnerLength, vy = pdy / partnerLength;
+                // Orthogonal butt joins only: an angled join keeps the stored line.
+                if (Math.Abs(ux * vx + uy * vy) > 0.02) continue;
+                // An L corner both walls end at keeps the overlap: the partner names this wall back at one of its ends.
+                bool mutualEnd = partnerElement.SerializedWallEndJoins?.Any(partnerJoin =>
+                    partnerJoin.ElementId == wall.Id && partnerJoin.JoinedEnd is 0 or 1 && partnerJoin.JoinType == 0) == true;
+                if (mutualEnd && join.JoinedEnd is 0 or 1) continue;
+                // The near face of the partner on the side the wall comes from: travelling along
+                // the wall into the join first meets that face. For the end (tip in +u) the wall
+                // approaches along +u, so the retained interior lies behind (-denom side); for the
+                // start the wall leaves along +u, so the interior lies ahead (+denom side). A probe
+                // just inside the tip fails once the tip has crossed the partner axis, choosing the
+                // far face instead.
+                double nx = -vy, ny = vx;
+                double ex = end == 0 ? wall.X1 : wall.X2, ey = end == 0 ? wall.Y1 : wall.Y2;
+                double s = (ex - partner.X1) * nx + (ey - partner.Y1) * ny;
+                double denom = ux * nx + uy * ny;
+                if (Math.Abs(denom) < 0.98) continue;
+                double side = end == 0 ? Math.Sign(denom) : -Math.Sign(denom);
+                if (side == 0) continue;
+                double facing = side * partner.Width / 2;
+                // Displacement along +u that plants the tip on the face. The start moves forward
+                // (+t shortens), the end moves back (-t shortens); only an overshoot past the face
+                // is taken back, never an extension, and at least a millimetre.
+                double t = (facing - s) / denom;
+                // The tip must stand on the partner's span, and only an overshoot past the face
+                // is taken back, never an extension, and at least a millimetre.
+                double along = (ex - partner.X1) * vx + (ey - partner.Y1) * vy;
+                if (along < -partner.Width / 2 - 1 || along > partnerLength + partner.Width / 2 + 1) continue;
+                bool overshoot = end == 0 ? t >= 1 : t <= -1;
+                if (!overshoot) continue;
+                double newLength = end == 0 ? length - t : length + t;
+                if (newLength < Math.Max(wall.Width, 10)) continue;
+                double newX = ex + ux * t;
+                double newY = ey + uy * t;
+                result[i] = end == 0 ? (wall.Id, newX, newY, wall.X2, wall.Y2, wall.Width)
+                    : (wall.Id, wall.X1, wall.Y1, newX, newY, wall.Width);
+                wall = result[i];
+                dx = wall.X2 - wall.X1; dy = wall.Y2 - wall.Y1;
+                length = Math.Sqrt(dx * dx + dy * dy);
+                if (length < 1e-6) break;
+                ux = dx / length; uy = dy / length;
+            }
+        }
+        return result;
+    }
+
     /// <summary>Collects what the plan of a level draws: its walls (cut at the openings of their doors and windows),
     /// columns and grids, and the extents they span in model millimetres. Null when the level has nothing to draw.
     /// <paramref name="viewId"/> adds the view's own view range, so elements below the level that the range shows
-    /// (a roof deck's top rail) are collected too.</summary>
-    internal static PlanContent? CollectLevel(RvtDocument document, int levelId, int? viewId = null)
+    /// (a roof deck's top rail) are collected too. <paramref name="phaseViewId"/> takes only that view's phase and
+    /// design options.</summary>
+    internal static PlanContent? CollectLevel(RvtDocument document, int levelId, int? viewId = null,
+        int? phaseViewId = null)
     {
         var walls = new List<(int Id, double X1, double Y1, double X2, double Y2, double Width)>();
+        var wallElements = new Dictionary<int, Element>();
         var columns = new List<(double X, double Y, double Width, double Height)>();
+        Dictionary<int, ColumnProfile>? columnProfiles = null;
+        double? cutHeight = viewId is int cutView ? PlanCutHeight(document, cutView) : null;
+        var planRange = GetPlanRange(document, levelId, viewId);
+        // What the view's phase and design options leave out does not exist in it: it cuts no opening either.
+        var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, viewId ?? phaseViewId);
+        // What the view hides itself, by element or by category, is not in its plan either.
+        var hiddenElements = viewId is int openingView ? ViewPhaseVisibility.HiddenInView(document.RawData, openingView) : leftOut;
+        var hiddenCategories = viewId is int categoryView ? document.RawData.ViewHiddenCategories?.GetValueOrDefault(categoryView) : null;
+        bool IsHidden(Element element) => hiddenElements?.Contains(element.Id) == true
+            || element.CategoryId is int category && hiddenCategories?.Contains(category) == true
+            || element is { CategoryId: (int)BuiltInCategory.OST_Walls, SerializedFamilyId: > 0 };
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         void Grow(double x, double y)
         {
@@ -308,7 +670,7 @@ public static class PlanPrinter
 
         foreach (var element in document.Elements)
         {
-            if (LevelOf(element) != levelId) continue;
+            if (LevelOf(element) != levelId || IsHidden(element)) continue;
 
             if (element.CategoryId == (int)BuiltInCategory.OST_Walls)
             {
@@ -317,7 +679,7 @@ public static class PlanPrinter
                 double x2 = line.EndPoint[0] * FeetToMillimetres, y2 = line.EndPoint[1] * FeetToMillimetres;
                 double width = WidthOf(element) ?? 100;
                 walls.Add((element.Id, x1, y1, x2, y2, width));
-                Grow(x1, y1); Grow(x2, y2);
+                wallElements[element.Id] = element;
                 continue;
             }
 
@@ -327,12 +689,35 @@ public static class PlanPrinter
                 if (box is not { Length: 6 } || box[3] <= box[0] || box[4] <= box[1]) continue;
                 double x = box[0] * FeetToMillimetres, y = box[1] * FeetToMillimetres;
                 double width = (box[3] - box[0]) * FeetToMillimetres, height = (box[4] - box[1]) * FeetToMillimetres;
+                if (cutHeight is double cut && CutColumnProfile(document, element, cut) is { } profile)
+                    (columnProfiles ??= []).Add(columns.Count, profile);
                 columns.Add((x, y, width, height));
-                Grow(x, y); Grow(x + width, y + height);
             }
         }
 
-        if (walls.Count == 0 && columns.Count == 0) return null;
+        walls = CutBackJoinedEnds(walls, wallElements);
+        foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
+        foreach (var column in columns) { Grow(column.X, column.Y); Grow(column.X + column.Width, column.Y + column.Height); }
+        var otherLevelWallCuts = viewId is int wallCutView && cutHeight is double wallCutHeight
+            && document.RawData.UnshadedHiddenLineViews?.Contains(wallCutView) == true
+            ? CollectOtherLevelWallCuts(document, levelId, wallCutHeight, IsHidden) : null;
+        foreach (var cut in otherLevelWallCuts ?? [])
+            foreach (var point in cut.Rings.SelectMany(ring => ring)) Grow(point.X, point.Y);
+        List<LegacyStairLabel>? legacyStairLabels = null;
+        List<LegacyStairCover>? legacyStairCovers = null;
+        var legacyStairLines = viewId is int stairView && document.RawData.UnshadedHiddenLineViews?.Contains(stairView) == true
+            ? CollectLegacyStairs(document, levelId, cutHeight, IsHidden, out legacyStairLabels, out legacyStairCovers) : null;
+        foreach (var line in legacyStairLines ?? [])
+        {
+            Grow(line.From.X, line.From.Y);
+            Grow(line.To.X, line.To.Y);
+        }
+
+        // shortcut: a plan whose view hides every wall and column has no extent to frame, so its viewport stays empty
+        // although its floors, rooms and doors are visible; draw those with their own bounds if such a view turns up.
+        if (walls.Count == 0 && columns.Count == 0 && planRange == null
+            && otherLevelWallCuts is not { Count: > 0 } && legacyStairLines is not { Count: > 0 })
+            return null;
 
         // Openings: the cut loop of a hosted door or window, transformed to the model, gives the stretch of its wall to
         // leave out.
@@ -341,12 +726,56 @@ public static class PlanPrinter
         var gaps = new Dictionary<int, List<(double From, double To)>>();
         var windowGaps = new List<(int HostId, double From, double To)>();
         var doorGaps = new List<(int HostId, double From, double To)>();
+        List<ElevationPrinter.CollectedEdge>? windowPlanEdges = null;
+        List<(DoorPlanSymbol Symbol, double[] Transform)>? doorSymbols = null;
+        List<List<(double X, double Y)>>? doorFrameCuts = null;
         var tags = new List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)>();
         foreach (var insert in document.Elements)
         {
-            if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)) continue;
+            if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)
+                || leftOut.Contains(insert.Id)) continue;
+            // A hidden door or window leaves its opening in the wall: the opening is the wall's, and only what the
+            // insert itself draws (its leaf, glass, symbol and tag) is dropped.
+            bool hiddenInsert = IsHidden(insert);
+            bool isWindow = insert.CategoryId == (int)BuiltInCategory.OST_Windows;
+            bool savedWindow = false;
+            if (!hiddenInsert && isWindow && insert.SerializedHostId is int hostId
+                && wallById.ContainsKey(hostId) && cutHeight is double windowCut
+                && CollectWindowPlanEdges(document, insert, windowCut, planRange?.Bottom, hiddenCategories)
+                    is { } savedWindowEdges)
+            {
+                (windowPlanEdges ??= []).AddRange(savedWindowEdges);
+                savedWindow = true;
+            }
+            if (Environment.GetEnvironmentVariable("RVTIO_DEBUG_DOOR") == "2" && viewId == 312)
+                Console.WriteLine($"[ins] id={insert.Id} cat={insert.CategoryId} '{insert.Name}' mark=" +
+                    $"'{insert.LookupParameter(BuiltInParameter.DOOR_NUMBER)?.Value}' host={insert.SerializedHostId} " +
+                    $"inWalls={wallById.ContainsKey(insert.SerializedHostId ?? -1)} symbols={insert.OwnDoorPlanSymbols?.Symbols.Count ?? 0} " +
+                    $"cut={cutHeight:F2}");
+            bool savedDoor = false;
+            // A curtain-wall door hangs in a host the plan wall list does not carry (a curtain wall has no wall
+            // curve), so the saved symbol must not depend on the host: its own transform places it.
+            if (!hiddenInsert && cutHeight is double height
+                && insert.OwnDoorPlanSymbols is { } display
+                && SelectDoorPlanSymbol(display.Symbols, display.Transform, height, insert.BoundingBox) is { } symbol)
+            {
+                (doorSymbols ??= []).Add((symbol, display.Transform));
+                if (symbol.Curves.All(curve => curve.R == 0)
+                    && CollectDoorFrameCuts(document, insert, height, hiddenCategories) is { } frames)
+                    (doorFrameCuts ??= []).AddRange(frames);
+                savedDoor = true;
+                if (Environment.GetEnvironmentVariable("RVTIO_DEBUG_DOOR") == "1")
+                    Console.WriteLine($"[door] level={levelId} view={viewId} insert={insert.Id} " +
+                        $"'{insert.Name}' host={insert.SerializedHostId} bbox=({insert.BoundingBox?[0]:F1},{insert.BoundingBox?[1]:F1}) " +
+                        $"transform=({display.Transform[9]:F1},{display.Transform[10]:F1}) " +
+                        $"curves={symbol.Curves.Count} arcs={symbol.Curves.Count(c => c.R > 0)} cut={symbol.CutRange} h={cutHeight:F2}");
+            }
             if (insert.OwnSingleFamilyCutout is not { } cutout || cutout.Transform is not { Length: 12 } matrix) continue;
+            // shortcut: a door whose host wall the view hides keeps its saved leaf but gets no approximated swing or mark.
             if (!wallById.TryGetValue(cutout.HostId, out var wall)) continue;
+            // A single wall can host windows on several levels; only openings inside the view can break its outline.
+            if (planRange is { } openingRange
+                && cutout.Loop.Vertices.All(vertex => OpeningElevation(matrix, vertex) > openingRange.Top)) continue;
             double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
             double length = Math.Sqrt(dx * dx + dy * dy);
             if (length < 1e-6) continue;
@@ -371,11 +800,14 @@ public static class PlanPrinter
             if (to - from < 1) continue;
             if (!gaps.TryGetValue(wall.Id, out var list)) gaps[wall.Id] = list = new List<(double From, double To)>();
             list.Add((from, to));
-            if (insert.CategoryId == (int)BuiltInCategory.OST_Windows) windowGaps.Add((wall.Id, from, to));
-            else doorGaps.Add((wall.Id, from, to));
+            if (hiddenInsert) continue;
+            if (isWindow)
+            {
+                if (!savedWindow) windowGaps.Add((wall.Id, from, to));
+            }
+            else if (!savedDoor) doorGaps.Add((wall.Id, from, to));
             // The tag of a door is its mark, the tag of a window its type mark: both are placed beside the opening on
             // the side it opens into.
-            bool isWindow = insert.CategoryId == (int)BuiltInCategory.OST_Windows;
             string mark = isWindow
                 ? TypeMarkOf(document, insert) ?? insert.LookupParameter(BuiltInParameter.ALL_MODEL_MARK)?.Value as string ?? ""
                 : insert.LookupParameter(BuiltInParameter.ALL_MODEL_MARK)?.Value as string ?? "";
@@ -389,10 +821,25 @@ public static class PlanPrinter
         // The floors of the level are drawn as their sketch loops, light under the walls, and every door or window cut
         // loop as its frame polygon, so an opening reads as a break in the wall with a jamb on each side.
         var floorLoops = new List<List<(double X, double Y)>>();
+        List<List<(double X, double Y)>>? projectedFloorOutlines = null;
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Floors) continue;
-            if (LevelOf(element) != levelId || element.SketchLoops is not { Count: > 0 } loops) continue;
+            if (element.CategoryId != (int)BuiltInCategory.OST_Floors || IsHidden(element)) continue;
+            if (LevelOf(element) != levelId) continue;
+            if (element.SketchLoops is not { Count: > 0 } loops)
+            {
+                // A single horizontal top face supplies the boundary when the sketch was not decoded.
+                if (planRange is { } range && element.Geometry is { Faces.Count: > 0 } geometry
+                    && geometry.Faces.Where(face => face is { PlaneSurface: true, ExcludedFromTopPlan: false,
+                            Normal: [_, _, >= 0.99999999], OuterVertices.Count: >= 3 }
+                        && face.OuterVertices.All(point => point[2] >= range.Bottom && point[2] <= range.Cut))
+                        .Take(2).ToArray() is [var top])
+                {
+                    AddOutline(top.OuterVertices!);
+                    foreach (var hole in top.InnerVertices ?? []) AddOutline(hole);
+                }
+                continue;
+            }
             foreach (var loop in loops)
             {
                 var points = new List<(double X, double Y)>(loop.Count);
@@ -401,15 +848,23 @@ public static class PlanPrinter
                 if (points.Count >= 3) floorLoops.Add(points);
             }
         }
+
+        void AddOutline(List<double[]> loop)
+        {
+            if (loop.Count < 3) return;
+            var outline = loop.Select(InPlan).ToList();
+            foreach (var point in outline) Grow(point.X, point.Y);
+            (projectedFloorOutlines ??= []).Add(outline);
+        }
         // Rooms: the floor face of a room's boundary is its footprint; it is filled light and labelled with its name
         // and area (m²), as a plan prints its rooms.
         var rooms = new List<(List<(double X, double Y)> Polygon, string Name, string Number, double AreaSquareFeet)>();
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Rooms) continue;
+            if (element.CategoryId != (int)BuiltInCategory.OST_Rooms || IsHidden(element)) continue;
             if (element.LookupParameter(BuiltInParameter.ROOM_LEVEL_ID)?.Value is not int roomLevel
                 || roomLevel != levelId) continue;
-            if (element.SerializedSpaceBoundary is not { Faces.Count: > 0 } boundary) continue;
+            if (element.SerializedSpaceBoundaryCurrent is not { Faces.Count: > 0 } boundary) continue;
             List<(double X, double Y)>? polygon = null;
             double bestArea = 0;
             foreach (var face in boundary.Faces)
@@ -424,7 +879,8 @@ public static class PlanPrinter
                 polygon = candidate;
             }
             if (polygon == null) continue;
-            double areaFeet = element.LookupParameter(BuiltInParameter.ROOM_AREA)?.Value is double value ? value : 0;
+            double areaFeet = element.LookupParameter(BuiltInParameter.ROOM_AREA)?.Value is double value
+                ? value : bestArea / (FeetToMillimetres * FeetToMillimetres);
             string number = element.LookupParameter(BuiltInParameter.ROOM_NUMBER)?.Value as string ?? "";
             rooms.Add((polygon, element.Name ?? "", number, areaFeet));
         }
@@ -433,7 +889,7 @@ public static class PlanPrinter
         // material with a surface pattern: a carpet in a sunken living room prints its "Sand" hatch inside the room's
         // fill, as the reference plan does. The material and the pattern are the file's own; the association is the
         // geometric one (the floor whose top face contains the room centre, the highest such floor below the level).
-        var roomPatterns = new List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids)>();
+        var roomPatterns = new List<(List<(double X, double Y)> Polygon, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids, double TopZ)>();
         if (document.RawData.MaterialPatterns is { Count: > 0 } materialPatterns
             && document.RawData.FillPatterns is { Count: > 0 } fillPatterns)
         {
@@ -442,13 +898,14 @@ public static class PlanPrinter
             var floors = new List<(List<(double X, double Y)> Polygon, double TopZ, int MaterialId)>();
             foreach (var element in document.Elements)
             {
-                if (element.CategoryId != (int)BuiltInCategory.OST_Floors) continue;
+                if (element.CategoryId != (int)BuiltInCategory.OST_Floors || IsHidden(element)) continue;
                 if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
                 var type = element.TypeId > 0 ? document.GetElement(element.TypeId) : null;
                 var layers = type?.SerializedHostTypeLayers;
                 if (layers is not { Length: > 0 } || layers[0].RawMaterialId <= 0) continue;
                 if (!materialPatterns.TryGetValue(layers[0].RawMaterialId, out var material)
-                    || material.SurfacePatternId <= 0 || !fillPatterns.ContainsKey(material.SurfacePatternId)) continue;
+                    || !fillPatterns.TryGetValue(material.SurfacePatternId, out var surfacePattern)
+                    || surfacePattern.Grids.Count == 0) continue;
                 List<(double X, double Y)>? top = null;
                 double topZ = double.MinValue;
                 foreach (var face in geometry.Faces)
@@ -479,67 +936,338 @@ public static class PlanPrinter
                 if (best == null) continue;
                 var material = materialPatterns[best.Value.MaterialId];
                 if (!fillPatterns.TryGetValue(material.SurfacePatternId, out var pattern)) continue;
-                roomPatterns.Add((room.Polygon, pattern.Grids));
+                roomPatterns.Add((room.Polygon, pattern.Grids, best.Value.TopZ));
             }
         }
 
         var openingLoops = new List<List<(double X, double Y)>>();
         foreach (var insert in document.Elements)
         {
-            if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)) continue;
+            if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)
+                || IsHidden(insert)) continue;
             if (insert.OwnSingleFamilyCutout is not { } cutout || cutout.Transform is not { Length: 12 } matrix) continue;
             var points = new List<(double X, double Y)>(cutout.Loop.Vertices.Count);
+            double low = double.PositiveInfinity, high = double.NegativeInfinity;
             foreach (var vertex in cutout.Loop.Vertices)
             {
                 double wx = (matrix[0] * vertex[0] + matrix[1] * vertex[1] + matrix[2] * vertex[2] + matrix[9])
                     * FeetToMillimetres;
                 double wy = (matrix[3] * vertex[0] + matrix[4] * vertex[1] + matrix[5] * vertex[2] + matrix[10])
                     * FeetToMillimetres;
+                double z = OpeningElevation(matrix, vertex);
+                low = Math.Min(low, z);
+                high = Math.Max(high, z);
                 points.Add((wx, wy));
             }
+            if (planRange is { } range && (low > range.Top || high < range.Bottom)) continue;
             if (points.Count >= 3) openingLoops.Add(points);
         }
 
-        var grids = new List<(double X1, double Y1, double X2, double Y2, string Name)>();
-        double gridMargin = Math.Max((maxX - minX + maxY - minY) * 0.06, 1000);
-        foreach (var element in document.Elements)
-        {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Grids) continue;
-            if (element.Location is not { CurveType: "Line" } line) continue;
-            double gx1 = line.StartPoint[0] * FeetToMillimetres, gy1 = line.StartPoint[1] * FeetToMillimetres;
-            double gx2 = line.EndPoint[0] * FeetToMillimetres, gy2 = line.EndPoint[1] * FeetToMillimetres;
-            if (ClipToBox(ref gx1, ref gy1, ref gx2, ref gy2,
-                    minX - gridMargin, minY - gridMargin, maxX + gridMargin, maxY + gridMargin))
-                grids.Add((gx1, gy1, gx2, gy2, element.Name ?? ""));
-        }
+        static double OpeningElevation(double[] matrix, double[] vertex) =>
+            matrix[6] * vertex[0] + matrix[7] * vertex[1] + matrix[8] * vertex[2] + matrix[11];
 
         // The furniture, casework and plumbing of the level, as the silhouette of the model seen from above: the
         // outline of the union of every face's projection, which keeps the non-convex plan shape (a chair back, the
         // gap between legs) that a single horizontal face misses. Stairs and railings keep their horizontal faces.
         var furniture = new List<List<(double X, double Y)>>();
         var furnitureKeys = new HashSet<string>(StringComparer.Ordinal);
+        bool framingDrawn = false;
+        List<FramingProfile>? framingProfiles = null;
         var furnitureLines = new List<(double X1, double Y1, double X2, double Y2)>();
+        Dictionary<int, int>? furnitureLineStyles = null;
+        int FurnitureProjectionStyle(int id) => id > 0
+            && document.RawData.GraphicsStylePens?.GetValueOrDefault(id) is { GStyleType: 1, PenNumber: > 0 }
+                ? id : 0;
+        var furnitureFill = new List<List<(double X, double Y)>>();
+        List<(double X1, double Y1, double X2, double Y2, int StyleId)>? fixtureLines = null;
+        List<(double X, double Y, double Radius)>? fixtureCircles = null;
+        List<(double X1, double Y1, double X2, double Y2, bool Cut)>? genericModelLines = null;
+        List<(double X, double Y, double Radius)>? detailCircles = null;
+        bool opaqueFurniture = viewId is int fixtureView && document.RawData.OpaquePlanViews?.Contains(fixtureView) == true;
+        bool framingSurfacePatterns = viewId is int patternView
+            && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(patternView) == true;
+        var planViewElement = viewId is int detailView ? document.GetElement(detailView) : null;
+        bool architecturalHiddenLine = viewId is int projectionView
+            && document.RawData.UnshadedHiddenLineViews?.Contains(projectionView) == true
+            && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1;
+        var otherLevelWalls = architecturalHiddenLine && planRange is { } wallProjection
+            ? ProjectOtherLevelWalls(document, levelId, wallProjection.Bottom, wallProjection.Cut, IsHidden) : null;
+        var otherLevelFloorJoints = architecturalHiddenLine && planRange is { } floorProjection
+            ? CollectOtherLevelFloorJoints(document, levelId, floorProjection.Bottom, floorProjection.Cut, IsHidden) : null;
+        foreach (var edge in otherLevelFloorJoints ?? [])
+        {
+            Grow(edge.X1, edge.Y1);
+            Grow(edge.X2, edge.Y2);
+        }
+        var padEdges = architecturalHiddenLine && planRange is { } padRange
+            && hiddenCategories?.Contains((int)BuiltInCategory.OST_Topography) == true
+            ? CollectPlanPadEdges(document, padRange.Bottom, padRange.Cut, IsHidden) : null;
+        if (minX == double.MaxValue)
+            foreach (var edge in padEdges ?? [])
+            {
+                Grow(edge.X1, edge.Y1);
+                Grow(edge.X2, edge.Y2);
+            }
+        foreach (var edge in otherLevelWalls?.WallEdges ?? [])
+        {
+            Grow(edge.X1, edge.Y1);
+            Grow(edge.X2, edge.Y2);
+        }
+        int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
+        var furnitureMasks = opaqueFurniture && planDetail == 2 && planRange is { } furnitureRange
+            ? CollectFurnitureMaskCovers(document, levelId, furnitureRange, IsHidden) : [];
+        var caseworkCovers = opaqueFurniture && architecturalHiddenLine && planRange is { } caseworkRange
+            ? CollectCaseworkCovers(document, levelId, caseworkRange, IsHidden) : [];
+        bool electricalPlan = IsElectrical(planViewElement);
+        const int roomSeparatorCategory = (int)BuiltInCategory.OST_RoomSeparationLines;
+        List<ElevationPrinter.CollectedEdge>? roomSeparators = null;
+        var savedStairs = new HashSet<int>();
+        var savedTopRails = new HashSet<int>();
+        var stairRailStrokes = new List<StairRailStroke>();
+        var stairRailings = opaqueFurniture && planRange != null
+            && hiddenCategories?.Contains((int)BuiltInCategory.OST_StairsRailingAboveCut) != true
+            ? document.Elements.Where(rail => rail is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
+                    SerializedRailingStairHostId: > 0, SerializedBaseRailingSymbolId: > 0 } && !IsHidden(rail))
+                .ToLookup(rail => rail.SerializedRailingStairHostId.GetValueOrDefault())
+            : null;
+        var stairTopRails = opaqueFurniture && planRange != null
+            ? (from rail in document.Elements
+               where rail is { CategoryId: (int)BuiltInCategory.OST_RailingTopRail, RootClassName: "TopRail",
+                   SerializedOwningElementId: > 0, Geometry.Faces.Count: > 0 }
+                   && !IsHidden(rail)
+               let owner = rail.SerializedOwningElementId.GetValueOrDefault()
+               where !(document.GetElement(owner) is { } ownerRailing ? IsHidden(ownerRailing) : hiddenElements?.Contains(owner) == true)
+               let host = document.GetElement(owner)?.SerializedRailingStairHostId ?? 0
+               where host > 0
+               select (Host: host, Rail: rail)).ToLookup(item => item.Host, item => item.Rail)
+            : null;
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId is not ((int)BuiltInCategory.OST_Furniture or (int)BuiltInCategory.OST_Casework
-                or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_SpecialityEquipment
-                or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing))
-                continue;
-            if (LevelOf(element) != levelId || element.Geometry is not { Faces.Count: > 0 } geometry) continue;
-            if (element.CategoryId is (int)BuiltInCategory.OST_Furniture or (int)BuiltInCategory.OST_Casework
-                or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_SpecialityEquipment)
+            if (IsHidden(element)) continue;
+            if (viewId is int separatorView && architecturalHiddenLine
+                && element is { CategoryId: roomSeparatorCategory, IsDiscovered: false, RootClassName: "CurveElem",
+                    Location: { CurveType: "Line", StartPoint.Length: 3, EndPoint.Length: 3 } separator }
+                && (element.OwnerViewId is > 0 ? element.OwnerViewId == separatorView : LevelOf(element) == levelId)
+                && separator.StartPoint.All(double.IsFinite) && separator.EndPoint.All(double.IsFinite)
+                && Math.Abs(separator.StartPoint[2] - separator.EndPoint[2]) < 1e-8)
             {
-                var outline = SilhouetteLines(element, 5.0);
+                var (x1, y1) = InPlan(separator.StartPoint);
+                var (x2, y2) = InPlan(separator.EndPoint);
+                if ((x1, y1) != (x2, y2))
+                    (roomSeparators ??= []).Add(new(x1, y1, x2, y2, 0, 0, -1, -1, 0, 0, 0, 0, false, roomSeparatorCategory));
+            }
+            if (viewId is int circleView && element.OwnerViewId == circleView
+                && element.RootClassName == "CurveElem" && element.CategoryId == (int)BuiltInCategory.OST_Lines
+                && element.DetailCircle is { } circle)
+                (detailCircles ??= []).Add((circle.X * FeetToMillimetres, circle.Y * FeetToMillimetres,
+                    circle.Radius * FeetToMillimetres));
+            if (opaqueFurniture && element is { CategoryId: (int)BuiltInCategory.OST_GenericModel,
+                    RootClassName: "FamilyInstance", BoundingBox: { Length: 6 } bounds, Geometry: { } modelGeometry }
+                && planRange is { } modelRange && double.IsFinite(bounds[2]) && double.IsFinite(bounds[5])
+                && bounds[2] <= bounds[5] && bounds[2] <= modelRange.Top && bounds[5] >= modelRange.Cut)
+            {
+                if (bounds[2] < modelRange.Cut)
+                    CollectSectionedGenericModel(modelGeometry, modelRange.Bottom, modelRange.Cut,
+                        furnitureFill, ref genericModelLines);
+                else
+                    CollectOverheadGenericModel(modelGeometry, furnitureFill, Grow, ref genericModelLines);
+                continue;
+            }
+
+            if (electricalPlan && planDetail == 2
+                && element is { CategoryId: (int)BuiltInCategory.OST_LightingFixtures, RootClassName: "FamilyInstance",
+                    PlacedPlanFixtureGraphics: { MediumProjection: { } light } graphics }
+                && (planRange is { } lightingRange && graphics.PlacedHeightRange is { } heights
+                    ? heights.Bottom <= lightingRange.Top && heights.Top >= lightingRange.Bottom
+                    : element.LookupParameter(BuiltInParameter.FAMILY_LEVEL_PARAM)?.Value is int hostLevel && hostLevel == levelId))
+            {
+                foreach (var line in light.Lines)
+                    (fixtureLines ??= []).Add((line.Start[0] * FeetToMillimetres, line.Start[1] * FeetToMillimetres,
+                        line.End[0] * FeetToMillimetres, line.End[1] * FeetToMillimetres, line.StyleId));
+                foreach (var (centre, radius) in light.CircularRims ?? [])
+                    (fixtureCircles ??= []).Add((centre[0] * FeetToMillimetres, centre[1] * FeetToMillimetres, radius * FeetToMillimetres));
+            }
+
+            // Generic families entirely below the cut draw their projection in the visible portion of the plan.
+            bool projectedFamily = element.CategoryId is (int)BuiltInCategory.OST_Furniture or (int)BuiltInCategory.OST_Casework
+                or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_SpecialityEquipment
+                or (int)BuiltInCategory.OST_FurnitureSystems
+                // shortcut: a beam is taken only by the view range's heights; a level on the beam alone is not a
+                // verified rule, so a plan without a range draws none.
+                || element is { CategoryId: (int)BuiltInCategory.OST_StructuralFraming } && planRange != null
+                || element is { CategoryId: (int)BuiltInCategory.OST_GenericModel, RootClassName: "FamilyInstance",
+                    BoundingBox: { Length: 6 } box } && planRange is { } range
+                    && double.IsFinite(box[5]) && box[5] < range.Cut;
+            if (!projectedFamily && element.CategoryId is not ((int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing))
+                continue;
+            if (element.PlacedPlanFixtureGraphics is { } fixture && element.Geometry is not { Faces.Count: > 0 })
+            {
+                if (!FurnitureInView(element, levelId, planRange))
+                    continue;
+                foreach (var line in fixture.Lines)
+                    (fixtureLines ??= []).Add((line.Start[0] * FeetToMillimetres, line.Start[1] * FeetToMillimetres,
+                        line.End[0] * FeetToMillimetres, line.End[1] * FeetToMillimetres, line.StyleId));
+                if (opaqueFurniture)
+                    foreach (var mask in fixture.Masks)
+                    {
+                        var ring = mask.Select(point => (point[0] * FeetToMillimetres, point[1] * FeetToMillimetres)).ToList();
+                        if (SignedArea(ring) < 0) ring.Reverse();
+                        furnitureFill.Add(ring);
+                    }
+                continue;
+            }
+            if (element.CategoryId == (int)BuiltInCategory.OST_Stairs
+                && opaqueFurniture && viewId is int planView && planRange is { } stairRange
+                && OnLevel(element, levelId)
+                && CollectSavedStair(document, element, planView, levelId, stairRange, stairTopRails?[element.Id] ?? [],
+                    stairRailings?[element.Id] ?? [], savedTopRails, furnitureFill, stairRailStrokes, ref fixtureLines))
+            {
+                savedStairs.Add(element.Id);
+                continue;
+            }
+            if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
+            if (projectedFamily)
+            {
+                if (element.RootClassName == "FamilySymbol"
+                    || !FurnitureInView(element, levelId, planRange))
+                    continue;
+                bool plumbingFixture = element.CategoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
+                var projection = opaqueFurniture && planRange != null && planDetail == 2
+                    && geometry.Faces.Any(face => face.ExcludedFromTopPlan)
+                    ? element.PlacedPlanFixtureGraphics?.MediumProjection : null;
+                bool lineOnlyFixture = plumbingFixture && projection is { Masks.Count: 0, Lines.Count: > 0 };
+                bool replaceBody = projection is { Masks.Count: > 0 }
+                    && (plumbingFixture
+                        ? geometry.Faces.All(face => face.ExcludedFromTopPlan || face.GeometryNode < 0)
+                        : FixtureProjectionCoversBody(projection, geometry));
+                if (projection != null && (replaceBody || lineOnlyFixture))
+                {
+                    foreach (var line in projection.Lines)
+                        (fixtureLines ??= []).Add((line.Start[0] * FeetToMillimetres, line.Start[1] * FeetToMillimetres,
+                            line.End[0] * FeetToMillimetres, line.End[1] * FeetToMillimetres, line.StyleId));
+                    foreach (var mask in projection.Masks)
+                    {
+                        var ring = mask.Select(InPlan).ToList();
+                        if (SignedArea(ring) < 0) ring.Reverse();
+                        furnitureFill.Add(ring);
+                    }
+                    if (replaceBody) continue;
+                }
+                bool framingMember = element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming;
+                if (framingMember && opaqueFurniture && planDetail == 3 && planRange is { } framingRange
+                    && element.BoundingBox is { Length: 6 } framingBounds
+                    && framingBounds[2] >= framingRange.Bottom && framingBounds[5] <= framingRange.Cut
+                    && ProjectFramingTop(document, geometry, framingSurfacePatterns) is { } framing)
+                {
+                    (framingProfiles ??= []).Add(framing);
+                    foreach (var point in framing.Ring) Grow(point.X, point.Y);
+                    furnitureFill.Add(framing.Ring);
+                    framingDrawn = true;
+                    continue;
+                }
+                bool planFurniture = opaqueFurniture && element.CategoryId == (int)BuiltInCategory.OST_Furniture;
+                bool projectedEquipment = opaqueFurniture && architecturalHiddenLine
+                    && element.CategoryId == (int)BuiltInCategory.OST_SpecialityEquipment
+                    && planRange is { } equipmentRange && element.BoundingBox is { Length: 6 } equipmentBounds
+                    && equipmentBounds[2] >= equipmentRange.Bottom && equipmentBounds[5] <= equipmentRange.Top;
+                bool filterTopPlan = planFurniture || lineOnlyFixture || projectedEquipment;
+                var faces = filterTopPlan
+                    ? FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan
+                        && (!lineOnlyFixture || face.GeometryNode >= 0))) : null;
+                // A direction filter can replace the entire model with a symbol. Until that
+                // symbol is decoded, retain the model silhouette when no faces can project.
+                if (faces is not { Count: > 0 })
+                {
+                    if (lineOnlyFixture) continue;
+                    faces = FurnitureFaces(geometry.Faces);
+                }
+                bool containedFixture = opaqueFurniture && planRange is { } fixtureRange
+                    && element.BoundingBox is { Length: 6 } fixtureBounds
+                    && fixtureBounds[2] >= fixtureRange.Bottom && fixtureBounds[5] <= fixtureRange.Cut
+                    && (planFurniture || element.CategoryId is (int)BuiltInCategory.OST_PlumbingFixtures
+                            or (int)BuiltInCategory.OST_GenericModel
+                        || element.CategoryId == (int)BuiltInCategory.OST_Casework
+                            && geometry.Faces.All(face => !face.ExcludedFromTopPlan));
+                // A long diagonal member spans more than the 5 mm grid covers (about 10 m2): its cell grows with it.
+                double cell = framingMember
+                    ? Math.Max(5.0, Math.Sqrt((faces.Max(f => f.MaxX) - faces.Min(f => f.MinX))
+                        * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
+                    : 5.0;
+                bool genericModel = element.CategoryId == (int)BuiltInCategory.OST_GenericModel;
+                var candidateCovers = genericModel ? caseworkCovers : furnitureMasks;
+                List<FixtureFacet>? covers = null;
+                if ((planFurniture || genericModel) && containedFixture && candidateCovers.Count > 0
+                    && element.BoundingBox is { } body)
+                {
+                    covers = candidateCovers.Where(mask => mask.MaxZ > body[2] + (genericModel ? 1e-8 : 0)
+                        && mask.Right > body[0] * FeetToMillimetres && mask.Left < body[3] * FeetToMillimetres
+                        && mask.Top > body[1] * FeetToMillimetres && mask.Bottom < body[4] * FeetToMillimetres).ToList();
+                }
+                var profiles = containedFixture || projectedEquipment
+                    ? FixtureProfiles(geometry, respectTopPlanVisibility: filterTopPlan,
+                        ignoreInactiveNodes: lineOnlyFixture, includePlanarSteps: projectedEquipment,
+                        includeCircularSteps: genericModel, furnitureCovers: covers,
+                        projectionStyle: planFurniture ? FurnitureProjectionStyle : null) : null;
+                var outline = profiles?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
+                if (outline == null || genericModel && geometry.BrepSolids?.Count == 1 && covers is not { Count: > 0 })
+                {
+                    List<(double X1, double Y1, double X2, double Y2)>? silhouette = null;
+                    if (containedFixture && genericModel)
+                    {
+                        if (outline == null && architecturalHiddenLine)
+                            silhouette = TransparentRevolvedFixtureOutline(document, geometry);
+                        silhouette ??= RevolvedFixtureSilhouette(geometry, faces);
+                    }
+                    silhouette ??= SilhouetteLines(faces, cell);
+                    if (outline == null) outline = silhouette;
+                    else outline.AddRange(silhouette);
+                }
                 if (outline.Count == 0) continue;
                 double sMinX = outline.Min(s => Math.Min(s.X1, s.X2));
                 double sMaxX = outline.Max(s => Math.Max(s.X1, s.X2));
                 double sMinY = outline.Min(s => Math.Min(s.Y1, s.Y2));
                 double sMaxY = outline.Max(s => Math.Max(s.Y1, s.Y2));
-                string silhouetteKey = $"{sMinX:0}:{sMinY:0}:{sMaxX:0}:{sMaxY:0}";
+                // Mirrored members share a bounding box, so a beam's key also holds a sum over its outline.
+                string silhouetteKey = $"{sMinX:0}:{sMinY:0}:{sMaxX:0}:{sMaxY:0}"
+                    + (framingMember ? $":{outline.Sum(s => s.X1 * s.Y1 + s.X2 * s.Y2 * 2):0}" : "");
                 if (!furnitureKeys.Add(silhouetteKey)) continue;
+                if (planFurniture && profiles != null)
+                    for (int index = 0; index < profiles.Count; index++)
+                        if (profiles[index].ViewLineStyleId is > 0 and var styleId)
+                            (furnitureLineStyles ??= [])[furnitureLines.Count + index] = styleId;
                 furnitureLines.AddRange(outline);
+                // A framing plan is mostly beams: they set its page and the extent its grids are clipped to.
+                if (framingMember)
+                {
+                    Grow(sMinX, sMinY);
+                    Grow(sMaxX, sMaxY);
+                    framingDrawn = true;
+                }
+                // A fitting's top face often carries its basin as an inner loop (the bathtub rim): the silhouette
+                // keeps only the outer boundary, so the loops ink on their own.
+                foreach (var face in faces)
+                {
+                    foreach (var hole in face.Holes)
+                    {
+                        for (int i = 0; i < hole.Count; i++)
+                        {
+                            var a = hole[i];
+                            var b = hole[(i + 1) % hole.Count];
+                            furnitureLines.Add((a.X, a.Y, b.X, b.Y));
+                        }
+                    }
+                }
+                if (opaqueFurniture)
+                {
+                    foreach (var face in faces)
+                    {
+                        furnitureFill.Add(face.Outer);
+                        furnitureFill.AddRange(face.Holes);
+                    }
+                }
                 continue;
             }
+            if (LevelOf(element) != levelId) continue;
             foreach (var face in geometry.Faces)
             {
                 if (Math.Abs(face.Normal[2]) < 0.9) continue;
@@ -563,17 +1291,108 @@ public static class PlanPrinter
             }
         }
 
+        bool wireframe = viewId is int wireframeViewId && document.RawData.WireframePlans?.ContainsKey(wireframeViewId) == true;
+        var rebarPaths = wireframe
+            && planRange is { } rebarRange && planDetail is >= 1 and <= 3
+            ? CollectPlanRebar(document, rebarRange.Bottom, rebarRange.Cut, planDetail == 1, IsHidden) : null;
+        foreach (var path in rebarPaths ?? [])
+            foreach (var point in path.Points) Grow(point.X, point.Y);
+
+        bool coarseStructuralHiddenLine = planDetail == 1
+            && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 2
+            && viewId is int foundationView && document.RawData.UnshadedHiddenLineViews?.Contains(foundationView) == true;
+        // Both By Discipline and All show hidden lines in a structural view.
+        bool hiddenPiles = coarseStructuralHiddenLine && viewId is int pileView
+            && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(pileView) is 1 or 2
+            && hiddenCategories?.Contains((int)BuiltInCategory.OST_HiddenStructuralFoundationLines) != true;
+        var foundations = (wireframe || coarseStructuralHiddenLine) && planRange is { } foundationRange
+            ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden,
+                wireframe, hiddenPiles) : null;
+        GrowFoundationBounds(foundations, Grow);
+
+        var wireframeWalls = wireframe && planRange is { } wireframeRange
+            ? CollectWireframeWalls(document, levelId, wireframeRange.Bottom, wireframeRange.Cut, IsHidden) : null;
+        foreach (var wall in wireframeWalls ?? [])
+            foreach (var point in wall.Ring) Grow(point.X, point.Y);
+
+        if (minX == double.MaxValue && genericModelLines != null)
+            foreach (var line in genericModelLines)
+            {
+                Grow(line.X1, line.Y1);
+                Grow(line.X2, line.Y2);
+            }
+
+        if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
+            && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }
+            && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }
+            && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }
+            && otherLevelWalls?.WallEdges is not { Count: > 0 } && padEdges is not { Count: > 0 }
+            && otherLevelFloorJoints is not { Count: > 0 }) return null;
+
+        // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
+        // that grows it.
+        var grids = new List<(double X1, double Y1, double X2, double Y2, string Name)>();
+        double gridMargin = Math.Max((maxX - minX + maxY - minY) * 0.06, 1000);
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId != (int)BuiltInCategory.OST_Grids) continue;
+            if (element.Location is not { CurveType: "Line" } line) continue;
+            double gx1 = line.StartPoint[0] * FeetToMillimetres, gy1 = line.StartPoint[1] * FeetToMillimetres;
+            double gx2 = line.EndPoint[0] * FeetToMillimetres, gy2 = line.EndPoint[1] * FeetToMillimetres;
+            if (ClipToBox(ref gx1, ref gy1, ref gx2, ref gy2,
+                    minX - gridMargin, minY - gridMargin, maxX + gridMargin, maxY + gridMargin))
+                grids.Add((gx1, gy1, gx2, gy2, element.Name ?? ""));
+        }
+
         // Room for the dimension chains and the grid bubbles around the building: the crop of a printed plan holds
         // them, so the page (or the viewport frame) is a little larger than the walls.
         const double annotation = 1000;
         minX -= annotation; minY -= annotation; maxX += annotation; maxY += annotation;
         var stairLines = new List<(double X1, double Y1, double X2, double Y2)>();
-        CollectStairLines(document, levelId, stairLines);
+        CollectStairLines(document, levelId, savedStairs, IsHidden, stairLines);
         var railLines = new List<(double X1, double Y1, double X2, double Y2)>();
-        CollectRailingLines(document, levelId, viewId, railLines);
+        List<List<(double X, double Y)>>? railFillRings = opaqueFurniture && planRange.HasValue ? [] : null;
+        CollectRailingLines(document, levelId, viewId, savedTopRails, IsHidden, railLines, railFillRings);
 
+        var colors = viewId is int planId ? document.RawData.ViewRoomColors?.GetValueOrDefault(planId) : null;
+        HashSet<int>? resolvedCurtainWalls = null;
+        var curtainProfiles = viewId is int curtainView && cutHeight is double curtainCut
+            ? CollectCurtainProfiles(document, curtainView, curtainCut, planRange?.Bottom, walls,
+                out resolvedCurtainWalls) : null;
         return new PlanContent(walls, columns, grids, gaps, windowGaps, doorGaps, floorLoops, openingLoops, rooms,
-            furniture, tags, minX, minY, maxX, maxY, roomPatterns, stairLines, railLines, furnitureLines);
+            furniture, tags, minX, minY, maxX, maxY, roomPatterns, stairLines, railLines, furnitureLines, colors, furnitureFill)
+        {
+            ProjectedFloorOutlines = projectedFloorOutlines,
+            RebarPaths = rebarPaths,
+            Foundations = foundations,
+            WireframeWalls = wireframeWalls,
+            OtherLevelWallCuts = otherLevelWallCuts,
+            OtherLevelWalls = otherLevelWalls,
+            OtherLevelFloorJoints = otherLevelFloorJoints,
+            PadEdges = padEdges,
+            RoomSeparators = roomSeparators,
+            LegacyStairLines = legacyStairLines,
+            LegacyStairLabels = legacyStairLabels,
+            LegacyStairCovers = legacyStairCovers,
+            RoomColorOutlines = colors is { Count: > 0 } && cutHeight is double roomCut
+                ? ExtendRoomColorsAtDoors(document, rooms, colors, wallById, roomCut, leftOut)
+                : null,
+            DoorSymbols = doorSymbols, DoorFrameCuts = doorFrameCuts, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
+            FurnitureLineStyles = furnitureLineStyles,
+            StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
+            RailFillRings = railFillRings,
+            GenericModelLines = genericModelLines,
+            FramingProfiles = framingProfiles,
+            FramingFloorCovers = framingProfiles?.Any(profile => profile.Fill.HasValue) == true && planRange is { } coverRange
+                ? CollectFramingFloorCovers(document, IsHidden, coverRange.Bottom, coverRange.Cut) : null,
+            DetailCircles = detailCircles, FixtureCircles = fixtureCircles,
+            ProjectedWallTops = viewId is int wallView && planRange is { } wallRange
+                && document.RawData.UnshadedHiddenLineViews?.Contains(wallView) == true
+                ? CollectProjectedWallTops(document, walls.Select(wall => wall.Id), gaps, wallRange.Bottom, wallRange.Cut)
+                : null,
+            CurtainProfiles = curtainProfiles, ResolvedCurtainWalls = resolvedCurtainWalls,
+            WindowPlanEdges = windowPlanEdges,
+        };
     }
 
     /// <summary>True when the element belongs to the plan of the level. A stair runs from its base level to its top
@@ -587,13 +1406,14 @@ public static class PlanPrinter
 
     /// <summary>The plan linework of a stair: the outlines of its horizontal faces (tread and landing tops) seen from
     /// above, which is what a plan draws as the tread courses between the stair's sides.</summary>
-    private static void CollectStairLines(RvtDocument document, int levelId,
-        List<(double X1, double Y1, double X2, double Y2)> lines)
+    private static void CollectStairLines(RvtDocument document, int levelId, HashSet<int> savedStairs,
+        Func<Element, bool> isHidden, List<(double X1, double Y1, double X2, double Y2)> lines)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId != (int)BuiltInCategory.OST_Stairs || !OnLevel(element, levelId)) continue;
+            if (element.CategoryId != (int)BuiltInCategory.OST_Stairs || savedStairs.Contains(element.Id)
+                || isHidden(element) || !OnLevel(element, levelId)) continue;
             if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
             foreach (var face in geometry.Faces)
             {
@@ -620,9 +1440,11 @@ public static class PlanPrinter
     /// the deck edge. The view range's top and bottom clips decide which rails are visible (a roof deck's rails
     /// stand below the plan's level but above its bottom clip), so an element outside the band is skipped; a
     /// view without a decoded range keeps only the rails of the plan's own level.</summary>
-    private static void CollectRailingLines(RvtDocument document, int levelId, int? viewId,
-        List<(double X1, double Y1, double X2, double Y2)> lines)
+    private static void CollectRailingLines(RvtDocument document, int levelId, int? viewId, HashSet<int> savedTopRails,
+        Func<Element, bool> isHidden, List<(double X1, double Y1, double X2, double Y2)> lines,
+        List<List<(double X, double Y)>>? fillRings)
     {
+        var planes = GetPlanRange(document, levelId, viewId);
         double levelElevation = document.GetElement(levelId)?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value
             is double elevation ? elevation : 0;
         double[]? rangeOffsets = viewId is int view
@@ -635,11 +1457,17 @@ public static class PlanPrinter
         {
             bottom = levelElevation + rangeOffsets![2];
             top = levelElevation + rangeOffsets[1];
+            // Each plane is measured from its own level; the plan's level only when they are all one.
+            if (planes is { } viewRange) (bottom, top) = (viewRange.Bottom, viewRange.Top);
         }
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var element in document.Elements)
         {
-            if (element.CategoryId != (int)BuiltInCategory.OST_RailingTopRail) continue;
+            if (element.CategoryId != (int)BuiltInCategory.OST_RailingTopRail || savedTopRails.Contains(element.Id)
+                || isHidden(element)
+                || element.SerializedOwningElementId is int owner
+                    && (savedTopRails.Contains(owner) || document.GetElement(owner) is { } ownerRailing && isHidden(ownerRailing)))
+                continue;
             if (element.Geometry is not { Faces.Count: > 0 } geometry) continue;
             if (banded)
             {
@@ -660,6 +1488,17 @@ public static class PlanPrinter
             {
                 if (Math.Abs(face.Normal[2]) < 0.9) continue;
                 if (face.OuterVertices is not { Count: >= 3 } vertices) continue;
+                // The placed top face supplies the white mask between the projected rail edges.
+                if (fillRings != null && planes is { } maskRange && element.RootClassName == "TopRail"
+                    && face is { PlaneSurface: true, ExcludedFromTopPlan: false, GeometryNode: >= 0,
+                        Normal: [_, _, >= 0.99999999], InnerVertices: null or { Count: 0 } }
+                    && vertices.All(vertex => vertex[2] >= maskRange.Bottom && vertex[2] <= maskRange.Cut))
+                {
+                    var ring = vertices.Select(vertex =>
+                        (vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres)).ToList();
+                    if (SignedArea(ring) < 0) ring.Reverse();
+                    fillRings.Add(ring);
+                }
                 for (int i = 0; i < vertices.Count; i++)
                 {
                     var a = vertices[i];
@@ -690,27 +1529,74 @@ public static class PlanPrinter
     /// prims do not score), the edges as separately clipped strokes, so no line inks along the crop boundary
     /// the way the reference cuts linework at the viewport frame. Without a clip rectangle the outline draws
     /// filled and stroked at once, as before.</summary>
-    private static void DrawClippedOutline(PdfPage page, List<(double X, double Y)> polygon,
+    private static void DrawClippedOutline(IPlanCanvas canvas, List<(double X, double Y)> polygon,
         Func<double, double> toX, Func<double, double> toY,
-        double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect)
+        double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect,
+        bool closed = true, PdfColor? ink = null)
     {
-        if (clipRect is not { } clip)
+        if (clipRect == null && ink == null)
         {
-            page.DrawPolyline(polygon.Select(point => (toX(point.X), toY(point.Y))).ToList(),
-                widthMillimetres, true, fill);
+            canvas.DrawPolyline(polygon.Select(point => (toX(point.X), toY(point.Y))).ToList(),
+                widthMillimetres, closed, fill);
             return;
         }
-        var clipped = ElevationPrinter.ClipToWindow(polygon, clip.X0, clip.X1, clip.Y0, clip.Y1);
-        if (clipped.Count >= 3)
-            page.DrawPolyline(clipped.Select(point => (toX(point.X), toY(point.Y))).ToList(), 0, true, fill);
-        for (int i = 0; i < polygon.Count; i++)
+        if (closed)
         {
-            var a = polygon[i];
-            var b = polygon[(i + 1) % polygon.Count];
-            if (ElevationPrinter.ClipSegment(a.X, a.Y, b.X, b.Y, clip.X0, clip.Y0, clip.X1, clip.Y1,
-                out double cx0, out double cy0, out double cx1, out double cy1))
-                page.DrawLine(toX(cx0), toY(cy0), toX(cx1), toY(cy1), widthMillimetres);
+            var clipped = clipRect is { } clip
+                ? ElevationPrinter.ClipToWindow(polygon, clip.X0, clip.X1, clip.Y0, clip.Y1) : polygon;
+            if (clipped.Count >= 3)
+                canvas.DrawPolyline(clipped.Select(point => (toX(point.X), toY(point.Y))).ToList(), 0, true, fill);
         }
+        int segments = closed ? polygon.Count : polygon.Count - 1;
+        for (int i = 0; i < segments; i++)
+        {
+            var (x0, y0) = polygon[i];
+            var (x1, y1) = polygon[(i + 1) % polygon.Count];
+            if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+            if (ink is PdfColor color)
+                canvas.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), widthMillimetres, color);
+            else canvas.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), widthMillimetres);
+        }
+    }
+
+    internal sealed record PlanLayout(
+        PlanContent Content,
+        PdfPageSize Paper,
+        double EffectiveScale,
+        double OffsetX,
+        double OffsetY);
+
+    internal static PlanLayout ComputePageLayout(RvtDocument document, int levelId, int scale, PlanPrintOptions options,
+        int? phaseViewId = null, PlanContent? collected = null)
+    {
+        double margin = options.MarginMillimetres;
+        if (!double.IsFinite(margin) || margin < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The plan margin must be finite and non-negative.");
+
+        PlanContent content = collected ?? CollectLevel(document, levelId, phaseViewId: phaseViewId)
+            ?? throw new InvalidOperationException("The level has no wall or column with a location line to draw.");
+        double contentWidth = (content.MaxX - content.MinX) / scale;
+        double contentHeight = (content.MaxY - content.MinY) / scale;
+        PdfPageSize paper = options.PaperSize ?? SmallestPaper(contentWidth + 2 * margin, contentHeight + 2 * margin);
+        double usableWidth = paper.WidthMillimetres - 2 * margin;
+        double usableHeight = paper.HeightMillimetres - 2 * margin;
+        if (!double.IsFinite(usableWidth) || !double.IsFinite(usableHeight) || usableWidth <= 0 || usableHeight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "The paper must leave a positive, finite area inside the margins.");
+
+        double effectiveScale = scale;
+        if (contentWidth > usableWidth || contentHeight > usableHeight)
+        {
+            double factor = Math.Min(usableWidth / Math.Max(contentWidth, 1e-9),
+                                     usableHeight / Math.Max(contentHeight, 1e-9));
+            effectiveScale = scale / factor;
+        }
+        if (!double.IsFinite(effectiveScale))
+            throw new ArgumentOutOfRangeException(nameof(options), "The plan cannot fit on the paper at a finite scale.");
+
+        double offsetX = (paper.WidthMillimetres - (content.MaxX - content.MinX) / effectiveScale) / 2;
+        double offsetY = (paper.HeightMillimetres - (content.MaxY - content.MinY) / effectiveScale) / 2;
+        return new PlanLayout(content, paper, effectiveScale, offsetX, offsetY);
     }
 
     internal static void DrawContent(PdfPage page, PlanContent content, double scale, double originX,
@@ -718,8 +1604,25 @@ public static class PlanPrinter
         IReadOnlyList<SectionMark>? sectionMarks = null,
         RvtDocument? document = null,
         (double X0, double Y0, double X1, double Y1)? frame = null,
-        (double X0, double Y0, double X1, double Y1)? clipRect = null)
+        (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
+        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
+        int? planLevelId = null, int? opaqueSiteViewId = null) =>
+        DrawContent(new PdfPlanCanvas(page), content, scale, originX, originY, floorFill, sectionMarks, document, frame,
+            clipRect, drawGrids, drawFallbackDimensions, planViewId, drawFallbackRoomGraphics, planLevelId, opaqueSiteViewId);
+
+    /// <summary>Draws a plan on a canvas. Dashes, clipping to <paramref name="clipRect"/>, hatches, filled furniture and
+    /// the tags and symbols that need the PDF writer are drawn on a PDF canvas only; an SVG canvas gets the plain
+    /// geometry, labels and dimensions.</summary>
+    internal static void DrawContent(IPlanCanvas canvas, PlanContent content, double scale, double originX,
+        double originY, double floorFill = 0.9,
+        IReadOnlyList<SectionMark>? sectionMarks = null,
+        RvtDocument? document = null,
+        (double X0, double Y0, double X1, double Y1)? frame = null,
+        (double X0, double Y0, double X1, double Y1)? clipRect = null, bool drawGrids = true,
+        bool drawFallbackDimensions = true, int? planViewId = null, bool drawFallbackRoomGraphics = true,
+        int? planLevelId = null, int? opaqueSiteViewId = null)
     {
+        PdfPage? page = (canvas as PdfPlanCanvas)?.Page;
         double ToX(double x) => (x - content.MinX) / scale + originX;
         double ToY(double y) => (y - content.MinY) / scale + originY;
 
@@ -728,29 +1631,66 @@ public static class PlanPrinter
         // section trace with the Sections projection pen (pen 1 annotates 0.1 mm on the reference, where
         // the old hardcoded 0.22 mm inked every trace heavy).
         int scaleDenominator = (int)Math.Round(scale);
-        double wallLine = 0.2, gridLine = 0.18, furnitureLine = 0.12, columnLine = 0.2, sectionLine = 0.1;
+        double wallLine = 0.2, gridLine = 0.18, furnitureLine = 0.12, columnLine = 0.2;
         if (document != null)
         {
             if (PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls, true, scaleDenominator, out double w)) wallLine = w;
             if (PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Columns, true, scaleDenominator, out double c)) columnLine = c;
             if (PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Grids, false, scaleDenominator, out double g)) gridLine = g;
             if (PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Furniture, false, scaleDenominator, out double f)) furnitureLine = f;
-            if (PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Sections, false, scaleDenominator, out double s)) sectionLine = s;
         }
 
         foreach (var floor in content.FloorLoops)
-            page.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
+            canvas.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
 
-        foreach (var room in content.Rooms)
-            page.DrawPolyline(room.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
-                RoomFill(room.Name));
+        StairPatternCover[]? stairPatternCovers = null;
+        if (page != null && document != null && planViewId is int surfaceView && planLevelId is int surfaceLevel
+            && document.GetElement(surfaceView) is { ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } } savedView)
+        {
+            bool underlay = clipRect != null && document.RawData.ShadedPlansWithSurfacePatterns?.Contains(surfaceView) == true
+                && IsCoarseMechanical(savedView);
+            bool architectural = document.RawData.UnshadedHiddenLineViews?.Contains(surfaceView) == true
+                && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(surfaceView) == true
+                && savedView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1;
+            if (architectural)
+                stairPatternCovers = content.LegacyStairCovers?.Select(cover => new StairPatternCover(cover.FirstRise,
+                    cover.Ring(scale).Select(point => (ToX(point.X), ToY(point.Y))).ToArray())).ToArray();
+            if (underlay || architectural)
+                DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY, clipRect, underlay,
+                    stairPatternCovers);
+        }
+
+        if (content.ProjectedFloorOutlines is { } floorOutlines)
+        {
+            double width = document != null
+                && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Floors, false, scaleDenominator, out double pen)
+                ? pen : 0.1;
+            foreach (var outline in floorOutlines)
+                DrawClippedOutline(canvas, outline, ToX, ToY, width, (PdfColor?)null, clipRect);
+        }
+
+        for (int i = 0; i < content.Rooms.Count; i++)
+        {
+            var room = content.Rooms[i];
+            if (content.RoomColors?.ContainsKey(room.Name) ?? drawFallbackRoomGraphics)
+            {
+                var outline = content.RoomColorOutlines?.GetValueOrDefault(i) ?? room.Polygon;
+                canvas.DrawPolyline(outline.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
+                    RoomFill(room.Name, content.RoomColors));
+            }
+        }
 
         // A room's floor material may name a surface pattern (the sunken living room's carpet names "Sand"):
         // the reference prints that hatch inside the room's colour fill, and both the material and the pattern
         // are the file's own records.
-        foreach (var pattern in content.RoomPatterns ?? [])
-            FillHatch.Draw(page, pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToList(),
-                pattern.Grids, ToX(0), ToY(0), 0.1);
+        if (page != null && (drawFallbackRoomGraphics || content.RoomColors is { Count: > 0 }))
+            foreach (var pattern in content.RoomPatterns ?? [])
+            {
+                var outline = pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToArray();
+                bool clipped = ClipPatternAtStairs(page, outline, pattern.TopZ, stairPatternCovers, clipOpen: false);
+                FillHatch.Draw(page, outline, pattern.Grids, ToX(0), ToY(0), 0.1);
+                if (clipped) page.EndClip();
+            }
 
         // Plan grids dash with the file's center-segment pattern like elevation grids do (the reference
         // draws dashed centerlines, not solids; a solid fills the dash gaps with unscored extras while the
@@ -758,44 +1698,202 @@ public static class PlanPrinter
         double[]? gridDashes = document != null && LinePatterns.TryGetGridDashes(document, out var decodedGrid)
             ? decodedGrid
             : [36.0, 9.0, 9.0, 9.0];
-        foreach (var grid in content.Grids)
+        foreach (var grid in drawGrids ? content.Grids : [])
         {
             // Grids run past the crop to their bubbles (the reference draws them to the bubble row, like
             // rvt-prt growing the crop by the type end length): cutting them at the crop edge loses the
             // bubble zone, so they stay unclipped while walls and furniture clip.
-            if (gridDashes != null) page.SetDashPoints(gridDashes);
-            page.DrawLine(ToX(grid.X1), ToY(grid.Y1), ToX(grid.X2), ToY(grid.Y2), gridLine, 0.45);
-            if (gridDashes != null) page.ResetDash();
-            if (page.Owner.Font == null || grid.Name.Length == 0) continue;
-            Bubble(page, ToX(grid.X1), ToY(grid.Y1), grid.Name, gridLine);
-            Bubble(page, ToX(grid.X2), ToY(grid.Y2), grid.Name, gridLine);
+            if (gridDashes != null) page?.SetDashPoints(gridDashes);
+            canvas.DrawLine(ToX(grid.X1), ToY(grid.Y1), ToX(grid.X2), ToY(grid.Y2), gridLine, 0.45);
+            if (gridDashes != null) page?.ResetDash();
+            if (!canvas.CanDrawText || grid.Name.Length == 0) continue;
+            Bubble(canvas, ToX(grid.X1), ToY(grid.Y1), grid.Name, gridLine);
+            Bubble(canvas, ToX(grid.X2), ToY(grid.Y2), grid.Name, gridLine);
         }
+
+        if (page != null && content.FurnitureFillRings is { Count: > 0 } furnitureFill)
+        {
+            if (clipRect is { } clip)
+                page.BeginClip(ToX(clip.X0), ToY(clip.Y0), ToX(clip.X1) - ToX(clip.X0), ToY(clip.Y1) - ToY(clip.Y0));
+            page.FillPolygonUnion(furnitureFill.Select(ring => ring.Select(point => (ToX(point.X), ToY(point.Y))).ToArray()), 1);
+            if (clipRect != null) page.EndClip();
+        }
+
+        if (page != null && content.FramingProfiles is { Count: > 0 } framingProfiles)
+            DrawFramingFills(page, framingProfiles, content.FramingFloorCovers ?? [], ToX, ToY, clipRect);
 
         var wallById = new Dictionary<int, (int Id, double X1, double Y1, double X2, double Y2, double Width)>();
         foreach (var wall in content.Walls) wallById[wall.Id] = wall;
+        bool hiddenLine = planViewId is int viewId && document?.RawData.UnshadedHiddenLineViews?.Contains(viewId) == true;
+        var planView = planViewId is int id ? document?.GetElement(id) : null;
+        bool engineeringHiddenLine = hiddenLine && planView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
+        bool mediumEngineeringPlan = engineeringHiddenLine
+            && planView?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2;
+        const int wallsCategory = (int)BuiltInCategory.OST_Walls;
+        PdfColor? cutWallInk = ContextInk(wallsCategory, true);
+        PdfColor? projectedWallInk = ContextInk(wallsCategory, false, useSavedStyle: opaqueSiteViewId.HasValue);
+        var siteRange = document != null ? GetPlanRange(document, -1, opaqueSiteViewId) : null;
+        double wallShade = hiddenLine || opaqueSiteViewId.HasValue ? 1 : 0.72;
+        var wallFill = new PdfColor(wallShade, wallShade, wallShade);
+        var wallCuts = hiddenLine && document != null && planViewId is int cutView
+            ? CollectWallCuts(document, cutView, content) : [];
+        var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
+        if (content.OtherLevelFloorJoints is { Count: > 0 } floorJoints)
+        {
+            const int floorCategory = (int)BuiltInCategory.OST_Floors;
+            var covers = cutProfiles.SelectMany(cut => cut.Rings)
+                .Concat(content.CurtainProfiles?.Select(profile => profile.Ring) ?? []).ToList();
+            var coverEdges = covers.SelectMany(ring => ElevationPrinter.OutlineJoinedRings([ring], floorCategory))
+                .Concat(content.OtherLevelWalls?.FloorJoints ?? []).ToList();
+            var exposed = ElevationPrinter.VisibleTerrainEdges(floorJoints, covers, [])
+                .SelectMany(edge => ElevationPrinter.UncoveredCollinearSpans(edge, coverEdges, 0.1));
+            DrawContextLines(exposed.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
+                floorCategory, 0, useSavedStyle: true);
+        }
+        DrawContextLines(content.PadEdges?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
+            (int)BuiltInCategory.OST_BuildingPad, 0, useSavedStyle: true);
+        if (content.RoomSeparators is { Count: > 0 } separators)
+        {
+            const int separatorCategory = (int)BuiltInCategory.OST_RoomSeparationLines;
+            var covers = cutProfiles.SelectMany(cut => cut.Rings)
+                .Concat(content.CurtainProfiles?.Select(profile => profile.Ring) ?? [])
+                .Concat(content.ProjectedWallTops?.Values.AsEnumerable() ?? []).ToList();
+            var coverEdges = covers.SelectMany(ring => ElevationPrinter.OutlineJoinedRings([ring], wallsCategory)).ToList();
+            var exposed = ElevationPrinter.VisibleTerrainEdges(separators, covers, [])
+                .SelectMany(edge => ElevationPrinter.UncoveredCollinearSpans(edge, coverEdges, 0.1));
+            double[]? dashes = document != null && LinePatterns.TryGetDashes(document, separatorCategory, out var pattern)
+                ? pattern : null;
+            DrawContextLines(exposed.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
+                separatorCategory, 0, dashes, useSavedStyle: true);
+        }
+        if (content.OtherLevelWalls is { } otherLevel)
+        {
+            if (page != null)
+                foreach (var top in otherLevel.Tops)
+                    DrawUncoveredPlanFill(page, top.Ring, top.Covers, wallFill, ToX, ToY, clipRect);
 
+            var cutRings = cutProfiles.SelectMany(cut => cut.Rings).ToList();
+            DrawEdges(otherLevel.WallEdges, wallsCategory);
+            DrawEdges(otherLevel.FloorJoints, (int)BuiltInCategory.OST_Floors);
+
+            void DrawEdges(List<ElevationPrinter.CollectedEdge> edges, int category) =>
+                DrawContextLines(ElevationPrinter.VisibleTerrainEdges(edges, cutRings, [])
+                    .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(), category, 0, useSavedStyle: true);
+        }
+        if (content.LegacyStairLines is { Count: > 0 } stairLines)
+        {
+            var hidden = planViewId is int stairView
+                ? document?.RawData.ViewHiddenCategories?.GetValueOrDefault(stairView) : null;
+            foreach (var group in ClipLegacyStairLines(stairLines, cutProfiles.SelectMany(cut => cut.Rings), scale)
+                .GroupBy(line => line.CategoryId))
+            {
+                if (hidden?.Contains(group.Key) == true) continue;
+                double[]? dashes = document != null
+                    && group.Key is LegacyStairAboveCategory or LegacySupportAboveCategory or LegacyRailAboveCategory
+                    && LinePatterns.TryGetDashes(document, group.Key, out var pattern) ? pattern : null;
+                DrawContextLines(group.Select(line => (line.X1, line.Y1, line.X2, line.Y2)).ToList(),
+                    group.Key, 0.35, dashes, useSavedStyle: true);
+            }
+        }
+
+        double wallProjectionLine = document != null
+            && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls, false, scaleDenominator, out double projectionWidth)
+            ? projectionWidth : wallLine;
+        if (page != null)
+        {
+            var slopingTops = wallCuts.Values.Select(cut => cut.ProjectedTop).OfType<List<(double X, double Y)>>().ToList();
+            if (slopingTops.Count > 0)
+            {
+                foreach (var top in slopingTops)
+                    DrawUncoveredPlanFill(page, top, [], wallFill, ToX, ToY, clipRect);
+                var cutRings = cutProfiles.SelectMany(cut => cut.Rings).ToList();
+                var cutEdges = cutRings.SelectMany(ring => ElevationPrinter.OutlineJoinedRings([ring], wallsCategory)).ToList();
+                var exposed = ElevationPrinter.VisibleTerrainEdges(
+                    ElevationPrinter.OutlineJoinedRings(slopingTops, wallsCategory), cutRings, [])
+                    .SelectMany(edge => ElevationPrinter.UncoveredCollinearSpans(edge, cutEdges, 0.1));
+                DrawContextLines(exposed.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
+                    wallsCategory, 0, useSavedStyle: true);
+            }
+        }
         foreach (var wall in content.Walls)
         {
+            if (wallCuts.ContainsKey(wall.Id)
+                || document != null && content.ResolvedCurtainWalls?.Contains(wall.Id) == true) continue;
+            if (content.ProjectedWallTops?.TryGetValue(wall.Id, out var top) == true)
+            {
+                DrawClippedOutline(canvas, top, ToX, ToY, wallProjectionLine, wallFill, clipRect, ink: projectedWallInk);
+                continue;
+            }
             double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
             double length = Math.Sqrt(dx * dx + dy * dy);
             if (length < 1e-9) continue;
             double ux = dx / length, uy = dy / length;
             double nx = -uy * wall.Width / 2, ny = ux * wall.Width / 2;
+            bool projected = siteRange is { } range
+                && document?.GetElement(wall.Id)?.BoundingBox is { Length: 6 } bounds
+                && bounds[2] < bounds[5] && bounds[5] >= range.Bottom && bounds[5] < range.Cut;
             foreach (var (from, to) in SplitWall(length, content.Gaps.TryGetValue(wall.Id, out var list) ? list : null))
             {
                 double ax = wall.X1 + ux * from, ay = wall.Y1 + uy * from;
                 double bx = wall.X1 + ux * to, by = wall.Y1 + uy * to;
-                // The wall is poche: the stretch between its two sides is filled, the way a printed plan fills a cut
-                // wall, and the four edges are inked over it.
-                DrawClippedOutline(page,
+                // The fill masks graphics beneath the wall footprint.
+                DrawClippedOutline(canvas,
                 [
                     (ax + nx, ay + ny), (bx + nx, by + ny),
                     (bx - nx, by - ny), (ax - nx, ay - ny),
-                ], ToX, ToY, wallLine, new PdfColor(0.72, 0.72, 0.72), clipRect);
+                ], ToX, ToY, projected ? wallProjectionLine : wallLine, wallFill, clipRect,
+                    ink: projected ? projectedWallInk : cutWallInk);
+            }
+        }
+        if (page != null && document != null && planViewId is int wallView
+            && (wallCuts.Count > 0 || content.OtherLevelWallCuts is { Count: > 0 }))
+        {
+            bool patternsVisible = document.RawData.ViewHiddenCategories?.GetValueOrDefault(wallView)
+                ?.Contains((int)BuiltInCategory.OST_WallsCutPattern) != true;
+            bool drawLayerBoundaries = planView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1
+                && planView.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 2 or 3;
+            DrawWallCuts(page, document, cutProfiles, ToX, ToY, wallLine, clipRect, cutWallInk,
+                patternsVisible && (mediumEngineeringPlan || drawLayerBoundaries), drawLayerBoundaries, patternsVisible,
+                halftoneCutPatterns: mediumEngineeringPlan);
+        }
+        if (content.WireframeWalls is { Count: > 0 } wireframeWalls)
+            DrawWireframeWalls(canvas, document, wireframeWalls, scaleDenominator, ToX, ToY, clipRect);
+        if (content.Foundations is { Count: > 0 } foundations)
+            DrawPlanFoundations(canvas, document, foundations, scale, ToX, ToY, clipRect,
+                planViewId is int foundationView && document?.RawData.WireframePlans?.GetValueOrDefault(foundationView) == true);
+        if (content.RebarPaths is { Count: > 0 } rebarPaths)
+        {
+            double width = document != null
+                && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Rebar, false, scaleDenominator, out double pen)
+                ? pen : 0.1;
+            foreach (var path in rebarPaths)
+            {
+                if (path.Points is not [var start, var end])
+                {
+                    DrawClippedOutline(canvas, path.Points, ToX, ToY, width, (PdfColor?)null, clipRect, path.Closed);
+                    continue;
+                }
+                var (x1, y1) = start;
+                var (x2, y2) = end;
+                if (clipRect is not { } clip || ElevationPrinter.ClipSegment(x1, y1, x2, y2,
+                        clip.X0, clip.Y0, clip.X1, clip.Y1, out x1, out y1, out x2, out y2))
+                    canvas.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
+            }
+        }
+        if (document != null && content.CurtainProfiles is { Count: > 0 } curtainProfiles)
+        {
+            foreach (var style in curtainProfiles.GroupBy(profile => (profile.IsCut, profile.CategoryId))
+                .OrderBy(group => group.Key.IsCut))
+            {
+                double width = PenWidths.TryGetWidth(document, style.Key.CategoryId, style.Key.IsCut,
+                    scaleDenominator, out double savedWidth) ? savedWidth : wallLine;
+                var ink = ContextInk(style.Key.CategoryId, style.Key.IsCut);
+                foreach (var profile in style)
+                    DrawClippedOutline(canvas, profile.Ring, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect, ink: ink);
             }
         }
 
-        // A window is a light line across its opening on the wall axis, the glass of the plan.
+        // A window without a saved profile uses a light line across its opening on the wall axis.
         foreach (var (hostId, from, to) in content.WindowGaps)
         {
             if (!wallById.TryGetValue(hostId, out var wall)) continue;
@@ -803,12 +1901,29 @@ public static class PlanPrinter
             double length = Math.Sqrt(dx * dx + dy * dy);
             if (length < 1e-6) continue;
             double ux = dx / length, uy = dy / length;
-            page.DrawLine(ToX(wall.X1 + ux * from), ToY(wall.Y1 + uy * from),
+            canvas.DrawLine(ToX(wall.X1 + ux * from), ToY(wall.Y1 + uy * from),
                 ToX(wall.X1 + ux * to), ToY(wall.Y1 + uy * to), 0.15, 0.35);
         }
+        if (document != null && content.WindowPlanEdges is { Count: > 0 } windowEdges)
+            foreach (var group in windowEdges.GroupBy(edge => (edge.CategoryId, edge.IsCut)).OrderBy(group => group.Key.IsCut))
+            {
+                var (category, isCut) = group.Key;
+                double width = PenWidths.TryGetWidth(document, category, isCut, scaleDenominator, out double savedWidth)
+                    ? savedWidth : furnitureLine;
+                var ink = ContextInk(category, isCut, useSavedStyle: true);
+                foreach (var edge in group)
+                {
+                    var (x0, y0, x1, y1) = (edge.X1, edge.Y1, edge.X2, edge.Y2);
+                    if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                        clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+                    if (ink is PdfColor color) canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width, color);
+                    else canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
+                }
+            }
 
-        // The room names and areas, at the centre of the footprint, in plan millimetres.
-        if (page.Owner.Font != null)
+        // A level-only print has no owning view and keeps the footprint-based room labels.
+        if (canvas.CanDrawText && !(page != null && DrawPlanRoomTags(page, document, planViewId, ToX, ToY))
+            && drawFallbackRoomGraphics)
         {
             foreach (var room in content.Rooms)
             {
@@ -821,63 +1936,121 @@ public static class PlanPrinter
                 // The room tag of the reference plan: the number and the area in a rounded white box at the middle of
                 // the room (the legend carries the names).
                 double boxWidth = 16, boxHeight = 5.2;
-                page.DrawPolyline(RoundedBox(pageX - boxWidth / 2, pageY - boxHeight / 2, boxWidth, boxHeight, 1.2),
+                canvas.DrawPolyline(RoundedBox(pageX - boxWidth / 2, pageY - boxHeight / 2, boxWidth, boxHeight, 1.2),
                     0.18, true, 1);
-                page.DrawText(room.Number, pageX - boxWidth / 2 + 2, pageY - 1.1, 2.4);
+                canvas.DrawText(room.Number, pageX - boxWidth / 2 + 2, pageY - 1.1, 2.4);
                 if (room.AreaSquareFeet > 0)
-                    page.DrawText($"{room.AreaSquareFeet * 0.092903:0} m²", pageX + boxWidth / 2 - 2, pageY - 1,
+                    canvas.DrawText(LocalizeRoomArea($"{room.AreaSquareFeet * 0.092903:0} m²"), pageX + boxWidth / 2 - 2, pageY - 1,
                         2, PdfTextAlignment.Right);
             }
         }
 
         foreach (var outline in content.Furniture)
-            DrawClippedOutline(page, outline, ToX, ToY, furnitureLine, new PdfColor(0.55, 0.55, 0.55), clipRect);
+            DrawClippedOutline(canvas, outline, ToX, ToY, furnitureLine, new PdfColor(0.55, 0.55, 0.55), clipRect);
 
         // A stair of the level, as the tread courses its horizontal faces outline in plan; both plans of a flight
         // draw it (base level going up, top level arriving), as the reference does.
-        foreach (var line in content.StairLines ?? [])
+        DrawContextLines(content.StairLines, (int)BuiltInCategory.OST_Stairs, 0.35);
+        var furnitureLines = content.FurnitureLines;
+        int furnitureLineCount = furnitureLines?.Count ?? 0;
+        for (int index = 0; index < furnitureLineCount; index++)
         {
-            if (clipRect is { } stairClip)
-            {
-                if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
-                    stairClip.X0, stairClip.Y0, stairClip.X1, stairClip.Y1,
-                    out double sx0, out double sy0, out double sx1, out double sy1)) continue;
-                page.DrawLine(ToX(sx0), ToY(sy0), ToX(sx1), ToY(sy1), furnitureLine, 0.35);
-            }
-            else
-                page.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.35);
+            var (x0, y0, x1, y1) = furnitureLines![index];
+            if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+
+            double width = furnitureLine;
+            if (content.FurnitureLineStyles?.TryGetValue(index, out int styleId) == true
+                && document?.RawData.GraphicsStylePens?.GetValueOrDefault(styleId) is { PenNumber: > 0 } style
+                && document.RawData.PenWidthTable is { } widths
+                && PenWidths.TryPenWidth(widths, style.PenNumber, scaleDenominator, out double savedWidth))
+                width = savedWidth;
+            canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
         }
-        foreach (var line in content.FurnitureLines ?? [])
+        foreach (var framing in content.FramingProfiles ?? [])
         {
-            if (clipRect is { } silhouetteClip)
-            {
-                if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
-                    silhouetteClip.X0, silhouetteClip.Y0, silhouetteClip.X1, silhouetteClip.Y1,
-                    out double fx0, out double fy0, out double fx1, out double fy1)) continue;
-                page.DrawLine(ToX(fx0), ToY(fy0), ToX(fx1), ToY(fy1), furnitureLine);
-            }
-            else
-                page.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine);
+            double pen = furnitureLine;
+            if (document?.RawData.PenWidthTable is { } table
+                && PenWidths.TryPenWidth(table, framing.PenNumber, scaleDenominator, out double savedWidth))
+                pen = savedWidth;
+            DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, null, clipRect, ink: framing.Color);
         }
-        foreach (var line in content.RailLines ?? [])
+        if (content.GenericModelLines is { Count: > 0 } genericModelLines)
         {
-            if (clipRect is { } railClip)
+            foreach (var group in genericModelLines.GroupBy(line => line.Cut).OrderBy(group => group.Key))
             {
-                if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
-                    railClip.X0, railClip.Y0, railClip.X1, railClip.Y1,
-                    out double rx0, out double ry0, out double rx1, out double ry1)) continue;
-                page.DrawLine(ToX(rx0), ToY(ry0), ToX(rx1), ToY(ry1), furnitureLine, 0.3);
+                double width = document != null && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_GenericModel,
+                    group.Key, scaleDenominator, out double savedWidth) ? savedWidth : furnitureLine;
+                var ink = ContextInk((int)BuiltInCategory.OST_GenericModel, group.Key);
+                foreach (var line in group)
+                {
+                    var (x0, y0, x1, y1, _) = line;
+                    if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                        clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+                    if (ink is PdfColor color) canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width, color);
+                    else canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
+                }
             }
-            else
-                page.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine, 0.3);
         }
+        if (page != null && content.FixtureLines is { Count: > 0 } fixtureLines)
+            DrawFixtureLines(page, document, fixtureLines, scale, furnitureLine, ToX, ToY, clipRect);
+        if (page != null && content.StairRailStrokes is { Count: > 0 } stairRailStrokes)
+            foreach (var group in stairRailStrokes.GroupBy(line => line.Projection))
+                DrawFixtureLines(page, document,
+                    group.Select(line => (line.Start.X, line.Start.Y, line.End.X, line.End.Y, line.StyleId)).ToList(),
+                    scale, furnitureLine, ToX, ToY, clipRect, group.Key);
+
+        if (page != null && content.FixtureCircles is { Count: > 0 } fixtureCircles)
+        {
+            double width = furnitureLine;
+            var color = new PdfColor(0, 0, 0);
+            if (document != null && PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_LightingFixtures,
+                false, out int pen, out int rgb))
+            {
+                color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+                if (document.RawData.PenWidthTable is { } widths
+                    && PenWidths.TryPenWidth(widths, pen, scaleDenominator, out double savedWidth))
+                    width = savedWidth;
+            }
+            if (clipRect is { } bounds)
+                page.BeginClip(ToX(bounds.X0), ToY(bounds.Y0),
+                    ToX(bounds.X1) - ToX(bounds.X0), ToY(bounds.Y1) - ToY(bounds.Y0));
+            foreach (var (x, y, radius) in fixtureCircles)
+                page.DrawArc(ToX(x), ToY(y), radius / scale, 0, 360, width, color);
+            if (clipRect != null) page.EndClip();
+        }
+
+        if (content.DetailCircles is { Count: > 0 } circles)
+        {
+            if (clipRect is { } clip)
+                page?.BeginClip(ToX(clip.X0), ToY(clip.Y0),
+                    ToX(clip.X1) - ToX(clip.X0), ToY(clip.Y1) - ToY(clip.Y0));
+            double width = document != null && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Lines,
+                false, scaleDenominator, out double savedWidth) ? savedWidth : 0.1;
+            foreach (var circle in circles)
+                canvas.DrawArc(ToX(circle.X), ToY(circle.Y), circle.Radius / scale, 0, 360, width);
+            if (clipRect != null) page?.EndClip();
+        }
+
+        var topRailCategory = engineeringHiddenLine ? BuiltInCategory.OST_StairsRailing : BuiltInCategory.OST_RailingTopRail;
+        if (page != null && content.RailFillRings is { Count: > 0 } railFill)
+        {
+            if (clipRect is { } clip)
+                page.BeginClip(ToX(clip.X0), ToY(clip.Y0), ToX(clip.X1) - ToX(clip.X0), ToY(clip.Y1) - ToY(clip.Y0));
+            page.FillPolygonUnion(railFill.Select(ring => ring.Select(point => (ToX(point.X), ToY(point.Y))).ToArray()), 1);
+            if (clipRect != null) page.EndClip();
+        }
+        DrawContextLines(content.RailLines, (int)topRailCategory, 0.3, useSavedStyle: true);
 
         // A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the
         // wall and on the side of the building the door opens into.
         double centerX = (content.MinX + content.MaxX) / 2, centerY = (content.MinY + content.MaxY) / 2;
 
-        // The marks of the doors and windows, in a small circle beside the opening.
-        if (page.Owner.Font != null)
+        // A generated level has no owning view for its opening marks.
+        if (page != null && document != null && planViewId is int lightingView)
+            DrawPlanLightingTags(page, document, lightingView, ToX, ToY);
+
+        if (canvas.CanDrawText && !(page != null && DrawPlanOpeningTags(page, document, planViewId, ToX, ToY)))
         {
             foreach (var tag in content.Tags)
             {
@@ -887,7 +2060,7 @@ public static class PlanPrinter
                 double tagY = ToY(tag.MidY + tag.Ny * side * distance);
                 // A door is tagged with its mark in a circle, a window with its type mark in a hexagon, a leader line
                 // from the opening to the tag, as a plan draws them.
-                page.DrawLine(ToX(tag.MidX), ToY(tag.MidY), tagX, tagY, 0.1, 0.5);
+                canvas.DrawLine(ToX(tag.MidX), ToY(tag.MidY), tagX, tagY, 0.1, 0.5);
                 var shape = new List<(double X, double Y)>(6);
                 double radius = tag.IsWindow ? 2.6 : 2.2;
                 for (int i = 0; i < (tag.IsWindow ? 6 : 20); i++)
@@ -897,10 +2070,25 @@ public static class PlanPrinter
                         : i * Math.PI * 2 / 20;
                     shape.Add((tagX + radius * Math.Cos(angle), tagY + radius * Math.Sin(angle)));
                 }
-                page.DrawPolyline(shape, 0.12, true, 1);
-                page.DrawText(tag.Text, tagX, tagY - 0.9, tag.IsWindow ? 1.6 : 1.8, PdfTextAlignment.Center);
+                canvas.DrawPolyline(shape, 0.12, true, 1);
+                canvas.DrawText(tag.Text, tagX, tagY - 0.9, tag.IsWindow ? 1.6 : 1.8, PdfTextAlignment.Center);
             }
         }
+
+        if (document != null && content.DoorFrameCuts is { Count: > 0 } frames)
+        {
+            const int category = (int)BuiltInCategory.OST_DoorsFrameMullionProjection;
+            double width = PenWidths.TryGetWidth(document, category, true, scaleDenominator, out double pen) ? pen : 0.18;
+            foreach (var frameCut in frames)
+                DrawClippedOutline(canvas, frameCut, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect,
+                    ink: ContextInk(category, true));
+        }
+        if (page != null && content.DoorSymbols is { Count: > 0 } savedDoors)
+            foreach (var saved in savedDoors)
+                DrawDoorPlanSymbol(page, saved.Symbol, saved.Transform, scale, ToX, ToY, clipRect,
+                    saved.Symbol.Curves.All(curve => curve.R == 0) && document != null
+                        && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, true, scaleDenominator, out double pen)
+                        ? pen : 0.18);
 
         foreach (var door in content.DoorGaps)
         {
@@ -914,78 +2102,146 @@ public static class PlanPrinter
             double hx = wall.X1 + ux * door.From, hy = wall.Y1 + uy * door.From;
             double ex = wall.X1 + ux * door.To, ey = wall.Y1 + uy * door.To;
             double midX = (hx + ex) / 2, midY = (hy + ey) / 2;
-            // The swing side: the file stores a per-instance flip that the reader does not decode, so the
-            // side comes from the building centroid — and it opens away from it. Measured on the sample
-            // plan, opening away is the side the reference draws (A102 precision 90.3 -> 90.5, 6 in fewer
-            // unmatched segments, recall unchanged).
+            // shortcut: use the existing swing approximation when no matching saved cut symbol is available.
             double side = (centerX - midX) * nx + (centerY - midY) * ny >= 0 ? -1 : 1;
             double tipX = hx + nx * side * width, tipY = hy + ny * side * width;
             double ex0 = hx, ey0 = hy, ex1 = tipX, ey1 = tipY;
             if (clipRect is { } doorClip && !ElevationPrinter.ClipSegment(ex0, ey0, ex1, ey1,
                 doorClip.X0, doorClip.Y0, doorClip.X1, doorClip.Y1, out ex0, out ey0, out ex1, out ey1)) continue;
-            page.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), 0.18);
+            canvas.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), 0.18);
             double a0 = Math.Atan2(tipY - hy, tipX - hx) * 180 / Math.PI;
             double a1 = Math.Atan2(ey - hy, ex - hx) * 180 / Math.PI;
             while (a1 < a0) a1 += 360;
             if (a1 - a0 > 270) a1 -= 360;
-            page.DrawArc(ToX(hx), ToY(hy), width / scale, a0, a1, 0.15, 0.4);
+            canvas.DrawArc(ToX(hx), ToY(hy), width / scale, a0, a1, 0.15, 0.4);
         }
 
-        DimChains(page, content, ToX, ToY, clipRect);
+        if (drawFallbackDimensions) DimChains(canvas, content, ToX, ToY, clipRect);
 
         foreach (var opening in content.OpeningLoops)
-            DrawClippedOutline(page, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
+            DrawClippedOutline(canvas, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
 
-        foreach (var column in content.Columns)
-            page.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, columnLine, 1);
+        if (page != null)
+            DrawColumns(page, document, content, scale, columnLine, ToX, ToY, clipRect,
+                mediumEngineeringPlan ? category => ContextInk(category, true) : null);
+        else
+            foreach (var column in content.Columns)
+                canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2, 1);
 
-        if (sectionMarks is { Count: > 0 }) DrawSectionMarks(page, content, scale, originX, originY, sectionMarks, frame, sectionLine);
+        if (page != null && content.LegacyStairLabels is { Count: > 0 } stairLabels)
+        {
+            // Revit centers the legacy label over the first riser. Its opaque backing and text
+            // stay at paper size even when the stair's model geometry changes scale.
+            const double size = 10 * 25.4 / 72;
+            foreach (var (anchor, text) in stairLabels)
+            {
+                if (clipRect is { } clip && (anchor.X < clip.X0 || anchor.X > clip.X1 || anchor.Y < clip.Y0 || anchor.Y > clip.Y1)
+                    || page.Owner.Font == null && text.Any(character => character is < ' ' or > '~')) continue;
+                double x = ToX(anchor.X), y = ToY(anchor.Y) + 1.5;
+                double width = page.MeasureText(text, size);
+                page.DrawRectangle(x - width / 2, y - 0.225 * size, width, 1.125 * size, 0, 1);
+                page.DrawStyledText(text, x, y, size, PdfTextAlignment.Center, 0, useBold: false,
+                    ContextInk(LegacyStairUpCategory, false, useSavedStyle: true));
+            }
+        }
+
+        if (sectionMarks is { Count: > 0 })
+            DrawSectionMarks(canvas, content, scale, originX, originY, sectionMarks, frame, document, planViewId);
+
+        void DrawContextLines(List<(double X1, double Y1, double X2, double Y2)>? lines, int category,
+            double defaultGray, double[]? dashes = null, bool useSavedStyle = false)
+        {
+            if (lines is not { Count: > 0 }) return;
+            var ink = ContextInk(category, false, useSavedStyle);
+            double pen = (engineeringHiddenLine || useSavedStyle) && document != null
+                && PenWidths.TryGetWidth(document, category, false, scaleDenominator, out double width) ? width : furnitureLine;
+            foreach (var (ax, ay, bx, by) in lines)
+            {
+                double x0 = ax, y0 = ay, x1 = bx, y1 = by;
+                if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                    clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+                if (dashes != null)
+                    page?.SetDashPoints(LinePatterns.FitEndpointDashes(
+                        Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) / scale * 72 / 25.4, dashes));
+                if (ink is PdfColor color) canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), pen, color);
+                else canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), pen, defaultGray);
+                if (dashes != null) page?.ResetDash();
+            }
+        }
+
+        PdfColor? ContextInk(int category, bool cut, bool useSavedStyle = false)
+        {
+            if (document == null || !engineeringHiddenLine && !useSavedStyle) return null;
+            bool hasStyle = PenWidths.TryGetStyle(document, category, cut, out _, out int rgb)
+                || cut && PenWidths.TryGetStyle(document, category, false, out _, out rgb);
+            if (engineeringHiddenLine) return ElevationPrinter.EngineeringHalftone(rgb);
+            return hasStyle ? new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d) : null;
+        }
     }
 
     /// <summary>Draws the plan of a level as one page of the document.</summary>
     internal static void AddPlanPage(PdfDocument pdf, RvtDocument document, int levelId, int scale, string? title,
-        PlanPrintOptions options)
+        PlanPrintOptions options, int? phaseViewId = null)
     {
-        PlanContent content = CollectLevel(document, levelId)
-            ?? throw new InvalidOperationException("The level has no wall or column with a location line to draw.");
-        double contentWidth = (content.MaxX - content.MinX) / scale;
-        double contentHeight = (content.MaxY - content.MinY) / scale;
-        PdfPageSize paper = options.PaperSize ?? SmallestPaper(contentWidth + 2 * options.MarginMillimetres,
-            contentHeight + 2 * options.MarginMillimetres);
-        double usableWidth = paper.WidthMillimetres - 2 * options.MarginMillimetres;
-        double usableHeight = paper.HeightMillimetres - 2 * options.MarginMillimetres;
-        double effectiveScale = scale;
-        if (contentWidth > usableWidth || contentHeight > usableHeight)
+        PlanContent? collected = CollectLevel(document, levelId, phaseViewId: phaseViewId);
+        if (collected == null && phaseViewId != null)
         {
-            double factor = Math.Min(usableWidth / Math.Max(contentWidth, 1e-9),
-                                     usableHeight / Math.Max(contentHeight, 1e-9));
-            effectiveScale = scale / factor;
+            var leftOut = ViewPhaseVisibility.LeftOut(document.RawData, phaseViewId);
+            if (document.Elements.Any(element => leftOut.Contains(element.Id) && IsWallOrColumn(element)
+                && HasDrawableGeometry(element) && LevelOf(element) == levelId))
+            {
+                AddEmptyViewPage(pdf, title, options);
+                return;
+            }
         }
-        double offsetX = (paper.WidthMillimetres - (content.MaxX - content.MinX) / effectiveScale) / 2;
-        double offsetY = (paper.HeightMillimetres - (content.MaxY - content.MinY) / effectiveScale) / 2;
+        var layout = ComputePageLayout(document, levelId, scale, options, phaseViewId, collected);
+        PdfPage page = pdf.AddPage(layout.Paper);
+        DrawPlanSurface(new PdfPlanCanvas(page), document, layout, title, options, phaseViewId);
+    }
 
-        PdfPage page = pdf.AddPage(paper);
-        if (!string.IsNullOrEmpty(title)) page.OutlineTitle = title;
+    private static void DrawPlanSurface(IPlanCanvas canvas, RvtDocument document, PlanLayout layout, string? title,
+        PlanPrintOptions options, int? viewId = null)
+    {
+        if (canvas is PdfPlanCanvas pdfCanvas && !string.IsNullOrEmpty(title)) pdfCanvas.Page.OutlineTitle = title;
         if (options.DrawFrame)
         {
             double m = options.MarginMillimetres;
-            page.DrawRectangle(m, m, paper.WidthMillimetres - 2 * m, paper.HeightMillimetres - 2 * m, 0.25);
+            canvas.DrawRectangle(m, m, layout.Paper.WidthMillimetres - 2 * m, layout.Paper.HeightMillimetres - 2 * m, 0.25);
         }
 
-        DrawContent(page, content, effectiveScale, offsetX, offsetY, 0.9, null, document);
+        DrawContent(canvas, layout.Content, layout.EffectiveScale, layout.OffsetX, layout.OffsetY, 0.9, null, document);
+        if (viewId is int planViewId && canvas is PdfPlanCanvas planCanvas)
+            DetailAnnotations.DrawPlanBreakLines(planCanvas.Page, document, planViewId, layout.EffectiveScale,
+                layout.OffsetX, layout.OffsetY, layout.Content.MinX, layout.Content.MinY);
 
         // A title inside the frame: the level or view name and the scale. Drawn only when a font with the name's
-        // characters was found; the standard font cannot write Cyrillic.
-        if (pdf.Font != null && !string.IsNullOrEmpty(title))
+        // characters was found; the standard PDF font cannot write Cyrillic.
+        if (canvas.CanDrawText && !string.IsNullOrEmpty(title))
         {
             double margin = options.MarginMillimetres;
-            page.DrawText(title, margin + 3, paper.HeightMillimetres - margin - 8, 4.5);
+            canvas.DrawText(title, margin + 3, layout.Paper.HeightMillimetres - margin - 8, 4.5);
             // The scale the drawing is printed at: a plan reduced to fit a small page no longer prints at its nominal
             // scale, and the title must not claim it does.
-            int printedScale = (int)Math.Round(effectiveScale);
-            page.DrawText($"1:{printedScale}", margin + 3, paper.HeightMillimetres - margin - 15, 3.5,
+            int printedScale = (int)Math.Round(layout.EffectiveScale);
+            canvas.DrawText($"1:{printedScale}", margin + 3, layout.Paper.HeightMillimetres - margin - 15, 3.5,
                 PdfTextAlignment.Left, 0.35);
         }
+    }
+
+    /// <summary>The page of a view whose phase or design options leave nothing to project: its frame and name, so the
+    /// other views of the set still print.</summary>
+    // shortcut: the page stays blank, floors and grids included; collect them without walls when such a view matters.
+    internal static void AddEmptyViewPage(PdfDocument pdf, string? title, PlanPrintOptions options)
+    {
+        PdfPageSize paper = options.PaperSize ?? PdfPageSize.A4.Landscape;
+        PdfPage page = pdf.AddPage(paper);
+        double margin = options.MarginMillimetres;
+        if (options.DrawFrame)
+            page.DrawRectangle(margin, margin, paper.WidthMillimetres - 2 * margin, paper.HeightMillimetres - 2 * margin,
+                0.25);
+        if (string.IsNullOrEmpty(title)) return;
+        page.OutlineTitle = title;
+        if (pdf.Font != null) page.DrawText(title, margin + 3, paper.HeightMillimetres - margin - 8, 4.5);
     }
 
     /// <summary>A grid bubble: a white circle with the grid name centred in it, as a plan prints the end of a grid
@@ -1012,10 +2268,14 @@ public static class PlanPrinter
 
     /// <summary>Draws the section marks of a plan: the trace of each section plane across the drawing, a tick at both
     /// ends and a bubble with the letter of the view, as a plan shows where it is cut.</summary>
-    private static void DrawSectionMarks(PdfPage page, PlanContent content, double scale, double originX,
+    internal static void DrawSectionMarks(IPlanCanvas canvas, PlanContent content, double scale, double originX,
         double originY, IReadOnlyList<SectionMark> marks,
-        (double X0, double Y0, double X1, double Y1)? frame = null, double sectionLine = 0.1)
+        (double X0, double Y0, double X1, double Y1)? frame, RvtDocument? document, int? planViewId)
     {
+        if (marks.Count == 0) return;
+        double sectionLine = document != null
+            && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Sections, false, (int)Math.Round(scale), out double width)
+            ? width : 0.1;
         double ToX(double x) => (x - content.MinX) / scale + originX;
         double ToY(double y) => (y - content.MinY) / scale + originY;
         // The trace runs across the building, not across the site: its ends are the bounds of the walls.
@@ -1059,6 +2319,11 @@ public static class PlanPrinter
                 line = [(px + dx * tMin, py + dy * tMin), (px + dx * tMax, py + dy * tMax)];
             }
             if (line.Count < 2) continue;
+            if (document != null && planViewId is int planId && mark.Bounded
+                && (line.Count == 2 || mark.UsesPlanExtent)
+                && canvas is PdfPlanCanvas pdfSection
+                && TryDrawFilledSectionMark(pdfSection.Page, document, planId, mark.ViewId, line, frame, sectionLine))
+                continue;
             // The scorer counts vectors, not the page clip: cut every leg to the viewport frame at generation,
             // so nothing is inked outside the drawn frame. Legs clipped apart stay apart (no connectors).
             var runs = new List<List<(double X, double Y)>>();
@@ -1083,7 +2348,7 @@ public static class PlanPrinter
             if (runs.Count == 0) continue;
             foreach (var run in runs)
                 for (int i = 0; i + 1 < run.Count; i++)
-                    page.DrawLine(run[i].X, run[i].Y, run[i + 1].X, run[i + 1].Y, sectionLine, 0.2);
+                    canvas.DrawLine(run[i].X, run[i].Y, run[i + 1].X, run[i + 1].Y, sectionLine, 0.2);
             index++;
             string label = mark.Name.Length > 0 ? mark.Name[..1].ToUpperInvariant() : index.ToString();
             // A short tick across the trace and the bubble at each end, square to the leg it sits on.
@@ -1096,14 +2361,14 @@ public static class PlanPrinter
             {
                 double angle = Math.Atan2(y - otherY, x - otherX);
                 // A short tick across the trace and the bubble at its end.
-                page.DrawLine(x - Math.Sin(angle) * 1.4, y + Math.Cos(angle) * 1.4, x + Math.Sin(angle) * 1.4,
+                canvas.DrawLine(x - Math.Sin(angle) * 1.4, y + Math.Cos(angle) * 1.4, x + Math.Sin(angle) * 1.4,
                     y - Math.Cos(angle) * 1.4, sectionLine, 0.2);
-                Bubble(page, x, y, label, sectionLine);
+                Bubble(canvas, x, y, label, sectionLine);
             }
         }
     }
 
-    private static void Bubble(PdfPage page, double x, double y, string name, double widthMillimetres)
+    private static void Bubble(IPlanCanvas canvas, double x, double y, string name, double widthMillimetres)
     {
         const double radius = 3.5;
         var points = new List<(double X, double Y)>(24);
@@ -1112,16 +2377,16 @@ public static class PlanPrinter
             double angle = i * Math.PI * 2 / 24;
             points.Add((x + radius * Math.Cos(angle), y + radius * Math.Sin(angle)));
         }
-        page.DrawPolyline(points, widthMillimetres, true, 1);
-        page.DrawText(name, x, y - 1.4, 3, PdfTextAlignment.Center);
+        canvas.DrawPolyline(points, widthMillimetres, true, 1);
+        canvas.DrawText(name, x, y - 1.4, 3, PdfTextAlignment.Center);
     }
 
     /// <summary>Draws the dimension chains between the grid lines: a horizontal chain across the top of the plan and a
     /// vertical chain down its right side, each between neighbouring grids with the distance in millimetres.</summary>
-    private static void DimChains(PdfPage page, PlanContent content, Func<double, double> toX,
+    private static void DimChains(IPlanCanvas canvas, PlanContent content, Func<double, double> toX,
         Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clipRect = null)
     {
-        if (page.Owner.Font == null) return;
+        if (!canvas.CanDrawText) return;
         var xs = new List<double>();
         foreach (var grid in content.Grids)
         {
@@ -1171,14 +2436,14 @@ public static class PlanPrinter
         double top = toY(faceMaxY + DimChainOffsetMillimetres);
         if (xs.Count >= 2)
         {
-            page.DrawLine(toX(xs[0]), top, toX(xs[^1]), top, 0.15, 0.3);
+            canvas.DrawLine(toX(xs[0]), top, toX(xs[^1]), top, 0.15, 0.3);
             for (int i = 0; i < xs.Count; i++)
             {
                 double x = toX(xs[i]);
-                page.DrawLine(x - 1.5, top - 1.5, x + 1.5, top + 1.5, 0.15, 0.3);
+                canvas.DrawLine(x - 1.5, top - 1.5, x + 1.5, top + 1.5, 0.15, 0.3);
                 if (i == 0) continue;
                 double millimetres = xs[i] - xs[i - 1];
-                page.DrawText($"{millimetres:0}", (x + toX(xs[i - 1])) / 2, top + 1.2, 2.2,
+                canvas.DrawText($"{millimetres:0}", (x + toX(xs[i - 1])) / 2, top + 1.2, 2.2,
                     PdfTextAlignment.Center, 0.25);
             }
         }
@@ -1191,8 +2456,10 @@ public static class PlanPrinter
     /// green, a hall blue, a kitchen tan, a laundry brown, a living room light green, a mechanical room green, a master
     /// bedroom blue violet, a master bath magenta, a bedroom cyan, an entry hall yellow, a linen teal; anything else light
     /// grey.</summary>
-    internal static PdfColor RoomFill(string name)
+    internal static PdfColor RoomFill(string name, IReadOnlyDictionary<string, uint>? colors = null)
     {
+        if (colors != null && colors.TryGetValue(name, out uint rgb))
+            return new PdfColor((rgb & 255) / 255.0, ((rgb >> 8) & 255) / 255.0, ((rgb >> 16) & 255) / 255.0);
         string lower = name.ToLowerInvariant();
         PdfColor color = lower switch
         {
@@ -1215,7 +2482,7 @@ public static class PlanPrinter
     }
 
     /// <summary>The signed area of a polygon (shoelace); its magnitude is the area and its sign the winding.</summary>
-    private static double SignedArea(List<(double X, double Y)> points)
+    internal static double SignedArea(List<(double X, double Y)> points)
     {
         double sum = 0;
         for (int i = 0; i < points.Count; i++)
@@ -1227,58 +2494,8 @@ public static class PlanPrinter
         return sum / 2;
     }
 
-    /// <summary>The plan silhouette of a piece of furniture: the boundary of the union of all its faces projected on
-    /// XY, traced on a grid of <paramref name="cell"/> millimetres. The non-convex plan shape (a chair back, the gap
-    /// between legs) survives, which the convex hull and the single top face both lose.</summary>
-    private static List<(double X1, double Y1, double X2, double Y2)> SilhouetteLines(
-        Element element, double cell)
-    {
-        if (element.Geometry is not { Faces.Count: > 0 } geometry) return [];
-        var faces = new List<(List<(double X, double Y)> Points, double MinX, double MaxX, double MinY, double MaxY)>();
-        foreach (var face in geometry.Faces)
-        {
-            if (face.OuterVertices is not { Count: >= 3 } vertices) continue;
-            var points = vertices.Select(vertex => (X: vertex[0] * FeetToMillimetres,
-                Y: vertex[1] * FeetToMillimetres)).ToList();
-            faces.Add((points, points.Min(point => point.X), points.Max(point => point.X),
-                points.Min(point => point.Y), points.Max(point => point.Y)));
-        }
-        if (faces.Count == 0) return [];
-        double x0 = faces.Min(face => face.MinX), x1 = faces.Max(face => face.MaxX);
-        double y0 = faces.Min(face => face.MinY), y1 = faces.Max(face => face.MaxY);
-        int nx = (int)Math.Ceiling((x1 - x0) / cell) + 1;
-        int ny = (int)Math.Ceiling((y1 - y0) / cell) + 1;
-        if (nx < 1 || ny < 1 || (long)nx * ny > 400_000) return [];
-        var inside = new bool[nx, ny];
-        for (int i = 0; i < nx; i++)
-            for (int j = 0; j < ny; j++)
-            {
-                double cx = x0 + (i + 0.5) * cell, cy = y0 + (j + 0.5) * cell;
-                foreach (var face in faces)
-                {
-                    if (cx < face.MinX || cx > face.MaxX || cy < face.MinY || cy > face.MaxY) continue;
-                    if (!PointInPolygon(cx, cy, face.Points)) continue;
-                    inside[i, j] = true;
-                    break;
-                }
-            }
-        var lines = new List<(double X1, double Y1, double X2, double Y2)>();
-        for (int i = 0; i < nx; i++)
-            for (int j = 0; j < ny; j++)
-            {
-                if (!inside[i, j]) continue;
-                double left = x0 + i * cell, right = left + cell;
-                double bottom = y0 + j * cell, top = bottom + cell;
-                if (i == 0 || !inside[i - 1, j]) lines.Add((left, bottom, left, top));
-                if (i == nx - 1 || !inside[i + 1, j]) lines.Add((right, bottom, right, top));
-                if (j == 0 || !inside[i, j - 1]) lines.Add((left, bottom, right, bottom));
-                if (j == ny - 1 || !inside[i, j + 1]) lines.Add((left, top, right, top));
-            }
-        return lines;
-    }
-
     /// <summary>Even-odd point-in-polygon test on a closed outline.</summary>
-    private static bool PointInPolygon(double x, double y, IReadOnlyList<(double X, double Y)> polygon)
+    internal static bool PointInPolygon(double x, double y, IReadOnlyList<(double X, double Y)> polygon)
     {
         bool inside = false;
         for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)

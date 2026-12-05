@@ -25,33 +25,50 @@ internal static partial class GRepParserV2
     private static readonly bool MeshDisplayNodes = Environment.GetEnvironmentVariable("RVTIO_X_DISPLAYNODE") != "0";
 
     private static List<GeometryNode>? BuildNodes(Cur c, Dictionary<uint, SurfaceRec> surfaces, HashSet<uint> bodyFaces,
-        IEnumerable<uint> inactiveBodyFaces, Dictionary<uint, List<int>> loopsByFace,
+        IEnumerable<uint> inactiveBodyFaces, Dictionary<uint, List<int>> loopsByFace, Dictionary<uint, EdgeRec?> edges,
         Dictionary<uint, (int Node, int Style)> nodeByFace, Dictionary<int, long> nodeOrders,
-        List<(int Node, int Style, int RenderStyleId)>? displayOnlyNodes = null, List<MeshNodeMeasure>? nodeMeasures = null)
+        List<(int Node, int Style, int RenderStyleId)>? displayOnlyNodes = null, List<MeshNodeMeasure>? nodeMeasures = null,
+        bool measureSourceNodes = false)
     {
-        var edges = EdgesByHandle(c);
         MeshMarkFreeformEdges(edges, surfaces);
         var inactiveByNode = inactiveBodyFaces.Where(nodeByFace.ContainsKey).GroupBy(h => nodeByFace[h].Node)
             .ToDictionary(g => g.Key, g => g.ToList());
         var result = new List<GeometryNode>();
-        var vertexTable = MeshVertexModel ? MeshVertexTable.Build(c, edges, surfaces, bodyFaces, loopsByFace) : null;
+        MeshVertexTable? vertexTable = null;
+        bool meshCurvedPlanarEdges = Environment.GetEnvironmentVariable("RVTIO_X_CURVEDEDGE") == "1";
         // a geometry that carries no node ids at all (the own GRep of a railing or a wall) is the
         // one node 0
         bool withoutNodes = !bodyFaces.Any(nodeByFace.ContainsKey);
-        var closedNodes = nodeMeasures != null ? ClosedNodes(c.Edges.Select(edge => (edge.FaceA, edge.FaceB)), nodeByFace) : [];
+        var closedNodes = nodeMeasures != null ? ClosedNodes(ContourEdges(c), nodeByFace) : [];
         foreach (var group in c.FaceOrder.Where(bodyFaces.Contains).Where(handle => withoutNodes || nodeByFace.ContainsKey(handle))
                      .GroupBy(handle => withoutNodes ? 0 : nodeByFace[handle].Node).Where(g => g.Key > 0 || withoutNodes))
         {
             bool curved = false, usable = true;
             // The surface integrals of the node. A closed node whose faces point into it (negative signed volume, a cutting body) is not a
             // solid the exporter takes: its measure keeps the negative volume, which the quantities read as "not taken"; its geometry is exported as ever.
-            var measured = MeasureAnalyticSolid(c, group, surfaces, loopsByFace, edges);
+            // A trimmed ruled face is integrated over the coedges as saved, before the mesh refinements, so its whole node is read that way.
+            bool measureRuled = !measureSourceNodes && closedNodes.Contains(group.Key)
+                && group.Any(handle => surfaces.TryGetValue(handle, out var s) && s.Kind == SurfKind.Ruled);
+            var measured = MeasureAnalyticSolid(c, group, surfaces, loopsByFace, edges,
+                measureSourceNodes || measureRuled, rawCoedges: measureRuled);
+            if (measured == null && measureSourceNodes && closedNodes.Contains(group.Key))
+                measured = MeasureEllipticalExtrusion(c, group, surfaces, loopsByFace, edges, volumeOnly: false);
             if (nodeMeasures != null && group.Key > 0 && measured is { } integrals
                 && (integrals.Volume > 0 || integrals.Volume < 0 && !c.IncludeNonVisible && closedNodes.Contains(group.Key)))
-                nodeMeasures.Add(new MeshNodeMeasure(group.Key, integrals.Area, integrals.Volume));
+                nodeMeasures.Add(new MeshNodeMeasure(group.Key, integrals.Area, integrals.Volume)
+                {
+                    SourceFaces = measureSourceNodes ? group.ToHashSet() : null,
+                });
             if (MeshNodeLog)
                 DiagnosticSink.WriteLine($"[meshnode] eid={c.ElementId} node={group.Key} active {string.Join(",", group.GroupBy(h => surfaces.TryGetValue(h, out var sx) ? sx.Kind.ToString() : "none").Select(g => $"{g.Key}:{g.Count()}"))}"
                     + $" inactive {(inactiveByNode.TryGetValue(group.Key, out var inx) ? string.Join(",", inx.GroupBy(h => c.DirectSurfaceByFace.TryGetValue(h, out var sy) ? sy.Kind.ToString() : "none").Select(g => $"{g.Key}:{g.Count()}")) : "-")}");
+            // Planar nodes still contribute the analytic measures above, but emit no mesh.
+            if (!MeshNodeLog && !meshCurvedPlanarEdges
+                && group.All(h => surfaces.TryGetValue(h, out var surface) && surface.Kind == SurfKind.Plane)
+                && (!inactiveByNode.TryGetValue(group.Key, out var inactivePlanar)
+                    || inactivePlanar.All(h => c.DirectSurfaceByFace.TryGetValue(h, out var surface) && surface.Kind == SurfKind.Plane)))
+                continue;
+            if (MeshVertexModel) vertexTable ??= MeshVertexTable.Build(c, edges, surfaces, bodyFaces, loopsByFace);
             var faces = new List<BrFace>();
             foreach (uint handle in group)
             {
@@ -67,7 +84,7 @@ internal static partial class GRepParserV2
                 curved |= surface.Kind != SurfKind.Plane;
                 faces.Add(face);
             }
-            if (usable && !curved && Environment.GetEnvironmentVariable("RVTIO_X_CURVEDEDGE") == "1"
+            if (usable && !curved && meshCurvedPlanarEdges
                 && faces.Any(f => f.Loops.Any(l => l.Coedges.Any(ce => ce.Curve is { Kind: not CurveKind.Line }))))
                 curved = true;
             // Revit's isPlanar looks at every face of the node, the inactive ones included:
@@ -182,7 +199,10 @@ internal static partial class GRepParserV2
 
 /// <summary>The surface integrals of a Geometry node (square feet, cubic feet): its area and its signed volume. A negative volume is that of a closed
 /// node whose faces point into it; the exporter takes no solid from it.</summary>
-internal sealed record MeshNodeMeasure(int Node, double Area, double Volume);
+internal sealed record MeshNodeMeasure(int Node, double Area, double Volume)
+{
+    internal IReadOnlySet<uint>? SourceFaces { get; init; }
+}
 
 /// <summary>
 /// One Geometry node written as a triangle set: its faces in the terms of the Revit face

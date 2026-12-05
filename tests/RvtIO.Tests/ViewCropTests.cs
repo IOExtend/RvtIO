@@ -108,6 +108,26 @@ public class ViewCropTests
         Assert.Equal([0, 1, 0], view.ViewCrop.Up);
     }
 
+    [Theory]
+    [InlineData(310, true)]
+    [InlineData(311, false)]
+    public void ApplyViewCrops_KeepsAReferenceBoundaryOnItsOwningMarker(int owner, bool attached)
+    {
+        var (state, view) = JoinedState();
+        var parent = new Element { Id = 310 };
+        var marker = new Element { Id = 55, SerializedOwnerDbViewId = owner };
+        var boundary = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], 10, 20, 30, 40, true);
+        state.ViewCropBlocks[55] = state.ViewCropBlocks[313];
+        state.ViewCropBlocks.Remove(313);
+        state.SectionViews[55] = (1, new(310, 0, null, CalloutHead: [35, 40, 0],
+            ReferencedViewId: view.Id, ReferenceBoundary: boundary));
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view, parent, marker] }, state);
+
+        Assert.Null(view.ViewCrop);
+        Assert.Equal(attached ? boundary : null, marker.ReferenceCallout?.Boundary);
+    }
+
     [Fact]
     public void ApplyViewCrops_InactiveBoundsKeepWholeModel()
     {
@@ -124,6 +144,64 @@ public class ViewCropTests
         Assert.False(view.ViewCrop!.Active);
     }
 
+    [Theory]
+    [InlineData(1, false, true)]
+    [InlineData(2, false, false)]
+    [InlineData(1, null, false)]
+    public void ApplyViewCrops_RequiresAConfirmedOrthographicProjectionAndSectionBoxState(
+        int projection, bool? boxEnabled, bool expected)
+    {
+        var (state, view) = JoinedState();
+        view.NativeRootClassName = "DBView3d";
+        var viewer = new TfBlockDeserializer.NativeParams();
+        viewer.Fields["621:m_projMethodType"] = projection;
+        viewer.Fields["4122:m_modelClipBoxId"] = 314;
+        state.NativeParams[313] = viewer;
+        var box = new TfBlockDeserializer.NativeParams { ModelClipBoxEnabled = boxEnabled };
+        box.Fields["2505:m_viewer3dId"] = 313;
+        state.NativeParams[314] = box;
+        var display = new ViewModelDisplay(7, true, true, 0);
+        state.ThreeDimensionalDisplay[312] = display;
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view] }, state);
+
+        Assert.Equal(expected, view.HasSavedOrthographicProjection);
+        Assert.Null(view.OrthographicModelBounds);
+        if (expected) Assert.Same(display, view.OrthographicDisplay);
+    }
+
+    [Theory]
+    // The stored mode: 0 none, 1 clip with a line, 2 clip without a line; -1 leaves it to the far side of the box.
+    [InlineData("DBViewSection", -1, true, true, false)]
+    [InlineData("DBViewSection", -1, false, false, false)]
+    [InlineData("DBViewSection", 0, true, false, false)]
+    [InlineData("DBViewSection", 1, true, true, true)]
+    [InlineData("DBViewSection", 2, true, true, false)]
+    [InlineData("DBViewSection", null, true, false, false)]
+    [InlineData("DBViewPlan", 2, true, false, false)]
+    public void ApplyViewCrops_ReadsTheFarClippingOfASection(string viewClass, int? stored, bool farSideActive,
+        bool clips, bool line)
+    {
+        var state = new ParsingState();
+        state.ViewCropBlocks[313] = ([0, 0, 10], [[1, 0, 0], [0, 1, 0], [0, 0, -1]],
+            [45.0, -20.0, 15.0, -50.0, 37.5, -100], [true, true, true, true, farSideActive, false], 312);
+        var view = new Element { Id = 312, NativeRootClassName = viewClass };
+        if (stored is int mode)
+        {
+            state.NativeParams[312] = new TfBlockDeserializer.NativeParams();
+            state.NativeParams[312].Fields["108:m_backClipping"] = mode;
+        }
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view] }, state);
+
+        Assert.Equal(clips ? 37.5 : null, view.ViewCrop!.FarClip);
+        Assert.Equal(line, view.ViewCrop.FarClipLine);
+    }
+
+    [Fact]
+    public void FarClippingMode_IsKeptByAProductionParse() =>
+        Assert.True(TfBlockDeserializer.IsCapturedInProduction("108:m_backClipping"));
+
     [Fact]
     public void ApplyViewCrops_UnknownViewIsIgnored()
     {
@@ -135,6 +213,86 @@ public class ViewCropTests
         ElementBuilder.ApplyViewCrops(info, state);
 
         Assert.Null(view.ViewCrop);
+    }
+
+    [Theory]
+    [InlineData(true, 0.125, true, 312, true, true)]
+    [InlineData(false, 0.125, false, 312, true, true)]
+    [InlineData(true, -0.125, false, 105, true, true)]
+    [InlineData(true, 0.125, true, 312, false, true)]
+    [InlineData(true, 0.125, true, 312, false, false)]
+    [InlineData(true, 0.125, true, 312, false, true, true, true)]
+    [InlineData(true, 0.125, true, 312, false, true, true, false)]
+    public void SectionViewer_ReadsAnnotationOffsetsAndParentCallout(
+        bool active, double left, bool hasCrop, int calloutView, bool straight, bool matchingAnchor,
+        bool reference = false, bool boundaryActive = true)
+    {
+        const uint sectionId = 55;
+        const ushort sectionClass = 3545, annotationOffsetsClass = 334;
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(sectionId);
+        writer.Write(0u);
+        writer.Write(0u);
+        writer.Write(sectionClass);
+        writer.Write(new byte[9 * 4]); // Element stores and pointers, all null or empty.
+        writer.Write(sectionId);
+        writer.Write(new byte[7 * 4 + 3]); // Other Element IDs and flags.
+        foreach (double value in new double[]
+        {
+            1, 2, 3,                        // Origin.
+            0, 1, 0, 0, 0, 1, 1, 0, 0,      // Right, up, view direction.
+            6, 4, 9, 5, 0, 0,               // Upper and lower bounds by axis.
+        }) writer.Write(value);
+        writer.Write(new byte[] { 1, 1, 1, 1, 0, 0 });
+        writer.Write(boundaryActive);
+        writer.Write(uint.MaxValue);
+        writer.Write(annotationOffsetsClass);
+        writer.Write(new byte[7 * 8]); // Viewer placement.
+        writer.Write(345); // Viewed DBView ID.
+        writer.Write(new byte[3 * 4 + 2 + 2]); // Other IDs, method and flags preceding the reference flag.
+        writer.Write(reference);
+        writer.Write(active);
+        writer.Write(0u); // ViewLayout.
+        writer.Write(0u); // Crop loops.
+        writer.Write(0.01);
+        writer.Write(new byte[6 * 8]); // Section offsets.
+        writer.Write(312); // Parent view.
+        writer.Write(new byte[3 * 4 + 4]); // Old parent, creation method, angle and flags.
+        writer.Write(new byte[2 * 4]); // Empty front cut and creation pointer.
+        writer.Write(1); // One CalloutGraphicsViewData.
+        writer.Write(calloutView);
+        writer.Write(1.25);
+        writer.Write(2.5);
+        writer.Write(3.75);
+        writer.Write(new byte[48]); // Eye offset and leader end.
+        foreach (double value in new[] { 1.25, 2d, 3.5 }) writer.Write(value); // Elbow.
+        foreach (double value in new[] { 1.25, 2.5, matchingAnchor ? 3.75 : 4 }) writer.Write(value);
+        writer.Write(new byte[32]); // Leader fields through m_extraData.
+        writer.Write(straight);
+        foreach (double value in new[] { left, 0.25, 0.375, 0.5 }) writer.Write(value);
+        uint size = (uint)(stream.Position + 4 - 16);
+        writer.Write(size);
+        stream.Position = 8;
+        writer.Write(size);
+
+        Assert.True(TfBlockDeserializer.TryExtractSectionViewdata(stream.ToArray(), 0, size, sectionClass, out var section));
+        Assert.Equal(312, section.ParentViewId);
+        Assert.Equal(hasCrop ? (left, 0.25, 0.375, 0.5) : ((double, double, double, double)?)null, section.AnnotationCrop);
+        bool hasCallout = calloutView == section.ParentViewId && (straight || matchingAnchor);
+        Assert.Equal(hasCallout ? new[] { 1.25, 2.5, 3.75 } : null, section.CalloutHead);
+        Assert.Equal(hasCallout && !straight ? new[] { 1.25, 2d, 3.5 } : null, section.CalloutElbow);
+        Assert.Equal(reference ? 345 : (int?)null, section.ReferencedViewId);
+        if (reference && boundaryActive)
+        {
+            var boundary = Assert.IsType<ViewCropFrame>(section.ReferenceBoundary);
+            Assert.Equal((1d, 2d, 3d), (boundary.OriginX, boundary.OriginY, boundary.OriginZ));
+            Assert.Equal((4d, 5d, 6d, 9d), (boundary.X0, boundary.Y0, boundary.X1, boundary.Y1));
+        }
+        else
+        {
+            Assert.Null(section.ReferenceBoundary);
+        }
     }
 
     [Fact]
@@ -153,7 +311,7 @@ public class ViewCropTests
         Assert.Equal((12.1369 + 2.1365) * 304.8, y1, 3);
     }
 
-    [Fact]
+    [SkippableFact]
     public void SampleFile_StairDetailClipLandsOnItsFrame()
     {
         // End to end on the sample model: the detail's absolute crop edges map through DrawContent's
@@ -185,13 +343,12 @@ public class ViewCropTests
         Assert.Equal(frameX + (x1 - x0) / scale, originX + (x1 - content.MinX) / scale, 6);
     }
 
-    [Fact]
+    [SkippableFact]
     public void SampleFile_WallRoofDetailCropMatchesFile()
     {
         // The Typical Wall Roof Connection detail: its file crop (660 x 837 mm at roof height) is the detail's
         // true extent, while the old plane-origin window sat floors below it and showed the wrong slice.
-        // The absolute crop edges map through DrawContent's mapping exactly onto the TryCropFrame corners,
-        // and a crop-collected detail carries no datum annotation of its own.
+        // Its annotation crop extends one inch from the model crop and the grid has authored ends.
         string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
         if (path == null) throw new SkipException("Private fixture 'Test_2022.rvt' is not available.");
         var document = RvtDocument.Open(path);
@@ -210,19 +367,30 @@ public class ViewCropTests
         double centerX = viewport?.ViewportOffset is { Length: >= 2 } offset ? offset[0] * 304.8 : 0;
         double centerY = viewport?.ViewportOffset is { Length: >= 2 } off ? off[1] * 304.8 : 0;
 
-        var content = ElevationPrinter.Collect(document, "section", false, view, null, isDetail: true);
+        Assert.NotNull(view.ViewAnnotationCrop);
+        Assert.Equal((1.0 / 12, 1.0 / 12, 1.0 / 12, 1.0 / 12), view.ViewAnnotationCrop.Value);
+        var cropRect = SheetComposer.CropContentRect(crop);
+        var content = ElevationPrinter.Collect(document, "section", false, view, null, isDetail: true,
+            cropWindow: cropRect, viewportScale: scale);
         Assert.NotNull(content);
-        Assert.Empty(content!.Levels);
-        Assert.Empty(content.Grids);
+        var roof = Assert.Single(content.Levels, level => level.Label == "Roof Line");
+        Assert.True(content.NativeLevels!.ContainsKey(roof.Y));
+        var grid = Assert.Single(content.Grids, datum => datum.Name == "A");
+        Assert.True(content.NativeGrids!.ContainsKey(grid.X));
+        Assert.NotNull(view.SectionCallout);
+        Assert.Equal("Typ. Wall Section", document.GetElement(view.SectionCallout.Value.ParentId)?.Name);
+        Assert.NotEmpty(content.Insulation!);
+        Assert.Equal(2, content.DetailBreaks!.Count);
+        Assert.Contains(content.LayerHatches!, hatch => hatch.Grids is [{ Target: 0, Segments.Length: 0 }]);
         Assert.True(SheetComposer.TryCropFrame(centerX, centerY, scale, crop, content.MinX, content.MinY,
             out double frameX, out double frameY, out _, out _, out double originX, out double originY));
-        var (x0, y0, x1, y1) = SheetComposer.CropContentRect(crop);
+        var (x0, y0, x1, y1) = cropRect;
         Assert.Equal(frameX, originX + (x0 - content.MinX) / scale, 6);
         Assert.Equal(frameY, originY + (y0 - content.MinY) / scale, 6);
         Assert.Equal(frameX + (x1 - x0) / scale, originX + (x1 - content.MinX) / scale, 6);
     }
 
-    [Fact]
+    [SkippableFact]
     public void SampleFile_WallRoofDetailCropWindowKeepsInCropEdges()
     {
         // Filtering by the file crop rectangle at collection (not just at draw time) keeps the occlusion
@@ -242,17 +410,18 @@ public class ViewCropTests
             cropWindow: (x0, y0, x1, y1));
 
         Assert.NotNull(content);
-        // The collected bounds stay within the crop up to a small slop from clipping arithmetic; what
-        // matters is that the slice is dense, not starved the way the whole-model pass left it (18 edges
-        // touched the crop there).
-        Assert.True(content!.MinX >= x0 - 25 && content.MaxX <= x1 + 25,
-            $"Content X[{content.MinX:F0},{content.MaxX:F0}] escapes crop X[{x0:F0},{x1:F0}].");
-        Assert.True(content.MinY >= y0 - 25 && content.MaxY <= y1 + 25,
-            $"Content Y[{content.MinY:F0},{content.MaxY:F0}] escapes crop Y[{y0:F0},{y1:F0}].");
+        // Datum heads have their own annotation extents. Check the collected construction edges.
+        Assert.All(content.Edges, edge =>
+        {
+            Assert.InRange(edge.X1, x0 - 25, x1 + 25);
+            Assert.InRange(edge.X2, x0 - 25, x1 + 25);
+            Assert.InRange(edge.Y1, y0 - 25, y1 + 25);
+            Assert.InRange(edge.Y2, y0 - 25, y1 + 25);
+        });
         Assert.True(content.Edges.Count > 18, $"Crop slice starved: {content.Edges.Count} edges.");
     }
 
-    [Fact]
+    [SkippableFact]
     public void SampleFile_ViewportTitleLineMatchesReference()
     {
         // The South viewport's title extension line: the file stores its origin on the sheet and its length
@@ -277,7 +446,7 @@ public class ViewCropTests
         Assert.Equal(1.719, viewport.ViewportLabelLength.Value, 3);
     }
 
-    [Fact]
+    [SkippableFact]
     public void SampleFile_StairDetailTitleLineMatchesReference()
     {
         // The Main Stair Detail viewport's title line, same record: origin (1.1061, 0.8355) ft, length 1.126 ft.
@@ -335,6 +504,21 @@ public class ViewCropTests
             out _, out _, out _, out _, out _, out _);
 
         Assert.False(ok);
+    }
+
+    [Theory]
+    [InlineData(-280, 85.76, true)]
+    [InlineData(-400, -34.24, true)]
+    [InlineData(-430, -64.24, false)]
+    public void CroppedDetailUsesTheMappedFrameToDetermineSheetOverlap(
+        double viewportY, double frameY, bool overlaps)
+    {
+        var crop = new ViewCropFrame(0, 0, 0, [0, -1, 0], [0, 0, 1], [1, 0, 0],
+            -12, 12, 12, 14, true);
+        Assert.True(SheetComposer.TryCropFrame(420, viewportY, 10, crop, 0, 0,
+            out double x, out double y, out double width, out double height, out _, out _));
+        Assert.Equal(frameY, y, 4);
+        Assert.Equal(overlaps, SheetComposer.CropOverlapsSheet(x, y, width, height, 841, 594));
     }
 
     [Fact]

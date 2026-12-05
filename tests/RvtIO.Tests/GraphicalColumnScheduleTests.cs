@@ -1,0 +1,188 @@
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+using RvtIO.Print;
+using Xunit;
+using static RvtIO.Parsing.WideBlockWalker;
+
+namespace RvtIO.Tests;
+
+public class GraphicalColumnScheduleTests
+{
+    [Theory]
+    [InlineData(701, 701)]
+    [InlineData(-1, 0)]
+    public void ViewReadsTheFontAndStyleForEachTextRole(long titleFont, int expectedTitleFont)
+    {
+        const string view = "DBViewGraphSchedColumn";
+        const string position = "GridIntPnt";
+        var walk = new Walk { Exact = true };
+        AddInteger(view, "m_visLevelIds#", 1);
+        AddInteger(view, "m_visLevelIds@0", 100);
+        AddInteger(view, "m_hiddenLevelIds#", 0);
+        AddInteger(view, "m_visGridIntPntArr#", 1);
+        AddInteger(view, "m_columnsPerRow", 1);
+        AddInteger(view, "m_groupSimilar", 0);
+        AddInteger(view, "m_groupInfoArr#", 0);
+        Add(view, "m_widthScale@0", 1d);
+        Add(view, "m_widthScale@1", 1d);
+        Add(view, "m_widthScale@2", 1d);
+        Add("DBView", "m_scale", 0.01);
+        foreach (string field in new[] { "m_meshWidth", "m_sideWidth", "m_heightAbove", "m_heightBelow",
+            "m_heightBetween", "m_titleHeight", "m_titleHeightLast" })
+            Add(view, field, 0.1);
+        Add(position, "m_offset0", 0d);
+        Add(position, "m_offset1", 0d);
+        AddInteger(position, "m_grid0Id", -1);
+        AddInteger(position, "m_grid1Id", -1);
+        AddInteger(position, "m_columnIdArr#", 1);
+        AddInteger(position, "m_columnIdArr@0", 200);
+        Add("GCSTextInfo", "m_height", 0.003);
+        Add("GCSTextInfo", "m_height", 0.004);
+        Add("GCSTextInfo", "m_height", 0.005);
+        AddStyle(0, 21, titleFont, true, true);
+        AddStyle(1, 22, 702, true, false);
+        AddStyle(2, 23, 703, false, false);
+
+        var schedule = Assert.IsType<GraphicalColumnSchedule>(GraphicalColumnScheduleReader.ReadView(walk));
+        Assert.Equal(new(0.005, true, expectedTitleFont, true), schedule.TitleText);
+        Assert.Equal(new(0.003, true, 702), schedule.LevelText);
+        Assert.Equal(new(0.004, false, 703), schedule.LocationText);
+
+        void Add(string declaring, string field, double value) =>
+            walk.Captures.Add(new($"all:{declaring}.{field}", CaptureKind.Real, 0, value, null, true, -1, declaring, field));
+
+        void AddInteger(string declaring, string field, long value, int queue = -1) =>
+            walk.Captures.Add(new($"all:{declaring}.{field}", CaptureKind.Integer, value, 0, null, queue < 0, queue, declaring, field));
+
+        void AddStyle(int index, int queue, long font, bool bold, bool italic)
+        {
+            walk.Captures.Add(new($"all:{view}.m_aoAttrs@{index}", CaptureKind.PointerClass, 625, 0, null,
+                true, -1, view, "m_aoAttrs", QueuePosition: queue));
+            AddInteger("LineAndTextAttr", "m_fontId", font, queue);
+            AddInteger("LineAndTextAttr", "m_bBold", bold ? 1 : 0, queue);
+            AddInteger("LineAndTextAttr", "m_bItalic", italic ? 1 : 0, queue);
+        }
+    }
+
+    [Theory]
+    [InlineData(2, 4, 0, true)]
+    [InlineData(4, 2, 0, false)]
+    [InlineData(2, 4, 1, false)]
+    public void PlacementReadsOnlyOrderedUnrotatedRows(int first, int last, int orientation, bool supported)
+    {
+        var walk = new Walk { Exact = true };
+        walk.Captures.AddRange([
+            Integer("Viewport.m_dbViewId", 50),
+            Integer("Viewport.m_viewportOrientation", orientation),
+            Integer("GCSViewport.m_rowsFrom", first),
+            Integer("GCSViewport.m_rowsThru", last),
+            new("all:Viewport.m_offset@0", CaptureKind.Real, 0, 1, null, true, -1, "Viewport", "m_offset"),
+            new("all:Viewport.m_offset@1", CaptureKind.Real, 0, 2, null, true, -1, "Viewport", "m_offset"),
+            new("all:Viewport.m_offset@2", CaptureKind.Real, 0, 0, null, true, -1, "Viewport", "m_offset"),
+        ]);
+        var placement = GraphicalColumnScheduleReader.ReadPlacement(walk);
+        Assert.Equal(supported, placement != null);
+        if (placement != null)
+        {
+            Assert.Equal(50, placement.ViewId);
+            Assert.Equal(first, placement.FirstRow);
+            Assert.Equal(last, placement.LastRow);
+            Assert.Equal(new double[] { 1, 2, 0 }, placement.Offset);
+        }
+
+        static Capture Integer(string key, int value) =>
+            new("all:" + key, CaptureKind.Integer, value, 0, null, true, -1, key[..key.IndexOf('.')], key[(key.IndexOf('.') + 1)..]);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public void SegmentKeepsGridAndUsesTheSelectedColumnsProjectionStyle(bool styled, bool round, bool placed)
+    {
+        var cutColumn = Column(21, "B-1");
+        cutColumn.Geometry = new GeometryData
+        {
+            BoundingBox = [0, 0, 0.25, 0.5, 0.5, 0.75],
+            Instances = placed ? [new GeoInstance { SymbolId = 22, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] }] : null,
+            Faces = [new GeoFace
+            {
+                AnalyticCylinderAxis = [0, 0, 1],
+                AnalyticCylinderOrigin = [0.25, 0.25, 0.25],
+                AnalyticCylinderRadius = round ? 0.25 : 0.04,
+                OuterVertices = [[0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.5, 0.25, 0.75]],
+            }],
+        };
+        var data = new RevitFileInfo
+        {
+            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), Column(20, "A-1"), cutColumn],
+        };
+        if (styled)
+        {
+            const int category = (int)BuiltInCategory.OST_StructuralColumns;
+            data.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [20] = (category, -1, 1, 2, 255, 50),
+                [21] = (category, -1, 2, 1, 0, -1),
+            };
+            data.PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.24 / 864, 0.9 / 864, 1.44 / 864] }, [0.36 / 864]);
+            data.LinePatterns = new Dictionary<int, (string, List<(double, int)>)>
+            {
+                [50] = ("Short dashes", [(0.6 / 864, 0), (0.4 / 864, 1)]),
+            };
+        }
+        var doc = RvtDocument.FromInfo(data);
+        var text = new GraphicalColumnSchedule.TextStyle(0.006, false);
+        var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int> { 11 },
+            [new(-1, -1, 0, 0, [20]), new(-1, -1, 0, 0, [21])], 1, 0.01, 0.1, 0.1, 0.05, 0.1, 0.05,
+            0, 0, false, "", text, text, text);
+        if (styled && round)
+            schedule = schedule with
+            {
+                ElementProjections = new Dictionary<int, ProjectionLineStyle> { [21] = new(3, null, null) },
+            };
+        var page = new PdfDocument().AddPage(new(220, 270));
+        var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 2, 2, null, null);
+        var bounds = SheetComposer.DrawGraphicalColumnSchedule(page, doc, schedule, placement, 10, 170);
+
+        Assert.NotNull(bounds);
+        Assert.Equal(75.512, bounds.Value.Y, 3);
+        Assert.Equal(48.768, bounds.Value.Height, 3);
+        Assert.Equal(styled ? 2 : 3, page.Content.Split(" re S\n", StringSplitOptions.None).Length - 1);
+        if (styled)
+        {
+            Assert.Contains("0.36 w\n0 G\n", page.Content);
+            Assert.Contains(round ? "1.44 w\n0 G\n1 0 0 RG\n" : "0.9 w\n0 G\n1 0 0 RG\n", page.Content);
+            Assert.Contains("[0.46 0.4 0.6 0.4", page.Content);
+            Assert.Contains("[] 0 d\n", page.Content);
+        }
+        else
+            Assert.Contains(" 4.32 4.32 re S\n", page.Content);
+        const string grayStroke = "0.498 0.498 0.498 RG\n";
+        Assert.Equal(round && !placed ? 2 : 0, page.Content.Split(grayStroke, StringSplitOptions.None).Length - 1);
+        if (round && !placed)
+            Assert.Contains((styled ? "1.44" : "0.5102") + " w\n0 G\n" + grayStroke, page.Content);
+        Assert.Contains("(A-1)", page.Content);
+        Assert.Contains("(B-1)", page.Content);
+        Assert.Contains("(Lower)", page.Content);
+        Assert.DoesNotContain("(Upper)", page.Content);
+
+        static Element Level(int id, string name, double elevation) => new()
+        {
+            Id = id, Name = name,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.LEVEL_ELEV, "Elevation"))
+                { StorageType = StorageType.Double, Value = elevation }],
+        };
+
+        static Element Column(int id, string location) => new()
+        {
+            Id = id, BoundingBox = [0, 0, 0, 0.5, 0.5, 1],
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.COLUMN_LOCATION_MARK, "Column Location Mark"))
+                { StorageType = StorageType.String, Value = location }],
+        };
+    }
+}

@@ -51,6 +51,18 @@ public class RtfTextTests
         Assert.Equal(12, parsed?.FontSizePoints);
     }
 
+    [Theory]
+    [InlineData(@"{\rtf1\ul Heading\ulnone\par}", "Heading", true)]
+    [InlineData(@"{\rtf1{\ul Heading} body}", "Heading body", false)]
+    [InlineData(@"{\rtf1\ul Heading\plain body}", "Headingbody", false)]
+    public void Parse_ReportsUnderlineOnlyWhenTheVisibleTextSharesIt(string rtf, string text, bool underlined)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(rtf);
+        var parsed = RtfText.Parse(bytes, 0, bytes.Length, out bool hasUnderline);
+        Assert.Equal(text, parsed?.Text);
+        Assert.Equal(underlined, hasUnderline);
+    }
+
     [Fact]
     public void Parse_SkipsAGeneratorGroup()
     {

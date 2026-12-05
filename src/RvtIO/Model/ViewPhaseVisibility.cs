@@ -1,0 +1,168 @@
+using RvtIO.BuiltIns;
+
+namespace RvtIO.Model;
+
+/// <summary>
+/// What a view does not draw because of its phase, its phase filter and its design options.
+/// Phase: an element's status in the view's phase (Revit's ElementOnPhaseStatus) picks a slot of the filter's stored table
+/// (PhaseFilterElem.m_phaseStatusPresentation), where 0 is "Not Displayed". No filter draws an element built after the
+/// view's phase or demolished before it. Rooms and spaces are drawn only in their own phase. A part of a stair or railing
+/// stores no phase and takes its owner's.
+/// Design options: an option's element is drawn only in the option the view shows for the set - the one the view picks,
+/// else the set's primary.
+/// Without the evidence (no stored view phase, no filter or "None", an undecoded table, an unresolved option) nothing is
+/// left out.
+/// </summary>
+// shortcut: the "overridden" presentation prints as by category, until the print applies graphic overrides.
+internal static class ViewPhaseVisibility
+{
+    private const int NotDisplayed = 0;
+    // The table's slots are ElementOnPhaseStatus: None, Past, Existing, Demolished, New, Temporary, Future.
+    private const int Existing = 2, Demolished = 3, New = 4, Temporary = 5, Slots = 7;
+
+    /// <summary>The elements the view does not draw: the ones it hides itself and the ones its phase or design options leave
+    /// out; null when there are none.</summary>
+    internal static IReadOnlySet<int>? HiddenInView(RevitFileInfo info, int viewId)
+    {
+        var hidden = info.ViewHiddenElements?.GetValueOrDefault(viewId);
+        var leftOut = LeftOut(info, viewId);
+        if (leftOut.Count == 0) return hidden;
+        return hidden == null ? leftOut : new HashSet<int>(leftOut.Concat(hidden));
+    }
+
+    /// <summary>Whether the view leaves the element out. For a check per element: no combined set is built.</summary>
+    internal static bool Hides(RevitFileInfo info, int viewId, int elementId) =>
+        info.ViewHiddenElements?.GetValueOrDefault(viewId)?.Contains(elementId) == true
+        || LeftOut(info, viewId).Contains(elementId);
+
+    /// <summary>The elements the view's phase and design options leave out. Without a view: the ones that do not exist in the
+    /// last project phase or belong to a non-primary option, as the meshes are filtered.</summary>
+    internal static IReadOnlySet<int> LeftOut(RevitFileInfo info, int? viewId) =>
+        info.LeftOutByView.GetOrAdd(viewId ?? -1, _ => viewId is int id ? Of(info, id) : WithoutView(info));
+
+    private static HashSet<int> WithoutView(RevitFileInfo info)
+    {
+        var options = DesignOptions.Of(info.Elements);
+        var lastPhase = ProductRules.BuildExportPhaseFilter(info, exportPhaseId: null, lastPhaseByDefault: true);
+        var phased = PhaseSources(info);
+        return info.Elements.Where(e => options.InNonPrimaryOption(e) == true || lastPhase?.Excludes(phased(e)) == true)
+            .Select(e => e.Id).ToHashSet();
+    }
+
+    private static HashSet<int> Of(RevitFileInfo info, int viewId)
+    {
+        var groups = info.PhaseGroups ??= ElementGroups.Of(info);
+        var options = groups.Options;
+        // A stored pair names a set and the option the view shows for it; the option tells which is which.
+        var picked = new Dictionary<int, int>();
+        foreach (var (first, second) in info.ViewDesignOptionOverrides?.GetValueOrDefault(viewId) ?? [])
+            if (options.SetOf(second) == first) picked[first] = second;
+            else if (options.SetOf(first) == second) picked[second] = first;
+
+        var view = groups.ById.GetValueOrDefault(viewId);
+        var order = info.SerializedProjectPhaseIds ?? [];
+        int viewPhase = Stored(view, BuiltInParameter.VIEW_PHASE) ?? -1;
+        int at = viewPhase >= 0 ? Array.IndexOf(order, viewPhase) : -1;
+        int[]? table = at >= 0 && Stored(view, BuiltInParameter.VIEW_PHASE_FILTER) is int filterId and > 0
+            ? groups.ById.GetValueOrDefault(filterId)?.SerializedPhaseStatusPresentation
+            : null;
+
+        var leftOut = new HashSet<int>();
+        foreach (var (option, ids) in groups.ByOption)
+            if (OtherOption(option))
+                leftOut.UnionWith(ids);
+        if (at < 0) return leftOut;
+        foreach (var (room, ids) in groups.RoomsByPhase)
+            if (room != viewPhase && Array.IndexOf(order, room) >= 0)
+                leftOut.UnionWith(ids);
+        if (table is not { Length: Slots }) return leftOut;
+        foreach (var (phases, ids) in groups.ByPhases)
+            if (NotDrawn(phases.Created, phases.Demolished))
+                leftOut.UnionWith(ids);
+        return leftOut;
+
+        bool OtherOption(int option)
+        {
+            if (options.SetOf(option) is not int set) return false;
+            int? shown = picked.TryGetValue(set, out int own) ? own : options.PrimaryOf(set);
+            return shown != null && shown != option;
+        }
+
+        bool NotDrawn(int createdId, int demolishedId)
+        {
+            int created = Array.IndexOf(order, createdId);
+            if (created < 0) return false;
+            int demolished = Array.IndexOf(order, demolishedId);
+            if (created > at || demolished >= 0 && demolished < at) return true;
+            int status = demolished == at
+                ? created == at ? Temporary : Demolished
+                : created == at ? New : Existing;
+            return table[status] == NotDisplayed;
+        }
+    }
+
+    /// <summary>The elements of a file by what decides whether a view draws them, gathered once: a view then judges each
+    /// design option and each pair of phases, not each element.</summary>
+    internal sealed record ElementGroups(DesignOptions Options, Dictionary<int, Element> ById,
+        Dictionary<int, List<int>> ByOption, Dictionary<(int Created, int Demolished), List<int>> ByPhases,
+        Dictionary<int, List<int>> RoomsByPhase)
+    {
+        internal static ElementGroups Of(RevitFileInfo info)
+        {
+            var groups = new ElementGroups(DesignOptions.Of(info.Elements), [], [], [], []);
+            foreach (var element in info.Elements) groups.ById.TryAdd(element.Id, element);
+            var phased = PhaseSources(info);
+            foreach (var element in info.Elements)
+            {
+                if (element.NativeHeaderDesignOptionId is int option and > 0) Add(groups.ByOption, option, element.Id);
+                if (element.CategoryId is (int)BuiltInCategory.OST_Rooms or (int)BuiltInCategory.OST_MEPSpaces)
+                {
+                    if (element.SerializedRoomPhaseId is int room) Add(groups.RoomsByPhase, room, element.Id);
+                    continue;
+                }
+                var source = phased(element);
+                if (source.SerializedCreatedPhaseId is int created)
+                    Add(groups.ByPhases, (created, source.SerializedDemolishedPhaseId ?? -1), element.Id);
+            }
+            return groups;
+
+            static void Add<TKey>(Dictionary<TKey, List<int>> map, TKey key, int id) where TKey : notnull
+            {
+                if (!map.TryGetValue(key, out var ids)) map.Add(key, ids = []);
+                ids.Add(id);
+            }
+        }
+    }
+
+    /// <summary>The element whose phases decide: itself, or for a part of a stair or railing that stores none, the nearest
+    /// owner (SerializedOwningElementId) that does.</summary>
+    private static Func<Element, Element> PhaseSources(RevitFileInfo info)
+    {
+        Dictionary<int, Element>? byId = null;
+        return element =>
+        {
+            var at = element;
+            // A baluster is two owners away from its railing; the limit also ends a chain that loops.
+            for (int step = 0; step < 4 && at.SerializedCreatedPhaseId is null or -1 && IsStairOrRailingPart(at.CategoryId)
+                && at.SerializedOwningElementId is int ownerId; step++)
+            {
+                byId ??= info.Elements.GroupBy(e => e.Id).ToDictionary(g => g.Key, g => g.First());
+                if (!byId.TryGetValue(ownerId, out var owner)) break;
+                at = owner;
+            }
+            return at;
+        };
+    }
+
+    private static bool IsStairOrRailingPart(int? categoryId) => (BuiltInCategory?)categoryId is
+        BuiltInCategory.OST_StairsRuns or BuiltInCategory.OST_StairsLandings or BuiltInCategory.OST_StairsTrisers
+        or BuiltInCategory.OST_StairsSupports or BuiltInCategory.OST_StairsStringerCarriage
+        or BuiltInCategory.OST_StairsRailing or BuiltInCategory.OST_StairsRailingBaluster
+        or BuiltInCategory.OST_RailingTopRail or BuiltInCategory.OST_RailingHandRail;
+
+    // The reader fills a view without a stored value with a default; only the view's own value counts.
+    private static int? Stored(Element? view, BuiltInParameter parameter) =>
+        view?.NativeStoredParameterIds?.Contains((int)parameter) == true
+            ? view.Parameters.FirstOrDefault(p => p.Id == (int)parameter)?.Value as int?
+            : null;
+}

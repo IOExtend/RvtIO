@@ -12,6 +12,7 @@ public class RvtDocument
     private readonly RevitFileInfo _info;
     private readonly string? _sourcePath;
     private readonly Dictionary<int, Element> _elemById;
+    private readonly Dictionary<long, Element>? _elementsBySourceId;
     private readonly Dictionary<string, Element>? _elemByUniqueId;
     private readonly HashSet<int> _typeElementIds;
 
@@ -21,7 +22,7 @@ public class RvtDocument
     /// <summary>Project metadata (Revit version, build, file path).</summary>
     public FileMetadata Metadata => _info.Metadata;
 
-    /// <summary>Full local file path when opened via <see cref="Open"/>; null when created via <see cref="FromInfo"/>.</summary>
+    /// <summary>Full local file path when opened via <see cref="Open"/>; null when opened via <see cref="OpenStream"/> or created via <see cref="FromInfo"/>.</summary>
     public string? SourcePath => _sourcePath;
 
     /// <summary>Project information (name, number, client, address, etc.).</summary>
@@ -60,7 +61,7 @@ public class RvtDocument
         int id = (int)parameter;
         foreach (var p in element.Parameters)
         {
-            int parameterId = p.Definition?.Id is int definitionId && definitionId != 0 ? definitionId : p.Id;
+            int parameterId = p.DefinitionId is int definitionId && definitionId != 0 ? definitionId : p.Id;
             if (parameterId != id) continue;
             if (p.Value is string text && text.Length > 0) return text;
         }
@@ -86,7 +87,11 @@ public class RvtDocument
 
         _elemById = new Dictionary<int, Element>(info.Elements.Count);
         foreach (var e in info.Elements)
+        {
             _elemById.TryAdd(e.Id, e);
+            if (e.NativeId is long sourceId)
+                (_elementsBySourceId ??= []).TryAdd(sourceId, e);
+        }
 
         // Build type element ID set: elements referenced via ELEM_TYPE_PARAM by other elements
         _typeElementIds = new HashSet<int>();
@@ -94,7 +99,7 @@ public class RvtDocument
         {
             foreach (var p in e.Parameters)
             {
-                if (p.Definition?.Name is "ELEM_TYPE_PARAM" or "ELEM_FAMILY_AND_TYPE_PARAM"
+                if (p.DefinitionName is "ELEM_TYPE_PARAM" or "ELEM_FAMILY_AND_TYPE_PARAM"
                     && p.Value is int typeId && typeId > 0)
                 {
                     _typeElementIds.Add(typeId);
@@ -104,6 +109,7 @@ public class RvtDocument
         }
 
         SynthesizeMissingParams();
+        info.AttachSourceElementIds();
         Parameter.ResolveZeroElementIds(_info);
 
         ResolveElementNames();
@@ -324,6 +330,23 @@ public class RvtDocument
         return new RvtDocument(info, Path.GetFullPath(rvtPath));
     }
 
+    /// <summary>Opens a Revit document from the beginning of a readable, seekable stream, whatever its position.
+    /// The caller keeps the stream: it is only read, never written to, shortened or closed, also when it is writable.</summary>
+    /// <remarks>A document opened from a stream has no <see cref="SourcePath"/>. <see cref="SaveAs"/> throws
+    /// <see cref="InvalidOperationException"/> for it, and printing cannot read the images it takes from the file at that path: the title
+    /// block logo is left out, a rendering view placed on a sheet draws no image, and a rendering view printed on its own is drawn as the
+    /// isometric massing of the model. A failure of the stream itself, such as an <see cref="IOException"/> or a cancellation, is thrown
+    /// as the stream threw it; it is not reported as a file that is cut or damaged.</remarks>
+    /// <param name="stream">The Revit file, which the caller keeps.</param>
+    /// <param name="options">The options of the read; null uses the defaults.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="stream"/> is not readable or not seekable, or is closed.</exception>
+    /// <exception cref="RvtInputException">The stream is empty, is not a compound file, or is cut or damaged.</exception>
+    /// <exception cref="RvtLimitException">A stream is longer than one array can hold, or a file with no project
+    /// partitions contains a source element ID above the range of document-local keys.</exception>
+    public static RvtDocument OpenStream(Stream stream, RvtReaderOptions? options = null)
+        => new(new RvtFileReader(options).ReadStream(stream));
+
     /// <summary>
     /// Wrap an existing RevitFileInfo as a queryable Document.
     /// Useful when you already have the data from RvtFileReader.Read().
@@ -333,10 +356,13 @@ public class RvtDocument
     public static RvtDocument FromInfo(RevitFileInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
-        return new RvtDocument(CloneForDocument(info));
+        return new RvtDocument(CloneForDocument(info, sceneOnly: false));
     }
 
-    private static RevitFileInfo CloneForDocument(RevitFileInfo info)
+    // Used only while mapping the CLI scene. The view is never handed to a caller that could edit a parameter.
+    internal static RvtDocument ForSceneExport(RevitFileInfo info) => new(CloneForDocument(info, sceneOnly: true));
+
+    private static RevitFileInfo CloneForDocument(RevitFileInfo info, bool sceneOnly)
     {
         var cloned = info.ShallowCopy();
         cloned.Elements = new List<Element>(info.Elements.Count);
@@ -346,7 +372,12 @@ public class RvtDocument
             copy.Parameters = new List<Parameter>(elem.Parameters.Count);
             foreach (var p in elem.Parameters)
             {
-                copy.Parameters.Add(p.ShallowCopy(p.Value));
+                // Document construction can repair two empty references, remap an element ID or resolve a zero target.
+                // All other parameters are only read by the scene mapper.
+                bool needsCopy = !sceneOnly || p.HasResolvedZeroElementId
+                    || (p.StorageType == StorageType.ElementId && p.Value is int id && (id == 0 || info.ElementIds != null))
+                    || (!p.HasValue && p.DefinitionName is "SYMBOL_ID_PARAM" or "ELEM_FAMILY_PARAM");
+                copy.Parameters.Add(needsCopy ? p.ShallowCopy(p.Value) : p);
             }
             cloned.Elements.Add(copy);
         }
@@ -354,7 +385,7 @@ public class RvtDocument
     }
 
     /// <summary>Writes a verified lossless copy of this document's backing file to <paramref name="outputPath"/>.</summary>
-    /// <exception cref="InvalidOperationException">This document was constructed via <see cref="FromInfo"/> and has no backing file path.</exception>
+    /// <exception cref="InvalidOperationException">This document was opened via <see cref="OpenStream"/> or constructed via <see cref="FromInfo"/> and has no backing file path.</exception>
     /// <exception cref="RvtWriteRefusedException">The backing file is outside the supported write-capability matrix.</exception>
     public RvtWriteResult SaveAs(string outputPath)
     {
@@ -364,11 +395,20 @@ public class RvtDocument
     }
 
 
-    /// <summary>Get element by ID. Returns null if not found.</summary>
+    /// <summary>Finds an element by its document-local key. Use the long overload for a source ID.</summary>
     public Element? GetElement(int elementId)
     {
         _elemById.TryGetValue(elementId, out var elem);
         return elem;
+    }
+
+    /// <summary>Finds an element by the exact source ID stored in the RVT.</summary>
+    public Element? GetElement(long elementId)
+    {
+        if (_elementsBySourceId?.TryGetValue(elementId, out var element) == true) return element;
+        if (elementId is < int.MinValue or > int.MaxValue) return null;
+        element = GetElement((int)elementId);
+        return element?.ElementId == elementId ? element : null;
     }
 
     /// <summary>Get element by UniqueId string. Returns null if not found.</summary>
@@ -434,6 +474,22 @@ public class RvtDocument
     /// <summary>Get all elements of a given category ID.</summary>
     public IList<Element> GetElements(int categoryId)
         => Collector().OfCategory(categoryId).ToElements();
+
+    /// <summary>Gets the project building storeys and resolves element assignments with the current IFC storey rules.</summary>
+    public BuildingStoreyCatalog GetBuildingStoreyCatalog() => new(_elemById);
+
+    /// <summary>Gets project grid axes in Revit ID order. Multi-segment grids are one axis with ordered curves.</summary>
+    public IReadOnlyList<GridAxis> GetGridAxes()
+    {
+        var axes = new List<GridAxis>(_info.CurvedGridAxes);
+        foreach (var element in Collector().OfCategory(BuiltInCategory.OST_Grids).WhereElementIsNotElementType())
+        {
+            if (element.Location is { CurveType: "Line" } line && _info.GridChainMemberIds?.Contains(element.Id) != true)
+                axes.Add(new GridAxis(element.Id, element.Name ?? string.Empty, [line]));
+        }
+        axes.Sort((a, b) => a.Id.CompareTo(b.Id));
+        return axes;
+    }
 
     /// <summary>Get all distinct category IDs present in the document.</summary>
     public IReadOnlyList<int> GetCategories()

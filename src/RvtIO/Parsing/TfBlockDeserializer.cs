@@ -1,4 +1,5 @@
 using System.Text.Json;
+using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
 
@@ -27,8 +28,74 @@ namespace RvtIO.Parsing;
 /// </summary>
 internal static partial class TfBlockDeserializer
 {
-    internal sealed record TfField(string Name, byte Type, byte Mods, int? Ref, int? Cnt, int Declaring = 0);
+    internal sealed record TfField(string Name, byte Type, byte Mods, int? Ref, int? Cnt, int Declaring = 0)
+    {
+        private readonly string _name = Name;
+        private readonly int _declaring = Declaring;
+        private CaptureKeys? _captureKeys;
+
+        public string Name
+        {
+            get => _name;
+            init { _name = value; _captureKeys = null; }
+        }
+
+        public int Declaring
+        {
+            get => _declaring;
+            init { _declaring = value; _captureKeys = null; }
+        }
+
+        internal string QualifiedKey => Keys.Qualified;
+        internal string? ProductionCaptureKey => Keys.Production;
+        internal bool CaptureIntegerByName => Keys.IntegerByName;
+        internal bool CaptureDoubleByName => Keys.DoubleByName;
+        internal bool CaptureStringByName => Keys.StringByName;
+        internal string? CountKey => Keys.Count;
+
+        private CaptureKeys Keys => Volatile.Read(ref _captureKeys) ?? BuildCaptureKeys();
+
+        private CaptureKeys BuildCaptureKeys()
+        {
+            string key = Declaring.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Name;
+            var keys = new CaptureKeys(key, IsCapturedInProduction(key) ? key : null,
+                CapturedFields.Contains(Name), CapturedDoubleFields.Contains(Name), CapturedStringFields.Contains(Name),
+                CapturedCountFields.Contains(Name) ? Name + "#" : null);
+            return Interlocked.CompareExchange(ref _captureKeys, keys, null) ?? keys;
+        }
+
+        private sealed record CaptureKeys(string Qualified, string? Production,
+            bool IntegerByName, bool DoubleByName, bool StringByName, string? Count);
+
+        // Copying a field can change its declaring class or name. Capture keys are derived, not field identity.
+        public bool Equals(TfField? other) => other != null && Name == other.Name && Type == other.Type
+            && Mods == other.Mods && Ref == other.Ref && Cnt == other.Cnt && Declaring == other.Declaring;
+        public override int GetHashCode() => HashCode.Combine(Name, Type, Mods, Ref, Cnt, Declaring);
+    }
     internal sealed record TfClass(string Name, int? Base, List<TfField> Fields);
+
+    // A root often has no rows in several of its parameter stores.
+    internal struct NativeRows<T> : IReadOnlyList<T>
+    {
+        private static readonly List<T> Empty = [];
+        private List<T>? _items;
+
+        public readonly int Count => _items?.Count ?? 0;
+        public readonly T this[int index] => (_items ?? Empty)[index];
+        public void Add(T item) => (_items ??= new()).Add(item);
+        public void EnsureAdditionalCapacity(int count)
+        {
+            if (count > 0) (_items ??= new(count)).EnsureCapacity(Count + count);
+        }
+        public void AddRange(NativeRows<T> rows)
+        {
+            if (rows.Count > 0) (_items ??= new(rows.Count)).AddRange(rows._items!);
+        }
+
+        public readonly List<T>.Enumerator GetEnumerator() => (_items ?? Empty).GetEnumerator();
+        readonly IEnumerator<T> IEnumerable<T>.GetEnumerator() => ((IEnumerable<T>)(_items ?? Empty)).GetEnumerator();
+        readonly System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     internal sealed class NativeParams
     {
@@ -36,29 +103,65 @@ internal static partial class TfBlockDeserializer
         /// non-parameter deferred tail. False also covers a partially decoded store.</summary>
         public bool RootParameterStoresComplete { get; set; }
         /// <summary>Class tags of the cells of the element's CellList, when the deferred walk reached that object.</summary>
-        public List<int>? CellClasses { get; set; }
+        public int[]? CellClasses { get; set; }
+        internal BreakLineProfile? DetailBreak { get; set; }
+        internal IReadOnlyList<(double X, double Y)>? SitePropertyCurve { get; set; }
+        internal (double X, double Y)? SitePropertyArcCenter { get; set; }
+        internal List<RoomColorEntry>? RoomColors { get; set; }
+        internal List<double[]>? DimensionReferences { get; set; }
+        internal List<double>? DimensionValues { get; set; }
+        internal Dictionary<int, RevitFileInfo.PlanDimensionLabel>? DimensionLabels { get; set; }
+        internal Dictionary<int, double>? DimensionWitnessGaps { get; set; }
+        internal (double[] Origin, double[] Direction)? DimensionLine { get; set; }
+        internal UnitFormatOption? DimensionAlternateFormat { get; set; }
+        internal (string Text, double? FontSizePoints)? PlanNoteText { get; set; }
+        internal bool PlanNoteUnderlined { get; set; }
+        internal List<PlanNoteLeader>? PlanNoteLeaders { get; set; }
+        internal HashSet<int>? ViewHiddenElements { get; set; }
+        internal HashSet<int>? ViewHiddenCategories { get; set; }
+        internal List<(int, int)>? ViewDesignOptions { get; set; }
+        internal int[]? PhaseStatusPresentation { get; set; }
+        internal ViewModelBounds? ModelClipBox { get; set; }
+        internal bool? ModelClipBoxEnabled { get; set; }
+        internal double[]? SunStudyOutline { get; set; }
+        internal List<SiteContour>? SiteContours { get; set; }
+        internal SiteContourLabelData? SiteContourLabels { get; set; }
+        public HashSet<int>? RoofExtrusionFaceTags { get; set; }
         /// <summary>The deferred walk consumed every queued object of the record (so the NamedParams and cells are complete).</summary>
         public bool TailWalkComplete { get; set; }
-        public List<(int ParamId, double Value)> Doubles { get; } = new();
-        public List<(int ParamId, int Value)> Ints { get; } = new();
-        public List<(int ParamId, string Value)> Strings { get; } = new();
-        public List<(int ParamId, int Value)> ElementIds { get; } = new();
+        public IReadOnlyList<ExtensibleStorageEntity>? ExtensibleStorage { get; set; }
+        public NativeRows<(int ParamId, double Value)> Doubles;
+        public NativeRows<(int ParamId, int Value)> Ints;
+        public NativeRows<(int ParamId, string Value)> Strings;
+        public NativeRows<(int ParamId, int Value)> ElementIds;
 
         /// <summary>Named schema fields captured during the walk (interesting ElementId
         /// refs like m_masterSymbolId / m_scheduleOnlyLevelId and small enums).</summary>
-        public Dictionary<string, int> Fields { get; } = new();
-        public Dictionary<string, double> DoubleFields { get; } = new();
-        public Dictionary<string, string> StringFields { get; } = new();
+        public NativeFieldMap<int> Fields { get; } = new();
+        private Dictionary<string, double>? _doubleFields;
+        private Dictionary<string, string>? _stringFields;
+        public Dictionary<string, double>? CapturedDoubleFields => _doubleFields;
+        public Dictionary<string, string>? CapturedStringFields => _stringFields;
+        public Dictionary<string, double> DoubleFields => LazyInitializer.EnsureInitialized(ref _doubleFields);
+        public Dictionary<string, string> StringFields => LazyInitializer.EnsureInitialized(ref _stringFields);
 
         /// <summary>FamilyParams.m_params items in stored order (family parameters of the element).</summary>
-        public List<NamedParamRecord> NamedParams { get; } = new();
+        public NativeRows<NamedParamRecord> NamedParams;
 
         /// <summary>A plan view's PlanViewRange2: five offsets in feet and the five level ids they are measured
         /// from, captured from the view's own block (the range is a nested object, not an element block).</summary>
         public double[]? PlanViewRangeOffsets { get; set; }
         public int[]? PlanViewRangeLevelIds { get; set; }
         public int Count => Doubles.Count + Ints.Count + Strings.Count + ElementIds.Count
-            + Fields.Count + DoubleFields.Count + StringFields.Count;
+            + Fields.Count + (_doubleFields?.Count ?? 0) + (_stringFields?.Count ?? 0) + (SitePropertyCurve == null ? 0 : 1);
+
+        /// <summary>The record is complete and is stored for the rest of the read, or was stored and has just been given a
+        /// field: its named fields give up their dictionary for a layout shared with the records of the same keys.</summary>
+        internal NativeParams Stored(NativeFieldLayouts layouts)
+        {
+            Fields.Compact(layouts);
+            return this;
+        }
     }
 
     /// <summary>One NamedParam of FamilyParams.m_params. Which of Value/ElemId/Int/Str is meaningful depends on the
@@ -230,6 +333,8 @@ internal static partial class TfBlockDeserializer
         "602:m_idSystemCategory", "602:m_iEndReference", "602:m_idLevelStart", "602:m_pCurveDriver", "602:m_pConnectorManager",
         "527:m_leader", "527:m_leaderEndCondition", "527:m_tagRelOffsetCondition", "527:m_isRelPosValid", "527:m_hideTagIn3DView",
         "527:m_oTagOrientationCell", "527:m_symbolId", "527:m_taggedEntitiesCell", "527:m_multiReferenceAnnotationId",
+        "3936:m_isStraightLeader", "3936:m_needReconcile",
+        "2277:m_keyValue", "2277:m_keyValueVaries", "2277:m_keynoteText",
         "1990:m_dbViewId", "1990:m_dbDrawingId", "1990:m_viewportOrientation", "1990:m_clipping", "1990:m_detailNumber",
     ];
 
@@ -252,6 +357,8 @@ internal static partial class TfBlockDeserializer
         "897:m_hostId", "2518:m_hostId", "1829:m_familyId", "1773:m_bIsHostBased",
         "1773:m_categoryId", "1773:m_isCurtainPanel", "1773:m_isCrvDriven",
         "1794:m_instOrigin@0", "1794:m_instOrigin@1", "1794:m_instOrigin@2", "1794:m_bVertical", "1794:m_useOffsetPos",
+        // The SiteSurface produced by a pad retains the pad and the terrain it constrains.
+        "3595:m_boundaryElemId", "3595:m_constrainingSurfaceId",
         // VWall orientation flip: sense and offset of IfcMaterialLayerSetUsage follow it.
         "362:m_isFlipped",
         "2237:m_symbolId", "1419:m_buildingTypeId", "1709:m_rotation",
@@ -303,6 +410,54 @@ internal static partial class TfBlockDeserializer
         "37:m_cellList",
         // HVAC zones: the default zone flag of a ZoneElement and the zone of a space (RoomElem).
         "4215:m_bDefault", "3471:m_zoneElementId",
+        "2239:m_width", "2239:m_scale", "2239:m_mirrored",
+        "2202:m_widthInFeet", "2202:m_heightInFeet", "2197:m_dWidthScale", "2197:m_dHeightScale",
+        "2202:m_idImageHolder",
+        "689:m_origin@0", "689:m_origin@1", "689:m_idSchemeCategory",
+        "697:m_swatchWidth", "697:m_swatchHeight",
+        "690:m_categoryId", "690:m_paramId", "690:m_bByRange", "693:m_bBackground",
+        "174:m_tickCategoryId", "174:m_dimensionStyleType", "174:m_linearDimType",
+        "174:m_textAlignment", "174:m_textLoc", "174:m_alternateUnits", "174:m_dimWitnCntrlExtBelow",
+        "174:m_arrowHeadStyleId", "174:m_interiorTickMarkStyleId", "174:m_prefix", "174:m_suffix",
+        "174:m_leaderType", "174:m_leaderDisplayCondition", "174:m_leaderTextLocation",
+        "2295:m_tickType", "625:m_fontId", "625:m_categoryId", "1923:m_size", "1923:m_name", "84:m_bUseDefault",
+        "3702:m_stairsPathOffset", "3703:m_startFromRiser", "3703:m_endAtRiser", "3703:m_startSymbolTypeId",
+        "160:m_flags", "160:m_useEqualityFormula", "160:m_showLabelGP", "159:m_multiReferenceAnnotationId",
+        "3928:m_orig@0", "3928:m_orig@1", "3928:m_orig@2", "3928:m_baseVec@0", "3928:m_baseVec@1", "3928:m_baseVec@2",
+        "3928:m_upVec@0", "3928:m_upVec@1", "3928:m_upVec@2", "3928:m_flags", "3928:m_attrId", "3928:m_height",
+        "3928:m_lineWidth", "3928:m_bNoWrapping", "3931:m_leaderOffsetSheet", "3931:m_textBoxVisibility",
+        "625:m_background", "3971:m_bArcLeaders",
+        "625:m_bBold", "625:m_bItalic", "625:m_bUnderline",
+        "836:m_baseElevation",
+        "1861:m_sketchId", "1860:m_bMasking", "1862:m_fillPatternElemId", "1862:m_backgroundPatternElemId",
+        "1862:m_background", "1862:m_backgroundPatternColor",
+        "621:m_bAnnotationCropActive", "334:m_leftRightTopBottomOffsets@0", "334:m_leftRightTopBottomOffsets@1",
+        "334:m_leftRightTopBottomOffsets@2", "334:m_leftRightTopBottomOffsets@3",
+        "2247:m_pos@0", "2247:m_pos@1", "2247:m_symbolId", "2248:m_parentId",
+        "621:m_dbViewId", "621:m_projMethodType", "4122:m_modelClipBoxId", "2505:m_viewer3dId",
+        "2249:m_coarserScale", "1020:m_elevatnAttrId",
+        "2251:m_elevationSymbolId", "2251:m_shape", "2251:m_ahAngleDouble", "2251:m_ahFilled",
+        "1763:first", "1724:m_masterSymId",
+        "4108:m_surfaces", "4108:m_transparency", "4108:m_edges", "4108:m_bShowSurfacePatterns", "4108:m_showHiddenLinesVal",
+        "2140:m_halftoneBrightness", "2140:m_bApplyHalftone", "2140:m_penNumber",
+        "4107:m_hlr", "4107:m_lighting",
+        "4103:m_type", "4103:m_backgroundColor", "4103:m_skyColor", "4103:m_groundColor",
+        "4110:m_ambientShadows", "4110:m_castShadows", "4106:m_ambientLightIntensity",
+        "4106:m_sunlightIntensity", "4106:m_shadowIntensity", "4106:m_sunAndShadowSettingsId",
+        "3878:m_dAzimuth", "3878:m_dAltitude", "3878:m_type", "3878:m_idLevel",
+        "3878:m_bGroundPlane", "3878:m_bRelativeToView",
+        "3878:m_idAnnotation", "3878:m_sunPathSize", "3878:m_startDateTime", "3878:m_endDateTime",
+        "3878:m_activeFrame", "3878:m_eSunStudyTimeInterval", "3878:m_sunriseToSunset",
+        "108:m_bCustomScaleName", "108:m_strCustomScaleName",
+        // The far clipping of a view (ElementBuilder.ApplyViewCrops).
+        "108:m_backClipping",
+        "3475:m_symbolId", "3475:m_bLeader", "3475:m_bLeaderIsStraight",
+        "3475:m_leaderAnchor@0", "3475:m_leaderAnchor@1",
+        "3475:m_tagOffset@0", "3475:m_tagOffset@1",
+        "3934:m_headLocation@0", "3934:m_headLocation@1", "3934:m_headLocation@2", "3934:m_rotationAngle",
+        "3934:m_orientation", "3934:m_isSpatialElementTag",
+        "2479:m_bUseRenderAppearance",
+        "3546:m_sectionHeadFamilyTagId", "3546:m_sectionTailFamilyTagId",
         .. RoomRuleFieldKeys,
         .. ListFactFieldKeys,
     ];
@@ -314,12 +469,10 @@ internal static partial class TfBlockDeserializer
     private static readonly HashSet<int> DerivedInputDeclaringClasses = DerivedInputFieldKeys
         .Select(key => int.Parse(key[..key.IndexOf(':')], System.Globalization.CultureInfo.InvariantCulture)).ToHashSet();
 
-    private static bool WantField(TfField f) =>
-        (capturingNamedParam && f.Declaring == 715)
-        || CaptureAllFields
-        || (DerivedInputDeclaringClasses.Contains(f.Declaring) && DerivedInputFieldKeys.Contains(FieldKey(f)))
-        || (NativeFieldParameters.DeclaringClasses.Contains(f.Declaring)
-            && NativeFieldParameters.Keys.Contains(FieldKey(f)));
+    private static string? CaptureFieldKey(TfField f) =>
+        CaptureAllFields || (capturingNamedParam && f.Declaring == 715)
+            ? FieldKey(f)
+            : f.ProductionCaptureKey;
 
     /// <summary>Every "Declaring:Name" key a production parse keeps, and the bare field names kept from the root.</summary>
     internal static IEnumerable<string> CapturedKeys => DerivedInputFieldKeys.Concat(NativeFieldParameters.Keys);
@@ -329,14 +482,16 @@ internal static partial class TfBlockDeserializer
     internal static bool IsCapturedInProduction(string key) =>
         NativeFieldParameters.Keys.Contains(key) || DerivedInputFieldKeys.Contains(key);
 
-    private static string FieldKey(TfField f) => f.Declaring.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + f.Name;
+    private static string FieldKey(TfField f) => f.QualifiedKey;
 
     /// <summary>Keyed (Declaring:Name) entries of a scratch capture are the only ones merged into the real result.</summary>
     private static void MergeKeyed(NativeParams from, NativeParams into)
     {
         foreach (var (key, value) in from.Fields) if (key.Contains(':')) into.Fields[key] = value;
-        foreach (var (key, value) in from.DoubleFields) if (key.Contains(':')) into.DoubleFields[key] = value;
-        foreach (var (key, value) in from.StringFields) if (key.Contains(':')) into.StringFields[key] = value;
+        if (from.CapturedDoubleFields is { } doubles)
+            foreach (var (key, value) in doubles) if (key.Contains(':')) into.DoubleFields[key] = value;
+        if (from.CapturedStringFields is { } strings)
+            foreach (var (key, value) in strings) if (key.Contains(':')) into.StringFields[key] = value;
     }
 
     private static readonly HashSet<string> CapturedFields = new()
@@ -388,7 +543,7 @@ internal static partial class TfBlockDeserializer
     {
         "m_scale", "m_topRailHeight",
         // GeoSite (project location symbol): latitude / longitude in radians.
-        "m_dLatitude", "m_dLongitude",
+        "m_dLatitude", "m_dLongitude", "m_dTimeZone",
     };
 
     /// <summary>String schema fields captured into StringFields.</summary>
@@ -396,6 +551,7 @@ internal static partial class TfBlockDeserializer
 
     private static readonly Lazy<Dictionary<int, TfClass>> _schemas = new(LoadSchemas);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<TfField>> _chainCache = new();
+    private static readonly Lazy<int[]?[]> _ancestors = new(BuildAncestors);
 
     public static Dictionary<int, TfClass> Schemas => _schemas.Value;
 
@@ -417,37 +573,90 @@ internal static partial class TfBlockDeserializer
         if (_chainCache.TryGetValue(classId, out var cached)) return cached;
         var schemas = Schemas;
         if (!schemas.ContainsKey(classId)) return null;
-        var chain = new List<TfClass>();
+        Span<int> chain = stackalloc int[32];
         int? cur = classId;
-        int guard = 0;
-        while (cur.HasValue && schemas.TryGetValue(cur.Value, out var c) && guard++ < 32)
+        int count = 0, fieldCount = 0;
+        while (cur is int id && count < chain.Length && schemas.TryGetValue(id, out var c))
         {
-            chain.Add(c);
+            chain[count++] = id;
+            fieldCount += c.Fields.Count;
             cur = c.Base;
         }
-        chain.Reverse();
-        var fields = new List<TfField>();
-        var idByClass = new Dictionary<TfClass, int>();
-        foreach (var kv in schemas) idByClass[kv.Value] = kv.Key;
-        foreach (var c in chain)
+        var fields = new List<TfField>(fieldCount);
+        for (int index = count - 1; index >= 0; index--)
         {
-            int decl = idByClass.TryGetValue(c, out int d0) ? d0 : 0;
-            foreach (var fl in c.Fields) fields.Add(fl with { Declaring = decl });
+            int declaring = chain[index];
+            foreach (var field in schemas[declaring].Fields) fields.Add(field with { Declaring = declaring });
         }
         return _chainCache.GetOrAdd(classId, fields);
     }
 
+    // The contiguous ElementId and flag fields at the end of Element use fixed offsets.
+    // Derive both offsets and names from the same schema and capture rules as ReadScalar.
+    private sealed record ElementScalarTail(int LeadingPointers, int Start, int End, int Bytes, (string Key, int Offset, bool Byte)[] Writes);
+    private static readonly Lazy<ElementScalarTail> ElementScalars = new(() =>
+    {
+        var fields = SerializationFields(37)!;
+        int pointers = 0;
+        while (pointers < fields.Count && fields[pointers] is
+            { Declaring: 37, Type: 14, Mods: 1, ProductionCaptureKey: null }) pointers++;
+        int start = fields.Count;
+        while (start > 0 && fields[start - 1] is { Declaring: 37, Mods: 0, Cnt: null } field
+            && (field.Type == 1 || field is { Type: 14, Ref: 20 })) start--;
+        var writes = new List<(string, int, bool)>();
+        int offset = 0;
+        for (int i = start; i < fields.Count; i++)
+        {
+            var field = fields[i];
+            bool isByte = field.Type == 1;
+            if (field.CaptureIntegerByName) writes.Add((field.Name, offset, isByte));
+            if (field.ProductionCaptureKey is { } key) writes.Add((key, offset, isByte));
+            offset += isByte ? 1 : sizeof(int);
+        }
+        return new(pointers, start, fields.Count, offset, writes.ToArray());
+    });
+
+    private static void ReadParameterRoot(Cursor cursor, List<TfField> fields, List<(ushort, uint)> queue, NativeParams result)
+    {
+        if (CaptureAllFields || fields.Count == 0 || fields[0].Declaring != 37)
+        {
+            foreach (var field in fields) ReadField(cursor, field, queue, 0, result);
+            return;
+        }
+        var tail = ElementScalars.Value;
+        for (int i = 0; i < tail.LeadingPointers; i++) ReadPtr(cursor, queue);
+        for (int i = tail.LeadingPointers; i < tail.Start; i++) ReadField(cursor, fields[i], queue, 0, result);
+        int pos = cursor.Pos;
+        if (tail.Bytes > cursor.End - pos) throw Fail;
+        cursor.Pos += tail.Bytes;
+        result.Fields.EnsureCapacity(result.Fields.Count + tail.Writes.Length);
+        foreach (var write in tail.Writes)
+            result.Fields[write.Key] = write.Byte ? cursor.D[pos + write.Offset] : BitConverter.ToInt32(cursor.D, pos + write.Offset);
+        for (int i = tail.End; i < fields.Count; i++) ReadField(cursor, fields[i], queue, 0, result);
+    }
+
     public static bool IsSubclassOf(int classId, int baseClassId)
     {
-        int guard = 0;
-        int? current = classId;
-        while (current.HasValue && guard++ < 32)
+        if (classId == baseClassId) return true;
+        var ancestors = _ancestors.Value;
+        return (uint)classId < (uint)ancestors.Length
+            && ancestors[classId].AsSpan().Contains(baseClassId);
+    }
+
+    private static int[]?[] BuildAncestors()
+    {
+        var schemas = Schemas;
+        var result = new int[]?[schemas.Keys.DefaultIfEmpty(-1).Max() + 1];
+        Span<int> chain = stackalloc int[31];
+        foreach (var (classId, schema) in schemas)
         {
-            if (current.Value == baseClassId) return true;
-            current = Schemas.TryGetValue(current.Value, out var schema)
-                ? schema.Base : null;
+            int count = 0;
+            for (int? parent = schema.Base; parent is int id && count < chain.Length;
+                parent = schemas.GetValueOrDefault(id)?.Base)
+                chain[count++] = id;
+            if (count > 0) result[classId] = chain[..count].ToArray();
         }
-        return false;
+        return result;
     }
 
     private sealed class Cursor
@@ -529,6 +738,7 @@ internal static partial class TfBlockDeserializer
         public int CurrentTrackedReverseHistoryEnd = -1;
         public int CurrentTrackedCurveRecordSize = 20;
         public List<string>? CutTopologyTrace;
+        public Dictionary<int, int>? DimensionTextQueue;
 
         // BasePoint capture: m_transformedPosition is the point in shared coordinates;
         // the deferred GPoint.m_coord is the same marker in project-internal coordinates.
@@ -555,7 +765,10 @@ internal static partial class TfBlockDeserializer
     }
 
     private sealed class DecodeFail : Exception { }
-    private static readonly DecodeFail Fail = new();
+    // A new object for every throw. The browser runtime adds the frames of a throw to the trace the object already carries,
+    // so an object thrown again costs more with every throw: a read that fails tens of thousands of fields spends most of
+    // the parameter pass there.
+    private static DecodeFail Fail => new();
 
     // Param-store deferred tags -> record class ids (record schemas drive field order).
     private static readonly Dictionary<int, (char Kind, int RecordClass)> ParamSetTags = new()
@@ -570,6 +783,9 @@ internal static partial class TfBlockDeserializer
     /// reaching the deferred region or the class has no schema.
     /// </summary>
     public static NativeParams? ExtractParams(byte[] d, int blockStart, uint dataSize, ushort classId)
+        => ExtractParams(d, blockStart, dataSize, classId, rootOnly: false);
+
+    private static NativeParams? ExtractParams(byte[] d, int blockStart, uint dataSize, ushort classId, bool rootOnly)
     {
         var fields = SerializationFields(classId);
         if (fields == null) return null;
@@ -592,6 +808,11 @@ internal static partial class TfBlockDeserializer
         var queue = new List<(ushort Cls, uint Id)>();
         cur.RootQueue = queue;
         var res = new NativeParams();
+        int breakFaces = -1, breakPlanes = -1;
+        int propertyCurve = -1, dimensionLine = -1, linearFormat = -1, alternateLinearFormat = -1;
+        int noteRtf = -1, noteLeaderStart = -1, noteLeaderEnd = -1;
+        int viewHiddenElements = -1, viewHiddenCategories = -1, viewDisplay = -1, planRange = -1, viewDesignOptions = -1;
+        int contourLabels = -1;
         if (CaptureAllFields)
         {
             diagRootQueue = queue;
@@ -599,7 +820,70 @@ internal static partial class TfBlockDeserializer
         }
         try
         {
-            foreach (var f in fields) ReadField(cur, f, queue, 0, res);
+            if (classId is 986 or 1005 or 1016 or 1829 or 3070 or 837 or 2335 or 174 or 3971 or 3927)
+            {
+                foreach (var f in fields)
+                {
+                    int next = queue.Count;
+                    if (classId is 986 or 1005 or 1016
+                        && f is { Declaring: 108, Name: "m_explicitlyHiddenElements", Type: 14, Mods: 80, Ref: 20 })
+                        res.ViewHiddenElements = ReadViewIdSet(cur);
+                    else
+                        ReadField(cur, f, queue, 0, res);
+                    if (classId == 1829 && f is { Declaring: 1829, Name: "m_refFaces", Type: 14, Mods: 81 }
+                        && queue.Count - next == BreakReferenceCount
+                        && queue.Skip(next).All(entry => entry.Cls == 1589))
+                        breakFaces = next;
+                    if (classId == 3070 && f is { Declaring: 3070, Name: "m_curve", Type: 14, Mods: 1 }
+                        && queue.Count == next + 1 && queue[next].Cls is 1736 or 1974)
+                        propertyCurve = next;
+                    if (classId == 837 && f is { Declaring: 838, Name: "m_data" }
+                        && next < queue.Count && queue[next].Cls == 840)
+                        contourLabels = next;
+                    if (classId == 2335 && f is { Declaring: 158, Name: "m_pDimLine", Type: 14, Mods: 2 }
+                        && queue.Count == next + 1 && queue[next].Cls == 1736)
+                        dimensionLine = next;
+                    if (classId == 174 && f is { Declaring: 174, Type: 14, Mods: 2 }
+                        && queue.Count == next + 1 && queue[next].Cls == 84)
+                    {
+                        if (f.Name == "m_oLinFormatOptions") linearFormat = next;
+                        if (f.Name == "m_oLinFormatOptionsAlternate") alternateLinearFormat = next;
+                    }
+                    if (classId is 3971 or 3927 && f is { Declaring: 3928, Name: "m_oSavedRtfData", Type: 14, Mods: 1 }
+                        && queue.Count == next + 1 && queue[next].Cls == 3487)
+                        noteRtf = next;
+                    if (classId == 3971 && f is { Declaring: 3971, Name: "m_leaders", Type: 14, Mods: 81 }
+                        && queue.Count > next && queue.Skip(next).All(entry => entry.Cls == 622))
+                    {
+                        noteLeaderStart = next;
+                        noteLeaderEnd = queue.Count;
+                    }
+                    if (classId is 986 or 1005 or 1016 && queue.Count == next + 1)
+                    {
+                        if (f is { Declaring: 108, Name: "m_oHiddenElementsViewSettings" }
+                            && queue[next].Cls == 2160)
+                            viewHiddenElements = next;
+                        if (f is { Declaring: 108, Name: "m_oDesignOptionViewSettings" } && queue[next].Cls == 1083)
+                            viewDesignOptions = next;
+                        if (f is { Declaring: 108, Name: "m_pViewDisplayMgr" } && queue[next].Cls == 4107)
+                            viewDisplay = next;
+                        if (f is { Declaring: 1005, Name: "m_pPlanViewRange2", Type: 14, Mods: 2 }
+                            && queue[next].Cls == 2974)
+                            planRange = next;
+                    }
+                    if (classId is 986 or 1005 or 1016
+                        && f is { Declaring: 108, Name: "m_oaDrawFilters", Type: 14, Mods: 81 })
+                    {
+                        for (int i = next; i < queue.Count; i++)
+                            if (queue[i].Cls == 2190)
+                            {
+                                viewHiddenCategories = i;
+                                break;
+                            }
+                    }
+                }
+            }
+            else ReadParameterRoot(cur, fields, queue, res);
         }
         catch (DecodeFail)
         {
@@ -608,6 +892,7 @@ internal static partial class TfBlockDeserializer
                 DiagnosticSink.WriteLine($"rootfail eid={BitConverter.ToUInt32(d, blockStart)} cls={classId} at {lastReadField} trail={string.Join(">", readTrail ?? new())}");
             return null;
         }
+        if (rootOnly) return res;
 
         try
         {
@@ -626,34 +911,41 @@ internal static partial class TfBlockDeserializer
                 if (!ParamSetTags.TryGetValue(cls, out var tag)) break; // geometry tail begins
                 uint n = ReadU32(cur);
                 if (n > 100_000) return res;
-                var recFields = SerializationFields(tag.RecordClass);
-                if (recFields == null) return res;
-                for (uint i = 0; i < n; i++)
+                int possibleRows = Math.Min((int)n, (cur.End - cur.Pos) / (tag.Kind == 'D' ? 12 : 8));
+                // These four layouts are fixed in the shipped 2022 schema. Double stores
+                // put the value before the ID, while the other stores put the ID first.
+                switch (tag.Kind)
                 {
-                    int paramId = 0; double dv = 0; int iv = 0; string sv = "";
-                    foreach (var rf in recFields)
-                    {
-                        switch (rf.Name)
+                    case 'D':
+                        res.Doubles.EnsureAdditionalCapacity(possibleRows);
+                        for (int i = 0; i < n; i++)
                         {
-                            case "m_paramId": paramId = ReadI32(cur); break;
-                            case "m_value" when tag.Kind == 'D': dv = ReadF64(cur); break;
-                            case "m_value" when tag.Kind == 'A': sv = ReadString(cur); break;
-                            case "m_value": iv = ReadI32(cur); break;
-                            default: ReadField(cur, rf, new List<(ushort, uint)>(), 0, null); break;
+                            double value = ReadF64(cur);
+                            res.Doubles.Add((ReadI32(cur), value));
                         }
-                    }
-                    switch (tag.Kind)
-                    {
-                        case 'D': res.Doubles.Add((paramId, dv)); break;
-                        case 'I': res.Ints.Add((paramId, iv)); break;
-                        case 'A': res.Strings.Add((paramId, sv)); break;
-                        case 'E': res.ElementIds.Add((paramId, iv)); break;
-                    }
+                        break;
+                    case 'I':
+                        res.Ints.EnsureAdditionalCapacity(possibleRows);
+                        for (int i = 0; i < n; i++) res.Ints.Add((ReadI32(cur), ReadI32(cur)));
+                        break;
+                    case 'A':
+                        res.Strings.EnsureAdditionalCapacity(possibleRows);
+                        for (int i = 0; i < n; i++) res.Strings.Add((ReadI32(cur), ReadString(cur)));
+                        break;
+                    case 'E':
+                        res.ElementIds.EnsureAdditionalCapacity(possibleRows);
+                        for (int i = 0; i < n; i++) res.ElementIds.Add((ReadI32(cur), ReadI32(cur)));
+                        break;
                 }
             }
 
-            res.RootParameterStoresComplete = !queue.Skip(qi)
-                .Any(entry => ParamSetTags.ContainsKey(entry.Cls));
+            res.RootParameterStoresComplete = true;
+            for (int index = qi; index < queue.Count; index++)
+                if (ParamSetTags.ContainsKey(queue[index].Cls))
+                {
+                    res.RootParameterStoresComplete = false;
+                    break;
+                }
 
             // Walk the remaining deferred objects in queue order for NativeFieldParameters keys
             // (everything with RVTIO_ALL_FIELDS=2). Name-based captures are kept out via a scratch result.
@@ -662,7 +954,8 @@ internal static partial class TfBlockDeserializer
                 var tail = new NativeParams();
                 var walked = CaptureAllFields ? new System.Text.StringBuilder() : null;
                 string lastField = "";
-                var refOccurrences = new Dictionary<ushort, int>();
+                Dictionary<ushort, int>? refOccurrences = null;
+                NativeParams? namedScratch = null;
                 bool tailDone = false;
                 try
                 {
@@ -673,7 +966,97 @@ internal static partial class TfBlockDeserializer
                         walked?.Append(queue[qi].Cls).Append("<").Append(origin).Append("@").Append(cur.Pos).Append(qf == null ? "!," : ",");
                         if (walked != null && WalkHexClasses.Contains(queue[qi].Cls)) walked.Append("[").Append(Convert.ToHexString(cur.D, cur.Pos, Math.Min(800, cur.End - cur.Pos))).Append("]");
                         if (qf == null) break;
-                        if (queue[qi].Cls == 2974)
+                        if (qi == breakPlanes)
+                            res.DetailBreak = ReadBreakReferencePlanes(cur.D.AsSpan(cur.Pos, cur.End - cur.Pos));
+                        if (qi == propertyCurve)
+                        {
+                            res.SitePropertyCurve = ReadSitePropertyCurve(cur, queue[qi].Cls, out var center);
+                            res.SitePropertyArcCenter = center;
+                            continue;
+                        }
+                        if (qi == contourLabels)
+                        {
+                            res.SiteContourLabels = ReadSiteContourLabels(cur, qf, queue);
+                            continue;
+                        }
+                        if (qi == viewDisplay)
+                        {
+                            if (!TryReadViewDisplayMgr(cur, queue, out _, tail)) throw Fail;
+                            continue;
+                        }
+                        if (qi == viewHiddenElements)
+                        {
+                            foreach (var field in qf)
+                            {
+                                if (field is { Declaring: 2160, Name: "m_hiddenElements", Type: 14, Mods: 80, Ref: 20 })
+                                    (res.ViewHiddenElements ??= []).UnionWith(ReadViewIdSet(cur));
+                                else
+                                    ReadField(cur, field, queue, 1, null);
+                            }
+                            continue;
+                        }
+                        if (qi == viewDesignOptions)
+                        {
+                            foreach (var field in qf)
+                            {
+                                if (field is { Declaring: 1083, Name: "m_mOverridingOptions2", Type: 14, Mods: 80, Ref: 24 })
+                                    res.ViewDesignOptions = ReadViewIdPairs(cur);
+                                else
+                                    ReadField(cur, field, queue, 1, null);
+                            }
+                            continue;
+                        }
+                        if (qi == viewHiddenCategories)
+                        {
+                            foreach (var field in qf)
+                            {
+                                if (field is { Declaring: 2190, Name: "m_categoryIds", Type: 14, Mods: 80, Ref: 20 })
+                                    res.ViewHiddenCategories = ReadViewIdSet(cur);
+                                else
+                                    ReadField(cur, field, queue, 1, null);
+                            }
+                            continue;
+                        }
+                        if (qi == noteRtf)
+                        {
+                            res.PlanNoteText = ReadPlanNoteRtf(cur, qf, out bool underlined);
+                            res.PlanNoteUnderlined = underlined;
+                            continue;
+                        }
+                        if (qi >= noteLeaderStart && qi < noteLeaderEnd)
+                        {
+                            if (ReadPlanNoteLeader(cur, qf, queue) is { } leader)
+                                (res.PlanNoteLeaders ??= new()).Add(leader);
+                            continue;
+                        }
+                        if (qi == dimensionLine)
+                        {
+                            res.DimensionLine = ReadDimensionLine(cur, qf, queue);
+                            continue;
+                        }
+                        if (cur.DimensionTextQueue?.TryGetValue(qi, out int segment) == true)
+                        {
+                            ReadDimensionBelowText(cur, qf, queue, res, segment);
+                            cur.DimensionTextQueue.Remove(qi);
+                            continue;
+                        }
+                        if (qi == alternateLinearFormat)
+                        {
+                            int start = cur.Pos;
+                            foreach (var field in qf) ReadField(cur, field, queue, 1, null);
+                            var option = ReadUnitFormatOption(cur.D, ref start, cur.Pos, "");
+                            if (start == cur.Pos) res.DimensionAlternateFormat = option;
+                            continue;
+                        }
+                        if (qi == linearFormat)
+                        {
+                            var format = new NativeParams();
+                            foreach (var field in qf) ReadField(cur, field, queue, 1, format);
+                            if (format.Fields.TryGetValue("84:m_bUseDefault", out int useDefault))
+                                res.Fields["174:linearFormatUsesDefault"] = useDefault;
+                            continue;
+                        }
+                        if (qi == planRange)
                         {
                             // PlanViewRange2: two five-element arrays of the view's own block. Keeping its
                             // offsets and level ids lets a plan decide which elements below the level it shows.
@@ -694,18 +1077,19 @@ internal static partial class TfBlockDeserializer
                             }
                             if (offsetCount == 5 && levelCount == 5)
                             {
-                                tail.PlanViewRangeOffsets = offsets;
-                                tail.PlanViewRangeLevelIds = levelIds;
+                                res.PlanViewRangeOffsets = offsets;
+                                res.PlanViewRangeLevelIds = levelIds;
                             }
                             continue;
                         }
                         if (queue[qi].Cls == 715)
                         {
-                            var item = new NativeParams();
+                            var item = namedScratch ??= new NativeParams();
                             capturingNamedParam = true;
                             try { foreach (var sf in qf) ReadField(cur, sf, queue, 1, item); }
                             finally { capturingNamedParam = false; }
                             tail.NamedParams.Add(NamedParamOf(item));
+                            ClearNamedParamFields(item);
                             continue;
                         }
                         cur.TailClassId = queue[qi].Cls;
@@ -731,9 +1115,24 @@ internal static partial class TfBlockDeserializer
                         bool driveSpline = qi == cur.CurveDriverCurveQueueIndex && queue[qi].Cls == 2020;
                         if (driveSpline) cur.HermiteNodes = new List<double[]>();
                         int cellsBefore = queue[qi].Cls == 653 ? queue.Count : -1;
-                        foreach (var sf in qf) { lastField = FieldKey(sf) + "/" + sf.Type + "/" + sf.Mods + "/" + sf.Ref; ReadField(cur, sf, queue, 1, tail); }
+                        int nextObject = queue.Count;
+                        foreach (var sf in qf)
+                        {
+                            if (walked != null) lastField = FieldKey(sf) + "/" + sf.Type + "/" + sf.Mods + "/" + sf.Ref;
+                            ReadField(cur, sf, queue, 1, tail);
+                        }
+                        if (breakFaces >= 0 && qi >= breakFaces && qi < breakFaces + BreakReferenceCount)
+                        {
+                            if (queue.Count != nextObject + 1 || queue[nextObject].Cls != 522
+                                || (qi != breakFaces && nextObject != breakPlanes + qi - breakFaces))
+                            {
+                                breakFaces = -1;
+                                breakPlanes = -1;
+                            }
+                            else if (qi == breakFaces) breakPlanes = nextObject;
+                        }
                         if (cellsBefore >= 0 && ReferenceEquals(queue, cur.RootQueue))
-                            tail.CellClasses = queue.Skip(cellsBefore).Select(entry => (int)entry.Item1).ToList();
+                            tail.CellClasses = ReadQueuedClasses(queue, cellsBefore);
                         KeepAnyAttachTop(tail, queue[qi].Cls, attachedTopBefore);
                         if (driveSpline)
                         {
@@ -750,7 +1149,7 @@ internal static partial class TfBlockDeserializer
                                 .Append(",f=").Append(tail.Fields.GetValueOrDefault("96:m_flags")).Append("},");
                         // Repeated reference objects in stored order: FamilyInstance.m_refs FamilyLevelRef (column
                         // base, then top) and FamilySymbol.m_refs StructSetbackSymFamRef (framing start, then end).
-                        if (ReferenceEquals(queue, cur.RootQueue)) CopyOccurrence(tail, qf, queue[qi].Cls, refOccurrences);
+                        if (ReferenceEquals(queue, cur.RootQueue)) CopyOccurrence(tail, qf, queue[qi].Cls, ref refOccurrences);
                         if (driveLine)
                         {
                             string curveKey = mullionLine ? "2520:m_pCurve" : "87:m_pCrv";
@@ -778,7 +1177,9 @@ internal static partial class TfBlockDeserializer
                 if (walked != null) tail.StringFields["walk:"] = walked.ToString() + " queue=" + queue.Count + " rest=" + (cur.End - cur.Pos);
                 res.TailWalkComplete = tailDone;
                 MergeKeyed(tail, res);
-                res.NamedParams.AddRange(tail.NamedParams);
+                res.SiteContours = tail.SiteContours;
+                if (res.NamedParams.Count == 0) res.NamedParams = tail.NamedParams;
+                else res.NamedParams.AddRange(tail.NamedParams);
                 if (tail.CellClasses != null) res.CellClasses = tail.CellClasses;
             }
 
@@ -790,7 +1191,7 @@ internal static partial class TfBlockDeserializer
             if (classId == 3524)
             {
                 bool sawDriver = false, gotLine = false;
-                var wallOccurrences = new Dictionary<ushort, int>();
+                Dictionary<ushort, int>? wallOccurrences = null;
                 var walkedWall = CaptureAllFields ? new System.Text.StringBuilder() : null;
                 // The wall's own fields were read from its root; the deferred objects below carry fields of the same
                 // names (GeomGenerator.m_id of every step, ...) that must not replace them.
@@ -832,9 +1233,9 @@ internal static partial class TfBlockDeserializer
                     int wallCellsBefore = cls == 653 ? queue.Count : -1;
                     foreach (var sf in qf) ReadField(cur, sf, queue, 1, res);
                     if (wallCellsBefore >= 0 && ReferenceEquals(queue, cur.RootQueue))
-                        res.CellClasses = queue.Skip(wallCellsBefore).Select(entry => (int)entry.Item1).ToList();
+                        res.CellClasses = ReadQueuedClasses(queue, wallCellsBefore);
                     KeepAnyAttachTop(res, cls, attachedTopBefore);
-                    CopyOccurrence(res, qf, cls, wallOccurrences);
+                    CopyOccurrence(res, qf, cls, ref wallOccurrences);
                     if (captureLine)
                     {
                         if (cur.WallLineCapture!.Count >= 8)
@@ -862,6 +1263,7 @@ internal static partial class TfBlockDeserializer
             }
         }
         catch (DecodeFail) { /* keep what we have */ }
+        if (cur.DimensionTextQueue is { Count: > 0 }) res.DimensionValues = null;
         return res;
     }
 
@@ -886,9 +1288,10 @@ internal static partial class TfBlockDeserializer
     /// FamilyLevelRef (column base, then top), FamilySymbol.m_refs StructSetbackSymFamRef (framing start, then end)
     /// and the curtain wall SpacingRuleInst pair (horizontal, then vertical grid). The connector calculations (2380,
     /// 2381, 2382, 3556) are also numbered across the classes, as "calc#n:class" and "calc#n:occurrence".</summary>
-    private static void CopyOccurrence(NativeParams target, List<TfField> fields, ushort cls, Dictionary<ushort, int> occurrences)
+    private static void CopyOccurrence(NativeParams target, List<TfField> fields, ushort cls, ref Dictionary<ushort, int>? occurrences)
     {
         if (cls is not (1801 or 3795 or 369 or 3556 or 3558 or 3950 or 2381 or 2382 or 2380 or 771)) return;
+        occurrences ??= new();
         int occurrence = occurrences.TryGetValue(cls, out int seen) ? seen : 0;
         occurrences[cls] = occurrence + 1;
         if (cls is 2380 or 2381 or 2382 or 3556)
@@ -906,7 +1309,7 @@ internal static partial class TfBlockDeserializer
         foreach (var field in fields)
         {
             string key = FieldKey(field);
-            if (target.DoubleFields.TryGetValue(key, out double doubleValue)) target.DoubleFields[prefix + field.Name] = doubleValue;
+            if (target.CapturedDoubleFields?.TryGetValue(key, out double doubleValue) == true) target.DoubleFields[prefix + field.Name] = doubleValue;
             else if (target.Fields.TryGetValue(key, out int intValue)) target.Fields[prefix + field.Name] = intValue;
         }
         if (cls == 771 && target.Fields.Remove("771:m_arrRefs#", out int refCount))
@@ -917,6 +1320,14 @@ internal static partial class TfBlockDeserializer
                     if (target.Fields.Remove($"771:m_arrRefs@{i}:{part}", out int refValue))
                         target.Fields[$"{prefix}m_arrRefs@{i}:{part}"] = refValue;
         }
+    }
+
+    private static int[] ReadQueuedClasses(List<(ushort Cls, uint Id)> queue, int start)
+    {
+        var classes = new int[queue.Count - start];
+        for (int i = 0; i < classes.Length; i++)
+            classes[i] = queue[start + i].Cls;
+        return classes;
     }
 
     /// <summary>Reads ROOM_NAME only from an owned RoomElem root and its complete four
@@ -1172,6 +1583,13 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
+    private static readonly Lazy<List<TfField>?> OwnElementFields = new(() =>
+    {
+        var fields = SerializationFields(37);
+        return fields != null && HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)
+            && HasExactSchemaField(fields, 37, "m_docAccess", 14, 0, null) ? fields : null;
+    });
+
     /// <summary>Own semantic Element class/identity prefix only, not a complete subtype or
     /// geometry graph. Header, size/footer, project document handle and named Element.m_id
     /// must agree. GElement frames cannot supply an Element's semantic class.</summary>
@@ -1187,14 +1605,12 @@ internal static partial class TfBlockDeserializer
             || BitConverter.ToUInt32(data, (int)end - 4) != size)
             return false;
         uint headerOwner = BitConverter.ToUInt32(data, start);
-        var fields = SerializationFields(37);
-        if (headerOwner == 0 && classId != 3065 || headerOwner > int.MaxValue || fields == null
-            || !HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)
-            || !HasExactSchemaField(fields, 37, "m_docAccess", 14, 0, null))
+        var fields = OwnElementFields.Value;
+        if (headerOwner == 0 && classId != 3065 || headerOwner > int.MaxValue || fields == null)
             return false;
         var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort, uint)>();
-        var root = new NativeParams();
+        int namedOwner = -1;
         try
         {
             foreach (var field in fields)
@@ -1204,10 +1620,11 @@ internal static partial class TfBlockDeserializer
                     // Only the explicit project document handle, not an anonymous or foreign document.
                     if (ReadU32(cursor) != 1) return false;
                 }
-                else ReadField(cursor, field, queue, 0, root);
+                else if (field.Name == "m_id") namedOwner = ReadI32(cursor);
+                else ReadField(cursor, field, queue, 0, null);
                 if (queue.Count > 100_000) return false;
             }
-            if (!root.Fields.TryGetValue("m_id", out int namedOwner) || namedOwner != headerOwner)
+            if (namedOwner != headerOwner)
                 return false;
             ownerId = namedOwner;
             return true;
@@ -1449,13 +1866,19 @@ internal static partial class TfBlockDeserializer
 
     private static bool HasExactSchemaField(
         IReadOnlyList<TfField> fields, int declaring, string name,
-        byte type, byte mods, int? reference) =>
-        fields.Count(field =>
-            field.Declaring == declaring
-            && field.Name == name
-            && field.Type == type
-            && field.Mods == mods
-            && field.Ref == reference) == 1;
+        byte type, byte mods, int? reference)
+    {
+        bool found = false;
+        for (int i = 0; i < fields.Count; i++)
+        {
+            var field = fields[i];
+            if (field.Declaring != declaring || field.Name != name || field.Type != type
+                || field.Mods != mods || field.Ref != reference) continue;
+            if (found) return false;
+            found = true;
+        }
+        return found;
+    }
 
     /// <summary>Decode the exact named layer vector owned by a CompoundCeilingType.
     /// The HostObjAttr.m_pCompoundStructure queue position is recorded while walking
@@ -1468,7 +1891,7 @@ internal static partial class TfBlockDeserializer
     {
         layers = [];
         return classId == 646 && TryExtractHostTypeLayersCore(d, blockStart, dataSize, classId,
-            requireCompleteDeferredGraph: true, out layers);
+            requireCompleteDeferredGraph: true, out layers, out _, out _);
     }
 
     /// <summary>Own HostObjAttr/CompoundStructure field records for BasicWallType,
@@ -1479,15 +1902,28 @@ internal static partial class TfBlockDeserializer
     internal static bool TryExtractHostTypeLayers(
         byte[] d, int blockStart, uint dataSize, ushort classId,
         out RawCompoundStructureLayer[] layers)
+        => TryExtractHostTypeLayers(d, blockStart, dataSize, classId, out layers, out _);
+
+    internal static bool TryExtractHostTypeLayers(
+        byte[] d, int blockStart, uint dataSize, ushort classId,
+        out RawCompoundStructureLayer[] layers, out int? variableLayerIndex)
+        => TryExtractHostTypeLayers(d, blockStart, dataSize, classId, out layers, out variableLayerIndex, out _);
+
+    internal static bool TryExtractHostTypeLayers(
+        byte[] d, int blockStart, uint dataSize, ushort classId,
+        out RawCompoundStructureLayer[] layers, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers)
         => TryExtractHostTypeLayersCore(d, blockStart, dataSize, classId,
-            requireCompleteDeferredGraph: false, out layers);
+            requireCompleteDeferredGraph: false, out layers, out variableLayerIndex, out shellLayers);
 
     private static bool TryExtractHostTypeLayersCore(
         byte[] d, int blockStart, uint dataSize, ushort classId,
-        bool requireCompleteDeferredGraph, out RawCompoundStructureLayer[] layers)
+        bool requireCompleteDeferredGraph, out RawCompoundStructureLayer[] layers, out int? variableLayerIndex,
+        out (int Exterior, int Interior)? shellLayers)
     {
         const ushort compoundStructureClassId = 737;
         layers = [];
+        variableLayerIndex = null;
+        shellLayers = null;
         if (classId is not (512 or 1915 or 646 or 3452 or 571)
             || blockStart < 0
             || blockStart > d.Length - 14
@@ -1540,6 +1976,8 @@ internal static partial class TfBlockDeserializer
                 return false;
 
             RawCompoundStructureLayer[]? decodedLayers = null;
+            int? decodedVariableIndex = null;
+            (int Exterior, int Interior)? decodedShellLayers = null;
             for (int queueIndex = 0; queueIndex < queue.Count; queueIndex++)
             {
                 var (queuedClass, _) = queue[queueIndex];
@@ -1547,11 +1985,13 @@ internal static partial class TfBlockDeserializer
                 {
                     if (queuedClass != compoundStructureClassId
                         || !TryReadNamedCompoundStructure(
-                            cur, queue, out decodedLayers))
+                            cur, queue, out decodedLayers, out _, out _, out decodedVariableIndex, out decodedShellLayers))
                         return false;
                     if (!requireCompleteDeferredGraph && queueIndex + 1 < queue.Count)
                     {
                         layers = decodedLayers!;
+                        variableLayerIndex = decodedVariableIndex;
+                        shellLayers = decodedShellLayers;
                         return true;
                     }
                 }
@@ -1564,6 +2004,8 @@ internal static partial class TfBlockDeserializer
             if (decodedLayers == null || cur.Pos != cur.End)
                 return false;
             layers = decodedLayers;
+            variableLayerIndex = decodedVariableIndex;
+            shellLayers = decodedShellLayers;
             return true;
         }
         catch (DecodeFail)
@@ -1594,8 +2036,25 @@ internal static partial class TfBlockDeserializer
         Cursor cur, List<(ushort Cls, uint Id)> queue,
         out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
         out bool? verticalStructureIsNull, bool allowNullLayerContainer = false)
+        => TryReadNamedCompoundStructure(cur, queue, out layers, out verticalQueueIndex,
+            out verticalStructureIsNull, out _, allowNullLayerContainer);
+
+    private static bool TryReadNamedCompoundStructure(
+        Cursor cur, List<(ushort Cls, uint Id)> queue,
+        out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
+        out bool? verticalStructureIsNull, out int? variableLayerIndex, bool allowNullLayerContainer = false)
+        => TryReadNamedCompoundStructure(cur, queue, out layers, out verticalQueueIndex,
+            out verticalStructureIsNull, out variableLayerIndex, out _, allowNullLayerContainer);
+
+    private static bool TryReadNamedCompoundStructure(
+        Cursor cur, List<(ushort Cls, uint Id)> queue,
+        out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
+        out bool? verticalStructureIsNull, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers,
+        bool allowNullLayerContainer = false)
     {
         layers = null;
+        variableLayerIndex = null;
+        shellLayers = null;
         verticalQueueIndex = -1;
         verticalStructureIsNull = null;
         var fields = SerializationFields(737);
@@ -1620,6 +2079,9 @@ internal static partial class TfBlockDeserializer
 
         int namedLayerFieldCount = 0;
         int verticalFieldCount = 0;
+        int variableFieldCount = 0;
+        int variableIndex = -1;
+        int exteriorCount = -1, interiorCount = -1;
         foreach (var field in fields)
         {
             if (field.Declaring != 737 || field.Name != "m_layers")
@@ -1627,6 +2089,17 @@ internal static partial class TfBlockDeserializer
                 int before = queue.Count;
                 int position = cur.Pos;
                 ReadField(cur, field, queue, 1, null);
+                if (field.Declaring == 737 && field.Name == "m_variableLayerIdx")
+                {
+                    variableFieldCount++;
+                    if (field.Type == 0x04 && field.Mods == 0 && field.Ref == null)
+                        variableIndex = BitConverter.ToInt32(cur.D, position);
+                }
+                if (field is { Declaring: 737, Type: 4, Mods: 0, Ref: null })
+                {
+                    if (field.Name == "m_numShellLayersExt") exteriorCount = BitConverter.ToInt32(cur.D, position);
+                    if (field.Name == "m_numShellLayersInt") interiorCount = BitConverter.ToInt32(cur.D, position);
+                }
                 // Preserve the existing layer/vertical-region reader's queue-index contract.
                 if (field.Declaring == 737 && field.Name == "m_oVertRegStructure"
                     && field.Type == 0x0E && field.Mods == 1
@@ -1672,7 +2145,12 @@ internal static partial class TfBlockDeserializer
             }
             layers = decoded;
         }
-        return namedLayerFieldCount == 1 && layers != null;
+        if (namedLayerFieldCount != 1 || layers == null) return false;
+        if (variableFieldCount == 1 && variableIndex >= 0 && variableIndex < layers.Length)
+            variableLayerIndex = variableIndex;
+        if (exteriorCount >= 0 && interiorCount >= 0 && (long)exteriorCount + interiorCount < layers.Length)
+            shellLayers = (exteriorCount, interiorCount);
+        return true;
     }
 
     /// <summary>Read the grid reached by the own HostObjAttr -> CompoundStructure ->
@@ -1846,6 +2324,11 @@ internal static partial class TfBlockDeserializer
         {
             uint count = ReadU32(cur);
             if (count > 100_000) throw Fail;
+            if (!CaptureAllFields)
+            {
+                SkipParameterStoreRows(cur, parameterStore.Kind, count);
+                return;
+            }
             var recordFields = SerializationFields(parameterStore.RecordClass)
                 ?? throw Fail;
             for (uint index = 0; index < count; index++)
@@ -1857,6 +2340,25 @@ internal static partial class TfBlockDeserializer
         var fields = SerializationFields(queuedClass) ?? throw Fail;
         foreach (var field in fields)
             ReadField(cur, field, queue, 1, null);
+    }
+
+    // Same four layouts as ExtractParams. These callers only need the deferred queue position.
+    private static void SkipParameterStoreRows(Cursor c, char kind, uint count)
+    {
+        if (kind == 'A')
+        {
+            for (uint index = 0; index < count; index++)
+            {
+                ReadI32(c);
+                uint length = ReadU32(c);
+                if (length > 10_000 || length * 2 > c.End - c.Pos) throw Fail;
+                c.Pos += (int)length * 2;
+            }
+            return;
+        }
+        int bytes = (int)count * (kind == 'D' ? 12 : 8);
+        if (bytes > c.End - c.Pos) throw Fail;
+        c.Pos += bytes;
     }
 
     /// <summary>Diagnostic-only: full deferred-queue trace of an owner block.
@@ -2152,15 +2654,20 @@ internal static partial class TfBlockDeserializer
     }
 
     private static bool HasExactOwnElementRoot(byte[] data, int start, uint size, ushort classId)
+        => ReadExactOwnElementRoot(data, start, size, classId) != null;
+
+    private static NativeParams? ReadExactOwnElementRoot(
+        byte[] data, int start, uint size, ushort classId, bool includeDeferredFields = false)
     {
         if (start < 0 || start > data.Length - 16 || size > int.MaxValue
             || (long)start + 16 + size > data.Length
             || BitConverter.ToUInt32(data, start + 8) != size
             || BitConverter.ToUInt16(data, start + 12) != classId)
-            return false;
-        var root = ExtractParams(data, start, size, classId);
+            return null;
+        // Deferred merges keep the bare named fields of the root.
+        var root = ExtractParams(data, start, size, classId, rootOnly: !includeDeferredFields && !CaptureAllFields);
         return root != null && root.Fields.TryGetValue("m_id", out int owner)
-            && owner > 0 && (uint)owner == BitConverter.ToUInt32(data, start);
+            && owner > 0 && (uint)owner == BitConverter.ToUInt32(data, start) ? root : null;
     }
 
     /// <summary>The field that names the type of a system occurrence (declaring class and field name), null for another class.</summary>
@@ -2182,22 +2689,22 @@ internal static partial class TfBlockDeserializer
     internal static int? ExtractSystemOccurrenceTypeId(byte[] data, int start, uint size, ushort classId)
     {
         var field = SystemOccurrenceTypeField(classId);
-        if (field is not var (declaring, name) || !HasExactOwnElementRoot(data, start, size, classId)) return null;
+        if (field is not var (declaring, name)) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, declaring, name, 14, 0, 20)) return null;
-        var root = ExtractParams(data, start, size, classId)!;
         // RbsCurve.m_idType is captured under its declaring-class key, as a name shared with other classes would be ambiguous.
-        return root.Fields.TryGetValue(declaring == 602 ? "602:m_idType" : name, out int typeId)
+        var root = ReadExactOwnElementRoot(data, start, size, classId, includeDeferredFields: declaring == 602);
+        return root != null && root.Fields.TryGetValue(declaring == 602 ? "602:m_idType" : name, out int typeId)
             && typeId > 0 && typeId != BitConverter.ToInt32(data, start) ? typeId : null;
     }
 
     internal static int? ExtractFamilyInstanceSymbolId(byte[] data, int start, uint size, ushort classId)
     {
-        if (classId != 1794 || !HasExactOwnElementRoot(data, start, size, classId)) return null;
+        if (classId != 1794) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, 1794, "m_masterSymbolId", 14, 0, 20)) return null;
-        var root = ExtractParams(data, start, size, classId)!;
-        return root.Fields.TryGetValue("m_masterSymbolId", out int symbolId)
+        var root = ReadExactOwnElementRoot(data, start, size, classId);
+        return root != null && root.Fields.TryGetValue("m_masterSymbolId", out int symbolId)
             && symbolId > 0 && symbolId != BitConverter.ToInt32(data, start) ? symbolId : null;
     }
 
@@ -2304,7 +2811,7 @@ internal static partial class TfBlockDeserializer
             bool found = false;
             for (int i = 0; i < count; i++)
             {
-                ReadString(cursor);
+                ReadStringBytes(cursor);
                 int expressionStart = cursor.Pos;
                 ReadPtr(cursor, queue);
                 bool expression = BitConverter.ToUInt32(data, expressionStart) != 0;
@@ -2423,13 +2930,13 @@ internal static partial class TfBlockDeserializer
 
     internal static int? ExtractRoofOrRailingTypeId(byte[] data, int start, uint size, ushort classId)
     {
-        if (classId is not (3451 or 3054 or 485) || !HasExactOwnElementRoot(data, start, size, classId)) return null;
+        if (classId is not (3451 or 3054 or 485)) return null;
         int declaring = classId == 485 ? 485 : 1605;
         string name = classId == 485 ? "m_stairsRailingAttrId" : "m_roofAttributesId";
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, declaring, name, 14, 0, 20)) return null;
-        var root = ExtractParams(data, start, size, classId)!;
-        return root.Fields.TryGetValue(name, out int typeId)
+        var root = ReadExactOwnElementRoot(data, start, size, classId);
+        return root != null && root.Fields.TryGetValue(name, out int typeId)
             && typeId > 0 && typeId != BitConverter.ToInt32(data, start) ? typeId : null;
     }
 
@@ -3124,6 +3631,11 @@ internal static partial class TfBlockDeserializer
                     failure = "parameters";
                     uint count = ReadU32(cur);
                     if (count > 100_000) return null;
+                    if (!CaptureAllFields)
+                    {
+                        SkipParameterStoreRows(cur, parameterStore.Kind, count);
+                        continue;
+                    }
                     var recordFields = SerializationFields(parameterStore.RecordClass);
                     if (recordFields == null) return null;
                     for (uint index = 0; index < count; index++)
@@ -3159,7 +3671,7 @@ internal static partial class TfBlockDeserializer
                 {
                     failure = $"step {queuedClass}";
                     if (!TryReadExactWallGeomStep(cur, queuedClass,
-                            out uint stepOwner, out _, out string? stepFailure))
+                            out uint stepOwner, out _, out string? stepFailure, out _))
                     {
                         failure = $"step {queuedClass} {stepFailure}";
                         return null;
@@ -3212,7 +3724,12 @@ internal static partial class TfBlockDeserializer
     /// <param name="failure">Why no value was produced, for diagnostics.</param>
     internal static bool? ExtractWallJoinedToTop(
         byte[] d, int blockStart, uint dataSize, ushort classId, out string? failure)
+        => ExtractWallJoinedToTop(d, blockStart, dataSize, classId, out failure, out _);
+
+    internal static bool? ExtractWallJoinedToTop(byte[] d, int blockStart, uint dataSize, ushort classId,
+        out string? failure, out int[]? topTargetIds)
     {
+        topTargetIds = null;
         failure = "framing";
         if (classId is not (3524 or 361)
             || blockStart < 0
@@ -3240,6 +3757,7 @@ internal static partial class TfBlockDeserializer
         var decodedSteps = new HashSet<int>();
         uint? owner = null;
         bool joinedToTop = false;
+        List<int>? topTargets = null;
         try
         {
             failure = "root";
@@ -3260,6 +3778,11 @@ internal static partial class TfBlockDeserializer
                     failure = "parameters";
                     uint count = ReadU32(cur);
                     if (count > 100_000) return null;
+                    if (!CaptureAllFields)
+                    {
+                        SkipParameterStoreRows(cur, parameterStore.Kind, count);
+                        continue;
+                    }
                     var recordFields = SerializationFields(parameterStore.RecordClass);
                     if (recordFields == null) return null;
                     for (uint index = 0; index < count; index++)
@@ -3297,7 +3820,8 @@ internal static partial class TfBlockDeserializer
                     int stepStart = cur.Pos - blockStart;
                     failure = $"step {queuedClass} @{stepStart}";
                     if (!TryReadExactWallGeomStep(cur, queuedClass,
-                            out uint stepOwner, out bool stepJoinsTop, out string? stepFailure, anyVersion: true))
+                            out uint stepOwner, out bool stepJoinsTop, out string? stepFailure, out var targets,
+                            anyVersion: true))
                     {
                         failure = $"step {queuedClass} {stepFailure} @{stepStart}";
                         return null;
@@ -3309,9 +3833,17 @@ internal static partial class TfBlockDeserializer
                     }
                     owner = stepOwner;
                     joinedToTop |= stepJoinsTop;
+                    if (stepJoinsTop && stepIndices?.Contains(queueIndex) == true)
+                    {
+                        topTargets ??= [];
+                        for (int i = 0; i < targets.Count; i++)
+                            topTargets.Add(BitConverter.ToInt32(d, targets.Offset + 4 * i));
+                    }
                     decodedSteps.Add(queueIndex);
                     if (stepIndices != null && stepIndices.IsSubsetOf(decodedSteps))
                     {
+                        if (topTargets?.All(id => id > 0) == true)
+                            topTargetIds = topTargets.Distinct().ToArray();
                         failure = null;
                         return joinedToTop;
                     }
@@ -3386,7 +3918,7 @@ internal static partial class TfBlockDeserializer
                     for (uint index = 0; index < entries; index++)
                     {
                         ReadI32(cur);
-                        ReadString(cur);
+                        ReadStringBytes(cur);
                         ReadI32(cur);
                     }
                     continue;
@@ -3426,20 +3958,63 @@ internal static partial class TfBlockDeserializer
         catch (DecodeFail) { return null; }
     }
 
+    internal static (double BaseFeet, int MaterialId)? ExtractSiteCutGraphics(
+        byte[] data, int start, uint size, ushort classId, out (int Method, int Units)? bearing)
+    {
+        bearing = null;
+        const ushort trueNorth = 4007;
+        if (classId != trueNorth || !HasExactOwnElementRoot(data, start, size, classId)) return null;
+        var fields = SerializationFields(classId)!;
+        if (!HasExactSchemaField(fields, 37, "m_famId", 14, 0, 20)
+            || !HasExactSchemaField(fields, trueNorth, "m_pocheDepth", 7, 0, null)
+            || !HasExactSchemaField(fields, trueNorth, "m_siteCutMaterialId", 14, 0, 20)) return null;
+
+        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size };
+        var queue = new List<(ushort Cls, uint Id)>();
+        double baseFeet = double.NaN;
+        int materialId = -1, method = -1, units = -1;
+        try
+        {
+            foreach (var field in fields)
+            {
+                if (field is { Declaring: 37, Name: "m_famId" })
+                {
+                    // Embedded families have their own TrueNorth settings.
+                    if (ReadI32(cursor) != -1) return null;
+                }
+                else if (field is { Declaring: trueNorth, Name: "m_pocheDepth" })
+                    baseFeet = ReadF64(cursor);
+                else if (field is { Declaring: trueNorth, Name: "m_siteCutMaterialId" })
+                    materialId = ReadI32(cursor);
+                else if (field is { Declaring: trueNorth, Name: "m_propertyBearingMethod", Type: 4, Mods: 0 })
+                    method = ReadI32(cursor);
+                else if (field is { Declaring: trueNorth, Name: "m_propertyBearingUnits", Type: 4, Mods: 0 })
+                    units = ReadI32(cursor);
+                else
+                    ReadField(cursor, field, queue, 0, null);
+            }
+        }
+        catch (DecodeFail) { return null; }
+        if (method >= 0 && units >= 0) bearing = (method, units);
+        return double.IsFinite(baseFeet) && materialId > 0 ? (baseFeet, materialId) : null;
+    }
+
     /// <summary>One line family of a fill pattern: its angle (radians), origin, shift (along the line) and
     /// offset (between lines) in the pattern's own feet, and its repeating dash list (dash, gap, ...; a zero
     /// dash is a dot).</summary>
     internal sealed record PatternGrid(double Angle, double OriginX, double OriginY, double Shift, double Offset,
-        double[] Segments);
+        double[] Segments, int Target = -1, int Orientation = -1);
 
     /// <summary>Reads a material's cut and surface fill patterns: the MaterialElem root (class 2486) owns one
     /// deferred Material (class 2479) through m_pMaterial, whose m_cutPatternId and m_surfacePatternId name the
     /// pattern elements. Both ids are -1 when the material has no pattern of that kind. False when anything
     /// fails to decode.</summary>
     internal static bool TryExtractMaterialPatterns(
-        byte[] d, int blockStart, uint dataSize, ushort classId, out int cutPatternId, out int surfacePatternId)
+        byte[] d, int blockStart, uint dataSize, ushort classId, out int cutPatternId, out int surfacePatternId,
+        out int? surfacePatternColor, out int? cutPatternColor)
     {
         cutPatternId = surfacePatternId = -1;
+        surfacePatternColor = cutPatternColor = null;
         if (classId != 2486
             || blockStart < 0
             || dataSize > int.MaxValue
@@ -3491,9 +4066,19 @@ internal static partial class TfBlockDeserializer
                     cutPatternId = ReadI32(cur);
                     continue;
                 }
+                if (field is { Declaring: 2479, Name: "m_cutPatternColor", Type: 5, Mods: 0 })
+                {
+                    cutPatternColor = ReadI32(cur);
+                    continue;
+                }
                 if (field is { Declaring: 2479, Name: "m_surfacePatternId", Type: 14, Mods: 0, Ref: 20 })
                 {
                     surfacePatternId = ReadI32(cur);
+                    continue;
+                }
+                if (field is { Declaring: 2479, Name: "m_surfacePatternColor", Type: 5, Mods: 0 })
+                {
+                    surfacePatternColor = ReadI32(cur);
                     return true;
                 }
                 ReadField(cur, field, queue, 1, null);
@@ -3520,9 +4105,9 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>Walks the deferred objects queued before <paramref name="stopIndex"/>, so the cursor reaches the
     /// object whose fields the caller wants to read next. Parameter-set stores are read as their own records.</summary>
-    private static void SkipQueuedObjects(Cursor cur, List<(ushort Cls, uint Id)> queue, int stopIndex)
+    private static void SkipQueuedObjects(Cursor cur, List<(ushort Cls, uint Id)> queue, int stopIndex, int startIndex = 0)
     {
-        for (int queueIndex = 0; queueIndex < stopIndex; queueIndex++)
+        for (int queueIndex = startIndex; queueIndex < stopIndex; queueIndex++)
         {
             ushort queuedClass = queue[queueIndex].Cls;
             if (ParamSetTags.TryGetValue(queuedClass, out var parameterStore))
@@ -3590,14 +4175,16 @@ internal static partial class TfBlockDeserializer
             if (patternIndex < 0 || !ownOwnerRead) return false;
             SkipQueuedObjects(cur, queue, patternIndex);
 
-            int gridCount = 0;
+            int gridCount = -1, target = -1, orientation = -1;
             foreach (var field in patternFields)
             {
                 if (field is { Declaring: 1849, Name: "m_gridsArr", Type: 14, Mods: 81 })
                 {
-                    int before = queue.Count;
+                    int start = cur.Pos, before = queue.Count;
                     ReadField(cur, field, queue, 1, null);
                     gridCount = queue.Count - before;
+                    if (cur.Pos - start < 4 || BitConverter.ToUInt32(d, start) != (uint)gridCount)
+                        return false;
                 }
                 else if (field is { Declaring: 1849, Name: "m_name", Type: 8, Mods: 96 })
                     name = ReadString(cur);
@@ -3605,10 +4192,14 @@ internal static partial class TfBlockDeserializer
                     ReadF64(cur);
                 else if (field is { Declaring: 1849, Name: "m_windowSize", Type: 7, Mods: 0 })
                     ReadF64(cur);
+                else if (field is { Declaring: 1849, Name: "m_fpTarget", Type: 4, Mods: 0 })
+                    target = ReadI32(cur);
+                else if (field is { Declaring: 1849, Name: "m_fpOrientation", Type: 4, Mods: 0 })
+                    orientation = ReadI32(cur);
                 else
                     ReadField(cur, field, queue, 1, null);
             }
-            if (gridCount <= 0) return false;
+            if (gridCount < 0) return false;
 
             // The queued children are read in the stream order the pointers were seen: a CellList may have
             // queued a PatternHelper before the grids, so skip every non-FillGrid object up to the last grid.
@@ -3652,7 +4243,7 @@ internal static partial class TfBlockDeserializer
                     else
                         ReadField(cur, field, queue, 1, null);
                 }
-                result.Add(new PatternGrid(angle, ox, oy, shift, offset, segments));
+                result.Add(new PatternGrid(angle, ox, oy, shift, offset, segments, target, orientation));
             }
             if (result.Count != gridCount) return false;
             grids = result;
@@ -3715,7 +4306,11 @@ internal static partial class TfBlockDeserializer
     /// <summary>Scans a view's block for its PlanViewRange2 record when the generic deferred walk stops at a
     /// class it cannot decode (the view's display settings). The record is five doubles (feet) followed by five
     /// level ids; the ids are validated as -1 or plausible element ids with at least three equal, and every
-    /// offset as finite and bounded, so a random byte pattern does not pass.</summary>
+    /// offset as finite and bounded, so a random byte pattern does not pass. A view whose cut and top planes are
+    /// measured from one level and its bottom and depth from another stores two pairs of equal ids
+    /// ([a, a, b, b, -1], both levels real); that shape matches far more byte patterns, so it is accepted only
+    /// when no record of the first shape is in the block. shortcut: the record is found by its shape, not by
+    /// decoding the display-settings class that precedes it; decode that class to replace both passes.</summary>
     internal static bool TryScanPlanViewRange(
         byte[] d, int blockStart, uint dataSize, out double[] offsets, out int[] levelIds)
     {
@@ -3724,34 +4319,40 @@ internal static partial class TfBlockDeserializer
         if (blockStart < 0 || dataSize > int.MaxValue || (long)blockStart + 16 + dataSize > d.Length) return false;
         int start = blockStart + 14;
         int end = blockStart + 16 + (int)dataSize - 4;
-        for (int pos = start + 40; pos + 20 <= end; pos++)
+        for (int pass = 0; pass < 2; pass++)
         {
-            var ids = new int[5];
-            int equalRun = 1, bestRun = 1;
-            bool valid = true;
-            for (int i = 0; i < 5; i++)
+            for (int pos = start + 40; pos + 20 <= end; pos++)
             {
-                int id = BitConverter.ToInt32(d, pos + i * 4);
-                if (id != -1 && (id <= 0 || id > 100_000_000)) { valid = false; break; }
-                ids[i] = id;
-                if (i > 0)
+                var ids = new int[5];
+                int equalRun = 1, bestRun = 1;
+                bool valid = true;
+                for (int i = 0; i < 5; i++)
                 {
-                    equalRun = id == ids[i - 1] ? equalRun + 1 : 1;
-                    if (equalRun > bestRun) bestRun = equalRun;
+                    int id = BitConverter.ToInt32(d, pos + i * 4);
+                    if (id != -1 && (id <= 0 || id > 100_000_000)) { valid = false; break; }
+                    ids[i] = id;
+                    if (i > 0)
+                    {
+                        equalRun = id == ids[i - 1] ? equalRun + 1 : 1;
+                        if (equalRun > bestRun) bestRun = equalRun;
+                    }
                 }
+                if (!valid) continue;
+                bool shape = pass == 0 ? bestRun >= 3
+                    : ids[0] > 0 && ids[0] == ids[1] && ids[2] > 0 && ids[2] == ids[3] && ids[4] == -1;
+                if (!shape) continue;
+                var readOffsets = new double[5];
+                for (int i = 0; i < 5; i++)
+                {
+                    double value = BitConverter.ToDouble(d, pos - 40 + i * 8);
+                    if (double.IsNaN(value) || double.IsInfinity(value) || Math.Abs(value) > 1000) { valid = false; break; }
+                    readOffsets[i] = value;
+                }
+                if (!valid) continue;
+                offsets = readOffsets;
+                levelIds = ids;
+                return true;
             }
-            if (!valid || bestRun < 3) continue;
-            var readOffsets = new double[5];
-            for (int i = 0; i < 5; i++)
-            {
-                double value = BitConverter.ToDouble(d, pos - 40 + i * 8);
-                if (double.IsNaN(value) || double.IsInfinity(value) || Math.Abs(value) > 1000) { valid = false; break; }
-                readOffsets[i] = value;
-            }
-            if (!valid) continue;
-            offsets = readOffsets;
-            levelIds = ids;
-            return true;
         }
         return false;
     }
@@ -4011,7 +4612,14 @@ internal static partial class TfBlockDeserializer
     /// <summary>A label of a title block family symbol, in symbol feet: the anchor, the box, the flags, the base
     /// direction and the parameter it prints (a BuiltInParameter id) with its prefix, suffix and sample text.</summary>
     internal sealed record TitleBlockLabel(double Ox, double Oy, double Oz, double Hx, double Hy, double Bx, double By,
-        double Height, double Width, int AttrId, int Flags, int ParamId, string Prefix, string Suffix);
+        double Height, double Width, int AttrId, int Flags, int ParamId, string Prefix, string Suffix,
+        UnitFormatOption? SingleParameterFormat = null, bool Wrap = false)
+    {
+        internal IReadOnlyList<TagLabelParameter>? Parameters { get; init; }
+    }
+
+    internal sealed record TagLabelParameter(int ParamId, string Prefix, string Suffix, UnitFormatOption? Format,
+        int LeadingSpaces, bool LeadingLineBreak, bool SecondarySource);
 
     /// <summary>A schedule instance placed on a sheet: the DBViewSchedule it shows and its top-left origin in
     /// sheet feet.</summary>
@@ -4074,7 +4682,14 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>A body section of a schedule table: its stored header texts (one per visible column,
     /// empty when the file stores none), the count of leading all-empty body rows and the total body row count.</summary>
-    internal sealed record ScheduleBodySection(List<string> Header, int LeadingEmpty, int BodyRows);
+    internal sealed record ScheduleBodySection(List<string> Header, int LeadingEmpty, int BodyRows)
+    {
+        internal IReadOnlyList<ScheduleTextStyle>? HeaderStyles { get; init; }
+        internal IReadOnlyList<int>? BodyAlignment { get; init; }
+        internal ScheduleTextStyle? UniformBodyStyle { get; init; }
+    }
+    internal readonly record struct ScheduleTextStyle(double CapHeightPixels, int HorizontalAlignment,
+        int VerticalAlignment, string? FontName = null, int Flags = 0);
 
     /// <summary>A schedule definition decoded from its DBViewSchedule block: the visible columns (heading and width
     /// in feet, in order), the category id, the show flags, the title height and merged bands of the first shown
@@ -4082,21 +4697,34 @@ internal static partial class TfBlockDeserializer
     internal sealed record ScheduleTableDef(List<(string Heading, double WidthFt)> Columns, int CategoryId,
         bool ShowTitle, bool ShowHeaders, bool ShowGridLines, bool ShowOutline,
         int GridStyleId, int OutlineStyleId,
-        double TitleHeightFt, List<(double HeightFt, string Text)> TitleBands, List<ScheduleBodySection> BodySections,
-        double FixedHeightFt);
+        double TitleHeightFt, List<(double HeightFt, string Text, ScheduleTextStyle Style)> TitleBands,
+        List<ScheduleBodySection> BodySections,
+        double FixedHeightFt)
+    {
+        internal ScheduleRowBindings? RowBindings { get; init; }
+        internal ScheduleTextStyle TitleStyle { get; init; }
+        internal string? TitleText { get; init; }
+        internal (int Header, int Body) TextTypeIds { get; init; }
+        internal (double Header, double Body)? RevisionCapHeightsFt { get; init; }
+    }
 
     /// <summary>A section annotation (class 3545) boiled down to what places its mark on a plan: the parent view
     /// (a section/elevation view for a callout, -1 for a top-level section), the coarsest scale it shows at,
     /// and the front-cut polyline in model feet (null when undecodable; the trace the reference draws).</summary>
-    internal sealed record SectionViewdata(int ParentViewId, double CoarserScale, List<double[]>? FrontCut);
+    internal sealed record SectionViewdata(int ParentViewId, double CoarserScale, List<double[]>? FrontCut,
+        (double Left, double Right, double Top, double Bottom)? AnnotationCrop = null,
+        double[]? CalloutHead = null,
+        (double X, double Y)? TraceOrigin = null,
+        double[]? CalloutElbow = null,
+        int? ReferencedViewId = null,
+        ViewCropFrame? ReferenceBoundary = null);
 
     internal static bool TryExtractSectionViewdata(
         byte[] d, int blockStart, uint dataSize, ushort classId, out SectionViewdata viewdata)
         => TryExtractSectionViewdata(d, blockStart, dataSize, classId, out viewdata, out _);
 
-    /// <summary>Reads a section annotation (class 3545): the parent view id and the coarsest scale. Stops before
-    /// the front-cut polyline (a composite the generic walk cannot stride); every earlier field walks generically.
-    /// False when anything fails to decode.</summary>
+    /// <summary>Reads a section annotation (class 3545): the parent view, coarsest scale and, when available,
+    /// the front cut and annotation crop offsets. False when the parent or scale cannot be read.</summary>
     internal static bool TryExtractSectionViewdata(
         byte[] d, int blockStart, uint dataSize, ushort classId, out SectionViewdata viewdata, out string failure)
     {
@@ -4130,6 +4758,12 @@ internal static partial class TfBlockDeserializer
             int parentViewId = 0;
             double coarserScale = 0;
             bool parentRead = false, coarserRead = false;
+            (double X, double Y)? traceOrigin = null;
+            int annotationCropIndex = -1;
+            bool annotationCropActive = false;
+            bool referenceViewer = false;
+            int referencedViewId = 0;
+            int boundaryOffset = -1;
             foreach (var field in fields)
             {
                 if (field is { Declaring: 2249, Name: "m_frontCut" }) break;
@@ -4140,6 +4774,12 @@ internal static partial class TfBlockDeserializer
                         if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "parent-type"; return false; }
                         parentViewId = ReadI32(cur);
                         parentRead = true;
+                    }
+                    else if (field is { Declaring: 2249, Name: "m_pntForViewData", Type: 7, Mods: 16, Cnt: 3 })
+                    {
+                        double x = ReadF64(cur), y = ReadF64(cur);
+                        ReadF64(cur);
+                        if (double.IsFinite(x) && double.IsFinite(y)) traceOrigin = (x, y);
                     }
                     else if (field is { Declaring: 2249, Name: "m_coarserScale" })
                     {
@@ -4152,14 +4792,30 @@ internal static partial class TfBlockDeserializer
                         // BoundedSpace inline struct in its exact measured layout (origin XYZ, basis 3xXYZ,
                         // offsets 3x2 doubles, active flags 3x2 bytes, use flag): the generic walk
                         // under-reads its composite arrays and misaligns every following field of a viewer root.
-                        for (int i = 0; i < 3; i++) ReadF64(cur);
-                        if (!cur.Take(72 + 48 + 6 + 1)) throw Fail;
+                        if (field is { Declaring: 621, Type: 14, Mods: 0, Ref: 553 })
+                            boundaryOffset = cur.Pos;
+                        if (!cur.Take(151)) throw Fail;
                     }
-                    else if (field.Name == "m_viewerFlags" && field.Type == 3)
+                    else if (field is { Declaring: 621, Name: "m_dbViewId", Type: 14, Mods: 0, Ref: 20 })
                     {
-                        // A two-byte flags field where the generic single-byte scalar stride would misalign
-                        // the four one-byte flags and the view-layout pointer after it.
-                        if (!cur.Take(2)) throw Fail;
+                        referencedViewId = ReadI32(cur);
+                    }
+                    else if (field is { Declaring: 621, Name: "m_bIsViewerReference", Type: 1, Mods: 0 })
+                    {
+                        if (!cur.Take(1)) throw Fail;
+                        referenceViewer = cur.D[cur.Pos - 1] == 1;
+                    }
+                    else if (field is { Declaring: 621, Name: "m_pAnnotationCropOffsets", Type: 14, Mods: 2 })
+                    {
+                        int index = queue.Count;
+                        ReadPtr(cur, queue);
+                        if (queue.Count == index + 1 && queue[index].Cls == 334)
+                            annotationCropIndex = index;
+                    }
+                    else if (field is { Declaring: 621, Name: "m_bAnnotationCropActive", Type: 1, Mods: 0 })
+                    {
+                        if (!cur.Take(1)) throw Fail;
+                        annotationCropActive = cur.D[cur.Pos - 1] == 1;
                     }
                     else ReadField(cur, field, queue, 0, null);
                 }
@@ -4175,7 +4831,17 @@ internal static partial class TfBlockDeserializer
             // The loop stopped at the front-cut polyline: a count-prefixed array of XYZ points in model
             // feet. A failure here never loses the parent/scale facts above; the mark just falls back
             // to its straight-line trace.
-            viewdata = new(parentViewId, coarserScale, TryReadFrontCut(cur));
+            var frontCut = TryReadFrontCut(cur);
+            double[]? calloutHead = null;
+            double[]? calloutElbow = null;
+            var annotationCrop = frontCut != null
+                ? ReadSectionDecorations(cur, queue, annotationCropActive ? annotationCropIndex : -1,
+                    fields, parentViewId, out calloutHead, out calloutElbow) : null;
+            int? reference = referenceViewer && referencedViewId > 0 ? referencedViewId : null;
+            var boundary = reference.HasValue && boundaryOffset >= 0
+                ? ReadReferenceCalloutBoundary(d, boundaryOffset) : null;
+            viewdata = new(parentViewId, coarserScale, frontCut, annotationCrop, calloutHead, traceOrigin,
+                calloutElbow, reference, boundary);
             return true;
         }
         catch (DecodeFail) { failure = $"decodefail pos={cur.Pos}"; return false; }
@@ -4190,8 +4856,11 @@ internal static partial class TfBlockDeserializer
         {
             if (cur.Pos + 4 > cur.End || cur.Pos < 0) return null;
             uint n = BitConverter.ToUInt32(cur.D, cur.Pos);
-            if (n == 0xFFFFFFFF) return new List<double[]>();
-            if (n == 0) return new List<double[]>();
+            if (n is 0 or uint.MaxValue)
+            {
+                cur.Pos += 4;
+                return [];
+            }
             if (n > 10000 || cur.Pos + 4L + n * 24 > cur.End) return null;
             cur.Pos += 4;
             var points = new List<double[]>((int)n);
@@ -4211,6 +4880,96 @@ internal static partial class TfBlockDeserializer
         {
             return null;
         }
+    }
+
+    private static ViewCropFrame? ReadReferenceCalloutBoundary(byte[] data, int start)
+    {
+        if (data[start + 144] != 1 || data[start + 145] != 1 || data[start + 146] != 1
+            || data[start + 147] != 1 || data[start + 150] != 1) return null;
+        var origin = Point(0);
+        var right = Point(3);
+        var up = Point(6);
+        var look = Point(9);
+        double x1 = Number(12), x0 = Number(13), y1 = Number(14), y0 = Number(15);
+        if (!origin.All(double.IsFinite) || !right.All(double.IsFinite) || !up.All(double.IsFinite)
+            || !look.All(double.IsFinite) || !double.IsFinite(x0) || !double.IsFinite(y0)
+            || !double.IsFinite(x1) || !double.IsFinite(y1) || x0 >= x1 || y0 >= y1) return null;
+        return new(origin[0], origin[1], origin[2], right, up, look, x0, y0, x1, y1, true);
+
+        double[] Point(int offset) => [Number(offset), Number(offset + 1), Number(offset + 2)];
+        double Number(int offset) => BitConverter.ToDouble(data, start + offset * sizeof(double));
+    }
+
+    private static (double Left, double Right, double Top, double Bottom)? ReadSectionDecorations(
+        Cursor cur, List<(ushort Cls, uint Id)> queue, int index, IReadOnlyList<TfField> fields,
+        int parentViewId, out double[]? calloutHead, out double[]? calloutElbow)
+    {
+        calloutHead = null;
+        calloutElbow = null;
+        if (!HasExactSchemaField(fields, 2249, "m_pCreationViewData", 14, 1, null)
+            || !HasExactSchemaField(fields, 2249, "m_viewDataMapForCallout", 14, 80, null)) return null;
+        try
+        {
+            ReadPtr(cur, queue);
+            uint count = ReadU32(cur);
+            if (count == uint.MaxValue) count = 0;
+            if (count > 10000) return null;
+            // The map serializes an ElementId followed by an inline CalloutGraphicsViewData.
+            bool foundParent = false;
+            double[]? point = null, bend = null;
+            for (uint i = 0; i < count; i++)
+            {
+                int owner = ReadI32(cur);
+                int start = cur.Pos;
+                ReadInlineStruct(cur, 626, queue, 0);
+                if (owner != parentViewId || owner <= 0) continue;
+                if (foundParent) return null;
+                foundParent = true;
+                var calloutFields = SerializationFields(626);
+                if (cur.Pos - start != 153 || calloutFields is not
+                    [{ Name: "m_headPoint", Type: 7, Mods: 16, Cnt: 3 }, _, _]) continue;
+                var head = ReadPoint(start);
+                if (!head.All(IsModelCoordinate)) continue;
+                if (cur.D[cur.Pos - 1] == 1) point = head;
+                else if (cur.D[cur.Pos - 1] == 0 && calloutFields is
+                    [_, { Name: "m_eyeOffset", Type: 7, Mods: 16, Cnt: 3 }, { Name: "m_leader", Type: 14, Mods: 0, Ref: 622 }]
+                    && SerializationFields(622) is
+                    [
+                        { Name: "m_end", Type: 7, Mods: 16, Cnt: 3 },
+                        { Name: "m_elbow", Type: 7, Mods: 16, Cnt: 3 },
+                        { Name: "m_anchor", Type: 7, Mods: 16, Cnt: 3 },
+                        { Name: "m_sheetLength", Type: 7, Mods: 0 },
+                        { Name: "m_sheetElbowOffset", Type: 7, Mods: 0 },
+                        { Name: "m_elbowRatio", Type: 7, Mods: 0 },
+                        { Name: "m_type", Type: 4, Mods: 0 },
+                        { Name: "m_extraData", Type: 4, Mods: 0 },
+                        { Name: "m_bStraight", Type: 1, Mods: 0 },
+                    ])
+                {
+                    var elbow = ReadPoint(start + 9 * sizeof(double));
+                    var anchor = ReadPoint(start + 12 * sizeof(double));
+                    if (BitConverter.ToInt32(cur.D, start + 18 * sizeof(double)) != 0
+                        || !anchor.SequenceEqual(head) || !elbow.All(IsModelCoordinate) || elbow.SequenceEqual(head)) continue;
+                    point = head;
+                    bend = elbow;
+                }
+            }
+            calloutHead = point;
+            calloutElbow = bend;
+            if (index < 0 || SerializationFields(334) is not
+                [{ Name: "m_leftRightTopBottomOffsets", Type: 7, Mods: 16, Cnt: 4 }]) return null;
+            for (int i = 0; i < index; i++)
+                ReadInlineStruct(cur, queue[i].Cls, queue, 0);
+            double left = ReadF64(cur), right = ReadF64(cur), top = ReadF64(cur), bottom = ReadF64(cur);
+            return Valid(left) && Valid(right) && Valid(top) && Valid(bottom) ? (left, right, top, bottom) : null;
+        }
+        catch (DecodeFail) { return null; }
+
+        double[] ReadPoint(int offset) =>
+            [BitConverter.ToDouble(cur.D, offset), BitConverter.ToDouble(cur.D, offset + sizeof(double)),
+                BitConverter.ToDouble(cur.D, offset + 2 * sizeof(double))];
+        static bool IsModelCoordinate(double value) => Math.Abs(value) < 1_000_000;
+        static bool Valid(double value) => value is >= 0 and < 100;
     }
 
     /// <summary>Reads a schedule instance (class 3532): the DBViewSchedule it shows and its top-left origin in
@@ -4337,13 +5096,18 @@ internal static partial class TfBlockDeserializer
         cur.RootQueue = queue;
         try
         {
+            int headerTextTypeId = -1, bodyTextTypeId = -1;
             try
             {
                 foreach (var field in fields)
                 {
                     try
                     {
-                        ReadField(cur, field, queue, 0, null);
+                        if (field is { Declaring: 1012, Name: "m_headerTextTypeId", Type: 14, Mods: 0, Ref: 20 })
+                            headerTextTypeId = ReadI32(cur);
+                        else if (field is { Declaring: 1012, Name: "m_bodyTextTypeId", Type: 14, Mods: 0, Ref: 20 })
+                            bodyTextTypeId = ReadI32(cur);
+                        else ReadField(cur, field, queue, 0, null);
                     }
                     catch (DecodeFail)
                     {
@@ -4366,7 +5130,9 @@ internal static partial class TfBlockDeserializer
             var sectionInfos = new List<(int Index, List<int> RowQis, List<int> CellQis, bool Hide)>();
             var rowHeights = new Dictionary<int, double>();
             var rowCellQis = new Dictionary<int, List<int>>();
-            var cellInfos = new Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight)>();
+            var cellInfos = new Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight, int Style)>();
+            var cellStyles = new Dictionary<int, ScheduleTextStyle>();
+            var rowBindings = new ScheduleRowBindings();
             double fixedHeightFt = 0;
             for (int qi = 0; qi < queue.Count; qi++)
             {
@@ -4397,17 +5163,33 @@ internal static partial class TfBlockDeserializer
                 }
                 if (queuedClass == 3528)
                 {
-                    if (!TryReadScheduleField(cur, queue, out var heading, out var widthFt, out var hidden, out string fieldFailure))
+                    if (!TryReadScheduleField(cur, queue, out var heading, out var widthFt, out var hidden,
+                            out int parameterId, out int source, out string fieldFailure))
                     {
                         failure = $"field qi={qi} pos={cur.Pos} {fieldFailure}";
                         return false;
                     }
                     if (!hidden) columns.Add((heading, widthFt));
+                    rowBindings.Fields[qi] = (parameterId, hidden, source);
+                    continue;
+                }
+                if (queuedClass == 3542)
+                {
+                    rowBindings.Sorts[qi] = (ReadI32(cur), ReadI32(cur), ReadI32(cur));
+                    continue;
+                }
+                if (queuedClass == 3530)
+                {
+                    int fieldId = ReadI32(cur), type = ReadI32(cur);
+                    string text = ReadString(cur);
+                    ReadF64(cur);
+                    ReadI32(cur);
+                    rowBindings.Filters[qi] = new(fieldId, type, ReadI32(cur), ReadI32(cur), text);
                     continue;
                 }
                 if (queuedClass == 3535)
                 {
-                    if (!TryReadScheduleSchemaFlags(cur, queue, out int category, out bool title, out bool headers, out bool grid, out bool outline, out int gridStyle, out int outlineStyle, out string schemaFailure))
+                    if (!TryReadScheduleSchemaFlags(cur, queue, rowBindings, out int category, out bool title, out bool headers, out bool grid, out bool outline, out int gridStyle, out int outlineStyle, out string schemaFailure))
                     {
                         failure = $"schema qi={qi} pos={cur.Pos} {schemaFailure}";
                         return false;
@@ -4463,12 +5245,35 @@ internal static partial class TfBlockDeserializer
                 }
                 if (queuedClass == 3921)
                 {
-                    if (!TryReadScheduleCell(cur, queue, out string cellText, out int cellType, out int coverBottom, out int coverRight, out string cellFailure))
+                    if (!TryReadScheduleCell(cur, queue, out string cellText, out int cellType,
+                            out int coverBottom, out int coverRight, out int style, out string cellFailure))
                     {
                         failure = $"tablecell qi={qi} pos={cur.Pos} {cellFailure}";
                         return false;
                     }
-                    cellInfos[qi] = (cellText, cellType, coverBottom, coverRight);
+                    cellInfos[qi] = (cellText, cellType, coverBottom, coverRight, style);
+                    continue;
+                }
+                if (queuedClass == 3922)
+                {
+                    double size = 0;
+                    int horizontal = -1, vertical = -1, flags = 0;
+                    string? fontName = null;
+                    foreach (var styleField in SerializationFields(queuedClass) ?? throw Fail)
+                    {
+                        if (styleField is { Declaring: 3922, Name: "m_textSize", Type: 7, Mods: 0 })
+                            size = ReadF64(cur);
+                        else if (styleField is { Declaring: 3922, Name: "m_fontName", Type: 8, Mods: 96 })
+                            fontName = ReadString(cur);
+                        else if (styleField is { Declaring: 3922, Name: "m_flag", Type: 4, Mods: 0 })
+                            flags = ReadI32(cur);
+                        else if (styleField is { Declaring: 3922, Name: "m_horizontalAlignment", Type: 5, Mods: 0 })
+                            horizontal = ReadI32(cur);
+                        else if (styleField is { Declaring: 3922, Name: "m_verticalAlignment", Type: 5, Mods: 0 })
+                            vertical = ReadI32(cur);
+                        else ReadField(cur, styleField, queue, 1, null);
+                    }
+                    if (size is > 0 and <= 256) cellStyles[qi] = new(size, horizontal, vertical, fontName, flags);
                     continue;
                 }
                 if (queuedClass == 3539)
@@ -4524,15 +5329,19 @@ internal static partial class TfBlockDeserializer
                 failure = $"empty schema={schemaRead} cols={columns.Count} queue={queue.Count}";
                 return false;
             }
-            AssembleScheduleTitleBody(sectionInfos, rowHeights, rowCellQis, cellInfos,
-                out double titleHeightFt, out List<(double HeightFt, string Text)> titleBands, out List<ScheduleBodySection> bodySections);
+            AssembleScheduleTitleBody(sectionInfos, rowHeights, rowCellQis, cellInfos, cellStyles,
+                out double titleHeightFt, out var titleStyle, out var titleText, out var titleBands, out var bodySections);
             table = new ScheduleTableDef(columns, categoryId, showTitle, showHeaders, showGridLines, showOutline,
-                gridStyleId, outlineStyleId, titleHeightFt, titleBands, bodySections, fixedHeightFt);
+                gridStyleId, outlineStyleId, titleHeightFt, titleBands, bodySections, fixedHeightFt)
+                {
+                    RowBindings = rowBindings, TitleStyle = titleStyle, TitleText = titleText,
+                    TextTypeIds = (headerTextTypeId, bodyTextTypeId),
+                };
             return true;
         }
         catch (DecodeFail)
         {
-            failure = $"decodefail pos={cur.Pos}";
+            failure = $"decodefail qi={cur.CurrentDeferredQueueIndex} cls={cur.CurrentDeferredClassId} pos={cur.Pos}";
             return false;
         }
     }
@@ -4545,45 +5354,65 @@ internal static partial class TfBlockDeserializer
         List<(int Index, List<int> RowQis, List<int> CellQis, bool Hide)> sectionInfos,
         Dictionary<int, double> rowHeights,
         Dictionary<int, List<int>> rowCellQis,
-        Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight)> cellInfos,
-        out double titleHeightFt, out List<(double HeightFt, string Text)> titleBands, out List<ScheduleBodySection> bodySections)
+        Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight, int Style)> cellInfos,
+        Dictionary<int, ScheduleTextStyle> cellStyles,
+        out double titleHeightFt, out ScheduleTextStyle titleStyle, out string? titleText,
+        out List<(double HeightFt, string Text, ScheduleTextStyle Style)> titleBands, out List<ScheduleBodySection> bodySections)
     {
         titleHeightFt = 0;
+        titleStyle = default;
+        titleText = null;
         titleBands = new();
         bodySections = new();
         var shown = sectionInfos.Where(section => !section.Hide).OrderBy(section => section.Index).ToList();
         if (shown.Count == 0) return;
-        var first = shown[0];
+        // A hidden title section still owns index zero. The first visible section can be the column header.
+        var first = shown[0].Index == 0 ? shown[0] : (Index: 0, RowQis: new List<int>(), CellQis: new List<int>(), Hide: true);
+        if (first.CellQis.Count > 0 && rowCellQis.GetValueOrDefault(first.CellQis[0]) is { Count: > 0 } titleCells
+            && cellInfos.TryGetValue(titleCells[0], out var titleCell))
+        {
+            titleStyle = cellStyles.GetValueOrDefault(titleCell.Style);
+            if (!string.IsNullOrEmpty(titleCell.Text))
+                titleText = titleCell.Text;
+        }
         if (first.RowQis.Count > 0 && rowHeights.TryGetValue(first.RowQis[0], out double titleHeight)
             && titleHeight > 0 && titleHeight <= 10)
             titleHeightFt = titleHeight;
         // Later rows of the first section form merged bands: a band extends while its last row's cells
         // carry a bottom cover into the next row (the How-do-I long-text band spans two stored rows).
-        var bands = new List<(double HeightFt, string Text)>();
+        var bands = new List<(double HeightFt, string Text, ScheduleTextStyle Style)>();
         var bandRows = new List<int>();
         string bandText = "";
         double bandHeight = 0;
+        ScheduleTextStyle bandStyle = default;
         for (int i = 1; i < first.RowQis.Count; i++)
         {
             int rowQi = first.RowQis[i];
             double height = rowHeights.TryGetValue(rowQi, out double h) ? h : 0;
-            string text = FirstCellText(first, i, rowCellQis, cellInfos);
+            int cellGroup = first.CellQis[i];
+            var cell = rowCellQis.GetValueOrDefault(cellGroup)?
+                .Select(qi => cellInfos.GetValueOrDefault(qi)).FirstOrDefault(item => !string.IsNullOrEmpty(item.Text));
             bool extends = bandRows.Count > 0 && BandExtends(bandRows[^1], first, rowCellQis, cellInfos);
             if (!extends && bandRows.Count > 0 && bandHeight > 0 && bandHeight <= 20)
             {
-                bands.Add((bandHeight, bandText));
+                bands.Add((bandHeight, bandText, bandStyle));
                 bandRows.Clear();
                 bandText = "";
                 bandHeight = 0;
+                bandStyle = default;
             }
             bandRows.Add(rowQi);
             if (height > 0 && height <= 10) bandHeight += height;
-            if (bandText.Length == 0 && text.Length > 0) bandText = text;
+            if (bandText.Length == 0 && cell is { Text.Length: > 0 } cellWithText)
+            {
+                bandText = cellWithText.Text;
+                bandStyle = cellStyles.GetValueOrDefault(cellWithText.Style);
+            }
         }
         if (bandRows.Count > 0 && bandHeight > 0 && bandHeight <= 20)
-            bands.Add((bandHeight, bandText));
+            bands.Add((bandHeight, bandText, bandStyle));
         titleBands = bands;
-        foreach (var section in shown.Skip(1))
+        foreach (var section in shown.Where(section => section.Index != 0))
         {
             var header = SectionRowTexts(section, 0, rowCellQis, cellInfos);
             int bodyRows = Math.Max(0, section.RowQis.Count - 1);
@@ -4595,13 +5424,49 @@ internal static partial class TfBlockDeserializer
                 if (SectionRowTexts(section, i, rowCellQis, cellInfos).Any(text => text.Length > 0)) break;
                 leadingEmpty++;
             }
-            bodySections.Add(new ScheduleBodySection(header, leadingEmpty, bodyRows));
+            ScheduleTextStyle[]? StylesAt(int row) => rowCellQis.TryGetValue(section.CellQis[row], out var cells)
+                ? cells.Select(cellQi => cellInfos.TryGetValue(cellQi, out var cell)
+                    ? cellStyles.GetValueOrDefault(cell.Style) : default).ToArray()
+                : null;
+            var headerStyles = section.CellQis.Count > 0 ? StylesAt(0) : null;
+            int[]? bodyAlignment = null;
+            // Evaluated rows can be reordered, so carry an alignment only when all stored data rows agree.
+            for (int row = 1 + leadingEmpty; row < section.CellQis.Count; row++)
+            {
+                if (StylesAt(row) is not { Length: > 0 } styles || styles.Length != header.Count)
+                {
+                    bodyAlignment = null;
+                    break;
+                }
+                if (bodyAlignment == null)
+                    bodyAlignment = styles.Select(style => style.CapHeightPixels > 0 ? style.HorizontalAlignment : -1).ToArray();
+                else
+                    for (int col = 0; col < styles.Length; col++)
+                        if (styles[col].CapHeightPixels <= 0 || styles[col].HorizontalAlignment != bodyAlignment[col])
+                            bodyAlignment[col] = -1;
+            }
+            // Evaluated rows need the style even when the saved cells have no text.
+            ScheduleTextStyle? uniformBodyStyle = null;
+            if (header.Count > 0 && section.CellQis.Count > 1
+                && StylesAt(1) is { Length: > 0 } firstBodyStyles
+                && firstBodyStyles[0] is { CapHeightPixels: > 0 } firstStyle
+                && Enumerable.Range(1, section.CellQis.Count - 1).All(row =>
+                    StylesAt(row) is { } styles && styles.Length == header.Count
+                    && styles.All(style => style == firstStyle)))
+                uniformBodyStyle = firstStyle;
+
+            bodySections.Add(new ScheduleBodySection(header, leadingEmpty, bodyRows)
+            {
+                HeaderStyles = headerStyles,
+                BodyAlignment = bodyAlignment,
+                UniformBodyStyle = uniformBodyStyle,
+            });
         }
     }
 
     private static List<string> SectionRowTexts((int Index, List<int> RowQis, List<int> CellQis, bool Hide) section, int rowPos,
         Dictionary<int, List<int>> rowCellQis,
-        Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight)> cellInfos)
+        Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight, int Style)> cellInfos)
     {
         var texts = new List<string>();
         if (rowPos < 0 || rowPos >= section.CellQis.Count) return texts;
@@ -4617,18 +5482,9 @@ internal static partial class TfBlockDeserializer
         return texts;
     }
 
-    private static string FirstCellText((int Index, List<int> RowQis, List<int> CellQis, bool Hide) section, int rowPos,
-        Dictionary<int, List<int>> rowCellQis,
-        Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight)> cellInfos)
-    {
-        foreach (string text in SectionRowTexts(section, rowPos, rowCellQis, cellInfos))
-            if (text.Length > 0) return text;
-        return "";
-    }
-
     private static bool BandExtends(int rowQi, (int Index, List<int> RowQis, List<int> CellQis, bool Hide) section,
         Dictionary<int, List<int>> rowCellQis,
-        Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight)> cellInfos)
+        Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight, int Style)> cellInfos)
     {
         int pos = section.RowQis.IndexOf(rowQi);
         if (pos < 0 || pos >= section.CellQis.Count) return false;
@@ -4638,11 +5494,12 @@ internal static partial class TfBlockDeserializer
     }
 
     private static bool TryReadScheduleField(Cursor cur, List<(ushort, uint)> queue,
-        out string heading, out double widthFt, out bool hidden, out string failure)
+        out string heading, out double widthFt, out bool hidden, out int parameterId, out int source, out string failure)
     {
         heading = "";
         widthFt = 0;
         hidden = false;
+        parameterId = source = 0;
         failure = "ok";
         var fieldFields = SerializationFields(3528);
         if (fieldFields == null) { failure = "no-schema-3528"; return false; }
@@ -4669,6 +5526,8 @@ internal static partial class TfBlockDeserializer
                 cur.Pos++;
                 hiddenRead = true;
             }
+            else if (field is { Declaring: 3528, Name: "m_paramElemId" }) parameterId = ReadI32(cur);
+            else if (field is { Declaring: 3528, Name: "m_sourceType" }) source = ReadI32(cur);
             else ReadField(cur, field, queue, 1, null);
         }
         if (!headRead || !widthRead || !hiddenRead) { failure = "missing-schedule-field"; return false; }
@@ -4676,7 +5535,7 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
-    private static bool TryReadScheduleSchemaFlags(Cursor cur, List<(ushort, uint)> queue,
+    private static bool TryReadScheduleSchemaFlags(Cursor cur, List<(ushort, uint)> queue, ScheduleRowBindings bindings,
         out int categoryId, out bool showTitle, out bool showHeaders, out bool showGridLines, out bool showOutline,
         out int gridStyleId, out int outlineStyleId, out string failure)
     {
@@ -4690,6 +5549,7 @@ internal static partial class TfBlockDeserializer
         foreach (var field in schemaFields)
         {
             if (field.Declaring != 3535) { ReadField(cur, field, queue, 1, null); continue; }
+            if (ReadScheduleBindingField(bindings, cur, field, queue)) continue;
             if (field is { Name: "m_categoryId" })
             {
                 if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "category-type"; return false; }
@@ -4850,17 +5710,24 @@ internal static partial class TfBlockDeserializer
     }
 
     private static bool TryReadScheduleCell(Cursor cur, List<(ushort, uint)> queue,
-        out string text, out int cellType, out int coverBottom, out int coverRight, out string failure)
+        out string text, out int cellType, out int coverBottom, out int coverRight, out int style, out string failure)
     {
         text = "";
         cellType = coverBottom = coverRight = 0;
+        style = -1;
         failure = "ok";
         var fields = SerializationFields(3921);
         if (fields == null) { failure = "no-schema-3921"; return false; }
         bool textRead = false, typeRead = false, bottomRead = false, rightRead = false;
         foreach (var field in fields)
         {
-            if (field is { Declaring: 3921, Name: "m_text" })
+            if (field is { Declaring: 3921, Name: "m_oTableCellStyle" })
+            {
+                int before = queue.Count;
+                ReadField(cur, field, queue, 1, null);
+                if (queue.Count == before + 1 && queue[before].Item1 == 3922) style = before;
+            }
+            else if (field is { Declaring: 3921, Name: "m_text" })
             {
                 if (field is not { Type: 8, Mods: 96 }) { failure = "text-type"; return false; }
                 text = ReadString(cur);
@@ -4895,14 +5762,19 @@ internal static partial class TfBlockDeserializer
     /// (the file's own schema names their classes; the shipped schema leaves them unreferenced, so the generic
     /// walk would read them as polymorphic handles and misalign). The two raytrace settings stay queued owned
     /// pointers. False when anything fails to decode.</summary>
-    private static bool TryReadViewDisplayMgr(Cursor cur, List<(ushort, uint)> queue, out string failure)
+    private static bool TryReadViewDisplayMgr(Cursor cur, List<(ushort, uint)> queue, out string failure,
+        NativeParams? capture = null)
     {
         failure = "ok";
         var fields = SerializationFields(4107);
         if (fields == null) { failure = "no-schema-4107"; return false; }
         foreach (var field in fields)
         {
-            if (field.Declaring != 4107 || field is not { Type: 14, Mods: 0 }) { ReadField(cur, field, queue, 1, null); continue; }
+            if (field.Declaring != 4107 || field is not { Type: 14, Mods: 0 })
+            {
+                ReadField(cur, field, queue, 1, capture);
+                continue;
+            }
             int inlineClass = field.Name switch
             {
                 "m_background" => 4103,
@@ -4915,7 +5787,7 @@ internal static partial class TfBlockDeserializer
                 _ => 0,
             };
             if (inlineClass == 0) ReadField(cur, field, queue, 1, null);
-            else ReadInlineStruct(cur, inlineClass, queue, 1);
+            else ReadInlineStruct(cur, inlineClass, queue, 1, inlineClass is 4103 or 4106 or 4108 or 4110 ? capture : null);
         }
         return true;
     }
@@ -5003,7 +5875,7 @@ internal static partial class TfBlockDeserializer
             // TextNoteData queues its RtfData; TagNoteData carries its parameter formatting inline.
             var geoms = new List<(double T0, double T1, double Ox, double Oy, double Oz, double Dx, double Dy, double Dz, int Tag, int Control, int CategoryId, uint Flags)>();
             var rawTexts = new List<(double Ox, double Oy, double Oz, double Hx, double Hy, double Bx, double By, double Height, double Width, int AttrId, int Flags, int RtfQi)>();
-            var rawLabels = new List<(double Ox, double Oy, double Oz, double Hx, double Hy, double Bx, double By, double Height, double Width, int AttrId, int Flags, List<(int ParamId, string Prefix, string Suffix, string Sample)> Params)>();
+            var rawLabels = new List<(double Ox, double Oy, double Oz, double Hx, double Hy, double Bx, double By, double Height, double Width, int AttrId, int Flags, bool Wrap, List<TagLabelParameter> Params)>();
             var rtfBlobs = new Dictionary<int, byte[]>();
             for (int qi = 0; qi < queue.Count; qi++)
             {
@@ -5133,7 +6005,9 @@ internal static partial class TfBlockDeserializer
                 }
                 if (paramId == 0) continue;
                 labels.Add(new TitleBlockLabel(raw.Ox, raw.Oy, raw.Oz, raw.Hx, raw.Hy, raw.Bx, raw.By,
-                    raw.Height, raw.Width, raw.AttrId, raw.Flags, paramId, prefix, suffix));
+                    raw.Height, raw.Width, raw.AttrId, raw.Flags, paramId, prefix, suffix,
+                    raw.Params.Count == 1 ? raw.Params[0].Format : null, raw.Wrap)
+                    { Parameters = raw.Params.Count > 1 ? raw.Params : null });
             }
             failure = $"ok glines={geoms.Count} kept={lines.Count} texts={texts.Count} labels={labels.Count} queue={queue.Count}";
             return true;
@@ -5228,10 +6102,11 @@ internal static partial class TfBlockDeserializer
     private static bool TryReadTextDataBase(Cursor cur, List<(ushort Cls, uint Id)> queue,
         out double ox, out double oy, out double oz, out double hx, out double hy,
         out double bx, out double by, out double height, out double width,
-        out int attrId, out int flags, out string failure)
+        out int attrId, out int flags, out bool wrap, out string failure)
     {
         ox = oy = oz = hx = hy = bx = by = height = width = 0;
         attrId = flags = 0;
+        wrap = false;
         failure = "ok";
         var baseFields = SerializationFields(3933);
         if (baseFields == null)
@@ -5277,6 +6152,11 @@ internal static partial class TfBlockDeserializer
                 if (field is not { Type: 4, Mods: 0 }) { failure = "flags-type"; return false; }
                 flags = ReadI32(cur); f = true;
             }
+            else if (field is { Declaring: 3933, Name: "m_bNoWrapping", Type: 1, Mods: 0 })
+            {
+                if (!cur.Take(1)) throw Fail;
+                wrap = cur.D[cur.Pos - 1] == 0;
+            }
             else ReadField(cur, field, queue, 1, null);
         }
         if (!o || !u || !b || !h || !w || !a || !f) { failure = "missing-base"; return false; }
@@ -5290,7 +6170,7 @@ internal static partial class TfBlockDeserializer
         failure = "ok";
         if (!TryReadTextDataBase(cur, queue, out double ox, out double oy, out double oz,
             out double hx, out double hy, out double bx, out double by, out double height, out double width,
-            out int attrId, out int flags, out string baseFailure))
+            out int attrId, out int flags, out _, out string baseFailure))
         {
             failure = baseFailure;
             return false;
@@ -5329,20 +6209,20 @@ internal static partial class TfBlockDeserializer
     }
 
     private static bool TryReadTagNoteData(Cursor cur, List<(ushort Cls, uint Id)> queue,
-        out (double Ox, double Oy, double Oz, double Hx, double Hy, double Bx, double By, double Height, double Width, int AttrId, int Flags, List<(int ParamId, string Prefix, string Suffix, string Sample)> Params) label, out string failure)
+        out (double Ox, double Oy, double Oz, double Hx, double Hy, double Bx, double By, double Height, double Width, int AttrId, int Flags, bool Wrap, List<TagLabelParameter> Params) label, out string failure)
     {
         label = default;
         failure = "ok";
         if (!TryReadTextDataBase(cur, queue, out double ox, out double oy, out double oz,
             out double hx, out double hy, out double bx, out double by, out double height, out double width,
-            out int attrId, out int flags, out string baseFailure))
+            out int attrId, out int flags, out bool wrap, out string baseFailure))
         {
             failure = baseFailure;
             return false;
         }
         var tagFields = SerializationFields(3932);
         if (tagFields == null) { failure = "no-schema-3932"; return false; }
-        var collected = new List<(int ParamId, string Prefix, string Suffix, string Sample)>();
+        var collected = new List<TagLabelParameter>();
         bool arrRead = false;
         foreach (var field in tagFields)
         {
@@ -5364,26 +6244,28 @@ internal static partial class TfBlockDeserializer
                         failure = $"parr[{i}] {paramFailure}";
                         return false;
                     }
-                    collected.Add(param);
+                    collected.Add(param!);
                 }
                 arrRead = true;
             }
             else ReadField(cur, field, queue, 1, null);
         }
         if (!arrRead) { failure = "missing-parr"; return false; }
-        label = (ox, oy, oz, hx, hy, bx, by, height, width, attrId, flags, collected);
+        label = (ox, oy, oz, hx, hy, bx, by, height, width, attrId, flags, wrap, collected);
         return true;
     }
 
     private static bool TryReadTagParam(Cursor cur, List<(ushort Cls, uint Id)> queue,
-        out (int ParamId, string Prefix, string Suffix, string Sample) param, out string failure)
+        out TagLabelParameter? param, out string failure)
     {
         param = default;
         failure = "ok";
         var paramFields = SerializationFields(3929);
         if (paramFields == null) { failure = "no-schema-3929"; return false; }
-        int paramId = 0;
-        string prefix = "", sample = "", suffix = "";
+        int paramId = 0, leadingSpaces = 0;
+        string prefix = "", suffix = "";
+        int formatStart = -1, formatEnd = -1;
+        bool leadingLineBreak = false, secondarySource = false;
         bool idRead = false, preRead = false, samRead = false, sufRead = false;
         foreach (var field in paramFields)
         {
@@ -5398,16 +6280,42 @@ internal static partial class TfBlockDeserializer
             }
             else if (field is { Declaring: 3929, Name: "m_sampleText" })
             {
-                sample = ReadString(cur); samRead = true;
+                ReadString(cur); samRead = true;
             }
             else if (field is { Declaring: 3929, Name: "m_suffix" })
             {
                 suffix = ReadString(cur); sufRead = true;
             }
+            else if (field is { Declaring: 3929, Name: "m_formatOptions", Type: 14, Mods: 0, Ref: 84 })
+            {
+                formatStart = cur.Pos;
+                ReadField(cur, field, queue, 1, null);
+                formatEnd = cur.Pos;
+            }
+            else if (field is { Declaring: 3929, Name: "m_leadingSpaces", Type: 4, Mods: 0 })
+                leadingSpaces = ReadI32(cur);
+            else if (field is { Declaring: 3929, Name: "m_bLeadingLineBreak", Type: 1, Mods: 0 })
+            {
+                if (!cur.Take(1)) throw Fail;
+                leadingLineBreak = cur.D[cur.Pos - 1] == 1;
+            }
+            else if (field is { Declaring: 3929, Name: "m_bIsParamFromSecondarySource", Type: 1, Mods: 0 })
+            {
+                if (!cur.Take(1)) throw Fail;
+                secondarySource = cur.D[cur.Pos - 1] == 1;
+            }
             else ReadField(cur, field, queue, 1, null);
         }
         if (!idRead || !preRead || !samRead || !sufRead) { failure = "missing-param"; return false; }
-        param = (paramId, prefix, suffix, sample);
+        UnitFormatOption? format = null;
+        if (formatStart >= 0 && (BuiltInParameter)paramId is BuiltInParameter.PROPERTY_SEGMENT_N_S
+            or BuiltInParameter.PROPERTY_SEGMENT_BEARING or BuiltInParameter.PROPERTY_SEGMENT_E_W
+            or BuiltInParameter.PROPERTY_SEGMENT_DISTANCE)
+        {
+            format = ReadUnitFormatOption(cur.D, ref formatStart, formatEnd, "");
+            if (formatStart != formatEnd) format = null;
+        }
+        param = new(paramId, prefix, suffix, format, leadingSpaces, leadingLineBreak, secondarySource);
         return true;
     }
 
@@ -5621,8 +6529,10 @@ internal static partial class TfBlockDeserializer
     /// ElementId&gt; 8, an affected-edge entry an ElementId plus a counted tag set, a merged
     /// face entry an int key plus a counted int set.</summary>
     private static bool TryReadExactWallGeomStep(
-        Cursor c, ushort classId, out uint owner, out bool joinsTop, out string? failure, bool anyVersion = false)
+        Cursor c, ushort classId, out uint owner, out bool joinsTop, out string? failure,
+        out (int Offset, uint Count) topTargets, bool anyVersion = false)
     {
+        topTargets = default;
         owner = 0;
         joinsTop = false;
         failure = null;
@@ -5681,11 +6591,13 @@ internal static partial class TfBlockDeserializer
             case 2262:
             {
                 uint targets = Count();
+                int targetsOffset = c.Pos;
                 Skip(4L * targets);
                 int baseOrTop = ReadI32(c);
                 ReadI32(c);
                 if (targets == 0 || baseOrTop is not (0 or 1)) { failure = "join to roof"; return false; }
                 joinsTop = baseOrTop == 1;
+                if (joinsTop) topTargets = (targetsOffset, targets);
                 break;
             }
             case 4098:
@@ -5925,10 +6837,11 @@ internal static partial class TfBlockDeserializer
     }
 
     /// <summary>Decode a CurveElem (0x346) block fully (root + all deferred objects) and
-    /// return the curve's line style (BUILDING_CURVE_GSTYLE) and length (CURVE_ELEM_LENGTH).
+    /// return the curve's line style, length, and the geometry of a closed horizontal circle.
     /// Detail arcs store geometry as deferred GArc/GLine/GEllipse objects the pattern scan
     /// couldn't reach; the full schema walk with rules R1-R7 recovers them.</summary>
-    public static (int GStyle, double Length)? ExtractCurveGeometry(byte[] d, int blockStart, uint dataSize)
+    public static (int GStyle, double Length, (double X, double Y, double Radius)? Circle, Model.LocationCurve? Arc)?
+        ExtractCurveGeometry(byte[] d, int blockStart, uint dataSize)
     {
         var fields = SerializationFields(0x346);
         if (fields == null) return null;
@@ -5939,9 +6852,18 @@ internal static partial class TfBlockDeserializer
 
         var cur = new Cursor { D = d, Pos = payloadStart, End = payloadEnd - 4, Curves = new() };
         var queue = new List<(ushort Cls, uint Id)>();
+        (double X, double Y, double Radius)? circle = null;
+        int driver = -1, driveArc = -1;
+        Model.LocationCurve? arc = null;
         try
         {
-            foreach (var f in fields) ReadField(cur, f, queue, 0, null);
+            foreach (var f in fields)
+            {
+                int before = queue.Count;
+                ReadField(cur, f, queue, 0, null);
+                if (f.Declaring == 838 && f.Name == "m_pCurveDriver" && queue.Count == before + 1 && queue[before].Cls == 929)
+                    driver = before;
+            }
             // Process the FULL deferred queue (not just param stores), capturing each
             // GArc/GLine/GEllipse object's geometry.
             for (int i = 0; i < queue.Count; i++)
@@ -5961,12 +6883,46 @@ internal static partial class TfBlockDeserializer
                 if (qf == null) throw Fail;
                 bool isCurve = cls is 0x7B6 or 0x7DA or 0x6C8;
                 if (isCurve) { cur.Ep0 = cur.Ep1 = cur.Radius = cur.XLen = cur.YLen = 0; }
-                foreach (var sf in qf) ReadField(cur, sf, queue, 1, null);
+                if (cls == 0x7B6) cur.FamilyLineCapture = new();
+                double[]? center = null, x = null, y = null;
+                foreach (var sf in qf)
+                {
+                    int before = queue.Count, pos = cur.Pos;
+                    ReadField(cur, sf, queue, 1, null);
+                    if (i == driver && sf.Declaring == 87 && sf.Name == "m_pCrv" && queue.Count == before + 1 && queue[before].Cls == 1974)
+                        driveArc = before;
+                    if (i != driveArc || sf.Declaring != 1974 || cur.Pos - pos != 24) continue;
+                    double[] Vector() => [BitConverter.ToDouble(d, pos), BitConverter.ToDouble(d, pos + 8), BitConverter.ToDouble(d, pos + 16)];
+                    switch (sf.Name)
+                    {
+                        case "m_center": center = Vector(); break;
+                        case "m_xVec": x = Vector(); break;
+                        case "m_yVec": y = Vector(); break;
+                    }
+                }
+                if (i == driveArc && center != null && x != null && y != null)
+                    arc = CreateCurveElementArc(center, x, y, cur.Radius, cur.Ep0, cur.Ep1);
                 if (isCurve)
                     cur.Curves!.Add((cls, cur.Ep0, cur.Ep1, cur.Radius, cur.XLen, cur.YLen));
+                if (cur.FamilyLineCapture is { } vectors)
+                {
+                    double sweep = Math.Abs(cur.Ep1 - cur.Ep0);
+                    if ((sweep < 1e-12 || Math.Abs(sweep - 2 * Math.PI) < 1e-9)
+                        && cur.Radius > 0 && double.IsFinite(cur.Radius)
+                        && vectors.GetValueOrDefault("m_center") is [var cx, var cy, var cz]
+                        && double.IsFinite(cx) && double.IsFinite(cy) && double.IsFinite(cz)
+                        && vectors.GetValueOrDefault("m_xVec") is [var ax, var ay, var az]
+                        && vectors.GetValueOrDefault("m_yVec") is [var bx, var by, var bz]
+                        && Math.Abs(az) < 1e-8 && Math.Abs(bz) < 1e-8
+                        && Math.Abs(ax * ax + ay * ay - 1) < 1e-8
+                        && Math.Abs(bx * bx + by * by - 1) < 1e-8
+                        && Math.Abs(ax * bx + ay * by) < 1e-8)
+                        circle = (cx, cy, cur.Radius);
+                    cur.FamilyLineCapture = null;
+                }
             }
         }
-        catch (DecodeFail) { } // Expected: an unsupported or truncated field ends the scan; fall through to the no-value result
+        catch (DecodeFail) { circle = null; } // Keep metadata from fully traversed objects.
 
         double? length = null;
         // Prefer a GArc/GEllipse over a GLine (a detail arc may carry a helper line).
@@ -6005,7 +6961,38 @@ internal static partial class TfBlockDeserializer
 
         int gs = cur.GStyle == int.MinValue ? -1 : cur.GStyle;
         if (gs < 0 && length == null) return null;
-        return (gs, length ?? 0);
+        // A circle can be accompanied by a straight helper curve.
+        return (gs, length ?? 0, cur.Pos == cur.End && cur.Curves!.Count(g => g.Kind != 0x6C8) == 1 ? circle : null, arc);
+    }
+
+    private static Model.LocationCurve? CreateCurveElementArc(double[] center, double[] x, double[] y, double radius, double start, double end)
+    {
+        if (!center.Concat(x).Concat(y).All(double.IsFinite) || !(radius > 0 && double.IsFinite(radius))
+            || !double.IsFinite(start) || !double.IsFinite(end)) return null;
+        const double tolerance = 1e-8;
+        static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if (Math.Abs(Dot(x, x) - 1) > tolerance || Math.Abs(Dot(y, y) - 1) > tolerance || Math.Abs(Dot(x, y)) > tolerance)
+            return null;
+        if (Math.Abs(end - start) < 1e-12) end = start + 2 * Math.PI;
+        double sweep = Math.Abs(end - start);
+        double length = sweep * radius;
+        if (!(sweep > 0 && sweep <= 2 * Math.PI + tolerance && double.IsFinite(length))) return null;
+        var first = Model.GridAxis.PointOnArc(center, radius, x, y, start);
+        var last = Model.GridAxis.PointOnArc(center, radius, x, y, end);
+        if (!first.Concat(last).All(double.IsFinite)) return null;
+        return new Model.LocationCurve
+        {
+            CurveType = "Arc",
+            StartPoint = first,
+            EndPoint = last,
+            Length = length,
+            ArcCenter = center,
+            ArcRadius = radius,
+            ArcXDirection = x,
+            ArcYDirection = y,
+            ArcStartParameter = start,
+            ArcEndParameter = end,
+        };
     }
 
     /// <summary>Decode the two coordinate representations stored by a BasePoint block.
@@ -6152,15 +7139,13 @@ internal static partial class TfBlockDeserializer
             origin.ToArray(), yVector.ToArray());
     }
 
-    /// <summary>Decode the exact Level elevation from its authored datum Plane origin.</summary>
-    public static double? ExtractLevelElevation(byte[] d, int blockStart, uint dataSize,
+    /// <summary>Decode a Level's authored finite datum plane.</summary>
+    public static Model.GridPlaneData? ExtractLevelPlane(byte[] d, int blockStart, uint dataSize,
         ushort classId)
     {
         if (classId != 2299) return null;
         var surface = ExtractDatumPlaneSurface(d, blockStart, dataSize, classId);
-        if (surface == null) return null;
-        double elevation = surface.Value.Origin[2];
-        return double.IsFinite(elevation) ? elevation : null;
+        return surface is { } plane ? new(plane.Envelope, plane.Origin, plane.XVector, plane.YVector) : null;
     }
 
     /// <summary>Decode the datum plane of a Level block (class 2299): the envelope, origin and axes its
@@ -6216,6 +7201,10 @@ internal static partial class TfBlockDeserializer
         catch (DecodeFail) { }
         return null;
     }
+
+    public static double? ExtractLevelElevation(byte[] d, int blockStart, uint dataSize, ushort classId) =>
+        ExtractLevelPlane(d, blockStart, dataSize, classId) is { } plane && double.IsFinite(plane.Origin[2])
+            ? plane.Origin[2] : null;
 
     private static (double[] Envelope, double[] Origin, double[] XVector, double[] YVector)?
         ExtractDatumPlaneSurface(byte[] d, int blockStart, uint dataSize, ushort classId)
@@ -6321,18 +7310,27 @@ internal static partial class TfBlockDeserializer
         if (c.Pos + 8 > c.End) throw Fail;
         double v = BitConverter.ToDouble(c.D, c.Pos); c.Pos += 8; return v;
     }
-    private static string ReadString(Cursor c)
+    private static string ReadString(Cursor c) => System.Text.Encoding.Unicode.GetString(ReadStringBytes(c));
+
+    private static ReadOnlySpan<byte> ReadStringBytes(Cursor c)
     {
         uint len = ReadU32(c);
         if (len > 10_000 || c.Pos + len * 2 > c.End) throw Fail;
-        string s = System.Text.Encoding.Unicode.GetString(c.D, c.Pos, (int)len * 2);
+        var bytes = c.D.AsSpan(c.Pos, (int)len * 2);
         c.Pos += (int)len * 2;
-        return s;
+        return bytes;
     }
 
     private static void ReadField(Cursor c, TfField f, List<(ushort, uint)> queue, int depth,
         NativeParams? capture)
     {
+        // Every Element-derived record starts with these same fields. They use the
+        // ordinary field grammar: no release-specific override is declared on Element.
+        if (f.Declaring == 37 && depth == 0 && !CaptureAllFields)
+        {
+            ReadDeclaredField(c, f, queue, depth, capture);
+            return;
+        }
         if (CaptureAllFields)
         {
             diagCurrentField = FieldKey(f);
@@ -6393,6 +7391,24 @@ internal static partial class TfBlockDeserializer
             return;
         }
         if (c.ExactWallCompleteInputs && TryReadExactCompleteWallField(c, f, queue, depth)) return;
+        // The R22 table drops the inline targets of the link display maps and several pair values.
+        // Restore the targets declared by the file schema before walking their counted entries.
+        if (f.Type == 14 && f.Cnt == null && f.Declaring is >= 3493 and <= 3507)
+        {
+            int target = (f.Declaring, f.Name, f.Mods, f.Ref) switch
+            {
+                (3506, "m_displaySettingsMap", 80, null) => 3507,
+                (3493, "m_graphicSettingsMap", 80, null) => 3494,
+                (3493, "m_designOptionsMap", 80, null) => 3496,
+                (3493, "m_nestedLinksMap", 80, null) => 3497,
+                (3493, "m_worksetsLinksMap", 80, null) => 3498,
+                (3494, "second", 0, null) => 3495,
+                (3496, "second", 0, 3496) => 141,
+                (3497, "second", 0, 3497) or (3507, "second", 0, 3507) => 3493,
+                _ => 0,
+            };
+            if (target != 0) f = f with { Ref = target };
+        }
         if (TryReadOriginalWallAuxiliaryField(c, f, queue, depth, capture)) return;
         if (TryReadOriginalWallBackupField(c, f, queue, depth, capture)) return;
         if (TryReadOriginalCurtainAuxiliaryField(c, f, queue, depth, capture)) return;
@@ -6548,12 +7564,22 @@ internal static partial class TfBlockDeserializer
         }
         if (depth > 40) throw Fail;
         if (!c.ExactWallCompleteInputs && TryFieldOverride(c, f, queue, depth, capture)) return;
+        ReadDeclaredField(c, f, queue, depth, capture);
+    }
+
+    private static void ReadDeclaredField(Cursor c, TfField f, List<(ushort, uint)> queue, int depth, NativeParams? capture)
+    {
         int hi = f.Mods >> 4;
         if (hi == 6)
         {
-            string sv = ReadString(c);
-            if (capture != null && CapturedStringFields.Contains(f.Name)) capture.StringFields[f.Name] = sv;
-            if (capture != null && WantField(f)) capture.StringFields[FieldKey(f)] = sv;
+            var bytes = ReadStringBytes(c);
+            if (capture == null) return;
+            bool named = f.CaptureStringByName;
+            string? key = CaptureFieldKey(f);
+            if (!named && key == null) return;
+            string value = System.Text.Encoding.Unicode.GetString(bytes);
+            if (named) capture.StringFields[f.Name] = value;
+            if (key != null) capture.StringFields[key] = value;
             return;
         }
         if (hi == 1)
@@ -6636,6 +7662,29 @@ internal static partial class TfBlockDeserializer
         if (hi == 5)
         {
             uint n = ReadU32(c);
+            if (capture != null && n == 4
+                && f is { Declaring: 2247, Name: "m_arrowIds", Type: 14, Mods: 80, Ref: 20 }
+                    or { Declaring: 2251, Name: "m_orderedSubIndices", Type: 4, Mods: 80 })
+            {
+                for (int i = 0; i < 4; i++) capture.Fields[$"{FieldKey(f)}@{i}"] = ReadI32(c);
+                return;
+            }
+            if (capture != null && n == 4 && c.RootClassId == 1829
+                && f is { Declaring: 1829, Name: "m_subInstData", Type: 14, Mods: 80, Ref: 1763 })
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    var item = new NativeParams();
+                    ReadInlineStruct(c, 1763, queue, depth, item);
+                    if (item.Fields.TryGetValue("1763:first", out int index)
+                        && item.Fields.TryGetValue("1724:m_masterSymId", out int symbol))
+                    {
+                        string key = $"1829:m_subInstData@{index}";
+                        if (!capture.Fields.ContainsKey(key)) capture.Fields.Add(key, symbol);
+                    }
+                }
+                return;
+            }
             if (capture != null && c.RootClassId == 1772
                 && f is { Declaring: 1772, Name: "m_refTypeIds", Type: 4, Mods: 80, Ref: null, Cnt: null })
             {
@@ -6678,7 +7727,7 @@ internal static partial class TfBlockDeserializer
                 }
                 return;
             }
-            if (capture != null && CapturedCountFields.Contains(f.Name)) capture.Fields[f.Name + "#"] = (int)n;
+            if (capture != null && f.CountKey is { } countKey) capture.Fields[countKey] = (int)n;
             if (capture != null && CapturedElementIdContainers.Contains(f.Name)
                 && f.Type == 0x0E && f.Ref == 20 && (f.Mods & 0x0F) == 0)
             {
@@ -6704,14 +7753,14 @@ internal static partial class TfBlockDeserializer
                 if (c.CurrentGeomStepQueueIndex >= 0 && f.Declaring == 1793)
                     c.CutTopologyTrace?.Add($"q{c.CurrentDeferredQueueIndex}:"
                         + $"{c.CurrentDeferredClassId}:{f.Name}={bv}");
-                if (capture != null && CapturedFields.Contains(f.Name)) capture.Fields[f.Name] = bv;
-                if (capture != null && WantField(f)) capture.Fields[FieldKey(f)] = bv;
+                if (capture != null && f.CaptureIntegerByName) capture.Fields[f.Name] = bv;
+                if (capture != null && CaptureFieldKey(f) is { } flagKey) capture.Fields[flagKey] = bv;
                 if (capture != null && f.Declaring == 699 && f.Name == "m_dormant" && c.AttachBaseOrTop is 0 or 1)
                     capture.Fields[$"699:dormant@{c.AttachBaseOrTop}"] = bv;
                 return;
             }
             case 0x02: case 0x03:
-                if (capture != null && c.Pos < c.End && WantField(f)) capture.Fields[FieldKey(f)] = c.D[c.Pos];
+                if (capture != null && c.Pos < c.End && CaptureFieldKey(f) is { } byteKey) capture.Fields[byteKey] = c.D[c.Pos];
                 if (!c.Take(1)) throw Fail;
                 return;
             case 0x04:
@@ -6741,7 +7790,7 @@ internal static partial class TfBlockDeserializer
                     && f.Name == "m_actualNumberOfRisers"
                     && f.Mods == 0;
                 if (capture != null
-                    && (CapturedFields.Contains(f.Name)
+                    && (f.CaptureIntegerByName
                         || captureNewCurtainWallFunction
                         || captureStairNumberOfRisers))
                 {
@@ -6752,14 +7801,14 @@ internal static partial class TfBlockDeserializer
                 // Wall-join type: one per joined end, keyed by the pair's end index.
                 if (capture != null && f.Name == "m_wallJoinType" && c.JoinEnd >= 0 && c.JoinEnd < 64)
                     capture.Fields[$"wallJoinType@{c.JoinEnd}"] = v;
-                if (capture != null && WantField(f)) capture.Fields[FieldKey(f)] = v;
+                if (capture != null && CaptureFieldKey(f) is { } intKey) capture.Fields[intKey] = v;
                 return;
             }
             case 0x05: case 0x06:
-                if (capture != null && c.Pos + 4 <= c.End && WantField(f))
+                if (capture != null && c.Pos + 4 <= c.End && CaptureFieldKey(f) is { } scalarKey)
                 {
-                    if (f.Type == 0x05) capture.Fields[FieldKey(f)] = BitConverter.ToInt32(c.D, c.Pos);
-                    else capture.DoubleFields[FieldKey(f)] = BitConverter.ToSingle(c.D, c.Pos);
+                    if (f.Type == 0x05) capture.Fields[scalarKey] = BitConverter.ToInt32(c.D, c.Pos);
+                    else capture.DoubleFields[scalarKey] = BitConverter.ToSingle(c.D, c.Pos);
                 }
                 if (!c.Take(4)) throw Fail;
                 return;
@@ -6771,16 +7820,16 @@ internal static partial class TfBlockDeserializer
                     && f.Name is "m_actualRiserHeight" or "m_actualTreadDepth"
                     && f.Mods == 0;
                 if (capture != null
-                    && (CapturedDoubleFields.Contains(f.Name)
+                    && (f.CaptureDoubleByName
                         || captureStairLength))
                     capture.DoubleFields[f.Name] = dv;
-                if (capture != null && WantField(f)) capture.DoubleFields[FieldKey(f)] = dv;
+                if (capture != null && CaptureFieldKey(f) is { } doubleKey) capture.DoubleFields[doubleKey] = dv;
                 return;
             }
             case 0x0A:
                 if (!c.Take(8)) throw Fail;
                 return;
-            case 0x08: ReadString(c); return;
+            case 0x08: ReadStringBytes(c); return;
             case 0x09:
                 if (!c.Take(16)) throw Fail;
                 return;
@@ -6819,7 +7868,7 @@ internal static partial class TfBlockDeserializer
                 {
                     ReadPtr(c, queue);
                     // Keyed capture of an owned pointer: 0 null, -1 external/untagged, otherwise the class tag.
-                    if (capture != null && WantField(f)) capture.Fields[FieldKey(f)] = lastPolyClass;
+                    if (capture != null && CaptureFieldKey(f) is { } ownedKey) capture.Fields[ownedKey] = lastPolyClass;
                     return;
                 }
                 if (f.Ref == 20) // bare ElementId
@@ -6842,10 +7891,10 @@ internal static partial class TfBlockDeserializer
                         && f.Name is "m_typeId" or "m_baseLevelId"
                         && f.Mods == 0;
                     if (capture != null
-                        && (CapturedFields.Contains(f.Name)
+                        && (f.CaptureIntegerByName
                             || captureStairTypeId))
                         capture.Fields[f.Name] = v;
-                    if (capture != null && WantField(f)) capture.Fields[FieldKey(f)] = v;
+                    if (capture != null && CaptureFieldKey(f) is { } idKey) capture.Fields[idKey] = v;
                     return;
                 }
                 if (f.Ref.HasValue) // inline struct
@@ -6860,10 +7909,10 @@ internal static partial class TfBlockDeserializer
                     return;
                 }
                 uint handle = ReadPoly(c, queue);
-                if (capture != null && CapturedFields.Contains(f.Name))
+                if (capture != null && f.CaptureIntegerByName)
                     capture.Fields[f.Name] = unchecked((int)handle);
                 // Keyed capture of a pointer field: 0 null, -1 plain handle, otherwise the class tag of the owned object.
-                if (capture != null && WantField(f)) capture.Fields[FieldKey(f)] = lastPolyClass;
+                if (capture != null && CaptureFieldKey(f) is { } pointerKey) capture.Fields[pointerKey] = lastPolyClass;
                 return;
             }
             default: throw Fail;
@@ -6880,12 +7929,56 @@ internal static partial class TfBlockDeserializer
     {
         switch (f.Declaring, f.Name)
         {
+            case (690, "m_colorFillArr") when f is { Type: 14, Mods: 80, Ref: 687 } && capture != null:
+                capture.RoomColors = ReadRoomColorEntries(c);
+                return true;
+            // PhaseFilterElem: how the filter presents each element status, in ElementOnPhaseStatus order.
+            case (2955, "m_phaseStatusPresentation") when f is { Type: 4, Mods: 80 } && capture != null:
+            {
+                uint count = ReadU32(c);
+                if (count == uint.MaxValue) return true;
+                if (count > 16) throw Fail;
+                var presentation = new int[count];
+                for (int i = 0; i < presentation.Length; i++) presentation[i] = ReadI32(c);
+                capture.PhaseStatusPresentation = presentation;
+                return true;
+            }
+            case (693, "m_categoryToSchema") when f is { Type: 14, Mods: 80, Ref: 24 } && capture != null:
+            {
+                uint count = ReadU32(c);
+                if (count == uint.MaxValue) return true;
+                if (count > 10_000) throw Fail;
+                int roomScheme = -1;
+                for (uint i = 0; i < count; i++)
+                {
+                    int category = ReadI32(c), scheme = ReadI32(c);
+                    if (category == -2000160)
+                        roomScheme = scheme;
+                }
+                capture.Fields["693:m_roomColorScheme"] = roomScheme;
+                return true;
+            }
             // An attribute symbol's line-and-text attributes are an inline LineAndTextAttr struct (font id,
             // category id, background, bold/italic/underline flags: 15 bytes), not the polymorphic pointer
             // the typeless field would read (which drifts every later field of a GridAttributes root).
             case (624, "m_lineAndTextAttr") when f.Type == 14 && f.Mods == 0 && f.Ref == null:
-                if (!c.Take(15)) throw Fail;
+                if (c.RootClassId is 3972 or 1862 or 836 or 3930) ReadInlineStruct(c, 625, queue, depth, capture);
+                else if (!c.Take(15)) throw Fail;
                 return true;
+            case (838, "m_data") when c.RootClassId == 837 && f is { Type: 14, Mods: 0, Ref: null }:
+                ReadInlineStruct(c, 839, queue, depth, capture);
+                return true;
+            // The R22 table omits the item type: a color and an ElementId, both four bytes.
+            case (1013, "m_colorToCategoryIdMap") when c.RootClassId == 1012
+                && f is { Type: 14, Mods: 80, Ref: null, Cnt: null }:
+            {
+                uint count = ReadU32(c);
+                if (count == uint.MaxValue) return true;
+                long bytes = count * 8L;
+                if (bytes > c.End - c.Pos) throw Fail;
+                c.Pos += (int)bytes;
+                return true;
+            }
             // A mullion's nominal axis belongs to the first reference of its own symbol, not its trimmed solid.
             case (1829, "m_refs") when IsSubclassOf(c.RootClassId, 1829) && f.Type == 14 && f.Mods == 81
                 && ReferenceEquals(queue, c.RootQueue):
@@ -6926,6 +8019,31 @@ internal static partial class TfBlockDeserializer
             case (2008, "m_bBox" or "m_tightbBox") when f.Type == 13 && f.Mods == 16 && f.Cnt == 2:
                 if (!c.Take(48)) throw Fail;
                 return true;
+            // The viewer flags occupy two bytes before the annotation crop switch.
+            case (621, "m_viewerFlags") when f is { Type: 3, Mods: 0 }:
+                if (!c.Take(2)) throw Fail;
+                return true;
+            case (554, "m_boundedSpace") when c.RootClassId == 2505
+                && f is { Type: 14, Mods: 0, Ref: 553 } && capture != null:
+            {
+                double[] Point() => [ReadF64(c), ReadF64(c), ReadF64(c)];
+                double[] origin = Point();
+                double[][] axes = [Point(), Point(), Point()];
+                var offsets = new double[6];
+                for (int i = 0; i < offsets.Length; i++) offsets[i] = ReadF64(c);
+                if (!c.Take(7)) throw Fail;
+                var flags = c.D.AsSpan(c.Pos - 7, 7);
+                if (flags[6] <= 1 && flags[..6].IndexOfAnyExcept((byte)0, (byte)1) < 0
+                    && origin.All(double.IsFinite) && axes.All(axis => axis.All(double.IsFinite))
+                    && offsets.All(double.IsFinite)
+                    && offsets[0] >= offsets[1] && offsets[2] >= offsets[3] && offsets[4] >= offsets[5])
+                {
+                    capture.ModelClipBoxEnabled = flags[6] == 1;
+                    if (flags[6] == 1)
+                        capture.ModelClipBox = new(origin, axes, offsets, flags[..6].ToArray().Select(flag => flag == 1).ToArray());
+                }
+                return true;
+            }
             // BoundedSpace (553) composites are wider than Cnt x 8 per element: the basis is 3 x XYZ (72 bytes),
             // the bound offsets 3 pairs of doubles (48 bytes) and the active flags 3 pairs of booleans (6 bytes).
             // The generic stride under-reads them and misaligns every following field of a viewer root.
@@ -6983,12 +8101,13 @@ internal static partial class TfBlockDeserializer
             {
                 if (SerializationFields(45) is not [{ Name: "m_typeId", Type: 8, Mods: 96 }]) throw Fail;
                 string forgeId = ReadString(c);
-                if (WantField(f)) capture.StringFields[FieldKey(f)] = forgeId;
+                if (CaptureFieldKey(f) is { } forgeKey) capture.StringFields[forgeKey] = forgeId;
                 return true;
             }
             // SpatialElementCalculationPointRegenData.m_position is an XYZ struct (three doubles); read here so that they are
             // kept under the key of the field (the key of the struct's own field, "171:m_xyz", is not a captured one).
-            case (3639, "m_position") when f.Type == 14 && f.Mods == 0 && f.Ref == 171 && capture != null:
+            case (3639, "m_position") or (3702, "m_downTextOffset")
+                when f.Type == 14 && f.Mods == 0 && f.Ref == 171 && capture != null:
             {
                 if (SerializationFields(171) is not [{ Name: "m_xyz", Type: 7, Mods: 16, Cnt: 3 }]) throw Fail;
                 for (int i = 0; i < 3; i++) capture.DoubleFields[FieldKey(f) + "@" + i] = ReadF64(c);
@@ -7015,6 +8134,56 @@ internal static partial class TfBlockDeserializer
                 if (count == uint.MaxValue) return true;
                 if (count > 1_000_000 || count > (c.End - c.Pos) / 8) throw Fail;
                 if (!c.Take((int)count * 8)) throw Fail;
+                return true;
+            }
+            case (527, "m_taggedEntitiesCell") when f is { Type: 14, Mods: 0, Ref: null }:
+            {
+                if (SerializationFields(528) is not { Count: 1 } entries
+                    || entries[0] is not { Declaring: 528, Name: "m_taggedEntities", Type: 14, Mods: 81, Ref: 528 }
+                    || c.End - c.Pos < 4) throw Fail;
+                bool single = BitConverter.ToUInt32(c.D, c.Pos) == 1;
+                int first = queue.Count;
+                ReadField(c, entries[0], queue, depth + 1, null);
+                if (capture != null && single && queue.Count == first + 1 && queue[first].Item1 == 3935)
+                    capture.Fields["527:singleTaggedElement"] = 1;
+                return true;
+            }
+            case (844, "m_contourCache") when c.RootClassId == 3595
+                && f is { Type: 14, Mods: 80, Ref: null }:
+            {
+                var contours = ReadSiteContours(c);
+                if (capture != null) capture.SiteContours = contours;
+                return true;
+            }
+            case (3936, "m_elbowOffset" or "m_endOffset") or (3934, "m_relHeadLocation") when c.RootClassId is 527 or 2277
+                && f is { Type: 14, Mods: 0, Ref: 171 } && capture != null:
+                for (int axis = 0; axis < 3; axis++)
+                    capture.DoubleFields[$"{f.Declaring}:{f.Name}@{axis}"] = ReadF64(c);
+                return true;
+            case (3935, "m_taggedId") when c.RootClassId == 527 && f is { Type: 14, Mods: 0, Ref: 180 }
+                && capture != null:
+                capture.Fields["3935:elementOrLinkId"] = ReadI32(c);
+                capture.Fields["3935:linkedElementId"] = ReadI32(c);
+                return true;
+            case (3475, "m_taggedRoomElemId") when f is { Type: 14, Mods: 0, Ref: 180 } && capture != null:
+                capture.Fields["3475:roomOrLinkId"] = ReadI32(c);
+                capture.Fields["3475:linkedRoomId"] = ReadI32(c);
+                return true;
+            case (1740, "m_contentDocGUID") when f is { Type: 14, Mods: 0, Ref: 30 }
+                && c.RootClassId == 1772 && capture != null:
+                if (!c.Take(16)) throw Fail;
+                capture.StringFields["1740:contentDoc"] = Convert.ToHexString(c.D.AsSpan(c.Pos - 16, 16));
+                return true;
+            case (1807, "m_paramDrivenData") when f is { Type: 14, Mods: 80, Ref: null, Cnt: null }:
+                ReadInlineContainer(c, 1808, queue, depth);
+                return true;
+            case (3927, "m_paramDataFormattingArr") when f is { Type: 14, Mods: 80, Ref: null }:
+                ReadInlineContainer(c, 3929, queue, depth);
+                return true;
+            case (3702, "m_stairsLinkElementId") when f is { Type: 14, Mods: 0, Ref: 180 } && c.TailWalk:
+            {
+                int host = ReadI32(c), link = ReadI32(c);
+                if (capture != null && host > 0 && link == -1) capture.Fields[FieldKey(f)] = host;
                 return true;
             }
             // The r22 schema's self-reference is not a recursive inline object:
@@ -7268,6 +8437,17 @@ internal static partial class TfBlockDeserializer
             case (2080, "m_locationLineOffsetData") when f.Type == 14 && f.Mods == 0 && f.Ref == null && f.Cnt == null:
                 if (!HasLocationLineOffsetDataSchema() || !c.Take(86)) throw Fail;
                 return true;
+            // A RetouchTable owns an inline map of RetouchTableKey to RetouchTableRec. The recovered
+            // schema omits the item class and the references for the two halves of the pair.
+            case (3435, "m_lineworkMap4") when c.TailWalk && f is { Type: 14, Mods: 80, Ref: null, Cnt: null }:
+                ReadDeclaredField(c, f with { Ref = 3436 }, queue, depth, null);
+                return true;
+            case (3436, "first") when c.TailWalk && f is { Type: 14, Mods: 0, Ref: null, Cnt: null }:
+                ReadInlineStruct(c, 3437, queue, depth);
+                return true;
+            case (3436, "second") when c.TailWalk && f is { Type: 14, Mods: 0, Ref: null, Cnt: null }:
+                ReadInlineStruct(c, 3438, queue, depth);
+                return true;
             // Pick.m_elemPicks stores ElemPick items inline (the schema omits the item reference); ElemPick's
             // m_elemId and m_foreignRef are bare signed ElementIds like GeomRef.m_foreignElemIdRef.
             case (264, "m_elemPicks") when f.Type == 14 && f.Mods == 80 && f.Ref == null && f.Cnt == null:
@@ -7405,6 +8585,15 @@ internal static partial class TfBlockDeserializer
             case (716, "m_offsetGeomMap"):
                 ReadInlineContainer(c, 717, queue, depth, capture);
                 return true;
+            case (3878, "m_outline") when c.RootClassId == 3878
+                && f is { Type: 14, Mods: 0, Ref: 297 } && capture != null:
+            {
+                var bounds = new double[6];
+                for (int i = 0; i < bounds.Length; i++) bounds[i] = ReadF64(c);
+                if (bounds.All(double.IsFinite) && bounds[0] <= bounds[3] && bounds[1] <= bounds[4]
+                    && bounds[2] <= bounds[5]) capture.SunStudyOutline = bounds;
+                return true;
+            }
             // Outline.m_minmax is a fixed array of two XYZ POD values.
             case (297, "m_minmax"):
                 if (!c.Take(2 * 3 * 8)) throw Fail;
@@ -7447,15 +8636,49 @@ internal static partial class TfBlockDeserializer
                         ReadField(c, record, queue, depth + 1, null);
                 return true;
             }
+            case (174, "m_equalityFormattingArr") when f is { Type: 14, Mods: 80, Ref: null }:
+                ReadInlineContainer(c, 175, queue, depth);
+                return true;
+            case (175, "m_formatOptions") when f is { Type: 14, Mods: 0, Ref: 175 }:
+                ReadInlineStruct(c, 84, queue, depth);
+                return true;
+            case (160, "m_refPnts") when c.RootClassId == 2335 && capture != null
+                && f is { Type: 13, Mods: 80, Cnt: null }:
+            {
+                int count = ReadI32(c);
+                if (count is < -1 or > 100_000) throw Fail;
+                if (count >= 0) capture.Fields["m_refPnts#"] = count;
+                if (count is < 2 or > 128)
+                {
+                    if (!c.Take(Math.Max(0, count) * 24)) throw Fail;
+                    return true;
+                }
+                capture.DimensionReferences = new List<double[]>(count);
+                for (int i = 0; i < count; i++) capture.DimensionReferences.Add(ReadStoredPoint(c));
+                return true;
+            }
             case (0xA0, "m_ArrSegInfo"):                      // D1: [count] x inline DimSegInfo
+                if (c.RootClassId == 2335 && capture?.DimensionReferences != null)
+                    capture.DimensionValues = new List<double>();
                 ReadInlineContainer(c, 0xA1, queue, depth, capture);
                 return true;
             case (0xA0, "m_ArrEqualityFormulaInfo_DimEqSegInfoArr"): // D3: inline DimEqSegInfoArr
                 ReadInlineStruct(c, 0xA5, queue, depth);
                 return true;
             case (0x9F, "m_witnessRefs"):                     // D4
-                ReadInlineContainer(c, 0xA7, queue, depth);
+                if (capture?.DimensionValues != null) ReadDimensionWitnesses(c, queue, depth, capture);
+                else ReadInlineContainer(c, 0xA7, queue, depth);
                 return true;
+            case (161, "m_offset") when capture?.DimensionValues is { } dimensions
+                && f is { Type: 7, Mods: 16, Cnt: 2 }:
+            {
+                double along = ReadF64(c), across = ReadF64(c);
+                if (!(Math.Abs(along) < 1_000_000 && Math.Abs(across) < 1_000_000))
+                    capture.DimensionValues = null;
+                else if (along != 0 || across != 0)
+                    (capture.DimensionLabels ??= [])[dimensions.Count] = new(along, across, null);
+                return true;
+            }
             case (0x162, "m_witnessRefs"):                    // D4 (radial chain)
                 ReadInlineContainer(c, 0x163, queue, depth);
                 return true;
@@ -7483,7 +8706,22 @@ internal static partial class TfBlockDeserializer
                     queue.Add((tag, 0xFFFFFFFF));
                 }
                 else if (hdr > 1000) throw Fail;
-                for (int i = 0; i < 3; i++) ReadInlineStruct(c, 0xA3, queue, depth);
+                int first = c.Pos, queued = queue.Count, labelIndex = -1;
+                if (capture?.DimensionValues == null) ReadInlineStruct(c, 0xA3, queue, depth);
+                else labelIndex = ReadPrimaryDimensionValue(c, queue, depth);
+                for (int i = 1; i < 3; i++) ReadInlineStruct(c, 0xA3, queue, depth);
+                if (capture?.DimensionValues is { } values)
+                {
+                    if (hdr == uint.MaxValue || queue.Count != queued + (labelIndex < 0 ? 0 : 1)
+                        || hdr != 0 && capture.DimensionLabels?.ContainsKey(values.Count) == true)
+                        capture.DimensionValues = null;
+                    else
+                    {
+                        if (labelIndex >= 0)
+                            (c.DimensionTextQueue ??= []).Add(labelIndex, values.Count);
+                        values.Add(BitConverter.ToDouble(c.D, first));
+                    }
+                }
                 return true;
             }
             case (0xA1, "m_id"):                              // D6: plain i32 (may be -1)
@@ -7499,6 +8737,9 @@ internal static partial class TfBlockDeserializer
                 return true;
 
             // CurveElem / arc geometry (rules R1-R7)
+            case (838, "m_referenceType") when c.RootClassId == 837:
+                if (!c.Take(4)) throw Fail;
+                return true;
             case (0x346, "m_referenceType"):                 // R1: field i32 + a hidden extra i32
                 if (!c.Take(8)) throw Fail;
                 return true;
@@ -8008,12 +9249,19 @@ internal static partial class TfBlockDeserializer
 
     private static NamedParamRecord NamedParamOf(NativeParams item) => new(
         item.Fields.GetValueOrDefault("715:m_paramId", -1),
-        item.StringFields.GetValueOrDefault("715:m_str"),
-        item.DoubleFields.GetValueOrDefault("715:m_value"),
+        item.CapturedStringFields?.GetValueOrDefault("715:m_str"),
+        item.CapturedDoubleFields?.GetValueOrDefault("715:m_value") ?? 0,
         item.Fields.GetValueOrDefault("715:m_elemId", -1),
         item.Fields.GetValueOrDefault("715:m_int"),
         item.Fields.GetValueOrDefault("715:m_instance") != 0,
         item.Fields.GetValueOrDefault("715:m_reporting") != 0);
+
+    private static void ClearNamedParamFields(NativeParams item)
+    {
+        item.Fields.Clear();
+        item.CapturedDoubleFields?.Clear();
+        item.CapturedStringFields?.Clear();
+    }
 
     private static void ReadInlineContainer(Cursor c, int cls, List<(ushort, uint)> queue, int depth,
         NativeParams? capture = null)
@@ -8022,13 +9270,15 @@ internal static partial class TfBlockDeserializer
         if (n > 100_000) throw Fail;
         if (cls == 715 && capture != null)
         {
+            NativeParams? scratch = null;
             for (uint i = 0; i < n; i++)
             {
-                var item = new NativeParams();
+                var item = scratch ??= new NativeParams();
                 capturingNamedParam = true;
                 try { ReadInlineStruct(c, cls, queue, depth, item); }
                 finally { capturingNamedParam = false; }
                 capture.NamedParams.Add(NamedParamOf(item));
+                ClearNamedParamFields(item);
             }
             return;
         }

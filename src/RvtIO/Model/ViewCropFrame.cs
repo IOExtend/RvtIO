@@ -26,4 +26,27 @@ public sealed record ViewCropFrame(
     double Y0,
     double X1,
     double Y1,
-    bool Active);
+    bool Active)
+{
+    /// <summary>The distance along <see cref="Look"/> from the origin, in feet, past which the view draws no model
+    /// geometry; null when the view is not clipped there.</summary>
+    internal double? FarClip { get; init; }
+
+    /// <summary>True when the view closes a face cut by <see cref="FarClip"/> with a line.</summary>
+    internal bool FarClipLine { get; init; }
+}
+
+internal sealed record ViewModelBounds(double[] Origin, double[][] Axes, double[] Offsets, bool[] Active);
+
+internal sealed record ViewModelDisplay(int Surfaces, bool ShowEdges, bool ShowSurfacePatterns, int Transparency)
+{
+    internal HashSet<int>? HiddenCategories { get; init; }
+    internal bool? AnalyticalModelsExcluded { get; init; }
+    internal IReadOnlyDictionary<int, (int PatternId, int Color)>? CategoryProjectionFills { get; init; }
+    internal IReadOnlyDictionary<int, int>? ElementTransparency { get; init; }
+    internal IReadOnlyDictionary<int, int>? CategoryTransparency { get; init; }
+}
+
+internal sealed record ViewSolarStudy(double[] Outline, int SizePercent, int GroundLevelId, int AnnotationId,
+    uint Start, uint End, int Interval, double ActiveFrame, int ShadowIntensity = 0,
+    bool ShowSurfacePatterns = false, bool ShowEdges = false, int? SunlightIntensity = null);
