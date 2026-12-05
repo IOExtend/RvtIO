@@ -98,6 +98,7 @@ public static partial class PlanPrinter
         internal List<FoundationProjection>? Foundations { get; init; }
         internal List<WireframeWall>? WireframeWalls { get; init; }
         internal List<WallCut>? OtherLevelWallCuts { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? OtherLevelWallEdges { get; init; }
         internal List<LegacyStairStroke>? LegacyStairLines { get; init; }
         internal List<LegacyStairLabel>? LegacyStairLabels { get; init; }
         internal List<LegacyStairCover>? LegacyStairCovers { get; init; }
@@ -257,6 +258,12 @@ public static partial class PlanPrinter
             DoorFrameCuts = content.DoorFrameCuts?.Select(MapPolygon).ToList(),
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
+            OtherLevelWallEdges = content.OtherLevelWallEdges?.Select(edge =>
+            {
+                var (x1, y1) = Map(edge.X1, edge.Y1);
+                var (x2, y2) = Map(edge.X2, edge.Y2);
+                return edge with { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2 };
+            }).ToList(),
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = content.LegacyStairLabels?.Select(label =>
                 label with { Anchor = Map(label.Anchor.X, label.Anchor.Y) }).ToList(),
@@ -962,6 +969,15 @@ public static partial class PlanPrinter
         bool framingSurfacePatterns = viewId is int patternView
             && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(patternView) == true;
         var planViewElement = viewId is int detailView ? document.GetElement(detailView) : null;
+        var otherLevelWallEdges = viewId is int projectionView && planRange is { } wallProjection
+            && document.RawData.UnshadedHiddenLineViews?.Contains(projectionView) == true
+            && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1
+            ? ProjectOtherLevelWallEdges(document, levelId, wallProjection.Bottom, wallProjection.Cut, IsHidden) : null;
+        foreach (var edge in otherLevelWallEdges ?? [])
+        {
+            Grow(edge.X1, edge.Y1);
+            Grow(edge.X2, edge.Y2);
+        }
         int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
         bool electricalPlan = IsElectrical(planViewElement);
         var savedStairs = new HashSet<int>();
@@ -1222,7 +1238,8 @@ public static partial class PlanPrinter
         if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
             && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }
             && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }
-            && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }) return null;
+            && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }
+            && otherLevelWallEdges is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1262,6 +1279,7 @@ public static partial class PlanPrinter
             Foundations = foundations,
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
+            OtherLevelWallEdges = otherLevelWallEdges,
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = legacyStairLabels,
             LegacyStairCovers = legacyStairCovers,
@@ -1628,6 +1646,9 @@ public static partial class PlanPrinter
         var wallCuts = hiddenLine && document != null && planViewId is int cutView
             ? CollectWallCuts(document, cutView, content) : [];
         var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
+        if (content.OtherLevelWallEdges is { Count: > 0 } wallEdges)
+            DrawContextLines(ElevationPrinter.VisibleTerrainEdges(wallEdges, cutProfiles.SelectMany(cut => cut.Rings), [])
+                .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(), wallsCategory, 0, useSavedStyle: true);
         if (content.LegacyStairLines is { Count: > 0 } stairLines)
         {
             var hidden = planViewId is int stairView

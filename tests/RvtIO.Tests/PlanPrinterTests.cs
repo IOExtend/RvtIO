@@ -469,6 +469,69 @@ public class PlanPrinterTests
             $"{(20 + (x * 304.8 - content.MinX) / 100) * 72 / 25.4:0.####} {(20 - content.MinY / 100) * 72 / 25.4:0.####}");
     }
 
+
+    [Theory]
+    [InlineData(null, false, 0, 4)]
+    [InlineData(2d, false, 0, 4)]
+    [InlineData(3d, false, 0, 0)]
+    [InlineData(null, true, 0, 0)]
+    [InlineData(null, false, 2.5, 0)]
+    public void DrawContent_ProjectsVisibleWallTopFromAnotherLevel(double? floorHeight, bool hidden,
+        double bottom, int expectedEdges)
+    {
+        const int level = 10, lowerLevel = 11, viewId = 30, category = (int)BuiltInCategory.OST_Walls;
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE,
+            "VIEW_DISCIPLINE", StorageType.Integer, 1));
+        var lowWall = Wall(21, lowerLevel, 2, 2.5, 8, 2.5, 1);
+        lowWall.BoundingBox = [2, 2, -1, 8, 3, 2];
+        lowWall.Geometry = new GeometryData
+        {
+            Faces =
+            {
+                new() { PlaneSurface = true, Normal = [0, 0, 1],
+                    OuterVertices = [[2, 2, 2], [8, 2, 2], [8, 3, 2], [2, 3, 2]] },
+                new() { PlaneSurface = true, Normal = [0, 0, -1],
+                    OuterVertices = [[2, 2, -1], [2, 3, -1], [8, 3, -1], [8, 2, -1]] },
+            },
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), Level(lowerLevel, "Lower", -1), view,
+                Wall(20, level, 0, 0, 10, 0), lowWall },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, bottom], [level, level, level]) },
+            ViewHiddenElements = hidden ? new Dictionary<int, HashSet<int>> { [viewId] = [lowWall.Id] } : null,
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = (category, -1, 1, 1, 0, -1),
+                [71] = (category, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.25 / 304.8] }, []),
+        };
+        if (floorHeight is double height)
+            info.Elements.Add(new Element
+            {
+                Id = 22, CategoryId = (int)BuiltInCategory.OST_Floors,
+                Geometry = new GeometryData
+                {
+                    Faces =
+                    {
+                        new() { PlaneSurface = true, Normal = [0, 0, 1],
+                            OuterVertices = [[1, 1, height], [9, 1, height], [9, 4, height], [1, 4, height]] },
+                    },
+                },
+            });
+
+        var document = RvtDocument.FromInfo(info);
+        var content = PlanPrinter.CollectLevel(document, level, viewId)!;
+        Assert.Equal(expectedEdges, content.OtherLevelWallEdges?.Count ?? 0);
+        Assert.DoesNotContain(content.Walls, wall => wall.Id == lowWall.Id);
+        PdfPage page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId);
+        Assert.Equal(expectedEdges, page.Content.Split('\n').Count(line => line == "0.2835 w"));
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(false, true)]

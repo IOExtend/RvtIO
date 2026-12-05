@@ -1540,6 +1540,12 @@ Medium and Fine architectural plans print drafting cut patterns for single-layer
 material's saved pattern and color, clipped to the wall's section at the plan cut plane. This includes
 the concrete foundation wall on the A102 Level 1 plan. The view can hide wall cut patterns.
 
+Architectural hidden-line floor plans also project a wall whose base is associated with another level
+when its saved planar top lies below the cut and inside the view range. A nearer opaque floor hides
+the parts under its face, retaining spans through floor openings. Cut walls take precedence over
+the projected edges. The A102 Level 1 DXF assigns the two edges beside the stair to this wall's
+projection, with the model's wall projection pen.
+
 Doors draw saved leaf lines and circular swing arcs using the computed family variant and its
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.

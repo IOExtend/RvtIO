@@ -141,6 +141,30 @@ public static partial class PlanPrinter
         return result;
     }
 
+    private static List<ElevationPrinter.CollectedEdge>? ProjectOtherLevelWallEdges(RvtDocument document,
+        int levelId, double bottom, double cut, Func<Element, bool> isHidden)
+    {
+        const int category = (int)BuiltInCategory.OST_Walls;
+        var walls = document.Elements.Where(wall => wall is { CategoryId: category, IsDiscovered: false,
+                NativeIsSymbol: not true, SerializedUnplacedOwnerId: not > 0, Geometry.UnresolvedSymbol: false }
+            && LevelOf(wall) is int wallLevel && wallLevel != levelId && !isHidden(wall));
+        var tops = CollectProjectedWallTops(document, walls.Select(wall => wall.Id), [], bottom, cut);
+        if (tops.Count == 0) return null;
+
+        // An opaque floor above a wall hides its top outline. A floor at the same height can meet that edge.
+        var floors = CollectFramingFloorCovers(document, isHidden, bottom, cut);
+        var edges = new List<ElevationPrinter.CollectedEdge>();
+        foreach (var (id, top) in tops)
+        {
+            double height = document.GetElement(id)!.BoundingBox![5];
+            var covers = floors.Where(floor => floor.Height > height + 1e-8).Select(floor => floor.Rings).ToList();
+            var openings = covers.Where(rings => rings.Count > 1).ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList());
+            var outline = ElevationPrinter.OutlineJoinedRings([top], category);
+            edges.AddRange(ElevationPrinter.VisibleTerrainEdges(outline, covers.Select(rings => rings[0]), [], openings: openings));
+        }
+        return edges;
+    }
+
     private static List<WallCut> CollectOtherLevelWallCuts(
         RvtDocument document, int levelId, double cutHeight, Func<Element, bool> isHidden)
     {
