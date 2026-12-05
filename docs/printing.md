@@ -900,9 +900,9 @@ In the sample project's Hidden Line Main Stair Detail, the reference panel 97750
 the retaining wall outside its projected outline. In the tested view, this tone is independent of the panel
 material's graphics colour and transparency. The screen-space pass is an approximation of this effect.
 The pane's own gradient also survived material colour and transparency changes in native Hidden Line exports.
-Hiding the physical walls while keeping the curtain host deepened the pane tone by 5–9 grayscale levels in
-the sampled upper region. A local ambient-occlusion and screen-depth trial improved the upper half, but raised
-the grayscale error over the full pane. The flat tint remains the current approximation.
+The isolated curtain host prints nearly white. Hiding physical walls in the full view darkens the upper pane
+by 5–9 grayscale levels. Saved fine callouts collected as full sections use the projected opaque scene to
+shade aligned curtain panels, with the neutral pane tone as the base of the shadow pass.
 In Revit, ambient shadows operate on the rendered view's image buffers. [Autodesk Revit API Developer's Guide](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-API/files/Revit_API_Developers_Guide/Basic_Interaction_with_Revit_Elements/Views/Revit_API_Revit_API_Developers_Guide_Basic_Interaction_with_Revit_Elements_Views_Displaying_Graphics_with_DirectContext3D_html.html)
 In controlled exports of the same wall and rectangular solid, the wall receives less darkening at
 1:30 and 1:40 than at 1:20. At a fixed view scale, PDF export settings from 72 to 600 dpi preserve

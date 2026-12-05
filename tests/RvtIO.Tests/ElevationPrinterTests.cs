@@ -8137,8 +8137,10 @@ public class ElevationPrinterTests
         Assert.Equal(opacity, paneStyle.Opacity, precision: 6);
     }
 
-    [Fact]
-    public void DrawContent_ShadesACurtainPaneUnderItsPatternFromADeckOutsideTheCrop()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DrawContent_ShadesACurtainPaneUnderItsPatternFromADeckOutsideTheCrop(bool detailPath)
     {
         const int category = (int)BuiltInCategory.OST_CurtainWallPanels;
         var view = SectionView(900, [40, 0, 0]);
@@ -8160,10 +8162,17 @@ public class ElevationPrinterTests
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
         var crop = (-10d, -10d, 1300d, 1300d);
+        view.ViewCrop = new ViewCropFrame(40, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -10 / FeetToMillimetres, -10 / FeetToMillimetres, 1300 / FeetToMillimetres, 1300 / FeetToMillimetres, true);
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.8 };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material.Id] = (-1, 906, 0) };
+        paneFace.ModelPattern = new(906, [0, 0, 0], [0, 1, 0], [0, 0, 1]);
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true, cropWindow: crop)!;
+        var content = ElevationPrinter.Collect(document, "section", planeView: view,
+            isDetail: detailPath, cropWindow: detailPath ? crop : null)!;
 
-        var points = Assert.Single(content.Faces).Points;
+        var points = Assert.Single(content.DetailGlass!).Key;
         Assert.Equal((253 / 255d, 1d), content.DetailGlass![points]);
         var shade = content.ScreenTones![points];
         Assert.Contains(shade.Image.Rgb, gray => gray < 253);

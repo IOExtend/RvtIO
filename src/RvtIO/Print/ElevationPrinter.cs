@@ -486,7 +486,9 @@ public static partial class ElevationPrinter
         var detailGlass = paintDetailCuts && ambient != null
             ? new Dictionary<List<(double X, double Y)>, (double Gray, double Opacity)>()
             : null;
-        var paneReceivers = savedDetailCallout && ambient != null
+        bool fullCalloutPanes = !detailPath && detailCallout && ambient != null && glazing != null
+            && document.RawData.DetailSectionViews?.Contains(planeView!.Id) == true;
+        var paneReceivers = (savedDetailCallout || fullCalloutPanes) && ambient != null
             ? new Dictionary<List<(double X, double Y)>, double>() : null;
         var paneCasters = paneReceivers != null
             ? new List<(List<(double X, double Y)> Points, double Depth, int Owner, List<List<(double X, double Y)>>? Holes)>() : null;
@@ -1041,7 +1043,8 @@ public static partial class ElevationPrinter
             bool overviewWindow = overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Windows
                 && hiddenCategories?.Contains((int)BuiltInCategory.OST_WindowsGlassProjection) != true
                 && PlacedSiteElement(element);
-            if ((overviewWindow || savedDetailCallout && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
+            if ((overviewWindow || (savedDetailCallout || fullCalloutPanes)
+                    && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
                 && planeView?.SectionDisplay is { } display && PlacedSiteElement(element))
                 paneTransparency = display.ElementTransparency?.GetValueOrDefault(element.Id) is > 0 and int percent
                     ? percent : display.CategoryTransparency?.GetValueOrDefault(categoryId) ?? 0;
@@ -1671,6 +1674,10 @@ public static partial class ElevationPrinter
                 glazing?.Add(document, points, minDepth, corners.Max(point => Project(point, D, 1)),
                     face.RenderStyleId ?? face.NestedRenderStyleId, glazedFace && !overridePane,
                     coversBacking: regularFineSection && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels);
+                if (fullCalloutPanes && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
+                    && PlacedSiteElement(element) && paneTransparency == 0 && face.PlaneSurface
+                    && Project(face.Normal, D, 1) < -1 + 1e-9 && glazing?.IsPane(points) == true)
+                    paneReceivers!.Add(points, depth);
                 if (screenPane && face.PlaneSurface && Math.Abs(facing - 1) < 1e-9 && glazing?.IsPane(points) == true)
                     screenPaneOwners!.Add(element.Id);
                 PdfColor? wallPatternInk = shadedWallPatterns && outline && categoryId == (int)BuiltInCategory.OST_Walls
@@ -3127,6 +3134,17 @@ public static partial class ElevationPrinter
             }
             screenTones = merged;
         }
+        if (fullCalloutPanes && paneReceivers is { Count: > 0 })
+        {
+            // These callouts collect the full section. Sample the opaque geometry already in its projected scene.
+            for (int i = 0; i < faces.Count; i++)
+            {
+                var (ring, depth, _) = faces[i];
+                var owner = faceOccluders[i];
+                if (owner.Transparent || faceFills.TryGetValue(ring, out var fill) && fill == null) continue;
+                paneCasters!.Add((ring, depth, owner.ElementId, paintOpenings.GetValueOrDefault(ring)));
+            }
+        }
         if (paneReceivers is { Count: > 0 } && paneCasters is { Count: > 0 } && sectionCrop is { } paneCrop)
         {
             var projected = paneCasters.Select(caster => (caster.Points, caster.Depth, false)).ToList();
@@ -3149,7 +3167,7 @@ public static partial class ElevationPrinter
                 var merged = screenTones?.ToDictionary() ?? [];
                 foreach (var (pane, patch) in paneTones)
                 {
-                    detailGlass![pane] = (baseGray, 1);
+                    (detailGlass ??= [])[pane] = (baseGray, 1);
                     merged[pane] = patch;
                 }
                 screenTones = merged;

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Shade curtain panes in saved detail callouts collected as full sections.
 - Conceal projected wall edges under continuous terrain at building pad boundaries.
 - Paint terrain-shaded entourage panels in front of farther surfaces in opaque overview sections.
 - Print the visible upright panel edges inside crossed entourage silhouettes in opaque overview sections.
