@@ -98,6 +98,40 @@ public static partial class ElevationPrinter
              (long)Math.Round(point[2] * FeetToMillimetres * 100));
     }
 
+    internal static bool HasTangentCylinderBlends(IReadOnlyList<BrFace> faces)
+    {
+        const double tolerance = 1e-8;
+        var cylinders = faces.Where(face => face.Cylinder != null).ToArray();
+        if (cylinders.Length == 0) return false;
+        var planes = faces.Where(face => face.Plane != null).ToArray();
+        foreach (var face in cylinders)
+        {
+            var cylinder = face.Cylinder!;
+            if (cylinder is not { Radius: > 0 and < double.PositiveInfinity, ConeHalfAngle: 0,
+                Origin.Length: 3, Axis.Length: 3 }) return false;
+            var markers = face.Loops.SelectMany(loop => loop.Coedges).Select(edge => edge.EdgeMarker)
+                .Where(marker => marker >= 0).ToHashSet();
+            var axis = Pt3.From(cylinder.Axis);
+            var centre = Pt3.From(cylinder.Origin);
+            if (!axis.IsFinite || axis.Norm <= tolerance || !centre.IsFinite) return false;
+            var normals = new List<Pt3>();
+            foreach (var neighbor in planes.Where(plane => plane.Loops.Any(loop => loop.Coedges.Any(edge => markers.Contains(edge.EdgeMarker)))))
+            {
+                if (neighbor.Plane is not { U.Length: 3, V.Length: 3, Origin.Length: 3 } plane) return false;
+                var normal = Pt3.Cross(Pt3.From(plane.U), Pt3.From(plane.V));
+                if (!normal.IsFinite || normal.Norm <= tolerance) return false;
+                normal /= normal.Norm;
+                double distance = Math.Abs(normal.Dot(centre - Pt3.From(plane.Origin)));
+                if (!(Math.Abs(normal.Dot(axis)) <= tolerance * axis.Norm
+                    && Math.Abs(distance - cylinder.Radius) <= tolerance)) return false;
+                normals.Add(normal);
+            }
+            if (normals.Count < 2 || !normals.Skip(1).Any(normal => Pt3.Cross(normals[0], normal).Norm > tolerance))
+                return false;
+        }
+        return true;
+    }
+
     private static List<CollectedEdge>? ProjectSectionMeshSilhouette(GeometryData geometry,
         double[] horizontal, double[] vertical, double[] direction, double planeDepth, int elementId, int category,
         bool multipleRevolvedNodes, bool cylindricalFurniture, bool furnitureCurvesOnly = false, double? farDepth = null)

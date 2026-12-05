@@ -14,6 +14,36 @@ public class ElevationPrinterTests
 {
     private const double FeetToMillimetres = 304.8;
 
+    [Theory]
+    [InlineData(1, 2, true)]
+    [InlineData(0.5, 2, false)]
+    [InlineData(1, 3, false)]
+    public void TangentCylinderBlends_RequireTwoTangentPlanesOnSharedEdges(double height, int edge, bool expected)
+    {
+        static Loop Boundary(int marker) => new() { Coedges = [new MeshCoedge { EdgeMarker = marker }] };
+        var fillet = new BrFace
+        {
+            Marker = 10, SurfaceKind = SurfaceKind.Cylinder, Loops = [Boundary(1), Boundary(2)],
+            Cylinder = new CylinderSurface
+            {
+                Radius = 1, Origin = [0, 0, 0], Axis = [1, 0, 0], Ref = [0, 1, 0],
+                UScale = 1, AngleLo = 0, AngleHi = Math.PI / 2, HeightLo = 0, HeightHi = 1,
+            },
+        };
+        var side = new BrFace
+        {
+            Marker = 11, SurfaceKind = SurfaceKind.Plane, Loops = [Boundary(1)],
+            Plane = new PlaneSurface { Origin = [0, 1, 0], U = [1, 0, 0], V = [0, 0, 1] },
+        };
+        var top = new BrFace
+        {
+            Marker = 12, SurfaceKind = SurfaceKind.Plane, Loops = [Boundary(edge)],
+            Plane = new PlaneSurface { Origin = [0, 0, height], U = [1, 0, 0], V = [0, 1, 0] },
+        };
+
+        Assert.Equal(expected, ElevationPrinter.HasTangentCylinderBlends([fillet, side, top]));
+    }
+
     private static void Add(Element element, BuiltInParameter id, StorageType storage, object value) =>
         element.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
 

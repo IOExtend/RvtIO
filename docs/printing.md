@@ -1456,6 +1456,10 @@ of projected furniture edges that it covers.
 Placed furniture assemblies with closed mesh geometry also print their visible outer contours in
 opaque overview sections when a cylindrical tube shares its two circular ends with revolved bends.
 This restores thin frames such as bent chair tubing alongside their existing face edges.
+For a closed furniture solid whose cylindrical blends share native edges with tangent planes, the
+projected outline supplies the rounded corners. The planar profile still supplies sharp creases.
+The Building Section follows the native profile of the rounded seats and retains the
+horizontal edges above their bases.
 Closed placed furniture with saved ruled faces keeps the small projected facets that form curved
 profiles such as chair arms. Its projected edges use the depth of their original endpoints so intervening
 faces hide only the stretches they cover. A warped facet occludes at the depth of each triangle in its

@@ -583,6 +583,7 @@ public static partial class ElevationPrinter
         var meshStandIns = new HashSet<int>();
         var componentSilhouettes = new List<CollectedEdge>();
         var supplementalSilhouettes = new HashSet<int>();
+        var furnitureFilletFacets = new HashSet<int>();
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
         var furnitureAmbientSurfaces = calloutFurnitureMeshes && ambient != null
             ? new Dictionary<List<(double X, double Y)>, SmoothSurface>() : null;
@@ -1087,15 +1088,20 @@ public static partial class ElevationPrinter
                     PlacedSymbolBox: false, PlacedSymbolClipped: false, MeshNodes.Count: > 0 }
                 && geometry.BrepSolids.All(solid => solid.IsClosed)
                 && geometry.MeshNodes.Any(node => !node.Ghost && node.Faces.Any(f => f.SurfaceKind == Geometry.Meshing.SurfaceKind.Ruled));
+            bool furnitureFillets = overviewFurnitureMesh && meshCovers != null && PlacedSiteElement(element)
+                && geometry is { BrepSolids.Count: 1, MeshNodes: [{ Ghost: false } furnitureNode] }
+                && HasTangentCylinderBlends(furnitureNode.Faces)
+                && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories));
             var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurniture
                 || overviewFurnitureMesh
                 || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
                 ? ProjectSectionMeshSilhouette(geometry, H, V, D, viewPlaneDepth, element.Id, categoryId,
                     multipleRevolvedNodes: fineEquipmentMesh,
                     cylindricalFurniture: fineFurniture || overviewFurnitureMesh,
-                    furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves ? farClipDepth : null)
+                    furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves || furnitureFillets ? farClipDepth : null)
                 : null;
-            if (meshSilhouette != null && fineFurniture) supplementalSilhouettes.Add(element.Id);
+            furnitureFillets &= meshSilhouette != null;
+            if (meshSilhouette != null && (fineFurniture || furnitureFillets)) supplementalSilhouettes.Add(element.Id);
             bool finePlumbing = viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
             bool canMaskPad = finePlumbing && overviewSection && opaqueSection && PlacedSiteElement(element)
                 && PenWidths.NeverCuts(document, categoryId)
@@ -2169,6 +2175,8 @@ public static partial class ElevationPrinter
                         RuledFurniture = ruledFurniture,
                         WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
+                    if (furnitureFillets && surface is { Radius: > 0 })
+                        furnitureFilletFacets.Add(projectedFace.FaceIndex);
                     if (inkFace)
                     {
                         if (calloutWallFaces != null && categoryId == (int)BuiltInCategory.OST_Walls
@@ -2781,6 +2789,12 @@ public static partial class ElevationPrinter
                         && ClipsAtBaluster(edge, faceOccluders[mask.Key].CategoryId))
                     .Select(mask => faces[mask.Key].Points), [], coverBoundary: false)
                 : new[] { edge };
+        if (furnitureFilletFacets.Count > 0)
+        {
+            // The verified projected outline supplies rounded corners. Planar faces keep the solid's sharp creases.
+            edges.RemoveAll(edge => !edge.IsCut && (furnitureFilletFacets.Contains(edge.FaceA)
+                || furnitureFilletFacets.Contains(edge.FaceB)));
+        }
         if (meshStandIns.Count > 0)
         {
             // An overview silhouette stands in for a mesh only when its regular edges leave it without ink.
