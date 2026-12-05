@@ -95,6 +95,26 @@ public class IfcExporterBeamAxesCurrentTests
     }
 
     [Fact]
+    public void RepeatedDriverDirectionsShareTheSymbolPlanAndDifferentDirectionsKeepTheirOwn()
+    {
+        var exporter = new IfcExporter();
+        var geometry = Box();
+        var first = new Element { CurveDriverLineDirection = (1, 0, 0) };
+        var second = new Element { CurveDriverLineDirection = (1, 0, 0) };
+        var third = new Element { CurveDriverLineDirection = (0, -1, 0) };
+
+        var axes = exporter.OthersCurrentSymbolAxes(first, "IFCBEAM")!;
+        var repeatedAxes = exporter.OthersCurrentSymbolAxes(second, "IFCBEAM")!;
+        var differentAxes = exporter.OthersCurrentSymbolAxes(third, "IFCBEAM")!;
+        Assert.Same(axes, repeatedAxes);
+        Assert.NotSame(axes, differentAxes);
+
+        var plan = Assert.IsType<IfcExporter.OthersCurrentPlan>(exporter.OthersCurrentGetPlan(geometry, axes));
+        Assert.Same(plan, exporter.OthersCurrentGetPlan(geometry, repeatedAxes));
+        Assert.NotSame(plan, exporter.OthersCurrentGetPlan(geometry, differentAxes));
+    }
+
+    [Fact]
     public void ADirectBeamBody_IsExtrudedAlongItsStructuralAxis()
     {
         var geometry = Box();

@@ -1,4 +1,5 @@
 using RvtIO.Geometry;
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using RvtIO.Model;
@@ -146,21 +147,23 @@ public partial class IfcExporter
     private static bool OthersCurrentFinite(IReadOnlyList<double[]> loop) =>
         loop.All(p => p.Length >= 3 && double.IsFinite(p[0]) && double.IsFinite(p[1]) && double.IsFinite(p[2]));
 
-    private static List<OthersCurrentFace> OthersCurrentMergeRegions(IReadOnlyList<GeoFace> faces)
+    private static void OthersCurrentMergeRegions(IReadOnlyList<GeoFace> faces, Span<OthersCurrentFace> groups, ref int count)
     {
-        var result = new List<OthersCurrentFace>(faces.Count);
-        var bySource = new Dictionary<uint, int>();
+        Dictionary<uint, int>? bySource = null;
         foreach (var face in faces)
         {
-            if (face.SourceFace != 0 && bySource.TryGetValue(face.SourceFace, out int slot))
+            if (face.SourceFace != 0)
             {
-                CollectionsMarshal.AsSpan(result)[slot].AddRegion(face);
-                continue;
+                ref int slot = ref CollectionsMarshal.GetValueRefOrAddDefault(bySource ??= new(), face.SourceFace, out bool exists);
+                if (exists)
+                {
+                    groups[slot].AddRegion(face);
+                    continue;
+                }
+                slot = count;
             }
-            if (face.SourceFace != 0) bySource[face.SourceFace] = result.Count;
-            result.Add(new(face));
+            groups[count++] = new(face);
         }
-        return result;
     }
 
     private static (double[] Min, double[] Max, bool Authored) OthersCurrentBodyEnvelope(IReadOnlyList<GeoFace> solidFaces)
@@ -193,9 +196,26 @@ public partial class IfcExporter
 
     internal static OthersCurrentExtrusion? CalculateOthersCurrentExtrusion(IReadOnlyList<GeoFace> solidFaces, IReadOnlyList<double[]> axes)
     {
-        var faces = CollectionsMarshal.AsSpan(OthersCurrentMergeRegions(solidFaces));
-        if (faces.Length < 2) return null;
+        if (solidFaces.Count < 2) return null;
 
+        var groups = ArrayPool<OthersCurrentFace>.Shared.Rent(solidFaces.Count);
+        int count = 0;
+        try
+        {
+            OthersCurrentMergeRegions(solidFaces, groups, ref count);
+            return count < 2 ? null : CalculateOthersCurrentExtrusion(solidFaces, axes, groups.AsSpan(0, count));
+        }
+        finally
+        {
+            // The groups hold face references, including any merged loops.
+            Array.Clear(groups, 0, count);
+            ArrayPool<OthersCurrentFace>.Shared.Return(groups);
+        }
+    }
+
+    private static OthersCurrentExtrusion? CalculateOthersCurrentExtrusion(
+        IReadOnlyList<GeoFace> solidFaces, IReadOnlyList<double[]> axes, Span<OthersCurrentFace> faces)
+    {
         (double[] Min, double[] Max, bool Authored)? bodyEnvelope = null;
         bool[]? skip = null;
         foreach (var axis in axes)
@@ -357,11 +377,21 @@ public partial class IfcExporter
         add([origin[0] + maxU * x[0] + maxV * y[0], origin[1] + maxU * x[1] + maxV * y[1], origin[2] + maxU * x[2] + maxV * y[2]]);
     }
 
+    private readonly Dictionary<(long X, long Y, long Z), double[][]> _othersCurrentDriverAxes = new();
+
     internal double[][]? OthersCurrentSymbolAxes(Element element, string? ifcType)
     {
         if (!CurrentProfile || ifcType == null) return null;
         if (ifcType is not ("IFCBEAM" or "IFCCOLUMN" or "IFCMEMBER" or "IFCPILE")) return OthersCurrentAxesXyz;
-        if (element.CurveDriverLineDirection is { } d) return [[d.X, d.Y, d.Z], [1, 0, 0], [0, 1, 0]];
+        if (element.CurveDriverLineDirection is { } direction)
+        {
+            // The symbol plan cache compares axis arrays by identity. Share arrays only
+            // when all three stored components are bit-for-bit equal.
+            var key = (BitConverter.DoubleToInt64Bits(direction.X), BitConverter.DoubleToInt64Bits(direction.Y),
+                BitConverter.DoubleToInt64Bits(direction.Z));
+            ref double[][]? axes = ref CollectionsMarshal.GetValueRefOrAddDefault(_othersCurrentDriverAxes, key, out _);
+            return axes ??= [[direction.X, direction.Y, direction.Z], [1, 0, 0], [0, 1, 0]];
+        }
         if (_diag != null && (element.CurveDriverRotation != null || element.CurveDriverRefLevelId != null || element.CurveDriverLineZ != null))
             _diag.WriteLine($"IFC axes: {ifcType} {element.Id} has a curve driver without a decoded line direction");
         return ifcType == "IFCBEAM" ? null : OthersCurrentAxesZ;

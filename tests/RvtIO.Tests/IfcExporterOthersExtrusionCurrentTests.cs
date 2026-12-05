@@ -106,6 +106,22 @@ public class IfcExporterOthersExtrusionCurrentTests
     }
 
     [Fact]
+    public void TheSecondAxisCanReachCapsBeyondThePrefixOfRejectedGroups()
+    {
+        var prism = Prism([[0, 0], [4, 1], [5, 4], [3, 6], [-1, 4]], 2);
+        foreach (var face in prism.Faces)
+            face.OuterVertices = face.OuterVertices!.Select(point => new[] { point[2], point[0], point[1] }).ToList();
+
+        var sideFacesFirst = prism.Faces.Skip(2).Concat(prism.Faces.Take(2)).ToList();
+        Assert.Null(IfcExporter.CalculateOthersCurrentExtrusion(sideFacesFirst, IfcExporter.OthersCurrentAxesZ));
+        var extrusion = IfcExporter.CalculateOthersCurrentExtrusion(sideFacesFirst, [[0, 0, 1], [1, 0, 0]]);
+        Assert.NotNull(extrusion);
+        Assert.Equal([1, 0, 0], extrusion.Axis);
+        Assert.Equal(2, extrusion.LengthFt, 12);
+        Assert.All(Assert.Single(extrusion.Regions).Outer, point => Assert.Equal(0, point[0]));
+    }
+
+    [Fact]
     public void AFaceWithAHoleOnTheSideRejectsTheAxis()
     {
         var box = Box(4, 3, 2);

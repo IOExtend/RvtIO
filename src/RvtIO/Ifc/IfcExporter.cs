@@ -570,6 +570,7 @@ public partial class IfcExporter
         _bodyItemOrigins.Clear();
         _spaceBodyGeometry.Clear();
         _othersCurrentPlans.Clear();
+        _othersCurrentDriverAxes.Clear();
         _facetedPlans.Clear();
         if (LengthUnit is { } explicitUnit && !Enum.IsDefined(explicitUnit))
             throw new ArgumentOutOfRangeException(nameof(LengthUnit), explicitUnit, "Unsupported IFC length unit family.");
