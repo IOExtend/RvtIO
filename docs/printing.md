@@ -774,10 +774,10 @@ edges have been resolved. Nested rings and incomplete geometry use the fallback.
 Opaque Fine sections stop floor and ceiling cut chords at verified openings. The visible back edge
 of the opening keeps its projection pen. Curved floor patches can be outside the cut plane when
 the remaining faces provide the closed cut.
-In aligned fine
-sections, a stair with one decoded face material and closed
-cut profiles uses that material's drafting cut pattern. The stair body's profiles supply the hatch once
-even when a modeled landing shares part of the cut.
+In aligned fine sections, a stair with one decoded face material and closed cut profiles uses that
+material's drafting cut pattern. The stair body's profiles supply the hatch once even when a modeled
+landing shares part of the cut. Fine overview sections with surface patterns use the saved Fill Patterns
+pen at the viewport scale for these cuts.
 When two walls have the same single face material, a simple closed cut of one wall clips the interior spans
 of the other's cut edges. The outlines and layer lines print at their own boundaries.
 In opaque cropped details, view-parallel wall faces without openings clip horizontal wall projection edges

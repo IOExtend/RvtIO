@@ -380,7 +380,7 @@ public static partial class ElevationPrinter
         double shaftPatternPen = document.RawData.PenWidthTable is { } patternPens
             && PenWidths.TryPenWidth(patternPens, 1, viewportScale ?? viewScale, out double shaftWidth)
             ? shaftWidth : 0.18;
-        double glassPatternWidth = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_FillPatterns,
+        double fillPatternWidth = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_FillPatterns,
             false, viewportScale ?? viewScale, out double patternWidth) ? patternWidth : 0.1;
         var sunSettings = !hideModel && !cut && !stairsOnly && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
             ? document.RawData.ViewGroundShadows?.GetValueOrDefault(planeView!.Id)
@@ -449,7 +449,7 @@ public static partial class ElevationPrinter
             && SheetComposer.ViewBasisMatches(planeView, sectionTerrainViewCrop)
             ? SheetComposer.CropContentRect(sectionTerrainViewCrop)
             : ((double X0, double Y0, double X1, double Y1)?)null;
-        bool overviewWallHatches = sectionTerrainCrop.HasValue && viewDetail == 3;
+        bool fineOverviewSection = sectionTerrainCrop.HasValue && viewDetail == 3;
         var unlitTerrainCrop = shadowTerrainCrop == null && elevationTerrainCrop.HasValue && planeView != null
             && document.RawData.OpaquePlanViews?.Contains(planeView.Id) == true ? elevationTerrainCrop : null;
         var terrainMaskCrop = sectionTerrainCrop ?? unlitTerrainCrop;
@@ -576,7 +576,7 @@ public static partial class ElevationPrinter
         TerrainHatch? groundHatch = null;
         List<DetailAnnotations.LayerHatch>? layerHatches = sectionCrop != null && (isDetail || fineSection && window == null)
             || roofSectionCrop != null && window == null || towardViewer != null && showSurfacePatterns
-            || overviewWallHatches
+            || fineOverviewSection
             ? [] : null;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         double maxElevationTubeDiameter = 0;
@@ -1718,7 +1718,7 @@ public static partial class ElevationPrinter
                         : FillHatch.ProjectDashedModelGrids(document, face, InView);
                     if (hatchGrids != null)
                         modelHatches.Add(points, new ModelHatch(hatchGrids, ProjectOpenings(face).ToList(), wallPatternInk,
-                            glazedFace ? glassPatternWidth : 0.1));
+                            glazedFace ? fillPatternWidth : 0.1));
                 }
                 // A saved opening is both a paint hole and a source of projection edges.
                 var bodyOpenings = (overviewFurnitureMesh || projectWholeFamily) && PlacedSiteElement(element) && outline
@@ -2050,7 +2050,7 @@ public static partial class ElevationPrinter
                     }
                 }
             }
-            if (opaqueFineSection && !isDetail && layerHatches != null && rawChords.Count > firstChord
+            if ((opaqueFineSection || fineOverviewSection) && !isDetail && layerHatches != null && rawChords.Count > firstChord
                 && categoryId == (int)BuiltInCategory.OST_Stairs && planeView?.ViewOrigin is { Length: 3 } stairViewOrigin
                 && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int stairMaterial
                 && geometry.Faces.All(face => (face.RenderStyleId ?? face.NestedRenderStyleId) == stairMaterial
@@ -2063,7 +2063,8 @@ public static partial class ElevationPrinter
                         && stairSolids.All(solid => solid.IsClosed))
                         modelSectionMasks?.AddRange(stairCut);
                     foreach (var ring in stairCut)
-                        DetailAnnotations.AddMaterialCutHatch(layerHatches, document, stairMaterial, ring, H, V, stairViewOrigin);
+                        DetailAnnotations.AddMaterialCutHatch(layerHatches, document, stairMaterial, ring, H, V,
+                            stairViewOrigin, fineOverviewSection ? fillPatternWidth : null);
                 }
             }
             if (paintDetailCuts && viewDetail is 2 or 3 && layerHatches != null && rawChords.Count > firstChord
@@ -2110,7 +2111,7 @@ public static partial class ElevationPrinter
                         jointRings!.TryAdd(element.Id, roofCutRings);
                 }
             }
-            bool overviewWallCut = overviewWallHatches && categoryId == (int)BuiltInCategory.OST_Walls;
+            bool overviewWallCut = fineOverviewSection && categoryId == (int)BuiltInCategory.OST_Walls;
             if (layerHatches != null && (!cut || sectionCrop != null || overviewWallCut) && rawChords.Count > firstChord
                 && planeView?.ViewOrigin is { Length: 3 } viewOrigin)
             {

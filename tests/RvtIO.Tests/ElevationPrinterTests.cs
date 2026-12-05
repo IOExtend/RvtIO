@@ -4855,13 +4855,19 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true, true)]
-    [InlineData(true, false, false)]
-    [InlineData(false, true, false)]
-    public void Collect_HatchesAClosedUniformPrecastStairCut(bool closed, bool uniform, bool hatched)
+    [InlineData(50, 3, true, true, true)]
+    [InlineData(50, 3, true, false, false)]
+    [InlineData(50, 3, false, true, false)]
+    [InlineData(100, 3, true, true, true)]
+    [InlineData(100, 3, true, false, false)]
+    [InlineData(100, 3, false, true, false)]
+    [InlineData(100, 2, true, true, false)]
+    public void Collect_HatchesAClosedUniformPrecastStairCut(
+        int scale, int detailLevel, bool closed, bool uniform, bool hatched)
     {
         var view = SectionView(940, [10, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
             -2, 0, 2, 5, true);
         var stair = QuadWall(941, [[9, -1, 1], [11, -1, 1], [11, -1, 2], [9, -1, 2]], [0, -1, 0],
@@ -4880,22 +4886,29 @@ public class ElevationPrinterTests
 
         var doc = Document(view, stair);
         doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        doc.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        doc.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [1] = ((int)BuiltInCategory.OST_FillPatterns, -1, 1, 1, 0, 0),
+        };
+        doc.RawData.PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.12 / FeetToMillimetres] }, []);
         var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.001, 0.003], 0);
         doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [100] = (102, -1, null) };
         doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
             { [102] = ("Precast", [grid]) };
 
         var content = Assert.IsType<ElevationPrinter.ElevationContent>(
-            ElevationPrinter.Collect(doc, "section", planeView: view, viewportScale: 50));
+            ElevationPrinter.Collect(doc, "section", planeView: view, viewportScale: scale));
 
         if (!hatched)
         {
-            Assert.Empty(content.LayerHatches!);
+            Assert.Empty(content.LayerHatches ?? []);
             return;
         }
 
         var fill = Assert.Single(content.LayerHatches!);
         Assert.Same(grid, Assert.Single(fill.Grids));
+        if (scale == 100) Assert.Equal(0.12, fill.PenWidth!.Value, 8);
         Assert.Equal(-FeetToMillimetres, fill.Polygon.Min(p => p.X), 6);
         Assert.Equal(FeetToMillimetres, fill.Polygon.Max(p => p.X), 6);
         Assert.Equal(FeetToMillimetres, fill.Polygon.Min(p => p.Y), 6);

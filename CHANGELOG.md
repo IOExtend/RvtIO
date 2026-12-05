@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print saved stair material cut patterns in Fine overview sections with the view's fill-pattern pen.
 - Match circular annotation borders at standard paper sizes and use the saved Arial layout for their captions.
 - Print the authored schedule caption and match the regular Arial title and instruction-band baselines.
 - Apply the saved element and category transparency to glazed curtain panels in regular fine sections.
