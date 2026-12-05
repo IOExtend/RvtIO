@@ -9976,7 +9976,8 @@ public partial class IfcExporter
 
         retainedSourceIndices.AddRange(preparedSources);
         bool oriented = preparedFaces.Count >= 4
-            && TryOrientExactFacetedShell(preparedFaces, preparedIndices, out orientedFaces);
+            && FacetedShell.TryOrientExactFacetedShell(preparedFaces, preparedIndices, out orientedFaces,
+                !s_keepNonPlanarPolygons, splitVertices, edgeUses);
         if (!oriented)
         {
             retainedSourceIndices = [];

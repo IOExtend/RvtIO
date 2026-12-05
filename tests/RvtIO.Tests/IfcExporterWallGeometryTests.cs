@@ -24950,13 +24950,13 @@ public class IfcExporterWallGeometryTests
         ];
         var original = vertices.ToArray();
 
-        var index = FacetedShell.BuildVertexAxisIndex(vertices);
+        using var index = new FacetedShell.VertexAxisIndex(vertices);
 
         for (int axis = 0; axis < 3; axis++)
         {
             var expected = original.OrderBy(point => axis == 0 ? point.X : axis == 1 ? point.Y : point.Z)
                 .ThenBy(point => point.X).ThenBy(point => point.Y).ThenBy(point => point.Z).ToArray();
-            Assert.Equal(expected, index[axis]);
+            Assert.Equal(expected, index[axis].ToArray());
         }
         Assert.Equal(original, vertices);
     }
@@ -25101,8 +25101,22 @@ public class IfcExporterWallGeometryTests
             foreach (var face in faces)
                 face.OuterVertices!.Reverse();
 
+        var faceIndices = Enumerable.Range(0, faces.Count).ToArray();
+        Assert.True(FacetedShell.TryOrientExactFacetedShell(faces, faceIndices, out var oriented, triangulate));
+        var stale = (X: -1L, Y: -1L, Z: -1L);
+        var edgeUses = new Dictionary<((long, long, long), (long, long, long)), FacetedShell.EdgeUses>
+        {
+            [(stale, stale)] = default,
+        };
+        var splitVertices = new HashSet<(long, long, long)> { stale };
         Assert.True(FacetedShell.TryOrientExactFacetedShell(
-            faces, Enumerable.Range(0, faces.Count).ToArray(), out var oriented, triangulate));
+            faces, faceIndices, out var reused, triangulate, splitVertices, edgeUses));
+        Assert.DoesNotContain(stale, splitVertices);
+        Assert.DoesNotContain((stale, stale), edgeUses.Keys);
+        Assert.Equal(oriented.Count, reused.Count);
+        foreach (var (expected, actual) in oriented.Zip(reused))
+            Assert.Equal(expected.OuterVertices!.SelectMany(point => point),
+                actual.OuterVertices!.SelectMany(point => point));
         Assert.True(FacetedShell.IsExactFacetedShell(
             oriented, Enumerable.Range(0, oriented.Count).ToArray()));
         AssertFrontEdge(oriented[0].OuterVertices!, [3, 2, 1, 0]);

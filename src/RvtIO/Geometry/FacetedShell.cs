@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using RvtIO.Model;
@@ -73,12 +74,14 @@ internal static class FacetedShell
     /// </summary>
     internal static bool TryOrientExactFacetedShell(IReadOnlyList<GeoFace> faces,
         IReadOnlyCollection<int> faceIndices, out List<GeoFace> orientedFaces,
-        bool triangulateNonPlanarFaces, HashSet<(long X, long Y, long Z)>? splitVertices = null) =>
-        TryOrientExactFacetedShell(faces, faceIndices, out orientedFaces, out _, triangulateNonPlanarFaces, splitVertices);
+        bool triangulateNonPlanarFaces, HashSet<(long X, long Y, long Z)>? splitVertices = null,
+        Dictionary<((long X, long Y, long Z) A, (long X, long Y, long Z) B), EdgeUses>? edgeUses = null) =>
+        TryOrientExactFacetedShell(faces, faceIndices, out orientedFaces, out _, triangulateNonPlanarFaces, splitVertices, edgeUses);
 
     internal static bool TryOrientExactFacetedShell(IReadOnlyList<GeoFace> faces,
         IReadOnlyCollection<int> faceIndices, out List<GeoFace> orientedFaces, out double volume,
-        bool triangulateNonPlanarFaces, HashSet<(long X, long Y, long Z)>? splitVertices = null)
+        bool triangulateNonPlanarFaces, HashSet<(long X, long Y, long Z)>? splitVertices = null,
+        Dictionary<((long X, long Y, long Z) A, (long X, long Y, long Z) B), EdgeUses>? edgeUses = null)
     {
         orientedFaces = [];
         volume = 0;
@@ -118,7 +121,10 @@ internal static class FacetedShell
         // In a closed shell with matched loops, two incidences share each edge.
         long closedEdgeCount = edgeUseCount / 2;
         int initialCapacity = closedEdgeCount <= int.MaxValue ? (int)closedEdgeCount : 0;
-        if (!TryGetFacetedAtomicEdgeUses(normalizedFaces, indices, out var edgeUses, initialCapacity, splitVertices))
+        edgeUses ??= new(EdgeKeyComparer.Instance);
+        edgeUses.EnsureCapacity(initialCapacity);
+        splitVertices ??= new();
+        if (!TryGetFacetedAtomicEdgeUses(normalizedFaces, indices, edgeUses, splitVertices))
             return false;
 
         var constraints = indices.ToDictionary(index => index,
@@ -555,22 +561,49 @@ internal static class FacetedShell
         return result;
     }
 
-    internal static (long X, long Y, long Z)[][] BuildVertexAxisIndex(
-        ICollection<(long X, long Y, long Z)> vertices)
+    internal sealed class VertexAxisIndex : IDisposable
     {
-        var byX = vertices.ToArray();
-        var byY = ((long X, long Y, long Z)[])byX.Clone();
-        var byZ = ((long X, long Y, long Z)[])byX.Clone();
-        Array.Sort(byX);
-        Array.Sort(byY, static (a, b) => (a.Y, a.X, a.Z).CompareTo((b.Y, b.X, b.Z)));
-        Array.Sort(byZ, static (a, b) => (a.Z, a.X, a.Y).CompareTo((b.Z, b.X, b.Y)));
-        return [byX, byY, byZ];
+        private readonly int _count;
+        private (long X, long Y, long Z)[]? _vertices;
+
+        internal VertexAxisIndex(ICollection<(long X, long Y, long Z)> vertices)
+        {
+            _count = vertices.Count;
+            _vertices = ArrayPool<(long X, long Y, long Z)>.Shared.Rent(checked(3 * _count));
+            try
+            {
+                vertices.CopyTo(_vertices, 0);
+                var byX = _vertices.AsSpan(0, _count);
+                var byY = _vertices.AsSpan(_count, _count);
+                var byZ = _vertices.AsSpan(2 * _count, _count);
+                byX.CopyTo(byY);
+                byX.CopyTo(byZ);
+                byX.Sort();
+                byY.Sort(static (a, b) => (a.Y, a.X, a.Z).CompareTo((b.Y, b.X, b.Z)));
+                byZ.Sort(static (a, b) => (a.Z, a.X, a.Y).CompareTo((b.Z, b.X, b.Y)));
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        internal ReadOnlySpan<(long X, long Y, long Z)> this[int axis] =>
+            _vertices.AsSpan(axis * _count, _count);
+
+        public void Dispose()
+        {
+            if (_vertices is not { } vertices) return;
+            _vertices = null;
+            ArrayPool<(long X, long Y, long Z)>.Shared.Return(vertices);
+        }
     }
 
     private static long Axis((long X, long Y, long Z) point, int axis) =>
         axis == 0 ? point.X : axis == 1 ? point.Y : point.Z;
 
-    private static int AxisBound((long X, long Y, long Z)[] points, int axis, long value, bool afterEqual)
+    private static int AxisBound(ReadOnlySpan<(long X, long Y, long Z)> points, int axis, long value, bool afterEqual)
     {
         int low = 0, high = points.Length;
         while (low < high)
@@ -664,7 +697,7 @@ internal static class FacetedShell
                 .Concat(face.InnerVertices ?? []))
                 foreach (var point in ring)
                     representative.TryAdd(IfcPrecisionKeyFeet(point), point);
-        var verticesByAxis = BuildVertexAxisIndex(representative.Keys);
+        using var verticesByAxis = new VertexAxisIndex(representative.Keys);
 
         List<double[]> Split(IReadOnlyList<double[]> ring)
         {
@@ -783,7 +816,7 @@ internal static class FacetedShell
     {
         usesByEdge.Clear();
         HashSet<(long X, long Y, long Z)>? vertices = null;
-        (long X, long Y, long Z)[][]? verticesByAxis = null;
+        VertexAxisIndex? verticesByAxis = null;
         EdgeSplit[]? splitCache = null;
         if (!BuildEdgeUses())
         {
@@ -800,7 +833,8 @@ internal static class FacetedShell
             vertices.Add(first);
             vertices.Add(second);
         }
-        verticesByAxis = BuildVertexAxisIndex(vertices);
+        using var axisIndex = new VertexAxisIndex(vertices);
+        verticesByAxis = axisIndex;
         splitCache = new EdgeSplit[(int)BitOperations.RoundUpToPowerOf2((uint)Math.Min(usesByEdge.Count, 1024))];
         usesByEdge.Clear();
         return BuildEdgeUses() && HasClosedMultiplicity();
@@ -851,7 +885,7 @@ internal static class FacetedShell
         }
 
         void AddSplitUses(int faceIndex, (long X, long Y, long Z) first,
-            (long X, long Y, long Z) second, (long X, long Y, long Z)[][] byAxis)
+            (long X, long Y, long Z) second, VertexAxisIndex byAxis)
         {
             // Cache the ordered interior once for either direction. Incidences still
             // enter the output map in the order in which the faces visit them.
@@ -879,7 +913,7 @@ internal static class FacetedShell
         }
 
         static List<(long X, long Y, long Z)>? FindSplitPoints((long X, long Y, long Z) first,
-            (long X, long Y, long Z) second, (long X, long Y, long Z)[][] byAxis,
+            (long X, long Y, long Z) second, VertexAxisIndex byAxis,
             HashSet<(long X, long Y, long Z)> vertices)
         {
             var segment = new LatticeSegment(first, second);
@@ -929,12 +963,13 @@ internal static class FacetedShell
         Dictionary<((long X, long Y, long Z) A, (long X, long Y, long Z) B), EdgeUses> edgeUses,
         HashSet<(long X, long Y, long Z)>? splitVertices = null)
     {
-        var faceMap = faceIndices.Distinct().ToDictionary(index => index,
-            index => (uint)index < faces.Count ? faces[index] : null);
-        if (faceMap.Values.Any(face => face == null)) return false;
-        return TryGetFacetedAtomicEdgeUses(
-                faceMap.ToDictionary(pair => pair.Key, pair => pair.Value!),
-                faceIndices, edgeUses, splitVertices)
+        var faceMap = new Dictionary<int, GeoFace>();
+        foreach (int index in faceIndices)
+        {
+            if ((uint)index >= faces.Count || faces[index] is not { } face) return false;
+            faceMap.TryAdd(index, face);
+        }
+        return TryGetFacetedAtomicEdgeUses(faceMap, faceIndices, edgeUses, splitVertices)
             && edgeUses.Values.All(uses => uses.First.Direction + uses.Second.Direction == 0);
     }
 }
