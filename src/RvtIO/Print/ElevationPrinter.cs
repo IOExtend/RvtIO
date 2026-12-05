@@ -513,7 +513,7 @@ public static partial class ElevationPrinter
         List<List<(double X, double Y)>>? siteSilhouettes =
             projectEntourage || projectSiteFamilies ? [] : null;
         bool clipSiteContext = cut && !projectSiteMeshes;
-        var siteObjects = new List<(List<CollectedEdge> Edges, double Near, bool WireMesh)>();
+        var siteObjects = new List<(List<CollectedEdge> Edges, double Near, bool ClipByDepth, double? SolidFar)>();
         var sectionSiteOutlines = new List<(List<CollectedEdge> Edges, double Far)>();
         List<CastShadow>? siteSolidShadows = null;
         var sectionBillboards = new List<List<(double X, double Y)>>();
@@ -739,7 +739,7 @@ public static partial class ElevationPrinter
                             is { } billboard)
                     {
                         sectionBillboards.AddRange(billboard.Rings);
-                        siteObjects.Add((billboard.Edges, viewPlaneDepth, true));
+                        siteObjects.Add((billboard.Edges, viewPlaneDepth, true, null));
                         continue;
                     }
                     double objectNear = double.PositiveInfinity;
@@ -779,11 +779,7 @@ public static partial class ElevationPrinter
                             }).Where(loop => loop.Count >= 3).ToList();
                             solidLight.AddSiteSolidFacet(ring, face, visible, holes);
                         }
-                        if (foregroundSolid)
-                        {
-                            sectionSiteFills!.AddSolidFace(ring, face, visible);
-                            objectFar = Math.Max(objectFar, visible.Max(point => Project(point, D, 1)));
-                        }
+                        if (foregroundSolid) sectionSiteFills!.AddSolidFace(ring, face, visible);
                         if (billboardFills != null && entourageMesh && crossedBillboard)
                         {
                             billboardFills.AddPanel(ring, face, visible);
@@ -820,7 +816,11 @@ public static partial class ElevationPrinter
                             shadows?.AddModelOccluder(ring, face.Normal, visible[0], siteDepth, null);
                             plantingOutlines?.AddModelOccluder(ring, face.Normal, visible[0], siteDepth, null);
                         }
-                        if (outlineSiteObject) objectNear = Math.Min(objectNear, visible.Min(point => Project(point, D, 1)));
+                        if (outlineSiteObject)
+                        {
+                            objectNear = Math.Min(objectNear, visible.Min(point => Project(point, D, 1)));
+                            if (siteCreases != null) objectFar = Math.Max(objectFar, visible.Max(point => Project(point, D, 1)));
+                        }
                         if (vertices.Count == 3 && !face.CurvedSurface)
                             siteLight?.AddVisibleFacet(ring, face, visible, planting, crossedBillboard,
                                 receivesOffscreenPlantShadows: receivesOffscreenPlantShadows, retainedPlantId: retainedPlantId,
@@ -836,7 +836,11 @@ public static partial class ElevationPrinter
                         if (siteCreases != null)
                             outlines.AddRange(siteCreases.Project(outlines, placedGeometry).ToList());
                         if (foregroundSolid) sectionSiteOutlines.Add((outlines, objectFar));
-                        else siteObjects.Add((outlines, objectNear, false));
+                        else
+                        {
+                            bool closedElevation = !cut && !isometricStandIn && siteCreases != null;
+                            siteObjects.Add((outlines, objectNear, closedElevation, closedElevation ? objectFar : null));
+                        }
                     }
                     if (wireFaces is { Count: > 0 })
                     {
@@ -892,7 +896,7 @@ public static partial class ElevationPrinter
                                 entourageCategory, coverOppositeEdges: true);
                             entourageEdges = wire.Concat(outline.SelectMany(edge => UncoveredCollinearSpans(edge, wire, 0.1)));
                         }
-                        siteObjects.Add((entourageEdges.ToList(), Math.Max(near, viewPlaneDepth), true));
+                        siteObjects.Add((entourageEdges.ToList(), Math.Max(near, viewPlaneDepth), true, null));
                     }
                 }
                 continue;
@@ -3294,10 +3298,11 @@ public static partial class ElevationPrinter
                 && railSeams.Contains(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
         var siteOutlines = siteObjects.Count == 0 ? null : siteObjects.SelectMany(site =>
             VisibleTerrainEdges(site.Edges, plantMasks.Where(mask => mask.Far < site.Near).Select(mask => mask.Points)
-                .Concat(site.WireMesh
-                    ? siteModelMasks.Where(mask => mask.Near >= viewPlaneDepth && mask.Far < site.Near)
+                .Concat(site.ClipByDepth
+                    ? siteModelMasks.Where(mask => mask.Near >= viewPlaneDepth
+                        && (site.SolidFar is double far ? mask.Near <= far : mask.Far < site.Near))
                         .Select(mask => mask.Points)
-                    : faces.Select(face => face.Points)), [], openings: site.WireMesh ? paintOpenings : null)).ToList();
+                    : faces.Select(face => face.Points)), [], openings: site.ClipByDepth ? paintOpenings : null)).ToList();
         if (plantingOutlines != null || terrainOutlines != null)
         {
             var ground = groundHatch != null ? GroundSpans(groundHatch, groundHatch.BaseY).ToList() : [];

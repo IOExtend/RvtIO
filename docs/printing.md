@@ -1325,6 +1325,11 @@ own visible planar faces with the saved shadow intensity.
 Intact site solids also use placed circular trims of revolved surfaces and circular rims shared by
 cylindrical and planar faces. The same depth checks clip occluded parts of these curves. The wind
 turbines use these boundaries on the rotor hub and the recessed tail.
+In elevations, faces wholly behind a closed site solid leave its outline visible. Faces with
+overlapping depth ranges can still mask it.
+On the South elevation, the turbine masts continue in front of the farther retaining wall and
+terminate at the nearer foundation. The native PDF and DXF agree on the four restored spans.
+On the West elevation, the overlapping face keeps the turbine footing hidden.
 In opaque overview sections, closed site solids can cover farther model faces. The visible overlap
 prints with the Hidden Line fill, and closer cut and projected faces clip the fill and outline.
 In the Longitudinal Section of the architectural sample, the turbine masts overlap the farther retaining wall

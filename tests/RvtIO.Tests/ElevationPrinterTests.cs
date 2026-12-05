@@ -5851,9 +5851,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(6, true)]
-    [InlineData(8, false)]
-    public void Collect_ProjectsClosedSiteSolidsInFrontOfFartherSectionFaces(double wallX, bool visible)
+    [InlineData("section", 6, 6, true)]
+    [InlineData("section", 8, 8, false)]
+    [InlineData("east", 6, 6, true)]
+    [InlineData("east", 8, 8, false)]
+    [InlineData("east", 8, 6, false)]
+    public void Collect_ProjectsClosedSiteSolidOutlinesInFrontOfFartherFaces(
+        string direction, double wallX, double wallEndX, bool visible)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -5867,16 +5871,24 @@ public class ElevationPrinterTests
             Id = 600, CategoryId = (int)BuiltInCategory.OST_Site,
             SerializedOwnElementClassId = 1794, Geometry = geometry,
         };
-        var wall = QuadWall(601, [[wallX, 0.75, 0.5], [wallX, 3, 0.5],
-            [wallX, 3, 1.5], [wallX, 0.75, 1.5]], [1, 0, 0]);
+        double slope = (wallX - wallEndX) / 2.25;
+        double normalLength = Math.Sqrt(1 + slope * slope);
+        var wall = QuadWall(601, [[wallX, 0.75, 0.5], [wallEndX, 3, 0.5],
+            [wallEndX, 3, 1.5], [wallX, 0.75, 1.5]], [1 / normalLength, slope / normalLength, 0]);
         var document = Document(view, solid, wall);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
-        var projection = Assert.IsType<ElevationPrinter.SectionSiteProjection>(content.SectionSite);
-        Assert.Equal(visible, projection.Rings.Any(ring => PlanPrinter.PointInPolygon(
-            1.5 * FeetToMillimetres, FeetToMillimetres, ring)));
-        var right = projection.Edges.Where(edge => Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
+        var edges = content.SiteOutlines;
+        if (direction == "section")
+        {
+            var projection = Assert.IsType<ElevationPrinter.SectionSiteProjection>(content.SectionSite);
+            Assert.Equal(visible, projection.Rings.Any(ring => PlanPrinter.PointInPolygon(
+                1.5 * FeetToMillimetres, FeetToMillimetres, ring)));
+            edges = projection.Edges;
+        }
+        var right = Assert.IsAssignableFrom<IReadOnlyList<ElevationPrinter.CollectedEdge>>(edges)
+            .Where(edge => Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6
             && Math.Abs(edge.X2 - edge.X1) < 1e-6);
         Assert.Equal(visible ? 2 : 1, right.Sum(edge => Math.Abs(edge.Y2 - edge.Y1)) / FeetToMillimetres, 6);
     }
