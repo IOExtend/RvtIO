@@ -835,6 +835,42 @@ public class SheetComposerTests
         static string Pt(double mm) => (mm * 72 / 25.4).ToString("0.####", CultureInfo.InvariantCulture);
     }
 
+    [SkippableFact]
+    public void Render_UsesSavedPlantingBodyStyleForGroupedRows()
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
+        if (!string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase))
+            throw new SkipException("The saved schedule uses regular Arial.");
+
+        const int sheet = 100, instance = 401, schedule = 402;
+        const string mark = "T1";
+        const double pointsPerFoot = 12 * 72;
+        var plant = new Element { Id = 403, TypeId = 404, CategoryId = (int)BuiltInCategory.OST_Planting };
+        var plantType = new Element { Id = 404, NativeRootClassName = "FamilySymbol" };
+        Add(plantType, BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType.String, mark);
+        Add(plantType, BuiltInParameter.ALL_MODEL_DESCRIPTION, StorageType.String, "Maple");
+        string[] headings = ["Type Mark", "Common Name", "Count"];
+        var document = Document(Sheet(sheet, "A101", "Site"), TitleBlockType(300), TitleBlock(301, sheet, 300),
+            new Element
+            {
+                Id = instance, CategoryId = (int)BuiltInCategory.OST_ScheduleGraphics, SerializedOwnerDbViewId = sheet,
+            },
+            plant, plantType);
+        document.RawData.ScheduleInstances = new Dictionary<int, (int, double, double)>
+            { [instance] = (schedule, 100 / pointsPerFoot, 500 / pointsPerFoot) };
+        document.RawData.ScheduleTables = new Dictionary<int, TfBlockDeserializer.ScheduleTableDef>
+        {
+            [schedule] = new(headings.Select(heading => (heading, 100 / pointsPerFoot)).ToList(),
+                (int)BuiltInCategory.OST_Planting, false, true, true, true, 0, 0, 0, [],
+                [new([.. headings], 1, 2) { UniformBodyStyle = new(12, 0, 0, "Arial", 1) }], 0),
+        };
+
+        string content = Assert.Single(SheetComposer.Render(document, sheet).Pages).Content;
+        string glyphs = string.Concat(mark.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        Assert.Contains($"102.7 452.9 Td <{glyphs}> Tj ET", content);
+        Assert.Contains("100 448.25 m 400 448.25 l S", content);
+    }
+
     [Fact]
     public void Render_PlacesAnUncroppedPlanAtItsStoredOriginAndScale()
     {

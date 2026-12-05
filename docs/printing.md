@@ -1613,7 +1613,12 @@ come from the RVT family and view. The annotation crop uses the saved paper offs
   half-point sizes and applies the stored horizontal and vertical alignment.
   Evaluated rows use a column's horizontal alignment when all of its stored data rows agree. The regular Arial
   12-pixel body style retains its print row pitch and baseline when the saved cells share that style, including
-  schedules that fill otherwise empty stored cells from evaluated values.
+  schedules that fill otherwise empty stored cells from evaluated values and planting schedules whose rows
+  are grouped by type. The grouped planting table uses a 17.25 pt row pitch, a baseline 12.60 pt below the
+  row top and a 2.70 pt left inset for that saved style.
+  In the planting schedule title, Revit 2022 centres the native line using a narrower width than its
+  embedded PDF glyph advances. The difference varies with the title text and font size, and the
+  RvtIO title still uses the embedded font's advances.
   Every per-sheet schedule instance prints at its instance origin with its decoded columns, show flags, grid and outline
   pens (the negative category ids they name, resolved against the Object Styles), title bands and body grid; revision
   rows come from the model revisions explicitly present on that sheet and pad to the fixed height stored in

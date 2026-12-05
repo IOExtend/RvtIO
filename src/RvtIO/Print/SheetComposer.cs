@@ -1225,7 +1225,8 @@ public static partial class SheetComposer
         double extraHeaderLineMm = 14.55 * PtToMm;
         foreach (var (header, body, layout) in sections)
         {
-            bool styledBody = authoredRows != null && layout?.UniformBodyStyle is
+            bool styledBody = (authoredRows != null || schedule.CategoryId == PlantingCategoryId)
+                && layout?.UniformBodyStyle is
                 { CapHeightPixels: 12, HorizontalAlignment: 0, VerticalAlignment: 0, Flags: 1 } bodyStyle
                 && string.Equals(bodyStyle.FontName, "Arial", StringComparison.OrdinalIgnoreCase)
                 && string.Equals(page.Owner.Font?.Name, bodyStyle.FontName, StringComparison.OrdinalIgnoreCase);
