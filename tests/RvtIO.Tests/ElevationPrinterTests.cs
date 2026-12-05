@@ -3942,6 +3942,44 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData("east", false)]
+    [InlineData("east", true)]
+    [InlineData("section", false)]
+    [InlineData("section", true)]
+    public void DrawContent_PrintsContinuousSoilGridsInTheSavedMaterialColor(string direction, bool mixed)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var terrain = QuadWall(601, [[9, -4, 0], [11, -4, 0], [11, 4, 2], [9, 4, 2]], [0, -0.25, 1],
+            (int)BuiltInCategory.OST_Topography);
+        var wall = QuadWall(603, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var document = Document(view, terrain, wall);
+        document.RawData.SiteCutGraphics = (-3, 100);
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [100] = (101, 102, null) };
+        document.RawData.MaterialCutPatternColors = new Dictionary<int, int> { [100] = 0x5a28a0 };
+        var continuous = new TfBlockDeserializer.PatternGrid(Math.PI / 4, 0, 0, 0, 0.00625, []);
+        var dashed = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.005, [0.004, 0.001]);
+        document.RawData.FillPatterns =
+            new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            {
+                [101] = ("Earth", mixed ? [dashed, continuous] : [continuous]),
+            };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, direction, planeView: view));
+        var pdf = new PdfDocument();
+        ElevationPrinter.DrawContent(pdf.AddPage(PdfPageSize.A1.Landscape), content, 100, 10, 10,
+            document: document, clipRect: (-500, -700, 500, 0));
+
+        var color = new PdfColor(160 / 255d, 40 / 255d, 90 / 255d);
+        Assert.Equal(mixed ? 2 : 1, pdf.LinePatterns.Count);
+        Assert.All(pdf.LinePatterns, tile => Assert.Equal(color, tile.Color));
+        var parallel = Assert.Single(pdf.LinePatterns, tile => tile.Segments == null);
+        Assert.Equal(Math.PI / 4, parallel.Angle);
+        Assert.Equal(0.00625 * FeetToMillimetres, parallel.Spacing, 8);
+    }
+
+    [Theory]
     [InlineData(0, -1)]
     [InlineData(0, 1)]
     [InlineData(0.1, 1)]

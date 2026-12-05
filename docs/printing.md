@@ -661,7 +661,8 @@ Patterned overview elevations also draw the saved sloped openings of planar wall
 the wall's projection pen and follow the same visibility and crop as its exterior outline.
 These elevations and sections hatch the ground between the profile and the stored poche base. The project
 `TrueNorth` record supplies the base elevation and cut material. The material's cut pattern uses its decoded
-drafting grids, anchored to the view origin. On elevations, the hatch follows the visible terrain spans and continues under the
+continuous and dashed drafting grids and the saved cut-pattern color. The view origin anchors the grids.
+On elevations, the hatch follows the visible terrain spans and continues under the
 pad at its stored elevation. In sections, the fill follows the cut terrain and pad profiles. Where the spans
 meet at a step, the soil below both profiles covers projected edges. Model faces clip individual hatch
 strokes before PDF export. Overlapping and touching parts on the same hatch row
@@ -997,9 +998,21 @@ In the sample project's Hidden Line Main Stair Detail, the reference panel 97750
 the retaining wall outside its projected outline. In the tested view, this tone is independent of the panel
 material's graphics colour and transparency. The screen-space pass is an approximation of this effect.
 The pane's own gradient also survived material colour and transparency changes in native Hidden Line exports.
-The isolated curtain host prints nearly white. Hiding physical walls in the full view darkens the upper pane
-by 5–9 grayscale levels. Saved fine callouts collected as full sections use the projected opaque scene to
-shade aligned curtain panels, with the neutral pane tone as the base of the shadow pass.
+The isolated curtain host prints nearly white. Saved fine callouts collected as full sections shade aligned
+curtain panels using the projected opaque scene and the neutral pane tone. The Revit 2022 controls hide
+the basic wall instances and keep curtain host 847436 and pane 977507.
+Across six samples around the Main Stair Detail pendant, the wall toggle decreases the native pane
+median by 5–9 gray levels. In RvtIO the same toggle decreases the medians by 3–13 levels. The response
+is stronger than Revit at the upper left and weaker to the right and below the pendant. Hiding the
+topography and pad together preserves all six native medians. Using each projected caster's planar
+depth in place of its mean depth also yields the same six medians in RvtIO.
+
+For absolute tone measurements on this sheet, sample the paper in both exports. At (50, 20) PDF
+points, the reference JPEG's decoded paper is gray 254 in Pillow and Poppler and gray 253 in
+PyMuPDF. The vector export's paper reads 255. Changes against a native export made with the same
+settings avoid that offset. In the pane-hidden export, the same native paper tone is visible through
+the opening above the retaining wall.
+
 In Revit, ambient shadows operate on the rendered view's image buffers. [Autodesk Revit API Developer's Guide](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-API/files/Revit_API_Developers_Guide/Basic_Interaction_with_Revit_Elements/Views/Revit_API_Revit_API_Developers_Guide_Basic_Interaction_with_Revit_Elements_Views_Displaying_Graphics_with_DirectContext3D_html.html)
 In controlled exports of the same wall and rectangular solid, the wall receives less darkening at
 1:30 and 1:40 than at 1:20. At a fixed view scale, PDF export settings from 72 to 600 dpi preserve
@@ -1865,10 +1878,18 @@ In A104, the soil hatch in West and Building Section uses the same six drafting 
 Revit's High and Presentation PDF exports rasterize these views at 300 and 600 dpi respectively. The same
 hatch shifts by up to 0.36 pt between those exports in sampled patches. At 600 dpi the Revit hatch and the
 RvtIO tiling pattern align to within one raster pixel in the same patches, with no vertical shift.
+Native Revit 2022 variants change the soil cut pattern to a continuous diagonal grid and to a mix of that
+grid and the six dashed grids, both in RGB (160, 40, 90). At 600 dpi and a three-pixel tolerance, the colored
+ink scores 96.65–98.65% recall and 99.45–100% precision across sampled patches in A104 West,
+A104 Building Section and A105 East.
 
 In the A104 print at `a393873a`, 105,382 samples miss the Revit PDF's vector layer in `rvt_prt`.
 Of those, 78.34% fall within four pixels of thin Revit raster ink at 144 dpi. The samples include
 fine rail strokes in West and the outlines of glazing and other model geometry in Building Section.
+
+On the six sheets printed at `2430ae0a`, the default `rvt_prt` tolerance of 0.03 in leaves
+106,395 vector misses on A103, 107,866 on A104 and 118,223 on A105. At 144 dpi, the same tolerance
+reaches reference raster ink below gray 140 for 86.71%, 77.96% and 95.98% of those misses respectively.
 
 **Raster score and residual attribution.** The scorer is `tools/parity/score.py`: render both PDFs at 100 dpi,
 take ink below 140, keep the thin line ink `ink & ~erosion(ink, 3x3)` and match it with a 5x5 square. On the same

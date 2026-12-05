@@ -182,7 +182,7 @@ public static partial class ElevationPrinter
 
     internal sealed record TerrainHatch(double AnchorX, double AnchorY, double BaseY,
         IReadOnlyList<CollectedEdge> Profile, IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid> Grids,
-        IReadOnlyList<List<(double X, double Y)>>? SectionMasks = null, CastShadow? Shadow = null);
+        IReadOnlyList<List<(double X, double Y)>>? SectionMasks = null, CastShadow? Shadow = null, PdfColor? Color = null);
 
     internal sealed record NativeLevelLine(double Left, double HeadX, double HeadY, double LineEnd, double Radius,
         (double X, double Y)? Elbow, int SymbolId = 0, int LineCategory = 0);
@@ -2840,13 +2840,18 @@ public static partial class ElevationPrinter
                 && pattern.Grids.Count > 0)
             {
                 var hatchProfile = cut ? VisibleTerrainEdges(terrainProfile, [], terrainPads) : visibleGrade;
+                int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(site.MaterialId) ?? 0;
+                PdfColor? color = rgb is > 0 and <= 0xffffff
+                    ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d)
+                    : null;
                 // Drafting grids share the stored view origin across the profile and pad spans.
                 groundHatch = new TerrainHatch(
                     planeOrigin[0] * H[0] + planeOrigin[1] * H[1] + planeOrigin[2] * H[2],
                     planeOrigin[0] * V[0] + planeOrigin[1] * V[1] + planeOrigin[2] * V[2],
                     site.BaseFeet * FeetToMillimetres, hatchProfile.Concat(padProfile).ToList(), pattern.Grids,
-                    terrainSectionMasks.Count > 0 ? terrainSectionMasks : null);
-                if ((!cut || groundHatch.SectionMasks != null) && FillHatch.DraftingTiles(pattern.Grids, 0, 0, 0.1) is { Count: > 0 })
+                    terrainSectionMasks.Count > 0 ? terrainSectionMasks : null, Color: color);
+                if ((!cut || groundHatch.SectionMasks != null)
+                    && FillHatch.DraftingTiles(pattern.Grids, 0, 0, 0.1, continuousLines: true) is { Count: > 0 })
                 {
                     bool BehindGround(CollectedEdge edge) =>
                         !edge.IsCut && (edge.FaceA >= 0 || edge.EdgeDepth != null) && edge.MidDepth > viewPlaneDepth + 1;
@@ -6238,7 +6243,8 @@ public static partial class ElevationPrinter
             && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_TopographySurface, true, penScale, out var soilPen)
             ? soilPen : 0.1;
         var groundTiles = content.GroundHatch is { } tiledGround && groundPolygons.Count > 0
-            ? FillHatch.DraftingTiles(tiledGround.Grids, ToX(tiledGround.AnchorX), ToY(tiledGround.AnchorY), groundPen) : null;
+            ? FillHatch.DraftingTiles(tiledGround.Grids, ToX(tiledGround.AnchorX), ToY(tiledGround.AnchorY), groundPen,
+                continuousLines: true) : null;
         if (content.SkyGradient is { } gradient)
         {
             if (clipY1 > 0)
@@ -6687,7 +6693,8 @@ public static partial class ElevationPrinter
         }
         else if (content.GroundHatch is { } ground && groundPolygons.Count > 0)
         {
-            var strokes = FillHatch.Strokes(groundPolygons, ground.Grids, ToX(ground.AnchorX), ToY(ground.AnchorY))
+            var strokes = FillHatch.Strokes(groundPolygons, ground.Grids, ToX(ground.AnchorX), ToY(ground.AnchorY),
+                    continuousLines: true)
                 .Select(line => new CollectedEdge(line.X1, line.Y1, line.X2, line.Y2, 0, 0, -1, -1, 0, 0, 0, 0));
             // Covered portions must be absent from the PDF, including when compared as vectors.
             if (isSection)
@@ -6695,7 +6702,12 @@ public static partial class ElevationPrinter
                     content.Faces.Select(face => face.Points.Select(p => (ToX(p.X), ToY(p.Y))).ToList()),
                     [], 0.01 / (scale * scale));
             foreach (var line in strokes)
-                page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, groundPen);
+            {
+                if (ground.Color is { } color)
+                    page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, groundPen, color);
+                else
+                    page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, groundPen);
+            }
         }
         void DrawGroundTiles(List<PdfLinePattern> tiles, bool opaque = false)
         {
@@ -6711,7 +6723,9 @@ public static partial class ElevationPrinter
                     page.EndClip();
                 }
             }
-            foreach (var tile in tiles) page.FillWithLinePattern(groundPolygons, tile);
+            var color = content.GroundHatch?.Color;
+            foreach (var tile in tiles)
+                page.FillWithLinePattern(groundPolygons, color.HasValue ? tile with { Color = color } : tile);
         }
         var masks = content.DetailBreaks is { Count: > 0 } breaks
             ? breaks.Select(b => b.Mask).ToList() : null;

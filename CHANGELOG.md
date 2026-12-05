@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print continuous soil hatch grids and the saved cut-pattern color on elevations and sections.
 - Use the visible projected faces for ambient shading on railings and curtain mullions in Fine section callouts.
 - Shade oblique exterior wall cores from neighboring visible walls in overview sections.
 - Print interior creases and cylindrical rims on closed site solids.

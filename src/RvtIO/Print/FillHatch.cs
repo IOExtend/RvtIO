@@ -150,20 +150,27 @@ internal static class FillHatch
     }
 
     internal static List<PdfLinePattern>? DraftingTiles(IReadOnlyList<TfBlockDeserializer.PatternGrid> grids,
-        double anchorX, double anchorY, double width)
+        double anchorX, double anchorY, double width, bool continuousLines = false)
     {
         var tiles = new List<PdfLinePattern>();
         foreach (var grid in grids)
         {
-            if (grid.Segments.Length == 0) continue;
+            bool continuous = grid.Segments.Length == 0;
+            if (continuous && !continuousLines) continue;
             double spacing = Math.Abs(grid.Offset) * FeetToMillimetres;
-            double shift = (grid.Offset < 0 ? -grid.Shift : grid.Shift) * FeetToMillimetres;
             double x = anchorX + grid.OriginX * FeetToMillimetres, y = anchorY + grid.OriginY * FeetToMillimetres;
+            if (!double.IsFinite(spacing) || spacing <= width || !double.IsFinite(x)
+                || !double.IsFinite(y) || !double.IsFinite(grid.Angle)) return null;
+            if (continuous)
+            {
+                tiles.Add(new(spacing, grid.Angle, x, y, width));
+                continue;
+            }
+            double shift = (grid.Offset < 0 ? -grid.Shift : grid.Shift) * FeetToMillimetres;
             var segments = grid.Segments.Select(segment => segment * FeetToMillimetres).ToArray();
             double period = segments.Sum();
-            if (!double.IsFinite(spacing) || spacing <= width || !double.IsFinite(shift)
-                || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(grid.Angle)
-                || !double.IsFinite(period) || period <= 0 || segments.Any(segment => segment < 0)) return null;
+            if (!double.IsFinite(shift) || !double.IsFinite(period) || period <= 0
+                || segments.Any(segment => segment < 0)) return null;
             tiles.Add(new(spacing, grid.Angle, x, y, width, shift, segments));
         }
         return tiles;
