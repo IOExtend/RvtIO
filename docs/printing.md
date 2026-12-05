@@ -354,8 +354,10 @@ start and end on the same month and day in different years. Daily guides use a f
 and include atmospheric refraction above the geometric horizon. The orange guide strokes are 0.25 mm on paper.
 The saved clock times and the geometric horizon form the time boundaries of the study area. The active date supplies its geometric sunrise and sunset labels.
 Opaque model geometry hides the compass ring and ticks where they lie behind the model on the saved ground plane.
-In the supported shaded lighting mode, the exposed single layer of the solar band blends its sunlit tint
-with the model or paper background using the same transmission.
+In the supported shaded lighting mode, a visible side of the solar band can contain several passes
+over the same declination and hour angle. Each pass transmits half the background. Native controls
+in the Solar Analysis view preserve about 51% of the blue channel with one pass and 26% with two.
+The band applies the combined transmission when only one side of the dome intersects the pixel.
 When the view enables lighting and cast shadows, opaque geometry casts shadows on model faces, terrain and the
 saved ground plane at the active hour using the saved shadow intensity. The section box clips the model geometry.
 Ground-plane shadows can extend beyond the section box up to the view crop. The solar annotation can be hidden independently.

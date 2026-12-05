@@ -112,11 +112,14 @@ public class SolarStudyOverlayTests
     }
 
     [Theory]
-    [InlineData(0.8, false, null)]
-    [InlineData(-0.8, true, null)]
-    [InlineData(0.8, false, 30)]
-    [InlineData(-0.8, true, 30)]
-    public void ShadesExposedDomeOnTheSideFacingAwayFromTheSun(double east, bool unlit, int? sunlightIntensity)
+    [InlineData(0.8, false, null, false)]
+    [InlineData(-0.8, true, null, false)]
+    [InlineData(0.8, false, 30, false)]
+    [InlineData(-0.8, true, 30, false)]
+    [InlineData(0.8, false, 30, true)]
+    [InlineData(-0.8, true, 30, true)]
+    public void ShadesExposedDomeWithTheTransmissionOfEachPass(double east, bool unlit,
+        int? sunlightIntensity, bool twoPasses)
     {
         var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -80, -80, 80, 80, false);
         var ground = new Element { Id = 30 };
@@ -125,7 +128,7 @@ public class SolarStudyOverlayTests
         {
             Id = 10,
             SolarStudy = new([-20, -20, 0, 20, 20, 15], 150, ground.Id, 20,
-                Packed(2024, 3, 18, 7, 0), Packed(2024, 4, 20, 17, 0), 3, 1,
+                Packed(2024, 3, 18, 7, 0), Packed(2024, twoPasses ? 12 : 4, 20, 17, 0), 3, 1,
                 SunlightIntensity: sunlightIntensity),
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo
@@ -149,16 +152,20 @@ public class SolarStudyOverlayTests
             byte[] terrain = [79, 95, 63];
             overlay.Paint(terrain, 1, 1, overlay.X + east * overlay.Radius - 0.5,
                 overlay.Y + 0.1 * overlay.Radius + 0.5, 1, 1);
-            Assert.Equal(44, background[0] - terrain[0]);
-            Assert.Equal(40, background[1] - terrain[1]);
-            Assert.Equal(48, background[2] - terrain[2]);
-            Assert.InRange(background[0], unlit ? 103 : 245, unlit ? 115 : 254);
+            double transmission = twoPasses ? 0.25 : 0.5;
+            Assert.Equal((int)Math.Round(176 * transmission), background[0] - terrain[0], tolerance: 1);
+            Assert.Equal((int)Math.Round(160 * transmission), background[1] - terrain[1], tolerance: 1);
+            Assert.Equal((int)Math.Round(192 * transmission), background[2] - terrain[2], tolerance: 1);
+            if (unlit)
+                Assert.InRange(background[0], twoPasses ? 103 : 153, twoPasses ? 115 : 165);
+            else
+                Assert.InRange(background[0], 245, 254);
 
             byte[] inShadow = [255, 255, 255];
             overlay.Paint(inShadow, 1, 1, overlay.X + east * overlay.Radius - 0.5,
                 overlay.Y + 0.1 * overlay.Radius + 0.5, 1, 1, surfaceShadows: [true], shadowMultiplier: 0.5);
-            // A quarter of the paper colour still transmits through the overlay.
-            double expectedRed = 255 * 0.25 + (background[0] - 255 * 0.25) * 0.5;
+            double transmittedRed = 255 * transmission;
+            double expectedRed = transmittedRed + (background[0] - transmittedRed) * 0.5;
             Assert.InRange((double)inShadow[0], expectedRed - 1, expectedRed + 1);
         }
         else if (unlit)

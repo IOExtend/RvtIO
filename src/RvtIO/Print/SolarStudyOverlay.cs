@@ -203,6 +203,8 @@ internal sealed class SolarStudyOverlay
             {
                 var a = samples[day - 1];
                 var b = samples[day];
+                // An exact daily boundary is already represented by the preceding interval.
+                if (day > 1 && d == a.Declination) continue;
                 if (d < Math.Min(a.Declination, b.Declination) || d > Math.Max(a.Declination, b.Declination)) continue;
                 double t = a.Declination == b.Declination ? 0 : (d - a.Declination) / (b.Declination - a.Declination);
                 intervals.Add((a.Start + (b.Start - a.Start) * t, a.End + (b.End - a.End) * t));
@@ -277,18 +279,25 @@ internal sealed class SolarStudyOverlay
                 }
                 if (_hours == null || u * u + v * v >= 1) continue;
                 double depth = Math.Sqrt(1 - u * u - v * v);
-                bool front = InBand(u, v, -depth, sinLat, cosLat, out var direction);
-                bool back = InBand(u, v, depth, sinLat, cosLat, out _);
+                int frontLayers = BandLayers(u, v, -depth, sinLat, cosLat, out var direction);
+                int backLayers = BandLayers(u, v, depth, sinLat, cosLat, out _);
+                bool front = frontLayers > 0, back = backLayers > 0;
                 double incidence = _sun is Vector3 sun && front ? Vector3.Dot(sun, direction) : 1;
                 if (front && !back && _domeLightFloor is double lightFloor)
                 {
-                    // shortcut: native single-surface tint, until overlapping band layers are verified.
+                    // Coincident passes share the lit tint and each transmit half of the background.
                     double highlight = incidence > 0 ? Math.Max(0, Vector3.Dot(_domeHalfVector, direction)) : 0;
                     double light = lightFloor + Math.Max(0, incidence) + 0.5 * Math.Pow(highlight, 64);
                     // Match the receiver's cast-shadow tone without reducing the transmitted background twice.
                     double tone = surfaceShadows is not null && surfaceShadows[pixel / 3] ? shadowMultiplier : 1;
                     Blend(pixel, (int)Math.Round(Math.Min(254, 255 * light) * tone),
-                        (int)Math.Round(Math.Min(254, 160 * light) * tone), 0, 0.75);
+                        (int)Math.Round(Math.Min(254, 160 * light) * tone), 0, BandOpacity(frontLayers));
+                    continue;
+                }
+                if (back && !front && _domeLightFloor is double backLight)
+                {
+                    Blend(pixel, (int)Math.Round(255 * backLight), (int)Math.Round(160 * backLight),
+                        0, BandOpacity(backLayers));
                     continue;
                 }
                 bool unlitBackground = front && !hasModel && incidence <= 0;
@@ -439,28 +448,33 @@ internal sealed class SolarStudyOverlay
         return new((float)(geometric.X * scale), (float)(geometric.Y * scale), (float)Math.Sin(apparent));
     }
 
-    private bool InBand(double u, double v, double depth, double sinLat, double cosLat, out Vector3 direction)
+    private static double BandOpacity(int layers) => 1 - Math.ScaleB(1, -layers);
+
+    private int BandLayers(double u, double v, double depth, double sinLat, double cosLat, out Vector3 direction)
     {
         direction = default;
         double height = u * _right.Z + v * _up.Z + depth * _look.Z;
-        if (_hours == null || height < 0) return false;
+        if (_hours == null || height < 0) return 0;
         double north = u * _right.Y + v * _up.Y + depth * _look.Y;
         double declination = north * cosLat + height * sinLat;
         if (declination < _minDeclination || declination > _maxDeclination || !(_maxDeclination > _minDeclination))
-            return false;
+            return 0;
         double east = u * _right.X + v * _up.X + depth * _look.X;
         direction = new((float)east, (float)north, (float)height);
         double hour = Math.Atan2(-east, height * cosLat - north * sinLat);
         int row = (int)Math.Round((declination - _minDeclination) / (_maxDeclination - _minDeclination) * DeclinationSteps);
-        return ContainsStudyHour(row, hour);
+        return StudyLayers(row, hour);
     }
 
-    private bool ContainsStudyHour(int row, double hour)
+    private bool ContainsStudyHour(int row, double hour) => StudyLayers(row, hour) > 0;
+
+    private int StudyLayers(int row, double hour)
     {
+        int count = 0;
         foreach (var (from, to) in _hours![row])
             if (hour >= from && hour <= to || hour + Math.Tau >= from && hour + Math.Tau <= to
-                || hour - Math.Tau >= from && hour - Math.Tau <= to) return true;
-        return false;
+                || hour - Math.Tau >= from && hour - Math.Tau <= to) count++;
+        return count;
     }
 
     private double Horizon(double declination, double altitude) => Math.Acos(Math.Clamp(
