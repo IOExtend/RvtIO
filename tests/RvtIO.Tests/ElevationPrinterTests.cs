@@ -3925,6 +3925,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(0, -1)]
+    [InlineData(0, 1)]
+    [InlineData(0.1, 1)]
+    public void Collect_UsesTheSoilSideOfAnInsetPadCutAlongAnAdjacentWall(double wallOffset, int soilSide)
+    {
+        const int terrain = (int)BuiltInCategory.OST_Topography;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -4, 5, 5, true);
+        var pad = QuadWall(901, [[9, -4, -1], [11, -4, -1], [11, -3, -1], [9, -3, -1]], [0, 0, 1],
+            (int)BuiltInCategory.OST_BuildingPad);
+        var side = QuadWall(902, [[9, 3 * soilSide, -1], [11, soilSide, -1], [11, soilSide, 2], [9, 3 * soilSide, 2]],
+            [1 / Math.Sqrt(2), soilSide / Math.Sqrt(2), 0], terrain);
+        side.SerializedSiteBoundary = (903, pad.Id);
+        double inside = (1.6 - wallOffset) * soilSide, outside = (2 - wallOffset) * soilSide;
+        double left = Math.Min(inside, outside), right = Math.Max(inside, outside);
+        var wall = new Element
+        {
+            Id = 904, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = ZoneBox(0, 1, left, right), BoundingBox = [8, left, 0, 12, right, 1],
+        };
+        var document = Document(view, pad, side, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var spans = content.Edges.Where(edge => edge.CategoryId == terrain && edge.IsCut)
+            .Select(edge => (From: Math.Round(Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres, 6),
+                To: Math.Round(Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres, 6), edge.TerrainSoilSide))
+            .OrderBy(span => span.From);
+
+        Assert.Equal(wallOffset == 0 ? [(-1d, 0d, 0), (0d, 1d, soilSide), (1d, 2d, 0)] : [(-1d, 2d, 0)], spans);
+    }
+
+    [Theory]
     [InlineData(1, false, 1)]
     [InlineData(2, true, 1)]
     [InlineData(1, false, 0.82)]

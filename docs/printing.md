@@ -1171,6 +1171,10 @@ adds ink on the soil side of a closed building pad cut. The pad keeps its own cu
 In an elevation, the terrain pen also follows the part of a cut wall shared with a step between adjacent
 ground spans. The wall's cut pen remains visible above and below the step. On A105 East, hiding native
 topography removes this additional ink and preserves the retaining wall's cut line.
+In an opaque section, vertical terrain at a building pad uses the soil half of its cut pen along a
+shared wall or pad cut. The printer tests this contact at the model section plane and keeps the
+terrain's drawn position at its inset plane. The exposed parts of the terrain side use the full pen.
+On A105 Stair Section, hiding the wall in Revit exposes the full terrain pen above the pad cut.
 Nearer opaque faces clip the remaining spans of walls and foundations after the grade trims them. They also
 clip upright edges that project into a building pad excavation.
 Openings in the covering faces preserve the visible parts of those edges. In sections that show the cut terrain,

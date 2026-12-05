@@ -531,7 +531,7 @@ public static partial class ElevationPrinter
             : null;
         double[]? terrainCutOrigin = cut ? insetTerrainPlane : null;
         var terrainEdges = new List<CollectedEdge>();
-        var terrainSideEdges = new List<CollectedEdge>();
+        var terrainSideEdges = new List<(CollectedEdge Edge, double SectionOffset, int SoilSide)>();
         var terrainPads = new List<(double From, double To)>();
         var padProfile = new List<CollectedEdge>();
         var terrainForeground = new List<List<(double X, double Y)>>();
@@ -871,13 +871,19 @@ public static partial class ElevationPrinter
                         bool verticalTerrainSide = cutPadTerrainSide && Math.Abs(siteFace.Normal[2]) < 1e-9;
                         if (drawGround && (upwardTerrain || verticalTerrainSide))
                         {
-                            var profile = verticalTerrainSide ? terrainSideEdges : terrainEdges;
                             double cutDepth = verticalTerrainSide ? viewPlaneDepth + legacyTerrainCutInsetFeet * FeetToMillimetres : 0;
                             var terrainPlane = verticalTerrainSide ? insetTerrainPlane! : terrainCutOrigin ?? planeOrigin;
+                            double lateral = verticalTerrainSide ? Project(siteFace.Normal, H, 1) : 0;
+                            double sectionOffset = Math.Abs(lateral) > 1e-9
+                                ? Project(siteFace.Normal, D, 1) / lateral * (cutDepth - viewPlaneDepth) : 0;
                             foreach (var (a, b) in CutChords(world, terrainPlane, D))
-                                profile.Add(new CollectedEdge(Project(a, H, 1), Project(a, V, 1),
+                            {
+                                var edge = new CollectedEdge(Project(a, H, 1), Project(a, V, 1),
                                     Project(b, H, 1), Project(b, V, 1),
-                                    cutDepth, cutDepth, -1, -1, 0, 0, 0, 0, true, (int)BuiltInCategory.OST_Topography));
+                                    cutDepth, cutDepth, -1, -1, 0, 0, 0, 0, true, (int)BuiltInCategory.OST_Topography);
+                                if (verticalTerrainSide) terrainSideEdges.Add((edge, sectionOffset, Math.Sign(lateral)));
+                                else terrainEdges.Add(edge);
+                            }
                         }
                         if (upwardTerrain && outlineTerrain)
                             terrainOutlines!.AddSurface(siteFace, world, element.Id,
@@ -2656,7 +2662,30 @@ public static partial class ElevationPrinter
         {
             // Model cuts lie in front of the inset terrain side, including elevation cuts added below.
             var modelCuts = edges.Where(edge => edge.IsCut).Concat(elevationCutEdges).ToArray();
-            terrainEdges.AddRange(terrainSideEdges.SelectMany(side => UncoveredCollinearSpans(side, modelCuts, 0.1)));
+            var supports = opaqueSection ? modelCuts.Where(edge => edge.CategoryId is
+                (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_BuildingPad).ToArray() : [];
+            foreach (var (side, offset, soilSide) in terrainSideEdges)
+            {
+                foreach (var visible in UncoveredCollinearSpans(side, modelCuts, 0.1))
+                {
+                    // Compare a pad side and the adjacent cut on the same section plane. The
+                    // terrain contour is drawn at its inset, so the two projected uprights can differ.
+                    var sectionSide = visible with { X1 = visible.X1 + offset, X2 = visible.X2 + offset };
+                    var contacts = supports.Select(edge => CommonCollinearSpan(sectionSide, edge, 0.1))
+                        .OfType<CollectedEdge>().ToArray();
+                    if (contacts.Length == 0)
+                    {
+                        terrainEdges.Add(visible);
+                        continue;
+                    }
+                    var spans = contacts.Select(edge => edge with
+                    {
+                        X1 = visible.X1, X2 = visible.X2, TerrainSoilSide = soilSide,
+                    }).ToArray();
+                    terrainEdges.AddRange(UncoveredCollinearSpans(visible, spans, 0.1));
+                    terrainEdges.AddRange(spans);
+                }
+            }
         }
         if (terrainEdges.Count > 0)
         {
@@ -3496,6 +3525,7 @@ public static partial class ElevationPrinter
         internal SmoothSurface? FixtureCylinder { get; init; }
         internal bool SharedWindowFrameEdge { get; init; }
         internal bool WallOpening { get; init; }
+        internal int TerrainSoilSide { get; init; }
         /// <summary>Depth interpolated along a projected segment whose original endpoints are known.</summary>
         internal FaceDepth? EdgeDepth { get; init; }
     }
@@ -4367,7 +4397,7 @@ public static partial class ElevationPrinter
     internal static List<CollectedEdge> MergeOverlaps(List<CollectedEdge> edges,
         Func<CollectedEdge, double>? cutWidth = null, bool keepCurtainCategories = false)
     {
-        var groups = new Dictionary<(long Ang, long Off, long Nx, long Ny, long Nz, long Pln, int Category), List<CollectedEdge>>();
+        var groups = new Dictionary<(long Ang, long Off, long Nx, long Ny, long Nz, long Pln, int Category, int SoilSide), List<CollectedEdge>>();
         foreach (var edge in edges)
         {
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1;
@@ -4381,7 +4411,7 @@ public static partial class ElevationPrinter
             double off = edge.X1 * -dy / len + edge.Y1 * dx / len;
             var key = ((long)Math.Round(ang * 360.0), (long)Math.Round(off * 10),
                 edge.Nx, edge.Ny, edge.Nz, edge.Off,
-                keepCurtainCategories && IsCurtainComponent(edge.CategoryId) ? edge.CategoryId : 0);
+                keepCurtainCategories && IsCurtainComponent(edge.CategoryId) ? edge.CategoryId : 0, edge.TerrainSoilSide);
             if (!groups.TryGetValue(key, out var list)) groups[key] = list = new List<CollectedEdge>();
             list.Add(edge);
         }
@@ -6573,8 +6603,13 @@ public static partial class ElevationPrinter
                     : new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
                 page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, ink);
             }
-            else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width,
-                253 / 255d * (1 - edge.PaneTransmission));
+            else
+            {
+                double offset = edge.TerrainSoilSide * width / 4;
+                if (edge.TerrainSoilSide != 0) width /= 2;
+                page.DrawLine(ToX(x1) + offset, ToY(y1), ToX(x2) + offset, ToY(y2), width,
+                    253 / 255d * (1 - edge.PaneTransmission));
+            }
         }
         if (content.ZoneBoundaries is { } zoneBoundaries)
             foreach (var (x0, y0, x1, y1) in zoneBoundaries.Lines)

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Ink the soil half of an inset terrain cut where it meets a cut wall or pad in an opaque section.
 - Clip horizontal projected floor edges behind curtain panes in patterned overview elevations.
 - Match the illuminated compass sector tone and draw the full tick marks in printed solar studies.
 - Clip projected door edges behind their host wall ends in opaque overview sections.
