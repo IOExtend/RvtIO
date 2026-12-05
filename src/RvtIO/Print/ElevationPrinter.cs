@@ -1911,16 +1911,21 @@ public static partial class ElevationPrinter
                         && Math.Abs(face.Normal[2]) <= 1e-6 && minDepth > viewPlaneDepth;
                     bool belowWallBase = exposedCalloutCore && calloutWallBaseY is double calloutBase
                         && points.All(point => point.Y <= calloutBase + 1e-6);
-                    if (belowBaseWallFaces != null && exposedCalloutCore && !belowWallBase && ambientNormal.Z < -1e-5f
-                        && calloutWallBaseY is double foundationDatum && points.Any(point => point.Y < foundationDatum - 1e-6))
+                    if (belowBaseWallFaces != null && exposedCalloutCore && ambientNormal.Z < -1e-5f
+                        && calloutWallBaseY is double foundationDatum)
                     {
-                        // Sample the foundation separately from the part receiving direct light above the level.
-                        var foundation = ClipHalfPlane(points, point => point.Y <= foundationDatum,
-                            point => foundationDatum - point.Y);
-                        belowBaseWallFaces.Add(points, foundation);
-                        ambient!.AddReceiver(foundation, faceOpenings, ambientOrigin, ambientNormal,
-                            ignoreEdgeOnHits: true, sampleTerrainToSectionPlane: true,
-                            binaryTerrainVisibility: alignedUprightSide);
+                        if (belowWallBase)
+                            belowBaseWallFaces.Add(points, points);
+                        else if (points.Any(point => point.Y < foundationDatum - 1e-6))
+                        {
+                            // Sample the foundation separately from the part receiving direct light above the level.
+                            var foundation = ClipHalfPlane(points, point => point.Y <= foundationDatum,
+                                point => foundationDatum - point.Y);
+                            belowBaseWallFaces.Add(points, foundation);
+                            ambient!.AddReceiver(foundation, faceOpenings, ambientOrigin, ambientNormal,
+                                ignoreEdgeOnHits: true, sampleTerrainToSectionPlane: true,
+                                binaryTerrainVisibility: alignedUprightSide);
+                        }
                     }
                     bool interiorWallProjection = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
                         && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
@@ -3300,7 +3305,8 @@ public static partial class ElevationPrinter
             edges.RemoveAll(edge => edge.WallOpening
                 && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
         }
-        var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth)
+        var foundationClips = belowBaseWallFaces is { Count: > 0 } ? FindFoundationClips(belowBaseWallFaces) : null;
+        var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth, receiverClips: foundationClips)
             ?? overviewTerrainAmbient?.Calculate(cutDepth: viewPlaneDepth, windowGlass: overviewGlassPanes);
         var screenCasters = screenPaneOwners ?? overviewWallCasters;
         var screenTones = screenCasters is { Count: > 0 } && screenWallReceivers is { Count: > 0 }
@@ -3313,10 +3319,15 @@ public static partial class ElevationPrinter
         {
             var merged = screenTones?.ToDictionary() ?? [];
             foreach (var (wall, foundation) in belowBaseWallFaces)
+            {
+                if (ReferenceEquals(wall, foundation)) continue;
+                var visible = foundationClips?.GetValueOrDefault(foundation);
+                if (visible is { Count: 0 }) continue;
                 merged[wall] = ambientTones?.GetValueOrDefault(foundation)
                     ?? new AmbientPatch(new PdfRasterImage(1, 1, [255, 255, 255]),
                         foundation.Min(p => p.X), foundation.Min(p => p.Y),
-                        foundation.Max(p => p.X), foundation.Max(p => p.Y));
+                        foundation.Max(p => p.X), foundation.Max(p => p.Y), VisibleRegions: visible);
+            }
             screenTones = merged;
         }
         if (obliqueWallReceivers is { Count: > 0 } && overviewWallCasters is { Count: > 0 }
@@ -3474,6 +3485,49 @@ public static partial class ElevationPrinter
             BillboardTones: billboardFills?.Project(ambientTones),
             SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets),
             SiteSolidShadows: siteSolidShadows);
+
+        Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>> FindFoundationClips(
+            Dictionary<List<(double X, double Y)>, List<(double X, double Y)>> foundations)
+        {
+            var bounds = Bounds(foundations.Values.SelectMany(points => points));
+            bool Overlaps(List<(double X, double Y)> ring)
+            {
+                var area = Bounds(ring);
+                return area.X0 < bounds.X1 && area.X1 > bounds.X0 && area.Y0 < bounds.Y1 && area.Y1 > bounds.Y0;
+            }
+
+            var covers = new List<ElevationShadows.VisibleFacet>();
+            for (int i = 0; i < faces.Count; i++)
+            {
+                var (ring, depth, _) = faces[i];
+                var cover = faceOccluders[i];
+                if (cover.Transparent || cover.RevealsBacking
+                    || faceFills.TryGetValue(ring, out var fill) && fill == null
+                    || detailGlass?.TryGetValue(ring, out var glass) == true && glass.Opacity < 1
+                    || !Overlaps(ring)) continue;
+                var plane = cover.DepthPlane;
+                ElevationShadows.AddProjectedFacets(covers, ring, plane?.Dx ?? 0, plane?.Dy ?? 0,
+                    plane?.OriginDepth ?? depth, paintOpenings.GetValueOrDefault(ring));
+            }
+            foreach (var cap in cutFaces ?? [])
+                if (Overlaps(cap))
+                    ElevationShadows.AddProjectedFacets(covers, cap, 0, 0, viewPlaneDepth, null);
+
+            var sorted = covers.OrderBy(facet => facet.Bounds.X0).ToArray();
+            var clips = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
+            for (int i = 0; i < faces.Count; i++)
+            {
+                if (!foundations.TryGetValue(faces[i].Points, out var foundation)) continue;
+                var plane = faceOccluders[i].DepthPlane;
+                if (plane == null) continue;
+                var receiver = new List<ElevationShadows.VisibleFacet>();
+                ElevationShadows.AddProjectedFacets(receiver, foundation, plane.Dx, plane.Dy, plane.OriginDepth, null);
+                var visible = receiver.SelectMany(facet => ElevationShadows.VisibleParts(facet, sorted)).ToList();
+                if (!visible.SequenceEqual(receiver.Select(facet => facet.Points)))
+                    clips.Add(foundation, visible);
+            }
+            return clips;
+        }
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -6360,6 +6414,7 @@ public static partial class ElevationPrinter
             if (!paintPane && modelHatch == null && content.AmbientTones?.GetValueOrDefault(points) is { } shade)
             {
                 page.BeginPolygonClip(rings ?? [polygon]);
+                if (shade.VisibleRegions is { } visible) page.BeginPolygonClip(visible.Select(ToPage));
                 double x = ToX(shade.X0), y = ToY(shade.Y0);
                 double width = ToX(shade.X1) - x, height = ToY(shade.Y1) - y;
                 page.DrawImage(shade.Image, x, y, width, height);
@@ -6373,6 +6428,7 @@ public static partial class ElevationPrinter
                         page.EndClip();
                     }
                 }
+                if (shade.VisibleRegions != null) page.EndClip();
                 page.EndClip();
             }
             if (paintPane)
@@ -6380,8 +6436,10 @@ public static partial class ElevationPrinter
             if ((modelHatch == null || opaquePane) && content.ScreenTones?.GetValueOrDefault(points) is { } screenTone)
             {
                 page.BeginPolygonClip(rings ?? [polygon]);
+                if (screenTone.VisibleRegions is { } visible) page.BeginPolygonClip(visible.Select(ToPage));
                 double x = ToX(screenTone.X0), y = ToY(screenTone.Y0);
                 page.DrawImage(screenTone.Image, x, y, ToX(screenTone.X1) - x, ToY(screenTone.Y1) - y);
+                if (screenTone.VisibleRegions != null) page.EndClip();
                 page.EndClip();
             }
             DrawShadow(points, polygon, shadowBase);

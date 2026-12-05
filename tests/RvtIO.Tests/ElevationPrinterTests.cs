@@ -12132,11 +12132,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(2, true, false)]
-    [InlineData(0.5, false, true)]
-    [InlineData(-0.5, false, false)]
+    [InlineData(2, true, false, false)]
+    [InlineData(2, true, false, true)]
+    [InlineData(0.5, false, true, false)]
+    [InlineData(0.5, false, true, true)]
+    [InlineData(-0.5, false, false, false)]
     public void Collect_SamplesPlacedTerrainForCalloutWallFacesBelowTheirBaseLevel(
-        double baseElevation, bool wholeFaceShaded, bool partlyShaded)
+        double baseElevation, bool wholeFaceShaded, bool partlyShaded, bool partlyCovered)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
@@ -12158,15 +12160,21 @@ public class ElevationPrinterTests
         var terrain = QuadWall(905, [[6, -40, 2], [9, -40, 2], [9, 40, 2], [6, 40, 2]],
             [0, 0, 1], (int)BuiltInCategory.OST_Topography);
         Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
-        var document = Document(view, wall, type, material, level, terrain);
+        const double coverLeft = -1.75;
+        double coverTop = Math.Min(1, baseElevation);
+        var cover = QuadWall(906, [[6, coverLeft, -1], [6, 2, -1], [6, 2, coverTop], [6, coverLeft, coverTop]], [1, 0, 0]);
+        Assert.Single(cover.Geometry!.Faces).PlaneSurface = true;
+        var document = partlyCovered ? Document(view, wall, type, material, level, terrain, cover)
+            : Document(view, wall, type, material, level, terrain);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
             cropWindow: SheetComposer.CropContentRect(view.ViewCrop), viewportScale: 20)!;
 
-        var ring = Assert.Single(content.Faces).Points;
-        Assert.Equal(wholeFaceShaded, content.AmbientTones?.ContainsKey(ring) == true);
+        var ring = Assert.Single(content.Faces, projected => Math.Abs(projected.Depth) < 1e-6).Points;
+        var wallShade = content.AmbientTones?.GetValueOrDefault(ring);
+        Assert.Equal(wholeFaceShaded, wallShade != null);
         var foundationShade = content.ScreenTones?.GetValueOrDefault(ring);
         if (partlyShaded)
         {
@@ -12176,6 +12184,14 @@ public class ElevationPrinterTests
         }
         else
             Assert.Null(foundationShade);
+        var belowBaseShade = foundationShade ?? wallShade;
+        if (partlyCovered)
+        {
+            Assert.NotNull(belowBaseShade?.VisibleRegions);
+            Assert.Equal(coverLeft * FeetToMillimetres, belowBaseShade.X1, 6);
+        }
+        else
+            Assert.Null(belowBaseShade?.VisibleRegions);
     }
 
     [Fact]

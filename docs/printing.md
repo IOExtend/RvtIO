@@ -823,6 +823,12 @@ the outline. On a wall face aligned with the view plane, each ray blocked by ter
 the loss of light through the section opening. For the sample's Typ. Wall Section, hiding the terrain
 in Revit lightens the broad lower concrete surface by about 20 gray levels. At 144 dpi the revised
 lower-wall crop's mean absolute gray error falls from 9.02 to 7.66.
+Where the lower portion is partly covered, its ambient samples and the shade image follow the
+visible projection after the nearer opaque faces and cut profiles are subtracted. Openings in
+the nearer faces leave the backing exposed. This keeps the narrow exposed strip next to the
+adjoining wall independent of shading computed on the covered concrete. The lower-wall crop's
+error falls further to 7.06 at 144 dpi. On the narrow strip the gray error at 288 dpi falls
+from 19.76 to 11.75.
 Regular fine sections retain the projected vertical terrain faces beside building pads, including small
 triangles within the view crop. Distance-weighted ambient shading includes the terrain toward the section
 plane. The ambient texture carries sampled tones to the edge of each triangle.

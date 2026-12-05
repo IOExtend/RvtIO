@@ -710,9 +710,15 @@ public static partial class ElevationPrinter
                 depth = Dot(normal, corner) / nd;
             }
 
+            AddProjectedFacets(occluders, points, dx, dy, depth, holes);
+        }
+
+        internal static void AddProjectedFacets(List<VisibleFacet> facets, List<(double X, double Y)> points,
+            double dx, double dy, double depth, List<List<(double X, double Y)>>? holes)
+        {
             if (points.Count == 3 && holes is not { Count: > 0 })
             {
-                occluders.Add(new(points, dx, dy, depth, Bounds(points)));
+                facets.Add(new(points, dx, dy, depth, Bounds(points)));
                 return;
             }
 
@@ -728,7 +734,7 @@ public static partial class ElevationPrinter
             foreach (var (a, b, c) in GeTess.TriangulateProfile(vertices, loops, outer))
             {
                 var triangle = new List<(double X, double Y)> { vertices[a], vertices[b], vertices[c] };
-                occluders.Add(new(triangle, dx, dy, depth, Bounds(triangle)));
+                facets.Add(new(triangle, dx, dy, depth, Bounds(triangle)));
             }
         }
 
@@ -1047,7 +1053,7 @@ public static partial class ElevationPrinter
             return visible;
         }
 
-        private static List<List<(double X, double Y)>> VisibleParts(VisibleFacet facet, IEnumerable<VisibleFacet> facets)
+        internal static List<List<(double X, double Y)>> VisibleParts(VisibleFacet facet, IEnumerable<VisibleFacet> facets)
         {
             List<List<(double X, double Y)>> visible = [facet.Points];
             // Intersect each covering facet with the half-plane where it is closer to the view.

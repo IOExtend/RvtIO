@@ -7,7 +7,8 @@ namespace RvtIO.Print;
 public static partial class ElevationPrinter
 {
     internal sealed record AmbientPatch(PdfRasterImage Image, double X0, double Y0, double X1, double Y1,
-        PdfRasterImage? ThroughGlass = null, IReadOnlyList<AmbientGlass>? Glass = null);
+        PdfRasterImage? ThroughGlass = null, IReadOnlyList<AmbientGlass>? Glass = null,
+        IReadOnlyList<List<Point>>? VisibleRegions = null);
 
     internal sealed record AmbientGlass(List<Point> Polygon, List<List<Point>>? Holes, double FarDepth);
 
@@ -74,7 +75,8 @@ public static partial class ElevationPrinter
 
         internal IReadOnlyDictionary<List<Point>, AmbientPatch>? Calculate(
             IReadOnlyList<List<Point>>? cutCaps = null, double cutDepth = 0,
-            IReadOnlySet<List<Point>>? windowGlass = null)
+            IReadOnlySet<List<Point>>? windowGlass = null,
+            IReadOnlyDictionary<List<Point>, List<List<Point>>>? receiverClips = null)
         {
             if (_receivers.Count == 0 || _occluders.Count == 0) return null;
             var occluders = _occluders.ToArray();
@@ -99,10 +101,13 @@ public static partial class ElevationPrinter
                     ? (tree, (float)cutDepth, null) : null;
                 sampled.Clear();
                 extendTone.Clear();
-                double left = Math.Max(crop.X0, polygon.Min(p => p.X));
-                double right = Math.Min(crop.X1, polygon.Max(p => p.X));
-                double bottom = Math.Max(crop.Y0, polygon.Min(p => p.Y));
-                double top = Math.Min(crop.Y1, polygon.Max(p => p.Y));
+                var visible = receiverClips?.GetValueOrDefault(polygon);
+                if (visible is { Count: 0 }) continue;
+                var footprint = visible?.SelectMany(region => region) ?? polygon;
+                double left = Math.Max(crop.X0, footprint.Min(p => p.X));
+                double right = Math.Min(crop.X1, footprint.Max(p => p.X));
+                double bottom = Math.Max(crop.Y0, footprint.Min(p => p.Y));
+                double top = Math.Min(crop.Y1, footprint.Max(p => p.Y));
                 if (left >= right || bottom >= top) continue;
 
                 var tangent = Vector3.Normalize(Vector3.Cross(normal,
@@ -122,7 +127,7 @@ public static partial class ElevationPrinter
                 {
                     double x = left + (right - left) * (i + 0.5) / gridSize;
                     double y = bottom + (top - bottom) * (j + 0.5) / gridSize;
-                    bool onFace = PointInPolygon(x, y, polygon)
+                    bool onFace = (visible?.Any(region => PointInPolygon(x, y, region)) ?? PointInPolygon(x, y, polygon))
                         && holes?.Any(hole => PointInPolygon(x, y, hole)) != true;
                     hasSurfaceSample |= onFace;
                     samples[(gridSize - 1 - j) * gridSize + i] = (x, y, onFace);
@@ -167,12 +172,15 @@ public static partial class ElevationPrinter
                     {
                         if (hasSurfaceSample)
                         {
-                            extendTone[i] = extendToneAtBoundary;
+                            extendTone[i] = extendToneAtBoundary || visible != null;
                             continue;
                         }
                         // A thin frame may fall between every grid point.
-                        var boundary = holes?.Find(hole => PointInPolygon(x, y, hole)) ?? polygon;
-                        (x, y, _) = ClosestPolygonPoint(x, y, boundary);
+                        var hole = holes?.Find(hole => PointInPolygon(x, y, hole));
+                        var closest = hole != null || visible == null
+                            ? ClosestPolygonPoint(x, y, hole ?? polygon)
+                            : visible.Select(region => ClosestPolygonPoint(x, y, region)).MinBy(point => point.DistanceSquared);
+                        (x, y, _) = closest;
                     }
                     float z = Depth(x, y);
                     if (excludeSamplesBehindCut && z > cutDepth + RayBias
@@ -276,7 +284,7 @@ public static partial class ElevationPrinter
                             Array.Copy(throughGlass, nearest * 3, throughGlass, i * 3, 3);
                     }
                     result.Add(polygon, new(Raster(rgb), left, bottom, right, top,
-                        throughGlass != null ? Raster(throughGlass) : null, glass));
+                        throughGlass != null ? Raster(throughGlass) : null, glass, visible));
                 }
 
                 static PdfRasterImage Raster(byte[] samples) => new(gridSize, gridSize, samples) { Interpolate = true };
