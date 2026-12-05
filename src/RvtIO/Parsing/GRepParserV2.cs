@@ -5248,10 +5248,9 @@ internal static partial class GRepParserV2
         decimal Orientation(double[] first, double[] second, double[] point)
         {
             budget.Spend();
-            return ((decimal)second[0] - (decimal)first[0])
-                    * ((decimal)point[1] - (decimal)first[1])
-                - ((decimal)second[1] - (decimal)first[1])
-                    * ((decimal)point[0] - (decimal)first[0]);
+            decimal firstU = (decimal)first[0], firstV = (decimal)first[1];
+            return ((decimal)second[0] - firstU) * ((decimal)point[1] - firstV)
+                - ((decimal)second[1] - firstV) * ((decimal)point[0] - firstU);
         }
         static decimal SignedArea(IReadOnlyList<double[]> ring)
         {
@@ -5278,7 +5277,8 @@ internal static partial class GRepParserV2
         }
         List<double[]> SimplifyCollinear(IReadOnlyList<double[]> source)
         {
-            var clean = source.Select(point => (double[])point.Clone()).ToList();
+            // The input coordinates are owned by Clean and stay read-only until the output is copied.
+            var clean = new List<double[]>(source);
             // Removing a vertex changes the neighbours of only the two beside it, so the scan for the next removable vertex
             // resumes at the one before (at the start after the last, the start's predecessor): the first removable vertex,
             // as a rescan from the start finds it, without the quadratic rescans.
@@ -5323,16 +5323,18 @@ internal static partial class GRepParserV2
             return (ab1 < 0) != (ab2 < 0) && (ba1 < 0) != (ba2 < 0);
         }
 
-        var ringData = sourceRings.Select(Clean)
-            .Select(original => (Original: original,
-                Simplified: SimplifyCollinear(original)))
-            .Where(ring => ring.Simplified.Count >= 3
-                && SignedArea(ring.Simplified) != 0)
-            .OrderByDescending(ring => decimal.Abs(SignedArea(ring.Simplified))).ToList();
+        var ringData = sourceRings.Select(Clean).Select(original =>
+            {
+                var simplified = SimplifyCollinear(original);
+                return (Original: original, Simplified: simplified,
+                    Area: simplified.Count >= 3 ? SignedArea(simplified) : 0);
+            })
+            .Where(ring => ring.Area != 0)
+            .OrderByDescending(ring => decimal.Abs(ring.Area)).ToList();
         if (ringData.Count == 0) return null;
         var outerData = ringData[0];
         var outer = outerData.Simplified;
-        if (SignedArea(outer) < 0)
+        if (outerData.Area < 0)
         {
             outer.Reverse();
             outerData.Original.Reverse();
@@ -5341,7 +5343,7 @@ internal static partial class GRepParserV2
         var holeData = ringData.Skip(1)
             .Where(hole => outerBands.RingsStrictlyContaining(hole.Simplified[0]).Count > 0).ToList();
         foreach (var hole in holeData)
-            if (SignedArea(hole.Simplified) > 0)
+            if (hole.Area > 0)
             {
                 hole.Simplified.Reverse();
                 hole.Original.Reverse();
@@ -5354,7 +5356,7 @@ internal static partial class GRepParserV2
         bool InsideRegion(double[] point) =>
             regionBands.RingsStrictlyContaining(point) is [0];
         var bridges = new List<(double[] First, double[] Second)>();
-        var polygon = outer.Select(point => (double[])point.Clone()).ToList();
+        var polygon = new List<double[]>(outer);
         foreach (var hole in holes.OrderByDescending(ring => ring.Max(point => point[0]))
             .ThenBy(ring => ring.Min(point => point[1])))
         {
@@ -5402,11 +5404,11 @@ internal static partial class GRepParserV2
             }
             if (outerIndex < 0) return null;
             var outerPoint = polygon[outerIndex];
-            var insertion = new List<double[]> { (double[])holePoint.Clone() };
+            var insertion = new List<double[]> { holePoint };
             for (int offset = 1; offset < hole.Count; offset++)
-                insertion.Add((double[])hole[(holeIndex + offset) % hole.Count].Clone());
-            insertion.Add((double[])holePoint.Clone());
-            insertion.Add((double[])outerPoint.Clone());
+                insertion.Add(hole[(holeIndex + offset) % hole.Count]);
+            insertion.Add(holePoint);
+            insertion.Add(outerPoint);
             polygon.InsertRange(outerIndex + 1, insertion);
             bridges.Add((holePoint, outerPoint));
         }
@@ -5486,8 +5488,7 @@ internal static partial class GRepParserV2
             while ((ear = NextCandidate()) >= 0 && !IsEar(ear)) { }
             if (ear < 0) return null;
             int previousIndex = previousOf[ear], nextIndex = nextOf[ear];
-            triangles.Add([(double[])polygon[previousIndex].Clone(), (double[])polygon[ear].Clone(),
-                (double[])polygon[nextIndex].Clone()]);
+            triangles.Add([polygon[previousIndex], polygon[ear], polygon[nextIndex]]);
             remaining.Remove(ear);
             gone[ear] = true;
             nextOf[previousIndex] = nextIndex;
@@ -5502,8 +5503,7 @@ internal static partial class GRepParserV2
         }
         if (count != 3 || Orientation(polygon[start], polygon[nextOf[start]], polygon[nextOf[nextOf[start]]]) <= 0)
             return null;
-        triangles.Add([(double[])polygon[start].Clone(), (double[])polygon[nextOf[start]].Clone(),
-            (double[])polygon[nextOf[nextOf[start]]].Clone()]);
+        triangles.Add([polygon[start], polygon[nextOf[start]], polygon[nextOf[nextOf[start]]]]);
 
         // Ear clipping operates on the topologically equivalent ring with intermediate collinear UV
         // samples removed. A grid of the original samples finds those on each edge.
@@ -5526,12 +5526,11 @@ internal static partial class GRepParserV2
                 var chain = onEdge.Select(sample => ring.Original[sample])
                     .OrderBy(point => (point[0] - first[0]) * (point[0] - first[0])
                         + (point[1] - first[1]) * (point[1] - first[1]))
-                    .Select(point => (double[])point.Clone()).ToList();
+                    .ToList();
                 if (chain.Count < 2) continue;
                 boundaryChains[(first[0], first[1], second[0], second[1])] = chain;
                 boundaryChains[(second[0], second[1], first[0], first[1])] =
-                    chain.AsEnumerable().Reverse()
-                        .Select(point => (double[])point.Clone()).ToList();
+                    chain.AsEnumerable().Reverse().ToList();
             }
         }
         var restored = new List<List<double[]>>(triangles.Count);

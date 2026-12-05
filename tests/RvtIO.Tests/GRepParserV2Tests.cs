@@ -649,6 +649,8 @@ public class GRepParserV2Tests
 
         Assert.NotNull(triangles);
         Assert.Equal(22, triangles.Count);
+        var coordinates = new HashSet<double[]>(outer.Concat(hole), ReferenceEqualityComparer.Instance);
+        Assert.All(triangles.SelectMany(polygon => polygon), point => Assert.True(coordinates.Add(point)));
         foreach (var point in outer.Concat(hole))
             Assert.Contains(triangles.SelectMany(polygon => polygon), candidate =>
                 candidate[0] == point[0] && candidate[1] == point[1]);
