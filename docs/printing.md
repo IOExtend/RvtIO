@@ -755,6 +755,8 @@ legacy topography linked to a building pad. The terrain cut pen inks their visib
 Nearer model cuts cover coincident spans of the terrain side.
 In opaque hidden-line construction sections, closed wall, floor, foundation, pad and layered roof cut
 profiles use a white base. The base covers projected surfaces and clips the spans of model edges behind the cut.
+In Fine sections the verified closed cuts of ceilings and curtain mullions also mask projected geometry.
+The ceiling profile is traced around decoded openings, so those openings leave farther geometry visible.
 In opaque fine and overview sections, an oblique wall face also covers coplanar floor-side edges that run
 into the section within its visible interior. The wall face boundary and floor cut chords remain visible.
 Material patterns and cut edges print above it. Faces with decoded openings preserve the projection through

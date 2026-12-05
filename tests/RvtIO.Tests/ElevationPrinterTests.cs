@@ -5060,6 +5060,34 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_Ceilings, true)]
+    [InlineData(BuiltInCategory.OST_Ceilings, false)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true)]
+    public void Collect_ClipsAProjectedWallBehindACeilingOrMullionCut(BuiltInCategory category, bool closed)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -1, 2, 4, true);
+        var geometry = ZoneBox(1, 2, -1, 1);
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        var foreground = new Element { Id = 901, CategoryId = (int)category, Geometry = geometry };
+        var wall = QuadWall(902, [[9.75, 0, 0], [9.75, 0.25, 0], [9.75, 0.25, 3], [9.75, 0, 3]], [1, 0, 0]);
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, foreground, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var spans = content.Edges.Where(edge => edge.CategoryId == wall.CategoryId && edge.X1 == 0 && edge.X2 == 0)
+            .Select(edge => (From: Math.Round(Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres, 6),
+                To: Math.Round(Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres, 6)))
+            .OrderBy(span => span.From);
+        Assert.Equal(closed ? new[] { (0d, 1d), (2d, 3d) } : new[] { (0d, 3d) }, spans);
+        Assert.Equal(closed ? 1 : 0, content.DetailCutFaces?.Count ?? 0);
+    }
+
+    [Theory]
     [InlineData(true, true, 0, true)]
     [InlineData(false, true, 0, false)]
     [InlineData(true, true, -0.25, false)]

@@ -293,6 +293,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Mask projected surfaces and edges behind closed ceiling and curtain mullion cuts in Fine sections.
 - Clip overlapping opaque wall fills at their actual depth in overview sections.
 - Include terrain in the ambient tone of projected exterior wall faces below their saved base level in detail sections.
 - Use the saved Arial body style for grouped planting schedule rows.

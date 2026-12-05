@@ -1213,6 +1213,15 @@ public static partial class ElevationPrinter
                 ? ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V,
                     allowUncutCurvedPatches: categoryId == (int)BuiltInCategory.OST_Floors)
                 : null;
+            if (cutFaces != null && (opaqueFineSection || paintDetailCuts) && viewDetail == 3
+                && categoryId is (int)BuiltInCategory.OST_Ceilings or (int)BuiltInCategory.OST_CurtainWallMullions
+                && geometry.BrepSolids is [{ IsClosed: true } cutSolid]
+                && cutSolid.FaceIndices.Count == geometry.Faces.Count)
+            {
+                var profile = horizontalHostWithOpenings ? hostOpeningRings
+                    : ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V);
+                if (profile != null) cutFaces.AddRange(profile);
+            }
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
             bool hasClosedWallCut = false;
