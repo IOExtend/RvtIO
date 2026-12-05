@@ -7905,19 +7905,22 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false, false, true)]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    public void AmbientOcclusion_ExcludesFloorHitsOnlyForReceiversUsingProjectedFloorShadows(
-        bool projectedFloor, bool excludeFloor, bool shaded)
+    [InlineData(false, false, false, true)]
+    [InlineData(false, false, true, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, true, true, false)]
+    public void AmbientOcclusion_ExcludesProjectedFloorAndEdgeOnWallHitsForProjectedFinishShadows(
+        bool projectedFloor, bool edgeOnWall, bool projectedFinishShadows, bool shaded)
     {
         var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));
         List<(double X, double Y)> receiver = [(0, 0), (10, 0), (10, 10), (0, 10)];
         ambient.AddReceiver(receiver, null, System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ,
-            excludeProjectedFloor: excludeFloor);
+            projectedFinishShadows: projectedFinishShadows);
         ambient.AddOccluder([new(20, -5000, -5000), new(20, 5000, -5000),
-            new(20, 5000, 0), new(20, -5000, 0)], System.Numerics.Vector3.UnitX, projectedFloor: projectedFloor);
+            new(20, 5000, 0), new(20, -5000, 0)], System.Numerics.Vector3.UnitX,
+            projectedFloor: projectedFloor, edgeOnWall: edgeOnWall);
 
         var tones = ambient.Calculate();
 
@@ -7975,11 +7978,15 @@ public class ElevationPrinterTests
             .Calculate(faces, [1, 2, 2], openings, [2], receivers, null)![wall];
         var halfScale = new ElevationPrinter.ScreenSpaceShadows(crop, 40, 0.5)
             .Calculate(faces, [1, 2, 2], openings, [2], receivers, null)![wall];
+        var finish = new ElevationPrinter.ScreenSpaceShadows(crop, 20, 0.5)
+            .Calculate(faces, [1, 2, 2], openings, [2], receivers, null,
+                baseFills: new Dictionary<List<(double X, double Y)>, double?> { [wall] = 253 / 255d })![wall];
 
         Assert.True(fullScale.Image.TransparentWhite);
         byte near = ShadeAt(fullScale, 1325, 800);
         Assert.True(near < 255);
         Assert.True(ShadeAt(halfScale, 1325, 800) > near);
+        Assert.True(ShadeAt(finish, 1325, 800) < near);
         Assert.Equal(255, ShadeAt(fullScale, 1550, 820));
 
         faces.Add((pane, 0, true));
@@ -9775,6 +9782,47 @@ public class ElevationPrinterTests
         ElevationPrinter.DrawContent(page, content, 100, 10, 10);
         string pattern = page.Content.Split("q /Pattern cs /P0 scn\n")[1].Split("f Q\n")[0];
         Assert.Equal(2, CountOccurrences(pattern, "h "));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_UsesTheNeutralSurfaceToneOnPatternedFinishesInALitCallout(bool callout)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -2, 6, 6, true);
+        if (callout) view.SectionViewerId = 905;
+        var wall = QuadWall(601, [[-2, 0, 0], [-2, 4, 0], [-2, 4, 3], [-2, 0, 3]], [1, 0, 0]);
+        var face = Assert.Single(wall.Geometry!.Faces);
+        face.PlaneSurface = true;
+        face.RenderStyleId = 701;
+        wall.TypeId = 702;
+        var wallType = new Element
+        {
+            Id = 702, SerializedBasicWallTypeFunction = 1,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.05), 5, 0, 701, -1, 0, 0),
+                new(BitConverter.DoubleToInt64Bits(0.3), 1, 0, 703, -1, 0, 0),
+            ],
+        };
+        var document = Document(view, wall, wallType);
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)> { [905] = (904, 50, null) };
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.8 };
+        document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.8 };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [701] = (-1, 800, 0) };
+        var grid = new TfBlockDeserializer.PatternGrid(Math.PI / 2, 0, 0, 0, 0.01, [], Target: 0, Orientation: 0);
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+        {
+            [800] = ("Cladding", [grid]),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var finish = Assert.Single(content.Hatch!.Faces).Key;
+        Assert.Equal(callout ? 253 / 255d : (double?)null, content.FaceFills?.GetValueOrDefault(finish));
     }
 
     [Theory]

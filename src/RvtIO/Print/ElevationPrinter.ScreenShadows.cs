@@ -23,7 +23,8 @@ public static partial class ElevationPrinter
             IReadOnlyDictionary<List<Point>, List<List<Point>>> openings,
             HashSet<int> casterOwners,
             Dictionary<List<Point>, double> receivers,
-            IReadOnlyDictionary<List<Point>, AmbientPatch>? localTones, double defaultGray = 1)
+            IReadOnlyDictionary<List<Point>, AmbientPatch>? localTones, double defaultGray = 1,
+            IReadOnlyDictionary<List<Point>, double?>? baseFills = null)
         {
             if (casterOwners.Count == 0 || receivers.Count == 0 || scale <= 0 || ambientFraction <= 0)
                 return null;
@@ -94,6 +95,7 @@ public static partial class ElevationPrinter
                 Array.Fill(pixels, (byte)255);
                 bool changed = false;
                 var local = localTones?.GetValueOrDefault(wall);
+                double baseGray = baseFills?.GetValueOrDefault(wall) ?? defaultGray;
                 float wallDepth = (float)depth;
                 for (int j = bottom; j < top; j++)
                 for (int i = left; i < right; i++)
@@ -113,7 +115,7 @@ public static partial class ElevationPrinter
                             - Occupancy((wallDepth - withoutCasters[tap]) / depthRadius, heightAtSample);
                     }
                     if (added <= 0) continue;
-                    double original = local == null ? defaultGray : LocalGray(local, X(i), Y(j));
+                    double original = local == null ? baseGray : LocalGray(local, X(i), Y(j));
                     double originalLinear = ToLinear(original);
                     double available = Math.Max(0, ambientFraction - (1 - originalLinear));
                     double screenLoss = 1 - ToLinear(1 - Math.Min(DisplayGain / 255 * added / totalHeight, 1));

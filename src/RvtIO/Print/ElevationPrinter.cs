@@ -1426,7 +1426,8 @@ public static partial class ElevationPrinter
                     ambient!.AddOccluder(corners.Select(point => AmbientVector(point, 1)).ToList(), ambientNormal,
                         face.InnerVertices?.Select(ring => ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(),
                         frontFaceOnly: outwardStairFaces?.Contains(face) == true, roofId: isRoof ? element.Id : 0,
-                        projectedFloor: screenFloor);
+                        projectedFloor: screenFloor,
+                        edgeOnWall: categoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(ambientNormal.Z) < 1e-6f);
                 }
                 var points = new List<(double X, double Y)>(corners.Count);
                 double depth = 0, minDepth = double.PositiveInfinity;
@@ -1767,8 +1768,14 @@ public static partial class ElevationPrinter
                         && wallFaceLayers[0] is { RawFunction: 4 or 5, RawMaterialId: > 0 and int exteriorSurface }
                         && face.RenderStyleId == exteriorSurface && Math.Abs(facing - 1) < 1e-9
                         && surfacePatterns.ContainsKey(points);
-                    bool useProjectedFloorShadows = patternedWallReceivers != null && patternedExteriorFinish;
-                    if (useProjectedFloorShadows) patternedWallReceivers!.Add(points, depth);
+                    bool projectedFinishShadows = patternedWallReceivers != null && patternedExteriorFinish;
+                    if (projectedFinishShadows)
+                    {
+                        patternedWallReceivers!.Add(points, depth);
+                        // Isolated patterned finishes print with the neutral Hidden Line base.
+                        const double neutralFinishGray = 253 / 255d;
+                        if (faceFills.TryAdd(points, neutralFinishGray)) sideGray = neutralFinishGray;
+                    }
                     bool joinedWallEndFinish = structuralWallMaterial is int coreMaterial && alignedUprightSide
                         && face.RenderStyleId is > 0 and int endFinish && endFinish != coreMaterial
                         && HasJoinedWallEndFinish(document, element, face.Normal, endFinish);
@@ -1793,9 +1800,9 @@ public static partial class ElevationPrinter
                         exteriorWall: exteriorWallTones.TryGetValue(points, out var exteriorTone)
                             ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
-                        sampleTerrainToSectionPlane: belowWallBase || useProjectedFloorShadows || joinedWallEndFinish
+                        sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
                             || interiorWallProjection,
-                        excludeProjectedFloor: useProjectedFloorShadows, binaryTerrainVisibility: interiorWallProjection);
+                        projectedFinishShadows: projectedFinishShadows, binaryTerrainVisibility: interiorWallProjection);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)
@@ -3146,7 +3153,7 @@ public static partial class ElevationPrinter
             if (screenPaneOwners != null) casters.UnionWith(screenPaneOwners);
             var floorTones = new ScreenSpaceShadows(floorScreenCrop, viewportScale ?? viewScale, ambientFraction)
                 .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
-                    casters, patternedWallReceivers, ambientTones);
+                    casters, patternedWallReceivers, ambientTones, baseFills: faceFills);
             var merged = screenTones?.ToDictionary() ?? [];
             foreach (var wall in patternedWallReceivers.Keys)
             {

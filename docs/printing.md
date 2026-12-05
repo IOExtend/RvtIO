@@ -2786,6 +2786,11 @@ residual is not missing geometry in most places:
   The ambient rays keep the local model and terrain contributions. On A105 this brings the background
   closer in all six sampled board regions and reduces the full detail's grayscale MAE at 300 dpi from
   10.55 to 10.38.
+- Use the neutral gray 253 base recorded in the isolated Revit walls for these finishes. The projected
+  floor shadow uses the same base colour as the underlying fill. In the lower-left strip of Main Stair
+  Detail, hiding the return wall preserved the native background, while local RvtIO rays attributed
+  the extra darkness to its edge-on face. Excluding that face from the projected finish's ambient
+  calculation and using the neutral base improve the sampled wall regions.
 
 
 | Sheet | Printed | Still different |
