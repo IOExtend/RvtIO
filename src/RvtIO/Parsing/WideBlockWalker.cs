@@ -58,6 +58,14 @@ internal sealed partial class WideBlockWalker
         public int StopQueueIndex = -1;
         /// <summary>For a walk that stopped with an error: the name of the class of the object that was being read (the root class at the root).</summary>
         public string? StopClass;
+        private int[] captureStarts = [];
+
+        internal Span<int> CaptureStartBuffer()
+        {
+            int count = Queue.Count + 2; // Root fields and the final end offset.
+            if (captureStarts.Length < count) captureStarts = new int[Math.Max(count, captureStarts.Length * 2)];
+            return captureStarts.AsSpan(0, count);
+        }
 
         internal void Reset()
         {

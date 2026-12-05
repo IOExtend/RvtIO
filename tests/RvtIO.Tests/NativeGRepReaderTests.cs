@@ -156,14 +156,19 @@ public class NativeGRepReaderTests
         Assert.Equal((0, 1, 2), Assert.Single(mesh.Topology.Triangles));
         Assert.Equal((byte)7, Assert.Single(mesh.Topology.EdgeVisibility!));
 
-        var built = new NativeGRepReader(schema, captureSceneGraph: true)
-            .ReadSceneGeometry(stored, 0, stored.Length, elementId: 19, id => id == materialId ? 999 : (int)id);
+        var sceneReader = new NativeGRepReader(schema, captureSceneGraph: true);
+        int MapId(long id) => id == materialId ? 999 : (int)id;
+        var built = sceneReader.ReadSceneGeometry(stored, 0, stored.Length, elementId: 19, MapId);
         Assert.NotNull(built);
         var rendered = Assert.Single(built.Faces);
         Assert.Equal(999, rendered.RenderStyleId);
         Assert.Equal(new double[] { 0, 0, 0 }, rendered.Vertices![0]);
         Assert.Equal(new double[] { 1, 0, 0 }, rendered.Vertices[1]);
         Assert.Equal(new double[] { 0, 1, 0 }, rendered.Vertices[2]);
+        Assert.Null(sceneReader.ReadSceneGeometry(stored, 0, stored.Length - 1, elementId: 19, MapId));
+        var reread = sceneReader.ReadSceneGeometry(stored, 0, stored.Length, elementId: 19, MapId);
+        Assert.NotNull(reread);
+        Assert.Equal(rendered.RenderStyleId, Assert.Single(reread.Faces).RenderStyleId);
 
         // A direct scene can discard the decoded graph and replay the original bytes from scratch.
         using var scratch = new MemoryStream();

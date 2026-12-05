@@ -47,20 +47,21 @@ internal sealed partial class NativeGRepReader(SchemaDocument schema, bool captu
     private readonly ref struct NodeFields
     {
         private readonly ReadOnlySpan<WideBlockWalker.Capture> captures;
-        private readonly int[] starts;
+        private readonly ReadOnlySpan<int> starts;
 
         internal NodeFields(WideBlockWalker.Walk walk)
         {
             captures = CollectionsMarshal.AsSpan(walk.Captures);
-            starts = new int[walk.Queue.Count + 2];
+            var offsets = walk.CaptureStartBuffer();
             int next = 0;
             // The walk visits the root (-1) and then each queued object in order.
             for (int node = -1; node < walk.Queue.Count; node++)
             {
-                starts[node + 1] = next;
+                offsets[node + 1] = next;
                 while (next < captures.Length && captures[next].QueueIndex == node) next++;
             }
-            starts[^1] = next;
+            offsets[^1] = next;
+            starts = offsets;
         }
 
         internal ReadOnlySpan<WideBlockWalker.Capture> this[int node] =>

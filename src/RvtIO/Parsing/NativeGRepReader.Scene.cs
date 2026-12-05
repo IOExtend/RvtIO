@@ -30,6 +30,7 @@ internal sealed partial class NativeGRepReader
         var fieldsByNode = new NodeFields(walk);
         var primitives = ReadPrimitives(data, walk, fieldsByNode, includePlanarFaces: false);
         var graph = new GRepParserV2.SourceGeometry(elementId, GeometryClassIds.Value.GetValueOrDefault(root.Name), primitives);
+        int meshIndex = 0;
         for (int index = 0; index < walk.Queue.Count; index++)
         {
             var link = links[index];
@@ -82,8 +83,12 @@ internal sealed partial class NativeGRepReader
                     graph.AddEdge(edge);
                     break;
                 case "GPolyMesh":
-                    if (TryValue(fields, MeshTopology, WideBlockWalker.CaptureKind.PointerClass, out var topology)
-                        && topology.Integer != 0 && !primitives.Meshes.Any(mesh => mesh.Topology.OwnerQueueIndex == index)) return null;
+                    if (!TryValue(fields, MeshTopology, WideBlockWalker.CaptureKind.PointerClass, out var topology)
+                        || topology.Integer == 0) break;
+                    // ReadPrimitives emits meshes in the order their owners' fields are visited.
+                    var meshes = primitives.Meshes;
+                    while (meshIndex < meshes.Count && meshes[meshIndex].Topology.OwnerQueueIndex < index) meshIndex++;
+                    if (meshIndex == meshes.Count || meshes[meshIndex].Topology.OwnerQueueIndex != index) return null;
                     break;
             }
             if (link.Field == "m_oConditions")
