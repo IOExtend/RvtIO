@@ -2497,6 +2497,47 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void CollectLevel_ProjectsPlacedFacesOfATrimmedRevolvedFixture()
+    {
+        const int levelId = 500, viewId = 700;
+        var geometry = new GeometryData
+        {
+            PlacedSymbolClipped = true,
+            MeshNodes = [new GeometryNode(4, 0,
+                [new RvtIO.Geometry.Meshing.BrFace
+                    { Marker = 1, SurfaceKind = RvtIO.Geometry.Meshing.SurfaceKind.Revolved, Loops = [] }], 3)],
+            Faces =
+            {
+                new GeoFace { GeometryNode = 4, MeshMarker = 1, OuterVertices = [[1, 1, 1], [2, 1, 1], [1, 2, 1]] },
+                new GeoFace { GeometryNode = 4, MeshMarker = 1, OuterVertices = [[1, 2, 1], [2, 1, 1], [2, 1.75, 1]] },
+                // This strip's long edges project within one tenth of a millimetre of each other.
+                new GeoFace
+                {
+                    GeometryNode = 4, MeshMarker = 1,
+                    OuterVertices = [[1, 0.9999, 1], [2, 0.9999, 1], [2, 1, 1], [1, 1, 1]],
+                },
+            },
+        };
+        var fixture = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_GenericModel, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [1, 0.9999, 0, 2, 2, 1], Geometry = geometry,
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(levelId, "Main", 0), Wall(600, levelId, 0, 0, 5, 0), fixture },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([3, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+        });
+
+        var outline = PlanPrinter.CollectLevel(document, levelId, viewId)!.FurnitureLines!;
+        Assert.Equal(4, outline.Count);
+        Assert.Contains((609.6, 1.75 * 304.8, 304.8, 609.6), outline);
+        Assert.DoesNotContain((304.8, 609.6, 609.6, 304.8), outline);
+        Assert.Contains((304.8, 0.9999 * 304.8, 609.6, 0.9999 * 304.8), outline);
+    }
+
+    [Fact]
     public void CollectLevel_KeepsTheFurnitureOutlineBesideAnEdgeOnFace()
     {
         const int levelId = 500, viewId = 700;

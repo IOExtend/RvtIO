@@ -192,6 +192,23 @@ public static partial class PlanPrinter
         }
     }
 
+    private static List<(double X1, double Y1, double X2, double Y2)>? RevolvedFixtureSilhouette(
+        GeometryData geometry, List<FurnitureFace> projected)
+    {
+        if (geometry is not { UnresolvedSymbol: false, PlacedSymbolBox: false, UntriangulatedFaces: 0 }
+            || geometry.MeshNodes?.Any(node => !node.Ghost
+                && node.Faces.Any(face => face.SurfaceKind == SurfaceKind.Revolved)) != true
+            || projected.Any(face => face.Holes.Count > 0)) return null;
+
+        // The placed face rings retain the sloping sides and any trim from the occurrence bounds.
+        // Use their exterior edges even when the trim opens the original solid. Thin facets
+        // can have distinct boundaries that snap to the same coordinate before coverage testing.
+        var outline = ElevationPrinter.OutlineJoinedRings(projected.Select(face => face.Outer).ToList(),
+            0, coverOppositeEdges: true, snapEndpoints: false).ToList();
+        return outline.Count > 0 ? ElevationPrinter.MergeOverlaps(outline)
+            .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList() : null;
+    }
+
     private static Dictionary<int, List<FixtureCircularStep>>? FixtureCircularSteps(GeometryData geometry)
     {
         if (geometry.MeshNodes is not { Count: > 0 } nodes) return null;

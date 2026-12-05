@@ -1205,10 +1205,13 @@ public static partial class PlanPrinter
                         includeCircularSteps: genericModel, furnitureCovers: covers,
                         projectionStyle: planFurniture ? FurnitureProjectionStyle : null) : null;
                 var outline = profiles?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
-                if (outline == null)
-                    outline = SilhouetteLines(faces, cell);
-                else if (genericModel && geometry.BrepSolids?.Count == 1)
-                    outline.AddRange(SilhouetteLines(faces, cell));
+                if (outline == null || genericModel && geometry.BrepSolids?.Count == 1)
+                {
+                    var silhouette = (containedFixture && genericModel ? RevolvedFixtureSilhouette(geometry, faces) : null)
+                        ?? SilhouetteLines(faces, cell);
+                    if (outline == null) outline = silhouette;
+                    else outline.AddRange(silhouette);
+                }
                 if (outline.Count == 0) continue;
                 double sMinX = outline.Min(s => Math.Min(s.X1, s.X2));
                 double sMaxX = outline.Max(s => Math.Max(s.X1, s.X2));

@@ -77,6 +77,8 @@ projection and occlusion. Furniture profiles honor saved top-plan face visibilit
 outlines where higher visible faces cover them.
 Visible outline spans use the projection pen of their source geometry style when the saved pen table
 resolves its width.
+The fallback outline of a revolved generic model below the cut uses the exterior of its placed face polygons.
+An occurrence trimmed by its saved bounds retains that trim in the plan outline.
 Opaque plans clip supported closed generic-model instances between the saved bottom and cut planes.
 The visible projection has a white mask, and the closed section uses the category's cut pen. Shared
 projection spans use the cut pen once. Open geometry and nested cut rings are outside this path.
