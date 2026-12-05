@@ -1029,6 +1029,14 @@ scale and the added tone uses the remaining ambient light after the model-space 
 In the sample project's Hidden Line Main Stair Detail, the reference panel 977507 also changes the tone of
 the retaining wall outside its projected outline. In the tested view, this tone is independent of the panel
 material's graphics colour and transparency. The screen-space pass is an approximation of this effect.
+In the sampled strip immediately to the right of the pane, Revit's median goes from 222 to 246 when the
+pane is hidden. The isolated retaining wall reads 253. In RvtIO the same pane toggle moves the median
+from 232 to 253. Hiding the terrain or the mullions together with the pane leaves the sampled Revit
+median at 246, while hiding the floors lifts some lower samples by three to five levels. Using exact
+per-pixel caster depths in the screen pass produces the same tone in the measured strip. Increasing
+the retaining wall's local sample grid from 3 to 7 or 9 increases its error. Tracing floor shadows all
+the way to the section plane also makes the wall too dark. At 144 dpi the sampled wall region's
+mean absolute error rises from 5.67 to 7.11.
 The pane's own gradient also survived material colour and transparency changes in native Hidden Line exports.
 The isolated curtain host prints nearly white. Saved fine callouts collected as full sections shade aligned
 curtain panels using the projected opaque scene and the neutral pane tone. The Revit 2022 controls hide
