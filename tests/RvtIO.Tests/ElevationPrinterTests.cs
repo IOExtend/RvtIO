@@ -8233,6 +8233,35 @@ public class ElevationPrinterTests
         }
     }
 
+    [Fact]
+    public void AmbientOcclusion_ProjectedSectionLightReachesBeyondEdgeOnContactShadows()
+    {
+        byte contactOnly = Tone(withContact: true, casterDepth: -7000);
+        byte openingOnly = Tone(withContact: false, casterDepth: -4000);
+        byte both = Tone(withContact: true, casterDepth: -4000);
+
+        Assert.InRange(contactOnly, (byte)1, (byte)254);
+        Assert.InRange(openingOnly, (byte)1, (byte)254);
+        Assert.True(both < contactOnly);
+        Assert.True(both < openingOnly);
+        Assert.Equal(255, Tone(withContact: false, casterDepth: -7000));
+
+        static byte Tone(bool withContact, float casterDepth)
+        {
+            var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));
+            var polygon = new List<(double X, double Y)> { (0, 0), (10, 0), (10, 10), (0, 10) };
+            ambient.AddReceiver(polygon, null, System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ,
+                sampleProjectedSectionLight: true);
+            if (withContact)
+                ambient.AddOccluder([new(12, -6000, -1), new(12, 6000, -1),
+                    new(12, 6000, -2000), new(12, -6000, -2000)], System.Numerics.Vector3.UnitX);
+            ambient.AddOccluder([new(40, -20000, casterDepth), new(20000, -20000, casterDepth),
+                new(20000, 20000, casterDepth), new(40, 20000, casterDepth)], System.Numerics.Vector3.UnitZ);
+            var tones = ambient.Calculate(cutDepth: -6000);
+            return tones is { Count: > 0 } ? tones[polygon].Image.Rgb[12] : (byte)255;
+        }
+    }
+
     [Theory]
     [InlineData(true, true, -5000, true)]
     [InlineData(true, true, -6500, false)]

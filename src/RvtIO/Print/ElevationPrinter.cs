@@ -1949,7 +1949,7 @@ public static partial class ElevationPrinter
                             ? (exteriorBase, (float)viewPlaneDepth) : null,
                         structuralWallLight: structuralWallProjection
                             ? document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) : null,
-                        sampleToSectionPlane: projectedSlabSide || projectedCalloutRail || regularFineSection && projectedFixtureSide,
+                        sampleToSectionPlane: projectedSlabSide || regularFineSection && projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
                             || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain
                             || projectedFixtureSide || projectedCalloutRail,
@@ -1957,7 +1957,7 @@ public static partial class ElevationPrinter
                         projectedFinishShadows: projectedFinishShadows,
                         binaryTerrainVisibility: belowWallBase && alignedUprightSide
                             || interiorWallProjection || structuralWallProjection || doorTerrain,
-                        terrainLightingOnly: doorTerrain);
+                        terrainLightingOnly: doorTerrain, sampleProjectedSectionLight: projectedCalloutRail);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)

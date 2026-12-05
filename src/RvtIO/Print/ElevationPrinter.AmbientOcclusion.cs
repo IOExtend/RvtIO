@@ -26,7 +26,7 @@ public static partial class ElevationPrinter
             (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane,
             bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly, bool ExtendToneAtBoundary,
             bool ProjectedFinishShadows, bool BinaryTerrainVisibility, double? StructuralWallLight,
-            bool TerrainLightingOnly)> _receivers = [];
+            bool TerrainLightingOnly, bool SampleProjectedSectionLight)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
@@ -60,14 +60,14 @@ public static partial class ElevationPrinter
             (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false,
             bool sampleTerrainToSectionPlane = false, bool visibleEdgeOccludersOnly = false, bool extendToneAtBoundary = false,
             bool projectedFinishShadows = false, bool binaryTerrainVisibility = false, double? structuralWallLight = null,
-            bool terrainLightingOnly = false)
+            bool terrainLightingOnly = false, bool sampleProjectedSectionLight = false)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
                     exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane, visibleEdgeOccludersOnly,
                     extendToneAtBoundary, projectedFinishShadows, binaryTerrainVisibility, structuralWallLight,
-                    terrainLightingOnly));
+                    terrainLightingOnly, sampleProjectedSectionLight));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -92,7 +92,7 @@ public static partial class ElevationPrinter
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
                 excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane,
                 sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary, projectedFinishShadows,
-                binaryTerrainVisibility, structuralWallLight, terrainLightingOnly) in _receivers)
+                binaryTerrainVisibility, structuralWallLight, terrainLightingOnly, sampleProjectedSectionLight) in _receivers)
             {
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 bool terrainOnly = terrainProjectionOnly || terrainLightingOnly;
@@ -202,7 +202,8 @@ public static partial class ElevationPrinter
                         reach = Math.Clamp(visibleSpan, AmbientReach, Math.Max(AmbientReach, z - wall.Depth));
                         sampleView ??= (tree, wall.Depth, wall.Elevation, cutCaps);
                     }
-                    float sectionDepth = sampleToSectionPlane || sampleTerrain ? z - (float)cutDepth : 0;
+                    float sectionDepth = sampleToSectionPlane || sampleTerrain || sampleProjectedSectionLight
+                        ? z - (float)cutDepth : 0;
                     foreach (var ray in rays)
                     {
                         float rayReach = sectionDepth > reach && ray.Z < -1e-6f ? sectionDepth / -ray.Z : reach;
@@ -223,6 +224,14 @@ public static partial class ElevationPrinter
                                 float relativeDistance = distance / rayReach;
                                 sectionBlocked += 1 - relativeDistance * relativeDistance;
                             }
+                        }
+                        if (sampleProjectedSectionLight)
+                        {
+                            // Edge-on faces cast contact shadows. Only faces with projected area obstruct the opening light.
+                            if (rayReach > reach && FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, true,
+                                attachedRoofIds, ref rayReach, terrainReceiver: sampleTerrain))
+                                sectionBlocked++;
+                            continue;
                         }
                         // Nearby interior geometry and the terrain reduce the section lighting independently.
                         if (sampleTerrain && (terrainOnly ? sectionDepth > 0 && ray.Z < -1e-6f : rayReach > reach))

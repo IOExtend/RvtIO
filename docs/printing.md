@@ -3053,8 +3053,16 @@ residual is not missing geometry in most places:
   behind the cut plane.
   In Main Stair Detail, hiding the Timber Clad wall 234869 in Revit lightens the far rail by 27 gray
   levels. That wall lies beyond the local ambient sampling reach. Retaining the edge-on casters
-  lowers the upper rail crop's mean absolute gray error at 432 dpi from 20.02 to 9.22. The four
-  sampled rail interiors are still 6 to 11 gray levels darker than the supplied Revit print.
+  lowered the upper rail crop's mean absolute gray error at 432 dpi from 20.02 to 9.22. The four
+  sampled rail interiors were 6 to 11 gray levels darker than the supplied Revit print at that stage.
+- Hiding the distant Timber Clad wall left those RvtIO samples unchanged. The near
+  SIP wall supplied the first ray hit on both saved top rail copies. Its edge-on faces now contribute
+  to contact shadows. A separate ray to the section plane measures obstruction by faces with
+  projected area and counts each blocked direction once. The upper rail error changes from 9.22 to
+  8.32 in the saved view and from 21.75 to 10.95 in the control with the Timber Clad wall hidden.
+  The four samples lighten by 9 to 12 levels in that control, compared with 27 levels in Revit.
+  Hiding the nearby SIP wall still lightens the same samples by 21 to 25 levels in RvtIO and by
+  0 to 3 in Revit. This control isolates the remaining excessive contact shadow.
 
 - In the same callout, the unlayered end of the composite wall below the Level 2 slab prints at
   gray 253 in isolation, 251 with the floors visible and 244–246 with only the terrain visible
