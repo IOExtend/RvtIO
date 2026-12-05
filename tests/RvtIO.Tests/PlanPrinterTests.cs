@@ -2905,6 +2905,30 @@ public class PlanPrinterTests
             Math.Abs(line.X2 - line.X1) + Math.Abs(line.Y2 - line.Y1) > 5.01);
     }
 
+    [SkippableFact]
+    public void SampleFile_Level1PlanDrawsTheRecessedPlateRims()
+    {
+        string? path = TestFiles.TryFind("Test_2022.rvt") ?? TestFiles.TryFind("rac_basic_sample_project.rvt");
+        if (path == null) throw new SkipException("The 2022 architectural sample is unavailable.");
+        var document = RvtDocument.Open(path);
+        var lines = PlanPrinter.CollectLevel(document, 311, 312)!.FurnitureLines!;
+
+        // The native Level 1 DXF has two semicircles of radius 98.057 mm per plate.
+        const double radius = 98.057;
+        foreach (int id in new[] { 994782, 997032, 997050, 997068, 997114, 997116, 997118, 997120 })
+        {
+            var box = Assert.IsType<double[]>(document.GetElement(id)?.BoundingBox);
+            double cx = (box[0] + box[3]) * 304.8 / 2;
+            double cy = (box[1] + box[4]) * 304.8 / 2;
+            double length = lines.Where(line => OnRim(line.X1, line.Y1) && OnRim(line.X2, line.Y2))
+                .Sum(line => Math.Sqrt(Math.Pow(line.X2 - line.X1, 2) + Math.Pow(line.Y2 - line.Y1, 2)));
+            Assert.InRange(length, 0.98 * 2 * Math.PI * radius, 1.02 * 2 * Math.PI * radius);
+
+            bool OnRim(double x, double y) =>
+                Math.Abs(Math.Sqrt(Math.Pow(x - cx, 2) + Math.Pow(y - cy, 2)) - radius) <= 0.1;
+        }
+    }
+
     [Fact]
     public void CollectLevel_ReadsAStairByItsBaseLevel()
     {

@@ -1183,10 +1183,15 @@ public static partial class PlanPrinter
                     ? Math.Max(5.0, Math.Sqrt((faces.Max(f => f.MaxX) - faces.Min(f => f.MinX))
                         * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
                     : 5.0;
-                var outline = (containedFixture || projectedEquipment
+                bool genericModel = element.CategoryId == (int)BuiltInCategory.OST_GenericModel;
+                var outline = containedFixture || projectedEquipment
                     ? FixtureProfiles(geometry, respectTopPlanVisibility: filterTopPlan,
-                        ignoreInactiveNodes: lineOnlyFixture, includePlanarSteps: projectedEquipment) : null)
-                    ?? SilhouetteLines(faces, cell);
+                        ignoreInactiveNodes: lineOnlyFixture, includePlanarSteps: projectedEquipment,
+                        includeCircularSteps: genericModel) : null;
+                if (outline == null)
+                    outline = SilhouetteLines(faces, cell);
+                else if (genericModel && geometry.BrepSolids?.Count == 1)
+                    outline.AddRange(SilhouetteLines(faces, cell));
                 if (outline.Count == 0) continue;
                 double sMinX = outline.Min(s => Math.Min(s.X1, s.X2));
                 double sMaxX = outline.Max(s => Math.Max(s.X1, s.X2));

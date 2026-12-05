@@ -1746,6 +1746,9 @@ outlines, including the refrigerator and oven profiles in the Revit DXF for A102
 The boundary shared by an upward planar cap and a vertical face also prints inside the projection
 of a closed equipment body. Surfaces of the same body and of neighboring components hide covered
 spans. This preserves the oven's interior step in the A102 kitchen plan.
+In opaque plans, generic-model solids retain a saved horizontal circular rim where a planar face
+meets a cylinder. When an adjacent coaxial surface stays outside the circle, its projected facets
+cannot hide the rim. This restores the recessed plate rims in the A102 kitchen.
 Native surface tessellation supplies the outline when a folded polygon cannot be triangulated in its
 local projection.
 An edge-on planar face contributes no area to the top-view silhouette. Skipping that face preserves

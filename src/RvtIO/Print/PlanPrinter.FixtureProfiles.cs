@@ -8,17 +8,22 @@ namespace RvtIO.Print;
 public static partial class PlanPrinter
 {
     private sealed record FixtureFacet(List<double[]> World, List<(double X, double Y)> Ring,
-        double Left, double Bottom, double Right, double Top, double MaxZ);
+        double Left, double Bottom, double Right, double Top, double MaxZ, int Node, uint Marker);
+
+    private sealed record FixtureCircularStep(Internal.Arc Arc, HashSet<uint> OutsideFaces);
 
     private static List<(double X1, double Y1, double X2, double Y2)>? FixtureProfiles(
         GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false,
-        bool includePlanarSteps = false)
+        bool includePlanarSteps = false, bool includeCircularSteps = false)
     {
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
-            || geometry.BrepSolids.Count == 1 && !includePlanarSteps
             || geometry.BrepSolids.Any(solid => !solid.IsClosed || solid.FaceIndices.Count == 0))
             return null;
+
+        var circularSteps = includeCircularSteps ? FixtureCircularSteps(geometry) : null;
+        bool drawSolidProfiles = geometry.BrepSolids.Count > 1 || includePlanarSteps;
+        if (!drawSolidProfiles && circularSteps == null) return null;
 
         var groups = new List<(List<FixtureFacet> Facets, List<int> FaceIndices)>();
         var faces = geometry.Faces;
@@ -71,7 +76,9 @@ public static partial class PlanPrinter
                     ? (facet.World[vertex], facet.World[next]) : (facet.World[next], facet.World[vertex]);
                 return (Key: ElevationPrinter.ProjectedEdgeKey(a.X, a.Y, b.X, b.Y), Start: start, End: end);
             })).ToLookup(source => source.Key);
-            foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, 0, coverOppositeEdges: true, retainSource: true))
+            var solidOutline = drawSolidProfiles
+                ? ElevationPrinter.OutlineJoinedRings(rings, 0, coverOppositeEdges: true, retainSource: true) : [];
+            foreach (var edge in solidOutline)
             {
                 var (ring, vertex) = edge.SourceRingEdge!.Value;
                 var a = rings[ring][vertex];
@@ -95,6 +102,33 @@ public static partial class PlanPrinter
                 }
             }
 
+            if (circularSteps != null)
+            {
+                foreach (int index in faceIndices)
+                {
+                    if (!circularSteps.TryGetValue(index, out var steps)) continue;
+                    int node = faces[index].GeometryNode;
+                    foreach (var (arc, outsideFaces) in steps)
+                    {
+                        var covers = group.Concat(otherFacets).Where(facet =>
+                            facet.Node != node || !outsideFaces.Contains(facet.Marker)).ToList();
+                        double[] angles = ArcSampler.ArcParams(arc.Radius, arc.First, arc.Last,
+                            0.1 / FeetToMillimetres, Math.Abs(arc.Last - arc.First) > ArcSampler.LargeArc);
+                        var a = arc.At(angles[0]);
+                        foreach (double angle in angles.Skip(1))
+                        {
+                            var b = arc.At(angle);
+                            var start = InPlan(a);
+                            var end = InPlan(b);
+                            AddVisible(new(start.X, start.Y, end.X, end.Y, 0, 0, -1, -1, 0, 0, 0, 0),
+                                a, b, covers);
+                            a = b;
+                        }
+                    }
+                }
+            }
+
+            if (!drawSolidProfiles) continue;
             double height = faceIndices.Max(index =>
                 faces[index].OuterVertices!.Max(point => point[2]));
             foreach (int index in faceIndices)
@@ -144,6 +178,85 @@ public static partial class PlanPrinter
                 segments.Add((span.X1, span.Y1).CompareTo((span.X2, span.Y2)) <= 0 ? span
                     : span with { X1 = span.X2, Y1 = span.Y2, X2 = span.X1, Y2 = span.Y1 });
         }
+    }
+
+    private static Dictionary<int, List<FixtureCircularStep>>? FixtureCircularSteps(GeometryData geometry)
+    {
+        if (geometry.MeshNodes is not { Count: > 0 } nodes) return null;
+        var result = new Dictionary<int, List<FixtureCircularStep>>();
+        var faces = geometry.Faces;
+        for (int i = 0; i < faces.Count; i++)
+        {
+            var face = faces[i];
+            if (face is not { ExcludedFromTopPlan: false, PlaneSurface: true, Normal: [_, _, > 0.999999],
+                    OuterVertices: { Count: >= 3 } outer, MeshArcs: { Count: > 0 } curves }) continue;
+            if (nodes.Where(node => node.Node == face.GeometryNode && !node.Ghost).Take(2).ToArray()
+                is not [var node])
+                continue;
+            int marker = (int)FixtureMarker(face);
+            foreach (var run in Geometry.ArcRuns.FindArcRunsCurrent(outer, curves))
+            {
+                var arc = run.Arc;
+                if (arc.Edge == 0 || !(arc.Radius is > 0 and < double.PositiveInfinity)
+                    || !(Math.Abs(arc.Last - arc.First) is > 1e-9 and <= 2 * Math.PI + 1e-6)
+                    || Math.Abs(arc.X[2]) > 1e-8 || Math.Abs(arc.Y[2]) > 1e-8) continue;
+                var adjoining = node.Faces.SelectMany(candidate => candidate.Loops.SelectMany(loop => loop.Coedges)
+                    .Where(edge => edge.EdgeMarker == (int)arc.Edge).Select(edge => (Face: candidate, Edge: edge)))
+                    .Take(3).ToArray();
+                if (adjoining.Length != 2) continue;
+                var (first, second) = (adjoining[0], adjoining[1]);
+                if (second.Face.Marker == marker) (first, second) = (second, first);
+                if (first.Face.Marker != marker || first.Face.SurfaceKind != SurfaceKind.Plane
+                    || first.Edge.Curve?.Arc is not { Radius: > 0, Center.Length: 3, Normal.Length: 3 } source
+                    || second.Face.SurfaceKind != SurfaceKind.Cylinder || !OutsideFixtureRim(second.Face, source))
+                    continue;
+                // The authored edge is a rim between the horizontal face and a cylinder.
+                // The cap's straight splits and the cylinder's smooth patches add no line.
+                if (!result.TryGetValue(i, out var arcs)) result.Add(i, arcs = []);
+                arcs.Add(new(arc, node.Faces.Where(candidate => OutsideFixtureRim(candidate, source))
+                    .Select(candidate => (uint)candidate.Marker).ToHashSet()));
+            }
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+    private static bool OutsideFixtureRim(BrFace face, Geometry.Meshing.Arc rim)
+    {
+        const double tolerance = 1e-8;
+        var axis = Pt3.From(rim.Normal);
+        var centre = Pt3.From(rim.Center);
+        double radius = rim.Radius - tolerance;
+
+        bool Coaxial(double[] origin, double[] direction) => origin.Length == 3 && direction.Length == 3
+            && Pt3.Cross(Pt3.From(direction), axis).Norm <= tolerance
+            && Pt3.Cross(Pt3.From(origin) - centre, axis).Norm <= tolerance;
+
+        if (face.Cylinder is { ConeHalfAngle: 0 } cylinder)
+            return cylinder.Radius >= radius && Coaxial(cylinder.Origin, cylinder.Axis);
+        if (face.Revolved is not { ProfileAt: null, GeEnvelope: [var low, var high, _, _] } side
+            || !Coaxial(side.Origin, side.Axis) || !(low <= high)) return false;
+        if (side.ProfileStart != null
+            ? side.ProfileStart.Length != 3 || side.ProfileDir is not { Length: 3 }
+            : side is not { ArcCenter.Length: 3, ArcE1.Length: 3, ArcE2.Length: 3, ArcRadius: > 0 }) return false;
+
+        var evaluate = new RevolvedEval(side);
+        var first = Pt3.From(evaluate.Pt(low, side.V0)) - centre;
+        var radial = first - axis * first.Dot(axis);
+        if (!(radial.Norm >= radius)) return false;
+        var direction = radial / radial.Norm;
+        var last = Pt3.From(evaluate.Pt(high, side.V0)) - centre;
+        if (!(last.Dot(direction) >= radius)) return false;
+        if (side.ProfileStart != null) return true;
+
+        // The signed radial coordinate of a circular meridian is a sinusoid.
+        // Test its minimum over the face's parameter interval, as well as both endpoints.
+        double a = Pt3.From(side.ArcE1!).Dot(direction), b = Pt3.From(side.ArcE2!).Dot(direction);
+        double t0 = side.ArcEps * (low - side.U0), t1 = side.ArcEps * (high - side.U0);
+        (double start, double finish) = (Math.Min(t0, t1), Math.Max(t0, t1));
+        double minimum = Math.Atan2(b, a) + Math.PI;
+        minimum += Math.Ceiling((start - minimum) / ArcSampler.TwoPi) * ArcSampler.TwoPi;
+        return minimum > finish || (Pt3.From(side.ArcCenter!) - centre).Dot(direction)
+            - side.ArcRadius * Math.Sqrt(a * a + b * b) >= radius;
     }
 
     private static IEnumerable<(double[] Start, double[] End)> FixturePlanarSteps(IEnumerable<GeoFace> faces)
@@ -222,7 +335,7 @@ public static partial class PlanPrinter
         var projected = contours.Select(loop => loop.Select(InPlan).ToList()).ToList();
         if (holes.Count == 0 && (face.PlaneSurface || outer.Count == 3))
         {
-            AddFixtureFacet(outer, projected[0], facets);
+            AddFixtureFacet(outer, projected[0], facets, face.GeometryNode, FixtureMarker(face));
             return true;
         }
 
@@ -251,7 +364,8 @@ public static partial class PlanPrinter
         foreach (var (a, b, c) in GeTess.TriangulateProfile(local, indices, outerFlags))
         {
             area += Math.Abs(SignedArea([local[a], local[b], local[c]]));
-            AddFixtureFacet([world[a], world[b], world[c]], [plan[a], plan[b], plan[c]], facets);
+            AddFixtureFacet([world[a], world[b], world[c]], [plan[a], plan[b], plan[c]], facets,
+                face.GeometryNode, FixtureMarker(face));
         }
         return expected > 0 && Math.Abs(area - expected) <= 1e-7 * outerArea;
     }
@@ -287,13 +401,15 @@ public static partial class PlanPrinter
             var plan = world.Select(InPlan).ToArray();
             foreach (var triangle in mesh.Triangles)
                 AddFixtureFacet([world[triangle[0]], world[triangle[1]], world[triangle[2]]],
-                    [plan[triangle[0]], plan[triangle[1]], plan[triangle[2]]], facets);
+                    [plan[triangle[0]], plan[triangle[1]], plan[triangle[2]]], facets, id, (uint)face.Marker);
         }
         return facets.Count > 0;
     }
 
+    private static uint FixtureMarker(GeoFace face) => face.SourceFace != 0 ? face.SourceFace : face.MeshMarker;
+
     private static void AddFixtureFacet(List<double[]> vertices, List<(double X, double Y)> ring,
-        List<FixtureFacet> facets)
+        List<FixtureFacet> facets, int node, uint marker)
     {
         double signed = SignedArea(ring);
         if (Math.Abs(signed) < 1e-8) return;
@@ -303,7 +419,7 @@ public static partial class PlanPrinter
             ring.Reverse();
         }
         facets.Add(new(vertices, ring, ring.Min(p => p.X), ring.Min(p => p.Y),
-            ring.Max(p => p.X), ring.Max(p => p.Y), vertices.Max(p => p[2])));
+            ring.Max(p => p.X), ring.Max(p => p.Y), vertices.Max(p => p[2]), node, marker));
     }
 
     private static (double X, double Y) InPlan(double[] point) =>

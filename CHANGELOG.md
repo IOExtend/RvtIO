@@ -294,6 +294,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Print recessed circular rims from generic-model solids in opaque plans.
 - Soften the transition into terrain shade on projected foliage in overview sections.
 - Clip straight top-rail edges where nearer faces cover them in Fine sections.
 - Sample foundation shading only where the projected face is visible in a Fine section callout.
