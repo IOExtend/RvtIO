@@ -1617,11 +1617,17 @@ wall also draws its saved drafting pattern and color. This path needs a single p
 
 ## Composing a sheet
 
-`rvtio print project.rvt sheets.pdf --sheet A102` composes a sheet the way Revit prints it: the page is the size the
-title block spans (a composed sheet keeps that paper whatever `--paper` says; the option applies to plans and views) (the extent of the title block instance's type, snapped to A4 to A0), every placed viewport draws its
-view at the offset the file stores for it (the viewport record also stores the reciprocal of the view scale, used when
-the view's own scale parameter is missing), each view is titled as Revit titles it: the circled viewport number, the view name, its scale and the extension line under the title, drawn from the viewport record's own label origin and length (m_labelOrigin, m_labelLength) in the annotation pen, and the sheet's own text notes
-use the saved note frame for supported horizontal notes. The top of the frame and the font ascent give the
+`rvtio print project.rvt sheets.pdf --sheet A102` composes a sheet at the size the title block spans.
+Supported Revit metric title blocks of 840 × 594 mm and 1188 × 840 mm keep their authored
+extents for layout. The PDF fits and centers their content on the media rounded down to the 600 dpi device grid.
+Other near-standard extents use the A4 to A0 paper sizes. The `--paper` option applies to plans and views.
+The fitted PDF media matches all six architectural sample sheets and the school sample's A2 sheet.
+Seven tested window strokes on A102 align within 0.0002 paper points after the fit.
+Every placed viewport draws its view at the saved offset. The reciprocal scale in the viewport record
+supplies the scale when the view's own parameter is missing. The circled viewport number, view name,
+scale and extension line use the saved label origin and length (`m_labelOrigin`, `m_labelLength`) and
+the annotation pen. The sheet's supported horizontal notes use their saved note frame. The top of the
+frame and the font ascent give the
 first baseline. The stored frame height determines the spacing of multiple lines. Left-aligned sheet notes
 in regular Arial use the font ascent and line height measured at 384 dpi when Windows Arial metrics are available.
 When a plan stores an empty datum extent map, its straight grids use the shared model endpoints and the

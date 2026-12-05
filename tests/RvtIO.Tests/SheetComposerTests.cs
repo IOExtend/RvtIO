@@ -772,6 +772,29 @@ public class SheetComposerTests
         Assert.Equal(594, page.Size.HeightMillimetres, 0);
     }
 
+    [Theory]
+    [InlineData(840, 594, 2381.04, 1683.72, "0.0109090909 0")]
+    [InlineData(594, 840, 1683.72, 2381.04, "0 0.0109090909")]
+    [InlineData(1188, 840, 3367.44, 2381.04, "0 0.0109090909")]
+    public void Render_FitsTheAuthoredMetricSheetToRevitPdfMedia(
+        double width, double height, double mediaWidth, double mediaHeight, string translation)
+    {
+        var type = TitleBlockType(300);
+        type.BoundingBox = [0, 0, 0, width / FeetToMillimetres, height / FeetToMillimetres, 0];
+        var document = Document(Sheet(100, "A101", "Plans"), type, TitleBlock(301, 100, 300));
+        var sheet = Assert.Single(SheetComposer.Sheets(document));
+        Assert.Equal(new PdfPageSize(width, height), sheet.Page);
+
+        var pdf = SheetComposer.Render(document, sheet.SheetId);
+        var (widthPoints, heightPoints) = Assert.Single(pdf.Pages).Size.InPoints;
+        Assert.Equal(mediaWidth, widthPoints, 6);
+        Assert.Equal(mediaHeight, heightPoints, 6);
+        using var stream = new MemoryStream();
+        pdf.Save(stream);
+
+        Assert.Contains($"0.9999646465 0 0 0.9999646465 {translation} cm", PdfTestContent.Read(stream.ToArray()));
+    }
+
     [Fact]
     public void Render_DrawsTheViewportPlanAndItsLabel()
     {

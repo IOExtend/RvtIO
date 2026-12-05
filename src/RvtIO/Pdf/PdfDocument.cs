@@ -275,6 +275,8 @@ public sealed class PdfPage
     /// <summary>The paper size of the page.</summary>
     public PdfPageSize Size { get; }
 
+    internal (double Scale, double OffsetXPoints, double OffsetYPoints)? PaperFit { get; set; }
+
     /// <summary>The bookmark title of the page (the sheet number and name, the view name): null for no bookmark.
     /// Pages with a title appear in the document outline, one bookmark per page in page order.</summary>
     public string? OutlineTitle { get; set; }

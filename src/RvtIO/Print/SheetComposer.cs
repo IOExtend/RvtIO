@@ -11,7 +11,7 @@ namespace RvtIO.Print;
 public sealed class SheetComposeOptions
 {
     /// <summary>The paper; null reads the extent of the title block instance's type (the page the sheet is set up
-    /// for) and snaps it to A4 to A0.</summary>
+    /// for), preserving supported Revit metric sheet sizes and snapping other near-standard sizes to A4 to A0.</summary>
     public PdfPageSize? PaperSize { get; set; }
 
     /// <summary>True (the default) writes the name and scale of every placed view under its frame.</summary>
@@ -167,7 +167,20 @@ public static partial class SheetComposer
         // A composed sheet keeps its own paper from the RVT.
         var (page, originX, originY, groupSheet) = PageOf(document, sheet);
         PdfPageSize layout = page;
-        PdfPage page2 = pdf.AddPage(page);
+        PdfPage page2;
+        if (!groupSheet && IsRevitMetricPaper(layout))
+        {
+            // Revit quantizes the PDF media to its 600 dpi device grid and centers the fitted sheet.
+            const double deviceUnitsPerPoint = 600d / 72;
+            var (width, height) = layout.InPoints;
+            double mediaWidth = Math.Floor(width * deviceUnitsPerPoint) / deviceUnitsPerPoint;
+            double mediaHeight = Math.Floor(height * deviceUnitsPerPoint) / deviceUnitsPerPoint;
+            double scale = Math.Min(mediaWidth / width, mediaHeight / height);
+            page2 = pdf.AddPage(new(mediaWidth * 25.4 / 72, mediaHeight * 25.4 / 72));
+            page2.PaperFit = (scale, (mediaWidth - scale * width) / 2, (mediaHeight - scale * height) / 2);
+        }
+        else
+            page2 = pdf.AddPage(page);
         // The bookmark of the page, as Revit names separate files: "<number> - <name>".
         if (sheet.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is string sheetNumber
             && sheetNumber.Length > 0)
@@ -1751,7 +1764,9 @@ public static partial class SheetComposer
             if (type?.BoundingBox is not { Length: 6 } box || box[3] <= box[0] || box[4] <= box[1]) continue;
             double width = (box[3] - box[0]) * FeetToMillimetres;
             double height = (box[4] - box[1]) * FeetToMillimetres;
-            return (Snap(width, height), box[0] * FeetToMillimetres, box[1] * FeetToMillimetres, false);
+            var authored = new PdfPageSize(Math.Round(width, 6), Math.Round(height, 6));
+            return (IsRevitMetricPaper(authored) ? authored : Snap(width, height),
+                box[0] * FeetToMillimetres, box[1] * FeetToMillimetres, false);
         }
         if (!hasTitleBlock && sheet.RootClassName == "DBViewDrafting" && sheet.SerializedUnplacedOwnerId is > 0 and int owner
             && document.GetElement(owner) is { RootClassName: "ElementGroupType",
@@ -1784,6 +1799,10 @@ public static partial class SheetComposer
         }
         return (PdfPageSize.A1.Landscape, 0, 0, false);
     }
+
+    private static bool IsRevitMetricPaper(PdfPageSize paper) =>
+        (Math.Min(paper.WidthMillimetres, paper.HeightMillimetres),
+            Math.Max(paper.WidthMillimetres, paper.HeightMillimetres)) is (594, 840) or (840, 1188);
 
     /// <summary>The revisions of the model, as the revision schedule of the title block lists them: the sequence
     /// number, the description, the date and the element id of each.</summary>

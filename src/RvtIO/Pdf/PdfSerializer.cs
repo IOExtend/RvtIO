@@ -179,7 +179,14 @@ internal static class PdfSerializer
                 + resources + $" /Contents {ContentId(i)} 0 R >>\n");
             EndObject();
 
-            byte[] content = Encoding.ASCII.GetBytes(page.Content);
+            string operators = page.Content;
+            if (page.PaperFit is { } fit)
+            {
+                string transform = FormattableString.Invariant(
+                    $"q\n{fit.Scale:0.##########} 0 0 {fit.Scale:0.##########} {fit.OffsetXPoints:0.##########} {fit.OffsetYPoints:0.##########} cm\n");
+                operators = string.Concat(transform, operators, "\nQ\n");
+            }
+            byte[] content = Encoding.ASCII.GetBytes(operators);
             byte[] payload = document.Compress ? Zlib(content) : content;
             BeginObject(ContentId(i));
             Raw($"<< /Length {payload.Length}" + (document.Compress ? " /Filter /FlateDecode" : string.Empty)
