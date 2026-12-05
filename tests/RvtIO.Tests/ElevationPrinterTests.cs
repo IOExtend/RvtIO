@@ -5679,6 +5679,37 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(6, true)]
+    [InlineData(8, false)]
+    public void Collect_ProjectsClosedSiteSolidsInFrontOfFartherSectionFaces(double wallX, bool visible)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var geometry = ZoneBox(0, 2, 0, 2);
+        foreach (var face in geometry.Faces)
+            foreach (var point in face.OuterVertices!)
+                point[0] = 7 + (point[0] - 10) / 10;
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        var solid = new Element
+        {
+            Id = 600, CategoryId = (int)BuiltInCategory.OST_Site,
+            SerializedOwnElementClassId = 1794, Geometry = geometry,
+        };
+        var wall = QuadWall(601, [[wallX, 0.75, 0.5], [wallX, 3, 0.5],
+            [wallX, 3, 1.5], [wallX, 0.75, 1.5]], [1, 0, 0]);
+        var document = Document(view, solid, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var projection = Assert.IsType<ElevationPrinter.SectionSiteProjection>(content.SectionSite);
+        Assert.Equal(visible, projection.Rings.Any(ring => PlanPrinter.PointInPolygon(
+            1.5 * FeetToMillimetres, FeetToMillimetres, ring)));
+        var right = projection.Edges.Where(edge => Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.X2 - edge.X1) < 1e-6);
+        Assert.Equal(visible ? 2 : 1, right.Sum(edge => Math.Abs(edge.Y2 - edge.Y1)) / FeetToMillimetres, 6);
+    }
+
+    [Theory]
     [InlineData(true, false, true)]
     [InlineData(false, false, false)]
     [InlineData(true, true, false)]
@@ -6051,7 +6082,7 @@ public class ElevationPrinterTests
     [Fact]
     public void BillboardFills_OverlaysAmbientToneOnlyWhereTheModelFaceIsBehindThePanel()
     {
-        var fills = new ElevationPrinter.ElevationShadows.BillboardFills([1, 0, 0], [0, 0, 1], [0, 1, 0]);
+        var fills = new ElevationPrinter.ElevationShadows.ProjectedFills([1, 0, 0], [0, 0, 1], [0, 1, 0]);
         List<(double X, double Y)> ring = [(0, 0), (2000, 0), (2000, 2000), (0, 2000)];
         fills.AddPanel(ring, new GeoFace { Normal = [0, -1, 0] },
             [[0, 2000, 0], [2000, 2000, 0], [2000, 2000, 2000], [0, 2000, 2000]]);

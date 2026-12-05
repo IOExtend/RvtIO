@@ -153,9 +153,11 @@ public static partial class ElevationPrinter
         IReadOnlyList<(PdfColor Color, List<List<(double X, double Y)>> Rings)>? SolidCuts = null,
         bool WhiteSiteSilhouettes = false,
         IReadOnlyDictionary<List<(double X, double Y)>, SmoothSurface>? FurnitureAmbientSurfaces = null,
-        IReadOnlyList<BillboardTone>? BillboardTones = null);
+        IReadOnlyList<BillboardTone>? BillboardTones = null,
+        SectionSiteProjection? SectionSite = null);
 
     internal sealed record BillboardTone(List<List<(double X, double Y)>> Rings, AmbientPatch Tone);
+    internal sealed record SectionSiteProjection(List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges);
 
     internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
 
@@ -505,6 +507,7 @@ public static partial class ElevationPrinter
             projectEntourage || projectSiteFamilies ? [] : null;
         bool clipSiteContext = cut && !projectSiteMeshes;
         var siteObjects = new List<(List<CollectedEdge> Edges, double Near, bool WireMesh)>();
+        var sectionSiteOutlines = new List<(List<CollectedEdge> Edges, double Far)>();
         var sectionBillboards = new List<List<(double X, double Y)>>();
         var plantMasks = new List<(List<(double X, double Y)> Points, double Far)>();
         var siteModelMasks = new List<(List<(double X, double Y)> Points, double Near, double Far)>();
@@ -523,7 +526,10 @@ public static partial class ElevationPrinter
             ? new ElevationShadows.PlantingOutlines(H, V, D, viewPlaneDepth, shadows, terrainOcclusion, farClipDepth) : null;
         var billboardFills = overviewTerrainAmbient != null && shadows == null
             && document.Elements.Any(element => element.CategoryId == (int)BuiltInCategory.OST_Entourage)
-            ? new ElevationShadows.BillboardFills(H, V, D) : null;
+            ? new ElevationShadows.ProjectedFills(H, V, D) : null;
+        var sectionSiteFills = overviewSection && opaqueSection && document.Elements.Any(element =>
+            element.CategoryId == (int)BuiltInCategory.OST_Site && element.Geometry?.BrepSolids is { Count: > 0 })
+            ? new ElevationShadows.ProjectedFills(H, V, D) : null;
         // Revit clips legacy topography slightly behind the model plane.
         const double legacyTerrainCutInsetFeet = 0.074140625;
         double[]? insetTerrainPlane = drawGround && planeOrigin.Length == 3 && Math.Abs(V[2] - 1) < 1e-9
@@ -712,6 +718,7 @@ public static partial class ElevationPrinter
                     var siteCreases = outlineSiteObject && placedGeometry.BrepSolids is { Count: > 0 } solids
                         && solids.All(solid => solid.IsClosed)
                         ? new ElevationShadows.SiteCreases(H, V, D, planeOrigin, farClipDepth) : null;
+                    bool foregroundSolid = siteCreases != null && sectionSiteFills != null;
                     if (billboardPlanes != null && opaqueSection && drawTerrainCut
                         && ProjectSectionBillboard(placedGeometry.Faces, billboardPlanes, H, V, D, viewPlaneDepth)
                             is { } billboard)
@@ -721,6 +728,7 @@ public static partial class ElevationPrinter
                         continue;
                     }
                     double objectNear = double.PositiveInfinity;
+                    double objectFar = double.NegativeInfinity;
                     foreach (var face in placedGeometry.Faces)
                     {
                         if (face.OuterVertices is not { Count: >= 3 } vertices) continue;
@@ -743,6 +751,11 @@ public static partial class ElevationPrinter
                         if (Math.Abs(area) < 1e-6) continue;
                         if (area < 0) ring.Reverse();
                         siteSilhouettes.Add(ring);
+                        if (foregroundSolid)
+                        {
+                            sectionSiteFills!.AddSolidFace(ring, face, visible);
+                            objectFar = Math.Max(objectFar, visible.Max(point => Project(point, D, 1)));
+                        }
                         if (billboardFills != null && entourageMesh && crossedBillboard)
                         {
                             billboardFills.AddPanel(ring, face, visible);
@@ -792,7 +805,8 @@ public static partial class ElevationPrinter
                             element.CategoryId!.Value).ToList();
                         if (siteCreases != null)
                             outlines.AddRange(siteCreases.Project(outlines, placedGeometry).ToList());
-                        siteObjects.Add((outlines, objectNear, false));
+                        if (foregroundSolid) sectionSiteOutlines.Add((outlines, objectFar));
+                        else siteObjects.Add((outlines, objectNear, false));
                     }
                     if (wireFaces is { Count: > 0 })
                     {
@@ -1851,7 +1865,10 @@ public static partial class ElevationPrinter
                 if (faceOpenings != null && solidInk.HasValue)
                     paintOpenings.TryAdd(points, faceOpenings);
                 if (!seeThrough)
+                {
                     billboardFills?.AddCover(points, face.Normal, corners[0], depth, faceOpenings);
+                    sectionSiteFills?.AddCover(points, face.Normal, corners[0], depth, faceOpenings);
+                }
                 if (wallPaintVisibility != null && face.PlaneSurface && facing > 1e-9
                     && (isRoof || categoryId == (int)BuiltInCategory.OST_Walls)
                     && PlacedSiteElement(element)
@@ -3279,6 +3296,14 @@ public static partial class ElevationPrinter
                 .Select(item => item.Face).ToList()
             : faces.OrderByDescending(face => face.Depth).ToList();
         var visiblePlantTones = ElevationShadows.VisiblePlantTones(plantFacets, plantTones);
+        if (sectionSiteFills != null && sectionSiteOutlines.Count > 0)
+            foreach (var ring in terrainSectionMasks)
+            {
+                var (x, y) = ring[0];
+                var corner = Enumerable.Range(0, 3)
+                    .Select(i => x * H[i] + y * V[i] + viewPlaneDepth * D[i]).ToArray();
+                sectionSiteFills.AddCover(ring, D, corner, viewPlaneDepth, null);
+            }
         return new ElevationContent(painted, distinctLevels, grids, context, edges, minX, minY, maxX, maxY,
             groundHatch, nativeLevels, nativeGrids, insulationLines, detailBreaks, layerHatches,
             CircularAnnotations.Project(document, planeView?.Id, H, V), surfaceHatches,
@@ -3312,7 +3337,8 @@ public static partial class ElevationPrinter
             SolidCuts: solidCuts.Count > 0 ? solidCuts : null,
             WhiteSiteSilhouettes: projectFineSectionEntourage,
             FurnitureAmbientSurfaces: furnitureAmbientSurfaces is { Count: > 0 } ? furnitureAmbientSurfaces : null,
-            BillboardTones: billboardFills?.Project(ambientTones));
+            BillboardTones: billboardFills?.Project(ambientTones),
+            SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets));
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -6399,6 +6425,10 @@ public static partial class ElevationPrinter
             page.EndClip();
         }
         if (content.SiteOutlines is { Count: > 0 } siteEdges)
+            DrawSiteEdges(siteEdges);
+
+        void DrawSiteEdges(IReadOnlyList<CollectedEdge> siteEdges)
+        {
             foreach (var group in siteEdges.GroupBy(edge => edge.CategoryId))
             {
                 double width = document != null
@@ -6413,6 +6443,7 @@ public static partial class ElevationPrinter
                         page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
                 }
             }
+        }
         List<IReadOnlyList<(double X, double Y)>> FaceRings(List<(double X, double Y)> polygon,
             IReadOnlyList<List<(double X, double Y)>> openings)
         {
@@ -6610,6 +6641,13 @@ public static partial class ElevationPrinter
                 page.DrawLine(ToX(x1) + offset, ToY(y1), ToX(x2) + offset, ToY(y2), width,
                     253 / 255d * (1 - edge.PaneTransmission));
             }
+        }
+        if (content.SectionSite is { } sectionSite)
+        {
+            page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
+            page.FillPolygonUnion(sectionSite.Rings.Select(ToPage), 253 / 255d);
+            page.EndClip();
+            DrawSiteEdges(sectionSite.Edges);
         }
         if (content.ZoneBoundaries is { } zoneBoundaries)
             foreach (var (x0, y0, x1, y1) in zoneBoundaries.Lines)

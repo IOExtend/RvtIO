@@ -1233,6 +1233,10 @@ Closed site solids also print shared edges between distinct planar faces. The vi
 clip these edges, and the silhouette supplies any coincident strokes.
 Intact revolved site solids also use their placed circular trim curves. The same depth checks clip occluded
 parts of the curves, including the rear parts of wind turbine hub rings.
+In opaque overview sections, closed site solids can cover farther model faces. The visible overlap
+prints with the Hidden Line fill, and closer cut and projected faces clip the fill and outline.
+In the Longitudinal Section of the architectural sample, the turbine masts overlap the farther retaining wall
+and end at the nearer wall. Hiding the nearer wall in Revit exposes the rest of the masts.
 Materialless entourage display meshes made of two perpendicular upright planes print their joined
 silhouette. The printer recognizes the saved triangles, including an optional flat base. With saved
 cast lighting, their visible faces use the shadow tone where the light reaches the opposite side.

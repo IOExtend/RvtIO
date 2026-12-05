@@ -602,7 +602,7 @@ public static partial class ElevationPrinter
             double[] corner, double depth, List<List<(double X, double Y)>>? holes) =>
             AddOccluder(_modelOccluders, h, v, d, points, normal, corner, depth, holes);
 
-        internal sealed class BillboardFills(double[] h, double[] v, double[] d)
+        internal sealed class ProjectedFills(double[] h, double[] v, double[] d)
         {
             private readonly List<VisibleFacet> _panels = [];
             private readonly List<VisibleFacet> _covers = [];
@@ -612,9 +612,25 @@ public static partial class ElevationPrinter
                 if (CreateVisibleFacet(h, v, d, ring, face, corners) is { } facet) _panels.Add(facet);
             }
 
+            internal void AddSolidFace(List<(double X, double Y)> ring, GeoFace face, List<double[]> corners) =>
+                AddOccluder(_panels, h, v, d, ring, face.Normal, corners[0], Dot(corners[0], d), null);
+
             internal void AddCover(List<(double X, double Y)> points, double[] normal, double[] corner,
                 double depth, List<List<(double X, double Y)>>? holes) =>
                 AddOccluder(_covers, h, v, d, points, normal, corner, depth, holes);
+
+            internal SectionSiteProjection? ProjectSolids(List<(List<CollectedEdge> Edges, double Far)> outlines,
+                IReadOnlyList<VisibleFacet>? terrain)
+            {
+                if (_panels.Count == 0) return null;
+                if (terrain != null) _covers.AddRange(terrain.Where(facet => facet.MasksModel));
+                _covers.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
+                var rings = _panels.SelectMany(InFrontOfCovers).ToList();
+                var edges = outlines.SelectMany(outline => outline.Edges.SelectMany(edge =>
+                    VisibleTerrainEdges([edge], NearerFacetMasks(edge, null, _covers, outline.Far, outline.Far),
+                        [], coverBoundary: false))).ToList();
+                return new(rings, edges);
+            }
 
             internal List<BillboardTone>? Project(IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? tones)
             {
@@ -624,22 +640,26 @@ public static partial class ElevationPrinter
                 foreach (var panel in _panels)
                 {
                     if (!tones.TryGetValue(panel.Points, out var tone)) continue;
-                    var backing = new List<List<(double X, double Y)>>();
-                    foreach (var cover in _covers)
-                    {
-                        if (cover.Bounds.X0 >= panel.Bounds.X1) break;
-                        if (cover.Bounds.X1 <= panel.Bounds.X0 || cover.Bounds.Y1 <= panel.Bounds.Y0
-                            || cover.Bounds.Y0 >= panel.Bounds.Y1) continue;
-                        double Gap((double X, double Y) point) => cover.DepthAt(point) - panel.DepthAt(point) - PlaneTolerance;
-                        var farther = ClipHalfPlane(cover.Points, point => Gap(point) > 0, Gap);
-                        if (HasArea(farther)) backing.Add(farther);
-                    }
-                    if (backing.Count == 0) continue;
-                    // Above the farther model paint, leave the nearer geometry and the existing site fills in place.
-                    var rings = ClipRings(backing, VisibleParts(panel, _covers));
+                    var rings = InFrontOfCovers(panel);
                     if (rings.Count > 0) result.Add(new(rings, tone));
                 }
                 return result.Count > 0 ? result : null;
+            }
+
+            private List<List<(double X, double Y)>> InFrontOfCovers(VisibleFacet panel)
+            {
+                var backing = new List<List<(double X, double Y)>>();
+                foreach (var cover in _covers)
+                {
+                    if (cover.Bounds.X0 >= panel.Bounds.X1) break;
+                    if (cover.Bounds.X1 <= panel.Bounds.X0 || cover.Bounds.Y1 <= panel.Bounds.Y0
+                        || cover.Bounds.Y0 >= panel.Bounds.Y1) continue;
+                    double Gap((double X, double Y) point) => cover.DepthAt(point) - panel.DepthAt(point) - PlaneTolerance;
+                    var farther = ClipHalfPlane(cover.Points, point => Gap(point) > 0, Gap);
+                    if (HasArea(farther)) backing.Add(farther);
+                }
+                // Overpaint farther model faces while leaving nearer geometry and the existing site fill visible.
+                return backing.Count == 0 ? [] : ClipRings(backing, VisibleParts(panel, _covers));
             }
         }
 
