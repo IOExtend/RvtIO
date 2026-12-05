@@ -75,6 +75,8 @@ when the same saved face belongs to more than one component. A rigid instance pl
 saved circular arcs into the view. Matching runs on horizontal face boundaries use the arc samples for
 projection and occlusion. Furniture profiles honor saved top-plan face visibility and clip component
 outlines where higher visible faces cover them.
+Visible outline spans use the projection pen of their source geometry style when the saved pen table
+resolves its width.
 Opaque plans clip supported closed generic-model instances between the saved bottom and cut planes.
 The visible projection has a white mask, and the closed section uses the category's cut pen. Shared
 projection spans use the cut pen once. Open geometry and nested cut rings are outside this path.

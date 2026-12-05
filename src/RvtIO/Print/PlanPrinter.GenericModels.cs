@@ -17,6 +17,7 @@ public static partial class PlanPrinter
         var faces = FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan));
         if (faces.Count == 0) return;
         var outline = (geometry.Faces.Any(face => face.ExcludedFromTopPlan) ? null : FixtureProfiles(geometry))
+            ?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList()
             ?? SilhouetteLines(faces, 5);
         if (outline.Count == 0) return;
         lines ??= [];

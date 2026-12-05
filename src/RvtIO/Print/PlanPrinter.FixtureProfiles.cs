@@ -8,14 +8,14 @@ namespace RvtIO.Print;
 public static partial class PlanPrinter
 {
     private sealed record FixtureFacet(List<double[]> World, List<(double X, double Y)> Ring,
-        double Left, double Bottom, double Right, double Top, double MaxZ, int Node, uint Marker);
+        double Left, double Bottom, double Right, double Top, double MaxZ, int Node, uint Marker, int StyleId);
 
     private sealed record FixtureCircularStep(Internal.Arc Arc, HashSet<uint> OutsideFaces);
 
-    private static List<(double X1, double Y1, double X2, double Y2)>? FixtureProfiles(
+    private static List<ElevationPrinter.CollectedEdge>? FixtureProfiles(
         GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false,
         bool includePlanarSteps = false, bool includeCircularSteps = false,
-        IReadOnlyList<FixtureFacet>? furnitureCovers = null)
+        IReadOnlyList<FixtureFacet>? furnitureCovers = null, Func<int, int>? projectionStyle = null)
     {
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
@@ -69,15 +69,19 @@ public static partial class PlanPrinter
             var otherFacets = groups.Where((_, index) => index != i).SelectMany(part => part.Facets)
                 .Concat(furnitureCovers ?? []).ToList();
             var rings = group.Select(facet => facet.Ring).ToList();
-            var sources = group.SelectMany(facet => Enumerable.Range(0, facet.Ring.Count).Select(vertex =>
+            var sources = group.SelectMany(facet =>
             {
-                int next = (vertex + 1) % facet.Ring.Count;
-                var a = facet.Ring[vertex];
-                var b = facet.Ring[next];
-                var (start, end) = a.CompareTo(b) <= 0
-                    ? (facet.World[vertex], facet.World[next]) : (facet.World[next], facet.World[vertex]);
-                return (Key: ElevationPrinter.ProjectedEdgeKey(a.X, a.Y, b.X, b.Y), Start: start, End: end);
-            })).ToLookup(source => source.Key);
+                int styleId = projectionStyle?.Invoke(facet.StyleId) ?? 0;
+                return Enumerable.Range(0, facet.Ring.Count).Select(vertex =>
+                {
+                    int next = (vertex + 1) % facet.Ring.Count;
+                    var a = facet.Ring[vertex];
+                    var b = facet.Ring[next];
+                    var (start, end) = a.CompareTo(b) <= 0
+                        ? (facet.World[vertex], facet.World[next]) : (facet.World[next], facet.World[vertex]);
+                    return (Key: ElevationPrinter.ProjectedEdgeKey(a.X, a.Y, b.X, b.Y), Start: start, End: end, StyleId: styleId);
+                });
+            }).ToLookup(source => source.Key);
             var solidOutline = drawSolidProfiles
                 ? ElevationPrinter.OutlineJoinedRings(rings, 0, coverOppositeEdges: true, retainSource: true) : [];
             foreach (var edge in solidOutline)
@@ -88,8 +92,8 @@ public static partial class PlanPrinter
                 var key = ElevationPrinter.ProjectedEdgeKey(a.X, a.Y, b.X, b.Y);
                 // Several edges at different heights can share a projected silhouette.
                 // Any visible span of the original edges contributes to the outline.
-                foreach (var source in sources[key].DistinctBy(source => (source.Start[2], source.End[2])))
-                    AddVisible(edge, source.Start, source.End, otherFacets);
+                foreach (var source in sources[key].DistinctBy(source => (source.Start[2], source.End[2], source.StyleId)))
+                    AddVisible(edge with { ViewLineStyleId = source.StyleId }, source.Start, source.End, otherFacets);
             }
 
             if (includePlanarSteps)
@@ -142,6 +146,7 @@ public static partial class PlanPrinter
                     || holes.Any(hole => hole.Any(p => Math.Abs(p[2] - height) > 1e-8)))
                     continue;
                 (outer, holes) = ResampleFixtureArcs(faces[index], outer, holes);
+                int styleId = projectionStyle?.Invoke(faces[index].GeometryStyle) ?? 0;
                 foreach (var loop in holes.Prepend(outer))
                     for (int j = 0; j < loop.Count; j++)
                     {
@@ -149,7 +154,8 @@ public static partial class PlanPrinter
                         var b = loop[(j + 1) % loop.Count];
                         var start = InPlan(a);
                         var end = InPlan(b);
-                        AddVisible(new(start.X, start.Y, end.X, end.Y, 0, 0, -1, -1, 0, 0, 0, 0),
+                        AddVisible(new(start.X, start.Y, end.X, end.Y, 0, 0, -1, -1, 0, 0, 0, 0)
+                            { ViewLineStyleId = styleId },
                             a, b, otherFacets);
                     }
             }
@@ -158,8 +164,10 @@ public static partial class PlanPrinter
         // A successful projection can be completely covered by a nearer mask.
         if (segments.Count == 0)
             return furnitureCovers is { Count: > 0 } && groups.Count > 0 ? [] : null;
-        return ElevationPrinter.MergeOverlaps(segments).Select(edge =>
-            (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
+        return segments.Any(edge => edge.ViewLineStyleId != 0)
+            ? segments.GroupBy(edge => edge.ViewLineStyleId)
+                .SelectMany(group => ElevationPrinter.MergeOverlaps(group.ToList())).ToList()
+            : ElevationPrinter.MergeOverlaps(segments);
 
         void AddVisible(ElevationPrinter.CollectedEdge edge, double[] a, double[] b,
             List<FixtureFacet> otherFacets)
@@ -339,7 +347,7 @@ public static partial class PlanPrinter
         var projected = contours.Select(loop => loop.Select(InPlan).ToList()).ToList();
         if (holes.Count == 0 && (face.PlaneSurface || outer.Count == 3))
         {
-            AddFixtureFacet(outer, projected[0], facets, face.GeometryNode, FixtureMarker(face));
+            AddFixtureFacet(outer, projected[0], facets, face.GeometryNode, FixtureMarker(face), face.GeometryStyle);
             return true;
         }
 
@@ -369,7 +377,7 @@ public static partial class PlanPrinter
         {
             area += Math.Abs(SignedArea([local[a], local[b], local[c]]));
             AddFixtureFacet([world[a], world[b], world[c]], [plan[a], plan[b], plan[c]], facets,
-                face.GeometryNode, FixtureMarker(face));
+                face.GeometryNode, FixtureMarker(face), face.GeometryStyle);
         }
         return expected > 0 && Math.Abs(area - expected) <= 1e-7 * outerArea;
     }
@@ -403,9 +411,12 @@ public static partial class PlanPrinter
             var world = mesh.Vertices.Select(point => ElementBuilder.TransformGeometryPoint(point, placement)).ToArray();
             if (world.Any(point => !point.All(double.IsFinite))) return false;
             var plan = world.Select(InPlan).ToArray();
+            var styles = source.Where(item => FixtureMarker(item) == (uint)face.Marker)
+                .Select(item => item.GeometryStyle).Distinct().Take(2).ToArray();
+            int styleId = styles is [var uniqueStyle] ? uniqueStyle : 0;
             foreach (var triangle in mesh.Triangles)
                 AddFixtureFacet([world[triangle[0]], world[triangle[1]], world[triangle[2]]],
-                    [plan[triangle[0]], plan[triangle[1]], plan[triangle[2]]], facets, id, (uint)face.Marker);
+                    [plan[triangle[0]], plan[triangle[1]], plan[triangle[2]]], facets, id, (uint)face.Marker, styleId);
         }
         return facets.Count > 0;
     }
@@ -413,7 +424,7 @@ public static partial class PlanPrinter
     private static uint FixtureMarker(GeoFace face) => face.SourceFace != 0 ? face.SourceFace : face.MeshMarker;
 
     private static void AddFixtureFacet(List<double[]> vertices, List<(double X, double Y)> ring,
-        List<FixtureFacet> facets, int node, uint marker)
+        List<FixtureFacet> facets, int node, uint marker, int styleId = 0)
     {
         double signed = SignedArea(ring);
         if (Math.Abs(signed) < 1e-8) return;
@@ -423,7 +434,7 @@ public static partial class PlanPrinter
             ring.Reverse();
         }
         facets.Add(new(vertices, ring, ring.Min(p => p.X), ring.Min(p => p.Y),
-            ring.Max(p => p.X), ring.Max(p => p.Y), vertices.Max(p => p[2]), node, marker));
+            ring.Max(p => p.X), ring.Max(p => p.Y), vertices.Max(p => p[2]), node, marker, styleId));
     }
 
     private static (double X, double Y) InPlan(double[] point) =>

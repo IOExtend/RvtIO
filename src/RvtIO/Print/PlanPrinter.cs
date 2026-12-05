@@ -88,6 +88,7 @@ public static partial class PlanPrinter
         internal List<(DoorPlanSymbol Symbol, double[] Transform)>? DoorSymbols { get; init; }
         internal List<List<(double X, double Y)>>? DoorFrameCuts { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
+        internal IReadOnlyDictionary<int, int>? FurnitureLineStyles { get; init; }
         internal List<StairRailStroke>? StairRailStrokes { get; init; }
         internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
@@ -321,6 +322,7 @@ public static partial class PlanPrinter
                 Start = Map(line.Start.X, line.Start.Y),
                 End = Map(line.End.X, line.End.Y),
             }).ToList(),
+            FurnitureLineStyles = content.FurnitureLineStyles,
             FixtureLines = content.FixtureLines?.Select(line =>
             {
                 var a = Map(line.X1, line.Y1);
@@ -972,6 +974,10 @@ public static partial class PlanPrinter
         bool framingDrawn = false;
         List<FramingProfile>? framingProfiles = null;
         var furnitureLines = new List<(double X1, double Y1, double X2, double Y2)>();
+        Dictionary<int, int>? furnitureLineStyles = null;
+        int FurnitureProjectionStyle(int id) => id > 0
+            && document.RawData.GraphicsStylePens?.GetValueOrDefault(id) is { GStyleType: 1, PenNumber: > 0 }
+                ? id : 0;
         var furnitureFill = new List<List<(double X, double Y)>>();
         List<(double X1, double Y1, double X2, double Y2, int StyleId)>? fixtureLines = null;
         List<(double X, double Y, double Radius)>? fixtureCircles = null;
@@ -1193,10 +1199,12 @@ public static partial class PlanPrinter
                         && mask.Right > body[0] * FeetToMillimetres && mask.Left < body[3] * FeetToMillimetres
                         && mask.Top > body[1] * FeetToMillimetres && mask.Bottom < body[4] * FeetToMillimetres).ToList();
                 }
-                var outline = containedFixture || projectedEquipment
+                var profiles = containedFixture || projectedEquipment
                     ? FixtureProfiles(geometry, respectTopPlanVisibility: filterTopPlan,
                         ignoreInactiveNodes: lineOnlyFixture, includePlanarSteps: projectedEquipment,
-                        includeCircularSteps: genericModel, furnitureCovers: covers) : null;
+                        includeCircularSteps: genericModel, furnitureCovers: covers,
+                        projectionStyle: planFurniture ? FurnitureProjectionStyle : null) : null;
+                var outline = profiles?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
                 if (outline == null)
                     outline = SilhouetteLines(faces, cell);
                 else if (genericModel && geometry.BrepSolids?.Count == 1)
@@ -1210,6 +1218,10 @@ public static partial class PlanPrinter
                 string silhouetteKey = $"{sMinX:0}:{sMinY:0}:{sMaxX:0}:{sMaxY:0}"
                     + (framingMember ? $":{outline.Sum(s => s.X1 * s.Y1 + s.X2 * s.Y2 * 2):0}" : "");
                 if (!furnitureKeys.Add(silhouetteKey)) continue;
+                if (planFurniture && profiles != null)
+                    for (int index = 0; index < profiles.Count; index++)
+                        if (profiles[index].ViewLineStyleId is > 0 and var styleId)
+                            (furnitureLineStyles ??= [])[furnitureLines.Count + index] = styleId;
                 furnitureLines.AddRange(outline);
                 // A framing plan is mostly beams: they set its page and the extent its grids are clipped to.
                 if (framingMember)
@@ -1353,6 +1365,7 @@ public static partial class PlanPrinter
                 ? ExtendRoomColorsAtDoors(document, rooms, colors, wallById, roomCut, leftOut)
                 : null,
             DoorSymbols = doorSymbols, DoorFrameCuts = doorFrameCuts, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
+            FurnitureLineStyles = furnitureLineStyles,
             StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
             RailFillRings = railFillRings,
             GenericModelLines = genericModelLines,
@@ -1925,17 +1938,21 @@ public static partial class PlanPrinter
         // A stair of the level, as the tread courses its horizontal faces outline in plan; both plans of a flight
         // draw it (base level going up, top level arriving), as the reference does.
         DrawContextLines(content.StairLines, (int)BuiltInCategory.OST_Stairs, 0.35);
-        foreach (var line in content.FurnitureLines ?? [])
+        var furnitureLines = content.FurnitureLines;
+        int furnitureLineCount = furnitureLines?.Count ?? 0;
+        for (int index = 0; index < furnitureLineCount; index++)
         {
-            if (clipRect is { } silhouetteClip)
-            {
-                if (!ElevationPrinter.ClipSegment(line.X1, line.Y1, line.X2, line.Y2,
-                    silhouetteClip.X0, silhouetteClip.Y0, silhouetteClip.X1, silhouetteClip.Y1,
-                    out double fx0, out double fy0, out double fx1, out double fy1)) continue;
-                canvas.DrawLine(ToX(fx0), ToY(fy0), ToX(fx1), ToY(fy1), furnitureLine);
-            }
-            else
-                canvas.DrawLine(ToX(line.X1), ToY(line.Y1), ToX(line.X2), ToY(line.Y2), furnitureLine);
+            var (x0, y0, x1, y1) = furnitureLines![index];
+            if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+
+            double width = furnitureLine;
+            if (content.FurnitureLineStyles?.TryGetValue(index, out int styleId) == true
+                && document?.RawData.GraphicsStylePens?.GetValueOrDefault(styleId) is { PenNumber: > 0 } style
+                && document.RawData.PenWidthTable is { } widths
+                && PenWidths.TryPenWidth(widths, style.PenNumber, scaleDenominator, out double savedWidth))
+                width = savedWidth;
+            canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), width);
         }
         foreach (var framing in content.FramingProfiles ?? [])
         {

@@ -2384,6 +2384,8 @@ public class PlanPrinterTests
         bool furniture = category == BuiltInCategory.OST_Furniture;
         if (furniture)
         {
+            foreach (int index in geometry.BrepSolids[0].FaceIndices)
+                geometry.Faces[index].GeometryStyle = 55;
             int first = geometry.Faces.Count;
             AddSolid(2, 3, [(7, 2), (8, 2), (8, 4), (7, 4)]);
             foreach (var face in geometry.Faces.Skip(first)) face.ExcludedFromTopPlan = true;
@@ -2411,9 +2413,13 @@ public class PlanPrinterTests
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([cut, top, 0], [500, 500, 500]) },
             OpaquePlanViews = new HashSet<int> { view },
             UnshadedHiddenLineViews = new HashSet<int> { view },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [54] = ((int)category, -1, 1, 1, 0, -1), [55] = (56, -1, 1, 2, 0, -1) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.18 / 304.8] }, []),
         });
 
-        var lines = PlanPrinter.CollectLevel(document, 500, view)!.FurnitureLines!;
+        var content = PlanPrinter.CollectLevel(document, 500, view)!;
+        var lines = content.FurnitureLines!;
         if (top < fixture.BoundingBox![5])
         {
             Assert.NotEmpty(lines);
@@ -2428,7 +2434,18 @@ public class PlanPrinterTests
         Assert.Contains(lines, line => Horizontal(line, 2, 3, 0.75));
         Assert.DoesNotContain(lines, line => Horizontal(line, 2, 3, 1.25));
         if (furniture)
+        {
             Assert.DoesNotContain(lines, line => Math.Max(line.X1, line.X2) > 7 * 304.8 + 1e-5);
+            var styles = content.FurnitureLineStyles!;
+            Assert.Equal(55, styles[lines.FindIndex(line => Horizontal(line, 1, 7, 1))]);
+            Assert.DoesNotContain(lines.FindIndex(line => Horizontal(line, 3, 5, 3)), styles.Keys);
+            Assert.Same(styles, PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]).FurnitureLineStyles);
+
+            var page = new PdfDocument().AddPage(PdfPageSize.A3);
+            PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: view,
+                drawGrids: false, drawFallbackDimensions: false);
+            Assert.Equal(styles.Count, page.Content.Split('\n').Count(line => line == "0.5102 w"));
+        }
 
         static bool Horizontal((double X1, double Y1, double X2, double Y2) line, double first, double last, double y)
             => Near(line.X1, first) && Near(line.X2, last) && Near(line.Y1, y) && Near(line.Y2, y);
