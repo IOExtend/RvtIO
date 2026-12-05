@@ -9571,6 +9571,34 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(9, true, 2)]
+    [InlineData(7, true, 1)]
+    [InlineData(9, false, 1)]
+    public void Collect_OverviewSectionClipsProjectedDoorAtTheEndOfItsHostWall(double wallDepth,
+        bool transverse, double visibleBottom)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var host = QuadWall(600, [[wallDepth, 0, 0], [wallDepth, 4, 0], [wallDepth, 4, 2], [wallDepth, 0, 2]],
+            [1, 0, 0]);
+        host.Geometry!.Faces[0].PlaneSurface = true;
+        host.Location = new LocationCurve { CurveType = "Line", Direction = transverse ? [1, 0, 0] : [0, 1, 0] };
+        var door = QuadWall(601, [[8, 1, 1], [8, 2, 1], [8, 2, 3], [8, 1, 3]],
+            [1, 0, 0], (int)BuiltInCategory.OST_Doors);
+        door.SerializedHostId = host.Id;
+        var document = Document(view, host, door);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var edge = Assert.Single(content.Edges, edge => edge.CategoryId == door.CategoryId
+            && Math.Abs(edge.X1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - FeetToMillimetres) < 1e-6);
+        Assert.False(edge.IsCut);
+        Assert.Equal(visibleBottom * FeetToMillimetres, Math.Min(edge.Y1, edge.Y2), 6);
+        Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.Y1, edge.Y2), 6);
+    }
+
+    [Theory]
     [InlineData(2, 600, 100, true)]
     [InlineData(1, 600, 100, false)]
     [InlineData(2, 603, 100, false)]

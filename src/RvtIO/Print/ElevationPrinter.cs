@@ -1869,7 +1869,7 @@ public static partial class ElevationPrinter
                         - Project(corners[0], face.Normal, 1)) < 1e-6);
                 bool exactStairProjectionDepth = overviewSection && face.PlaneSurface
                     && (IsStairBodyCategory(categoryId) || categoryId == (int)BuiltInCategory.OST_Walls);
-                bool transverseHostWallFace = (!cut && drawTerrainCut
+                bool transverseHostWallFace = (drawTerrainCut
                         || opaqueFineSection && (paintDetailCuts || detailCallout && viewScale < 100))
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                     && element.Location is { CurveType: "Line", Direction.Length: 3 } wallAxis
@@ -4204,10 +4204,11 @@ public static partial class ElevationPrinter
                     sloped = plane;
                 if (elementId == source.HostId)
                 {
-                    // A wall end can stand in front of the window hosted farther along the wall.
-                    bool hidesWindow = !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Windows
-                        && plane?.TransverseHostWallFace == true && !cover.Transparent;
-                    if (categoryId == (int)BuiltInCategory.OST_Walls && !hidesWindow
+                    // A wall end can cover an insert hosted farther along the same wall.
+                    bool hidesInsert = !edge.IsCut && plane?.TransverseHostWallFace == true && !cover.Transparent
+                        && (edge.CategoryId == (int)BuiltInCategory.OST_Windows
+                            || opaqueOverviewSection && edge.CategoryId == (int)BuiltInCategory.OST_Doors);
+                    if (categoryId == (int)BuiltInCategory.OST_Walls && !hidesInsert
                         || plane?.Openings?.Any(hole => PointInPolygon(x, y, hole)) == true) return false;
                     if (plane != null) sloped = plane;
                 }
