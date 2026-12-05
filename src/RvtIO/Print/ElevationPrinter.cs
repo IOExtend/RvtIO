@@ -644,7 +644,8 @@ public static partial class ElevationPrinter
                     or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_Furniture
                     or (int)BuiltInCategory.OST_StructuralFoundation or (int)BuiltInCategory.OST_SpecialityEquipment)
                 && !PlacedSiteElement(element)) continue;
-            if (element.CategoryId == (int)BuiltInCategory.OST_Viewports
+            // A rectangular wall opening is a void. Its host wall supplies the visible opening edges.
+            if (element.CategoryId is (int)BuiltInCategory.OST_Viewports or (int)BuiltInCategory.OST_SWallRectOpening
                 || electricalPipes?.ReplacedBodies.Contains(element.Id) == true
                 || electricalDucts?.ReplacedBodies.Contains(element.Id) == true) continue;
             // The section projects the generated railing symbol through its saved occurrence.

@@ -570,7 +570,9 @@ known and the edges of tessellated surfaces other than structural framing: such 
 joints, and the older rule hides some of them. Under both rules a point on the boundary of a nearer face counts as
 inside (half a millimetre): stacked wall layers and window frames project
 onto the silhouette of the mass in front, and the reference draws that silhouette once. A window or door edge
-can show through the wall identified by the insert's stored host ID. A skylight can show through the
+can show through the wall identified by the insert's stored host ID. The host wall supplies the reveal
+edges around a rectangular wall opening. The opening volume itself does not cover equipment or add
+outline strokes. A skylight can show through the
 decoded opening of its host roof face. For the host roof, depth is measured on the face beside the projected
 edge (at its midpoint under the older rule), so a nearer corner elsewhere on the slope cannot hide the window frame.
 Other roof faces can still hide it. A roof face also leaves the lower edge of its own opening visible through

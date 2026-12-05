@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Keep equipment visible through saved rectangular wall openings in elevations and sections.
 - Apply terrain ambient shading to projected window glass in ambient-lit Hidden Line overview sections.
 - Print projected glass and the saved openings in its window frame in ambient-lit Hidden Line overview sections.
 - Print saved sliding door leaf symbols and frame cuts in plans.

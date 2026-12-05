@@ -10206,6 +10206,24 @@ public class ElevationPrinterTests
         Assert.All(edges, edge => Assert.Equal(FeetToMillimetres, edge.MidDepth, 6));
     }
 
+    [Fact]
+    public void Collect_RectangularWallOpeningDoesNotCoverProjectedEquipment()
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var equipment = QuadWall(901, [[7, 0, 0], [7, 2, 0], [7, 2, 2], [7, 0, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_SpecialityEquipment);
+        var opening = QuadWall(902, [[9, -1, -1], [9, 3, -1], [9, 3, 3], [9, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_SWallRectOpening);
+        var document = Document(view, equipment, opening);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Single(content.Faces);
+        Assert.Equal(4, content.Edges.Count);
+        Assert.All(content.Edges, edge => Assert.Equal(equipment.CategoryId, edge.CategoryId));
+    }
+
     [Theory]
     [InlineData(true, true, 0, false, true)]
     [InlineData(false, true, 0, false, false)]
