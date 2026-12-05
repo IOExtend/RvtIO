@@ -383,6 +383,44 @@ public class SitePrinterTests
         Assert.Equal(expected, page.Content.Contains("W* n\n", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(BuiltInCategory.OST_Floors, "Floor", 0, true)]
+    [InlineData(BuiltInCategory.OST_Floors, "Floor", -4, true)]
+    [InlineData(BuiltInCategory.OST_Floors, "Floor", -4.01, false)]
+    [InlineData(BuiltInCategory.OST_Stairs, "StairsElement", -3, true)]
+    [InlineData(BuiltInCategory.OST_Roofs, "Roof", -2, false)]
+    public void SiteProjection_DrawsBelowRangeFloorsAndStairsWithoutCoveringTheGround(
+        BuiltInCategory category, string rootClass, double elevation, bool visible)
+    {
+        var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var element = Topography(1, [0, 0, elevation], [5, 0, elevation], [5, 5, elevation], [0, 5, elevation]);
+        element.CategoryId = (int)category;
+        element.NativeRootClassName = rootClass;
+        element.NativeRootClassChain = [rootClass];
+        element.Geometry!.Faces[0].PlaneSurface = true;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, element },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
+        });
+
+        var graphics = SitePrinter.CollectOpaqueGraphics(document, 20, null);
+        if (!visible)
+        {
+            Assert.Null(graphics);
+            return;
+        }
+
+        Assert.Equal(elevation < 0, Assert.Single(graphics!.Surfaces).OutlineOnly);
+        var page = new RvtIO.Pdf.PdfDocument().AddPage(RvtIO.Pdf.PdfPageSize.A4);
+        SitePrinter.DrawSurfaces(page, document, graphics, new SitePrinter.SiteContent([], [], [], [],
+            0, 0, 5 * FeetToMillimetres, 5 * FeetToMillimetres), 200, 0, 0);
+        Assert.Contains("h S\n", page.Content, StringComparison.Ordinal);
+        Assert.Equal(elevation >= 0, page.Content.Contains("h f\n", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void RoofProjection_PrintsTheContinuousSurfacePatternWithItsOwnPenAndMaterialColor()
     {

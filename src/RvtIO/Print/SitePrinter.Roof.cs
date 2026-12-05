@@ -22,7 +22,8 @@ public static partial class SitePrinter
         BuiltInCategory Category = BuiltInCategory.OST_Roofs,
         int RailId = 0, (double X, double Y, double Radius)? Circle = null,
         (TfBlockDeserializer.PatternGrid Grid, double X, double Y)? WallHatch = null,
-        PdfColor? RoofPatternColor = null, IReadOnlySet<int>? OmittedRoofEdges = null);
+        PdfColor? RoofPatternColor = null, IReadOnlySet<int>? OmittedRoofEdges = null,
+        bool OutlineOnly = false);
 
     internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis)
     {
@@ -78,9 +79,11 @@ public static partial class SitePrinter
             if (rail && !VisibleTopRail(element)) continue;
             var railFaces = rail ? new List<GeoFace>() : null;
             List<List<(double X, double Y)>>? glazing = null;
+            // The plan projection range for floors and stairs extends four feet below the bottom plane.
+            double bottom = horizontal ? range.Bottom - 4 : range.Bottom;
             foreach (var face in geometry.Faces)
             {
-                if (face.CurvedSurface || face.OuterVertices is not { Count: >= 3 } outer || !InRange(outer)
+                if (face.CurvedSurface || face.OuterVertices is not { Count: >= 3 } outer || !InRange(outer, bottom)
                     || face.InnerVertices?.Any(hole => hole.Any(p => !Valid(p))) == true) continue;
                 if (rail)
                 {
@@ -107,7 +110,8 @@ public static partial class SitePrinter
                 surfaces.Add((outer.Average(p => p[2]), face, new SiteSurface(rings,
                     grid,
                     rings.Count > 1 && glazing is { Count: > 0 } ? glazing : null,
-                    Category: category, RailId: rail ? element.Id : 0, RoofPatternColor: patternColor),
+                    Category: category, RailId: rail ? element.Id : 0, RoofPatternColor: patternColor,
+                    OutlineOnly: horizontal && outer[0][2] < range.Bottom),
                     category == BuiltInCategory.OST_Roofs ? element.Id : 0));
             }
             if (railFaces is { Count: > 0 }) addedCasters.Add(element.Id, railFaces);
@@ -164,7 +168,7 @@ public static partial class SitePrinter
             foreach (var face in geometry.Faces)
             {
                 if (face is not { PlaneSurface: true, CurvedSurface: false, Normal: [_, _, > 0.999999],
-                        OuterVertices: { Count: >= 3 } outer } || !InRange(outer)
+                        OuterVertices: { Count: >= 3 } outer } || !InRange(outer, range.Bottom)
                     || outer.Any(point => Math.Abs(point[2] - outer[0][2]) > 1e-8)
                     || face.InnerLoops is { Count: > 0 } && face.InnerVertices is not { Count: > 0 }
                     || face.InnerVertices?.Any(hole => hole.Count < 3 || hole.Any(point => !Valid(point))) == true
@@ -199,7 +203,7 @@ public static partial class SitePrinter
                 foreach (var face in window.Geometry!.Faces)
                 {
                     if (!face.PlaneSurface || face.CurvedSurface
-                        || face.OuterVertices is not { Count: >= 3 } vertices || !InRange(vertices)) continue;
+                        || face.OuterVertices is not { Count: >= 3 } vertices || !InRange(vertices, range.Bottom)) continue;
                     var material = document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1);
                     if (material?.SerializedMaterialTransparency == 0)
                         frameFaces.Add(face);
@@ -218,8 +222,8 @@ public static partial class SitePrinter
         }
 
         static bool Valid(double[] point) => point.Length == 3 && point.All(double.IsFinite);
-        bool InRange(List<double[]> vertices) =>
-            vertices.All(p => Valid(p) && p[2] >= range.Bottom - 1e-9 && p[2] <= range.Cut + 1e-9);
+        bool InRange(List<double[]> vertices, double bottom) =>
+            vertices.All(p => Valid(p) && p[2] >= bottom - 1e-9 && p[2] <= range.Cut + 1e-9);
 
         (double X, double Y) InView(double[] point) => basis == null
             ? (point[0] * FeetToMillimetres, point[1] * FeetToMillimetres)
@@ -400,12 +404,16 @@ public static partial class SitePrinter
                 if (surface.Visible != null) page.EndClip();
                 continue;
             }
-            page.FillPolygonUnion(projected, 1);
-            if (surface.Shadows is { Count: > 0 } shadows)
+            // Below-range projections retain the ground and its shadow behind the outline.
+            if (!surface.OutlineOnly)
             {
-                page.BeginPolygonClip(projected);
-                page.FillPolygonUnion(shadows.Select(OnPage), graphics.ShadowGray);
-                page.EndClip();
+                page.FillPolygonUnion(projected, 1);
+                if (surface.Shadows is { Count: > 0 } shadows)
+                {
+                    page.BeginPolygonClip(projected);
+                    page.FillPolygonUnion(shadows.Select(OnPage), graphics.ShadowGray);
+                    page.EndClip();
+                }
             }
             if (surface.Grid is { } grid)
                 page.FillWithClippedParallelLines(projected, grid.Spacing / scale, grid.Angle,

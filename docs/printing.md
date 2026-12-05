@@ -1234,6 +1234,8 @@ closed cut contours.
 Opaque site plans with supported lighting project shadows from planar roof, wall, floor, stair, terrain and pad faces.
 Site plans use placed model geometry for these surfaces and shadows. For elements in a family definition,
 their visible placement comes from the family occurrence.
+Floor and stair tops up to four feet below the plan's bottom plane contribute their visible projected
+outlines in opaque site plans. These outlines leave the ground and its shadow visible behind them.
 View-relative lighting uses the view's right, up and depth axes for the saved azimuth and altitude.
 At a fixed azimuth, the altitude changes the shadow displacement along the view's up axis only.
 A zero altitude can still cast shadows along the view's right axis.
