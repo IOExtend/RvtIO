@@ -179,7 +179,7 @@ public class SolarStudyOverlayTests
     }
 
     [Fact]
-    public void CompassRingUsesItsGroundPlaneDepthAtEachPoint()
+    public void CompassRingAndAxesUseTheirGroundPlaneDepthAtEachPoint()
     {
         var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 0.6, 0.8], [0, 0.8, -0.6],
             -80, -80, 80, 80, false);
@@ -201,9 +201,9 @@ public class SolarStudyOverlayTests
         byte[] nearerRing = [24, 48, 72], fartherRing = [24, 48, 72], openBackground = [24, 48, 72];
         double ringY = overlay.Radius * 1.025 * 0.6;
 
-        overlay.Paint(nearerRing, 1, 1, -0.05, -ringY + 0.05, 0.1, 0.1, [6]);
-        overlay.Paint(fartherRing, 1, 1, -0.05, ringY + 0.05, 0.1, 0.1, [6]);
-        overlay.Paint(openBackground, 1, 1, -0.05, ringY + 0.05, 0.1, 0.1, [double.PositiveInfinity]);
+        overlay.Paint(nearerRing, 1, 1, 0.15, -ringY + 0.05, 0.1, 0.1, [6]);
+        overlay.Paint(fartherRing, 1, 1, 0.15, ringY + 0.05, 0.1, 0.1, [6]);
+        overlay.Paint(openBackground, 1, 1, 0.15, ringY + 0.05, 0.1, 0.1, [double.PositiveInfinity]);
 
         Assert.Equal(new byte[] { 24, 48, 72 }, fartherRing);
         Assert.Equal(new byte[] { 138, 138, 138 }, nearerRing);
@@ -218,6 +218,21 @@ public class SolarStudyOverlayTests
         Assert.Equal(new byte[] { 102, 102, 102 }, SampleSector(-1, 1.09));
         Assert.Equal(new byte[] { 64, 128, 192 }, SampleSector(4, 1.09));
         Assert.Equal(new byte[] { 64, 128, 192 }, SampleSector(-1, 0.985));
+
+        Assert.Equal(new byte[] { 102, 102, 102 }, SampleAxis(0.7, double.PositiveInfinity));
+        Assert.Equal(new byte[] { 102, 102, 102 }, SampleAxis(-0.7, 6));
+        Assert.Equal(new byte[] { 64, 128, 192 }, SampleAxis(0.7, 6));
+        Assert.Equal(new byte[] { 102, 102, 102 }, SampleAxis(1.095, double.PositiveInfinity));
+        Assert.Equal(new byte[] { 64, 128, 192 }, SampleAxis(1.105, double.PositiveInfinity));
+        Assert.Equal(new byte[] { 64, 128, 192 }, SampleAxis(0.7, double.PositiveInfinity, offset: 0.08));
+
+        byte[] SampleAxis(double radiusFraction, double depth, double offset = 0)
+        {
+            byte[] pixel = [64, 128, 192];
+            double y = 0.6 * radiusFraction * overlay.Radius;
+            overlay.Paint(pixel, 1, 1, offset - 0.01, y + 0.01, 0.02, 0.02, [depth]);
+            return pixel;
+        }
 
         byte[] SampleSector(double azimuth, double radiusFraction = 1.025, bool shaded = false)
         {

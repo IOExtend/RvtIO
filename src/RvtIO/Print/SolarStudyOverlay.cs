@@ -10,8 +10,8 @@ internal sealed class SolarStudyOverlay
 {
     private const double CompassOutside = 1.05;
     private const double CompassMajorTickOutside = 1.10;
-    private const double CompassTickWidthMm = 0.09;
-    private const int CompassTickGray = 102;
+    private const double CompassStrokeWidthMm = 0.09;
+    private const int CompassStrokeGray = 102;
     private const int CompassDarkSectorGray = 138;
     private const double GuideWidthMm = 0.25;
     private const double PointsToMillimetres = 25.4 / 72;
@@ -252,7 +252,8 @@ internal sealed class SolarStudyOverlay
         double sinLat = Math.Sin(_latitude), cosLat = Math.Cos(_latitude);
         double pen = Math.Max(dx, dy) / Radius * 0.6;
         ViewportSurfaceEdges? compassTicks = null;
-        double compassTickMargin = 0;
+        ViewportSurfaceEdges? compassAxes = null;
+        double compassStrokeMargin = 0;
         if (Math.Abs(determinant) > 1e-6)
         {
             compassTicks = new(Enumerable.Range(0, 72).Select(tick =>
@@ -261,10 +262,14 @@ internal sealed class SolarStudyOverlay
                 double east = -Math.Sin(angle), north = Math.Cos(angle);
                 double end = tick % 3 == 0 ? CompassMajorTickOutside : CompassOutside;
                 return (Project(east, north, 0), Project(end * east, end * north, 0));
-            }), CompassTickWidthMm, CompassTickGray * 0x010101);
-            // Map a pixel and the paper pen back to the compass plane for the radial bounds check.
-            compassTickMargin = ((dx + CompassTickWidthMm) * Math.Sqrt(_up.X * _up.X + _up.Y * _up.Y)
-                + (dy + CompassTickWidthMm) * Math.Sqrt(_right.X * _right.X + _right.Y * _right.Y))
+            }), CompassStrokeWidthMm, CompassStrokeGray * 0x010101);
+            compassAxes = new([
+                (Project(-CompassMajorTickOutside, 0, 0), Project(CompassMajorTickOutside, 0, 0)),
+                (Project(0, -CompassMajorTickOutside, 0), Project(0, CompassMajorTickOutside, 0)),
+            ], CompassStrokeWidthMm, CompassStrokeGray * 0x010101);
+            // Map a pixel and the paper pen back to the compass plane for the bounds checks.
+            compassStrokeMargin = ((dx + CompassStrokeWidthMm) * Math.Sqrt(_up.X * _up.X + _up.Y * _up.Y)
+                + (dy + CompassStrokeWidthMm) * Math.Sqrt(_right.X * _right.X + _right.Y * _right.Y))
                 / (2 * Radius * Math.Abs(determinant));
         }
         for (int row = 0; row < rows; ++row)
@@ -277,13 +282,13 @@ internal sealed class SolarStudyOverlay
                 double u = (x - X) / Radius;
                 int pixel = 3 * (row * columns + col);
                 bool hasModel = rgb[pixel] != 255 || rgb[pixel + 1] != 255 || rgb[pixel + 2] != 255;
-                if (compassTicks != null)
+                if (compassTicks != null && compassAxes != null)
                 {
                     double east = (_up.Y * u - _right.Y * v) / determinant;
                     double north = (_right.X * v - _up.X * u) / determinant;
                     double r = Math.Sqrt(east * east + north * north);
                     double compassDepth = _centerDepth + _modelRadius * (east * _look.X + north * _look.Y);
-                    if (r <= CompassMajorTickOutside + compassTickMargin
+                    if (r <= CompassMajorTickOutside + compassStrokeMargin
                         && (modelDepth == null || compassDepth <= modelDepth[pixel / 3] + 1e-5))
                     {
                         double degrees = Math.Atan2(-east, north) / Radians;
@@ -299,14 +304,11 @@ internal sealed class SolarStudyOverlay
                         }
                         bool circle = Math.Abs(r - 1) < pen || Math.Abs(r - CompassOutside) < pen;
                         if (circle) Blend(pixel, 115, 115, 115, 0.53);
-                        if (r >= 1 - compassTickMargin)
-                        {
-                            double coverage = compassTicks.Coverage(x, y, dx, dy);
-                            if (coverage > 0) Blend(pixel, CompassTickGray, CompassTickGray, CompassTickGray, coverage);
-                        }
-                        if (r <= 1.09 && rgb[pixel] == 255 && rgb[pixel + 1] == 255 && rgb[pixel + 2] == 255
-                            && Math.Min(Math.Abs(east), Math.Abs(north)) < pen)
-                            Blend(pixel, 170, 170, 170, 0.4);
+                        double coverage = Math.Min(Math.Abs(east), Math.Abs(north)) <= compassStrokeMargin
+                            ? compassAxes.Coverage(x, y, dx, dy) : 0;
+                        if (r >= 1 - compassStrokeMargin)
+                            coverage = Math.Max(coverage, compassTicks.Coverage(x, y, dx, dy));
+                        if (coverage > 0) Blend(pixel, CompassStrokeGray, CompassStrokeGray, CompassStrokeGray, coverage);
                     }
                 }
                 if (_hours == null || u * u + v * v >= 1) continue;

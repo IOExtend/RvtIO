@@ -350,8 +350,9 @@ opaque gray (RGB 138 in the Revit PDF) and half-transparent white in 15-degree s
 gray sector begins at azimuth 359 degrees. Model shadows reach opaque sectors at the compass's
 saved ground-plane depth using the view's shadow intensity.
 The compass draws a tick every five degrees in both sector colors. Every third tick begins at the
-inner radius and extends to 110% of that radius. Ticks use a 0.09 mm paper pen, with coverage
-computed after projection onto the sheet.
+inner radius and extends to 110% of that radius. The true north and east axes also extend to 110%
+of the inner radius. Both the axes and ticks use a 0.09 mm gray paper pen, with coverage computed
+after projection onto the sheet.
 The latitude, longitude and time zone drive the solar band and dates. Hourly studies show the active sun and its time,
 and shade the exposed side of the solar band that faces away from the active sun.
 The start and end dates mark separate daily guides when their full dates differ, including studies that
@@ -363,7 +364,7 @@ guides at sunrise. The active day's sunrise and sunset labels sit inside the hor
 ephemeris as the guide, rounded to the nearest minute. The active time is centered above the sun marker.
 The compass letters and time and date labels scale with the printed band radius, with font sizes rounded
 to half-point increments.
-Opaque model geometry hides the compass ring and ticks where they lie behind the model on the saved ground plane.
+Opaque model geometry hides the compass ring, axes and ticks where the ground plane lies behind the model.
 In the supported shaded lighting mode, a visible side of the solar band can contain several passes
 over the same declination and hour angle. Each pass transmits half the background. Native controls
 in the Solar Analysis view preserve about 51% of the blue channel with one pass and 26% with two.
