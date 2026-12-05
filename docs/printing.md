@@ -1163,6 +1163,22 @@ pixels. A distance-weighted world-space ray probe calibrated on the same section
 22 at the saved height. The coverage result measures an isolated tree with terrain. Neighboring
 plants and model geometry also contribute to the native tone in a complete scene.
 
+Revit 2022 controls in Longitudinal Section separate those contributions. Removing the building
+lightens the saved oak and poplar crown samples by 9.7 and 6.3 gray levels on average. Removing
+all other trees while retaining building and terrain lightens the corresponding crowns by 3.6
+and 3.1 levels. Removing only the poplar lightens the oak by 1.4 levels. Changing sunlight
+intensity from 0 to 100 preserves the sampled pixels on both crowns, with each tree isolated
+and in the complete model. Setting cast-shadow intensity to zero also preserves the crown pixels
+in the complete model.
+The current RvtIO print renders the measured oak interior 7.6 gray levels lighter than the native
+export and the poplar 7.8 darker. With the same visibility changes, removing the poplar and
+removing all neighbors raise the printed oak by 0.29 and 0.52 levels, respectively.
+Counting only terrain closer to the receiver in the existing
+coverage curve increased the estimated error on both trees. Fitting the full native tone from
+projected coverage and depth improved the held-out oak and Building Section tree in the respective
+best trials, while increasing error on the held-out poplar. These controls give separate targets
+for the ambient base and the contributions of terrain, structure, and neighboring trees.
+
 Discovered light-source construction faces are omitted from elevations and sections.
 Fine Hidden Line sections and full-section callouts shade view-aligned, opaque lighting fixture faces over
 the neutral base of an isolated fixture. They sample nearby geometry and the terrain in front of the fixture
