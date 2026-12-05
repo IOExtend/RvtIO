@@ -3329,7 +3329,7 @@ public class PlanPrinterTests
         double outerRailX = railBounds[3] * 304.8;
         Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_RailingTopRail
             && Math.Abs(line.X1 - outerRailX) < 0.001 && Math.Abs(line.X2 - outerRailX) < 0.001);
-        var railStrokes = Assert.IsType<List<PlanPrinter.StairRailStroke>>(content.StairRailStrokes);
+        var railStrokes = Assert.IsType<List<PlanPrinter.ProjectedStairStroke>>(content.StairRailStrokes);
         var topRail = railStrokes.Where(stroke => styles[stroke.StyleId].CategoryId == (int)BuiltInCategory.OST_RailingTopRailAboveCut).ToArray();
         Assert.Equal(2, topRail.Length);
         var outer = Assert.Single(topRail, stroke =>

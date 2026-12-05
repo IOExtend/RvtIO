@@ -1506,6 +1506,9 @@ The cut line goes through the last tread at or below the view's cut elevation, u
 angle and symbol size. The part below the line masks the room fill in white. The part above it uses the
 stairs' above-cut projection styles and leaves the room fill visible. A straight run with both side paths
 fully inside the visible range below the cut uses the saved tread fronts and a white mask across the run.
+For the outline of a run above its plan cut, the saved inclined side paths supply the length of each
+edge before projection. The printer fits the saved dash pattern on that length and projects the
+dashes and spaces into the plan. A sloped edge must match both endpoints of its saved plan outline.
 For a sketched run arriving at the plan's level below its cut, a stair path owned by the view identifies
 the descending projection. The saved nosings and both side paths draw the run through its opening,
 including treads below the plan's ordinary bottom clip. The joined side paths mask the room colour.

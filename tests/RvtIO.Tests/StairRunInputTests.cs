@@ -26,6 +26,23 @@ public class StairRunInputTests
         Assert.Equal(new(1, -0.0, 0), Assert.Single(input.Directions));
     }
 
+    [Theory]
+    [InlineData(false, 0.6)]
+    [InlineData(true, 1.0)]
+    public void PlanOutlineRetainsTheProjectionOfItsMatchingSlopedCurve(bool moveSlopedCurve, double expected)
+    {
+        var (bytes, positions) = Build(outlineFixture: true);
+        if (moveSlopedCurve)
+            BitConverter.GetBytes(1.0).CopyTo(bytes, positions["slopedLeftOrigin"]);
+
+        var plan = Assert.IsType<TfBlockDeserializer.StairPlanInput>(Decode(bytes)?.Plan);
+        var left = Assert.Single(plan.Left);
+        Assert.Equal((0d, 0d, 3d, 0d, 0d), (left.X1, left.Y1, left.X2, left.Y2, left.Elevation));
+        Assert.Equal(expected, left.DashProjection, 10);
+        Assert.Equal(0.8, Assert.Single(plan.Right).DashProjection, 10);
+        Assert.All(plan.Treads, tread => Assert.Equal(1, tread.DashProjection));
+    }
+
     [Fact]
     public void EveryPayloadTruncationRejectsWithSelfConsistentFraming()
     {
@@ -123,10 +140,13 @@ public class StairRunInputTests
         => TfBlockDeserializer.ExtractStairRunInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3708);
 
     internal static (byte[] Bytes, Dictionary<string, int> Positions) Build(ushort cellClass = 3725,
-        int curves = 1, bool baseLine = false, bool duplicateCell = false, ushort curveClass = 1736)
+        int curves = 1, bool baseLine = false, bool duplicateCell = false, ushort curveClass = 1736,
+        bool outlineFixture = false)
     {
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         var positions = new Dictionary<string, int>(); var queue = new List<ushort>();
+        var outlineLoops = new Dictionary<int, int>();
+        var outlineCurves = new Dictionary<int, int>();
         writer.Write(42u); writer.Write(0u); writer.Write(0u); writer.Write((ushort)3708);
         Class(3708, -1);
         for (int index = 0; index < queue.Count; index++) Class(queue[index], index);
@@ -147,7 +167,24 @@ public class StairRunInputTests
                 if (index == -1 && field.Name == "m_stairsId") { writer.Write(43); continue; }
                 if (index == -1 && field.Name == "m_cellList") { Pointer(653); continue; }
                 if (index == -1 && field.Name == "m_compatibleCrvInfo") { writer.Write(new byte[21]); continue; }
-                if (index == -1 && field.Name == "m_oRefCurvesArr") { writer.Write(1u); Pointer(938); continue; }
+                if (index == -1 && field.Name == "m_oRefCurvesArr")
+                {
+                    int count = outlineFixture ? 12 : 1;
+                    writer.Write((uint)count);
+                    for (int slot = 0; slot < count; slot++)
+                    {
+                        if (outlineFixture) outlineLoops.Add(queue.Count, slot);
+                        Pointer(938);
+                    }
+                    continue;
+                }
+                if (index == -1 && outlineFixture && field.Name == "m_orderedNosingFront")
+                {
+                    writer.Write(2u);
+                    outlineLoops.Add(queue.Count, 12); Pointer(938);
+                    outlineLoops.Add(queue.Count, 13); Pointer(938);
+                    continue;
+                }
                 if (cls == 653 && field.Name == "m_cells")
                 {
                     writer.Write(duplicateCell ? 2u : 1u); Pointer(cellClass);
@@ -156,9 +193,40 @@ public class StairRunInputTests
                 }
                 if (cls == 938 && field.Name == "m_curves")
                 {
+                    if (outlineLoops.TryGetValue(index, out int slot))
+                    {
+                        writer.Write(1u);
+                        outlineCurves.Add(queue.Count, slot);
+                        Pointer(1736);
+                        continue;
+                    }
                     writer.Write((uint)curves); for (int i = 0; i < curves; i++) Pointer(curveClass); continue;
                 }
                 if (cls == 3725 && baseLine && field.Name == "m_baseLines") { writer.Write(1u); Pointer(1736); continue; }
+                if (cls == 1736 && outlineCurves.TryGetValue(index, out int role))
+                {
+                    if (field.Name == "m_origin")
+                    {
+                        if (role == 4) positions["slopedLeftOrigin"] = checked((int)stream.Position);
+                        writer.Write(0.0);
+                        writer.Write(role is 5 or 11 ? 1.0 : 0.0);
+                        writer.Write(role >= 12 ? role - 11.0 : 0.0);
+                        continue;
+                    }
+                    if (field.Name == "m_endParams")
+                    {
+                        writer.Write(0.0);
+                        writer.Write(role is 4 or 5 ? 5.0 : role is 10 or 11 ? 3.0 : 1.0);
+                        continue;
+                    }
+                    if (field.Name == "m_dirVec")
+                    {
+                        writer.Write(role is 4 or 5 ? 0.6 : 1.0);
+                        writer.Write(0.0);
+                        writer.Write(role switch { 4 => 0.8, 5 => 0.45, _ => 0.0 });
+                        continue;
+                    }
+                }
                 if (cls == 1736 && field.Name == "m_endParams") { writer.Write(0.0); writer.Write(1.0); continue; }
                 if (cls == 1736 && field.Name == "m_dirVec")
                 {

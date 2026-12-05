@@ -525,7 +525,8 @@ public static partial class PlanPrinter
     private static bool CollectSavedStair(RvtDocument document, Element stair, int viewId, int levelId,
         (double Bottom, double Cut, double Top) range,
         IEnumerable<Element> topRails, IEnumerable<Element> railings, HashSet<int> savedTopRails,
-        List<List<Point>> fills, List<StairRailStroke> railingStrokes, Func<List<FramingFloorCover>> getFloors,
+        List<List<Point>> fills, List<ProjectedStairStroke> railingStrokes, List<ProjectedStairStroke> outlineStrokes,
+        Func<List<FramingFloorCover>> getFloors,
         List<FloorClippedStairFill> clippedFills, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
     {
         // shortcut: one run with linear side paths and at most one landing.
@@ -706,8 +707,8 @@ public static partial class PlanPrinter
         var strokes = lines ??= [];
         DrawPath(left, outline);
         DrawPath(right, outline);
-        DrawPath(leftAbove, outlineAbove);
-        DrawPath(rightAbove, outlineAbove);
+        DrawAboveOutline(leftAbove, plan.Left, outlineAbove);
+        DrawAboveOutline(rightAbove, plan.Right, outlineAbove);
         DrawPath(mark, cutMark);
         foreach (var edge in plan.Treads)
             DrawSplit((edge.X1, edge.Y1), (edge.X2, edge.Y2), nosing, nosingAbove);
@@ -728,7 +729,7 @@ public static partial class PlanPrinter
                     var mask = ElevationPrinter.ClipHalfPlane(ring, point => RailDistance(point) >= 0, RailDistance);
                     if (mask.Count >= 3) fills.Add(mask);
                 }
-                var aboveRail = new List<StairRailStroke>();
+                var aboveRail = new List<ProjectedStairStroke>();
                 foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, (int)BuiltInCategory.OST_RailingTopRail,
                     retainSource: true))
                 {
@@ -805,6 +806,22 @@ public static partial class PlanPrinter
         void DrawPath(List<Point> path, int style)
         {
             for (int i = 1; i < path.Count; i++) AddStairLine(strokes, path[i - 1], path[i], style);
+        }
+
+        void DrawAboveOutline(List<Point> path, TfBlockDeserializer.StairPlanLine[] side, int style)
+        {
+            // The above-cut path contains the suffix of the saved edges, with its first edge clipped at the mark.
+            int firstEdge = side.Length - (path.Count - 1);
+            for (int i = 1; i < path.Count; i++)
+            {
+                double projection = side[firstEdge + i - 1].DashProjection;
+                if (projection == 1)
+                    AddStairLine(strokes, path[i - 1], path[i], style);
+                else
+                    outlineStrokes.Add(new(InPlanPoint(path[i - 1]), InPlanPoint(path[i]), style, projection));
+            }
+
+            static Point InPlanPoint(Point point) => (point.X * FeetToMillimetres, point.Y * FeetToMillimetres);
         }
 
         void AddMask(IEnumerable<Point> boundary, List<List<List<Point>>>? covers = null)
@@ -923,10 +940,10 @@ public static partial class PlanPrinter
         }
     }
 
-    internal sealed record StairRailStroke(Point Start, Point End, int StyleId, double Projection);
+    internal sealed record ProjectedStairStroke(Point Start, Point End, int StyleId, double Projection);
 
-    private static void AddTopRailStrokes(List<StairRailStroke> outline,
-        List<(double X1, double Y1, double X2, double Y2, int StyleId)> lines, List<StairRailStroke> inclined)
+    private static void AddTopRailStrokes(List<ProjectedStairStroke> outline,
+        List<(double X1, double Y1, double X2, double Y2, int StyleId)> lines, List<ProjectedStairStroke> inclined)
     {
         // Revit fits one pattern along a straight projected rail side, including its flat end at a turn.
         var flat = outline.Where(edge => edge.Projection == 1).ToList();
@@ -972,7 +989,7 @@ public static partial class PlanPrinter
     }
 
     private static void CollectInclinedStairRailStrokes(RvtDocument document, Element railing, int style,
-        Func<Point, double> distance, List<StairRailStroke> strokes)
+        Func<Point, double> distance, List<ProjectedStairStroke> strokes)
     {
         if (railing.SerializedBaseRailingSymbolId is not int symbolId
             || document.GetElement(symbolId) is not { NativeRecordClass: 492, Geometry.BrepSolids: { } solids } symbol

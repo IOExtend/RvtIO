@@ -10,7 +10,8 @@ internal static partial class TfBlockDeserializer
         int BaseRiserIndex, int TopRiserIndex, int BeginWithRiser = -1, int EndWithRiser = -1);
     internal sealed record StairRunInput(int OwnerId, int StairsId, StairRunStyle Style,
         StairPathDirection[] Directions, StairRunNumbers? Numbers = null, StairPlanInput? Plan = null);
-    internal readonly record struct StairPlanLine(double X1, double Y1, double X2, double Y2, double Elevation);
+    internal readonly record struct StairPlanLine(double X1, double Y1, double X2, double Y2, double Elevation,
+        double DashProjection = 1);
     internal sealed record StairPlanInput(StairPlanLine[] Treads, StairPlanLine[] Left, StairPlanLine[] Right,
         StairPlanLine[] Center);
 
@@ -23,7 +24,7 @@ internal static partial class TfBlockDeserializer
         var cursor = new Cursor { D = data, Pos = start + 14, End = checked((int)((long)start + 12 + size)), RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int cellList = -1, cachedLoop = -1, cell = -1, stairId = 0;
-        int[]? cachedCurves = null, outlineLoops = null;
+        int[]? cachedCurves = null, outlineLoops = null, slopedOutlineLoops = null;
         int firstTread = -1, pastLastTread = -1;
         var planLoops = new Dictionary<int, int[]>();
         double bottom = double.NaN, top = double.NaN, width = double.NaN;
@@ -87,7 +88,10 @@ internal static partial class TfBlockDeserializer
                     // The two projected open side paths follow the ten path/riser reference groups.
                     if (BitConverter.ToUInt32(data, position) == 12 && queue.Count - before == 12
                         && queue.Skip(before).All(item => item.Cls == 938))
+                    {
+                        slopedOutlineLoops = [before + 4, before + 5];
                         outlineLoops = [before + 10, before + 11];
+                    }
                 }
                 if (field is { Declaring: 3708, Name: "m_orderedNosingFront", Type: 14, Mods: 81, Ref: null }
                     && queue.Count > before && BitConverter.ToUInt32(data, position) == queue.Count - before
@@ -155,6 +159,7 @@ internal static partial class TfBlockDeserializer
                     }
                     if (sourceField is { Declaring: 938, Name: "m_curves", Type: 14, Mods: 81, Ref: null }
                         && (index == cachedLoop || outlineLoops?.Contains(index) == true
+                            || slopedOutlineLoops?.Contains(index) == true
                             || index >= firstTread && index < pastLastTread)
                         && queue.Count > before && BitConverter.ToUInt32(data, position) == queue.Count - before
                         && queue.Skip(before).All(item => item.Cls == 1736))
@@ -193,7 +198,14 @@ internal static partial class TfBlockDeserializer
                 int[] treadLoops = Enumerable.Range(firstTread, pastLastTread - firstTread).ToArray();
                 if (treadLoops.All(loop => planLoops.TryGetValue(loop, out var lines) && lines.Length == 1)
                     && ReadPlanLines(treadLoops) is { } treads)
+                {
+                    if (slopedOutlineLoops is [int slopedLeft, int slopedRight])
+                    {
+                        SetOutlineProjections(leftSide, slopedLeft);
+                        SetOutlineProjections(rightSide, slopedRight);
+                    }
                     plan = new(treads, leftSide, rightSide, ReadPlanLines([cachedLoop]) ?? []);
+                }
             }
             return new(owner, stairId, queue[cell].Cls switch { 3725 => StairRunStyle.Straight, 3723 => StairRunStyle.Spiral, _ => StairRunStyle.Sketched },
                 path, numbers, plan);
@@ -225,6 +237,28 @@ internal static partial class TfBlockDeserializer
             return double.IsFinite(line.X1) && double.IsFinite(line.Y1)
                 && double.IsFinite(line.X2) && double.IsFinite(line.Y2)
                 && (line.X1 != line.X2 || line.Y1 != line.Y2) ? line : null;
+        }
+
+        void SetOutlineProjections(StairPlanLine[] outline, int slopedLoop)
+        {
+            if (!planLoops.TryGetValue(slopedLoop, out var source) || source.Length != outline.Length) return;
+            const double tolerance = 1e-8;
+            for (int i = 0; i < outline.Length; i++)
+            {
+                int index = source[i];
+                if (!origins.TryGetValue(index, out var origin) || !directions.TryGetValue(index, out var direction)
+                    || !bounds.TryGetValue(index, out var span)) continue;
+                // A slope belongs to this edge only when its plan endpoints agree with the saved side path.
+                var line = outline[i];
+                if (!(Math.Abs(origin.X + span.First * direction.X - line.X1) <= tolerance
+                    && Math.Abs(origin.Y + span.First * direction.Y - line.Y1) <= tolerance
+                    && Math.Abs(origin.X + span.Last * direction.X - line.X2) <= tolerance
+                    && Math.Abs(origin.Y + span.Last * direction.Y - line.Y2) <= tolerance)) continue;
+                double horizontal = Math.Sqrt(direction.X * direction.X + direction.Y * direction.Y);
+                double projection = horizontal / Math.Sqrt(horizontal * horizontal + direction.Z * direction.Z);
+                if (projection is > 0 and <= 1)
+                    outline[i] = line with { DashProjection = projection };
+            }
         }
     }
 }

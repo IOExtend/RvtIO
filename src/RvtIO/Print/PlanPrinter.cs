@@ -89,7 +89,8 @@ public static partial class PlanPrinter
         internal List<List<(double X, double Y)>>? DoorFrameCuts { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
         internal IReadOnlyDictionary<int, int>? FurnitureLineStyles { get; init; }
-        internal List<StairRailStroke>? StairRailStrokes { get; init; }
+        internal List<ProjectedStairStroke>? StairRailStrokes { get; init; }
+        internal List<ProjectedStairStroke>? StairOutlineStrokes { get; init; }
         internal List<FloorClippedStairFill>? FloorClippedStairFills { get; init; }
         internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
@@ -323,6 +324,11 @@ public static partial class PlanPrinter
                 return (a.X, a.Y, b.X, b.Y, line.Cut);
             }).ToList(),
             StairRailStrokes = content.StairRailStrokes?.Select(line => line with
+            {
+                Start = Map(line.Start.X, line.Start.Y),
+                End = Map(line.End.X, line.End.Y),
+            }).ToList(),
+            StairOutlineStrokes = content.StairOutlineStrokes?.Select(line => line with
             {
                 Start = Map(line.Start.X, line.Start.Y),
                 End = Map(line.End.X, line.End.Y),
@@ -1032,7 +1038,8 @@ public static partial class PlanPrinter
         List<ElevationPrinter.CollectedEdge>? roomSeparators = null;
         var savedStairs = new HashSet<int>();
         var savedTopRails = new HashSet<int>();
-        var stairRailStrokes = new List<StairRailStroke>();
+        var stairRailStrokes = new List<ProjectedStairStroke>();
+        var stairOutlineStrokes = new List<ProjectedStairStroke>();
         var floorClippedStairFills = new List<FloorClippedStairFill>();
         List<FramingFloorCover>? planFloorCovers = null;
         var stairRailings = opaqueFurniture && planRange != null
@@ -1131,7 +1138,7 @@ public static partial class PlanPrinter
                 && opaqueFurniture && viewId is int planView && planRange is { } stairRange
                 && OnLevel(element, levelId)
                 && CollectSavedStair(document, element, planView, levelId, stairRange, stairTopRails?[element.Id] ?? [],
-                    stairRailings?[element.Id] ?? [], savedTopRails, furnitureFill, stairRailStrokes,
+                    stairRailings?[element.Id] ?? [], savedTopRails, furnitureFill, stairRailStrokes, stairOutlineStrokes,
                     () => planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, stairRange.Bottom, stairRange.Cut),
                     floorClippedStairFills, ref fixtureLines))
             {
@@ -1393,6 +1400,7 @@ public static partial class PlanPrinter
             DoorSymbols = doorSymbols, DoorFrameCuts = doorFrameCuts, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             FurnitureLineStyles = furnitureLineStyles,
             StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
+            StairOutlineStrokes = stairOutlineStrokes.Count > 0 ? stairOutlineStrokes : null,
             FloorClippedStairFills = floorClippedStairFills.Count > 0 ? floorClippedStairFills : null,
             RailFillRings = railFillRings,
             GenericModelLines = genericModelLines,
@@ -2048,11 +2056,17 @@ public static partial class PlanPrinter
         }
         if (page != null && content.FixtureLines is { Count: > 0 } fixtureLines)
             DrawFixtureLines(page, document, fixtureLines, scale, furnitureLine, ToX, ToY, clipRect);
-        if (page != null && content.StairRailStrokes is { Count: > 0 } stairRailStrokes)
-            foreach (var group in stairRailStrokes.GroupBy(line => line.Projection))
+        DrawProjectedStairStrokes(content.StairOutlineStrokes);
+        DrawProjectedStairStrokes(content.StairRailStrokes);
+
+        void DrawProjectedStairStrokes(List<ProjectedStairStroke>? strokes)
+        {
+            if (page == null || strokes is not { Count: > 0 }) return;
+            foreach (var group in strokes.GroupBy(line => line.Projection))
                 DrawFixtureLines(page, document,
                     group.Select(line => (line.Start.X, line.Start.Y, line.End.X, line.End.Y, line.StyleId)).ToList(),
                     scale, furnitureLine, ToX, ToY, clipRect, group.Key);
+        }
 
         if (page != null && content.FixtureCircles is { Count: > 0 } fixtureCircles)
         {
