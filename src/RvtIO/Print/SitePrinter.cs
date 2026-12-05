@@ -244,11 +244,40 @@ public static partial class SitePrinter
         return (mark, common);
     }
 
+    internal static void DrawPropertyLines(PdfPage page, SiteContent content, double scale, double originX, double originY,
+        RvtDocument? document)
+    {
+        if (content.PropertyLines is not { Count: > 0 } properties) return;
+        double pen = 0.18;
+        int category = (int)BuiltInCategory.OST_SiteProperty;
+        if (document != null && PenWidths.TryGetWidth(document, category, false, (int)Math.Round(scale), out double width))
+            pen = width;
+        double[]? dashes = document != null && LinePatterns.TryGetDashes(document, category, out double[] pattern)
+            ? pattern : null;
+        foreach (var line in properties)
+        {
+            var points = line.Select(p => (X: (p.X - content.MinX) / scale + originX,
+                Y: (p.Y - content.MinY) / scale + originY)).ToList();
+            if (dashes == null)
+            {
+                page.DrawPolyline(points, pen);
+                continue;
+            }
+            double length = 0;
+            for (int i = 1; i < points.Count; i++)
+            {
+                double dx = points[i].X - points[i - 1].X, dy = points[i].Y - points[i - 1].Y;
+                length += Math.Sqrt(dx * dx + dy * dy);
+            }
+            page.DrawRoundDashedPolyline(points, pen, LinePatterns.FitEndpointDashes(length * (72 / 25.4), dashes));
+        }
+    }
+
     /// <summary>Draws the site with (MinX, MinY) at (originX, originY), one model unit per 1/scale.</summary>
     internal static void DrawContent(PdfPage page, SiteContent content, double scale, double originX, double originY,
         RvtDocument? document = null, bool opaqueGround = false, SiteGraphics? graphics = null, bool drawFallbackTags = true,
         bool drawFallbackNorth = true, int? viewId = null, ViewCropFrame? basis = null,
-        IEnumerable<List<(double X, double Y)>>? projectedWallTops = null)
+        IEnumerable<List<(double X, double Y)>>? projectedWallTops = null, bool drawPropertyLines = true)
     {
         double ToX(double x) => (x - content.MinX) / scale + originX;
         double ToY(double y) => (y - content.MinY) / scale + originY;
@@ -335,31 +364,7 @@ public static partial class SitePrinter
             page.DrawTextRotated(label.Text, label.X + label.Sine * label.Baseline,
                 label.Y - label.Cosine * label.Baseline, label.Height, label.Angle * 180 / Math.PI,
                 PdfTextAlignment.Center);
-        if (content.PropertyLines is { Count: > 0 } properties)
-        {
-            double pen = 0.18;
-            int category = (int)BuiltInCategory.OST_SiteProperty;
-            if (document != null && PenWidths.TryGetWidth(document, category, false, (int)Math.Round(scale), out double width))
-                pen = width;
-            double[]? dashes = document != null && LinePatterns.TryGetDashes(document, category, out double[] pattern)
-                ? pattern : null;
-            foreach (var line in properties)
-            {
-                var points = line.Select(p => (X: ToX(p.X), Y: ToY(p.Y))).ToList();
-                if (dashes == null)
-                {
-                    page.DrawPolyline(points, pen);
-                    continue;
-                }
-                double length = 0;
-                for (int i = 1; i < points.Count; i++)
-                {
-                    double dx = points[i].X - points[i - 1].X, dy = points[i].Y - points[i - 1].Y;
-                    length += Math.Sqrt(dx * dx + dy * dy);
-                }
-                page.DrawRoundDashedPolyline(points, pen, LinePatterns.FitEndpointDashes(length * (72 / 25.4), dashes));
-            }
-        }
+        if (drawPropertyLines) DrawPropertyLines(page, content, scale, originX, originY, document);
         var plantingPen = ProjectionPen(BuiltInCategory.OST_Planting) ?? (0.1, new PdfColor(0, 0, 0));
         foreach (var plant in content.Plants)
         {

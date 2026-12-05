@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Draw site property boundaries over roofs and other model surfaces within the viewport crop.
 - Screen hidden floor edges below a projected exterior structural wall's base in Fine section ambient shading.
 - Use terrain geometry for pad ground shadows in Fine sections and callouts.
 - Hide entourage mesh wires behind nearer triangles of the same proxy in elevations.

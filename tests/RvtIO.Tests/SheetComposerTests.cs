@@ -1134,6 +1134,51 @@ public class SheetComposerTests
     }
 
     [Fact]
+    public void Render_DrawsSitePropertyBoundaryOverTheRoofInsideTheCrop()
+    {
+        var sheet = Sheet(100, "A101", "Site");
+        var level = Level(20, "Level 1");
+        var view = View(30, "Site", level.Id);
+        view.Name = "Site";
+        view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 10, 10, true);
+        var roof = new Element
+        {
+            Id = 40,
+            CategoryId = (int)BuiltInCategory.OST_Roofs,
+            Geometry = new GeometryData
+            {
+                Faces = [new GeoFace
+                {
+                    Normal = [0, 0, 1],
+                    OuterVertices = [[2, 2, 5], [8, 2, 5], [8, 8, 5], [2, 8, 5]],
+                }],
+            },
+        };
+        var boundary = new Element
+        {
+            Id = 41,
+            CategoryId = (int)BuiltInCategory.OST_SitePropertyLineSegment,
+            SitePropertyCurve = [(-2, 5), (12, 5)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, level, view, Viewport(31, sheet.Id, view.Id, 100, 120),
+                roof, boundary, TitleBlock(51, sheet.Id, 50), TitleBlockType(50)],
+            OpaquePlanViews = new HashSet<int> { view.Id },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view.Id] = ([20, 20, 0], [level.Id, level.Id, level.Id]) },
+        });
+
+        string pdf = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+        int cropStart = pdf.IndexOf("283.4646 340.1575 86.4 86.4 re W n", StringComparison.Ordinal);
+        int roofFill = pdf.IndexOf("1 g\n", StringComparison.Ordinal);
+        int boundaryStroke = pdf.IndexOf("266.1846 383.3575 m 387.1446 383.3575 l S", StringComparison.Ordinal);
+        Assert.True(cropStart >= 0, pdf);
+        Assert.True(roofFill > cropStart, pdf);
+        Assert.True(boundaryStroke > roofFill, pdf);
+        Assert.Contains("266.1846 383.3575 m 387.1446 383.3575 l S\nQ\n", pdf);
+    }
+
+    [Fact]
     public void KeepSiteNearBuilding_PreservesAuthoredPropertyBoundary()
     {
         var site = Site(topography: [[(4000, 3000), (6000, 3000), (5000, 5000)]]) with

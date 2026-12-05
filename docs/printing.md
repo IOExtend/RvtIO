@@ -467,8 +467,9 @@ When surface patterns are enabled, the visible horizontal tops of walls in the s
 their saved black drafting grid with one continuous line family. Spacing stays fixed on paper, and the grid
 follows the paper axes even when the site is rotated. Opaque surfaces above the wall clip the hatch.
 
-Property boundaries fit their line pattern between the segment ends, with equal terminal dashes. Supported
-segment tags use the saved anchor and family label offsets. Quadrant bearings in degrees, minutes and seconds
+Property boundaries fit their line pattern between the segment ends, with equal terminal dashes. The site
+viewport draws them over model surfaces and clips them at the model crop. Supported segment tags use the
+saved anchor and family label offsets. Quadrant bearings in degrees, minutes and seconds
 use the active project location. The displayed distance of a curved segment is its chord length, and its label
 follows the tangent at the saved anchor. Distance labels use their family's explicit unit format.
 A site view that hides the Property Lines category, the segments' own category or a segment prints neither the

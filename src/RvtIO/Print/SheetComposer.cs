@@ -522,7 +522,8 @@ public static partial class SheetComposer
                     var outlines = document.RawData.PlanOutlineAnnotations?.GetValueOrDefault(viewId);
                     SitePrinter.DrawContent(page2, site, drawScale, siteDrawOriginX, siteDrawOriginY, document,
                         opaqueSite, graphics, drawFallbackTags: plantingTags.Count == 0, drawFallbackNorth: outlines == null,
-                        viewId: viewId, basis: basisCrop, projectedWallTops: sitePlan?.ProjectedWallTops?.Values);
+                        viewId: viewId, basis: basisCrop, projectedWallTops: sitePlan?.ProjectedWallTops?.Values,
+                        drawPropertyLines: false);
                     effectiveScale = (int)Math.Round(drawScale);
                     if (sitePlan is { } building)
                     {
@@ -559,6 +560,8 @@ public static partial class SheetComposer
                     }
                     if (graphics != null)
                         SitePrinter.DrawSurfaces(page2, document, graphics, site, drawScale, siteDrawOriginX, siteDrawOriginY);
+                    // Roofs and wall tops must not cover the property boundaries. The model crop still applies.
+                    SitePrinter.DrawPropertyLines(page2, site, drawScale, siteDrawOriginX, siteDrawOriginY, document);
                     page2.EndClip();
                     SitePrinter.DrawTags(page2, document, plantingTags, site, drawScale, siteDrawOriginX, siteDrawOriginY);
                     SitePrinter.DrawPropertyTags(page2, document, viewId, basisCrop,
