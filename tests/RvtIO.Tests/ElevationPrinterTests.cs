@@ -11944,6 +11944,43 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, -8, true)]
+    [InlineData(true, true, -8, false)]
+    [InlineData(true, false, 2, false)]
+    [InlineData(false, false, -8, false)]
+    public void Collect_LightsProjectedTopRailFacesUpToTheCalloutPlane(
+        bool callout, bool hiddenWall, double wallX, bool shaded)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.SectionViewerId = 903;
+        view.ViewCrop = new(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -20, -20, 20, 20, true);
+        var rail = QuadWall(901, [[-18, 0, 0], [-18, 2, 0], [-18, 2, 1], [-18, 0, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_RailingTopRail);
+        var wall = QuadWall(902, [[wallX, -18, -18], [wallX, 18, -18], [wallX, 18, 18], [wallX, -18, 18]], [1, 0, 0]);
+        Assert.Single(rail.Geometry!.Faces).PlaneSurface = true;
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+        rail.Geometry.Faces.Add(new GeoFace
+        {
+            OuterVertices = [[1, 0, 0], [1, 2, 0], [1, 2, 1], [1, 0, 1]],
+            Normal = [1, 0, 0], PlaneSurface = true,
+        });
+        var document = Document(view, rail, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+        if (callout) document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            { [903] = (904, 20, null) };
+        if (hiddenWall) document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [wall.Id] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var side = Assert.Single(content.Faces, face => Math.Abs(face.Depth - 18 * FeetToMillimetres) < 1e-6).Points;
+        Assert.Equal(callout ? 253 / 255d : (double?)null, content.FaceFills?.GetValueOrDefault(side));
+        Assert.Equal(shaded, content.AmbientTones?.ContainsKey(side) == true);
+        if (shaded)
+            Assert.All(content.AmbientTones![side].Image.Rgb, value => Assert.InRange(value, (byte)185, (byte)252));
+    }
+
+    [Theory]
     [InlineData(true, true, false, false)]
     [InlineData(true, true, true, true)]
     [InlineData(true, false, false, true)]

@@ -1135,8 +1135,8 @@ public static partial class ElevationPrinter
             bool projectedDetailBody = physicalOccluder
                 && (savedDetailCallout && categoryId == (int)BuiltInCategory.OST_Floors
                     || (savedDetailCallout || fullSectionCallout)
-                        && categoryId is ((int)BuiltInCategory.OST_StairsRailing
-                            or (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions))
+                        && (IsRailingCategory(categoryId)
+                            || categoryId is (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions))
                 && geometry.Faces.All(face => face.OuterVertices is { Count: >= 3 } ring
                     && ring.All(point => Project(point, D) > viewPlaneDepth));
             var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
@@ -1656,6 +1656,9 @@ public static partial class ElevationPrinter
                 bool neutralCalloutSlab = detailCallout && !paintDetailCuts && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Floors;
                 bool projectedDetailSide = projectedDetailBody && alignedUprightSide;
+                // The projected face can lie beyond the section even when a connected rail crosses it.
+                bool projectedCalloutRail = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
+                    && IsRailingCategory(categoryId);
                 bool projectedFurnitureSide = regularFineSection && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Furniture;
                 bool projectedCalloutWallEnd = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
@@ -1664,7 +1667,7 @@ public static partial class ElevationPrinter
                     && Math.Abs(Project(face.Normal, calloutWallAxis, 1)) >= 1 - 1e-9
                     && (face.RenderStyleId ?? face.NestedRenderStyleId) is > 0 and int calloutEndMaterial
                     && !wallFaceLayers.Any(layer => layer.RawMaterialId == calloutEndMaterial);
-                double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedFurnitureSide
+                double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedCalloutRail || projectedFurnitureSide
                     || projectedCalloutWallEnd || projectedFixtureSide ? 253 / 255d : null;
                 // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
                 bool overviewGlass = overviewWindow && paneTransparency == 0 && face.PlaneSurface
@@ -1946,10 +1949,10 @@ public static partial class ElevationPrinter
                             ? (exteriorBase, (float)viewPlaneDepth) : null,
                         structuralWallLight: structuralWallProjection
                             ? document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) : null,
-                        sampleToSectionPlane: projectedSlabSide || regularFineSection && projectedFixtureSide,
+                        sampleToSectionPlane: projectedSlabSide || projectedCalloutRail || regularFineSection && projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
                             || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain
-                            || projectedFixtureSide,
+                            || projectedFixtureSide || projectedCalloutRail,
                         extendToneAtBoundary: structuralWallProjection,
                         projectedFinishShadows: projectedFinishShadows,
                         binaryTerrainVisibility: belowWallBase && alignedUprightSide
