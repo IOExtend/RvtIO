@@ -109,6 +109,36 @@ public static partial class PlanPrinter
         return covers;
     }
 
+    private static List<FixtureFacet> CollectCaseworkCovers(RvtDocument document, int levelId,
+        (double Bottom, double Cut, double Top) range, Func<Element, bool> isHidden)
+    {
+        var covers = new List<FixtureFacet>();
+        foreach (var element in document.Elements)
+        {
+            if (element is not { CategoryId: (int)BuiltInCategory.OST_Casework, RootClassName: "FamilyInstance",
+                    IsDiscovered: false, Geometry: { BrepSolids.Count: > 0, UnresolvedSymbol: false,
+                        PlacedSymbolBox: false, PlacedSymbolClipped: false, UntriangulatedFaces: 0 } geometry }
+                || isHidden(element) || !FurnitureInView(element, levelId, range)
+                || geometry.BrepSolids.Any(solid => !solid.IsClosed)
+                || geometry.Faces.Any(face => face.ExcludedFromTopPlan))
+                continue;
+
+            foreach (var face in geometry.Faces)
+            {
+                if (face is not { PlaneSurface: true, Normal: [_, _, > 0.999999], OuterVertices: [{ Length: 3 }, ..] ring }
+                    || ring[0][2] < range.Bottom || ring[0][2] > range.Cut)
+                    continue;
+                int material = face.RenderStyleId ?? face.NestedRenderStyleId ?? 0;
+                if (document.GetElement(material) is { } finish && (finish.SerializedMaterialTransparency is > 0
+                    || finish.LookupParameter(BuiltInParameter.MATERIAL_PARAM_TRANSPARENCY)?.Value is int and > 0))
+                    continue;
+                int start = covers.Count;
+                if (!AddFacets(face, covers)) covers.RemoveRange(start, covers.Count - start);
+            }
+        }
+        return covers;
+    }
+
     private static void DrawFramingFills(PdfPage page, List<FramingProfile> profiles, List<FramingFloorCover> covers,
         Func<double, double> toX, Func<double, double> toY,
         (double X0, double Y0, double X1, double Y1)? clip)

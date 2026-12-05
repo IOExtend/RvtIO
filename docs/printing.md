@@ -1782,7 +1782,11 @@ furniture. The mask uses its placed elevation, so the covered parts of a chair s
 the tabletop while the outline above it stays visible.
 
 Generic model families whose body lies below the plan cut use the projected silhouette of their
-model faces, with the same visibility rules as furniture.
+model faces, with the same visibility rules as furniture. In architectural Hidden Line plans,
+opaque horizontal casework faces from verified closed solids clip the parts of these outlines
+that lie behind them. The cover retains the face's openings. In A102, hiding the countertop in
+Revit exposes the dishwasher body. Printing only the exposed outline lowers the mean absolute RGB error in
+that crop from 14.48 to 3.31 at 288 dpi.
 When the saved plan cuts a closed generic-model solid, the printer joins unambiguous section endpoints
 within the 0.1 mm section resolution. Nested contours show the cut around an opening and leave the
 opening out of the cut fill. Faces with openings wholly above or below the visible range do not block

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Clip projected generic model outlines behind opaque casework in architectural plans.
 - Use the closed section cuts to screen hidden buried slab edges in wall shading.
 - Screen hidden stair back faces when shading upright risers in sections through the stair.
 - Print the visible frame edges of roof-hosted windows in solar studies.

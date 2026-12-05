@@ -1016,6 +1016,8 @@ public static partial class PlanPrinter
         int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
         var furnitureMasks = opaqueFurniture && planDetail == 2 && planRange is { } furnitureRange
             ? CollectFurnitureMaskCovers(document, levelId, furnitureRange, IsHidden) : [];
+        var caseworkCovers = opaqueFurniture && architecturalHiddenLine && planRange is { } caseworkRange
+            ? CollectCaseworkCovers(document, levelId, caseworkRange, IsHidden) : [];
         bool electricalPlan = IsElectrical(planViewElement);
         const int roomSeparatorCategory = (int)BuiltInCategory.OST_RoomSeparationLines;
         List<ElevationPrinter.CollectedEdge>? roomSeparators = null;
@@ -1192,10 +1194,12 @@ public static partial class PlanPrinter
                         * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
                     : 5.0;
                 bool genericModel = element.CategoryId == (int)BuiltInCategory.OST_GenericModel;
+                var candidateCovers = genericModel ? caseworkCovers : furnitureMasks;
                 List<FixtureFacet>? covers = null;
-                if (planFurniture && containedFixture && furnitureMasks.Count > 0 && element.BoundingBox is { } body)
+                if ((planFurniture || genericModel) && containedFixture && candidateCovers.Count > 0
+                    && element.BoundingBox is { } body)
                 {
-                    covers = furnitureMasks.Where(mask => mask.MaxZ > body[2]
+                    covers = candidateCovers.Where(mask => mask.MaxZ > body[2] + (genericModel ? 1e-8 : 0)
                         && mask.Right > body[0] * FeetToMillimetres && mask.Left < body[3] * FeetToMillimetres
                         && mask.Top > body[1] * FeetToMillimetres && mask.Bottom < body[4] * FeetToMillimetres).ToList();
                 }
@@ -1205,7 +1209,7 @@ public static partial class PlanPrinter
                         includeCircularSteps: genericModel, furnitureCovers: covers,
                         projectionStyle: planFurniture ? FurnitureProjectionStyle : null) : null;
                 var outline = profiles?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
-                if (outline == null || genericModel && geometry.BrepSolids?.Count == 1)
+                if (outline == null || genericModel && geometry.BrepSolids?.Count == 1 && covers is not { Count: > 0 })
                 {
                     List<(double X1, double Y1, double X2, double Y2)>? silhouette = null;
                     if (containedFixture && genericModel)

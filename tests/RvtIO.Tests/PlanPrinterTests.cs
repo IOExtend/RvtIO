@@ -3064,6 +3064,56 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(3, 2, false, 1)]
+    [InlineData(5, 2, false, 0)]
+    [InlineData(3, 3, false, 3)]
+    [InlineData(3, 2, true, 3)]
+    public void CollectLevel_ClipsGenericModelAtTheHeightOfOpaqueCasework(
+        double right, double fixtureTop, bool hidden, double visibleLength)
+    {
+        const int levelId = 500, viewId = 700, caseworkId = 801;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var cover = new Element
+        {
+            Id = caseworkId, CategoryId = (int)BuiltInCategory.OST_Casework, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [0, 0, 0, right, 3, 2.5],
+            Geometry = Box([(0, 0), (right, 0), (right, 3), (0, 3)], 2.5),
+        };
+        var appliance = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_GenericModel, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [1, 1, 0, 4, 2, fixtureTop],
+            Geometry = Box([(1, 1), (4, 1), (4, 2), (1, 2)], fixtureTop),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(levelId, "Main", 0), Wall(600, levelId, 0, 0, 10, 0), view, appliance, cover },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = hidden ? [caseworkId] : [] },
+        });
+
+        var lines = PlanPrinter.CollectLevel(document, levelId, viewId)!.FurnitureLines!;
+        double length = lines.Where(line => Math.Abs(line.Y1 - 304.8) < 1e-5 && Math.Abs(line.Y2 - 304.8) < 1e-5)
+            .Sum(line => Math.Abs(line.X2 - line.X1));
+        Assert.InRange(length, visibleLength * 304.8 - 5, visibleLength * 304.8 + 5);
+
+        static GeometryData Box((double X, double Y)[] ring, double height)
+        {
+            var geometry = ExtrudePlanRing(ring);
+            foreach (var face in geometry.Faces)
+            {
+                face.PlaneSurface = true;
+                face.OuterVertices = face.OuterVertices!.Select(p => new[] { p[0], p[1], p[2] * height / 8 }).ToList();
+            }
+            geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+            return geometry;
+        }
+    }
+
+    [Theory]
     [InlineData(-4, false, true, true)]
     [InlineData(-4, false, false, true)]
     [InlineData(500, false, true, false)]
