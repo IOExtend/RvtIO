@@ -805,6 +805,9 @@ from the floor side to the section plane. Projected single-layer exterior struct
 toward the section plane. Where terrain blocks the opening, the wall uses the darker of its saved ambient tone
 and local shadows. Boundary samples keep the tone continuous across the wall. For samples below its base level,
 the saved section crop and depth to the cut plane bound the reach for local ambient occlusion.
+When a floor lies wholly below the wall's saved base level, a nearer opaque face can screen its
+edge-on ambient hits. In the sample's Stair Section, hiding the buried slab in Revit preserves
+the wall tone immediately below it.
 When a projected end of a single-layer structural wall carries the finish of its joined wall, edge-on
 blockers are excluded from its ambient shading. Terrain still contributes up to the section plane.
 In opaque fine detail sections, projected vertical faces of single-layer exterior walls check the

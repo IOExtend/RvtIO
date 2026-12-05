@@ -30,12 +30,12 @@ public static partial class ElevationPrinter
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
             int Axis, List<Point> Outline, List<List<Point>>? Holes, bool FrontFaceOnly, int RoofId, bool Terrain,
-            bool ProjectedFloor, bool TerrainReceiversOnly, bool EdgeOnWall);
+            bool ProjectedFloor, bool TerrainReceiversOnly, bool EdgeOnWall, float? FloorTop);
         private sealed record Node(Vector3 Min, Vector3 Max, int Start, int Count, Node? Left, Node? Right);
 
         internal void AddOccluder(List<Vector3> ring, Vector3 normal, List<List<Vector3>>? holes = null,
             bool frontFaceOnly = false, int roofId = 0, bool terrain = false, bool projectedFloor = false,
-            bool terrainReceiversOnly = false, bool edgeOnWall = false)
+            bool terrainReceiversOnly = false, bool edgeOnWall = false, float? floorTop = null)
         {
             if (ring.Count < 3 || !(normal.LengthSquared() > 0.5f)) return;
             Vector3 min = ring[0], max = ring[0];
@@ -49,7 +49,7 @@ public static partial class ElevationPrinter
             List<Point> Flatten(List<Vector3> points) => points.Select(point => Flat(point, axis)).ToList();
             var margin = new Vector3(RayBias);
             _occluders.Add(new(ring[0], normal, min - margin, max + margin, axis, Flatten(ring),
-                holes?.Select(Flatten).ToList(), frontFaceOnly, roofId, terrain, projectedFloor, terrainReceiversOnly, edgeOnWall));
+                holes?.Select(Flatten).ToList(), frontFaceOnly, roofId, terrain, projectedFloor, terrainReceiversOnly, edgeOnWall, floorTop));
         }
 
         internal void AddReceiver(List<Point> polygon, List<List<Point>>? holes, Vector3 origin, Vector3 normal,
@@ -95,7 +95,8 @@ public static partial class ElevationPrinter
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 bool terrainOnly = terrainProjectionOnly || terrainLightingOnly;
                 bool shadeWindowGlass = windowGlass?.Contains(polygon) == true;
-                (Node Root, float CutDepth)? view = visibleEdgeOccludersOnly ? (tree, (float)cutDepth) : null;
+                (Node Root, float CutDepth, double? FloorTopLimit)? view = visibleEdgeOccludersOnly
+                    ? (tree, (float)cutDepth, null) : null;
                 sampled.Clear();
                 extendTone.Clear();
                 double left = Math.Max(crop.X0, polygon.Min(p => p.X));
@@ -184,10 +185,14 @@ public static partial class ElevationPrinter
                     var receiver = new Vector3((float)x, (float)y, z);
                     double blocked = 0;
                     double sectionBlocked = 0;
-                    // The saved crop and cut plane limit how far a buried wall samples its surroundings.
-                    float reach = exteriorWall is { } wall && y < wall.Elevation
-                        ? Math.Clamp(visibleSpan, AmbientReach, Math.Max(AmbientReach, z - wall.Depth))
-                        : AmbientReach;
+                    var sampleView = view;
+                    float reach = AmbientReach;
+                    if (exteriorWall is { } wall && y < wall.Elevation)
+                    {
+                        // The cut bounds the reach and screens hidden floor edges below the wall base.
+                        reach = Math.Clamp(visibleSpan, AmbientReach, Math.Max(AmbientReach, z - wall.Depth));
+                        sampleView ??= (tree, wall.Depth, wall.Elevation);
+                    }
                     float sectionDepth = sampleToSectionPlane || sampleTerrain ? z - (float)cutDepth : 0;
                     foreach (var ray in rays)
                     {
@@ -195,7 +200,7 @@ public static partial class ElevationPrinter
                         float distance = sampleToSectionPlane ? rayReach : reach;
                         var rayOrigin = receiver + normal * RayBias;
                         if (!terrainOnly && FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, ignoreEdgeOnHits,
-                            attachedRoofIds, ref distance, view: view, projectedFinishShadows: projectedFinishShadows,
+                            attachedRoofIds, ref distance, view: sampleView, projectedFinishShadows: projectedFinishShadows,
                             terrainReceiver: sampleTerrain))
                         {
                             if (distance < reach)
@@ -311,7 +316,7 @@ public static partial class ElevationPrinter
         private static bool FindHit(Node node, Occluder[] faces, Vector3 origin, Vector3 direction, bool ignoreStairExitHits,
             bool ignoreEdgeOnHits,
             int[]? attachedRoofIds, ref float limit, bool terrainOnly = false,
-            (Node Root, float CutDepth)? view = null, bool projectedFinishShadows = false, bool terrainReceiver = false)
+            (Node Root, float CutDepth, double? FloorTopLimit)? view = null, bool projectedFinishShadows = false, bool terrainReceiver = false)
         {
             if (!HitsBounds(node.Min, node.Max, origin, direction, limit)) return false;
             if (node.Left != null)
@@ -342,7 +347,9 @@ public static partial class ElevationPrinter
                 var (x, y) = Flat(point, face.Axis);
                 if (PointInPolygon(x, y, face.Outline) && face.Holes?.Any(hole => PointInPolygon(x, y, hole)) != true)
                 {
-                    if (view is { } section && Math.Abs(face.Normal.Z) < 1e-6f)
+                    if (view is { } section && Math.Abs(face.Normal.Z) < 1e-6f
+                        && (section.FloorTopLimit is not double wallBase
+                            || face.FloorTop is float top && top < wallBase - RayBias))
                     {
                         // An edge-on hit can still cast a shadow when the section has an unobstructed view of it.
                         var cameraRay = new Vector3(point.X, point.Y, section.CutDepth);

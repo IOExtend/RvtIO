@@ -1074,6 +1074,10 @@ public static partial class ElevationPrinter
                 && categoryId != (int)BuiltInCategory.OST_LightingFixtureSource
                 && !(categoryId == (int)BuiltInCategory.OST_Walls
                     && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") == true);
+            float? ambientFloorTop = regularFineSection && physicalOccluder && categoryId == (int)BuiltInCategory.OST_Floors
+                ? (float)geometry.Faces.SelectMany(face => face.OuterVertices ?? []).Select(point => Project(point, V))
+                    .DefaultIfEmpty(double.PositiveInfinity).Max()
+                : null;
             bool screenFloor = screenFloorOwners != null && physicalOccluder && categoryId == (int)BuiltInCategory.OST_Floors;
             if (screenFloor) screenFloorOwners!.Add(element.Id);
             if (overviewWallCasters != null && categoryId == (int)BuiltInCategory.OST_Walls && PlacedSiteElement(element)
@@ -1478,7 +1482,8 @@ public static partial class ElevationPrinter
                             face.InnerVertices?.Select(ring => ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(),
                             frontFaceOnly: outwardStairFaces?.Contains(face) == true, roofId: isRoof ? element.Id : 0,
                             projectedFloor: screenFloor,
-                            edgeOnWall: categoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(ambientNormal.Z) < 1e-6f);
+                            edgeOnWall: categoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(ambientNormal.Z) < 1e-6f,
+                            floorTop: ambientFloorTop);
                 }
                 var points = new List<(double X, double Y)>(corners.Count);
                 double depth = 0, minDepth = double.PositiveInfinity;

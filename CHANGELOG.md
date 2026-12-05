@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Screen hidden floor edges below a projected exterior structural wall's base in Fine section ambient shading.
 - Use terrain geometry for pad ground shadows in Fine sections and callouts.
 - Hide entourage mesh wires behind nearer triangles of the same proxy in elevations.
 - Use the fixture projection pen where the base of a projection-only plumbing fixture meets a cut building pad in a Fine overview section.

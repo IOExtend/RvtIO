@@ -7916,6 +7916,27 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(-15, true, false)]
+    [InlineData(10, true, true)]
+    [InlineData(-15, false, true)]
+    public void AmbientOcclusion_ScreensHiddenSlabEdgesBelowAnExteriorWallBase(
+        float floorTop, bool coveredByForeground, bool shaded)
+    {
+        const float cutDepth = -2000;
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));
+        ambient.AddReceiver([(0, 0), (10, 0), (10, 10), (0, 10)], null,
+            System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ, exteriorWall: (10, cutDepth));
+        ambient.AddOccluder([new(-500, -15, -40), new(500, -15, -40),
+            new(500, -15, -500), new(-500, -15, -500)], System.Numerics.Vector3.UnitY, floorTop: floorTop);
+        if (coveredByForeground)
+            ambient.AddOccluder([new(-10000, -10000, -1800), new(10000, -10000, -1800),
+                new(10000, 10000, -1800), new(-10000, 10000, -1800)], System.Numerics.Vector3.UnitZ);
+
+        var tones = ambient.Calculate(cutDepth: cutDepth);
+        Assert.Equal(shaded, tones is { Count: > 0 });
+    }
+
+    [Theory]
     [InlineData(6000, -3000, true)]
     [InlineData(2000, -3000, false)]
     [InlineData(6000, -2000, false)]
