@@ -35,6 +35,24 @@ public class IfcExporterOthersExtrusionCurrentTests
         Assert.Equal(4, extrusion.LengthFt, 12);
     }
 
+    [Fact]
+    public void PartsOfTheSameCapKeepTheirOrderAndCombinedArea()
+    {
+        var first = Box(1, 2, 3);
+        var second = Box(2, 2, 3, offsetX: 4);
+        first.Faces[0].SourceFace = second.Faces[0].SourceFace = 1;
+        first.Faces[1].SourceFace = second.Faces[1].SourceFace = 2;
+
+        var extrusion = IfcExporter.CalculateOthersCurrentExtrusion(
+            [..first.Faces, ..second.Faces], IfcExporter.OthersCurrentAxesZ);
+
+        Assert.NotNull(extrusion);
+        Assert.Equal(3, extrusion.LengthFt, 12);
+        Assert.Collection(extrusion.Regions,
+            region => Assert.Equal(0, region.Outer[0][0]),
+            region => Assert.Equal(4, region.Outer[0][0]));
+    }
+
     [Theory]
     [InlineData(0.0025, false)]
     [InlineData(0.0026, true)]
@@ -74,6 +92,17 @@ public class IfcExporterOthersExtrusionCurrentTests
     {
         // (Along x the trapezoid prism is still an extrusion.)
         Assert.Null(IfcExporter.CalculateOthersCurrentExtrusion(Box(4, 3, 2, slopeTop: 1).Faces, IfcExporter.OthersCurrentAxesZ));
+    }
+
+    [Fact]
+    public void SlopedTop_RejectsTheFirstAxisAndExtrudesAlongTheNext()
+    {
+        var box = Box(4, 3, 2, slopeTop: 1);
+        var extrusion = IfcExporter.CalculateOthersCurrentExtrusion(box.Faces, [[0, 0, 1], [1, 0, 0]]);
+
+        Assert.NotNull(extrusion);
+        Assert.Equal([1, 0, 0], extrusion.Axis);
+        Assert.Equal(4, extrusion.LengthFt, 12);
     }
 
     [Fact]

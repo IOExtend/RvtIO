@@ -16,7 +16,7 @@ public partial class IfcExporter
     private static bool OthersCurrentLoopsIntersectThemselves(OthersCurrentFace face)
     {
         if (face.Regions.Any(region => region.MeshArcs is { Count: > 0 })) return false;
-        IEnumerable<IReadOnlyList<double[]>> rings = face.Regions[0].SourceLoops is { Count: > 0 } sourceLoops
+        IEnumerable<IReadOnlyList<double[]>> rings = face.FirstRegion.SourceLoops is { Count: > 0 } sourceLoops
             ? sourceLoops
             : face.Regions.SelectMany(region => new[] { region.OuterVertices }.Concat(region.InnerVertices ?? []))
                 .Where(ring => ring != null).Select(ring => (IReadOnlyList<double[]>)ring!);
@@ -130,7 +130,7 @@ public partial class IfcExporter
     {
         if (axis[0] != 0 || axis[1] != 0 || axis[2] != 1) return false;
         if (lower.Regions.Any(item => item.MeshArcs is { Count: > 0 })) return false;
-        IReadOnlyList<double[]>? ring = lower.Regions[0].FirstSourceLoop ?? lower.Regions[0].OuterVertices;
+        IReadOnlyList<double[]>? ring = lower.FirstRegion.FirstSourceLoop ?? lower.FirstRegion.OuterVertices;
         if (ring is not { Count: >= 3 }) return false;
         var vertices = new List<double[]>();
         foreach (var point in ring)

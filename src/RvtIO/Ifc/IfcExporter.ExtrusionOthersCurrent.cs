@@ -1,5 +1,6 @@
 using RvtIO.Geometry;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using RvtIO.Model;
 
 namespace RvtIO.Ifc;
@@ -33,15 +34,66 @@ public partial class IfcExporter
         public IReadOnlyList<double[]>? FirstLoopCorners { get; init; }
     }
 
-    private sealed class OthersCurrentFace
+    private struct OthersCurrentFace(GeoFace first)
     {
-        public required List<GeoFace> Regions { get; init; }
-        public double[] Normal { get; set; } = [];
-        public bool Valid { get; set; }
-        public bool Curved { get; set; }
-        public bool HasOpenings { get; set; }
-        public double NetArea { get; set; }
-        public double[] Point { get; set; } = [];
+        private List<GeoFace>? merged;
+        private bool classified;
+        private double? netArea;
+
+        public GeoFace FirstRegion { get; } = first;
+        public readonly IEnumerable<GeoFace> Regions => merged ?? Enumerable.Repeat(FirstRegion, 1);
+        public double[]? Normal { get; private set; }
+        public double[]? Point { get; private set; }
+        public bool HasOpenings { get; private set; }
+        public bool ParallelToAxis { get; set; }
+        public bool BlocksAxis { get; set; }
+
+        public void AddRegion(GeoFace region) => (merged ??= [FirstRegion]).Add(region);
+
+        public void Classify()
+        {
+            if (classified) return;
+            classified = true;
+            List<double[]>? boundary = null;
+            int count = merged?.Count ?? 1;
+            for (int i = 0; i < count; i++)
+            {
+                var region = merged is { } regions ? regions[i] : FirstRegion;
+                if (region.CurvedSurface || region.AnalyticCylinderAxis != null && region.AnalyticCylinderRadius > 0)
+                    return;
+                HasOpenings |= region.InnerVertices is { Count: > 0 };
+                if (boundary == null && HasValidOuter(region)) boundary = region.OuterVertices;
+            }
+            if (boundary == null) return;
+
+            // Match the two normalizations used by the original orientation comparisons.
+            Normal = OthersCurrentNormalize(OthersCurrentNormalize(OthersCurrentAreaVector(boundary)));
+            Point = boundary[0];
+        }
+
+        public double GetNetArea()
+        {
+            if (netArea is { } known) return known;
+            if (Regions.Select(region => region.QuadratureArea).FirstOrDefault(area => area != null) is { } area)
+            {
+                netArea = area;
+                return area;
+            }
+            double outerArea = 0, innerArea = 0;
+            foreach (var region in Regions)
+            {
+                if (!HasValidOuter(region)) continue;
+                outerArea += OthersCurrentLength(OthersCurrentAreaVector(region.OuterVertices!));
+                if (region.InnerVertices is { } holes)
+                    innerArea += holes.Sum(inner => OthersCurrentLength(OthersCurrentAreaVector(inner)));
+            }
+            double result = outerArea - innerArea;
+            netArea = result;
+            return result;
+        }
+
+        private static bool HasValidOuter(GeoFace region) =>
+            region.OuterVertices is { Count: >= 3 } outer && OthersCurrentFinite(outer);
     }
 
     private static double OthersCurrentDot(IReadOnlyList<double> a, IReadOnlyList<double> b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -53,10 +105,16 @@ public partial class IfcExporter
 
     private static double OthersCurrentLength(IReadOnlyList<double> a) => Math.Sqrt(OthersCurrentDot(a, a));
 
-    private static double[] OthersCurrentUnit(IReadOnlyList<double> a)
+    private static double[] OthersCurrentUnit(IReadOnlyList<double> a) =>
+        OthersCurrentNormalize([a[0], a[1], a[2]]);
+
+    private static double[] OthersCurrentNormalize(double[] a)
     {
         double length = OthersCurrentLength(a);
-        return length <= 0 ? [0, 0, 0] : [a[0] / length, a[1] / length, a[2] / length];
+        if (length <= 0) Array.Clear(a);
+        else
+            for (int i = 0; i < a.Length; i++) a[i] /= length;
+        return a;
     }
 
     /// <summary>Newell's area vector of a loop (half the cross-product sum): its direction is the right-hand normal of the loop.</summary>
@@ -74,16 +132,16 @@ public partial class IfcExporter
         return [x / 2, y / 2, z / 2];
     }
 
-    private static bool OthersCurrentParallel(double[] a, double[] b)
-    {
-        var u = OthersCurrentUnit(a);
-        var v = OthersCurrentUnit(b);
-        return Enumerable.Range(0, 3).All(i => Math.Abs(u[i] - v[i]) <= OthersCurrentAngleTolerance)
-            || Enumerable.Range(0, 3).All(i => Math.Abs(u[i] + v[i]) <= OthersCurrentAngleTolerance);
-    }
+    private static bool OthersCurrentParallel(double[] a, double[] b) =>
+        OthersCurrentParallelUnit(OthersCurrentUnit(a), OthersCurrentUnit(b));
 
-    private static bool OthersCurrentPerpendicular(double[] a, double[] b) =>
-        Math.Abs(OthersCurrentDot(OthersCurrentUnit(a), OthersCurrentUnit(b))) <= OthersCurrentAngleTolerance;
+    private static bool OthersCurrentParallelUnit(double[] u, double[] v) =>
+        (Math.Abs(u[0] - v[0]) <= OthersCurrentAngleTolerance
+            && Math.Abs(u[1] - v[1]) <= OthersCurrentAngleTolerance
+            && Math.Abs(u[2] - v[2]) <= OthersCurrentAngleTolerance)
+        || (Math.Abs(u[0] + v[0]) <= OthersCurrentAngleTolerance
+            && Math.Abs(u[1] + v[1]) <= OthersCurrentAngleTolerance
+            && Math.Abs(u[2] + v[2]) <= OthersCurrentAngleTolerance);
 
     private static bool OthersCurrentFinite(IReadOnlyList<double[]> loop) =>
         loop.All(p => p.Length >= 3 && double.IsFinite(p[0]) && double.IsFinite(p[1]) && double.IsFinite(p[2]));
@@ -91,54 +149,22 @@ public partial class IfcExporter
     private static List<OthersCurrentFace> OthersCurrentMergeRegions(IReadOnlyList<GeoFace> faces)
     {
         var result = new List<OthersCurrentFace>(faces.Count);
-        var bySource = new Dictionary<uint, OthersCurrentFace>();
+        var bySource = new Dictionary<uint, int>();
         foreach (var face in faces)
         {
-            if (face.SourceFace != 0 && bySource.TryGetValue(face.SourceFace, out var merged))
+            if (face.SourceFace != 0 && bySource.TryGetValue(face.SourceFace, out int slot))
             {
-                merged.Regions.Add(face);
+                CollectionsMarshal.AsSpan(result)[slot].AddRegion(face);
                 continue;
             }
-            var meshFace = new OthersCurrentFace { Regions = [face] };
-            if (face.SourceFace != 0) bySource[face.SourceFace] = meshFace;
-            result.Add(meshFace);
-        }
-        foreach (var face in result)
-        {
-            face.Curved = face.Regions.Any(region => region.CurvedSurface || region.AnalyticCylinderAxis != null && region.AnalyticCylinderRadius > 0);
-            face.HasOpenings = face.Regions.Any(region => region.InnerVertices is { Count: > 0 });
-            if (face.Regions.FirstOrDefault(HasValidOuter) is not { } first) continue;
-            face.Valid = true;
-            var normal = OthersCurrentAreaVector(first.OuterVertices!);
-            face.Normal = OthersCurrentUnit(normal);
-            face.Point = first.OuterVertices![0];
-            if (face.Regions.Select(region => region.QuadratureArea).FirstOrDefault(area => area != null) is { } area)
-            {
-                face.NetArea = area;
-                continue;
-            }
-            double outerArea = 0, innerArea = 0;
-            foreach (var region in face.Regions)
-            {
-                if (!HasValidOuter(region)) continue;
-                outerArea += OthersCurrentLength(OthersCurrentAreaVector(region.OuterVertices!));
-                if (region.InnerVertices is { } holes)
-                    innerArea += holes.Sum(inner => OthersCurrentLength(OthersCurrentAreaVector(inner)));
-            }
-            face.NetArea = outerArea - innerArea;
+            if (face.SourceFace != 0) bySource[face.SourceFace] = result.Count;
+            result.Add(new(face));
         }
         return result;
-
-        static bool HasValidOuter(GeoFace region) =>
-            region.OuterVertices is { Count: >= 3 } outer && OthersCurrentFinite(outer);
     }
 
-    internal static OthersCurrentExtrusion? CalculateOthersCurrentExtrusion(IReadOnlyList<GeoFace> solidFaces, IReadOnlyList<double[]> axes)
+    private static (double[] Min, double[] Max, bool Authored) OthersCurrentBodyEnvelope(IReadOnlyList<GeoFace> solidFaces)
     {
-        var merged = OthersCurrentMergeRegions(solidFaces);
-        var planar = merged.Where(face => !face.Curved).ToList();
-        if (planar.Count < 2) return null;
-
         double[] bodyMin = [double.MaxValue, double.MaxValue, double.MaxValue], bodyMax = [double.MinValue, double.MinValue, double.MinValue];
         bool authored = solidFaces.Any(face => face.CurvedSurface || face.AnalyticCylinderAxis != null && face.AnalyticCylinderRadius > 0)
             && solidFaces.All(face => face.SourceFace != 0 && face.MeshEdgeBounds is { Length: 6 });
@@ -162,39 +188,63 @@ public partial class IfcExporter
                             bodyMax[a] = Math.Max(bodyMax[a], p[a]);
                         }
         }
-        if (bodyMin[0] > bodyMax[0]) return null;
+        return (bodyMin, bodyMax, authored);
+    }
 
+    internal static OthersCurrentExtrusion? CalculateOthersCurrentExtrusion(IReadOnlyList<GeoFace> solidFaces, IReadOnlyList<double[]> axes)
+    {
+        var faces = CollectionsMarshal.AsSpan(OthersCurrentMergeRegions(solidFaces));
+        if (faces.Length < 2) return null;
+
+        (double[] Min, double[] Max, bool Authored)? bodyEnvelope = null;
+        bool[]? skip = null;
         foreach (var axis in axes)
         {
-            var skip = new bool[planar.Count];
+            var unitAxis = OthersCurrentUnit(axis);
+            int blockers = 0;
+            foreach (ref var face in faces)
+            {
+                face.Classify();
+                if (face.Normal is not { } normal) continue;
+                face.ParallelToAxis = OthersCurrentParallelUnit(normal, unitAxis);
+                bool perpendicular = Math.Abs(OthersCurrentDot(normal, unitAxis)) <= OthersCurrentAngleTolerance;
+                face.BlocksAxis = perpendicular ? face.HasOpenings : !face.ParallelToAxis;
+                // The two end faces are the only exceptions to the side-face test.
+                if (face.BlocksAxis && ++blockers > 2) break;
+            }
+            if (blockers > 2) continue;
+
+            if (skip == null) skip = new bool[faces.Length];
+            else Array.Clear(skip);
             var pairs = new List<(OthersCurrentFace Base, OthersCurrentFace Other, double Length)>();
             double[] endParams = [0, 0];
             bool failed = false;
-            for (int i = 0; i < planar.Count - 1 && !failed; i++)
+            for (int i = 0; i < faces.Length - 1 && !failed; i++)
             {
-                if (skip[i] || !planar[i].Valid || !OthersCurrentParallel(planar[i].Normal, axis)) { skip[i] = true; continue; }
+                ref var first = ref faces[i];
+                if (skip[i] || first.Normal is not { } firstNormal || !first.ParallelToAxis)
+                {
+                    skip[i] = true;
+                    continue;
+                }
 
                 bool rejected = false;
                 int j = i + 1;
-                for (; j < planar.Count; j++)
+                for (; j < faces.Length; j++)
                 {
-                    if (skip[j] || !planar[j].Valid) { skip[j] = true; continue; }
-                    if (!OthersCurrentParallel(planar[i].Normal, planar[j].Normal)
-                        || Math.Abs(planar[i].NetArea - planar[j].NetArea) > OthersCurrentAreaTolerance)
+                    ref var other = ref faces[j];
+                    if (skip[j] || other.Normal is not { } otherNormal) { skip[j] = true; continue; }
+                    if (!OthersCurrentParallelUnit(firstNormal, otherNormal)
+                        || Math.Abs(first.GetNetArea() - other.GetNetArea()) > OthersCurrentAreaTolerance)
                         continue;
-                    for (int k = 0; k < planar.Count; k++)
-                    {
-                        if (k == i || k == j || !planar[k].Valid) continue;
-                        if (OthersCurrentPerpendicular(planar[k].Normal, axis) && planar[k].HasOpenings
-                            || !OthersCurrentPerpendicular(planar[k].Normal, axis) && !OthersCurrentParallel(planar[k].Normal, axis))
-                            rejected = true;
-                    }
+                    int endFaceBlockers = (first.BlocksAxis ? 1 : 0) + (other.BlocksAxis ? 1 : 0);
+                    rejected = blockers > endFaceBlockers;
                     break;
                 }
-                if (rejected || j == planar.Count) continue;
+                if (rejected || j == faces.Length) continue;
 
                 skip[i] = skip[j] = true;
-                double firstAlong = OthersCurrentDot(planar[i].Point, axis), secondAlong = OthersCurrentDot(planar[j].Point, axis);
+                double firstAlong = OthersCurrentDot(first.Point!, axis), secondAlong = OthersCurrentDot(faces[j].Point!, axis);
                 double length = Math.Abs(secondAlong - firstAlong);
                 if (length <= OthersCurrentZero) continue;
 
@@ -205,12 +255,14 @@ public partial class IfcExporter
                     if (!(Known(firstZ) && Known(secondZ))) { failed = true; continue; }
                 }
                 // The extrusion starts at the face with the smaller parameter along the axis.
-                var (lower, upper) = firstAlong > secondAlong + OthersCurrentZero ? (planar[j], planar[i]) : (planar[i], planar[j]);
+                var (lower, upper) = firstAlong > secondAlong + OthersCurrentZero ? (faces[j], first) : (first, faces[j]);
                 pairs.Add((lower, upper, length));
                 endParams = [firstAlong, secondAlong];
             }
             if (failed || pairs.Count == 0) continue;
 
+            var (bodyMin, bodyMax, authored) = bodyEnvelope ??= OthersCurrentBodyEnvelope(solidFaces);
+            if (bodyMin[0] > bodyMax[0]) return null;
             double[] facesMin = [double.MaxValue, double.MaxValue, double.MaxValue], facesMax = [double.MinValue, double.MinValue, double.MinValue];
             void AddPoint(double[] p)
             {
@@ -251,7 +303,7 @@ public partial class IfcExporter
             // The same creation refuses a loop that crosses itself (the curve loop stays open) and a frame that is the identity.
             if (pairs.Any(pair => OthersCurrentLoopsIntersectThemselves(pair.Base)) || OthersCurrentFrameIsIdentity(pairs[0].Base, axis)) return null;
             return new OthersCurrentExtrusion { Axis = [axis[0], axis[1], axis[2]], LengthFt = pairs[0].Length,
-                Regions = regions, FirstSourceLoop = pairs[0].Base.Regions[0].FirstSourceLoop, FirstLoopCorners = firstCorners };
+                Regions = regions, FirstSourceLoop = pairs[0].Base.FirstRegion.FirstSourceLoop, FirstLoopCorners = firstCorners };
         }
         return null;
     }
@@ -278,7 +330,7 @@ public partial class IfcExporter
     private static void OthersCurrentAddEnvelopeCorners(OthersCurrentFace face, Action<double[]> add, bool storedEnvelope)
     {
         // The stored envelope of the face (not that of its dense outline) when the solid is judged by its authored samples.
-        if (storedEnvelope && face.Regions[0].MeshPlaneEnvelopeCorners is { Length: 6 } corners)
+        if (storedEnvelope && face.FirstRegion.MeshPlaneEnvelopeCorners is { Length: 6 } corners)
         {
             add(corners[..3]);
             add(corners[3..]);
@@ -287,7 +339,7 @@ public partial class IfcExporter
         var outline = face.Regions.Where(region => region.OuterVertices is { Count: >= 3 } outer && OthersCurrentFinite(outer))
             .SelectMany(region => region.OuterVertices!).ToList();
         if (outline.Count == 0) return;
-        if (face.Regions[0].PlaneXAxis is not { } x || face.Regions[0].PlaneYAxis is not { } y)
+        if (face.FirstRegion.PlaneXAxis is not { } x || face.FirstRegion.PlaneYAxis is not { } y)
         {
             foreach (var p in outline) add(p);
             return;
