@@ -421,8 +421,12 @@ from 18.52 to 20.99. The two sampled RVT family-symbol display blocks decoded as
 without a supported horizontal line projection.
 Planting without RPC metadata retains the bounds-based mark.
 In lit elevations the saved RPC insertion point controls where the plant casts shadows. An RPC whose
-insertion point is in front of the view plane can shade the terrain and foliage of RPC plants whose insertion
-points are inside the view, including when its own display mesh spans the plane.
+insertion point is in front of the view plane can shade the terrain and visible RPC foliage, including
+receivers whose own insertion point lies in front of the plane when their saved outline reaches it.
+A displayed proxy wholly in front of the plane still uses its own facets for self-shadowing.
+In the South elevation, hiding the foreground maple in Revit removes its shadow from branches of
+the adjacent locust. The restored shadow reduces the grayscale mean absolute error in that group
+of trunks and branches from 14.59 to 8.58 at 288 dpi.
 Cast shadows follow the plane of a wall face when it is oblique to the view and faces the light, including
 inclined wall tops. Elevations and opaque overview sections ink front-facing planar wall tops through the same
 projection and visibility pass as other wall edges. With an exact element table, elevations and sections skip wall geometry owned by a

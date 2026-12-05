@@ -698,6 +698,8 @@ public static partial class ElevationPrinter
                     // An elevation admits the RPC by its saved outline and projects the whole display mesh.
                     bool clipProxyAtViewPlane = !retainRpcProxy && (cut || !hasSavedRpcExtent || outlineBeforePlane);
                     int? retainedPlantId = retainRpcProxy ? element.Id : null;
+                    bool receivesOffscreenPlantShadows = rpcPlant
+                        && (!groundOnly || hasSavedRpcExtent && !outlineBeforePlane);
                     var tree = planting && plantingOutlines != null && placedGeometry.Faces.All(face =>
                         face.PolygonMesh && face.OuterVertices is { Count: 3 })
                         ? new ElevationShadows.PlantingOutlines.Mesh(clipAtViewPlane: clipProxyAtViewPlane) : null;
@@ -780,7 +782,7 @@ public static partial class ElevationPrinter
                         if (outlineSiteObject) objectNear = Math.Min(objectNear, visible.Min(point => Project(point, D, 1)));
                         if (vertices.Count == 3 && !face.CurvedSurface)
                             siteLight?.AddVisibleFacet(ring, face, visible, planting, crossedBillboard,
-                                receivesOffscreenPlantShadows: rpcPlant && !groundOnly, retainedPlantId: retainedPlantId,
+                                receivesOffscreenPlantShadows: receivesOffscreenPlantShadows, retainedPlantId: retainedPlantId,
                                 entourageMesh: entourageMesh);
                     }
                     if (tree != null) plantingOutlines!.AddTree(tree);

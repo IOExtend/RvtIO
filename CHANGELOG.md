@@ -244,6 +244,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Apply shadows from foreground RPC planting to visible trees whose saved outlines cross the elevation plane.
 - Exclude geometry inside family definitions from shaded views and solar study shadows.
 - Shade patterned exterior walls in fine callouts using projected floor silhouettes and terrain.
 - Respect top-plan family visibility when casting site equipment shadows.

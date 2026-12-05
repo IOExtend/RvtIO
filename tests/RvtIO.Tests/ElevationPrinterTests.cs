@@ -5247,9 +5247,12 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Collect_CrossingOffscreenRpcCastsShadowOnEligiblePlanting(bool rpcReceiver)
+    [InlineData(true, 1, false, true)]
+    [InlineData(false, 1, false, false)]
+    [InlineData(true, -1, false, false)]
+    [InlineData(true, -1, true, true)]
+    public void Collect_CrossingOffscreenRpcCastsShadowOnEligiblePlanting(
+        bool rpcReceiver, double insertionDepth, bool hasSavedOutline, bool expectsShadow)
     {
         const int planting = (int)BuiltInCategory.OST_Planting;
         var view = new Element
@@ -5261,8 +5264,13 @@ public class ElevationPrinterTests
         Add(type, BuiltInParameter.RENDER_RPC_FILENAME, StorageType.String, "RPC tree");
 
         var receiver = QuadWall(601, [[1, 1, 2], [3, 1, 2], [1, 1, 4]], [0, -1, 0], planting);
-        receiver.InstanceOriginXY = (1, 1);
+        receiver.InstanceOriginXY = (1, insertionDepth);
         if (rpcReceiver) receiver.TypeId = type.Id;
+        if (hasSavedOutline)
+        {
+            receiver.BoundingBox = [0, -2, 1, 4, 2, 5];
+            receiver.BoundingBoxIsHeaderOutline = true;
+        }
 
         var caster = QuadWall(602, [[3, -1, 4], [5, -1, 4], [3, -1, 6]], [0, -1, 0], planting);
         caster.TypeId = type.Id;
@@ -5278,7 +5286,7 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
 
-        if (rpcReceiver)
+        if (expectsShadow)
         {
             var shadow = Assert.Single(content.CastShadows!);
             Assert.Same(content.SiteSilhouettes![0], shadow.Key);
