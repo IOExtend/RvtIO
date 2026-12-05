@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Exclude fill-pattern definition faces from overview linework and skip local extrusions with resolved placements in elevations and sections.
 - Keep visible small equipment faces in Fine overview sections, including appliance controls.
 - Draw the exposed boundary of closed stair solids at jogs in a section plane.
 - Print saved stair material cut patterns in Fine overview sections with the view's fill-pattern pen.

@@ -877,7 +877,10 @@ equipment, plumbing, electrical and lighting fixtures among them), draws every s
 Model groups are excluded, because their members keep their own categories. The section plane still clips these
 elements, which Revit prints whole.
 Opaque fine sections with an exact element table project placed family instances and skip geometry directly owned by a family definition.
-Fill pattern definitions supply material graphics for faces and are excluded from the model geometry pass.
+Other sections and elevations also skip definition-space extrusions when the saved family and symbol
+ownership leads to a resolved placed instance. Fine sections outside the callout path and overview
+elevations and sections use fill-pattern definitions for material graphics and exclude faces attached
+to those records from model projection.
 A sloping wall edge at constant view depth keeps the spans outside closer opaque planar faces in
 regular sections and callouts. Visibility is resolved in model face order before painting the
 fills from far to near.

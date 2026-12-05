@@ -10359,15 +10359,18 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true, false, 1)]
-    [InlineData(false, true, false, 2)]
-    [InlineData(true, false, true, 1)]
-    [InlineData(true, false, false, 2)]
-    public void Collect_FineSectionSkipsNonProjectGeometryWhenItsSourceIsKnown(bool exactTable, bool discovered,
-        bool fillPattern, int faceCount)
+    [InlineData("section", 50, true, true, false, 1)]
+    [InlineData("section", 50, false, true, false, 2)]
+    [InlineData("section", 50, true, false, true, 1)]
+    [InlineData("section", 50, true, false, false, 2)]
+    [InlineData("section", 100, true, false, true, 1)]
+    [InlineData("west", 100, false, false, true, 1)]
+    [InlineData("west", 100, true, false, false, 2)]
+    public void Collect_SkipsNonProjectGeometryWhenItsSourceIsKnown(string direction, int scale, bool exactTable,
+        bool discovered, bool fillPattern, int faceCount)
     {
         var view = SectionView(900, [0, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
         view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
         var wall = QuadWall(600, [[-2, 0, 0], [-2, 4, 0], [-2, 4, 3], [-2, 0, 3]], [1, 0, 0]);
         var overlay = QuadWall(601, [[-1, -1, -1], [-1, 5, -1], [-1, 5, 4], [-1, -1, 4]], [1, 0, 0],
@@ -10378,10 +10381,39 @@ public class ElevationPrinterTests
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ElemTableIsExact = exactTable;
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
 
         Assert.Equal(faceCount, content.Faces.Count);
         Assert.Equal(faceCount == 1, content.Edges.Any(edge => edge.CategoryId == wall.CategoryId));
+    }
+
+    [Theory]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 2)]
+    [InlineData(false, false, 2)]
+    public void Collect_UsesTheResolvedOccurrenceInsteadOfItsExtrusionDefinition(
+        bool exactTable, bool unresolved, int faceCount)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var definition = QuadWall(600, [[-1, 0, 0], [-1, 2, 0], [-1, 2, 3], [-1, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Materials);
+        definition.SerializedOwnElementClassId = 1499; // ExtrusionElem
+        definition.SerializedOwningElementId = 601;
+        var family = new Element { Id = 601, SerializedOwnElementClassId = 1772, SerializedOwningElementId = 602 };
+        var symbol = new Element { Id = 602, SerializedOwnElementClassId = 1829, SerializedOwningElementId = 603 };
+        var placed = QuadWall(603, [[-1, 4, 0], [-1, 6, 0], [-1, 6, 3], [-1, 4, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Furniture);
+        placed.SerializedOwnElementClassId = 1794; // FamilyInstance
+        placed.TypeId = symbol.Id;
+        placed.Geometry!.UnresolvedSymbol = unresolved;
+        var document = Document(view, definition, family, symbol, placed);
+        document.RawData.ElemTableIsExact = exactTable;
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(faceCount, content.Faces.Count);
+        Assert.Contains(content.Faces, face => face.Points.All(point => point.X >= 4 * FeetToMillimetres));
     }
 
     [Theory]

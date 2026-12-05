@@ -636,15 +636,15 @@ public static partial class ElevationPrinter
             // family's own coordinates, which would draw it at the model origin.
             if (document.RawData.ElemTableIsExact && (element.IsDiscovered || element.NativeIsSymbol == true
                 || element.RootClassIs("FamilySymbol"))) continue;
-            // Collect placed walls and masses separately from geometry owned by family definitions.
-            if ((opaqueFineSection
-                    || element.CategoryId is (int)BuiltInCategory.OST_Walls
-                        or (int)BuiltInCategory.OST_Mass or (int)BuiltInCategory.OST_MassForm)
-                && document.RawData.ElemTableIsExact
+            // A family definition can carry a solid in its own coordinates alongside the placed occurrence.
+            if (document.RawData.ElemTableIsExact
                 && element.SerializedOwningElementId is > 0 and int owner
-                && document.GetElement(owner)?.RootClassIs("Family") == true) continue;
+                && document.GetElement(owner) is { } family && family.RootClassIs("Family")
+                && (opaqueFineSection || element.CategoryId is (int)BuiltInCategory.OST_Walls
+                        or (int)BuiltInCategory.OST_Mass or (int)BuiltInCategory.OST_MassForm
+                    || HasResolvedExtrusionPlacement(element, family))) continue;
             if (regularFineSection && (element.NativeIsSymbol == true || element.SerializedUnplacedOwnerId is > 0
-                || element.RootClassIs("FamilySymbol") || element.RootClassName == "FillPatternElem")) continue;
+                || element.RootClassIs("FamilySymbol"))) continue;
             if (regularOpaqueSection && document.RawData.ElemTableIsExact
                 && element.CategoryId is ((int)BuiltInCategory.OST_Casework or (int)BuiltInCategory.OST_StructuralColumns
                     or (int)BuiltInCategory.OST_PlumbingFixtures or (int)BuiltInCategory.OST_Furniture
@@ -652,6 +652,7 @@ public static partial class ElevationPrinter
                 && !PlacedSiteElement(element)) continue;
             // A rectangular wall opening is a void. Its host wall supplies the visible opening edges.
             if (element.CategoryId is (int)BuiltInCategory.OST_Viewports or (int)BuiltInCategory.OST_SWallRectOpening
+                || (regularFineSection || drawTerrainCut) && element.RootClassName == "FillPatternElem"
                 || electricalPipes?.ReplacedBodies.Contains(element.Id) == true
                 || electricalDucts?.ReplacedBodies.Contains(element.Id) == true) continue;
             // The section projects the generated railing symbol through its saved occurrence.
@@ -3290,6 +3291,15 @@ public static partial class ElevationPrinter
         static bool PlacedSiteElement(Element element) => !element.IsDiscovered
             && element.SerializedUnplacedOwnerId is not > 0 && element.NativeIsSymbol != true
             && !element.RootClassIs("FamilySymbol");
+
+        bool HasResolvedExtrusionPlacement(Element element, Element family)
+            => element.RootClassIs("ExtrusionElem")
+                && family.SerializedOwningElementId is > 0 and int symbolId
+                && document.GetElement(symbolId) is { SerializedOwningElementId: > 0 and int instanceId } symbol
+                && symbol.RootClassIs("FamilySymbol")
+                && document.GetElement(instanceId) is { Geometry: { Faces.Count: > 0, UnresolvedSymbol: false,
+                    PlacedSymbolBox: false, PlacedSymbolClipped: false } } instance
+                && instance.RootClassIs("FamilyInstance") && instance.TypeId == symbolId && PlacedSiteElement(instance);
 
         bool HasEdgeOnRoofGlazing(List<GeoFace> geometryFaces)
         {
