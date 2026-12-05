@@ -893,13 +893,15 @@ public static partial class ElevationPrinter
                             ? ClipBehind(world, planeOrigin, D) : world;
                         if (farClipDepth is double terrainBound) visible = ClipToDepth(visible, D, terrainBound).Ring;
                         if (visible.Count < 3) continue;
-                        var groundAmbient = regularFineSection || screenShadows ? ambient : overviewTerrainAmbient;
+                        bool calloutTerrain = paintDetailCuts && element.CategoryId == (int)BuiltInCategory.OST_Topography;
+                        var groundAmbient = regularFineSection || screenShadows || calloutTerrain ? ambient : overviewTerrainAmbient;
                         if (groundAmbient != null && planarTerrain && (regularFineSection || placedMaskTerrain
-                            || screenShadows && PlacedSiteElement(element))
+                            || (screenShadows || calloutTerrain) && PlacedSiteElement(element))
                             && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
                             groundAmbient.AddOccluder(visible.Select(point => AmbientVector(point, 1)).ToList(),
                                 AmbientVector(siteFace.Normal, 1), siteFace.InnerVertices?.Select(ring =>
-                                    ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(), terrain: true);
+                                    ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(),
+                                terrain: true, terrainReceiversOnly: calloutTerrain);
                         var sitePoints = visible.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                         double siteArea = 0;
                         for (int i = 0; i < sitePoints.Count; i++)
@@ -1068,6 +1070,15 @@ public static partial class ElevationPrinter
                 && categoryId == (int)BuiltInCategory.OST_Walls
                 ? document.GetElement(element.TypeId) : null;
             var wallFaceLayers = detailCallout && !detailPath ? wallType?.SerializedHostTypeLayers : null;
+            int? calloutWallCore = paintDetailCuts && wallType is
+                { SerializedBasicWallTypeFunction: 1,
+                    SerializedHostTypeLayers: [{ RawFunction: 1, RawMaterialId: > 0 and int core }] }
+                ? core : null;
+            double? calloutWallBaseY = calloutWallCore.HasValue && Math.Abs(V[2] - 1) < 1e-9
+                && element.LookupParameter(BuiltInParameter.WALL_BASE_CONSTRAINT)?.Value is > 0 and int calloutBaseLevel
+                && document.GetElement(calloutBaseLevel)?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double calloutBaseElevation
+                && double.IsFinite(calloutBaseElevation)
+                ? calloutBaseElevation * FeetToMillimetres : null;
             var unattachedExteriorWallLayers = (regularFineSection || paintDetailCuts)
                 && wallType?.SerializedBasicWallTypeFunction == 1
                 && element.LookupParameter(BuiltInParameter.WALL_TOP_IS_ATTACHED)?.Value is 0
@@ -1758,22 +1769,26 @@ public static partial class ElevationPrinter
                     bool joinedWallEndFinish = structuralWallMaterial is int coreMaterial && alignedUprightSide
                         && face.RenderStyleId is > 0 and int endFinish && endFinish != coreMaterial
                         && HasJoinedWallEndFinish(document, element, face.Normal, endFinish);
+                    bool exposedCalloutCore = calloutWallCore is int coreId && face.RenderStyleId == coreId
+                        && Math.Abs(face.Normal[2]) <= 1e-6 && minDepth > viewPlaneDepth;
+                    bool belowWallBase = exposedCalloutCore && calloutWallBaseY is double calloutBase
+                        && points.All(point => point.Y <= calloutBase + 1e-6);
                     ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, sideGray ?? 1,
-                        orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls,
+                        orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: projectedDetailSide || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
+                        ignoreEdgeOnHits: belowWallBase || projectedDetailSide || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
                                     || exteriorFinish is int outside && face.RenderStyleId == outside)),
-                        distanceFalloff: exposedFinish, visibleEdgeOccludersOnly: patternedExteriorFinish,
+                        distanceFalloff: exposedFinish, visibleEdgeOccludersOnly: patternedExteriorFinish || exposedCalloutCore,
                         attachedRoofIds: exposedFinish ? element.SerializedWallTopAttachmentTargets : null,
                         excludeSamplesBehindCut: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Floors
                             && Math.Abs(face.Normal[2]) <= 1e-6,
                         exteriorWall: exteriorWallTones.TryGetValue(points, out var exteriorTone)
                             ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
-                        sampleTerrainToSectionPlane: useProjectedFloorShadows || joinedWallEndFinish
+                        sampleTerrainToSectionPlane: belowWallBase || useProjectedFloorShadows || joinedWallEndFinish
                             || regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
                             && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6,
                         excludeProjectedFloor: useProjectedFloorShadows);

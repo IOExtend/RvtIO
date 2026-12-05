@@ -11311,6 +11311,41 @@ public class ElevationPrinterTests
         Assert.Null(section.FaceFills);
     }
 
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(0.5, false)]
+    public void Collect_SamplesPlacedTerrainForCalloutWallFacesBelowTheirBaseLevel(double baseElevation, bool shaded)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 3, true);
+        var material = new Element { Id = 901, HasShadingAppearance = true, SerializedMaterialTransparency = 0 };
+        var type = new Element
+        {
+            Id = 902, SerializedBasicWallTypeFunction = 1,
+            SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(0.4), 1, -1, material.Id, -1, 0, 1)],
+        };
+        var wall = QuadWall(903, [[0, -2, 0], [0, 2, 0], [0, 2, 1], [0, -2, 1]], [1, 0, 0]);
+        wall.TypeId = type.Id;
+        var face = Assert.Single(wall.Geometry!.Faces);
+        face.PlaneSurface = true;
+        face.RenderStyleId = material.Id;
+        var level = new Element { Id = 904, CategoryId = (int)BuiltInCategory.OST_Levels };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, baseElevation);
+        Add(wall, BuiltInParameter.WALL_BASE_CONSTRAINT, StorageType.ElementId, level.Id);
+        var terrain = QuadWall(905, [[6, -40, 2], [9, -40, 2], [9, 40, 2], [6, 40, 2]],
+            [0, 0, 1], (int)BuiltInCategory.OST_Topography);
+        Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, wall, type, material, level, terrain);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
+            cropWindow: SheetComposer.CropContentRect(view.ViewCrop), viewportScale: 20)!;
+
+        Assert.Equal(shaded, content.AmbientTones?.ContainsKey(Assert.Single(content.Faces).Points) == true);
+    }
+
     [Fact]
     public void ConsolidateCoincident_MergesFourfoldRailingBoards()
     {

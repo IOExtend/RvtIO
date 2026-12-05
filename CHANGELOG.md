@@ -244,6 +244,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Include terrain in the ambient tone of projected exterior wall faces below their saved base level in detail sections.
 - Use the saved Arial body style for grouped planting schedule rows.
 - Apply shadows from foreground RPC planting to visible trees whose saved outlines cross the elevation plane.
 - Exclude geometry inside family definitions from shaded views and solar study shadows.
