@@ -423,6 +423,57 @@ public class SitePrinterTests
     }
 
     [Theory]
+    [InlineData(true, 0, true)]
+    [InlineData(false, 0, false)]
+    [InlineData(true, 1, false)]
+    public void RoofProjection_StrokesSharedRidgesOnce(bool sameRoof, double elevationDifference, bool shared)
+    {
+        var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var west = Topography(1, [0, 0, 3], [4, 0, 7], [4, 8, 7], [0, 8, 3]);
+        var east = Topography(2, [8, 8, 5 + elevationDifference], [8, 0, 5 + elevationDifference],
+            [4, 0, 7 + elevationDifference], [4, 8, 7 + elevationDifference]);
+        west.CategoryId = east.CategoryId = (int)BuiltInCategory.OST_Roofs;
+        west.Geometry!.Faces[0].PlaneSurface = east.Geometry!.Faces[0].PlaneSurface = true;
+        west.Geometry.Faces[0].Normal = [-Math.Sqrt(0.5), 0, Math.Sqrt(0.5)];
+        east.Geometry.Faces[0].Normal = [1 / Math.Sqrt(5), 0, 2 / Math.Sqrt(5)];
+        var info = new RevitFileInfo
+        {
+            Elements = { level, west },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
+        };
+        if (sameRoof)
+            west.Geometry.Faces.Add(east.Geometry.Faces[0]);
+        else
+            info.Elements.Add(east);
+        var document = RvtDocument.FromInfo(info);
+
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, 20, null));
+        Assert.Equal(2, graphics.Surfaces.Count);
+        Assert.Null(graphics.Surfaces[1].OmittedRoofEdges);
+        if (shared)
+        {
+            var earlier = graphics.Surfaces[0];
+            int omitted = Assert.Single(Assert.IsAssignableFrom<IReadOnlySet<int>>(earlier.OmittedRoofEdges));
+            var outer = Assert.Single(earlier.Rings);
+            Assert.Equal((4 * FeetToMillimetres, 0), outer[omitted]);
+            Assert.Equal((4 * FeetToMillimetres, 8 * FeetToMillimetres), outer[(omitted + 1) % outer.Count]);
+        }
+        else
+            Assert.Null(graphics.Surfaces[0].OmittedRoofEdges);
+        var page = new RvtIO.Pdf.PdfDocument().AddPage(RvtIO.Pdf.PdfPageSize.A4);
+        SitePrinter.DrawSurfaces(page, document, graphics, new SitePrinter.SiteContent([], [], [], [],
+            0, 0, 8 * FeetToMillimetres, 8 * FeetToMillimetres), 864, 0, 0);
+
+        var outlines = page.Content.Split('\n').Where(line => line.EndsWith(" S", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, outlines.Length);
+        Assert.Equal(shared ? 1 : 2, outlines.Count(line => line.EndsWith("h S", StringComparison.Ordinal)));
+        Assert.Contains("4 0", outlines[0], StringComparison.Ordinal);
+        Assert.Contains("4 8", outlines[1], StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(0.0, false, true)]
     [InlineData(0.9, false, false)]
     [InlineData(0.0, true, false)]

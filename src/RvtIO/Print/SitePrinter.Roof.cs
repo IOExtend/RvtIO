@@ -22,7 +22,7 @@ public static partial class SitePrinter
         BuiltInCategory Category = BuiltInCategory.OST_Roofs,
         int RailId = 0, (double X, double Y, double Radius)? Circle = null,
         (TfBlockDeserializer.PatternGrid Grid, double X, double Y)? WallHatch = null,
-        PdfColor? RoofPatternColor = null);
+        PdfColor? RoofPatternColor = null, IReadOnlySet<int>? OmittedRoofEdges = null);
 
     internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis)
     {
@@ -38,7 +38,7 @@ public static partial class SitePrinter
                 && hiddenCategories?.Contains((int)BuiltInCategory.OST_Windows) != true
                 && window.Geometry is { Faces.Count: > 0 })
             .ToLookup(window => window.SerializedHostId!.Value);
-        var surfaces = new List<(double Height, GeoFace Face, SiteSurface Surface)>();
+        var surfaces = new List<(double Height, GeoFace Face, SiteSurface Surface, int RoofId)>();
         var clippedFaces = new HashSet<GeoFace>();
         var addedCasters = new Dictionary<int, List<GeoFace>>();
         var opaquePanes = new List<GeoFace>();
@@ -64,7 +64,7 @@ public static partial class SitePrinter
                 var (top, arc) = circularTop;
                 var centre = InView(arc.Centre);
                 var circle = (centre.X, centre.Y, arc.Radius * FeetToMillimetres);
-                surfaces.Add((arc.Centre[2], top, new SiteSurface(Rings(top), null, Category: category, Circle: circle)));
+                surfaces.Add((arc.Centre[2], top, new SiteSurface(Rings(top), null, Category: category, Circle: circle), 0));
                 clippedFaces.Add(top);
                 addedCasters.Add(element.Id, geometry.Faces.Append(top).ToList());
                 continue;
@@ -107,7 +107,8 @@ public static partial class SitePrinter
                 surfaces.Add((outer.Average(p => p[2]), face, new SiteSurface(rings,
                     grid,
                     rings.Count > 1 && glazing is { Count: > 0 } ? glazing : null,
-                    Category: category, RailId: rail ? element.Id : 0, RoofPatternColor: patternColor)));
+                    Category: category, RailId: rail ? element.Id : 0, RoofPatternColor: patternColor),
+                    category == BuiltInCategory.OST_Roofs ? element.Id : 0));
             }
             if (railFaces is { Count: > 0 }) addedCasters.Add(element.Id, railFaces);
         }
@@ -117,15 +118,43 @@ public static partial class SitePrinter
         var (shadows, gray) = CollectShadows(document, viewId, basis, range.Cut, hidden, equipmentCasters,
             addedCasters, opaquePanes, surfaceFaces, clippedFaces, out var surfaceShadows, out var visibility);
         var doors = CollectSiteDoorSymbols(document, viewId, basis, range, hidden, hiddenCategories);
-        return surfaces.Count == 0 && shadows.Count == 0 && equipment == null && doors.Count == 0 ? null
-            : new SiteGraphics(surfaces.OrderBy(entry => entry.Surface.Category != BuiltInCategory.OST_Roofs)
-                .ThenBy(entry => entry.Height).Select(entry =>
-                entry.Surface with
+        if (surfaces.Count == 0 && shadows.Count == 0 && equipment == null && doors.Count == 0) return null;
+        var sorted = surfaces.OrderBy(entry => entry.RoofId == 0).ThenBy(entry => entry.Height).ToArray();
+        var ordered = new SiteSurface[sorted.Length];
+        var roofEdges = new HashSet<(int Owner, (double X, double Y, double Z) A, (double X, double Y, double Z) B)>();
+        for (int i = sorted.Length - 1; i >= 0; i--)
+        {
+            var (_, face, surface, roofId) = sorted[i];
+            var visible = visibility.GetValueOrDefault(face);
+            HashSet<int>? omitted = null;
+            if (roofId != 0 && visible == null && face.PlaneSurface)
+            {
+                var boundary = face.OuterVertices!;
+                if (PlanPrinter.SignedArea(boundary.Select(InView).ToList()) < 0)
+                    boundary = boundary.AsEnumerable().Reverse().ToList();
+                for (int edgeIndex = 0; edgeIndex < boundary.Count; edgeIndex++)
                 {
-                    Shadows = surfaceShadows.GetValueOrDefault(entry.Face),
-                    Visible = visibility.GetValueOrDefault(entry.Face),
-                }).ToList(),
-                shadows, gray, equipment, doors);
+                    var a = RoofVertexKey(boundary[edgeIndex]);
+                    var b = RoofVertexKey(boundary[(edgeIndex + 1) % boundary.Count]);
+                    if (a == b) continue;
+                    // Keep shared 3D edges on the last face so its fill does not overpaint the stroke.
+                    if (!roofEdges.Add(a.CompareTo(b) < 0 ? (roofId, a, b) : (roofId, b, a)))
+                        (omitted ??= []).Add(edgeIndex);
+                }
+            }
+            ordered[i] = surface with
+            {
+                Shadows = surfaceShadows.GetValueOrDefault(face),
+                Visible = visible,
+                OmittedRoofEdges = omitted,
+            };
+        }
+        return new SiteGraphics(ordered, shadows, gray, equipment, doors);
+
+        // Match the projection's 0.1 mm endpoint precision in all three model axes.
+        static (double X, double Y, double Z) RoofVertexKey(double[] point) =>
+            (Math.Round(point[0] * FeetToMillimetres * 10), Math.Round(point[1] * FeetToMillimetres * 10),
+                Math.Round(point[2] * FeetToMillimetres * 10));
 
         void CollectWallHatches(Element wall, GeometryData geometry)
         {
@@ -148,7 +177,7 @@ public static partial class SitePrinter
                 var rings = Rings(face);
                 if (rings.Count == 0) continue;
                 surfaces.Add((outer[0][2], face, new SiteSurface(rings, null,
-                    Category: BuiltInCategory.OST_Walls, WallHatch: (grid, x, y))));
+                    Category: BuiltInCategory.OST_Walls, WallHatch: (grid, x, y)), 0));
                 clippedFaces.Add(face);
             }
         }
@@ -396,7 +425,13 @@ public static partial class SitePrinter
                 page.DrawArc(x, y, circle.Radius / scale, 0, 360, pen);
             }
             else if (surface.RailId == 0)
-                foreach (var ring in projected) page.DrawPolyline(ring, pen, true);
+            {
+                if (surface.OmittedRoofEdges is { } omitted)
+                    DrawOpenOutline(projected[0], omitted, pen);
+                else
+                    page.DrawPolyline(projected[0], pen, true);
+                foreach (var ring in projected.Skip(1)) page.DrawPolyline(ring, pen, true);
+            }
             if (surface.Visible != null) page.EndClip();
         }
         foreach (var rail in graphics.Surfaces.Where(surface => surface.RailId > 0).GroupBy(surface => surface.RailId))
@@ -414,6 +449,23 @@ public static partial class SitePrinter
                 page.DrawLine(x1, y1, x2, y2, railPen);
             }
             if (clipped) page.EndClip();
+        }
+
+        void DrawOpenOutline(List<(double X, double Y)> ring, IReadOnlySet<int> omitted, double pen)
+        {
+            int start = (omitted.Min() + 1) % ring.Count;
+            var run = new List<(double X, double Y)> { ring[start] };
+            for (int offset = 0; offset < ring.Count; offset++)
+            {
+                int edge = (start + offset) % ring.Count;
+                var next = ring[(edge + 1) % ring.Count];
+                if (omitted.Contains(edge))
+                {
+                    page.DrawPolyline(run, pen);
+                    run.Clear();
+                }
+                run.Add(next);
+            }
         }
 
         List<(double X, double Y)> OnPage(List<(double X, double Y)> ring) => ring.Select(PagePoint).ToList();

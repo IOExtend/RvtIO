@@ -1097,6 +1097,9 @@ Terrain edges also cast onto the ground plane outside the terrain mesh. The PDF 
 Roof shadows retain their receiving face and print above that face's fill and below its surface pattern.
 Continuous roof model patterns in opaque site plans use the saved roof surface-pattern pen and material color.
 Their strokes clip to the face and its openings, independently of the roof outline pen.
+Adjoining planar faces of the same roof print a shared 3D edge once, after both face fills.
+The A101 site DXF assigns the ridge to the normal roof outline pen. Changing the interior-edge
+colour, hiding the surface pattern and turning off shadows preserve the ridge in the Revit PDF.
 Supported dashed drafting grids in the ground hatch use reusable PDF tiling patterns. The saved dash lengths,
 row spacing, shift and origin define the tile lattice. In elevations the opaque hatched cut hides projected
 faces and model edges behind the grade and pad profile. In elevations and sections, the topography cut pen

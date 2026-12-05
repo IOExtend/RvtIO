@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print the common ridge of adjoining faces on the same roof once in opaque site plans.
 - Use the neutral Hidden Line base and projected shadows for patterned exterior finishes in fine section callouts.
 - Preserve the shaded surfaces of rounded furniture ends in fine section callouts.
 - Account for blocked light from visible terrain on projected interior walls in fine sections.
