@@ -7,7 +7,10 @@ namespace RvtIO.Print;
 public static partial class PlanPrinter
 {
     internal sealed record WallCut(int TypeId, List<List<(double X, double Y)>> Rings,
-        (double X, double Y)? Exterior);
+        (double X, double Y)? Exterior)
+    {
+        internal List<(double X, double Y)>? ProjectedTop { get; init; }
+    }
 
     private static readonly double[] WallCutNormal = [0, 0, 1], WallCutRight = [1, 0, 0], WallCutUp = [0, 1, 0];
 
@@ -135,7 +138,7 @@ public static partial class PlanPrinter
                 && face.InnerLoops is not { Count: > 0 } && face.InnerVertices is not { Count: > 0 }
                 && face.Normal is [_, _, > 0] && face.OuterVertices!.All(p => Math.Abs(p[2] - bounds[5]) < 1e-7))
                 .Take(2).ToArray();
-            if (tops is [{ OuterVertices: { } top }] && HorizontalMaskCoversBody(top, geometry))
+            if (tops is [{ OuterVertices: { } top }] && TopMaskCoversBody(top, geometry))
                 result.Add(id, top.Select(InPlan).ToList());
         }
         return result;
@@ -209,13 +212,40 @@ public static partial class PlanPrinter
     {
         var result = new Dictionary<int, WallCut>();
         if (PlanCutHeight(document, viewId) is not double cutHeight) return result;
+        bool architectural = document.GetElement(viewId)?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1;
         double[] origin = [0, 0, cutHeight * FeetToMillimetres];
         foreach (var wall in content.Walls)
+        {
+            var element = document.GetElement(wall.Id);
             if (content.ResolvedCurtainWalls?.Contains(wall.Id) != true
-                && ReadWallCut(document.GetElement(wall.Id), origin) is { } cut
+                && ReadWallCut(element, origin) is { } cut
                 && PreserveWallOpenings(wall, cut.Rings, content.Gaps.GetValueOrDefault(wall.Id)))
+            {
+                if (architectural && cut.Rings.Count == 1
+                    && content.Gaps.GetValueOrDefault(wall.Id) is not { Count: > 0 }
+                    && element is { Geometry: { } geometry } && LevelOf(element) is int level
+                    && GetPlanRange(document, level, viewId) is { } range)
+                    cut = cut with { ProjectedTop = ProjectSlopingWallTop(geometry, range.Bottom, cutHeight) };
                 result[wall.Id] = cut;
+            }
+        }
         return result;
+    }
+
+    private static List<(double X, double Y)>? ProjectSlopingWallTop(GeometryData geometry, double bottom, double cut)
+    {
+        if (geometry.Faces.Any(face => face.InnerVertices is { Count: > 0 } || face.InnerLoops is { Count: > 0 }))
+            return null;
+        var tops = geometry.Faces.Where(face => face is
+            { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, > 1e-8] }).Take(2).ToArray();
+        if (tops is not [{ OuterVertices: { } ring, Normal: { } normal }]
+            || ring.Min(point => point[2]) < bottom
+            || !ring.Any(point => point[2] < cut - 1e-8) || !ring.Any(point => point[2] > cut + 1e-8)
+            || !TopMaskCoversBody(ring, geometry, normal)) return null;
+
+        var projected = ElevationPrinter.ClipBehind(ring, [0, 0, cut], [0, 0, -1]).Select(InPlan).ToList();
+        if (SignedArea(projected) < 0) projected.Reverse();
+        return projected.Count >= 3 ? projected : null;
     }
 
     private static WallCut? ReadWallCut(Element? wall, double[] origin)

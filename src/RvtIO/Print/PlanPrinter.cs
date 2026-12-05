@@ -657,7 +657,8 @@ public static partial class PlanPrinter
         var hiddenElements = viewId is int openingView ? ViewPhaseVisibility.HiddenInView(document.RawData, openingView) : leftOut;
         var hiddenCategories = viewId is int categoryView ? document.RawData.ViewHiddenCategories?.GetValueOrDefault(categoryView) : null;
         bool IsHidden(Element element) => hiddenElements?.Contains(element.Id) == true
-            || element.CategoryId is int category && hiddenCategories?.Contains(category) == true;
+            || element.CategoryId is int category && hiddenCategories?.Contains(category) == true
+            || element is { CategoryId: (int)BuiltInCategory.OST_Walls, SerializedFamilyId: > 0 };
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         void Grow(double x, double y)
         {
@@ -1758,6 +1759,22 @@ public static partial class PlanPrinter
         double wallProjectionLine = document != null
             && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Walls, false, scaleDenominator, out double projectionWidth)
             ? projectionWidth : wallLine;
+        if (page != null)
+        {
+            var slopingTops = wallCuts.Values.Select(cut => cut.ProjectedTop).OfType<List<(double X, double Y)>>().ToList();
+            if (slopingTops.Count > 0)
+            {
+                foreach (var top in slopingTops)
+                    DrawUncoveredPlanFill(page, top, [], wallFill, ToX, ToY, clipRect);
+                var cutRings = cutProfiles.SelectMany(cut => cut.Rings).ToList();
+                var cutEdges = cutRings.SelectMany(ring => ElevationPrinter.OutlineJoinedRings([ring], wallsCategory)).ToList();
+                var exposed = ElevationPrinter.VisibleTerrainEdges(
+                    ElevationPrinter.OutlineJoinedRings(slopingTops, wallsCategory), cutRings, [])
+                    .SelectMany(edge => ElevationPrinter.UncoveredCollinearSpans(edge, cutEdges, 0.1));
+                DrawContextLines(exposed.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
+                    wallsCategory, 0, useSavedStyle: true);
+            }
+        }
         foreach (var wall in content.Walls)
         {
             if (wallCuts.ContainsKey(wall.Id)

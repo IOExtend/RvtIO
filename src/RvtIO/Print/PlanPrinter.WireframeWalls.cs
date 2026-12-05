@@ -46,7 +46,7 @@ public static partial class PlanPrinter
             {
                 var tops = faces.Where(face => face.Normal is [_, _, > 0]
                     && face.OuterVertices!.All(p => Math.Abs(p[2] - high) < 1e-7)).Take(2).ToArray();
-                if (tops is not [{ OuterVertices: { } top }] || !HorizontalMaskCoversBody(top, geometry)) continue;
+                if (tops is not [{ OuterVertices: { } top }] || !TopMaskCoversBody(top, geometry)) continue;
                 ring = top.Select(InPlan).ToList();
             }
 

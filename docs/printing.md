@@ -1544,6 +1544,11 @@ Medium and Fine architectural plans print drafting cut patterns for single-layer
 material's saved pattern and color, clipped to the wall's section at the plan cut plane. This includes
 the concrete foundation wall on the A102 Level 1 plan. The view can hide wall cut patterns.
 
+Architectural hidden-line plans draw the part of a closed wall's single sloping top below the
+cut plane using the projection pen. Its section keeps the cut pen, including the shared line
+where the slope meets that plane. Walls stored inside a family definition are omitted as
+standalone elements. Both rules apply at the west foundation wall on the A102 Level 1 plan.
+
 Architectural hidden-line floor plans also project a wall whose base is associated with another level
 when its saved planar top lies below the cut and inside the view range. A nearer opaque floor hides
 the parts under its face, retaining spans through floor openings. Cut walls take precedence over

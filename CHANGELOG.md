@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Draw the projected part of a sloping wall below an architectural plan cut and exclude walls owned by family definitions from standalone plan linework.
 - Print exposed joints between coplanar floors assigned to other levels in architectural plans.
 - Preserve furniture silhouettes beside edge-on planar faces in architectural plans.
 - Restore the measured terrain shading strength on crossed planting panels in overview sections.

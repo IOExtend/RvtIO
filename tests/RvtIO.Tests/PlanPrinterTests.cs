@@ -279,6 +279,60 @@ public class PlanPrinterTests
         Assert.Contains(FormattableString.Invariant($"{ink}{X(5):0.####} {y:0.####} m {X(7):0.####} {y:0.####} l S"), page.Content);
     }
 
+    [Fact]
+    public void DrawContent_UsesSeparateCutAndProjectionPensForASlopingWall()
+    {
+        const int level = 500, viewId = 700, typeId = 800, category = (int)BuiltInCategory.OST_Walls;
+        var wall = Wall(801, level, 0, 0.5, 10, 0.5, 1);
+        wall.TypeId = typeId;
+        wall.BoundingBox = [0, 0, 0, 10, 1, 6];
+        wall.Geometry = ExtrudePlanRing([(0, 0), (10, 0), (10, 1), (0, 1)]);
+        var top = wall.Geometry.Faces[0];
+        top.PlaneSurface = true;
+        top.Normal = [-0.4, 0, 1];
+        foreach (var face in wall.Geometry.Faces)
+            foreach (var vertex in face.OuterVertices!.Where(point => point[2] == 8))
+                vertex[2] = 2 + vertex[0] * 0.4;
+
+        var familyWall = Wall(802, level, 0, 0.5, 10, 0.5, 1);
+        familyWall.TypeId = typeId;
+        familyWall.Geometry = ExtrudePlanRing([(0, 0), (10, 0), (10, 1), (0, 1)]);
+        familyWall.SerializedFamilyId = 803;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), view, wall, familyWall },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [level, level, level]) },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = (category, -1, 1, 1, 0, -1),
+                [71] = (category, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.25 / 304.8] }, []),
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, viewId)!;
+        Assert.Equal(wall.Id, Assert.Single(content.Walls).Id);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawGrids: false, drawFallbackDimensions: false);
+        string[] lines = page.Content.Split('\n');
+        Assert.Equal(3, lines.Count(line => line == "0.2835 w"));
+        Assert.Equal(4, lines.Count(line => line == "0.7087 w"));
+
+        static double Point(double modelFeet, double min) => (20 + (modelFeet * 304.8 - min) / 100) * 72 / 25.4;
+        string Stroke(double x, double y1, double y2)
+        {
+            double px = Point(x, content.MinX);
+            return FormattableString.Invariant(
+                $"{px:0.####} {Point(y1, content.MinY):0.####} m {px:0.####} {Point(y2, content.MinY):0.####} l S");
+        }
+        Assert.Contains(lines, line => line == Stroke(0, 0, 1) || line == Stroke(0, 1, 0));
+        Assert.Contains(lines, line => line == Stroke(5, 0, 1) || line == Stroke(5, 1, 0));
+    }
+
     private static GeometryData ExtrudePlanRing((double X, double Y)[] ring)
     {
         var faces = new List<GeoFace>

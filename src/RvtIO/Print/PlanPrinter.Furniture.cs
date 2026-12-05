@@ -65,7 +65,7 @@ public static partial class PlanPrinter
                 PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_StructuralFraming, false, out pen, out rgb);
             else continue;
 
-            if (!HorizontalMaskCoversBody(outer, geometry)) continue;
+            if (!TopMaskCoversBody(outer, geometry)) continue;
             if (profile != null) return null;
             var ring = outer.Select(InPlan).ToList();
             if (SignedArea(ring) < 0) ring.Reverse();
@@ -152,10 +152,10 @@ public static partial class PlanPrinter
         // Its mask can be concave because it has no surviving model faces to cover.
         return geometry.Faces.All(face => face.ExcludedFromTopPlan)
             ? Math.Abs(SignedArea(mask.Select(InPlan).ToList())) >= 1e-8
-            : HorizontalMaskCoversBody(mask, geometry);
+            : TopMaskCoversBody(mask, geometry);
     }
 
-    private static bool HorizontalMaskCoversBody(List<double[]> mask, GeometryData geometry)
+    private static bool TopMaskCoversBody(List<double[]> mask, GeometryData geometry, double[]? normal = null)
     {
         var ring = mask.Select(InPlan).ToList();
         double area = SignedArea(ring);
@@ -169,7 +169,10 @@ public static partial class PlanPrinter
         return geometry.Faces.Where(face => !face.ExcludedFromTopPlan)
             .All(face => face.OuterVertices is { Count: >= 3 } vertices && vertices.All(point =>
             {
-                if (point[2] > mask[0][2] + 1e-7) return false;
+                double top = mask[0][2];
+                if (normal is [var nx, var ny, var nz])
+                    top -= ((point[0] - mask[0][0]) * nx + (point[1] - mask[0][1]) * ny) / nz;
+                if (!(point[2] <= top + 1e-7)) return false;
                 var xy = InPlan(point);
                 for (int i = 0; i < ring.Count; i++)
                     if (Side(ring[i], ring[(i + 1) % ring.Count], xy) < -1e-7) return false;
