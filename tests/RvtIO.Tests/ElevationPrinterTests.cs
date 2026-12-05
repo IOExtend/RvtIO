@@ -11769,6 +11769,30 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_BuildingPad, false)]
+    [InlineData(BuiltInCategory.OST_Floors, true)]
+    public void Collect_KeepsPadsFromCastingAmbientShadowsInFineSections(
+        BuiltInCategory category, bool castsShadow)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 5, 5, true);
+        var wall = QuadWall(901, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0]);
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+        var blocker = QuadWall(902, [[9, -2, -2], [9, 4, -2], [9, 4, 4], [9, -2, 4]], [-1, 0, 0],
+            (int)category);
+        Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, wall, blocker);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var receiver = Assert.Single(content.Faces, face => Math.Abs(face.Depth + 8 * FeetToMillimetres) < 1e-6);
+        Assert.Contains(content.Faces, face => Math.Abs(face.Depth + 9 * FeetToMillimetres) < 1e-6);
+        Assert.Equal(castsShadow, content.AmbientTones?.ContainsKey(receiver.Points) == true);
+    }
+
+    [Theory]
     [InlineData(true, true, 1, true, true)]
     [InlineData(false, true, 1, true, false)]
     [InlineData(true, false, 1, true, false)]

@@ -1472,11 +1472,13 @@ public static partial class ElevationPrinter
                         paneCasters.Add((corners.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList(),
                             corners.Average(point => Project(point, D, 1)), element.Id,
                             face.InnerVertices?.Select(ring => ring.Select(point => (Project(point, H), Project(point, V))).ToList()).ToList()));
-                    ambient!.AddOccluder(corners.Select(point => AmbientVector(point, 1)).ToList(), ambientNormal,
-                        face.InnerVertices?.Select(ring => ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(),
-                        frontFaceOnly: outwardStairFaces?.Contains(face) == true, roofId: isRoof ? element.Id : 0,
-                        projectedFloor: screenFloor,
-                        edgeOnWall: categoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(ambientNormal.Z) < 1e-6f);
+                    // The associated terrain supplies the pad's ground contribution in Fine sections.
+                    if (categoryId != (int)BuiltInCategory.OST_BuildingPad || !regularFineSection && !paintDetailCuts)
+                        ambient!.AddOccluder(corners.Select(point => AmbientVector(point, 1)).ToList(), ambientNormal,
+                            face.InnerVertices?.Select(ring => ring.Select(point => AmbientVector(point, FeetToMillimetres)).ToList()).ToList(),
+                            frontFaceOnly: outwardStairFaces?.Contains(face) == true, roofId: isRoof ? element.Id : 0,
+                            projectedFloor: screenFloor,
+                            edgeOnWall: categoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(ambientNormal.Z) < 1e-6f);
                 }
                 var points = new List<(double X, double Y)>(corners.Count);
                 double depth = 0, minDepth = double.PositiveInfinity;

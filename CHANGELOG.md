@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Use terrain geometry for pad ground shadows in Fine sections and callouts.
 - Hide entourage mesh wires behind nearer triangles of the same proxy in elevations.
 - Use the fixture projection pen where the base of a projection-only plumbing fixture meets a cut building pad in a Fine overview section.
 - Print closed site solids in front of farther model faces in opaque overview sections.

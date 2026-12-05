@@ -796,6 +796,10 @@ as wide. Uncovered spans and lines with a saved view line style stay visible.
 Overview sections and regular fine sections with a usable model crop use white base surfaces for a saved
 opaque hidden-line display. Other fine sections use white surfaces when both saved shadow modes are off.
 In regular fine hidden-line sections, upright projected sides of structural floors use a white base.
+In Fine sections and callouts, topography contributes ground shadows and building pads supply geometry
+for the cut and outline. Hiding the pad alone in the sample's Stair Section changes the tone of
+the projected wall below the slab by at most two gray levels at the sampled points. Hiding its associated
+surface lightens that wall.
 For supported opaque floors, ambient shading combines nearby blockers with distance-weighted visibility
 from the floor side to the section plane. Projected single-layer exterior structural walls sample terrain
 toward the section plane. Where terrain blocks the opening, the wall uses the darker of its saved ambient tone
