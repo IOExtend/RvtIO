@@ -8,7 +8,8 @@ API between minor releases.
 
 ### Added
 
-- Composite overlapping seasonal passes on each exposed side of the solar study band.
+- Draw the active sun as a split sphere and tint it where the solar band is in front.
+- Composite overlapping seasonal passes and intersecting sides of the solar study band.
 - Mask projected stair edges behind closed treads and risers in regular fine sections.
 - Use the neutral Hidden Line fill and projected blockers to shade upright furniture faces in fine sections.
 - Shade opaque door finishes in fine building sections using terrain visible through the section opening.

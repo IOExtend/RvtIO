@@ -222,6 +222,64 @@ public class SolarStudyOverlayTests
         }
     }
 
+    [Fact]
+    public void CompoundsTransmissionWhenBothSidesOfTheBandOverlap()
+    {
+        var camera = new ViewCropFrame(0, -10, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0],
+            -80, -80, 80, 80, false);
+        var overlay = CreateLitStudy(camera, Packed(2024, 1, 1, 6, 0), Packed(2024, 12, 31, 18, 0), frame: 2);
+        byte[] lightPaper = [255, 255, 255], darkPaper = [64, 64, 64];
+        double x = overlay.X + overlay.Radius * 0.94, y = overlay.Y + overlay.Radius * 0.15;
+
+        overlay.Paint(lightPaper, 1, 1, x - 0.05, y + 0.05, 0.1, 0.1);
+        overlay.Paint(darkPaper, 1, 1, x - 0.05, y + 0.05, 0.1, 0.1);
+
+        // Two seasonal passes on each side transmit one sixteenth of the background.
+        Assert.InRange(lightPaper[2] - darkPaper[2], 11, 13);
+    }
+
+    [Fact]
+    public void DrawsTheSharedMeridianOfTheActiveSunHemispheres()
+    {
+        var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1],
+            -80, -80, 80, 80, false);
+        var overlay = CreateLitStudy(camera, Packed(2024, 3, 18, 7, 0), Packed(2024, 4, 20, 17, 0), frame: 3);
+        var sun = overlay.ModelSunDirection!.Value;
+        double x = overlay.X + overlay.Radius * sun.X;
+        double y = overlay.Y + overlay.Radius * sun.Y;
+        byte[] seam = [255, 255, 255], hemisphere = [255, 255, 255];
+
+        overlay.Paint(seam, 1, 1, x - 0.025, y + 0.025, 0.05, 0.05);
+        overlay.Paint(hemisphere, 1, 1, x - 0.025, y + overlay.Radius * 0.02 + 0.025, 0.05, 0.05);
+
+        Assert.True(hemisphere[1] - seam[1] > 40);
+        Assert.True(hemisphere[2] - seam[2] > 30);
+    }
+
+    private static SolarStudyOverlay CreateLitStudy(ViewCropFrame camera, uint start, uint end, int frame)
+    {
+        var ground = new Element { Id = 30 };
+        ground.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "LEVEL_ELEV", StorageType.Double, 0d));
+        var view = new Element
+        {
+            Id = 10,
+            SolarStudy = new([-20, -20, 0, 20, 20, 15], 150, ground.Id, 20, start, end, 3, frame,
+                SunlightIntensity: 30),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, ground],
+            SharedTransformIsActiveLocation = true,
+            SharedTransform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+            SiteLatitudeRadians = 0,
+            SiteLongitudeRadians = 0,
+            SiteTimeZoneHours = 0,
+        });
+        static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        return Assert.IsType<SolarStudyOverlay>(SolarStudyOverlay.Create(document, view, camera, 1,
+            point => (Dot(point, camera.Right), Dot(point, camera.Up), Dot(point, camera.Look))));
+    }
+
     private static uint Packed(int year, int month, int day, int hour, int minute) =>
         (uint)(year << 20 | month << 16 | day << 11 | hour << 6 | minute);
 }

@@ -13,7 +13,7 @@ internal sealed class SolarStudyOverlay
     private const int GuideRed = 255, GuideGreen = 162, GuideBlue = 4;
     private const int DeclinationSteps = 2048;
     private const double Radians = Math.PI / 180;
-    private readonly Vector3 _right, _up, _look;
+    private readonly Vector3 _right, _up, _look, _markerNorth;
     private readonly double _centerDepth, _modelRadius;
     private readonly double _latitude, _longitude, _zone;
     private readonly (double Start, double End)[][]? _hours;
@@ -33,7 +33,8 @@ internal sealed class SolarStudyOverlay
     internal Vector3? ModelSunDirection { get; }
 
     private SolarStudyOverlay((double X, double Y, double Depth) center, double radius, double modelRadius,
-        double groundElevation, Vector3 right, Vector3 up, Vector3 look, ViewSolarStudy study, RevitFileInfo raw,
+        double groundElevation, Vector3 right, Vector3 up, Vector3 look, Vector3 markerNorth,
+        ViewSolarStudy study, RevitFileInfo raw,
         double[] location, bool annotationVisible)
     {
         X = center.X;
@@ -45,6 +46,7 @@ internal sealed class SolarStudyOverlay
         _right = right;
         _up = up;
         _look = look;
+        _markerNorth = markerNorth;
         AnnotationVisible = annotationVisible;
         if (raw.SiteLatitudeRadians is not double latitude || raw.SiteLongitudeRadians is not double longitude
             || raw.SiteTimeZoneHours is not double zone
@@ -101,6 +103,7 @@ internal sealed class SolarStudyOverlay
             && ViewPhaseVisibility.HiddenInView(raw, view.Id)?.Contains(study.AnnotationId) != true;
         if (!visible && study.ShadowIntensity <= 0 && study.SunlightIntensity == null) return null;
         return new(center, radius, modelRadius, elevation, ToShared(camera.Right), ToShared(camera.Up), ToShared(camera.Look),
+            new Vector3((float)camera.Right[1], (float)camera.Up[1], (float)camera.Look[1]),
             study, raw, location, visible);
     }
 
@@ -307,6 +310,18 @@ internal sealed class SolarStudyOverlay
                     double diffuse = Math.Max(0, incidence);
                     double intensity = hasModel ? Math.Min(1, 0.38 + diffuse) : 1;
                     double green = hasModel ? 175 + 80 * Math.Pow(diffuse, 6) : 165 + 70 * direction.Z;
+                    if (back && _domeLightFloor is double overlapLight)
+                    {
+                        // Both sides contribute. Average the two layer orders while compounding transmission.
+                        double nearOpacity = BandOpacity(frontLayers), farOpacity = BandOpacity(backLayers);
+                        double nearWeight = nearOpacity * (1 - farOpacity / 2);
+                        double farWeight = farOpacity * (1 - nearOpacity / 2);
+                        double opacity = nearWeight + farWeight;
+                        Blend(pixel, (int)Math.Round(255 * (nearWeight * intensity + farWeight * overlapLight) / opacity),
+                            (int)Math.Round((nearWeight * green * intensity + farWeight * 160 * overlapLight) / opacity),
+                            (int)Math.Round(6 * nearWeight / opacity), opacity);
+                        continue;
+                    }
                     Blend(pixel, (int)(255 * intensity), (int)(green * intensity), 6, 0.74);
                 }
                 if (back || unlitBackground) Blend(pixel, 135, 105, 62, front && !unlitBackground ? 0.63 : 1);
@@ -323,23 +338,71 @@ internal sealed class SolarStudyOverlay
             if (_start.Date != _end.Date) PaintGuide(DayGuide(_end), ink);
             for (int pixel = 0; pixel < ink.Length; pixel++)
                 if (ink[pixel] != 0) Blend(3 * pixel, GuideRed, GuideGreen, GuideBlue, ink[pixel] / 255d);
-            if (_sun is Vector3 sun)
+            if (_sun is Vector3 sun) PaintMarker(sun);
+        }
+
+        void PaintMarker(Vector3 sun)
+        {
+            const double radiusFraction = 0.05;
+            const double strokeWidth = 0.1;
+            var center = Project(sun.X, sun.Y, sun.Z);
+            double sunRadius = Radius * radiusFraction;
+            double sunDepth = Vector3.Dot(sun, _look);
+            double footprint = Math.Max(dx, dy);
+            double margin = sunRadius + footprint / 2;
+            int fromRow = Math.Max(0, (int)Math.Floor((top - center.Y - margin) / dy));
+            int toRow = Math.Min(rows - 1, (int)Math.Ceiling((top - center.Y + margin) / dy));
+            int fromCol = Math.Max(0, (int)Math.Floor((center.X - margin - left) / dx));
+            int toCol = Math.Min(columns - 1, (int)Math.Ceiling((center.X + margin - left) / dx));
+            for (int row = fromRow; row <= toRow; ++row)
+            for (int col = fromCol; col <= toCol; ++col)
             {
-                var center = Project(sun.X, sun.Y, sun.Z);
-                double sunRadius = Radius * 0.05;
-                int fromRow = Math.Max(0, (int)Math.Floor((top - center.Y - sunRadius) / dy));
-                int toRow = Math.Min(rows - 1, (int)Math.Ceiling((top - center.Y + sunRadius) / dy));
-                int fromCol = Math.Max(0, (int)Math.Floor((center.X - sunRadius - left) / dx));
-                int toCol = Math.Min(columns - 1, (int)Math.Ceiling((center.X + sunRadius - left) / dx));
-                for (int row = fromRow; row <= toRow; ++row)
-                    for (int col = fromCol; col <= toCol; ++col)
+                double x = left + (col + 0.5) * dx, y = top - (row + 0.5) * dy;
+                double a = (x - center.X) / sunRadius, b = (y - center.Y) / sunRadius;
+                double r2 = a * a + b * b;
+                double inset = sunRadius * (1 - Math.Sqrt(r2));
+                double coverage = Math.Clamp(0.5 + inset / footprint, 0, 1);
+                if (coverage <= 0) continue;
+
+                double towardEye = Math.Sqrt(Math.Max(0, 1 - r2));
+                double markerDepth = sunDepth - radiusFraction * towardEye;
+                int index = row * columns + col;
+                if (modelDepth != null && _centerDepth + _modelRadius * markerDepth > modelDepth[index] + 1e-5)
+                    continue;
+
+                // Both native hemispheres meet at the plane normal to model north.
+                double meridian = a * _markerNorth.X + b * _markerNorth.Y - towardEye * _markerNorth.Z;
+                double gradientX = _markerNorth.X + _markerNorth.Z * a / Math.Max(0.01, towardEye);
+                double gradientY = _markerNorth.Y + _markerNorth.Z * b / Math.Max(0.01, towardEye);
+                double gradient = Math.Sqrt(gradientX * gradientX + gradientY * gradientY);
+                double seamDistance = gradient > 1e-6 ? sunRadius * Math.Abs(meridian) / gradient : double.PositiveInfinity;
+                double seam = Math.Clamp(0.5 + (strokeWidth / 2 - seamDistance) / footprint, 0, 1);
+                double limb = Math.Clamp(0.5 + (strokeWidth - inset) / footprint, 0, 1);
+                double stroke = Math.Max(seam, limb);
+                double red = 255, green = 255 - 51 * stroke, blue = 93 - 42 * stroke;
+                double u = (x - X) / Radius, v = (y - Y) / Radius;
+                if (_domeLightFloor is double floor && u * u + v * v < 1)
+                {
+                    double depth = Math.Sqrt(1 - u * u - v * v);
+                    if (depth < markerDepth)
+                        TintThroughBand(depth);
+                    if (-depth < markerDepth)
+                        TintThroughBand(-depth);
+
+                    void TintThroughBand(double layerDepth)
                     {
-                        double a = (left + (col + 0.5) * dx - center.X) / sunRadius;
-                        double b = (top - (row + 0.5) * dy - center.Y) / sunRadius;
-                        double r2 = a * a + b * b;
-                        if (r2 <= 1) Blend(3 * (row * columns + col), 255, r2 < 0.88 ? 245 : 175,
-                            r2 < 0.88 ? 91 : 11, 0.85);
+                        int layers = BandLayers(u, v, layerDepth, sinLat, cosLat, out var direction);
+                        if (layers == 0) return;
+                        double incidence = Math.Max(0, Vector3.Dot(sun, direction));
+                        double highlight = incidence > 0 ? Math.Max(0, Vector3.Dot(_domeHalfVector, direction)) : 0;
+                        double light = floor + incidence + 0.5 * Math.Pow(highlight, 64);
+                        double opacity = BandOpacity(layers);
+                        red += (Math.Min(254, 255 * light) - red) * opacity;
+                        green += (Math.Min(254, 160 * light) - green) * opacity;
+                        blue *= 1 - opacity;
                     }
+                }
+                Blend(index * 3, (int)Math.Round(red), (int)Math.Round(green), (int)Math.Round(blue), coverage);
             }
         }
 

@@ -357,7 +357,10 @@ Opaque model geometry hides the compass ring and ticks where they lie behind the
 In the supported shaded lighting mode, a visible side of the solar band can contain several passes
 over the same declination and hour angle. Each pass transmits half the background. Native controls
 in the Solar Analysis view preserve about 51% of the blue channel with one pass and 26% with two.
-The band applies the combined transmission when only one side of the dome intersects the pixel.
+When both sides overlap, the band compounds their transmission and averages the two tint orders.
+The active sun marker is a sphere split at the model-north meridian. The printer draws that seam
+and tints the parts of the sphere behind the visible solar band. Native DXF controls at two frames
+give the same sphere radius, five percent of the solar band radius.
 When the view enables lighting and cast shadows, opaque geometry casts shadows on model faces, terrain and the
 saved ground plane at the active hour using the saved shadow intensity. The section box clips the model geometry.
 Ground-plane shadows can extend beyond the section box up to the view crop. The solar annotation can be hidden independently.
