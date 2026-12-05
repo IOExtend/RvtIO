@@ -816,10 +816,13 @@ the wall tone immediately below it.
 When a projected end of a single-layer structural wall carries the finish of its joined wall, edge-on
 blockers are excluded from its ambient shading. Terrain still contributes up to the section plane.
 In opaque fine detail sections, projected vertical faces of single-layer exterior walls check the
-visibility of edge-on ambient hits. A face wholly below its saved base level samples the placed terrain
-toward the section plane while excluding edge-on local blockers. For the sample's Typ. Wall Section,
-hiding the terrain in Revit lightens the lower concrete by about 20 gray levels in the broad right
-surface. The revised shading reduces the grayscale error below Level 1 from 11.19 to 9.58 at 288 dpi.
+visibility of edge-on ambient hits. Below the saved base level the face samples the placed terrain
+toward the section plane while excluding edge-on local blockers. When a face crosses the level,
+the lower portion gets its own shade image up to that level and the original geometry still supplies
+the outline. On a wall face aligned with the view plane, each ray blocked by terrain contributes to
+the loss of light through the section opening. For the sample's Typ. Wall Section, hiding the terrain
+in Revit lightens the broad lower concrete surface by about 20 gray levels. At 144 dpi the revised
+lower-wall crop's mean absolute gray error falls from 9.02 to 7.66.
 Regular fine sections retain the projected vertical terrain faces beside building pads, including small
 triangles within the view crop. Distance-weighted ambient shading includes the terrain toward the section
 plane. The ambient texture carries sampled tones to the edge of each triangle.

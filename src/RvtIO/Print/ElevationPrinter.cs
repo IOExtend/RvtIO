@@ -473,6 +473,8 @@ public static partial class ElevationPrinter
         const double overviewGlassGray = 253 / 255d;
         var overviewGlassPanes = overviewTerrainAmbient == null ? null : new HashSet<List<(double X, double Y)>>();
         bool screenShadows = ambient != null && glazing != null && detailCallout;
+        var belowBaseWallFaces = paintDetailCuts && ambient != null
+            ? new Dictionary<List<(double X, double Y)>, List<(double X, double Y)>>() : null;
         var screenPaneOwners = screenShadows ? new HashSet<int>() : null;
         var screenFloorOwners = screenShadows ? new HashSet<int>() : null;
         var patternedWallReceivers = screenShadows ? new Dictionary<List<(double X, double Y)>, double>() : null;
@@ -1909,6 +1911,17 @@ public static partial class ElevationPrinter
                         && Math.Abs(face.Normal[2]) <= 1e-6 && minDepth > viewPlaneDepth;
                     bool belowWallBase = exposedCalloutCore && calloutWallBaseY is double calloutBase
                         && points.All(point => point.Y <= calloutBase + 1e-6);
+                    if (belowBaseWallFaces != null && exposedCalloutCore && !belowWallBase && ambientNormal.Z < -1e-5f
+                        && calloutWallBaseY is double foundationDatum && points.Any(point => point.Y < foundationDatum - 1e-6))
+                    {
+                        // Sample the foundation separately from the part receiving direct light above the level.
+                        var foundation = ClipHalfPlane(points, point => point.Y <= foundationDatum,
+                            point => foundationDatum - point.Y);
+                        belowBaseWallFaces.Add(points, foundation);
+                        ambient!.AddReceiver(foundation, faceOpenings, ambientOrigin, ambientNormal,
+                            ignoreEdgeOnHits: true, sampleTerrainToSectionPlane: true,
+                            binaryTerrainVisibility: alignedUprightSide);
+                    }
                     bool interiorWallProjection = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
                         && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
                     ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, authoredDoorGray ?? sideGray ?? 1,
@@ -1933,7 +1946,8 @@ public static partial class ElevationPrinter
                             || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain,
                         extendToneAtBoundary: structuralWallProjection,
                         projectedFinishShadows: projectedFinishShadows,
-                        binaryTerrainVisibility: interiorWallProjection || structuralWallProjection || doorTerrain,
+                        binaryTerrainVisibility: belowWallBase && alignedUprightSide
+                            || interiorWallProjection || structuralWallProjection || doorTerrain,
                         terrainLightingOnly: doorTerrain);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
@@ -3295,6 +3309,16 @@ public static partial class ElevationPrinter
                 .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
                     screenCasters, screenWallReceivers, ambientTones)
             : null;
+        if (belowBaseWallFaces is { Count: > 0 })
+        {
+            var merged = screenTones?.ToDictionary() ?? [];
+            foreach (var (wall, foundation) in belowBaseWallFaces)
+                merged[wall] = ambientTones?.GetValueOrDefault(foundation)
+                    ?? new AmbientPatch(new PdfRasterImage(1, 1, [255, 255, 255]),
+                        foundation.Min(p => p.X), foundation.Min(p => p.Y),
+                        foundation.Max(p => p.X), foundation.Max(p => p.Y));
+            screenTones = merged;
+        }
         if (obliqueWallReceivers is { Count: > 0 } && overviewWallCasters is { Count: > 0 }
             && sectionTerrainCrop is { } obliqueCrop)
         {

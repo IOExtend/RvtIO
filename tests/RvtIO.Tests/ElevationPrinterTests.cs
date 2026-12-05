@@ -12132,9 +12132,11 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(2, true)]
-    [InlineData(0.5, false)]
-    public void Collect_SamplesPlacedTerrainForCalloutWallFacesBelowTheirBaseLevel(double baseElevation, bool shaded)
+    [InlineData(2, true, false)]
+    [InlineData(0.5, false, true)]
+    [InlineData(-0.5, false, false)]
+    public void Collect_SamplesPlacedTerrainForCalloutWallFacesBelowTheirBaseLevel(
+        double baseElevation, bool wholeFaceShaded, bool partlyShaded)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
@@ -12163,7 +12165,17 @@ public class ElevationPrinterTests
         var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
             cropWindow: SheetComposer.CropContentRect(view.ViewCrop), viewportScale: 20)!;
 
-        Assert.Equal(shaded, content.AmbientTones?.ContainsKey(Assert.Single(content.Faces).Points) == true);
+        var ring = Assert.Single(content.Faces).Points;
+        Assert.Equal(wholeFaceShaded, content.AmbientTones?.ContainsKey(ring) == true);
+        var foundationShade = content.ScreenTones?.GetValueOrDefault(ring);
+        if (partlyShaded)
+        {
+            Assert.NotNull(foundationShade);
+            Assert.Equal(baseElevation * FeetToMillimetres, foundationShade.Y1, 6);
+            Assert.Contains(foundationShade.Image.Rgb, channel => channel < 255);
+        }
+        else
+            Assert.Null(foundationShade);
     }
 
     [Fact]

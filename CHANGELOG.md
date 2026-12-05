@@ -294,6 +294,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Shade the part of a projected foundation wall below its saved base level separately in Fine section callouts.
 - Keep projected composite wall ends from picking up excessive shadows from edge-on geometry in Fine section callouts.
 - Avoid drawing the generated railing symbol a second time in section callouts that already contain its complete placement.
 
