@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Include the vertical terrain faces around building pads in ambient shadows in fine section callouts.
 - Shade projected rail faces in fine section callouts using the full depth to the section plane.
 - Use the saved 3D stair outlines to project the dash pattern above the plan cut.
 - Print visible joints between window sills and coplanar floors from their saved faces.

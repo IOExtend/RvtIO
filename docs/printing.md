@@ -859,8 +859,12 @@ visibility of edge-on ambient hits. Below the saved base level the face samples 
 toward the section plane while excluding edge-on local blockers. When a face crosses the level,
 the lower portion gets its own shade image up to that level and the original geometry still supplies
 the outline. On a wall face aligned with the view plane, each ray blocked by terrain contributes to
-the loss of light through the section opening. For the sample's Typ. Wall Section, hiding the terrain
-in Revit lightens the broad lower concrete surface by about 20 gray levels. At 144 dpi the revised
+the loss of light through the section opening. The vertical soil faces around a saved building pad
+also block those rays. In Revit 2022 controls with the wall isolated, restoring only the topography
+darkens the exposed foundation, while restoring only the pad leaves it at the isolated gray level.
+Changing sunlight or cast-shadow intensity leaves the sampled wall tone unchanged. For the sample's
+Typ. Wall Section, hiding the terrain in Revit lightens the broad lower concrete surface by about
+20 gray levels. At 144 dpi the revised
 lower-wall crop's mean absolute gray error falls from 9.02 to 7.66.
 Where the lower portion is partly covered, its ambient samples and the shade image follow the
 visible projection after the nearer opaque faces and cut profiles are subtracted. Openings in
@@ -868,6 +872,9 @@ the nearer faces leave the backing exposed. This keeps the narrow exposed strip 
 adjoining wall independent of shading computed on the covered concrete. The lower-wall crop's
 error falls further to 7.06 at 144 dpi. On the narrow strip the gray error at 288 dpi falls
 from 19.76 to 11.75.
+With the vertical soil faces included, the right retaining face's mean absolute gray error at 288 dpi
+falls from 10.06 to 7.55 against the supplied Revit PDF. The adjacent strip rises from 7.85 to 8.14.
+West, Building Section and A103 have identical raster content before and after this shading pass.
 Regular fine sections retain the projected vertical terrain faces beside building pads, including small
 triangles within the view crop. Distance-weighted ambient shading includes the terrain toward the section
 plane. The ambient texture carries sampled tones to the edge of each triangle.

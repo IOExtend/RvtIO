@@ -931,8 +931,7 @@ public static partial class ElevationPrinter
                         && element.SerializedSiteBoundary is { } boundary
                         && document.GetElement(boundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad)
                         terrainOutlines!.AddPadBoundary(boundary.SurfaceId, siteGeometry.Faces);
-                    bool cutPadTerrainSide = insetTerrainPlane != null
-                        && element.CategoryId == (int)BuiltInCategory.OST_Topography
+                    bool padTerrain = element.CategoryId == (int)BuiltInCategory.OST_Topography
                         && element.SerializedSiteBoundary is { } padBoundary
                         && document.GetElement(padBoundary.BoundaryElementId)?.CategoryId == (int)BuiltInCategory.OST_BuildingPad;
                     foreach (var siteFace in siteGeometry.Faces)
@@ -942,7 +941,8 @@ public static partial class ElevationPrinter
                             point[1] * FeetToMillimetres, point[2] * FeetToMillimetres }).ToList();
                         bool upwardTerrain = element.CategoryId == (int)BuiltInCategory.OST_Topography
                             && siteFace.Normal[2] > 0;
-                        bool verticalTerrainSide = cutPadTerrainSide && Math.Abs(siteFace.Normal[2]) < 1e-9;
+                        bool padTerrainSide = padTerrain && Math.Abs(siteFace.Normal[2]) < 1e-9;
+                        bool verticalTerrainSide = insetTerrainPlane != null && padTerrainSide;
                         if (drawGround && (upwardTerrain || verticalTerrainSide))
                         {
                             double cutDepth = verticalTerrainSide ? viewPlaneDepth + legacyTerrainCutInsetFeet * FeetToMillimetres : 0;
@@ -962,7 +962,8 @@ public static partial class ElevationPrinter
                         if (upwardTerrain && outlineTerrain)
                             terrainOutlines!.AddSurface(siteFace, world, element.Id,
                                 standaloneSurface: element.SerializedSiteBoundary == null);
-                        bool planarTerrain = upwardTerrain && (siteFace.PlaneSurface || siteVertices.Count == 3);
+                        bool planarSiteFace = siteFace.PlaneSurface || siteVertices.Count == 3;
+                        bool planarTerrain = upwardTerrain && planarSiteFace;
                         bool placedMaskTerrain = planarTerrain && terrainMaskCrop != null && PlacedSiteElement(element);
                         if (plantTerrain != null && placedMaskTerrain
                             && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
@@ -975,7 +976,9 @@ public static partial class ElevationPrinter
                         if (visible.Count < 3) continue;
                         bool calloutTerrain = paintDetailCuts && element.CategoryId == (int)BuiltInCategory.OST_Topography;
                         var groundAmbient = regularFineSection || screenShadows || calloutTerrain ? ambient : overviewTerrainAmbient;
-                        if (groundAmbient != null && planarTerrain && (regularFineSection || placedMaskTerrain
+                        // The pad excavation's vertical soil faces also block light through detail sections.
+                        bool ambientTerrain = planarTerrain || calloutTerrain && padTerrainSide && planarSiteFace;
+                        if (groundAmbient != null && ambientTerrain && (regularFineSection || placedMaskTerrain
                             || (screenShadows || calloutTerrain) && PlacedSiteElement(element))
                             && (siteFace.InnerLoops is not { Count: > 0 } || siteFace.InnerVertices is { Count: > 0 }))
                             groundAmbient.AddOccluder(visible.Select(point => AmbientVector(point, 1)).ToList(),

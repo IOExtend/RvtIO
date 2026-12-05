@@ -12470,8 +12470,11 @@ public class ElevationPrinterTests
     [InlineData(0.5, false, true, false)]
     [InlineData(0.5, false, true, true)]
     [InlineData(-0.5, false, false, false)]
+    [InlineData(2, true, false, false, true, true)]
+    [InlineData(2, false, false, false, true, false)]
     public void Collect_SamplesPlacedTerrainForCalloutWallFacesBelowTheirBaseLevel(
-        double baseElevation, bool wholeFaceShaded, bool partlyShaded, bool partlyCovered)
+        double baseElevation, bool wholeFaceShaded, bool partlyShaded, bool partlyCovered,
+        bool verticalTerrain = false, bool linkedToPad = false)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
@@ -12490,15 +12493,19 @@ public class ElevationPrinterTests
         var level = new Element { Id = 904, CategoryId = (int)BuiltInCategory.OST_Levels };
         Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, baseElevation);
         Add(wall, BuiltInParameter.WALL_BASE_CONSTRAINT, StorageType.ElementId, level.Id);
-        var terrain = QuadWall(905, [[6, -40, 2], [9, -40, 2], [9, 40, 2], [6, 40, 2]],
-            [0, 0, 1], (int)BuiltInCategory.OST_Topography);
+        const int topography = (int)BuiltInCategory.OST_Topography;
+        var terrain = verticalTerrain
+            ? QuadWall(905, [[7, -40, -4], [7, 40, -4], [7, 40, 4], [7, -40, 4]], [1, 0, 0], topography)
+            : QuadWall(905, [[6, -40, 2], [9, -40, 2], [9, 40, 2], [6, 40, 2]], [0, 0, 1], topography);
         Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
+        var pad = new Element { Id = 907, CategoryId = (int)BuiltInCategory.OST_BuildingPad };
+        if (linkedToPad) terrain.SerializedSiteBoundary = (908, pad.Id);
         const double coverLeft = -1.75;
         double coverTop = Math.Min(1, baseElevation);
         var cover = QuadWall(906, [[6, coverLeft, -1], [6, 2, -1], [6, 2, coverTop], [6, coverLeft, coverTop]], [1, 0, 0]);
         Assert.Single(cover.Geometry!.Faces).PlaneSurface = true;
-        var document = partlyCovered ? Document(view, wall, type, material, level, terrain, cover)
-            : Document(view, wall, type, material, level, terrain);
+        var document = partlyCovered ? Document(view, wall, type, material, level, terrain, pad, cover)
+            : Document(view, wall, type, material, level, terrain, pad);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
 
