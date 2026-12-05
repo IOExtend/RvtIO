@@ -1,6 +1,4 @@
-using System.Buffers.Binary;
 using System.IO.Compression;
-using ICSharpCode.SharpZipLib.Checksum;
 
 namespace RvtIO.Writing;
 
@@ -21,21 +19,23 @@ internal static class GzipMember
     private static readonly byte[] EmptyDeflate = [0x03, 0x00];
 
     /// <summary>The gzip member that inflates to <paramref name="data"/>.</summary>
-    internal static byte[] Write(ReadOnlySpan<byte> data)
+    internal static byte[] Write(ReadOnlySpan<byte> data, CompressionLevel compression = CompressionLevel.SmallestSize)
     {
-        using var stream = new MemoryStream();
-        stream.Write(Header);
         if (data.IsEmpty)
-            stream.Write(EmptyDeflate); // DeflateStream writes nothing at all for empty input on some runtimes
-        else
-            using (var deflate = new DeflateStream(stream, CompressionLevel.SmallestSize, leaveOpen: true))
-                deflate.Write(data);
-        var crc = new Crc32();
-        crc.Update(data.ToArray());
-        Span<byte> trailer = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt32LittleEndian(trailer, (uint)crc.Value);
-        BinaryPrimitives.WriteUInt32LittleEndian(trailer[4..], (uint)data.Length);
-        stream.Write(trailer);
-        return stream.ToArray();
+        {
+            // Some runtimes omit the member entirely when no input is written.
+            var empty = new byte[HeaderLength + EmptyDeflate.Length + 8];
+            Header.CopyTo(empty, 0);
+            EmptyDeflate.CopyTo(empty, HeaderLength);
+            return empty;
+        }
+
+        using var stream = new MemoryStream();
+        using (var gzip = new GZipStream(stream, compression, leaveOpen: true))
+            gzip.Write(data);
+        var member = stream.ToArray();
+        // GZipStream computes the trailer while writing. Use the RVT header in place of the runtime's header.
+        Header.CopyTo(member, 0);
+        return member;
     }
 }

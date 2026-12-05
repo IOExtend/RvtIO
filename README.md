@@ -203,6 +203,7 @@ rvtio downgrade project2027.rvt --target-profile profile2026.rvt --output projec
 
 Use a profile saved by the target release. `--check` compares class versions,
 stored fields, and upgrade identifiers and writes only the optional report.
+The element count used in the report reads stored partitions one page at a time.
 When writing a project for Revit 2020 or 2021, use a complete `.rvt` saved by
 that release. The writer uses project unit formats for 2020 and unit schema
 catalogs for 2021. A profile containing only a class table is usable with
@@ -216,6 +217,8 @@ Older Revit releases cannot represent every newer record. A conversion with
 known omitted record owners requires `--allow-loss` and a JSON `--report`.
 The report lists affected record owners and known project and analytical omissions.
 When a report is requested, the CLI publishes the RVT after saving the report.
+With a recognized archive header in both files, the writer converts the
+source document storage index and keeps its worksharing data.
 Review the report and open the output in the target Revit release before relying
 on it. `--restore-legacy-analytics` applies only when writing Revit 2022 from a
 Revit 2023 or later project. It requires an earlier Revit 2022 revision of the
