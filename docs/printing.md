@@ -841,7 +841,9 @@ and local shadows. Boundary samples keep the tone continuous across the wall. Fo
 the saved section crop and depth to the cut plane bound the reach for local ambient occlusion.
 When a floor lies wholly below the wall's saved base level, a nearer opaque face can screen its
 edge-on ambient hits. In the sample's Stair Section, hiding the buried slab in Revit preserves
-the wall tone immediately below it.
+the wall tone immediately below it. The same test uses the closed section caps, including their
+boundaries where an edge-on floor face meets the cut. On A105, this lowers the mean absolute gray
+error in the wall crop below the right slab from 11.46 to 5.92 at 144 dpi.
 When a projected end of a single-layer structural wall carries the finish of its joined wall, edge-on
 blockers are excluded from its ambient shading. Terrain still contributes up to the section plane.
 In opaque fine detail sections, projected vertical faces of single-layer exterior walls check the

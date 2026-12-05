@@ -3315,7 +3315,8 @@ public static partial class ElevationPrinter
                 && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
         }
         var foundationClips = belowBaseWallFaces is { Count: > 0 } ? FindFoundationClips(belowBaseWallFaces) : null;
-        var ambientTones = ambient?.Calculate(paintDetailCuts ? cutFaces : null, viewPlaneDepth, receiverClips: foundationClips)
+        var ambientTones = ambient?.Calculate(paintDetailCuts || regularFineSection ? cutFaces : null,
+            viewPlaneDepth, receiverClips: foundationClips)
             ?? overviewTerrainAmbient?.Calculate(cutDepth: viewPlaneDepth, windowGlass: overviewGlassPanes);
         var screenCasters = screenPaneOwners ?? overviewWallCasters;
         var screenTones = screenCasters is { Count: > 0 } && screenWallReceivers is { Count: > 0 }

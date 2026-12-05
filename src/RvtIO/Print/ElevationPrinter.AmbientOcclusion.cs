@@ -97,9 +97,9 @@ public static partial class ElevationPrinter
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 bool terrainOnly = terrainProjectionOnly || terrainLightingOnly;
                 bool shadeWindowGlass = windowGlass?.Contains(polygon) == true;
-                (Node Root, float CutDepth, double? FloorTopLimit)? view = visibleEdgeOccludersOnly
+                (Node Root, float CutDepth, double? FloorTopLimit, IReadOnlyList<List<Point>>? CutCaps)? view = visibleEdgeOccludersOnly
                     || ignoreStairExitHits && ignoreEdgeOnHits
-                    ? (tree, (float)cutDepth, null) : null;
+                    ? (tree, (float)cutDepth, null, null) : null;
                 sampled.Clear();
                 extendTone.Clear();
                 var visible = receiverClips?.GetValueOrDefault(polygon);
@@ -200,7 +200,7 @@ public static partial class ElevationPrinter
                     {
                         // The cut bounds the reach and screens hidden floor edges below the wall base.
                         reach = Math.Clamp(visibleSpan, AmbientReach, Math.Max(AmbientReach, z - wall.Depth));
-                        sampleView ??= (tree, wall.Depth, wall.Elevation);
+                        sampleView ??= (tree, wall.Depth, wall.Elevation, cutCaps);
                     }
                     float sectionDepth = sampleToSectionPlane || sampleTerrain ? z - (float)cutDepth : 0;
                     foreach (var ray in rays)
@@ -325,7 +325,8 @@ public static partial class ElevationPrinter
         private static bool FindHit(Node node, Occluder[] faces, Vector3 origin, Vector3 direction, bool ignoreStairExitHits,
             bool ignoreEdgeOnHits,
             int[]? attachedRoofIds, ref float limit, bool terrainOnly = false,
-            (Node Root, float CutDepth, double? FloorTopLimit)? view = null, bool projectedFinishShadows = false, bool terrainReceiver = false)
+            (Node Root, float CutDepth, double? FloorTopLimit, IReadOnlyList<List<Point>>? CutCaps)? view = null,
+            bool projectedFinishShadows = false, bool terrainReceiver = false)
         {
             if (!HitsBounds(node.Min, node.Max, origin, direction, limit)) return false;
             if (node.Left != null)
@@ -361,6 +362,10 @@ public static partial class ElevationPrinter
                         && (section.FloorTopLimit is not double wallBase
                             || face.FloorTop is float top && top < wallBase - RayBias))
                     {
+                        // A ray along the underside can meet the boundary of the solid's section cut.
+                        if (section.CutCaps?.Any(cap => PointInPolygon(point.X, point.Y, cap)
+                            || ClosestPolygonPoint(point.X, point.Y, cap).DistanceSquared <= RayBias * RayBias) == true)
+                            continue;
                         // The section screens hidden edge-on hits and back faces of closed stair bodies.
                         var cameraRay = new Vector3(point.X, point.Y, section.CutDepth);
                         float depth = point.Z - section.CutDepth - RayBias;
