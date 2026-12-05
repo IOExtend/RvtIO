@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Shade oblique exterior wall cores from neighboring visible walls in overview sections.
 - Print interior creases and cylindrical rims on closed site solids.
 - Shade unpatterned exterior wall cores from placed terrain in opaque overview sections.
 - Draw self-shadows on planar faces of closed site solids in lit elevations.

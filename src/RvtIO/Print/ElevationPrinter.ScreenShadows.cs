@@ -24,7 +24,8 @@ public static partial class ElevationPrinter
             HashSet<int> casterOwners,
             Dictionary<List<Point>, double> receivers,
             IReadOnlyDictionary<List<Point>, AmbientPatch>? localTones, double defaultGray = 1,
-            IReadOnlyDictionary<List<Point>, double?>? baseFills = null)
+            IReadOnlyDictionary<List<Point>, double?>? baseFills = null,
+            IReadOnlyList<FaceDepth?>? faceDepths = null)
         {
             if (casterOwners.Count == 0 || receivers.Count == 0 || scale <= 0 || ambientFraction <= 0)
                 return null;
@@ -45,9 +46,13 @@ public static partial class ElevationPrinter
             Array.Fill(withCasters, float.PositiveInfinity);
             Array.Fill(withoutCasters, float.PositiveInfinity);
             var crossings = new List<double>();
+            var receiverPlanes = new Dictionary<List<Point>, FaceDepth>();
             foreach (int index in Enumerable.Range(0, faces.Count).OrderByDescending(i => faces[i].Depth))
             {
                 var (ring, depth, _) = faces[index];
+                var plane = faceDepths?[index];
+                if (plane != null && receivers.ContainsKey(ring))
+                    receiverPlanes.TryAdd(ring, plane);
                 var holes = openings.GetValueOrDefault(ring);
                 bool castsShadow = casterOwners.Contains(owners[index]);
                 int bottom = FirstY(ring.Min(p => p.Y)), top = FirstY(ring.Max(p => p.Y));
@@ -63,8 +68,20 @@ public static partial class ElevationPrinter
                     {
                         int left = FirstX(crossings[k]), right = FirstX(crossings[k + 1]);
                         if (left >= right) continue;
-                        withCasters.AsSpan(j * width + left, right - left).Fill((float)depth);
-                        if (!castsShadow) withoutCasters.AsSpan(j * width + left, right - left).Fill((float)depth);
+                        if (faceDepths == null)
+                        {
+                            withCasters.AsSpan(j * width + left, right - left).Fill((float)depth);
+                            if (!castsShadow) withoutCasters.AsSpan(j * width + left, right - left).Fill((float)depth);
+                            continue;
+                        }
+                        // An oblique surface can move behind another face between two sample positions.
+                        for (int i = left; i < right; i++)
+                        {
+                            int pixel = j * width + i;
+                            float z = (float)(plane?.At(X(i), y) ?? depth);
+                            withCasters[pixel] = Math.Min(withCasters[pixel], z);
+                            if (!castsShadow) withoutCasters[pixel] = Math.Min(withoutCasters[pixel], z);
+                        }
                     }
                 }
             }
@@ -96,11 +113,12 @@ public static partial class ElevationPrinter
                 bool changed = false;
                 var local = localTones?.GetValueOrDefault(wall);
                 double baseGray = baseFills?.GetValueOrDefault(wall) ?? defaultGray;
-                float wallDepth = (float)depth;
+                var wallPlane = receiverPlanes.GetValueOrDefault(wall);
                 for (int j = bottom; j < top; j++)
                 for (int i = left; i < right; i++)
                 {
                     int pixel = j * width + i;
+                    float wallDepth = (float)(wallPlane?.At(X(i), Y(j)) ?? depth);
                     if (Math.Abs(withCasters[pixel] - wallDepth) > DepthTolerance
                         || Math.Abs(withoutCasters[pixel] - wallDepth) > DepthTolerance)
                         continue;

@@ -8402,6 +8402,27 @@ public class ElevationPrinterTests
         }
     }
 
+    [Fact]
+    public void ScreenShadows_UsesLocalDepthForObliqueReceiversAndCasters()
+    {
+        List<(double X, double Y)> wall = [(1200, 0), (3300, 0), (3300, 1600), (1200, 1600)];
+        List<(double X, double Y)> caster = [(-2000, -1000), (1050, -1000), (1050, 2600), (-2000, 2600)];
+        List<(double X, double Y)> cover = [.. caster];
+        List<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces =
+            [(wall, 6250, true), (caster, 5100, true), (cover, 4500, true)];
+        var openings = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
+        var receivers = new Dictionary<List<(double X, double Y)>, double> { [wall] = 6250 };
+        var shadows = new ElevationPrinter.ScreenSpaceShadows((-2000, -1000, 3300, 2600), 20, 0.5);
+        ElevationPrinter.FaceDepth?[] planes =
+            [new(1, 0, 4000, 5200, 7300), new(-4, 0, 3200, -1000, 11200), null];
+
+        Assert.Null(shadows.Calculate(faces, [1, 2, 3], openings, [2], receivers, null));
+
+        var tone = Assert.Single(shadows.Calculate(faces, [1, 2, 3], openings, [2], receivers, null,
+            faceDepths: planes)!).Value;
+        Assert.Contains(tone.Image.Rgb, gray => gray < 255);
+    }
+
     [Theory]
     [InlineData(false, "0.72 0.72 0.72 rg", false, false)]
     [InlineData(false, "0.72 0.72 0.72 rg", true, false)]

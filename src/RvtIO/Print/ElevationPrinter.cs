@@ -476,6 +476,8 @@ public static partial class ElevationPrinter
         var screenFloorOwners = screenShadows ? new HashSet<int>() : null;
         var patternedWallReceivers = screenShadows ? new Dictionary<List<(double X, double Y)>, double>() : null;
         var overviewWallCasters = overviewTerrainAmbient != null ? new HashSet<int>() : null;
+        var obliqueWallReceivers = overviewTerrainAmbient != null
+            ? new Dictionary<List<(double X, double Y)>, double>() : null;
         var screenWallReceivers = screenShadows || overviewWallCasters != null
             ? new Dictionary<List<(double X, double Y)>, double>() : null;
         var plantSun = sectionTerrainCrop.HasValue ? SolarStudyOverlay.StillSunDirection(document.RawData, planeView!.Id) : null;
@@ -1843,9 +1845,13 @@ public static partial class ElevationPrinter
                         overviewGlassGray, sampleTerrainToSectionPlane: true);
                 }
                 if (shadeOverviewWall)
+                {
                     overviewTerrainAmbient!.AddReceiver(points, faceOpenings,
                         AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1), neutralWallGray,
                         sampleTerrainToSectionPlane: true, extendToneAtBoundary: true);
+                    if (facing < 1 - 1e-9)
+                        obliqueWallReceivers!.Add(points, depth);
+                }
                 if (!regularPaneOverride && detailGlass?.GetValueOrDefault(points).Opacity is > 0)
                     ambient?.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
                 double? authoredDoorGray = shadeDoorFinish ? faceFills.GetValueOrDefault(points) : null;
@@ -3265,6 +3271,24 @@ public static partial class ElevationPrinter
                 .Calculate(faces, faceOccluders.Select(owner => owner.ElementId).ToArray(), paintOpenings,
                     screenCasters, screenWallReceivers, ambientTones)
             : null;
+        if (obliqueWallReceivers is { Count: > 0 } && overviewWallCasters is { Count: > 0 }
+            && sectionTerrainCrop is { } obliqueCrop)
+        {
+            var owners = faceOccluders.Select(face => face.ElementId).ToArray();
+            var casters = new HashSet<int>(overviewWallCasters);
+            for (int i = 0; i < faces.Count; i++)
+                if (obliqueWallReceivers.ContainsKey(faces[i].Points)) casters.Remove(owners[i]);
+
+            var obliqueTones = new ScreenSpaceShadows(obliqueCrop, viewportScale ?? viewScale, overviewLight)
+                .Calculate(faces, owners, paintOpenings, casters, obliqueWallReceivers, ambientTones,
+                    baseFills: faceFills, faceDepths: faceOccluders.Select(face => face.DepthPlane).ToArray());
+            if (obliqueTones != null)
+            {
+                var merged = screenTones?.ToDictionary() ?? [];
+                foreach (var (wall, tone) in obliqueTones) merged[wall] = tone;
+                screenTones = merged;
+            }
+        }
         if (overviewGlassPanes is { Count: > 0 } && ambientTones != null)
         {
             var merged = screenTones?.ToDictionary() ?? [];

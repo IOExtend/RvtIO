@@ -1149,6 +1149,10 @@ A projected vertical face in the single structural layer of an exterior wall use
 Hidden Line tone when the face has no surface pattern and its material is opaque. The same terrain
 sampling shades that face to the section plane. In a Revit 2022 control, the isolated concrete retaining
 wall in Building Section is neutral gray 253. Restoring the terrain darkens its visible surface.
+Visible neighboring walls contribute further shading to oblique unpatterned exterior cores. The
+screen-space pass samples the local depth of each planar face and keeps the terrain tone as its
+base. In Building Section, hiding the above-grade walls lightens the visible retaining face by a
+median of three gray levels. Hiding the foundation walls preserves the same sampled median.
 In supported medium and fine sections, the material of a single-layer wall fills its closed cut profile
 with the saved drafting pattern and cut-pattern color.
 Overview elevations with surface patterns also clip projected model edges where a visible planting facet lies
