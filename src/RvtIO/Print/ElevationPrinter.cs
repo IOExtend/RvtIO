@@ -1773,6 +1773,8 @@ public static partial class ElevationPrinter
                         && Math.Abs(face.Normal[2]) <= 1e-6 && minDepth > viewPlaneDepth;
                     bool belowWallBase = exposedCalloutCore && calloutWallBaseY is double calloutBase
                         && points.All(point => point.Y <= calloutBase + 1e-6);
+                    bool interiorWallProjection = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
+                        && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
                     ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, sideGray ?? 1,
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
@@ -1789,9 +1791,8 @@ public static partial class ElevationPrinter
                             ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || useProjectedFloorShadows || joinedWallEndFinish
-                            || regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
-                            && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6,
-                        excludeProjectedFloor: useProjectedFloorShadows);
+                            || interiorWallProjection,
+                        excludeProjectedFloor: useProjectedFloorShadows, binaryTerrainVisibility: interiorWallProjection);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)

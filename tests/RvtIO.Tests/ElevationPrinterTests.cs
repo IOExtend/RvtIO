@@ -7638,6 +7638,26 @@ public class ElevationPrinterTests
         else Assert.Equal(near, far);
     }
 
+    [Fact]
+    public void AmbientOcclusion_BinaryTerrainVisibilityUsesTheSectionPlaneAsAVisibilityLimit()
+    {
+        Assert.Equal(Sample(-3000, true), Sample(-5000, true));
+        Assert.True(Sample(-3000, false) < Sample(-5000, false));
+        Assert.True(Sample(-5000, true) < Sample(-5000, false));
+        Assert.Equal(255, Sample(-6500, true));
+
+        static byte Sample(float depth, bool binaryVisibility)
+        {
+            var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10), binaryVisibility: true);
+            List<(double X, double Y)> surface = [(0, 0), (10, 0), (10, 10), (0, 10)];
+            ambient.AddReceiver(surface, null, System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ,
+                sampleTerrainToSectionPlane: true, binaryTerrainVisibility: binaryVisibility);
+            ambient.AddOccluder([new(-100000, -100000, depth), new(100000, -100000, depth),
+                new(100000, 100000, depth), new(-100000, 100000, depth)], System.Numerics.Vector3.UnitZ, terrain: true);
+            return ambient.Calculate(cutDepth: -6000)?.GetValueOrDefault(surface)?.Image.Rgb[0] ?? 255;
+        }
+    }
+
     [Theory]
     [InlineData(false, false, true)]
     [InlineData(false, true, true)]

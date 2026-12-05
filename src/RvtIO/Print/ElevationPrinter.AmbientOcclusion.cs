@@ -23,7 +23,8 @@ public static partial class ElevationPrinter
             double Gray, bool OrientDirectLight, bool IgnoreStairExitHits, bool IgnoreEdgeOnHits,
             bool ExcludeSamplesBehindCut, bool DistanceFalloff, int[]? AttachedRoofIds,
             (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane,
-            bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly, bool ExtendToneAtBoundary, bool ExcludeProjectedFloor)> _receivers = [];
+            bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly, bool ExtendToneAtBoundary,
+            bool ExcludeProjectedFloor, bool BinaryTerrainVisibility)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
@@ -56,13 +57,13 @@ public static partial class ElevationPrinter
             bool excludeSamplesBehindCut = false, bool distanceFalloff = false, int[]? attachedRoofIds = null,
             (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false,
             bool sampleTerrainToSectionPlane = false, bool visibleEdgeOccludersOnly = false, bool extendToneAtBoundary = false,
-            bool excludeProjectedFloor = false)
+            bool excludeProjectedFloor = false, bool binaryTerrainVisibility = false)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
                     exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane, visibleEdgeOccludersOnly,
-                    extendToneAtBoundary, excludeProjectedFloor));
+                    extendToneAtBoundary, excludeProjectedFloor, binaryTerrainVisibility));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -85,7 +86,7 @@ public static partial class ElevationPrinter
             float visibleSpan = (float)Math.Min(crop.X1 - crop.X0, crop.Y1 - crop.Y0);
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
                 excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane,
-                sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary, excludeProjectedFloor) in _receivers)
+                sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary, excludeProjectedFloor, binaryTerrainVisibility) in _receivers)
             {
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 bool shadeWindowGlass = windowGlass?.Contains(polygon) == true;
@@ -211,7 +212,8 @@ public static partial class ElevationPrinter
                                 && (terrainProjectionOnly || terrainDistance >= reach))
                             {
                                 float relativeDistance = terrainDistance / terrainReach;
-                                sectionBlocked += 1 - relativeDistance * relativeDistance;
+                                // The cut plane limits visibility through the opening. A terrain hit blocks that ray.
+                                sectionBlocked += binaryTerrainVisibility ? 1 : 1 - relativeDistance * relativeDistance;
                             }
                         }
                     }

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Account for blocked light from visible terrain on projected interior walls in fine sections.
 - Print saved nosings, risers and landing outlines for a single straight stair arriving on an upper plan, with the inclined top rails.
 - Shade curtain panes in saved detail callouts collected as full sections.
 - Conceal projected wall edges under continuous terrain at building pad boundaries.

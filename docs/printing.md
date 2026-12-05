@@ -932,7 +932,9 @@ For the cylindrical television housing in Main Stair Detail, analytic radial nor
 sampling were evaluated against the native export. Both increased the mean absolute raster error on the
 housing at 288 dpi. Interpolation between the existing facet samples also increased that error.
 View-aligned interior wall faces in regular fine sections also sample placed terrain as far as the saved section
-plane. This contribution reduces the illumination that reaches the wall through the section opening.
+plane. A terrain hit within the opening blocks the sampled ray independently of its distance from the wall.
+In Revit 2022 controls on the Stair Section, hiding the terrain lightened the wall by the landing by
+about 17 gray levels. Hiding the nearby perpendicular partitions changed the sampled tone by less than one level.
 In regular fine sections and cropped opaque details, only blockers with a projected face contribute to ambient
 shadows on view-aligned interior or exterior finish layers of an exterior wall with an explicitly unattached top.
 On a view-aligned exterior finish of a wall with its top attached, the occlusion contribution decreases
