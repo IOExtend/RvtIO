@@ -6561,14 +6561,18 @@ public class ElevationPrinterTests
     [InlineData(true, 0, true)]
     [InlineData(true, 0.8, false)]
     [InlineData(false, 0, false)]
-    [InlineData(true, 0, true, true, true)]
-    [InlineData(true, 0.8, false, true, true)]
-    [InlineData(false, 0, false, true, true)]
-    [InlineData(true, 0, false, true, false)]
-    [InlineData(true, 0, false, true, true, true)]
+    [InlineData(true, 0, true, BuiltInCategory.OST_CurtainWallMullions, true)]
+    [InlineData(true, 0.8, false, BuiltInCategory.OST_CurtainWallMullions, true)]
+    [InlineData(false, 0, false, BuiltInCategory.OST_CurtainWallMullions, true)]
+    [InlineData(true, 0, false, BuiltInCategory.OST_CurtainWallMullions, false)]
+    [InlineData(true, 0, false, BuiltInCategory.OST_CurtainWallMullions, true, true)]
+    [InlineData(true, 0, true, BuiltInCategory.OST_Doors, true, false, true)]
+    [InlineData(true, 0.9, false, BuiltInCategory.OST_Doors, true, false, true)]
+    [InlineData(true, 0, false, BuiltInCategory.OST_Doors, true)]
     public void Collect_ProjectsShadowsFromPlacedOpaqueElevationCasters(
-        bool placed, double transparency, bool castsShadow, bool mullion = false, bool patterned = false,
-        bool shallowRecess = false)
+        bool placed, double transparency, bool castsShadow,
+        BuiltInCategory category = BuiltInCategory.OST_StructuralColumns, bool patterned = false,
+        bool shallowRecess = false, bool curtainHosted = false)
     {
         var view = new Element
         {
@@ -6577,12 +6581,12 @@ public class ElevationPrinterTests
         };
         var wall = QuadWall(600, [[-3, 2, 0], [3, 2, 0], [3, 2, 6], [-3, 2, 6]], [0, -1, 0]);
         Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
-        var category = mullion ? BuiltInCategory.OST_CurtainWallMullions : BuiltInCategory.OST_StructuralColumns;
         double near = shallowRecess ? 1.985 : 0.5;
         double far = shallowRecess ? 1.995 : 1.5;
         var element = QuadWall(601, [[0, near, 2], [0, far, 2], [0, far, 5], [0, near, 5]], [1, 0, 0],
             (int)category);
         if (!placed) element.SerializedUnplacedOwnerId = 700;
+        if (curtainHosted) element.SerializedCurtainHostId = wall.Id;
         var material = new Element { Id = 602, SerializedMaterialTransparency = transparency };
         var caster = Assert.Single(element.Geometry!.Faces);
         caster.PlaneSurface = true;

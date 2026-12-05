@@ -8,7 +8,7 @@ API between minor releases.
 
 ### Added
 
-- Project cast shadows from opaque curtain wall mullions in patterned overview elevations.
+- Project cast shadows from opaque curtain wall mullions and door frames in patterned overview elevations.
 - Print rounded furniture outlines alongside sharp planar edges in opaque overview sections.
 - Include the vertical terrain faces around building pads in ambient shadows in fine section callouts.
 - Shade projected rail faces in fine section callouts using the full depth to the section plane.

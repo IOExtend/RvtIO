@@ -922,7 +922,7 @@ public static partial class ElevationPrinter
             // The foreground faces of the cut's planting projection are the ones facing
             // into the view. Edge-on faces can still project along the light direction.
             bool projectsToSoilCut = planting && castsOnSoilCut && Dot(face.Normal, d) >= -1e-6;
-            // At a shallow recess, the mullion's projection pen already covers the displaced shadow.
+            // The projection pen covers shadows displaced by less than its width.
             double minimumDepthGap = minimumProjectedOffset
                 / Math.Max(1e-9, Math.Max(Math.Abs(shiftX), Math.Abs(shiftY)));
             _casters.Add(new(outer, holes, Bounds(outer.Select(point => (point[0], point[1]))),
