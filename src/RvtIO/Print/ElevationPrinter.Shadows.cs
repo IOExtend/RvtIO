@@ -29,7 +29,7 @@ public static partial class ElevationPrinter
         private sealed record ShadowCaster(List<double[]> Outer, List<List<double[]>> Holes,
             (double X0, double Y0, double X1, double Y1) Bounds, double MinDepth, bool SiteOnly, bool ProjectsToSoilCut,
             bool GroundOnly, int? RoofId, bool VerifiedOpaque, bool CastsOnVisiblePlanting, int? RetainedPlantId,
-            bool ClipOnTerrain);
+            bool ClipOnTerrain, double MinimumDepthGap);
         private sealed record Receiver(List<(double X, double Y)> Face, GeoFace Geometry,
             double A, double B, double C, double MaxDepth, bool Site,
             (double X0, double Y0, double X1, double Y1) LightBounds, VisibleFacet? Facet = null, bool SoilCut = false,
@@ -911,7 +911,7 @@ public static partial class ElevationPrinter
         internal void AddCaster(GeoFace face, List<double[]> corners, bool siteOnly = false, bool planting = false,
             bool groundOnly = false, int? roofId = null, bool verifiedOpaque = false,
             bool castsOnVisiblePlanting = false, bool castsOnSoilCut = true, int? retainedPlantId = null,
-            bool clipOnTerrain = false)
+            bool clipOnTerrain = false, double minimumProjectedOffset = 0)
         {
             if (face.InnerLoops is { Count: > 0 } && face.InnerVertices is not { Count: > 0 }) return;
             var outer = corners.Select(point => LightCoordinates(point, 1)).ToList();
@@ -922,9 +922,12 @@ public static partial class ElevationPrinter
             // The foreground faces of the cut's planting projection are the ones facing
             // into the view. Edge-on faces can still project along the light direction.
             bool projectsToSoilCut = planting && castsOnSoilCut && Dot(face.Normal, d) >= -1e-6;
+            // At a shallow recess, the mullion's projection pen already covers the displaced shadow.
+            double minimumDepthGap = minimumProjectedOffset
+                / Math.Max(1e-9, Math.Max(Math.Abs(shiftX), Math.Abs(shiftY)));
             _casters.Add(new(outer, holes, Bounds(outer.Select(point => (point[0], point[1]))),
                 outer.Min(point => point[2]), siteOnly, projectsToSoilCut, groundOnly, roofId, verifiedOpaque,
-                castsOnVisiblePlanting, retainedPlantId, clipOnTerrain));
+                castsOnVisiblePlanting, retainedPlantId, clipOnTerrain, minimumDepthGap));
         }
 
         internal Dictionary<List<(double X, double Y)>, CastShadow>? Project(double viewDepth)
@@ -990,11 +993,13 @@ public static partial class ElevationPrinter
                         : visibleCasters;
                 foreach (var caster in casters)
                 {
+                    double gap = Math.Max(PlaneTolerance, caster.MinimumDepthGap);
                     if (caster.RoofId != roofId || meshFacet && !caster.VerifiedOpaque
                         || soilCut && !caster.ProjectsToSoilCut || caster.SiteOnly && !site
-                        || caster.MinDepth >= maxDepth - PlaneTolerance
+                        || caster.MinDepth >= maxDepth - gap
                         || caster.Bounds.X0 >= lightBounds.X1 || caster.Bounds.X1 <= lightBounds.X0
                         || caster.Bounds.Y0 >= lightBounds.Y1 || caster.Bounds.Y1 <= lightBounds.Y0) continue;
+                    limit[2] = c - gap;
                     if (!AddRing(caster.Outer, false)) continue;
                     foreach (var hole in caster.Holes) AddRing(hole, true);
                 }

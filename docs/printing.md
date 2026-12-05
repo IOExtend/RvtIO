@@ -1212,6 +1212,9 @@ Front-facing surfaces parallel to the view receive these shadows. Opaque skyligh
 the sloped face of their saved host roof when that face
 has decoded openings.
 Placed structural columns cast shadows from their planar faces when the face material does not declare transparency.
+In patterned overview elevations, the planar faces of placed curtain wall mullions cast shadows
+when their saved material is opaque. A shadow whose projected offset falls below the mullion's
+projection pen is suppressed at a shallow recess.
 The saved intensity controls the fill. Face openings and the visible terrain cut clip it, and model edges
 and surface patterns print over it.
 In patterned overview elevations without active cast shadows, verified round structural column shafts use the

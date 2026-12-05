@@ -1127,6 +1127,11 @@ public static partial class ElevationPrinter
                 meshStandIns.Add(element.Id);
             bool castColumnShadow = shadows != null && categoryId == (int)BuiltInCategory.OST_StructuralColumns
                 && PlacedSiteElement(element);
+            bool castMullionShadow = shadows != null && patternedOverviewElevation
+                && categoryId == (int)BuiltInCategory.OST_CurtainWallMullions && PlacedSiteElement(element);
+            double mullionStroke = castMullionShadow
+                && PenWidths.TryGetWidth(document, categoryId, false, lineScale, out double mullionPen)
+                ? lineScale * mullionPen : strokeWidth;
             bool shadeDoorFinish = keepDoorDepths && ambient != null && categoryId == (int)BuiltInCategory.OST_Doors
                 && !element.IsDiscovered && element.NativeIsSymbol != true && element.SerializedUnplacedOwnerId is not > 0
                 && !geometry.Faces.Any(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
@@ -1447,12 +1452,17 @@ public static partial class ElevationPrinter
                     && document.GetElement(faceMaterialId)?.SerializedMaterialTransparency is > 0;
                 // Placed cable rails retain their curved sides as mesh facets.
                 bool railingCaster = castRailingShadow && (face.PlaneSurface || meshMarker != 0);
-                if (shadows != null && (railingCaster || face.PlaneSurface && (categoryId is ((int)BuiltInCategory.OST_Walls
+                bool mullionCaster = castMullionShadow
+                    && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                        ?.SerializedMaterialTransparency == 0;
+                if (shadows != null && (railingCaster || face.PlaneSurface && (mullionCaster
+                    || categoryId is ((int)BuiltInCategory.OST_Walls
                     or (int)BuiltInCategory.OST_Roofs or (int)BuiltInCategory.OST_Stairs)
                     || categoryId == (int)BuiltInCategory.OST_Floors && vertices.Any(vertex => vertex[2] > floorShadowLevel)
                     || castColumnShadow && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is not > 0)))
                     shadows.AddCaster(face, corners, clipOnTerrain: !cut,
+                        minimumProjectedOffset: mullionCaster ? mullionStroke : 0,
                         verifiedOpaque: document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1) is
                             { HasShadingAppearance: true, SerializedMaterialUsesRenderAppearance: false,
                                 SerializedMaterialTransparency: 0 });
