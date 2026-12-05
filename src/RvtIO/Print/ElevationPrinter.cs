@@ -624,6 +624,7 @@ public static partial class ElevationPrinter
         // Hidden-line overview sections can ink the common boundary of a curtain panel and its mullion twice.
         bool keepCurtainCategories = overviewSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
+        ILookup<int, Element>? cutCurtainMullions = null;
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
@@ -942,11 +943,13 @@ public static partial class ElevationPrinter
             var ductCap = electricalDucts?.Caps.GetValueOrDefault(element.Id);
             if ((ductCap ?? element.Geometry) is not { Faces.Count: > 0 } geometry) continue;
             List<List<(double X, double Y)>>? curtainOpenings = null;
+            bool replaceCurtainCut = false;
             if (ResolveCurtainPanels(document, element) is { } curtain)
             {
                 var (panels, complete) = curtain;
                 // A fully decoded curtain assembly prints its own panels and mullions.
                 if (complete) continue;
+                replaceCurtainCut = overviewSection && HasCompleteCurtainCut(element, geometry, panels);
                 if (fineSection && showSurfacePatterns && window == null)
                 {
                     curtainOpenings = [];
@@ -1348,7 +1351,7 @@ public static partial class ElevationPrinter
                 // below, next to the face they were carved from.
                 List<(double[] A, double[] B)>? chords = null;
                 bool cutRoofOpeningFace = splitRoofCut && face.InnerVertices is { Count: > 0 };
-                if (cut && !projectWholeFamily && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
+                if (cut && !projectWholeFamily && !replaceCurtainCut && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
                     chords = cutFaceOpenings
                         ? CutFaceChords(face, corners, planeOrigin, D)
                         : CutChords(corners, planeOrigin, D);
@@ -3292,6 +3295,36 @@ public static partial class ElevationPrinter
         static bool PlacedSiteElement(Element element) => !element.IsDiscovered
             && element.SerializedUnplacedOwnerId is not > 0 && element.NativeIsSymbol != true
             && !element.RootClassIs("FamilySymbol");
+
+        bool HasCompleteCurtainCut(Element host, GeometryData geometry, List<Element> panels)
+        {
+            if (host.Location is not { CurveType: "Line", Direction.Length: 3 } axis
+                || Math.Abs(Project(axis.Direction!, D, 1)) < 1 - 1e-9
+                || ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V, requireClosed: true)
+                    .Take(2).ToArray() is not [var coarseCut]) return false;
+
+            var glass = panels.Where(panel => panel.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
+                .SelectMany(PartCuts).ToList();
+            if (glass.Count == 0) return false;
+            cutCurtainMullions ??= document.Elements.Where(part => part.CategoryId == (int)BuiltInCategory.OST_CurtainWallMullions
+                && part.SerializedCurtainHostId is > 0).ToLookup(part => part.SerializedCurtainHostId!.Value);
+
+            // The glass can be inset from the fallback wall. Compare the height of the cut profiles.
+            var coverage = JoinStretches(glass.Concat(cutCurtainMullions[host.Id].SelectMany(PartCuts))
+                .Select(ring => (ring.Min(p => p.Y), ring.Max(p => p.Y))));
+            double bottom = coarseCut.Min(p => p.Y), top = coarseCut.Max(p => p.Y);
+            return coverage.Any(span => span.From <= bottom + 1e-6 && span.To >= top - 1e-6);
+
+            IEnumerable<List<(double X, double Y)>> PartCuts(Element part)
+                => part.SerializedCurtainHostId == host.Id && PlacedSiteElement(part)
+                    && (part.CategoryId is not int category || hiddenCategories?.Contains(category) != true)
+                    && hiddenElements?.Contains(part.Id) != true
+                    && part.Geometry is { UnresolvedSymbol: false, PlacedSymbolBox: false, PlacedSymbolClipped: false,
+                        BrepSolids: [{ IsClosed: true } solid] } body && solid.FaceIndices.Count == body.Faces.Count
+                    && SpansSectionPlane(body.Faces, D, viewPlaneDepth)
+                    && !body.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories))
+                    ? ClosedSectionRings(body.Faces, planeOrigin, D, H, V, requireClosed: true) : [];
+        }
 
         bool HasResolvedExtrusionPlacement(Element element, Element family)
             => element.RootClassIs("ExtrusionElem")

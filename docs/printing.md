@@ -836,6 +836,9 @@ roof shell use their relative plane depth to keep the interior skin behind the p
 In lit overview elevations, the projected roof face clips the fills and shadows of walls behind it, including
 sloped wall caps. The roof's decoded openings leave the exposed wall surfaces visible.
 A curtain assembly with every native panel resolved prints the placed panels, doors and mullions.
+In an overview section across a straight curtain wall, the placed glass and mullion cuts replace
+the fallback wall cut when their visible profiles cover its full height. Parts in other cells can
+remain unresolved. A gap in the cut profile keeps the wall fallback.
 Openings from the inner loops of walls and elevation frames apply to both fill and edge visibility. Glass faces use their
 saved model pattern placement and material's dash grid, with the same instance transform as the face.
 In opaque overview sections, a curtain pane with decoded face depth clips the portions of projected wall edges

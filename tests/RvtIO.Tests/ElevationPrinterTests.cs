@@ -9905,6 +9905,47 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(0.25, false, true)]
+    [InlineData(0, true, true)]
+    public void Collect_ReplacesAnIncompleteCurtainHostCutWhenVisiblePartsCoverItsHeight(
+        double gap, bool hideTopMullion, bool fallback)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var type = new Element { Id = 601, SerializedOwnElementClassId = 2559 }; // NewCurtainWallType
+        var host = new Element
+        {
+            Id = 600, TypeId = type.Id, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Location = new LocationCurve { CurveType = "Line", Direction = [1, 0, 0] },
+            Geometry = ZoneBox(0, 4, 0, 0.1), SerializedCurtainPanelOrder = [602, 605],
+        };
+        var panel = Part(602, BuiltInCategory.OST_CurtainWallPanels, 1, 3 - gap, -0.2, -0.1);
+        var lower = Part(603, BuiltInCategory.OST_CurtainWallMullions, 0, 1, -0.25, 0.15);
+        var upper = Part(604, BuiltInCategory.OST_CurtainWallMullions, 3, 4, -0.25, 0.15);
+        var unresolved = new Element { Id = 605, CategoryId = panel.CategoryId, SerializedHostId = host.Id };
+        var document = Document(view, type, host, panel, lower, upper, unresolved);
+        if (hideTopMullion)
+            document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [upper.Id] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(fallback, content.Edges.Any(e => e.IsCut && e.CategoryId == host.CategoryId));
+        Assert.Contains(content.Edges, edge => edge.IsCut && edge.CategoryId == panel.CategoryId);
+
+        Element Part(int id, BuiltInCategory category, double bottom, double top, double left, double right)
+        {
+            var geometry = ZoneBox(bottom, top, left, right);
+            geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+            return new Element
+            {
+                Id = id, CategoryId = (int)category, SerializedHostId = host.Id, SerializedCurtainHostId = host.Id,
+                Geometry = geometry,
+            };
+        }
+    }
+
+    [Theory]
     [InlineData(20, true, true)]
     [InlineData(20, false, false)]
     [InlineData(100, true, false)]

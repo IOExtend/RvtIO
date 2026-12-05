@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Remove the fallback curtain-wall cut outline when the saved glass and mullion cuts cover the section.
 - Clip projected window edges behind the ends of their host walls in overview elevations.
 - Exclude fill-pattern definition faces from overview linework and skip local extrusions with resolved placements in elevations and sections.
 - Keep visible small equipment faces in Fine overview sections, including appliance controls.
