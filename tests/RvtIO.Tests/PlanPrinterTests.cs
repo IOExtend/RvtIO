@@ -1142,6 +1142,71 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CollectLevel_UsesSavedTreadsAndLandingForAnArrivingStairWithOneRun(bool hideRail)
+    {
+        const int level = 500, view = 700, stairId = 801, runId = 802, landingId = 803;
+        const int outlineStyle = 71, treadStyle = 72, railStyle = 73, riserStyle = 74, railId = 810, ownerId = 811;
+        var stair = new Element
+        {
+            Id = stairId, CategoryId = (int)BuiltInCategory.OST_Stairs,
+            SerializedStairCore = [new(runId, 3708), new(landingId, 3686)],
+        };
+        Add(stair, BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, StorageType.ElementId, 499);
+        Add(stair, BuiltInParameter.STAIRS_TOP_LEVEL_PARAM, StorageType.ElementId, level);
+        var run = new Element
+        {
+            Id = runId,
+            SerializedStairRunInput = new(runId, stairId, TfBlockDeserializer.StairRunStyle.Straight, [],
+                new(8, 10, 4, 0, 2, 1, 0),
+                new([new(0, 0, 4, 0, 9), new(0, 1, 4, 1, 10), new(0, 2, 4, 2, 11)],
+                    [new(0, 0, 0, 2, 0)], [new(4, 0, 4, 2, 0)], [])),
+        };
+        var sketch = new Element
+        {
+            Id = 804, NativeRootClassName = "VarSketch", SerializedOwningElementId = landingId,
+            SketchLoops = [[[0, 2, 10], [4, 2, 10], [4, 5, 10], [0, 5, 10], [0, 2, 10]]],
+        };
+        var owner = new Element { Id = ownerId, CategoryId = (int)BuiltInCategory.OST_StairsRailing, SerializedRailingStairHostId = stairId };
+        var rail = new Element
+        {
+            Id = railId, CategoryId = (int)BuiltInCategory.OST_RailingTopRail, NativeRootClassName = "TopRail",
+            SerializedOwningElementId = ownerId, BoundingBox = [-0.1, 0, 11, 0.25, 2, 13],
+            Geometry = new GeometryData
+            {
+                Faces = [new GeoFace { Normal = [0, -0.7071, 0.7071],
+                    OuterVertices = [[-0.1, 0, 11], [0.25, 0, 11], [0.25, 2, 13], [-0.1, 2, 13]] }],
+            },
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = { Level(level, "Upper", 10), Level(499, "Lower", 8), Wall(600, level, 0, 0, 10, 0), stair, run, sketch, rail, owner },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            OpaquePlanViews = new HashSet<int> { view },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hideRail ? [ownerId] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [outlineStyle] = ((int)BuiltInCategory.OST_StairsOutlines, -1, 1, 1, 0, -1),
+                [treadStyle] = ((int)BuiltInCategory.OST_StairsNosingLines, -1, 1, 1, 0, -1),
+                [railStyle] = ((int)BuiltInCategory.OST_RailingTopRail, -1, 1, 1, 0, -1),
+                [riserStyle] = ((int)BuiltInCategory.OST_StairsRiserLines, -1, 1, 1, 0, 19),
+            },
+        };
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(RvtDocument.FromInfo(info), level, view));
+        var lines = Assert.IsType<List<(double X1, double Y1, double X2, double Y2, int StyleId)>>(content.FixtureLines);
+        var tread = Assert.Single(lines, line => line.StyleId == treadStyle);
+        Assert.Equal(hideRail ? 0 : 0.25 * 304.8, tread.X1, 5);
+        Assert.Equal(4 * 304.8, tread.X2, 5);
+        Assert.Equal(304.8, tread.Y1, 5);
+        Assert.Contains(lines, line => line == (tread.X1, tread.Y1, tread.X2, tread.Y2, riserStyle));
+        Assert.Single(lines, line => line.StyleId == outlineStyle && line.Y1 == 2 * 304.8 && line.Y1 == line.Y2);
+        Assert.Contains(lines, line => line.StyleId == outlineStyle && line.Y1 == 5 * 304.8 && line.Y1 == line.Y2);
+        Assert.Equal(hideRail ? 0 : 2, lines.Count(line => line.StyleId == railStyle));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Furniture, -4, false, 4, true)]
     [InlineData(BuiltInCategory.OST_Furniture, 500, false, 4, false)]
     [InlineData(BuiltInCategory.OST_Furniture, -4, true, 4, false)]

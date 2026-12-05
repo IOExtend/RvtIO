@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print saved nosings, risers and landing outlines for a single straight stair arriving on an upper plan, with the inclined top rails.
 - Shade curtain panes in saved detail callouts collected as full sections.
 - Conceal projected wall edges under continuous terrain at building pad boundaries.
 - Paint terrain-shaded entourage panels in front of farther surfaces in opaque overview sections.

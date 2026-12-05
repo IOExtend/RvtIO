@@ -1334,6 +1334,12 @@ the descending projection. The saved nosings and both side paths draw the run th
 including treads below the plan's ordinary bottom clip. The joined side paths mask the room colour.
 The attached top rail projects through the same opening when it lies below the plan cut plane. Its saved
 top faces mask the parts of each nosing they cover at that nosing's elevation.
+For a straight run meeting one sketched landing on the upper plan, the landing joint and run outline
+come from the saved stair plan and landing sketch. An arriving run whose top reaches the bottom clip
+can keep its nosings below that clip. Revit 2022 prints the saved riser pattern over the solid nosings
+and clips both at the attached top rails. The inclined top faces between the first and last nosings
+supply the exposed longitudinal rail edges. The far landing edge can still need clipping against
+nearer model elements.
 Other views and run layouts use the horizontal faces of the treads and landings.
 An owned top rail with a decoded projection follows the host stair's cut line. The printer fills its
 projected faces below the cut and inks the exposed boundary with the rail's projection styles. The

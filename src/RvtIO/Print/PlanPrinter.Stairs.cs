@@ -525,8 +525,11 @@ public static partial class PlanPrinter
         IEnumerable<Element> topRails, IEnumerable<Element> railings, HashSet<int> savedTopRails,
         List<List<Point>> fills, List<StairRailStroke> railingStrokes, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
     {
-        // shortcut: one run with linear side paths, extend when other run layouts decode.
-        if (stair.SerializedStairCore is not [{ ClassId: 3708 } component]
+        // shortcut: one run with linear side paths and at most one landing.
+        if (stair.SerializedStairCore is not { Length: > 0 } components)
+            return false;
+        var component = components.FirstOrDefault(part => part.ClassId == 3708);
+        if (component.Id <= 0
             || document.GetElement(component.Id)?.SerializedStairRunInput is not { Plan: { } plan } run)
             return false;
         var start = plan.Treads[0];
@@ -534,6 +537,31 @@ public static partial class PlanPrinter
         if (!JoinsTread(start, (plan.Left[0].X1, plan.Left[0].Y1), (plan.Right[0].X1, plan.Right[0].Y1))
             || !JoinsTread(end, (plan.Left[^1].X2, plan.Left[^1].Y2), (plan.Right[^1].X2, plan.Right[^1].Y2)))
             return false;
+        if (components.Length != 1)
+        {
+            int landingId = components.FirstOrDefault(part => part.ClassId == 3686).Id;
+            if (components.Length != 2 || landingId <= 0
+                || run is not { Style: TfBlockDeserializer.StairRunStyle.Straight, Numbers: { } arrival }
+                || plan.Left.Length != 1 || plan.Right.Length != 1 || !(arrival.TopElevation >= range.Bottom
+                    && end.Elevation <= range.Cut)
+                || stair.LookupParameter(BuiltInParameter.STAIRS_TOP_LEVEL_PARAM)?.Value is not int arrivalLevel
+                || arrivalLevel != levelId)
+                return false;
+            int edgeStyle = Style(BuiltInCategory.OST_StairsOutlines);
+            int treadStyle = Style(BuiltInCategory.OST_StairsNosingLines);
+            if (edgeStyle == 0 || treadStyle == 0) return false;
+            var hidden = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
+            if (hidden?.Contains((int)BuiltInCategory.OST_StairsOutlines) == true) edgeStyle = 0;
+            if (hidden?.Contains((int)BuiltInCategory.OST_StairsNosingLines) == true) treadStyle = 0;
+            int riserStyle = hidden?.Contains((int)BuiltInCategory.OST_StairsRiserLines) == true
+                ? 0 : Style(BuiltInCategory.OST_StairsRiserLines);
+            var projected = new List<(double X1, double Y1, double X2, double Y2, int StyleId)>();
+            if (!CollectArrivingStairWithLanding(document, landingId, plan, topRails, edgeStyle, treadStyle,
+                riserStyle, Style(BuiltInCategory.OST_RailingTopRail), projected))
+                return false;
+            if (projected.Count > 0) (lines ??= []).AddRange(projected);
+            return true;
+        }
         bool straightBelowCut = run is { Style: TfBlockDeserializer.StairRunStyle.Straight, Numbers: { } straightLevels }
             && plan.Left.Length == 1 && plan.Right.Length == 1 && straightLevels.BottomElevation >= range.Bottom;
         // The upper plan's own stair path identifies a descending projection through the opening,
@@ -799,6 +827,75 @@ public static partial class PlanPrinter
                 previous = next;
             }
             return above.Count > 1;
+        }
+    }
+
+    private static bool CollectArrivingStairWithLanding(RvtDocument document, int landingId,
+        TfBlockDeserializer.StairPlanInput plan, IEnumerable<Element> topRails, int edgeStyle, int treadStyle, int riserStyle, int railStyle,
+        List<(double X1, double Y1, double X2, double Y2, int StyleId)> lines)
+    {
+        var sketch = document.Elements.FirstOrDefault(element => element.RootClassName == "VarSketch"
+            && element.SerializedOwningElementId == landingId && element.SketchLoops is { Count: 1 })?.SketchLoops?[0];
+        if (sketch is not { Count: >= 4 } || sketch.Any(point => point.Length != 3 || point.Any(value => !double.IsFinite(value))))
+            return false;
+        var start = plan.Treads[0];
+        var end = plan.Treads[^1];
+        var landingEdges = sketch.Zip(sketch.Skip(1)).ToArray();
+        if (Math.Abs(sketch[0][0] - sketch[^1][0]) > 1e-6 || Math.Abs(sketch[0][1] - sketch[^1][1]) > 1e-6
+            || !landingEdges.Any(edge => IsJoint(edge.First, edge.Second))) return false;
+
+        var railFaces = railStyle == 0 ? [] : topRails.SelectMany(rail => rail.Geometry!.Faces)
+            .Where(face => face.Normal is [_, _, > 1e-7] && face.OuterVertices is { Count: >= 3 }
+                && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 }).ToList();
+        Point along = (end.X1 - start.X1, end.Y1 - start.Y1);
+        double length = Math.Sqrt(along.X * along.X + along.Y * along.Y);
+        if (!(length > 1e-7)) return false;
+        along = (along.X / length, along.Y / length);
+        const double tolerance = 1e-6;
+        foreach (var face in railFaces)
+        {
+            var ring = face.OuterVertices!;
+            // The inclined top face between the nosings supplies the two visible rail edges.
+            if (face.Normal[2] >= 1 - tolerance || Math.Abs(ring.Min(Along)) > tolerance
+                || Math.Abs(ring.Max(Along) - length) > tolerance)
+                continue;
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var a = ring[i];
+                var b = ring[(i + 1) % ring.Count];
+                if (Math.Abs(Along(a) - Along(b)) > tolerance)
+                    AddStairLine(lines, (a[0], a[1]), (b[0], b[1]), railStyle);
+            }
+        }
+        for (int i = 0; i < plan.Treads.Length; i++)
+        {
+            var tread = plan.Treads[i];
+            bool landingEdge = i == plan.Treads.Length - 1;
+            AddVisible((tread.X1, tread.Y1), (tread.X2, tread.Y2), tread.Elevation,
+                i == 0 || landingEdge ? edgeStyle : treadStyle, landingEdge ? 0 : riserStyle);
+        }
+        foreach (var (a, b) in landingEdges)
+            if (!IsJoint(a, b)) AddVisible((a[0], a[1]), (b[0], b[1]), a[2], edgeStyle);
+        return true;
+
+        bool IsJoint(double[] a, double[] b) => JoinsTread(end, (a[0], a[1]), (b[0], b[1]))
+            || JoinsTread(end, (b[0], b[1]), (a[0], a[1]));
+        double Along(double[] point) => (point[0] - start.X1) * along.X + (point[1] - start.Y1) * along.Y;
+
+        void AddVisible(Point a, Point b, double height, int style, int overlayStyle = 0)
+        {
+            if (style == 0 && overlayStyle == 0) return;
+            var startPoint = PlanPoint(a);
+            var endPoint = PlanPoint(b);
+            var edge = new ElevationPrinter.CollectedEdge(startPoint.X, startPoint.Y, endPoint.X, endPoint.Y,
+                0, 0, -1, -1, 0, 0, 0, 0);
+            var masks = railFaces.Select(face => ElevationPrinter.ClipBehind(face.OuterVertices!, [0, 0, height], [0, 0, 1]))
+                .Where(ring => ring.Count >= 3).Select(ring => ring.Select(point => PlanPoint((point[0], point[1]))).ToList());
+            foreach (var span in ElevationPrinter.VisibleTerrainEdges([edge], masks, [], coverBoundary: true))
+            {
+                if (overlayStyle != 0) lines.Add((span.X1, span.Y1, span.X2, span.Y2, overlayStyle));
+                if (style != 0) lines.Add((span.X1, span.Y1, span.X2, span.Y2, style));
+            }
         }
     }
 
