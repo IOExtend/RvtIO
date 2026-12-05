@@ -8274,6 +8274,47 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(0, 50, 0.50)]
+    [InlineData(21, 50, 0.79)]
+    [InlineData(22, 0, 0.78)]
+    [InlineData(100, 50, 0.00)]
+    public void Collect_UsesSavedCurtainPaneTransparencyInRegularSections(
+        int elementTransparency, int categoryTransparency, double opacity)
+    {
+        const int category = (int)BuiltInCategory.OST_CurtainWallPanels;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -2, 6, 6, true);
+        var material = new Element { Id = 901, HasShadingAppearance = true, SerializedMaterialTransparency = 0.9 };
+        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0);
+        var pane = QuadWall(902, [[8, 0, 0], [8, 4, 0], [8, 4, 4], [8, 0, 4]], [1, 0, 0], category);
+        var glass = Assert.Single(pane.Geometry!.Faces);
+        glass.RenderStyleId = material.Id;
+        glass.PlaneSurface = true;
+        glass.ModelPattern = new(906, [0, 0, 0], [0, 1, 0], [0, 0, 1]);
+        var backing = QuadWall(903, [[7, 1, 1], [7, 3, 1], [7, 3, 3], [7, 1, 3]], [1, 0, 0]);
+        Assert.Single(backing.Geometry!.Faces).PlaneSurface = true;
+        view.SectionDisplay = new ViewModelDisplay(2, true, true, 0)
+        {
+            ElementTransparency = new Dictionary<int, int> { [pane.Id] = elementTransparency },
+            CategoryTransparency = new Dictionary<int, int> { [category] = categoryTransparency },
+        };
+        var document = Document(view, material, pane, backing);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material.Id] = (-1, 906, 0) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var (_, paneStyle) = Assert.Single(content.DetailGlass!);
+        Assert.Equal(253 / 255d, paneStyle.Gray);
+        Assert.Equal(opacity, paneStyle.Opacity, precision: 6);
+        var backingEdges = content.Edges.Where(edge => edge.CategoryId == backing.CategoryId);
+        Assert.NotEmpty(backingEdges);
+        Assert.All(backingEdges, edge => Assert.Equal(1 - opacity, edge.PaneTransmission, precision: 6));
+        Assert.Contains(content.Edges, edge => edge.CategoryId == pane.CategoryId && edge.PaneTransmission == 1);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void DrawContent_ShadesACurtainPaneUnderItsPatternFromADeckOutsideTheCrop(bool detailPath)

@@ -852,7 +852,16 @@ pad-associated surface raised it by 10 in Revit and by 37 in the trial. The deco
 model triangles for both surfaces matched those returned by the Revit API to five decimal places
 in feet. At three heights, sampling the upward-facing triangles of the Revit section mesh gave the
 same ray visibility counts as sampling the decoded model. Including the section mesh's cut caps increased the main
-surface's coverage but left the pad-associated surface dominant in the trial.
+surface's coverage but left the pad-associated surface dominant in the trial. Raising the main terrain
+by four feet in Revit darkened the pane by 15 to 18 gray levels at the sampled points. Lowering it
+lightened the same points by 13 to 20 levels. Moving the pad-associated terrain by the same amount
+preserved the sampled tones.
+
+A saved surface transparency override on a glazed curtain panel in a regular cropped Fine Hidden Line
+section blends the neutral pane tone with the visible backing and lightens the strokes seen through it.
+The element setting takes precedence over the category setting. Native controls show blending at both
+21% and 22%, with the pane outline and glazing marks visible at 100%.
+
 Regular cropped fine sections with the saved opaque display exclude model geometry in categories hidden in that view.
 In regular fine sections, closed stair solids supply cut masks as they do in fine callouts. A projected
 edge that recedes from the section plane is clipped inside the cut tread or riser. The cut boundary

@@ -336,7 +336,7 @@ public static partial class ElevationPrinter
         // nearer mass is not inked although the painter's fills cover it only visually. DepthPlane gives the depth a flat
         // face has at each point; where an edge is judged whole, a face counts at its nearest corner.
         var faceOccluders = new List<(double MinDepth, int ElementId, int? HostId, int CategoryId,
-            PlanarOcclusion? Plane, FaceDepth? DepthPlane, bool MeshFacet, bool Transparent)>();
+            PlanarOcclusion? Plane, FaceDepth? DepthPlane, bool MeshFacet, bool Transparent, bool RevealsBacking)>();
         var roofInsertFaces = new HashSet<int>();
         var stairMasks = new Dictionary<int, List<(double X, double Y)>>();
         var railingMaskDepths = new Dictionary<int, double>();
@@ -1041,11 +1041,12 @@ public static partial class ElevationPrinter
                 && !geometry.Faces.Any(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                     ?.SerializedMaterialTransparency is > 0))
                 overviewWallCasters.Add(element.Id);
+            bool regularCurtainPane = regularFineSection && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels;
             int paneTransparency = 0;
             bool overviewWindow = overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Windows
                 && hiddenCategories?.Contains((int)BuiltInCategory.OST_WindowsGlassProjection) != true
                 && PlacedSiteElement(element);
-            if ((overviewWindow || (savedDetailCallout || fullCalloutPanes)
+            if ((overviewWindow || regularCurtainPane || (savedDetailCallout || fullCalloutPanes)
                     && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
                 && planeView?.SectionDisplay is { } display && PlacedSiteElement(element))
                 paneTransparency = display.ElementTransparency?.GetValueOrDefault(element.Id) is > 0 and int percent
@@ -1301,7 +1302,9 @@ public static partial class ElevationPrinter
                     corners.Add([vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres,
                         vertex[2] * FeetToMillimetres]);
                 double facing = Math.Abs(face.Normal[0] * D[0] + face.Normal[1] * D[1] + face.Normal[2] * D[2]);
-                var paneMaterial = detailGlass != null && face.PlaneSurface && facing > 1 - 1e-9
+                bool regularPaneOverride = regularCurtainPane && paneTransparency > 0 && HasGlazingPattern(face);
+                var paneMaterial = (paintDetailCuts && ambient != null || regularPaneOverride)
+                    && face.PlaneSurface && facing > 1 - 1e-9
                     && categoryId is ((int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_Windows
                         or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Mass
                         or (int)BuiltInCategory.OST_MassForm)
@@ -1314,6 +1317,7 @@ public static partial class ElevationPrinter
                     ? (((color & 255) * 0.2126 + ((color >> 8) & 255) * 0.7152 + (color >> 16) * 0.0722) / 255, transmission)
                     : null;
                 bool overridePane = paneTransparency > 0 && paneStyle.HasValue;
+                bool revealsBacking = regularPaneOverride && overridePane;
                 bool seeThrough = (preciseGroupDepth || groupedEquipment || roofInsert)
                     && (face.RenderStyleId ?? face.NestedRenderStyleId) is int faceMaterialId
                     && document.GetElement(faceMaterialId)?.SerializedMaterialTransparency is > 0;
@@ -1575,10 +1579,11 @@ public static partial class ElevationPrinter
                 if (paneStyle is { } pane)
                 {
                     double viewTransmission = pane.Transmission;
-                    // Hidden Line treats small view transparency overrides as opaque.
-                    if (overridePane) viewTransmission = paneTransparency >= 22 ? paneTransparency / 100d : 0;
+                    // Small transparency overrides blend in a regular section but cover the backing in a detail.
+                    if (overridePane)
+                        viewTransmission = revealsBacking || paneTransparency >= 22 ? paneTransparency / 100d : 0;
                     double opacity = Project(face.Normal, D, 1) < 0 ? 1 - viewTransmission : 0;
-                    detailGlass!.Add(points, (overridePane ? 253 / 255d : pane.Gray, opacity));
+                    (detailGlass ??= []).Add(points, (overridePane ? 253 / 255d : pane.Gray, opacity));
                     if (paneReceivers != null && !overridePane && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                         && Project(face.Normal, D, 1) < -1 + 1e-9)
                         paneReceivers.Add(points, depth);
@@ -1750,8 +1755,8 @@ public static partial class ElevationPrinter
                         AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
                         overviewGlassGray, sampleTerrainToSectionPlane: true);
                 }
-                if (detailGlass?.GetValueOrDefault(points).Opacity is > 0)
-                    ambient!.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
+                if (!regularPaneOverride && detailGlass?.GetValueOrDefault(points).Opacity is > 0)
+                    ambient?.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
                 double? authoredDoorGray = shadeDoorFinish ? faceFills.GetValueOrDefault(points) : null;
                 bool doorTerrain = authoredDoorGray.HasValue && regularFineSection && alignedUprightSide
                     && minDepth > viewPlaneDepth;
@@ -1884,7 +1889,7 @@ public static partial class ElevationPrinter
                 faceOccluders.Add((minDepth, element.Id, hostId, categoryId, occludingPlane, faceDepth,
                     !face.PlaneSurface && meshMarker != 0,
                     document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
-                        ?.SerializedMaterialTransparency is > 0));
+                        ?.SerializedMaterialTransparency is > 0, revealsBacking));
                 // A warped facet covers at its local depth. Its nearest corner can lie well in front of
                 // a visible edge beside the rest of the facet.
                 if (ruledFurniture && faceDepth == null && points.Count == corners.Count
@@ -3208,6 +3213,16 @@ public static partial class ElevationPrinter
                 screenTones = merged;
             }
         }
+        if (regularFineSection && detailGlass is { Count: > 0 })
+        {
+            for (int i = 0; i < faces.Count; i++)
+            {
+                var (points, depth, _) = faces[i];
+                if (!faceOccluders[i].RevealsBacking || !detailGlass.TryGetValue(points, out var pane)
+                    || pane.Opacity <= 0) continue;
+                edges = TintEdgesBehindPane(edges, points, depth, pane.Opacity, paintOpenings);
+            }
+        }
         // The cut flag has done its geometric work; what Revit never cuts draws with the projection pen.
         for (int i = 0; i < edges.Count; i++)
             if (edges[i].IsCut && PenWidths.NeverCuts(document, edges[i].CategoryId))
@@ -3420,6 +3435,7 @@ public static partial class ElevationPrinter
         double? NearDepth = null)
     {
         internal int ViewLineStyleId { get; init; }
+        internal double PaneTransmission { get; init; } = 1;
         internal CollectedEdge? UnclippedViewLine { get; init; }
         /// <summary>For a piece that occlusion cut out of an edge, that whole edge.</summary>
         internal CollectedEdge? Unsliced { get; init; }
@@ -3818,7 +3834,7 @@ public static partial class ElevationPrinter
     private static List<CollectedEdge> OccludeEdges(
         List<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces,
         List<(double MinDepth, int ElementId, int? HostId, int CategoryId,
-            PlanarOcclusion? Plane, FaceDepth? DepthPlane, bool MeshFacet, bool Transparent)> faceOccluders,
+            PlanarOcclusion? Plane, FaceDepth? DepthPlane, bool MeshFacet, bool Transparent, bool RevealsBacking)> faceOccluders,
         List<CollectedEdge> edges, bool keepWindowJambs, IReadOnlySet<int>? roofInsertFaces = null,
         IReadOnlyDictionary<int, List<(double X, double Y)>>? stairMaskFaces = null,
         IReadOnlyDictionary<int, double>? railingMaskDepths = null,
@@ -3852,6 +3868,7 @@ public static partial class ElevationPrinter
                 fx1 = Math.Max(fx1, x); fy1 = Math.Max(fy1, y);
             }
             boxes[f] = (fx0, fy0, fx1, fy1);
+            if (faceOccluders[f].RevealsBacking) continue;
             int gx0 = Math.Clamp((int)((fx0 - minX) / cellW), 0, Cells - 1);
             int gx1 = Math.Clamp((int)((fx1 - minX) / cellW), 0, Cells - 1);
             int gy0 = Math.Clamp((int)((fy0 - minY) / cellH), 0, Cells - 1);
@@ -4820,6 +4837,47 @@ public static partial class ElevationPrinter
         }
         if (cursor == start) yield return edge;
         else if (end > cursor + tolerance) yield return WithSpan(edge, cursor, end, horizontal);
+    }
+
+    private static List<CollectedEdge> TintEdgesBehindPane(List<CollectedEdge> edges,
+        List<(double X, double Y)> pane, double depth, double opacity,
+        IReadOnlyDictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>> openings)
+    {
+        var result = new List<CollectedEdge>(edges.Count);
+        double left = pane.Min(p => p.X), right = pane.Max(p => p.X);
+        double bottom = pane.Min(p => p.Y), top = pane.Max(p => p.Y);
+        var holes = openings.GetValueOrDefault(pane);
+        foreach (var edge in edges)
+        {
+            if (Math.Max(edge.X1, edge.X2) < left || Math.Min(edge.X1, edge.X2) > right
+                || Math.Max(edge.Y1, edge.Y2) < bottom || Math.Min(edge.Y1, edge.Y2) > top)
+            {
+                result.Add(edge);
+                continue;
+            }
+
+            double Gap((double X, double Y) p) => (edge.EdgeDepth is { } plane
+                ? plane.OriginDepth + plane.Dx * p.X + plane.Dy * p.Y : edge.MidDepth) - depth - 1;
+            double start = Gap((edge.X1, edge.Y1)), end = Gap((edge.X2, edge.Y2));
+            if (edge.IsCut || edge.ViewLineStyleId != 0 || Math.Max(start, end) <= 0)
+            {
+                result.Add(edge);
+                continue;
+            }
+
+            var mask = Math.Min(start, end) > 0 ? pane : ClipHalfPlane(pane, point => Gap(point) > 0, Gap);
+            if (mask.Count < 3)
+            {
+                result.Add(edge);
+                continue;
+            }
+            var masks = holes == null ? null
+                : new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>> { [mask] = holes };
+            result.AddRange(VisibleTerrainEdges([edge], [mask], [], coverBoundary: false, openings: masks));
+            result.AddRange(VisibleTerrainEdges([edge], [mask], [], coverBoundary: false, openings: masks, keepCovered: true)
+                .Select(piece => piece with { PaneTransmission = piece.PaneTransmission * (1 - opacity) }));
+        }
+        return result;
     }
 
     private static CollectedEdge WithSpan(CollectedEdge edge, double lo, double hi, bool horizontal)
@@ -6461,7 +6519,8 @@ public static partial class ElevationPrinter
                     : new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
                 page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, ink);
             }
-            else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width);
+            else page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width,
+                253 / 255d * (1 - edge.PaneTransmission));
         }
         if (content.ZoneBoundaries is { } zoneBoundaries)
             foreach (var (x0, y0, x1, y1) in zoneBoundaries.Lines)
