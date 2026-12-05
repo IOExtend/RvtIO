@@ -1556,6 +1556,11 @@ with a nearer model edge is covered. In A102 Level 1, the isolated pad has eight
 With the saved walls and floors visible, the Revit DXF has four exposed spans. The model clipping
 reproduces those same spans, including the two short corners beside the projected floor.
 
+Architectural hidden-line plans print straight room separation curves from the view or its level.
+They use the saved category projection style, respect the model crop and view visibility, and trim
+spans covered by cut wall profiles, visible wall tops and curtain panels. The separation line between
+room-colour fills on A102 is an authored model line, as confirmed by the Revit DXF with that line hidden.
+
 Doors draw saved leaf lines and circular swing arcs using the computed family variant and its
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.

@@ -620,6 +620,48 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(10, null, false, false, true)]
+    [InlineData(11, null, false, false, false)]
+    [InlineData(10, 31, false, false, false)]
+    [InlineData(10, null, true, false, false)]
+    [InlineData(10, null, false, true, false)]
+    public void DrawContent_StrokesTheVisibleRoomSeparationLineWithinTheModelCrop(int sourceLevel,
+        int? owner, bool categoryHidden, bool elementHidden, bool expected)
+    {
+        const int level = 10, viewId = 30, category = (int)BuiltInCategory.OST_RoomSeparationLines;
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE,
+            "VIEW_DISCIPLINE", StorageType.Integer, 1));
+        var separator = new Element
+        {
+            Id = 21, NativeRootClassName = "CurveElem", CategoryId = category, SerializedOwnerDbViewId = owner,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, 2, 0], EndPoint = [10, 2, 0] },
+        };
+        separator.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_PARAM,
+            "LEVEL_PARAM", StorageType.ElementId, sourceLevel));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), Level(11, "Level 2", 10), view, separator, Wall(20, level, 0, 8, 10, 8) },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenCategories = categoryHidden ? new Dictionary<int, HashSet<int>> { [viewId] = [category] } : null,
+            ViewHiddenElements = elementHidden ? new Dictionary<int, HashSet<int>> { [viewId] = [separator.Id] } : null,
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [70] = (category, -1, 1, 1, 0, -3000010) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8] }, []),
+        });
+
+        var plan = PlanPrinter.CollectLevel(document, level, viewId)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, plan, 100, 20, 20, document: document,
+            clipRect: (2 * 304.8, 0, 8 * 304.8, 10 * 304.8), planViewId: viewId);
+        Assert.Equal(expected, plan.RoomSeparators?.Count == 1);
+        Assert.Equal(expected, page.Content.Contains($"{Point(2)} m {Point(8)} l S", StringComparison.Ordinal));
+
+        string Point(double x) => FormattableString.Invariant(
+            $"{(20 + (x * 304.8 - plan.MinX) / 100) * 72 / 25.4:0.####} {(20 + (2 * 304.8 - plan.MinY) / 100) * 72 / 25.4:0.####}");
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, true)]
     [InlineData(true, false)]

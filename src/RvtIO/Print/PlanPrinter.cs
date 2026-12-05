@@ -100,6 +100,7 @@ public static partial class PlanPrinter
         internal List<WallCut>? OtherLevelWallCuts { get; init; }
         internal OtherLevelWallProjection? OtherLevelWalls { get; init; }
         internal List<ElevationPrinter.CollectedEdge>? PadEdges { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? RoomSeparators { get; init; }
         internal List<LegacyStairStroke>? LegacyStairLines { get; init; }
         internal List<LegacyStairLabel>? LegacyStairLabels { get; init; }
         internal List<LegacyStairCover>? LegacyStairCovers { get; init; }
@@ -270,6 +271,7 @@ public static partial class PlanPrinter
                     top.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList())).ToList(),
                 projection.WallEdges.Select(MapEdge).ToList(), projection.FloorJoints.Select(MapEdge).ToList()) : null,
             PadEdges = content.PadEdges?.Select(MapEdge).ToList(),
+            RoomSeparators = content.RoomSeparators?.Select(MapEdge).ToList(),
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = content.LegacyStairLabels?.Select(label =>
                 label with { Anchor = Map(label.Anchor.X, label.Anchor.Y) }).ToList(),
@@ -991,6 +993,8 @@ public static partial class PlanPrinter
         }
         int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
         bool electricalPlan = IsElectrical(planViewElement);
+        const int roomSeparatorCategory = (int)BuiltInCategory.OST_RoomSeparationLines;
+        List<ElevationPrinter.CollectedEdge>? roomSeparators = null;
         var savedStairs = new HashSet<int>();
         var savedTopRails = new HashSet<int>();
         var stairRailStrokes = new List<StairRailStroke>();
@@ -1014,6 +1018,18 @@ public static partial class PlanPrinter
         foreach (var element in document.Elements)
         {
             if (IsHidden(element)) continue;
+            if (viewId is int separatorView && architecturalHiddenLine
+                && element is { CategoryId: roomSeparatorCategory, IsDiscovered: false, RootClassName: "CurveElem",
+                    Location: { CurveType: "Line", StartPoint.Length: 3, EndPoint.Length: 3 } separator }
+                && (element.OwnerViewId is > 0 ? element.OwnerViewId == separatorView : LevelOf(element) == levelId)
+                && separator.StartPoint.All(double.IsFinite) && separator.EndPoint.All(double.IsFinite)
+                && Math.Abs(separator.StartPoint[2] - separator.EndPoint[2]) < 1e-8)
+            {
+                var (x1, y1) = InPlan(separator.StartPoint);
+                var (x2, y2) = InPlan(separator.EndPoint);
+                if ((x1, y1) != (x2, y2))
+                    (roomSeparators ??= []).Add(new(x1, y1, x2, y2, 0, 0, -1, -1, 0, 0, 0, 0, false, roomSeparatorCategory));
+            }
             if (viewId is int circleView && element.OwnerViewId == circleView
                 && element.RootClassName == "CurveElem" && element.CategoryId == (int)BuiltInCategory.OST_Lines
                 && element.DetailCircle is { } circle)
@@ -1292,6 +1308,7 @@ public static partial class PlanPrinter
             OtherLevelWallCuts = otherLevelWallCuts,
             OtherLevelWalls = otherLevelWalls,
             PadEdges = padEdges,
+            RoomSeparators = roomSeparators,
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = legacyStairLabels,
             LegacyStairCovers = legacyStairCovers,
@@ -1660,6 +1677,20 @@ public static partial class PlanPrinter
         var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
         DrawContextLines(content.PadEdges?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
             (int)BuiltInCategory.OST_BuildingPad, 0, useSavedStyle: true);
+        if (content.RoomSeparators is { Count: > 0 } separators)
+        {
+            const int separatorCategory = (int)BuiltInCategory.OST_RoomSeparationLines;
+            var covers = cutProfiles.SelectMany(cut => cut.Rings)
+                .Concat(content.CurtainProfiles?.Select(profile => profile.Ring) ?? [])
+                .Concat(content.ProjectedWallTops?.Values.AsEnumerable() ?? []).ToList();
+            var coverEdges = covers.SelectMany(ring => ElevationPrinter.OutlineJoinedRings([ring], wallsCategory)).ToList();
+            var exposed = ElevationPrinter.VisibleTerrainEdges(separators, covers, [])
+                .SelectMany(edge => ElevationPrinter.UncoveredCollinearSpans(edge, coverEdges, 0.1));
+            double[]? dashes = document != null && LinePatterns.TryGetDashes(document, separatorCategory, out var pattern)
+                ? pattern : null;
+            DrawContextLines(exposed.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
+                separatorCategory, 0, dashes, useSavedStyle: true);
+        }
         if (content.OtherLevelWalls is { } otherLevel)
         {
             if (page != null)
