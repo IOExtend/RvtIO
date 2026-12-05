@@ -526,8 +526,8 @@ public static partial class ElevationPrinter
             }
         }
 
-        // A section shows the whole entourage proxy where it meets the cut plane. Its nearer
-        // mesh facets hide farther edges, including lines from the other side of the plane.
+        // Nearer facets of the whole proxy hide its farther wire edges, including edges
+        // on the other side of the plane when a section shows an intersected proxy.
         internal static IEnumerable<CollectedEdge> ProjectVisibleEntourageWire(
             List<(List<double[]> Points, GeoFace Face, double Facing)> faces, double[] h, double[] v, double[] d)
         {

@@ -6053,27 +6053,29 @@ public class ElevationPrinterTests
         Assert.DoesNotContain(edges, edge => edge.X1 == FeetToMillimetres && edge.X2 == edge.X1);
     }
 
-    [Fact]
-    public void Collect_ProjectsAnIntersectedEntourageMeshWithItsOwnHiddenLinesRemoved()
+    [Theory]
+    [InlineData("section", -1)]
+    [InlineData("south", 1)]
+    public void Collect_ProjectsEntourageMeshWithItsOwnHiddenLinesRemoved(string direction, double nearDepth)
     {
         var view = new Element
         {
             Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
             ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
         };
-        var mesh = QuadWall(600, [[0, -1, 0], [4, -1, 0], [0, -1, 4]], [0, -1, 0],
+        var mesh = QuadWall(600, [[0, nearDepth, 0], [4, nearDepth, 0], [0, nearDepth, 4]], [0, -1, 0],
             (int)BuiltInCategory.OST_Entourage);
         mesh.SerializedOwnElementClassId = 1794;
         mesh.Geometry!.Faces[0].PolygonMesh = true;
         mesh.Geometry.Faces.Add(new GeoFace
         {
-            OuterVertices = [[0.5, 1, 0.5], [1, 1, 0.5], [0.5, 1, 1]],
-            Normal = [0, -1, 0], PolygonMesh = true,
+            OuterVertices = [[0.5, nearDepth + 2, 0.5], [1, nearDepth + 2, 0.5], [0.5, nearDepth + 2.5, 1]],
+            Normal = [0, -Math.Sqrt(0.5), Math.Sqrt(0.5)], PolygonMesh = true,
         });
 
         var wall = QuadWall(601, [[8, 2, 0], [10, 2, 0], [10, 2, 4], [8, 2, 4]], [0, -1, 0]);
         var content = Assert.IsType<ElevationPrinter.ElevationContent>(
-            ElevationPrinter.Collect(Document(view, mesh, wall), "section", planeView: view));
+            ElevationPrinter.Collect(Document(view, mesh, wall), direction, planeView: view));
 
         var edges = Assert.IsType<List<ElevationPrinter.CollectedEdge>>(content.SiteOutlines);
         Assert.Equal(3, edges.Count);

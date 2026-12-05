@@ -1250,8 +1250,9 @@ printer trims the original edges without adding a cut edge across a triangle. Si
 same pen and projected endpoints are inked once after visibility and crop clipping. For a mesh
 that lies fully behind the cut plane with only back-facing or edge-on triangles, the printer also
 outlines the projected silhouette, without adding its triangulation diagonals.
-In elevations, an entourage mesh within the view's depth limits keeps the exposed silhouette of
-both sides. The printer adds only the spans missing from the front-facing wire mesh.
+In elevations, a materialless triangular entourage mesh with nonparallel faces and a visible front
+face uses its nearer facets to hide farther wire edges when it lies within both view depth limits.
+Meshes formed by parallel panels retain the panel outline treatment.
 When a nearer model face clips the entourage outline, its saved openings leave the visible spans through the face.
 In oblique elevations and opaque overview sections, the nearer portions of a crossed figure's upright
 panels hide the farther ones. This exposes panel edges inside the silhouette. Sections apply this rule

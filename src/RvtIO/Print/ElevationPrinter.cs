@@ -1,6 +1,7 @@
 namespace RvtIO.Print;
 
 using RvtIO.BuiltIns;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
 using RvtIO.Pdf;
 
@@ -824,7 +825,16 @@ public static partial class ElevationPrinter
                             ? ProjectBillboard(placedGeometry.Faces, billboardPlanes!, H, V, D,
                                 clipProxyAtViewPlane ? viewPlaneDepth : null, farClipDepth)
                             : null;
-                        var entourageEdges = wholeSectionProxy
+                        bool wholeElevationMesh = !cut && !crossedBillboard && wholeMesh && near >= viewPlaneDepth
+                            && (farClipDepth is not double far || wireFaces.All(face =>
+                                face.Points.All(point => Project(point, D, 1) <= far)));
+                        // Keep the existing outline treatment for meshes built from parallel panels.
+                        var facetNormal = Pt3.From(wireFaces[0].Face.Normal);
+                        bool resolveMeshVisibility = wholeSectionProxy || wholeElevationMesh
+                            && wireFaces.All(face => face.Points.Count == 3)
+                            && wireFaces.Any(face => face.Facing < -1e-6)
+                            && wireFaces.Any(face => Pt3.Cross(facetNormal, Pt3.From(face.Face.Normal)).Norm > 1e-6);
+                        var entourageEdges = resolveMeshVisibility
                             ? ElevationShadows.ProjectVisibleEntourageWire(wireFaces, H, V, D)
                             : outlineBillboard
                             ? (IEnumerable<CollectedEdge>?)visiblePanels?.Edges ?? OutlineJoinedRings(
@@ -842,13 +852,10 @@ public static partial class ElevationPrinter
                             }
                         }
                         // A one-sided mesh can project a silhouette when its facets face away or are edge-on.
-                        if (!outlineBillboard && wholeMesh && wireFaces.All(face => face.Facing >= -1e-6))
+                        if (!resolveMeshVisibility && !outlineBillboard && wholeMesh && wireFaces.All(face => face.Facing >= -1e-6))
                             entourageEdges = entourageEdges.Concat(OutlineJoinedRings(
                                 siteSilhouettes.Skip(silhouetteStart).ToList(), entourageCategory));
-                        else if (!cut && !outlineBillboard && wholeMesh && near >= viewPlaneDepth
-                            && wireFaces.Any(face => face.Facing >= 0)
-                            && (farClipDepth is not double far || wireFaces.All(face =>
-                                face.Points.All(point => Project(point, D, 1) <= far))))
+                        else if (!resolveMeshVisibility && wholeElevationMesh && wireFaces.Any(face => face.Facing >= 0))
                         {
                             // Back-facing facets can extend the silhouette of a saved polygon proxy.
                             // Add its exposed boundary without adding back-facing mesh diagonals.
