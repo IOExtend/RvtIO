@@ -159,6 +159,7 @@ public static partial class ElevationPrinter
             // The 1:100 Revit terrain controls constrain the filter's support and tonal range.
             // Only coverage beyond the ambient tone already present in the diffuse panels adds shade.
             const double radius = 19500;
+            const double featherRadius = 1800;
             const double backgroundCoverage = 0.17;
             const double gain = 158;
             // The native 1:100 ground control loses about 35 gray levels at its median coverage.
@@ -223,6 +224,25 @@ public static partial class ElevationPrinter
                 shade[j * width + i] = (byte)Math.Round(gain * Math.Min(fraction, exposed * transitionGain));
             }
 
+            // Average the shade in a small window before clipping it to the visible panels.
+            // Repeat the edge samples when the window reaches the sampling boundary.
+            int feather = (int)Math.Round(featherRadius / step);
+            int window = 2 * feather + 1;
+            int area = window * window;
+            int shadeStride = width + 2 * feather + 1;
+            int shadeRows = height + 2 * feather + 1;
+            var shadeSum = new int[shadeStride * shadeRows];
+            for (int j = 1; j < shadeRows; j++)
+            {
+                int sourceRow = Math.Clamp(j - 1 - feather, 0, height - 1) * width;
+                int rowSum = 0;
+                for (int i = 1; i < shadeStride; i++)
+                {
+                    rowSum += shade[sourceRow + Math.Clamp(i - 1 - feather, 0, width - 1)];
+                    shadeSum[j * shadeStride + i] = shadeSum[(j - 1) * shadeStride + i] + rowSum;
+                }
+            }
+
             var result = new Dictionary<byte, AmbientPatch>();
             foreach (var (gray, rings) in plants)
             {
@@ -237,7 +257,10 @@ public static partial class ElevationPrinter
                 for (int j = bottom; j < top; j++)
                 for (int i = left; i < right; i++)
                 {
-                    byte loss = shade[j * width + i];
+                    int start = j * shadeStride + i, end = (j + window) * shadeStride + i;
+                    int sum = shadeSum[end + window] - shadeSum[end]
+                        - shadeSum[start + window] + shadeSum[start];
+                    int loss = (sum + area / 2) / area;
                     int pixel = ((top - 1 - j) * w + i - left) * 3;
                     pixels[pixel] = pixels[pixel + 1] = pixels[pixel + 2] = (byte)Math.Max(0, gray - loss);
                     changed |= loss != 0;
