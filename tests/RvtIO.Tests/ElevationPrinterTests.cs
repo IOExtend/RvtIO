@@ -12345,6 +12345,51 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, true, false)]
+    public void Collect_SamplesTerrainAtTheInwardFinishOfAFullSectionCallout(
+        bool callout, bool inwardFinish, bool hasTerrain, bool shaded)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.SectionViewerId = 908;
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -1, 3, 3, true);
+        var wall = QuadWall(901, [[0, -2, 0], [0, 2, 0], [0, 2, 1], [0, -2, 1]], [1, 0, 0]);
+        var face = Assert.Single(wall.Geometry!.Faces);
+        face.PlaneSurface = true;
+        face.RenderStyleId = inwardFinish ? 905 : 903;
+        var wallType = new Element
+        {
+            Id = 902, SerializedBasicWallTypeFunction = 1,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.05), 5, 0, 903, -1, 0, 0),
+                new(BitConverter.DoubleToInt64Bits(0.3), 1, 0, 904, -1, 0, 0),
+                new(BitConverter.DoubleToInt64Bits(0.05), 4, 0, 905, -1, 0, 0),
+            ],
+        };
+        wall.TypeId = wallType.Id;
+        var terrain = QuadWall(906, [[6, -40, 2], [9, -40, 2], [9, 40, 2], [6, 40, 2]], [0, 0, 1],
+            (int)BuiltInCategory.OST_Topography);
+        Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
+        var document = hasTerrain ? Document(view, wallType, wall, terrain) : Document(view, wallType, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+        document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.5 };
+        if (callout)
+            document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+                { [908] = (909, 20, null) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var receiver = Assert.Single(content.Faces, projected => Math.Abs(projected.Depth) < 1e-6);
+
+        Assert.Equal(shaded, content.AmbientTones?.ContainsKey(receiver.Points) == true);
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_BuildingPad, false)]
     [InlineData(BuiltInCategory.OST_Floors, true)]
     public void Collect_KeepsPadsFromCastingAmbientShadowsInFineSections(

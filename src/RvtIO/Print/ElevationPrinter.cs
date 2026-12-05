@@ -1686,6 +1686,10 @@ public static partial class ElevationPrinter
                 // Use each rail face's depth. A saved top rail keeps edge-on shadow casters.
                 bool projectedCalloutRail = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
                     && IsRailingCategory(categoryId);
+                bool projectedCalloutInnerFinish = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
+                    && wallType?.SerializedBasicWallTypeFunction == 1 && wallFaceLayers is { Length: > 1 }
+                    && wallFaceLayers[^1] is { RawFunction: 4 or 5, RawMaterialId: > 0 and int inwardFinish }
+                    && face.RenderStyleId == inwardFinish;
                 bool projectedFurnitureSide = regularFineSection && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Furniture;
                 bool projectedCalloutWallEnd = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
@@ -1979,11 +1983,11 @@ public static partial class ElevationPrinter
                         sampleToSectionPlane: projectedSlabSide || regularFineSection && projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
                             || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain
-                            || projectedFixtureSide || projectedCalloutRail,
+                            || projectedFixtureSide || projectedCalloutRail || projectedCalloutInnerFinish,
                         extendToneAtBoundary: structuralWallProjection,
                         projectedFinishShadows: projectedFinishShadows,
                         binaryTerrainVisibility: belowWallBase && alignedUprightSide
-                            || interiorWallProjection || structuralWallProjection || doorTerrain,
+                            || interiorWallProjection || structuralWallProjection || doorTerrain || projectedCalloutInnerFinish,
                         terrainLightingOnly: doorTerrain, sampleProjectedSectionLight: projectedCalloutRail);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null

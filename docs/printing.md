@@ -3024,6 +3024,9 @@ residual is not missing geometry in most places:
   print at 288 and 600 dpi within a 0.51 mm tolerance in the sampled areas. At 100 dpi, Revit's own High
   and Presentation PDFs scored 85.68/91.18% in the board area and 47.83/51.35% in the soil patch. The
   low-resolution comparison drops thin strokes at different positions depending on the export.
+- In Stair Section, the eight sampled diagonal railing strokes align with the 600 dpi Revit export
+  within 0.02 paper points. The corresponding strokes in the 300 dpi Revit export shift by roughly
+  0.19 points perpendicular to the rails while retaining a similar integrated width.
 - The board background still differs in the Main Stair Detail. Three open samples on two timber-clad walls
   read gray 249 in the supplied PDF and in both Revit raster exports, versus 239–243 in RvtIO. Hiding the
   adjacent floor, return wall or curtain mullion in Revit preserved those tones. Changing the graphics
@@ -3053,6 +3056,11 @@ residual is not missing geometry in most places:
   The ambient rays keep the local model and terrain contributions. On A105 this brings the background
   closer in all six sampled board regions and reduces the full detail's grayscale MAE at 300 dpi from
   10.55 to 10.38.
+- The inward finish of a layered exterior wall in a Fine full-section callout samples terrain up to
+  the section plane. Hiding the terrain lightens the sampled surface in A105 Main Stair Detail by
+  13.2 gray levels in Revit and 11.5 in RvtIO.
+  Counting each ray occluded by the terrain brings the 144 dpi grayscale error in the sampled
+  finish from 14.51 to 3.75 without moving its edges.
 - Use the neutral gray 253 base recorded in the isolated Revit walls for these finishes. The projected
   floor shadow uses the same base colour as the underlying fill. In the lower-left strip of Main Stair
   Detail, hiding the return wall preserved the native background, while local RvtIO rays attributed
