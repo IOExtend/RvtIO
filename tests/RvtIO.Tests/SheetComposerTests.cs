@@ -2134,9 +2134,10 @@ public class SheetComposerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ShadedViewport_ProjectsGroundShadowsBeyondTheSectionBox(bool cropShadow)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ShadedViewport_ProjectsGroundShadowsBeyondTheSectionBox(bool cropShadow, bool includeFamilyDefinition)
     {
         const int scale = 100;
         const double anchor = 100;
@@ -2160,12 +2161,27 @@ public class SheetComposerTests
         };
         var level = new Element { Id = 501 };
         Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0d);
+        List<Element> elements = [view, floor, level];
+        if (includeFamilyDefinition)
+        {
+            var family = new Element { Id = 502, NativeRootClassName = "Family", NativeRootClassChain = ["Family"] };
+            var definitionMember = new Element
+            {
+                Id = 503, SerializedOwningElementId = family.Id, CategoryId = (int)BuiltInCategory.OST_Floors,
+                Geometry = new()
+                {
+                    Faces = [new() { Normal = [0, 0, 1], OuterVertices =
+                        [[-1, -1, 5], [3, -1, 5], [3, 1, 5], [-1, 1, 5]] }],
+                },
+            };
+            elements.AddRange([family, definitionMember]);
+        }
         const uint first = (2024u << 20) | (3u << 16) | (20u << 11) | (14u << 6);
         const uint last = (2024u << 20) | (3u << 16) | (22u << 11) | (16u << 6);
         view.SolarStudy = new([-2, -2, 0, 4, 4, 6], 100, level.Id, 0, first, last, 3, 1, ShadowIntensity: 50);
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = [view, floor, level],
+            Elements = elements,
             SharedTransformIsActiveLocation = true,
             SharedTransform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
             SiteLatitudeRadians = 0,

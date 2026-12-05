@@ -147,15 +147,17 @@ internal static class ShadedViewport
             ? document.RawData.AnalyticalMemberGraphics : null;
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
         var hiddenCategories = display?.HiddenCategories ?? document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
-        bool HiddenByOwner(Element element)
+        bool ExcludedByOwner(Element element)
         {
             if (element.SerializedOwningElementId is not > 0) return false;
             var seen = new HashSet<int> { element.Id };
             while (element.SerializedOwningElementId is > 0 and int id && seen.Add(id)
                 && document.GetElement(id) is { } owner)
             {
-                if (hidden?.Contains(id) == true
-                    || owner.CategoryId is int category && hiddenCategories?.Contains(category) == true) return true;
+                if (owner.NativeIsSymbol == true || owner.SerializedUnplacedOwnerId is > 0
+                    || owner.RootClassIs("Family") || owner.RootClassIs("FamilySymbol")
+                    || display != null && (hidden?.Contains(id) == true
+                        || owner.CategoryId is int category && hiddenCategories?.Contains(category) == true)) return true;
                 element = owner;
             }
             return false;
@@ -358,8 +360,8 @@ internal static class ShadedViewport
                 continue;
             }
             // Analytical boundary-condition families describe glyphs in their own coordinates.
-            if (display != null && (HiddenByOwner(element)
-                || category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0)) continue;
+            if (ExcludedByOwner(element) || display != null
+                && category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0) continue;
             if (display != null && category == (int)BuiltInCategory.OST_Rebar
                 && element.RebarBars is { SystemId: 0, ShapeId: > 0, IsFreeForm: false, ViewVisibility: { } visibility }
                     bar && !visibility.Solid.Contains(view.Id) && !visibility.Unobscured.Contains(view.Id))

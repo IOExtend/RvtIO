@@ -332,6 +332,12 @@ appears and casts shadows. The section box clips the geometry in model space. Wi
 its vertical terrain cuts use the soil material's drafting hatch and colour. The camera foreshortens
 the saved paper-sized grid on each cut plane. The grid starts from the model origin projected onto
 that plane.
+Geometry in a family definition is collected through its placed instances. The owner chain keeps
+definition members out of the shaded scene and the solar shadow pass. In the architectural sample,
+the copied retaining wall in the water family had been casting a second shadow across the west
+courtyard. Hiding the definition wall in Revit 2022 left the courtyard raster unchanged. Excluding
+the definition in RvtIO reduces the courtyard's mean RGB error against the supplied export from
+15.21 to 7.23 at 288 dpi.
 RPC planting appears and casts shadows when its saved outline fits the active section box. Oblique
 planes use the type outline in its saved instance placement when it reproduces the saved world outline.
 Both sides of its polygon meshes draw and cast shadows. In the supported shaded lighting mode with zero configured
