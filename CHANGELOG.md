@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print exposed joints between coplanar floors assigned to other levels in architectural plans.
 - Preserve furniture silhouettes beside edge-on planar faces in architectural plans.
 - Restore the measured terrain shading strength on crossed planting panels in overview sections.
 - Shade projected exterior structural walls continuously from the saved ambient light and terrain in fine sections.

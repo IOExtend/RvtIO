@@ -1725,6 +1725,60 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CollectLevel_ClipsTheJointBetweenTwoLowerFloorsAgainstTheUpperFloor(bool hideSecondFloor)
+    {
+        const int level = 500, lower = 501, viewId = 700;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var first = Floor(801, lower, -2, 0, 0, 10, 4);
+        var second = Floor(802, lower, -2, 2, 4, 8, 8);
+        var cover = Floor(803, level, 0, 4, 3, 6, 5);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Level(lower, "Lower", -2), Wall(600, level, -2, -2, 12, -2),
+                view, first, second, cover },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [level, level, lower]) },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenElements = hideSecondFloor ? new Dictionary<int, HashSet<int>> { [viewId] = [second.Id] } : null,
+        });
+
+        var joints = PlanPrinter.CollectLevel(document, level, viewId)!.OtherLevelFloorJoints!;
+        if (hideSecondFloor)
+        {
+            Assert.Empty(joints);
+            return;
+        }
+        Assert.Collection(joints.OrderBy(edge => edge.X1),
+            edge => AssertSpan(edge, 2, 4),
+            edge => AssertSpan(edge, 6, 8));
+
+        static void AssertSpan(ElevationPrinter.CollectedEdge edge, double start, double end)
+        {
+            Assert.Equal(start * 304.8, edge.X1, 6);
+            Assert.Equal(end * 304.8, edge.X2, 6);
+            Assert.Equal(4 * 304.8, edge.Y1, 6);
+            Assert.Equal(4 * 304.8, edge.Y2, 6);
+        }
+
+        static Element Floor(int id, int floorLevel, double z, double x0, double y0, double x1, double y1)
+        {
+            var floor = new Element
+            {
+                Id = id, CategoryId = (int)BuiltInCategory.OST_Floors,
+                Geometry = new GeometryData { Faces = [new GeoFace
+                {
+                    PlaneSurface = true, Normal = [0, 0, 1],
+                    OuterVertices = [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+                }] },
+            };
+            Add(floor, BuiltInParameter.LEVEL_PARAM, StorageType.ElementId, floorLevel);
+            return floor;
+        }
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]

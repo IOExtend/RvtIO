@@ -4788,6 +4788,13 @@ public static partial class ElevationPrinter
         return hi > lo ? (lo, hi) : null;
     }
 
+    internal static CollectedEdge? CommonCollinearSpan(CollectedEdge edge, CollectedEdge other, double tolerance)
+    {
+        bool horizontal = Math.Abs(edge.X2 - edge.X1) >= Math.Abs(edge.Y2 - edge.Y1);
+        return CollinearOverlap(edge, other, horizontal, tolerance) is { } span && span.Hi - span.Lo > tolerance
+            ? WithSpan(edge, span.Lo, span.Hi, horizontal) : null;
+    }
+
     internal static IEnumerable<CollectedEdge> UncoveredCollinearSpans(
         CollectedEdge edge, IReadOnlyList<CollectedEdge> covers, double tolerance)
     {

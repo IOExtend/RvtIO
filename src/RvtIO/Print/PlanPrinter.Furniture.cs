@@ -75,7 +75,7 @@ public static partial class PlanPrinter
         return profile;
     }
 
-    internal sealed record FramingFloorCover(double Height, List<List<(double X, double Y)>> Rings);
+    internal sealed record FramingFloorCover(int FloorId, double Height, List<List<(double X, double Y)>> Rings);
 
     private static List<FramingFloorCover> CollectFramingFloorCovers(RvtDocument document, Func<Element, bool> isHidden,
         double bottom, double cut)
@@ -103,7 +103,7 @@ public static partial class PlanPrinter
 
                 var rings = new List<List<(double X, double Y)>> { outer.Select(InPlan).ToList() };
                 rings.AddRange((face.InnerVertices ?? []).Select(hole => hole.Select(InPlan).ToList()));
-                covers.Add(new(height, rings));
+                covers.Add(new(floor.Id, height, rings));
             }
         }
         return covers;
