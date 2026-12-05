@@ -618,7 +618,7 @@ internal static class ShadedViewport
                 anchorX, anchorY, factor, solarShadows);
         CompositePanes();
         annotation?.Paint(rgbBytes, columns, rows, left, top, stepX, stepY, depth, solarShadows,
-            shadows?.ShadowMultiplier ?? 1);
+            shadows?.ShadowMultiplier ?? 1, shadedAt);
         page.DrawImage(new PdfRasterImage(columns, rows, rgbBytes) { TransparentWhite = true }, left, bottom, width, height);
         if (annotation != null)
         {

@@ -346,7 +346,12 @@ The saved material smoothness and shininess control reflected highlights on sunl
 gray. Terrain cuts use their diffuse tint and their hatch keeps its material colour.
 For a multi-day study with fixed hours, the saved study settings supply the compass size, ground level, dates,
 time range and active frame. The compass follows true north from the active project location. Its ring alternates
-opaque gray and half-transparent white in 15-degree sectors, with the first gray sector beginning at azimuth 359 degrees.
+opaque gray (RGB 138 in the Revit PDF) and half-transparent white in 15-degree sectors. The first
+gray sector begins at azimuth 359 degrees. Model shadows reach opaque sectors at the compass's
+saved ground-plane depth using the view's shadow intensity.
+The compass draws a tick every five degrees in both sector colors. Every third tick begins at the
+inner radius and extends to 110% of that radius. Ticks use a 0.09 mm paper pen, with coverage
+computed after projection onto the sheet.
 The latitude, longitude and time zone drive the solar band and dates. Hourly studies show the active sun and its time,
 and shade the exposed side of the solar band that faces away from the active sun.
 The start and end dates mark separate daily guides when their full dates differ, including studies that

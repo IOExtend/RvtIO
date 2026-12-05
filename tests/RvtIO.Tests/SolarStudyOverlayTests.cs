@@ -206,19 +206,27 @@ public class SolarStudyOverlayTests
         overlay.Paint(openBackground, 1, 1, -0.05, ringY + 0.05, 0.1, 0.1, [double.PositiveInfinity]);
 
         Assert.Equal(new byte[] { 24, 48, 72 }, fartherRing);
-        Assert.Equal(new byte[] { 127, 127, 127 }, nearerRing);
-        Assert.Equal(new byte[] { 127, 127, 127 }, openBackground);
+        Assert.Equal(new byte[] { 138, 138, 138 }, nearerRing);
+        Assert.Equal(new byte[] { 138, 138, 138 }, openBackground);
 
         // Sample on either side of the former sector boundaries, away from the tick strokes.
-        Assert.Equal(new byte[] { 127, 127, 127 }, SampleSector(-0.5));
+        Assert.Equal(new byte[] { 138, 138, 138 }, SampleSector(-0.5));
+        Assert.Equal(new byte[] { 69, 69, 69 }, SampleSector(-0.5, shaded: true));
         Assert.Equal(new byte[] { 160, 192, 224 }, SampleSector(14.5));
+        Assert.Equal(new byte[] { 102, 102, 102 }, SampleSector(4));
+        Assert.Equal(new byte[] { 102, 102, 102 }, SampleSector(19));
+        Assert.Equal(new byte[] { 102, 102, 102 }, SampleSector(-1, 1.09));
+        Assert.Equal(new byte[] { 64, 128, 192 }, SampleSector(4, 1.09));
+        Assert.Equal(new byte[] { 64, 128, 192 }, SampleSector(-1, 0.985));
 
-        byte[] SampleSector(double azimuth)
+        byte[] SampleSector(double azimuth, double radiusFraction = 1.025, bool shaded = false)
         {
             double angle = azimuth * Math.PI / 180;
-            double ringX = -overlay.Radius * 1.025 * Math.Sin(angle);
+            double radius = overlay.Radius * radiusFraction;
+            double x = -radius * Math.Sin(angle), y = 0.6 * radius * Math.Cos(angle);
             byte[] pixel = [64, 128, 192];
-            overlay.Paint(pixel, 1, 1, ringX - 0.025, ringY * Math.Cos(angle) + 0.025, 0.05, 0.05);
+            overlay.Paint(pixel, 1, 1, x - 0.025, y + 0.025, 0.05, 0.05,
+                shadowMultiplier: 0.5, shadedAt: (_, _, depth) => shaded && depth > 6);
             return pixel;
         }
     }

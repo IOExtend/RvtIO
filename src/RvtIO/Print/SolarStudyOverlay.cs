@@ -9,6 +9,10 @@ namespace RvtIO.Print;
 internal sealed class SolarStudyOverlay
 {
     private const double CompassOutside = 1.05;
+    private const double CompassMajorTickOutside = 1.10;
+    private const double CompassTickWidthMm = 0.09;
+    private const int CompassTickGray = 102;
+    private const int CompassDarkSectorGray = 138;
     private const double GuideWidthMm = 0.25;
     private const double PointsToMillimetres = 25.4 / 72;
     private const int GuideRed = 255, GuideGreen = 162, GuideBlue = 4;
@@ -241,42 +245,66 @@ internal sealed class SolarStudyOverlay
     }
 
     internal void Paint(byte[] rgb, int columns, int rows, double left, double top, double dx, double dy,
-        double[]? modelDepth = null, bool[]? surfaceShadows = null, double shadowMultiplier = 1)
+        double[]? modelDepth = null, bool[]? surfaceShadows = null, double shadowMultiplier = 1,
+        Func<double, double, double, bool>? shadedAt = null)
     {
         double determinant = _right.X * _up.Y - _right.Y * _up.X;
         double sinLat = Math.Sin(_latitude), cosLat = Math.Cos(_latitude);
         double pen = Math.Max(dx, dy) / Radius * 0.6;
+        ViewportSurfaceEdges? compassTicks = null;
+        double compassTickMargin = 0;
+        if (Math.Abs(determinant) > 1e-6)
+        {
+            compassTicks = new(Enumerable.Range(0, 72).Select(tick =>
+            {
+                double angle = (tick * 5 - 1) * Radians;
+                double east = -Math.Sin(angle), north = Math.Cos(angle);
+                double end = tick % 3 == 0 ? CompassMajorTickOutside : CompassOutside;
+                return (Project(east, north, 0), Project(end * east, end * north, 0));
+            }), CompassTickWidthMm, CompassTickGray * 0x010101);
+            // Map a pixel and the paper pen back to the compass plane for the radial bounds check.
+            compassTickMargin = ((dx + CompassTickWidthMm) * Math.Sqrt(_up.X * _up.X + _up.Y * _up.Y)
+                + (dy + CompassTickWidthMm) * Math.Sqrt(_right.X * _right.X + _right.Y * _right.Y))
+                / (2 * Radius * Math.Abs(determinant));
+        }
         for (int row = 0; row < rows; ++row)
         {
-            double v = (top - (row + 0.5) * dy - Y) / Radius;
+            double y = top - (row + 0.5) * dy;
+            double v = (y - Y) / Radius;
             for (int col = 0; col < columns; ++col)
             {
-                double u = (left + (col + 0.5) * dx - X) / Radius;
+                double x = left + (col + 0.5) * dx;
+                double u = (x - X) / Radius;
                 int pixel = 3 * (row * columns + col);
                 bool hasModel = rgb[pixel] != 255 || rgb[pixel + 1] != 255 || rgb[pixel + 2] != 255;
-                if (Math.Abs(determinant) > 1e-6)
+                if (compassTicks != null)
                 {
                     double east = (_up.Y * u - _right.Y * v) / determinant;
                     double north = (_right.X * v - _up.X * u) / determinant;
                     double r = Math.Sqrt(east * east + north * north);
                     double compassDepth = _centerDepth + _modelRadius * (east * _look.X + north * _look.Y);
-                    if (r <= 1.09 && (modelDepth == null || compassDepth <= modelDepth[pixel / 3] + 1e-5))
+                    if (r <= CompassMajorTickOutside + compassTickMargin
+                        && (modelDepth == null || compassDepth <= modelDepth[pixel / 3] + 1e-5))
                     {
                         double degrees = Math.Atan2(-east, north) / Radians;
                         // Native sun-path exports start the first dark sector at azimuth 359 degrees.
                         double sector = (degrees + 361) % 30;
-                        double tick = Math.Abs(sector - Math.Round(sector / 5) * 5);
-                        bool major = Math.Abs(sector - Math.Round(sector / 15) * 15) * Radians * r < pen;
                         if (r >= 1 && r <= CompassOutside)
                         {
-                            int gray = sector < 15 ? 127 : 255;
-                            Blend(pixel, gray, gray, gray, sector < 15 ? 1 : 0.5);
+                            bool dark = sector < 15;
+                            int gray = dark ? CompassDarkSectorGray : 255;
+                            if (dark && shadedAt?.Invoke(x, y, compassDepth) == true)
+                                gray = (int)Math.Round(gray * shadowMultiplier);
+                            Blend(pixel, gray, gray, gray, dark ? 1 : 0.5);
                         }
                         bool circle = Math.Abs(r - 1) < pen || Math.Abs(r - CompassOutside) < pen;
-                        bool onTick = (major && r >= 0.97 && r <= 1.08)
-                            || (sector >= 15 && r >= 1 && r <= CompassOutside && tick * Radians * r < pen);
-                        if (circle || onTick) Blend(pixel, 115, 115, 115, 0.53);
-                        if (rgb[pixel] == 255 && rgb[pixel + 1] == 255 && rgb[pixel + 2] == 255
+                        if (circle) Blend(pixel, 115, 115, 115, 0.53);
+                        if (r >= 1 - compassTickMargin)
+                        {
+                            double coverage = compassTicks.Coverage(x, y, dx, dy);
+                            if (coverage > 0) Blend(pixel, CompassTickGray, CompassTickGray, CompassTickGray, coverage);
+                        }
+                        if (r <= 1.09 && rgb[pixel] == 255 && rgb[pixel + 1] == 255 && rgb[pixel + 2] == 255
                             && Math.Min(Math.Abs(east), Math.Abs(north)) < pen)
                             Blend(pixel, 170, 170, 170, 0.4);
                     }
