@@ -848,8 +848,10 @@ Openings from the inner loops of walls and elevation frames apply to both fill a
 saved model pattern placement and material's dash grid, with the same instance transform as the face.
 In opaque overview sections, a curtain pane with decoded face depth clips the portions of projected wall edges
 that lie behind it. Patterned overview elevations also use the pane depth when clipping horizontal edges of
-oblique walls and vertical wall ends that extend below a floor cut. In opaque fine sections, curtain panels
-clip projected electrical equipment edges at the pane boundaries using the stored face depths.
+oblique walls, horizontal projected slab edges, and vertical wall ends that extend below a floor cut.
+In the sample's East elevation, the pane covers the slab edge while the level datum remains visible.
+In opaque fine sections, curtain panels clip projected electrical equipment edges at the pane boundaries
+using the stored face depths.
 In regular fine sections with the saved opaque display and ambient shadows enabled, curtain
 panels cover geometry behind their glazing. Their printed tone uses the pane material and the view's saved ambient intensity
 with local ambient shadow sampling. Other supported glazing blends visible backing surfaces in model depth order

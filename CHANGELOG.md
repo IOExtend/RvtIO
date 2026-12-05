@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Clip horizontal projected floor edges behind curtain panes in patterned overview elevations.
 - Match the illuminated compass sector tone and draw the full tick marks in printed solar studies.
 - Clip projected door edges behind their host wall ends in opaque overview sections.
 - Remove the fallback curtain-wall cut outline when the saved glass and mullion cuts cover the section.

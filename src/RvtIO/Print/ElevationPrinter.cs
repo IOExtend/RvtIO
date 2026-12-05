@@ -4053,6 +4053,7 @@ public static partial class ElevationPrinter
                 bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                     && (sweepProfile || coverDepth != null && (wallEndBelowFloor || obliqueWallEdge
                         || patternedOverviewElevation && !edge.IsCut && (stairProjection
+                            || edge.CategoryId == (int)BuiltInCategory.OST_Floors && Math.Abs(dy) < 1e-6
                             || edge.CategoryId is (int)BuiltInCategory.OST_LightingFixtures or (int)BuiltInCategory.OST_Furniture)
                         || opaqueOverviewSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls
                         || opaqueFineSection && !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipment));
