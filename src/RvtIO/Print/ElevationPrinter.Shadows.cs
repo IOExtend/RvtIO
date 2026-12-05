@@ -449,17 +449,26 @@ public static partial class ElevationPrinter
                 }
 
                 if (!face.PlaneSurface || face.MeshMarker == 0) return;
-                for (int i = 0; i < world.Count; i++)
+                AddEdges(world);
+                if (face.InnerVertices is { Count: > 0 } inner)
+                    foreach (var loop in inner)
+                        AddEdges(loop.Select(point => new[] { point[0] * FeetToMillimetres,
+                            point[1] * FeetToMillimetres, point[2] * FeetToMillimetres }).ToList());
+
+                void AddEdges(List<double[]> loop)
                 {
-                    var a = world[i];
-                    var b = world[(i + 1) % world.Count];
-                    var first = Vertex(a);
-                    var second = Vertex(b);
-                    if (first == second) continue;
-                    var key = first.CompareTo(second) < 0 ? (first, second) : (second, first);
-                    if (_edges.TryGetValue(key, out var edge))
-                        _edges[key] = edge.Second == null ? edge with { Second = face } : edge with { Ambiguous = true };
-                    else _edges.Add(key, new(a, b, face));
+                    for (int i = 0; i < loop.Count; i++)
+                    {
+                        var a = loop[i];
+                        var b = loop[(i + 1) % loop.Count];
+                        var first = Vertex(a);
+                        var second = Vertex(b);
+                        if (first == second) continue;
+                        var key = first.CompareTo(second) < 0 ? (first, second) : (second, first);
+                        if (_edges.TryGetValue(key, out var edge))
+                            _edges[key] = edge.Second == null ? edge with { Second = face } : edge with { Ambiguous = true };
+                        else _edges.Add(key, new(a, b, face));
+                    }
                 }
 
                 static (long, long, long) Vertex(double[] point) =>
@@ -481,7 +490,7 @@ public static partial class ElevationPrinter
                     foreach (var span in VisibleSpans(a, b)) yield return span;
                 }
 
-                foreach (var path in RevolvedTrimArcs(geometry))
+                foreach (var path in CircularTrimArcs(geometry))
                     for (int i = 1; i < path.Length; i++)
                         foreach (var span in VisibleSpans(path[i - 1], path[i])) yield return span;
 
@@ -501,13 +510,13 @@ public static partial class ElevationPrinter
                 }
             }
 
-            private static IEnumerable<double[][]> RevolvedTrimArcs(GeometryData geometry)
+            private static IEnumerable<double[][]> CircularTrimArcs(GeometryData geometry)
             {
                 if (geometry is not { MeshNodes: { Count: > 0 } nodes, PlacedSymbolClipped: false,
                     PlacedSymbolBox: false, UnresolvedSymbol: false, UntriangulatedFaces: 0 }) yield break;
                 foreach (var node in nodes)
                 {
-                    if (node.Ghost || !node.Faces.Any(face => face.Revolved != null)
+                    if (node.Ghost || !node.Faces.Any(face => face.Revolved != null || face.SurfaceKind == SurfaceKind.Cylinder)
                         || node.Placement is { } placement
                         && (placement.Length != 12 || !ElementBuilder.IsRigidPlacement(placement))) continue;
                     var edges = node.Faces.SelectMany(face => face.Loops.SelectMany(loop => loop.Coedges)
@@ -519,7 +528,9 @@ public static partial class ElevationPrinter
                             || first.Edge.Curve?.Arc is not { Radius: > 0 and < double.PositiveInfinity,
                                 Center.Length: 3, Normal.Length: 3, Ref.Length: 3 } arc
                             || !(arc.End - arc.Start is > 1e-9 and <= 2 * Math.PI + 1e-6)
-                            || !(IsRotationRing(first.Face, arc) || IsRotationRing(second.Face, arc))) continue;
+                            || !(IsRotationRing(first.Face, arc) || IsRotationRing(second.Face, arc)
+                                || IsCylinderRim(first.Face, second.Face, arc)
+                                || IsCylinderRim(second.Face, first.Face, arc))) continue;
 
                         var centre = Pt3.From(arc.Center);
                         var radial = Pt3.From(arc.Ref) * arc.Radius;
@@ -540,6 +551,12 @@ public static partial class ElevationPrinter
                 // A split along the profile itself has its circle normal perpendicular to the rotation axis.
                 static bool IsRotationRing(BrFace face, Arc arc) =>
                     face.Revolved is { Axis: { Length: 3 } axis } && Math.Abs(Dot(axis, arc.Normal)) >= 1 - 1e-6;
+
+                static bool IsCylinderRim(BrFace curved, BrFace flat, Arc arc) =>
+                    flat.SurfaceKind == SurfaceKind.Plane && curved.SurfaceKind == SurfaceKind.Cylinder
+                    && curved.Cylinder is { Axis.Length: 3 } cylinder
+                    && Math.Abs(Dot(cylinder.Axis, arc.Normal)) >= 1 - 1e-6
+                    && Math.Abs(cylinder.Radius - arc.Radius) <= PlaneTolerance / FeetToMillimetres;
             }
         }
 

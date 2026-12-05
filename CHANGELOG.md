@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print interior creases and cylindrical rims on closed site solids.
 - Shade unpatterned exterior wall cores from placed terrain in opaque overview sections.
 - Draw self-shadows on planar faces of closed site solids in lit elevations.
 - Draw the compass axes to their full extent with the solar study's paper pen and ground-plane occlusion.

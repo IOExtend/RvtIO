@@ -1248,11 +1248,13 @@ facets behind the saved view plane, and the closer plant facets mask coverage on
 In those elevations, opaque model faces and site objects clip planting fills and their shadows according to
 the depth at each intersection. Model face openings leave the planting behind them visible.
 Placed site families retain the exterior boundaries of small mesh facets, including rotor blades.
-Closed site solids also print shared edges between distinct planar faces. The view depth and nearer facets
-clip these edges, and the silhouette supplies any coincident strokes. In lit elevations the solid casts
-shadows from its tessellated geometry onto its own visible planar faces with the saved shadow intensity.
-Intact revolved site solids also use their placed circular trim curves. The same depth checks clip occluded
-parts of the curves, including the rear parts of wind turbine hub rings.
+Closed site solids also print shared edges between distinct planar faces, including edges on inner
+boundaries. The view depth and nearer facets clip these edges, and the silhouette supplies any
+coincident strokes. In lit elevations the solid casts shadows from its tessellated geometry onto its
+own visible planar faces with the saved shadow intensity.
+Intact site solids also use placed circular trims of revolved surfaces and circular rims shared by
+cylindrical and planar faces. The same depth checks clip occluded parts of these curves. The wind
+turbines use these boundaries on the rotor hub and the recessed tail.
 In opaque overview sections, closed site solids can cover farther model faces. The visible overlap
 prints with the Hidden Line fill, and closer cut and projected faces clip the fill and outline.
 In the Longitudinal Section of the architectural sample, the turbine masts overlap the farther retaining wall

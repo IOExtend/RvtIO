@@ -5804,11 +5804,43 @@ public class ElevationPrinterTests
         Assert.Equal(visible ? 2 : 1, right.Sum(edge => Math.Abs(edge.Y2 - edge.Y1)) / FeetToMillimetres, 6);
     }
 
+    [Fact]
+    public void SiteCreases_KeepsTheSharedCreaseAlongAPlanarFaceOpening()
+    {
+        var panel = new GeoFace
+        {
+            PlaneSurface = true, MeshMarker = 1, Normal = [0, -1, 0],
+            OuterVertices = [[0, 2, 0], [4, 2, 0], [4, 2, 4], [0, 2, 4]],
+            InnerVertices = [[[1, 2, 1], [1, 2, 3], [3, 2, 3], [3, 2, 1]]],
+        };
+        var reveal = new GeoFace
+        {
+            PlaneSurface = true, MeshMarker = 2, Normal = [1, 0, 0],
+            OuterVertices = [[1, 2, 1], [1, 3, 1], [1, 3, 3], [1, 2, 3]],
+        };
+        var site = new ElevationPrinter.ElevationShadows.SiteCreases([1, 0, 0], [0, 0, 1], [0, 1, 0], [0, 0, 0], null);
+        foreach (var face in new[] { panel, reveal })
+        {
+            var world = face.OuterVertices!.Select(point => point.Select(value => value * FeetToMillimetres).ToArray()).ToList();
+            var ring = world.Select(point => (point[0], point[2])).ToList();
+            site.AddFacet(face, world, world, ring, PlanPrinter.SignedArea(ring));
+        }
+
+        var edge = Assert.Single(site.Project([], new GeometryData()));
+        Assert.Equal(FeetToMillimetres, edge.X1, 6);
+        Assert.Equal(FeetToMillimetres, edge.X2, 6);
+        Assert.Equal(2 * FeetToMillimetres, Math.Abs(edge.Y2 - edge.Y1), 6);
+    }
+
     [Theory]
-    [InlineData(true, false, true)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, false)]
-    public void SiteCreases_ProjectsThePlacedCircularTrimOfAnIntactRevolution(bool ring, bool clipped, bool visible)
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, true, false)]
+    public void SiteCreases_ProjectsThePlacedCircularTrimOfAnIntactSolid(
+        bool cylindrical, bool ring, bool clipped, bool visible)
     {
         var arc = new Arc
         {
@@ -5821,8 +5853,13 @@ public class ElevationPrinterTests
         };
         var face = new BrFace
         {
-            Marker = 1, SurfaceKind = SurfaceKind.Revolved,
-            Revolved = new RevolvedSurface { Origin = [0, 2, 2], Axis = [0, 1, 0],
+            Marker = 1, SurfaceKind = cylindrical ? SurfaceKind.Cylinder : SurfaceKind.Revolved,
+            Cylinder = cylindrical ? new CylinderSurface
+            {
+                Radius = 1, Origin = [0, 2, 2], Axis = [0, 1, 0], Ref = [1, 0, 0],
+                UScale = 1, AngleLo = 0, AngleHi = Math.PI, HeightLo = 0, HeightHi = 1,
+            } : null,
+            Revolved = cylindrical ? null : new RevolvedSurface { Origin = [0, 2, 2], Axis = [0, 1, 0],
                 V0 = 0, U0 = 0, GeEnvelope = [0, 1, 0, Math.PI] },
             Loops = [new Loop { Coedges = [coedge] }],
         };
