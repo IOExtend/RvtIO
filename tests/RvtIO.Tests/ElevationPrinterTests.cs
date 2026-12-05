@@ -20,10 +20,17 @@ public class ElevationPrinterTests
     [InlineData(1, 3, false)]
     public void TangentCylinderBlends_RequireTwoTangentPlanesOnSharedEdges(double height, int edge, bool expected)
     {
-        static Loop Boundary(int marker) => new() { Coedges = [new MeshCoedge { EdgeMarker = marker }] };
+        static Loop Boundary(int marker, double y, double z) => new()
+        {
+            Coedges = [new MeshCoedge
+            {
+                EdgeMarker = marker, Start = [0, y, z], End = [1, y, z],
+                Curve = new MeshCurve { Kind = CurveKind.Line, Lo = 0, Hi = 1 },
+            }],
+        };
         var fillet = new BrFace
         {
-            Marker = 10, SurfaceKind = SurfaceKind.Cylinder, Loops = [Boundary(1), Boundary(2)],
+            Marker = 10, SurfaceKind = SurfaceKind.Cylinder, Loops = [Boundary(1, 1, 0), Boundary(2, 0, 1)],
             Cylinder = new CylinderSurface
             {
                 Radius = 1, Origin = [0, 0, 0], Axis = [1, 0, 0], Ref = [0, 1, 0],
@@ -32,16 +39,38 @@ public class ElevationPrinterTests
         };
         var side = new BrFace
         {
-            Marker = 11, SurfaceKind = SurfaceKind.Plane, Loops = [Boundary(1)],
+            Marker = 11, SurfaceKind = SurfaceKind.Plane, Loops = [Boundary(1, 1, 0)],
             Plane = new PlaneSurface { Origin = [0, 1, 0], U = [1, 0, 0], V = [0, 0, 1] },
         };
         var top = new BrFace
         {
-            Marker = 12, SurfaceKind = SurfaceKind.Plane, Loops = [Boundary(edge)],
+            Marker = 12, SurfaceKind = SurfaceKind.Plane, Loops = [Boundary(edge, 0, height)],
             Plane = new PlaneSurface { Origin = [0, 0, height], U = [1, 0, 0], V = [0, 1, 0] },
         };
 
-        Assert.Equal(expected, ElevationPrinter.HasTangentCylinderBlends([fillet, side, top]));
+        var seams = ElevationPrinter.FurnitureFilletSeams([fillet, side, top],
+            [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 0]);
+
+        Assert.Equal(expected, seams != null);
+        if (seams != null)
+        {
+            var (start, end) = Assert.Single(seams[11]);
+            Assert.Equal(10 * FeetToMillimetres, start.X, 6);
+            Assert.Equal(11 * FeetToMillimetres, end.X, 6);
+            Assert.Equal(FeetToMillimetres, start.Y, 6);
+            Assert.Single(seams[12]);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 2, 7, true)]
+    [InlineData(0, 7, 2, true)]
+    [InlineData(0.02, 2, 7, false)]
+    [InlineData(0, -1, 7, false)]
+    public void FurnitureFilletSeam_MatchesSubdivisionsAtTheSameDepth(double depth, double from, double to, bool expected)
+    {
+        Assert.Equal(expected, ElevationPrinter.IsOnFurnitureFilletSeam(
+            new(from, depth, 0), new(to, depth, 0), new(0, 0, 0), new(10, 0, 0)));
     }
 
     private static void Add(Element element, BuiltInParameter id, StorageType storage, object value) =>

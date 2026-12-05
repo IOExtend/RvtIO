@@ -98,38 +98,73 @@ public static partial class ElevationPrinter
              (long)Math.Round(point[2] * FeetToMillimetres * 100));
     }
 
-    internal static bool HasTangentCylinderBlends(IReadOnlyList<BrFace> faces)
+    internal static Dictionary<uint, List<(Pt3 Start, Pt3 End)>>? FurnitureFilletSeams(
+        IReadOnlyList<BrFace> faces, double[]? placement)
     {
         const double tolerance = 1e-8;
         var cylinders = faces.Where(face => face.Cylinder != null).ToArray();
-        if (cylinders.Length == 0) return false;
+        if (cylinders.Length == 0) return null;
         var planes = faces.Where(face => face.Plane != null).ToArray();
+        var seams = new Dictionary<uint, List<(Pt3 Start, Pt3 End)>>();
         foreach (var face in cylinders)
         {
             var cylinder = face.Cylinder!;
             if (cylinder is not { Radius: > 0 and < double.PositiveInfinity, ConeHalfAngle: 0,
-                Origin.Length: 3, Axis.Length: 3 }) return false;
+                Origin.Length: 3, Axis.Length: 3 }) return null;
             var markers = face.Loops.SelectMany(loop => loop.Coedges).Select(edge => edge.EdgeMarker)
                 .Where(marker => marker >= 0).ToHashSet();
             var axis = Pt3.From(cylinder.Axis);
             var centre = Pt3.From(cylinder.Origin);
-            if (!axis.IsFinite || axis.Norm <= tolerance || !centre.IsFinite) return false;
+            if (!axis.IsFinite || axis.Norm <= tolerance || !centre.IsFinite) return null;
             var normals = new List<Pt3>();
             foreach (var neighbor in planes.Where(plane => plane.Loops.Any(loop => loop.Coedges.Any(edge => markers.Contains(edge.EdgeMarker)))))
             {
-                if (neighbor.Plane is not { U.Length: 3, V.Length: 3, Origin.Length: 3 } plane) return false;
+                if (neighbor.Plane is not { U.Length: 3, V.Length: 3, Origin.Length: 3 } plane) return null;
                 var normal = Pt3.Cross(Pt3.From(plane.U), Pt3.From(plane.V));
-                if (!normal.IsFinite || normal.Norm <= tolerance) return false;
+                if (!normal.IsFinite || normal.Norm <= tolerance) return null;
                 normal /= normal.Norm;
                 double distance = Math.Abs(normal.Dot(centre - Pt3.From(plane.Origin)));
                 if (!(Math.Abs(normal.Dot(axis)) <= tolerance * axis.Norm
-                    && Math.Abs(distance - cylinder.Radius) <= tolerance)) return false;
+                    && Math.Abs(distance - cylinder.Radius) <= tolerance)) return null;
                 normals.Add(normal);
+                foreach (var edge in neighbor.Loops.SelectMany(loop => loop.Coedges))
+                {
+                    if (!markers.Contains(edge.EdgeMarker) || edge.Curve?.Kind != CurveKind.Line
+                        || edge.Start is not { Length: 3 } start || edge.End is not { Length: 3 } end) continue;
+                    var a = Place(start);
+                    var b = Place(end);
+                    if (!a.IsFinite || !b.IsFinite || (b - a).Norm <= tolerance) continue;
+                    uint marker = (uint)neighbor.Marker;
+                    if (!seams.TryGetValue(marker, out var segments)) seams.Add(marker, segments = []);
+                    segments.Add((a, b));
+                }
             }
             if (normals.Count < 2 || !normals.Skip(1).Any(normal => Pt3.Cross(normals[0], normal).Norm > tolerance))
-                return false;
+                return null;
         }
-        return true;
+        return seams;
+
+        Pt3 Place(double[] point) => Pt3.From(placement is { Length: 12 }
+            ? ElementBuilder.TransformGeometryPoint(point, placement) : point) * FeetToMillimetres;
+    }
+
+    internal static bool IsOnFurnitureFilletSeam(Pt3 from, Pt3 to, Pt3 start, Pt3 end)
+    {
+        // Match subdivisions of the same placed coedge without confusing a projected overlap at another depth.
+        const double tolerance = 0.01;
+        var direction = end - start;
+        double length = direction.Norm;
+        if (!(length > tolerance)) return false;
+        direction /= length;
+        return Contains(from) && Contains(to);
+
+        bool Contains(Pt3 point)
+        {
+            var offset = point - start;
+            double along = offset.Dot(direction);
+            return along >= -tolerance && along <= length + tolerance
+                && (offset - along * direction).Norm <= tolerance;
+        }
     }
 
     private static List<CollectedEdge>? ProjectSectionMeshSilhouette(GeometryData geometry,

@@ -1088,10 +1088,11 @@ public static partial class ElevationPrinter
                     PlacedSymbolBox: false, PlacedSymbolClipped: false, MeshNodes.Count: > 0 }
                 && geometry.BrepSolids.All(solid => solid.IsClosed)
                 && geometry.MeshNodes.Any(node => !node.Ghost && node.Faces.Any(f => f.SurfaceKind == Geometry.Meshing.SurfaceKind.Ruled));
-            bool furnitureFillets = overviewFurnitureMesh && meshCovers != null && PlacedSiteElement(element)
+            var filletSeams = overviewFurnitureMesh && meshCovers != null && PlacedSiteElement(element)
                 && geometry is { BrepSolids.Count: 1, MeshNodes: [{ Ghost: false } furnitureNode] }
-                && HasTangentCylinderBlends(furnitureNode.Faces)
-                && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories));
+                && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories))
+                ? FurnitureFilletSeams(furnitureNode.Faces, furnitureNode.Placement) : null;
+            bool furnitureFillets = filletSeams != null;
             var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurniture
                 || overviewFurnitureMesh
                 || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
@@ -1524,6 +1525,10 @@ public static partial class ElevationPrinter
                     if (corners.Count < 3) continue;
                 }
                 bool[]? incomingEdges = cylinderFacetEdges?.GetValueOrDefault(face);
+                if (furnitureFillets && face.PlaneSurface && filletSeams!.TryGetValue(face.MeshMarker, out var seams))
+                    incomingEdges = corners.Select((corner, i) => !seams.Any(seam => IsOnFurnitureFilletSeam(
+                        Pt3.From(corners[(i + corners.Count - 1) % corners.Count]), Pt3.From(corner),
+                        seam.Start, seam.End))).ToArray();
                 double? openFarCut = null;
                 if (farClipDepth is double faceBound && corners.Any(corner => Project(corner, D, 1) > faceBound))
                 {
