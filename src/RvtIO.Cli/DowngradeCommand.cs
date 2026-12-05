@@ -69,8 +69,9 @@ internal static class DowngradeCommand
         if (PathProblem(source, profile, reportPath, outputPath) is { } problem) return Usage(error, problem + " Nothing was read or written.");
 
         string sourceName = Path.GetFileName(source), profileName = Path.GetFileName(profile);
+        using var chainBuffer = new MemoryStream();
         DowngradePlanner.Result result;
-        try { result = DowngradePlanner.Plan(source, profile, rule); }
+        try { result = DowngradePlanner.Plan(source, profile, rule, chainBuffer: chainBuffer); }
         catch (RvtInputException exception)
         {
             return End(error, reportPath, RvtExitCodes.InputError, exception.Kind, exception.Message, sourceName, profileName, rule);
@@ -111,7 +112,7 @@ internal static class DowngradeCommand
                         if (WriteReport(error, reportPath, WriteReportBody(result, sourceName, profileName, prepared),
                                 RvtExitCodes.Success) != RvtExitCodes.Success)
                             throw new ReportWriteFailedException();
-                    });
+                    }, chainBuffer: chainBuffer);
                 if (written.RestoredAnalyticalMembers is { } restored)
                     output.WriteLine($"Restored analytical members: {restored.Count.ToString(inv)}. Panels: {(written.RestoredAnalyticalPanels?.Count ?? 0).ToString(inv)}. Point supports: {(written.RestoredPointSupports?.Count ?? 0).ToString(inv)}. Line supports: {(written.RestoredLineSupports?.Count ?? 0).ToString(inv)}.");
                 if (written.RestoredAnalyticalOpenings is { Count: > 0 } openings)

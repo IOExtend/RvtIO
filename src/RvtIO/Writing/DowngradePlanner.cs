@@ -151,7 +151,8 @@ internal static class DowngradePlanner
     /// <summary>Reads the source file and the profile file and plans the edit. Nothing is written.</summary>
     /// <exception cref="RvtInputException">A file is missing, not a compound file, cut or damaged, or its Formats/Latest cannot be read.</exception>
     /// <exception cref="DowngradeRefusedException">The releases are out of scope or the class tables cannot be planned.</exception>
-    internal static Result Plan(string sourcePath, string profilePath, GuidRule rule, bool countElements = true)
+    internal static Result Plan(string sourcePath, string profilePath, GuidRule rule, bool countElements = true,
+        MemoryStream? chainBuffer = null)
     {
         RvtContainerCheck.Verify(sourcePath);
         RvtContainerCheck.Verify(profilePath);
@@ -178,7 +179,7 @@ internal static class DowngradePlanner
         int? omittedContextualMembers = null;
         if (countElements)
         {
-            var counts = ElementCensus.CountByClass(sourceRoot, sourceSchema, out countFailure);
+            var counts = ElementCensus.CountByClass(sourceRoot, sourceSchema, out countFailure, chainBuffer);
             if (counts is not null)
             {
                 plan = Compute(sourceSchema, profileSchema, rule, counts);

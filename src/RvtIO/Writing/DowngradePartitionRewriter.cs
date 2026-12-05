@@ -32,7 +32,7 @@ internal static class DowngradePartitionRewriter
         IReadOnlySet<ulong> knownDropped,
         IReadOnlyDictionary<int, uint> keptCounts,
         Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
-        ProjectEdits? projectEdits = null)
+        ProjectEdits? projectEdits, bool releaseSourceBuffer)
     {
         if (sourceWidth is not (4 or 8) || targetWidth is not (4 or 8))
             throw new ArgumentOutOfRangeException(nameof(targetWidth), "Element identifier byte width must be 4 or 8.");
@@ -75,6 +75,7 @@ internal static class DowngradePartitionRewriter
             });
         if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, _ => { }, out var sourceFailure, out _, blocks, chainBuffer))
             throw new InvalidDataException($"Partition stream framing is invalid: {sourceFailure}.");
+        if (releaseSourceBuffer) chainBuffer.Capacity = 0;
 
         WriteHeader("", uint.MaxValue);
         if (projectEdits is not null && (addedChannels.Count != 3 || replacedRecords.Count != projectEdits.Replacements.Count))
@@ -116,15 +117,13 @@ internal static class DowngradePartitionRewriter
         }
     }
 
-    /// <summary>The owners a stored stream holds and the ones a rewrite would leave out.</summary>
-    internal sealed record PartitionState(HashSet<ulong> Owners, HashSet<ulong> Dropped);
-
-    internal static PartitionState Inspect(
+    /// <summary>Finds additional owners whose records a rewrite would leave out.</summary>
+    internal static HashSet<ulong> Inspect(
         Stream stored, PartitionFraming.Tags tags, int width, R22Transcoder transcoder, MemoryStream chainBuffer,
-        IReadOnlySet<ulong>? knownDropped = null, Dictionary<int, uint>? keptCounts = null)
+        IReadOnlySet<ulong>? knownDropped = null, Dictionary<int, uint>? keptCounts = null,
+        Action<PartitionFraming.Record>? observe = null)
     {
         ulong terminator = width == 8 ? ulong.MaxValue : uint.MaxValue;
-        var owners = new HashSet<ulong>();
         var dropped = new HashSet<ulong>();
         var blockDropped = new HashSet<ulong>();
         var kept = new HashSet<ulong>();
@@ -139,11 +138,11 @@ internal static class DowngradePartitionRewriter
                 blockDropped.Clear();
                 kept.Clear();
             }
-            if (record.Owner == terminator) return;
-            owners.Add(record.Owner);
+            if (record.Owner == terminator || knownDropped?.Contains(record.Owner) == true) return;
+            observe?.Invoke(record);
             if (record.Channel == 101)
             {
-                if (countKept && !knownDropped!.Contains(record.Owner)) kept.Add(record.Owner);
+                if (countKept) kept.Add(record.Owner);
                 return;
             }
             if (record.Body.Length < 2 || blockDropped.Contains(record.Owner)) return;
@@ -163,7 +162,7 @@ internal static class DowngradePartitionRewriter
         }, out var failure, out _, chainBuffer: chainBuffer))
             throw new InvalidDataException($"Partition stream framing is invalid: {failure}.");
         if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
-        return new PartitionState(owners, dropped);
+        return dropped;
     }
 
     private sealed record ChainSpan(int Channel, uint UpperFlags, uint Opaque, ReadOnlyMemory<byte> Inflated);

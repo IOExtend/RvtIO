@@ -600,6 +600,33 @@ public sealed class DowngradeWriterTests : IDisposable
     }
 
     [Fact]
+    public void Write_ReportsOmittedOwnersByTheirLastNumberedProjectRecord()
+    {
+        string source = Synthetic(2026, "omissions-source.rvt");
+        string profile = Synthetic(2025, "omissions-profile.rvt");
+        using (var root = RootStorage.Open(source, FileMode.Open))
+        {
+            var schema = TfSchemaReader.Read(root)!;
+            var tags = PartitionFraming.TagsOf(new FormatsSchema(schema))!.Value;
+            ushort item = (ushort)schema.Classes.Single(c => c.Name == "SyntheticItem").Id;
+            var parts = root.OpenStorage("Partitions");
+            var lastProject = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, [(202UL, item, new byte[4])]);
+            var family = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: true, [(202UL, 65002, new byte[4])]);
+            using (var tenth = parts.CreateStream("10"))
+                tenth.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, lastProject, family));
+            var earlier = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, [(202UL, 65001, new byte[4])]);
+            using var second = parts.CreateStream("2");
+            second.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, earlier));
+        }
+
+        var plan = DowngradePlanner.Plan(source, profile, GuidRule.Exact, countElements: false);
+        var result = DowngradeWriter.Write(source, profile, P("omissions-output.rvt"), plan, allowLoss: true);
+
+        Assert.Equal([202UL], result.OmittedRecordOwners);
+        Assert.Equal(new KeyValuePair<string, int>("SyntheticItem", 1), Assert.Single(result.OmittedProjectElements!));
+    }
+
+    [Fact]
     public void Write_DowngradedFile_StillOpens_InRvtIO()
     {
         string source = Synthetic(2026, "openable2026.rvt");
