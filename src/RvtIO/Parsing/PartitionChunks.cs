@@ -82,6 +82,17 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
             }
         }
 
+        internal Chunk Extend(Chunk chunk, ReadOnlySpan<byte> suffix, int reservedLength)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(suffix.Length, reservedLength - chunk.Length);
+            lock (stream)
+            {
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(chunk.Offset, end - reservedLength);
+                WriteAt(checked(chunk.Offset + chunk.Length), suffix);
+                return new Chunk(chunk.Length + suffix.Length, null, chunk.Offset);
+            }
+        }
+
         private void WriteAt(long offset, ReadOnlySpan<byte> data)
         {
             try

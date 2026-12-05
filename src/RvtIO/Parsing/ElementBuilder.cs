@@ -1859,10 +1859,11 @@ internal static partial class ElementBuilder
     /// "Design Option" (DESIGN_OPTION_PARAM, string) is "Main Model" for an element outside any
     /// design option (DESIGN_OPTION_ID -1, or -4 on Material elements).
     /// </summary>
-    private static void ApplyDerivedDesignOptionName(RevitFileInfo info, Action<Element>? archiveParameters)
+    internal static void ApplyDerivedDesignOptionName(RevitFileInfo info, Action<Element>? archiveParameters)
     {
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
+            if (e.TryApplyArchivedMainModelDesignOptionName()) continue;
             Parameter? option = null;
             bool hasName = false;
             foreach (var parameter in e.ReadParameters)
@@ -1875,9 +1876,12 @@ internal static partial class ElementBuilder
                 if (parameter.Id == -1013201) option ??= parameter;
             }
             if (!hasName && option?.Value is int id && id is -1 or -4)
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1013200, "DESIGN_OPTION_PARAM", StorageType.String, "Main Model"));
+                e.Parameters.Add(MainModelDesignOptionName());
         }
     }
+
+    internal static Parameter MainModelDesignOptionName() =>
+        BipHelpers.MakeBipParam(-1013200, "DESIGN_OPTION_PARAM", StorageType.String, "Main Model");
 
     /// <summary>
     /// Storage type of a file-defined parameter from its data spec (None when the file has no

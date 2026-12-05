@@ -15,6 +15,25 @@ public sealed class FacetedPlansCollection;
 [Collection("FacetedPlans")]
 public class FacetedPlanTests
 {
+    [Fact]
+    public void CollapseChecksConsecutiveEdgesFromAnAnchorEvenWhenItRepeats()
+    {
+        double[] anchor = [0, 0, 0], x = [1, 0, 0], y = [0, 1, 0];
+        Assert.True(FacetedShell.FaceCollapsesAtIfcPrecision([anchor, x, x, anchor, y]));
+        Assert.False(FacetedShell.FaceCollapsesAtIfcPrecision([anchor, x, y, anchor]));
+    }
+
+    [Fact]
+    public void CollapseHandlesWideLatticeSpansAndValidatesTheWholeRing()
+    {
+        double[] first = [-2e14, -2e14, 0], far = [2e14, 2e14, 0], middle = [0, 0, 0];
+        Assert.True(FacetedShell.FaceCollapsesAtIfcPrecision([first, far, middle]));
+        Assert.False(FacetedShell.FaceCollapsesAtIfcPrecision([first, far, [1, 0, 0]]));
+        Assert.False(FacetedShell.FaceCollapsesAtIfcPrecision([first, far, middle, [double.NaN, 0, 0]]));
+        Assert.Throws<OverflowException>(() =>
+            FacetedShell.FaceCollapsesAtIfcPrecision([first, far, [1, 0, 0], [double.MaxValue, 0, 0]]));
+    }
+
     [Theory]
     [InlineData(6L, -10L, 15L, 0)]
     [InlineData(6L, -10L, 14L, 1)]

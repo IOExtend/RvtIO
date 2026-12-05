@@ -28,6 +28,27 @@ public class GeometryReplayArchiveTests
     }
 
     [Fact]
+    public void ArchiveWritesTheSameRecordAsTheWireWriterAfterAnOversizeRecord()
+    {
+        using var scratch = new MemoryStream();
+        using var wireBytes = new MemoryStream();
+        using var writer = new BinaryWriter(wireBytes);
+        var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch));
+        double[] shared = [-0.0, 1, 2];
+        var face = new GRepFace { Vertices = [shared, [3, 4, 5], shared] };
+        var source = new GRepData { BoundingBox = shared, Faces = [face, face] };
+        Assert.Null(archive.TryWrite(new GRepData { BoundingBox = new double[530_000] }));
+
+        Assert.True(new BrowserGRepWire(writer: writer).TryWrite(source));
+        var record = Assert.IsType<GeometryReplayArchive.Record>(archive.TryWrite(source));
+
+        Assert.Equal(wireBytes.ToArray(), scratch.ToArray());
+        var restored = archive.Read(record);
+        Assert.Same(restored.Faces[0], restored.Faces[1]);
+        Assert.Same(restored.BoundingBox, restored.Faces[0].Vertices![0]);
+    }
+
+    [Fact]
     public void LocalArchiveRetainsRevolvedEvaluatorsInWireOrder()
     {
         using var scratch = new MemoryStream();

@@ -136,13 +136,13 @@ internal sealed partial class BrowserGRepWire
             Writer.Write(0);
             return false;
         }
-        if (_written.TryGetValue(value, out int existing))
+        ref int id = ref CollectionsMarshal.GetValueRefOrAddDefault(_written, value, out bool known);
+        if (known)
         {
-            Writer.Write(-existing);
+            Writer.Write(-id);
             return false;
         }
-        int id = _written.Count + 1;
-        _written.Add(value, id);
+        id = _written.Count;
         Writer.Write(id);
         return true;
     }
@@ -266,7 +266,18 @@ internal sealed partial class BrowserGRepWire
         if (!BeginReference(values)) return;
         Writer.Write(values is T[]);
         Writer.Write(values!.Count);
-        foreach (var item in values) write(item);
+        if (values is List<T> list)
+        {
+            foreach (var item in CollectionsMarshal.AsSpan(list)) write(item);
+        }
+        else if (values is T[] array)
+        {
+            foreach (var item in array) write(item);
+        }
+        else
+        {
+            foreach (var item in values) write(item);
+        }
     }
 
     private IReadOnlyList<T>? ReadList<T>(Func<T> read)

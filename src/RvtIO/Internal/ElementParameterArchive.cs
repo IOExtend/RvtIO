@@ -76,7 +76,6 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             return null;
 
         var writer = outputWriter ??= new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
-        Span<byte> guidBytes = stackalloc byte[16];
         var zeroReferences = Parameter.ZeroReferenceKinds.None;
         int firstPhase = -1;
         Element.ArchivedPhaseParameter createdPhase = new(-1, null), demolishedPhase = new(-1, null);
@@ -91,6 +90,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         bool validWallBase = false;
         bool hasScheduleLevel = false, hasScheduleLevelSource = false, seenTypeParameter = false;
         bool seenSymbolParameter = false;
+        bool seenDesignOption = false, hasDesignOptionName = false, isMainModel = false;
         int? firstBuiltInTypeParameterValue = null;
         int? productPhase = null, exportToIfc = null, exportTypeToIfc = null;
         bool seenExportToIfc = false, seenExportTypeToIfc = false;
@@ -142,6 +142,13 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     seenSymbolParameter = true;
                     if (parameter.Value is int and <= 0) localRules |= Element.LocalParameterRules.UnresolvedSymbolId;
                     break;
+                case BuiltInParameter.DESIGN_OPTION_ID when !seenDesignOption:
+                    seenDesignOption = true;
+                    isMainModel = parameter.Value is -1 or -4;
+                    break;
+                case BuiltInParameter.DESIGN_OPTION_PARAM:
+                    hasDesignOptionName = true;
+                    break;
                 case BuiltInParameter.GENERIC_HEIGHT: height = GetDimensionValue(parameter); break;
                 case BuiltInParameter.CURTAIN_WALL_PANELS_HEIGHT: panelHeight = GetDimensionValue(parameter); break;
                 case BuiltInParameter.GENERIC_WIDTH: width = GetDimensionValue(parameter); break;
@@ -160,32 +167,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             hasFreeHost |= parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM;
             needsFinalization |= parameter.StorageType == StorageType.Double || parameter.HasResolvedZeroElementId
                 || (parameter.StorageType == StorageType.ElementId && parameter.Value is 0);
-            writer.Write(parameter.Id);
-            writer.Write7BitEncodedInt((int)parameter.StorageType);
-            ParameterFlags flags = 0;
-            if (parameter.IsReadOnly) flags |= ParameterFlags.ReadOnly;
-            if (parameter.IsApproximate) flags |= ParameterFlags.Approximate;
-            if (parameter.HasNoRevitValue) flags |= ParameterFlags.Missing;
-            if (parameter.HasResolvedZeroElementId) flags |= ParameterFlags.ResolvedZero;
-            if (parameter.FromNativeFields) flags |= ParameterFlags.Native;
-            if (parameter.HasSupplementalMetadata) flags |= ParameterFlags.Metadata;
-            writer.Write((byte)flags);
-            WriteValue(writer, parameter.Value);
-            WriteDefinition(writer, parameter.DefinitionFields);
-            if (!parameter.HasSupplementalMetadata) continue;
-            writer.Write(parameter.Guid.HasValue);
-            if (parameter.Guid is Guid guid)
-            {
-                guid.TryWriteBytes(guidBytes);
-                writer.Write(guidBytes);
-            }
-            WriteText(writer, parameter.ForgeId);
-            WriteText(writer, parameter.SpecType);
-            WriteText(writer, parameter.UnitSymbol);
-            writer.Write(parameter.ConversionFactor.HasValue);
-            if (parameter.ConversionFactor is double factor) writer.Write(factor);
-            writer.Write(parameter.NativeElementId.HasValue);
-            if (parameter.NativeElementId is long id) writer.Write(id);
+            WriteParameter(writer, parameter);
         }
         var encoded = output.GetBuffer().AsSpan(0, checked((int)output.Length));
         var archived = previous is ParameterList prior && ReferenceEquals(prior.Owner, this)
@@ -197,10 +179,47 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             localRules |= Element.LocalParameterRules.PanelDimensions;
         archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, workset,
             quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
-            new(productPhase, exportToIfc, exportTypeToIfc));
+            new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName);
+        ClearOutput();
+        return archived;
+    }
+
+    private void ClearOutput()
+    {
         output.SetLength(0);
         if (output.Capacity > 128 * 1024) output.Capacity = 64 * 1024;
-        return archived;
+    }
+
+    private void WriteParameter(BinaryWriter writer, Parameter parameter)
+    {
+        writer.Write(parameter.Id);
+        writer.Write7BitEncodedInt((int)parameter.StorageType);
+        bool hasMetadata = parameter.HasSupplementalMetadata;
+        ParameterFlags flags = 0;
+        if (parameter.IsReadOnly) flags |= ParameterFlags.ReadOnly;
+        if (parameter.IsApproximate) flags |= ParameterFlags.Approximate;
+        if (parameter.HasNoRevitValue) flags |= ParameterFlags.Missing;
+        if (parameter.HasResolvedZeroElementId) flags |= ParameterFlags.ResolvedZero;
+        if (parameter.FromNativeFields) flags |= ParameterFlags.Native;
+        if (hasMetadata) flags |= ParameterFlags.Metadata;
+        writer.Write((byte)flags);
+        WriteValue(writer, parameter.Value);
+        WriteDefinition(writer, parameter.DefinitionFields);
+        if (!hasMetadata) return;
+        writer.Write(parameter.Guid.HasValue);
+        if (parameter.Guid is Guid guid)
+        {
+            Span<byte> guidBytes = stackalloc byte[16];
+            guid.TryWriteBytes(guidBytes);
+            writer.Write(guidBytes);
+        }
+        WriteText(writer, parameter.ForgeId);
+        WriteText(writer, parameter.SpecType);
+        WriteText(writer, parameter.UnitSymbol);
+        writer.Write(parameter.ConversionFactor.HasValue);
+        if (parameter.ConversionFactor is double factor) writer.Write(factor);
+        writer.Write(parameter.NativeElementId.HasValue);
+        if (parameter.NativeElementId is long id) writer.Write(id);
     }
 
     private static DimensionValue GetDimensionValue(Parameter parameter) =>
@@ -305,6 +324,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     {
         private PartitionChunks.Chunk? block;
         private int capacity;
+        private bool needsMainModelName;
         internal ElementParameterArchive Owner => store;
         public int Count { get; private set; }
         public int FamilyTypeId { get; private set; }
@@ -324,29 +344,50 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, Count)).GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
+        public void ApplyMainModelDesignOptionName()
+        {
+            if (!needsMainModelName || block is not { } previous) return;
+            try
+            {
+                var writer = store.outputWriter ??= new BinaryWriter(store.output, Encoding.UTF8, leaveOpen: true);
+                store.WriteParameter(writer, ElementBuilder.MainModelDesignOptionName());
+                int suffixLength = (int)store.output.Length;
+                int length = checked(previous.Length + suffixLength);
+                if (length <= capacity)
+                {
+                    block = store.backing.Extend(previous, store.output.GetBuffer().AsSpan(0, suffixLength), capacity);
+                }
+                else
+                {
+                    // Leave the existing prefix encoded when the record needs a larger slot.
+                    store.output.SetLength(length);
+                    var combined = store.output.GetBuffer().AsSpan(0, length);
+                    combined[..suffixLength].CopyTo(combined[previous.Length..]);
+                    store.backing.Read(previous).CopyTo(combined);
+                    ReplaceBlock(combined);
+                }
+                // This fixed text field affects none of the archived reference and quantity summaries.
+                Count++;
+                needsMainModelName = false;
+            }
+            finally
+            {
+                store.ClearOutput();
+            }
+        }
+
         internal void Save(ReadOnlySpan<byte> data, List<Parameter> parameters, Parameter.ZeroReferenceKinds zeroReferences,
             int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase,
             Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
             Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
-            Element.ProductParameterValues productParameters)
+            Element.ProductParameterValues productParameters, bool needsMainModelName)
         {
-            if (block != null && data.Length <= capacity)
-            {
-                // An unchanged edit keeps its previous block and decoded cache entry.
-                if (Count == parameters.Count && data.Length == block.Length
-                    && data.SequenceEqual(store.backing.Read(block))) return;
-                block = store.backing.Overwrite(block.Offset, data, capacity);
-            }
-            else
-            {
-                // Grow geometrically so repeated edits keep one slot while they fit.
-                int nextCapacity = (int)Math.Min((uint)int.MaxValue, BitOperations.RoundUpToPowerOf2((uint)Math.Max(256, data.Length)));
-                var previous = block;
-                block = store.Allocate(data, nextCapacity);
-                if (previous != null) store.Release(previous.Offset, capacity);
-                capacity = nextCapacity;
-            }
+            // An unchanged edit keeps its previous block and decoded cache entry.
+            if (block != null && Count == parameters.Count && data.Length == block.Length
+                && data.SequenceEqual(store.backing.Read(block))) return;
+            ReplaceBlock(data);
             Count = parameters.Count;
+            this.needsMainModelName = needsMainModelName;
             FamilyTypeId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: false);
             FamilyAndTypeReferenceId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: true);
             FirstBuiltInTypeParameterValue = firstBuiltInTypeParameterValue;
@@ -360,6 +401,22 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             NeedsValueFinalization = needsFinalization;
             LocalRules = localRules;
             ProductParameters = productParameters;
+        }
+
+        private void ReplaceBlock(ReadOnlySpan<byte> data)
+        {
+            if (block != null && data.Length <= capacity)
+            {
+                block = store.backing.Overwrite(block.Offset, data, capacity);
+                return;
+            }
+
+            // Grow geometrically so repeated edits keep one slot while they fit.
+            int nextCapacity = (int)Math.Min((uint)int.MaxValue, BitOperations.RoundUpToPowerOf2((uint)Math.Max(256, data.Length)));
+            var previous = block;
+            block = store.Allocate(data, nextCapacity);
+            if (previous != null) store.Release(previous.Offset, capacity);
+            capacity = nextCapacity;
         }
     }
 

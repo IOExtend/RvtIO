@@ -27,36 +27,44 @@ internal static class FacetedShell
 
     internal static bool FaceCollapsesAtIfcPrecision(List<double[]>? source)
     {
-        if (source is not { Count: >= 3 }
-            || source.Any(point => point.Length < 3
-                || !double.IsFinite(point[0]) || !double.IsFinite(point[1])
-                || !double.IsFinite(point[2])))
-            return false;
-        var vertices = new List<(long X, long Y, long Z)>();
+        if (source is not { Count: >= 3 }) return false;
         foreach (var point in source)
-        {
-            var key = IfcPrecisionKeyFeet(point);
-            if (vertices.Count == 0 || vertices[^1] != key) vertices.Add(key);
-        }
-        if (vertices.Count > 1 && vertices[0] == vertices[^1]) vertices.RemoveAt(vertices.Count - 1);
-        if (vertices.Count < 3) return true;
-        var first = vertices[0];
-        for (int index = 1; index + 1 < vertices.Count; index++)
-        {
-            var second = vertices[index];
-            var third = vertices[index + 1];
-            var ux = (System.Numerics.BigInteger)second.X - first.X;
-            var uy = (System.Numerics.BigInteger)second.Y - first.Y;
-            var uz = (System.Numerics.BigInteger)second.Z - first.Z;
-            var vx = (System.Numerics.BigInteger)third.X - first.X;
-            var vy = (System.Numerics.BigInteger)third.Y - first.Y;
-            var vz = (System.Numerics.BigInteger)third.Z - first.Z;
-            if (!(uy * vz - uz * vy).IsZero
-                || !(uz * vx - ux * vz).IsZero
-                || !(ux * vy - uy * vx).IsZero)
+            if (point.Length < 3 || !double.IsFinite(point[0])
+                || !double.IsFinite(point[1]) || !double.IsFinite(point[2]))
                 return false;
+
+        var first = IfcPrecisionKeyFeet(source[0]);
+        var previous = first;
+        bool collapsed = true;
+        for (int index = 1; index < source.Count; index++)
+        {
+            var current = IfcPrecisionKeyFeet(source[index]);
+            if (collapsed && previous != first && current != first && current != previous)
+                collapsed = Collinear(first, previous, current);
+            previous = current;
         }
-        return true;
+        return collapsed;
+
+        static bool Collinear((long X, long Y, long Z) origin,
+            (long X, long Y, long Z) second, (long X, long Y, long Z) third)
+        {
+            var ux = (Int128)second.X - origin.X;
+            var uy = (Int128)second.Y - origin.Y;
+            var uz = (Int128)second.Z - origin.Z;
+            var vx = (Int128)third.X - origin.X;
+            var vy = (Int128)third.Y - origin.Y;
+            var vz = (Int128)third.Z - origin.Z;
+            if (FitsInt(ux) && FitsInt(uy) && FitsInt(uz)
+                && FitsInt(vx) && FitsInt(vy) && FitsInt(vz))
+                return (long)uy * (long)vz == (long)uz * (long)vy
+                    && (long)uz * (long)vx == (long)ux * (long)vz
+                    && (long)ux * (long)vy == (long)uy * (long)vx;
+            return (BigInteger)uy * (BigInteger)vz == (BigInteger)uz * (BigInteger)vy
+                && (BigInteger)uz * (BigInteger)vx == (BigInteger)ux * (BigInteger)vz
+                && (BigInteger)ux * (BigInteger)vy == (BigInteger)uy * (BigInteger)vx;
+        }
+
+        static bool FitsInt(Int128 value) => value >= int.MinValue && value <= int.MaxValue;
     }
 
     /// <summary>

@@ -1971,6 +1971,7 @@ namespace RvtIO.Model
             bool NeedsValueFinalization { get; }
             LocalParameterRules LocalRules { get; }
             ProductParameterValues ProductParameters { get; }
+            void ApplyMainModelDesignOptionName();
         }
 
         [Flags]
@@ -2044,6 +2045,13 @@ namespace RvtIO.Model
 
         internal Parameter.ZeroReferenceKinds? ArchivedZeroReferences =>
             _parameters == null && _storedParameters is IArchivedParameters archived ? archived.ZeroReferences : null;
+
+        internal bool TryApplyArchivedMainModelDesignOptionName()
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.ApplyMainModelDesignOptionName();
+            return true;
+        }
 
         internal void ArchiveParameters(Func<List<Parameter>, IReadOnlyList<Parameter>?, IReadOnlyList<Parameter>?> store)
         {

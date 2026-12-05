@@ -94,6 +94,34 @@ public class IfcExporterDecisionsCurrentTests
     }
 
     [Fact]
+    public void SharedFacesRespectDerivedFaceEquality()
+    {
+        var face = new EqualFace { GeometryNode = 1 };
+        var equalFace = new EqualFace { GeometryNode = 2 };
+        var geometry = new GeometryData
+        {
+            Faces = [face, equalFace],
+            BrepSolids =
+            [
+                new() { IsClosed = true, FaceIndices = [0] },
+                new() { IsClosed = true, FaceIndices = [0, 1] },
+            ],
+        };
+
+        var solids = IfcExporter.OthersCurrentSolids(geometry);
+
+        Assert.NotNull(solids);
+        Assert.Same(face, Assert.Single(solids[0].Faces));
+        Assert.Same(equalFace, Assert.Single(solids[1].Faces));
+    }
+
+    private sealed class EqualFace : GeoFace
+    {
+        public override bool Equals(object? obj) => obj is EqualFace;
+        public override int GetHashCode() => 0;
+    }
+
+    [Fact]
     public void FacesWithTheSameOutlineButDifferentOpenings_AreTwoFaces()
     {
         // The cap of a window frame and the cap of the glazing bar behind it are the same rectangle with different holes.

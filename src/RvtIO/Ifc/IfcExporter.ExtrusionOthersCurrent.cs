@@ -354,6 +354,7 @@ public partial class IfcExporter
         if (anyNode)
         {
             var members = new HashSet<GeoFace>?[solids.Count];
+            bool? usesReferenceEquality = null;
             foreach (var shell in shells.Where(shell => shell.IsClosed))
             {
                 int node = 0;
@@ -367,7 +368,13 @@ public partial class IfcExporter
                     if ((uint)index >= (uint)faces.Count) continue;
                     var face = faces[index];
                     if (face.GeometryNode < 0 || face.GeometryNode == node) continue;
-                    if ((members[nodeSlot] ??= solidFaces.ToHashSet()).Add(face))
+                    if (members[nodeSlot] is not { } seen)
+                    {
+                        usesReferenceEquality ??= faces.All(static f => f.GetType() == typeof(GeoFace));
+                        // The original faces all have this node, so only shared faces can repeat by identity.
+                        members[nodeSlot] = seen = usesReferenceEquality.Value ? [] : solidFaces.ToHashSet();
+                    }
+                    if (seen.Add(face))
                         solidFaces.Add(face);
                 }
             }

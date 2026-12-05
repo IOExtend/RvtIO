@@ -7,6 +7,66 @@ namespace RvtIO.Tests;
 
 public class ElementParameterArchiveTests
 {
+    [Theory]
+    [InlineData(-1, -4, false, true)]
+    [InlineData(-4, 3, false, true)]
+    [InlineData(3, -1, false, false)]
+    [InlineData(-1, -4, true, false)]
+    public void MainModelNameUsesFirstOptionAndKeepsTheArchivedParameterOrder(
+        int first, int second, bool hasName, bool addsName)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1013201, StorageType = StorageType.ElementId, Value = first },
+                new() { Id = -1013201, StorageType = StorageType.ElementId, Value = second },
+                new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 12 },
+            ],
+        };
+        if (hasName)
+            element.Parameters.Add(new() { Id = -1013200, StorageType = StorageType.String, Value = "Existing option" });
+        var info = new RevitFileInfo { Elements = [element] };
+        archive.Archive(element);
+        int before = scratch.Writes;
+
+        ElementBuilder.ApplyDerivedDesignOptionName(info, archive.Archive);
+        ElementBuilder.ApplyDerivedDesignOptionName(info, archive.Archive);
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(addsName ? 1 : 0, scratch.Writes - before);
+        Assert.True(element.TryGetArchivedPhases(out var phase, out _));
+        Assert.Equal(12, phase.ElementId);
+        Assert.Equal(new object?[] { first, second, 12 }
+                .Concat(hasName ? ["Existing option"] : addsName ? ["Main Model"] : []),
+            element.ReadParameters.Select(parameter => parameter.Value));
+    }
+
+    [Fact]
+    public void MainModelNamePreservesTheEncodedPrefixWhenTheSlotGrows()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters = Enumerable.Range(1, 20)
+                .Select(id => new Parameter { Id = id, StorageType = StorageType.Integer, Value = id })
+                .ToList(),
+        };
+        element.Parameters.Add(new() { Id = -1013201, StorageType = StorageType.ElementId, Value = -1 });
+        archive.Archive(element);
+        Assert.Equal(256, scratch.Length);
+
+        ElementBuilder.ApplyDerivedDesignOptionName(new RevitFileInfo { Elements = [element] }, archive.Archive);
+
+        Assert.True(scratch.Length > 256);
+        Assert.Equal(1, scratch.Reads);
+        Assert.Equal(Enumerable.Range(1, 20).Select(id => (object)id).Append(-1).Append("Main Model"),
+            element.ReadParameters.Select(parameter => parameter.Value));
+    }
+
     [Fact]
     public void NewSlotsWriteTheEncodedParametersAndZeroPaddingTogether()
     {

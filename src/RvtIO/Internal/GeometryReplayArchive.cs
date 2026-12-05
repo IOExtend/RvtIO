@@ -19,7 +19,7 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
         lock (buffer)
         {
             if (bytes == ArchiveLimit) return null;
-            buffer.SetLength(0);
+            buffer.Clear();
             buffer.Limit = (int)Math.Min(largeSourceRecords ? LargeRecordLimit : RecordLimit, ArchiveLimit - bytes);
             codec ??= new BrowserGRepWire(writer: new BinaryWriter(buffer));
             try
@@ -29,8 +29,7 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
                     unsupported++;
                     return null;
                 }
-                int length = checked((int)buffer.Length);
-                var record = Store(buffer.GetBuffer().AsSpan(0, length), profiles);
+                var record = Store(buffer.WrittenSpan, profiles);
                 if (allowDeferredRootQuantities && geometry.CoarseQuantityAvailability == null) deferredRoots++;
                 return record;
             }
@@ -82,27 +81,44 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
 
     private sealed class RecordLimitExceeded : Exception;
 
-    private sealed class ArchiveBuffer : MemoryStream
+    private sealed class ArchiveBuffer : Stream
     {
+        // Keeping a plain MemoryStream preserves its direct span write path.
+        private readonly MemoryStream output = new();
+
         internal int Limit { get; set; }
+        internal ReadOnlySpan<byte> WrittenSpan => output.GetBuffer().AsSpan(0, (int)output.Length);
+        internal void Clear() => output.SetLength(0);
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => output.Length;
+        public override long Position
+        {
+            get => output.Position;
+            set => throw new NotSupportedException();
+        }
 
         public override void Write(byte[] bytes, int offset, int count)
-        {
-            CheckLimit(count);
-            base.Write(bytes, offset, count);
-        }
+            => Write(bytes.AsSpan(offset, count));
 
         public override void Write(ReadOnlySpan<byte> bytes)
         {
             CheckLimit(bytes.Length);
-            base.Write(bytes);
+            output.Write(bytes);
         }
 
         public override void WriteByte(byte value)
         {
             CheckLimit(1);
-            base.WriteByte(value);
+            output.WriteByte(value);
         }
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
 
         private void CheckLimit(int count)
         {
