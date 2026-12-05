@@ -1130,8 +1130,11 @@ public partial class RvtFileReader
         var tableTiming = traceBuild && onElementBuilt != null ? new ElementBuilder.TableElementTiming() : null;
         long tableStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
         var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
-        BuildOrderedElements(tableEntries, rvtInfo.Elements,
-            (entry, parameterIds) => ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds, tableTiming), onElementBuilt);
+        BuildOrderedElements(tableEntries.Length, rvtInfo.Elements, (index, parameterIds) =>
+        {
+            var entry = tableEntries[index];
+            return ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds, tableTiming);
+        }, onElementBuilt);
         LogPhase("Elements built");
         long discoveredStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
         if (tableTiming is { Count: > 0 } timing)
@@ -1152,10 +1155,13 @@ public partial class RvtFileReader
                     ArchiveBuiltElements(built, ref archived);
                     ReportElementBuilt();
                 }
-                BuildOrderedElements(ids, built, (id, parameterIds) => state.ElemTable.TryGetValue(id, out uint row)
-                    ? ElementBuilder.CreateElemTableElement(id, row, state, parameterIds)
-                    : ElementBuilder.CreateDiscoveredElement(id, state, parameterIds),
-                    onElementBuilt is null ? null : DiscoveredElementBuilt);
+                BuildOrderedElements(ids.Count, built, (index, parameterIds) =>
+                {
+                    uint id = ids[index];
+                    return state.ElemTable.TryGetValue(id, out uint row)
+                        ? ElementBuilder.CreateElemTableElement(id, row, state, parameterIds)
+                        : ElementBuilder.CreateDiscoveredElement(id, state, parameterIds);
+                }, onElementBuilt is null ? null : DiscoveredElementBuilt);
                 return built;
             }, archivedParameterReferences);
             if (state.RecordsNotReferredTo is { } undecoded)
@@ -1166,8 +1172,8 @@ public partial class RvtFileReader
             progress?.Report(new("build-model", elementsBuilt, elementJobs));
         }
         else
-            BuildOrderedElements(extraRecordIds, rvtInfo.Elements,
-                (id, parameterIds) => ElementBuilder.CreateDiscoveredElement(id, state, parameterIds), onElementBuilt);
+            BuildOrderedElements(extraRecordIds.Count, rvtInfo.Elements,
+                (index, parameterIds) => ElementBuilder.CreateDiscoveredElement(extraRecordIds[index], state, parameterIds), onElementBuilt);
         LogPhase("Discovered elements built");
 
         long blockOnlyStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
@@ -1396,26 +1402,27 @@ public partial class RvtFileReader
         return (rvtInfo, state);
     }
 
-    private static void BuildOrderedElements<T>(IReadOnlyList<T> input, List<Element> output,
-        Func<T, HashSet<int>, Element> build, Action? onElementBuilt = null)
+    // Indexes keep the hot loop non-generic for browser AOT.
+    private static void BuildOrderedElements(int count, List<Element> output,
+        Func<int, HashSet<int>, Element> build, Action? onElementBuilt = null)
     {
-        if (input.Count == 0) return;
+        if (count == 0) return;
         if (onElementBuilt != null)
         {
             var parameterIds = new HashSet<int>();
-            foreach (var entry in input)
+            for (int index = 0; index < count; index++)
             {
-                output.Add(build(entry, parameterIds));
+                output.Add(build(index, parameterIds));
                 onElementBuilt();
             }
             return;
         }
-        var elements = new Element[input.Count];
-        Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, input.Count), range =>
+        var elements = new Element[count];
+        Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, count), range =>
         {
             var parameterIds = new HashSet<int>();
             for (int index = range.Item1; index < range.Item2; index++)
-                elements[index] = build(input[index], parameterIds);
+                elements[index] = build(index, parameterIds);
         });
         output.AddRange(elements);
     }
