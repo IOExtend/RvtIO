@@ -162,10 +162,9 @@ public static partial class ElevationPrinter
             const double featherRadius = 1800;
             const double backgroundCoverage = 0.17;
             const double gain = 158;
-            // The native 1:100 ground control loses about 35 gray levels at its median coverage.
-            // Restore the full measured response there while retaining the isolated panel tone at low coverage.
             const double referenceCoverage = 35 / gain;
             const double transitionGain = referenceCoverage / (referenceCoverage - backgroundCoverage);
+            const double gradedStartCoverage = 0.115;
             double x0 = Math.Max(crop.X0, plants.Values.SelectMany(r => r).Min(r => r.Min(p => p.X)));
             double y0 = Math.Max(crop.Y0, plants.Values.SelectMany(r => r).Min(r => r.Min(p => p.Y)));
             double x1 = Math.Min(crop.X1, plants.Values.SelectMany(r => r).Max(r => r.Max(p => p.X)));
@@ -209,6 +208,8 @@ public static partial class ElevationPrinter
                 .Select(j => (int)Math.Floor(Math.Sqrt(Math.Pow(radius / step, 2) - j * j))).ToArray();
             int diskArea = halfWidths.Sum(span => 2 * span + 1);
             var shade = new byte[width * height];
+            var gradedShade = new byte[shade.Length];
+            double peakCoverage = 0;
             for (int j = 0; j < height; j++)
             for (int i = 0; i < width; i++)
             {
@@ -221,8 +222,19 @@ public static partial class ElevationPrinter
                 }
                 double fraction = (double)covered / diskArea;
                 double exposed = Math.Max(0, fraction - backgroundCoverage);
-                shade[j * width + i] = (byte)Math.Round(gain * Math.Min(fraction, exposed * transitionGain));
+                int index = j * width + i;
+                shade[index] = (byte)Math.Round(gain * Math.Min(fraction, exposed * transitionGain));
+                double transition = Math.Clamp((fraction - gradedStartCoverage)
+                    / (referenceCoverage - gradedStartCoverage), 0, 1);
+                gradedShade[index] = Math.Max(shade[index], (byte)Math.Round(gain * referenceCoverage * transition * transition));
+                peakCoverage = Math.Max(peakCoverage, fraction);
             }
+            // Blend in the soft shoulder as terrain approaches the coverage of the measured ground control.
+            double gradedStrength = Math.Clamp((peakCoverage - backgroundCoverage)
+                / (referenceCoverage - backgroundCoverage), 0, 1);
+            if (gradedStrength > 0)
+                for (int i = 0; i < shade.Length; i++)
+                    shade[i] += (byte)Math.Round(gradedStrength * (gradedShade[i] - shade[i]));
 
             // Average the shade in a small window before clipping it to the visible panels.
             // Repeat the edge samples when the window reaches the sampling boundary.

@@ -8629,7 +8629,9 @@ public class ElevationPrinterTests
         double step = (patch.Y1 - patch.Y0) / image.Height;
         int penumbraRow = image.Height - 1 - (int)((11700 - patch.Y0) / step);
         int penumbra = penumbraRow * stride;
-        Assert.All(image.Rgb[penumbra..(penumbra + stride)], gray => Assert.InRange(gray, (byte)227, (byte)230));
+        Assert.All(image.Rgb[penumbra..(penumbra + stride)], gray => Assert.InRange(gray, (byte)224, (byte)229));
+        var sparseCrop = (-1000d, 12000d, 1000d, 18500d);
+        Assert.Null(ElevationPrinter.ScreenSpaceShadows.PlantTerrainTones(sparseCrop, [(terrain, null)], plants));
         Assert.Null(ElevationPrinter.ScreenSpaceShadows.PlantTerrainTones(crop, [(terrain, [opening])], plants));
     }
 

@@ -1130,9 +1130,10 @@ part of the circular screen-space sample around the panel. The filter uses the p
 including terrain outside the paper crop, and respects openings in the terrain. A local average softens
 the transition into terrain shade before the image is clipped to the depth-resolved panel fills.
 The original outlines remain vector strokes.
-The terrain correction reaches its full measured strength at the median coverage of the native
+The terrain correction reaches its measured strength at the median coverage of the native
 Longitudinal Section control, where visible terrain lowers the isolated foliage by about 35 gray levels.
-Sparse coverage retains the original panel tone.
+As the projected terrain approaches this coverage, the diffuse shadow extends gradually into the upper
+canopy. Sparse terrain retains the original panel tone.
 
 Native Revit 2022 exports of the architectural sample show that crossed RPC foliage also responds
 to projected scale and nearby geometry. At 1:100 the median tone of the isolated Longitudinal Section
