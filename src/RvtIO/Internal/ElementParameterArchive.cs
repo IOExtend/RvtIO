@@ -96,9 +96,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         int? productPhase = null, exportToIfc = null, exportTypeToIfc = null;
         bool seenExportToIfc = false, seenExportTypeToIfc = false;
         DimensionValue height = default, panelHeight = default, width = default, panelWidth = default;
+        var categoryFamily = new ElementBuilder.CategoryFamilyParameterState();
         for (int index = 0; index < parameters.Count; index++)
         {
             var parameter = parameters[index];
+            categoryFamily.Observe(parameter);
             zeroReferences |= parameter.ClassifyZeroReference();
             switch ((BuiltInParameter)parameter.Id)
             {
@@ -188,7 +190,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             localRules |= Element.LocalParameterRules.PanelDimensions;
         archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, workset,
             quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue, firstTypeVote,
-            new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName);
+            new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily);
         ClearOutput();
         return archived;
     }
@@ -334,6 +336,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         private PartitionChunks.Chunk? block;
         private int capacity;
         private bool needsMainModelName;
+        private ElementBuilder.CategoryFamilyParameterState categoryFamily;
         internal ElementParameterArchive Owner => store;
         public int Count { get; private set; }
         public int FamilyTypeId { get; private set; }
@@ -356,27 +359,14 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
         public void ApplyMainModelDesignOptionName()
         {
-            if (!needsMainModelName || block is not { } previous) return;
+            if (!needsMainModelName) return;
             try
             {
+                var parameter = ElementBuilder.MainModelDesignOptionName();
                 var writer = store.outputWriter ??= new BinaryWriter(store.output, Encoding.UTF8, leaveOpen: true);
-                store.WriteParameter(writer, ElementBuilder.MainModelDesignOptionName());
-                int suffixLength = (int)store.output.Length;
-                int length = checked(previous.Length + suffixLength);
-                if (length <= capacity)
-                {
-                    block = store.backing.Extend(previous, store.output.GetBuffer().AsSpan(0, suffixLength), capacity);
-                }
-                else
-                {
-                    // Leave the existing prefix encoded when the record needs a larger slot.
-                    store.output.SetLength(length);
-                    var combined = store.output.GetBuffer().AsSpan(0, length);
-                    combined[..suffixLength].CopyTo(combined[previous.Length..]);
-                    store.backing.Read(previous).CopyTo(combined);
-                    ReplaceBlock(combined);
-                }
-                // This fixed text field affects none of the archived reference and quantity summaries.
+                store.WriteParameter(writer, parameter);
+                AppendEncoded();
+                categoryFamily.Observe(parameter);
                 Count++;
                 needsMainModelName = false;
             }
@@ -386,11 +376,60 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             }
         }
 
+        public void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions)
+        {
+            categoryFamily.AddMissing(category, additions);
+            if (additions.Count == 0) return;
+
+            try
+            {
+                var writer = store.outputWriter ??= new BinaryWriter(store.output, Encoding.UTF8, leaveOpen: true);
+                foreach (var parameter in additions) store.WriteParameter(writer, parameter);
+                AppendEncoded();
+
+                // These defaults leave the other summaries alone. Only a new option ID
+                // and a new demolished phase affect values used by later archive passes.
+                foreach (var parameter in additions)
+                {
+                    if (parameter.Id == (int)BuiltInParameter.PHASE_DEMOLISHED)
+                        DemolishedPhase = ReadPhase(parameter, Count);
+                    if (parameter.Id == (int)BuiltInParameter.DESIGN_OPTION_ID)
+                        needsMainModelName = !categoryFamily.HasDesignOptionName;
+                    categoryFamily.Observe(parameter);
+                    Count++;
+                }
+            }
+            finally
+            {
+                store.ClearOutput();
+            }
+        }
+
+        private void AppendEncoded()
+        {
+            var previous = block!;
+            int suffixLength = checked((int)store.output.Length);
+            int length = checked(previous.Length + suffixLength);
+            if (length <= capacity)
+            {
+                block = store.backing.Extend(previous, store.output.GetBuffer().AsSpan(0, suffixLength), capacity);
+                return;
+            }
+
+            // A growing slot copies the original encoded prefix without decoding its parameters.
+            store.output.SetLength(length);
+            var combined = store.output.GetBuffer().AsSpan(0, length);
+            combined[..suffixLength].CopyTo(combined[previous.Length..]);
+            store.backing.Read(previous).CopyTo(combined);
+            ReplaceBlock(combined);
+        }
+
         internal void Save(ReadOnlySpan<byte> data, List<Parameter> parameters, Parameter.ZeroReferenceKinds zeroReferences,
             int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase,
             Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
             Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue, int firstTypeVote,
-            Element.ProductParameterValues productParameters, bool needsMainModelName)
+            Element.ProductParameterValues productParameters, bool needsMainModelName,
+            ElementBuilder.CategoryFamilyParameterState categoryFamily)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
             if (block != null && Count == parameters.Count && data.Length == block.Length
@@ -398,6 +437,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             ReplaceBlock(data);
             Count = parameters.Count;
             this.needsMainModelName = needsMainModelName;
+            this.categoryFamily = categoryFamily;
             FamilyTypeId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: false);
             FamilyAndTypeReferenceId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: true);
             FirstBuiltInTypeParameterValue = firstBuiltInTypeParameterValue;

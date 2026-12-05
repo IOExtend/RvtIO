@@ -1981,6 +1981,7 @@ namespace RvtIO.Model
             LocalParameterRules LocalRules { get; }
             ProductParameterValues ProductParameters { get; }
             void ApplyMainModelDesignOptionName();
+            void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
         }
 
         [Flags]
@@ -2073,6 +2074,13 @@ namespace RvtIO.Model
         {
             if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
             archived.ApplyMainModelDesignOptionName();
+            return true;
+        }
+
+        internal bool TryApplyArchivedCategoryAndFamilyDefaults(List<Parameter> additions)
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.ApplyCategoryAndFamilyDefaults(CategoryId, additions);
             return true;
         }
 

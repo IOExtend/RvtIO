@@ -100,6 +100,87 @@ public class ElementParameterArchiveTests
             element.ReadParameters.Select(parameter => parameter.Value));
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(-2000011, false)]
+    [InlineData(-2009645, true)]
+    [InlineData(-987654, true)]
+    public void CategoryAndFamilyDefaultsAppendWithoutReadingAndKeepTheSummaries(int? category, bool hasStoredDefaults)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var resident = MakeElement();
+        var stored = MakeElement();
+        var residentInfo = new RevitFileInfo { Elements = [resident] };
+        var storedInfo = new RevitFileInfo { Elements = [stored] };
+        archive.Archive(stored);
+        int writes = scratch.Writes;
+
+        ElementBuilder.AddCategoryAndFamilyParams(residentInfo, null);
+        ElementBuilder.AddCategoryAndFamilyParams(storedInfo, archive.Archive);
+        ElementBuilder.AddCategoryAndFamilyParams(storedInfo, archive.Archive);
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(1, scratch.Writes - writes);
+        Assert.True(stored.TryGetArchivedPhases(out var created, out var demolished));
+        Assert.Equal(19, created.ElementId);
+        Assert.Equal(hasStoredDefaults ? 33 : -1, demolished.ElementId);
+        Assert.Equal(2700, stored.FirstTypeVote);
+
+        ElementBuilder.ApplyDerivedDesignOptionName(residentInfo, null);
+        ElementBuilder.ApplyDerivedDesignOptionName(storedInfo, archive.Archive);
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(Snapshot(resident), Snapshot(stored));
+        Assert.Equal(2900, Assert.Single(stored.ReadParameters, parameter => parameter.Id == -1002051).Value);
+
+        Element MakeElement()
+        {
+            var element = new Element
+            {
+                CategoryId = category,
+                Parameters =
+                [
+                    new() { Id = -1002050, StorageType = StorageType.ElementId, Value = 2700 },
+                    new() { Id = -1002050, StorageType = StorageType.ElementId, Value = 2900 },
+                    new() { Id = -1002050, StorageType = StorageType.ElementId, Value = 1000 },
+                    new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 19 },
+                ],
+            };
+            if (hasStoredDefaults)
+            {
+                element.Parameters.Add(new() { Id = -1012101, StorageType = StorageType.ElementId, Value = 33 });
+                element.Parameters.Add(new() { Id = -1002108, StorageType = StorageType.ElementId, Value = 3100 });
+                element.Parameters.Add(new() { Id = -1013200, StorageType = StorageType.String, Value = "Authored name" });
+            }
+            return element;
+        }
+
+        static (int, object?, StorageType, bool, string?)[] Snapshot(Element element) =>
+            element.ReadParameters.Select(parameter =>
+                (parameter.Id, parameter.Value, parameter.StorageType, parameter.HasNoRevitValue, parameter.DefinitionName)).ToArray();
+    }
+
+    [Fact]
+    public void CategoryAndFamilyDefaultsPreserveTheOriginalRecordsWhenTheSlotGrows()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters = Enumerable.Range(1, 20)
+                .Select(id => new Parameter { Id = id, StorageType = StorageType.Integer, Value = id }).ToList(),
+        };
+        archive.Archive(element);
+        Assert.Equal(256, scratch.Length);
+
+        ElementBuilder.AddCategoryAndFamilyParams(new RevitFileInfo { Elements = [element] }, archive.Archive);
+
+        Assert.Equal(1, scratch.Reads);
+        Assert.True(scratch.Length > 256);
+        Assert.Equal(Enumerable.Range(1, 20).Concat([-1002108, -1001370, -1013201, -1012101, -1140362, -1140363]),
+            element.ReadParameters.Select(parameter => parameter.Id));
+    }
+
     [Fact]
     public void NewSlotsWriteTheEncodedParametersAndZeroPaddingTogether()
     {

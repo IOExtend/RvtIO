@@ -3013,59 +3013,75 @@ internal static partial class ElementBuilder
     /// NO category get ELEM_CATEGORY_PARAM(-1140362)/_MT(-1140363) = -1 - this is exactly what the
     /// Revit API returns for uncategorized (internal) elements.
     /// </summary>
-    private static void AddCategoryAndFamilyParams(RevitFileInfo info, Action<Element>? archiveParameters)
+    internal struct CategoryFamilyParameterState
     {
-        foreach (var e in info.Elements)
+        private bool hasCategory, hasCategoryMt, hasFamily, hasHost, hasOffset;
+        internal bool HasDesignOption { get; private set; }
+        internal bool HasDesignOptionName { get; private set; }
+        private bool hasDemolishedPhase;
+        private int typeValue;
+
+        internal void Observe(Parameter parameter)
         {
-            bool hasCat = false, hasCatMt = false, hasFam = false;
-            bool hasHost = false, hasOffset = false, hasDesignOption = false, hasPhaseDemolished = false;
-            int typeVal = -1;
-            foreach (var p in e.ReadParameters)
+            switch (parameter.Id)
             {
-                switch (p.Id)
-                {
-                    case -1140362: hasCat = true; break;
-                    case -1140363: hasCatMt = true; break;
-                    case -1002051: hasFam = true; break;
-                    case -1002050: if (p.Value is int tv && tv > 1000) typeVal = tv; break;
-                    case -1002108: hasHost = true; break;
-                    case -1001370: hasOffset = true; break;
-                    case -1013201: hasDesignOption = true; break;
-                    case -1012101: hasPhaseDemolished = true; break;
-                }
+                case -1140362: hasCategory = true; break;
+                case -1140363: hasCategoryMt = true; break;
+                case -1002051: hasFamily = true; break;
+                case -1002050: if (parameter.Value is int id && id > 1000) typeValue = id; break;
+                case -1002108: hasHost = true; break;
+                case -1001370: hasOffset = true; break;
+                case -1013201: HasDesignOption = true; break;
+                case -1013200: HasDesignOptionName = true; break;
+                case -1012101: hasDemolishedPhase = true; break;
             }
+        }
 
-            if (!e.CategoryId.HasValue || SystemCatsWithUnhostedDefaults.Contains(e.CategoryId.Value))
+        internal readonly void AddMissing(int? category, List<Parameter> additions)
+        {
+            if (!category.HasValue || SystemCatsWithUnhostedDefaults.Contains(category.Value))
             {
-                // Uncategorized elements and system/annotation classes categorized via the
-                // empirical block registry: the export reports unhosted defaults for them (they
-                // used to take this branch before the registry categorized them).
+                // Uncategorized and system annotation elements have unhosted defaults.
                 if (!hasHost)
-                    e.Parameters.Add(BipHelpers.MakeBipParam(-1002108, "HOST_ID_PARAM", StorageType.ElementId, -1));
+                    additions.Add(BipHelpers.MakeBipParam(-1002108, "HOST_ID_PARAM", StorageType.ElementId, -1));
                 if (!hasOffset)
-                    e.Parameters.Add(BipHelpers.MakeBipParam(-1001370, "INSTANCE_OFFSET_POS_PARAM", StorageType.Integer, 0, hasNoRevitValue: true));
+                    additions.Add(BipHelpers.MakeBipParam(-1001370, "INSTANCE_OFFSET_POS_PARAM", StorageType.Integer, 0, hasNoRevitValue: true));
             }
 
-            if (!hasDesignOption)
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1013201, "DESIGN_OPTION_ID", StorageType.ElementId, -1));
-            // PHASE_DEMOLISHED: -1 ("None") is the only value seen.
-            if (!hasPhaseDemolished)
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1012101, "PHASE_DEMOLISHED", StorageType.ElementId, -1));
+            if (!HasDesignOption)
+                additions.Add(BipHelpers.MakeBipParam(-1013201, "DESIGN_OPTION_ID", StorageType.ElementId, -1));
+            if (!hasDemolishedPhase)
+                additions.Add(BipHelpers.MakeBipParam(-1012101, "PHASE_DEMOLISHED", StorageType.ElementId, -1));
 
-            int catVal = int.MinValue;
-            if (!e.CategoryId.HasValue) catVal = -1;
-            else if (HeuristicCatParamFix.TryGetValue(e.CategoryId.Value, out int fix)) catVal = fix;
-            if (catVal != int.MinValue)
+            int categoryValue = int.MinValue;
+            if (!category.HasValue) categoryValue = -1;
+            else if (HeuristicCatParamFix.TryGetValue(category.Value, out int fix)) categoryValue = fix;
+            if (categoryValue != int.MinValue)
             {
-                if (!hasCat)
-                    e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, catVal, hasNoRevitValue: catVal == -1));
-                if (!hasCatMt)
-                    e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, catVal, hasNoRevitValue: catVal == -1));
+                if (!hasCategory)
+                    additions.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, categoryValue, hasNoRevitValue: categoryValue == -1));
+                if (!hasCategoryMt)
+                    additions.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, categoryValue, hasNoRevitValue: categoryValue == -1));
             }
 
-            if (!hasFam && typeVal > 0)
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1002051, "ELEM_FAMILY_PARAM", StorageType.ElementId, typeVal));
-            archiveParameters?.Invoke(e);
+            if (!hasFamily && typeValue > 0)
+                additions.Add(BipHelpers.MakeBipParam(-1002051, "ELEM_FAMILY_PARAM", StorageType.ElementId, typeValue));
+        }
+    }
+
+    internal static void AddCategoryAndFamilyParams(RevitFileInfo info, Action<Element>? archiveParameters)
+    {
+        var additions = new List<Parameter>(7);
+        foreach (var element in info.Elements)
+        {
+            additions.Clear();
+            if (archiveParameters != null && element.TryApplyArchivedCategoryAndFamilyDefaults(additions)) continue;
+
+            var state = new CategoryFamilyParameterState();
+            foreach (var parameter in element.ReadParameters) state.Observe(parameter);
+            state.AddMissing(element.CategoryId, additions);
+            if (additions.Count != 0) element.Parameters.AddRange(additions);
+            archiveParameters?.Invoke(element);
         }
     }
 
