@@ -5997,6 +5997,60 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Collect_ShadesAnIntactSiteCylinderThroughTheSectionOpening(bool ambientShadows)
+    {
+        var view = SectionView(630, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        var lower = Enumerable.Range(0, 8).Select(i => new[]
+        {
+            4 + Math.Cos(i * Math.PI / 4), Math.Sin(i * Math.PI / 4), 0d,
+        }).ToList();
+        var upper = lower.Select(point => new[] { point[0], point[1], 4d }).ToList();
+        var geometry = new GeometryData();
+        geometry.Faces.Add(new() { Normal = [0, 0, -1], OuterVertices = lower, PlaneSurface = true });
+        geometry.Faces.Add(new() { Normal = [0, 0, 1], OuterVertices = upper, PlaneSurface = true });
+        for (int i = 0; i < lower.Count; i++)
+        {
+            int j = (i + 1) % lower.Count;
+            double angle = (i + 0.5) * Math.PI / 4;
+            geometry.Faces.Add(new()
+            {
+                Normal = [Math.Cos(angle), Math.Sin(angle), 0],
+                OuterVertices = [lower[i], lower[j], upper[j], upper[i]],
+            });
+        }
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList() }];
+        var mast = new Element
+        {
+            Id = 631, CategoryId = (int)BuiltInCategory.OST_Site, SerializedOwnElementClassId = 1794, Geometry = geometry,
+        };
+        var wall = QuadWall(632, [[7, 0, -10], [7, 10, -10], [7, 10, 14], [7, 0, 14]], [1, 0, 0]);
+        Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, mast, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (ambientShadows) document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view,
+            isDetail: true, cropWindow: (-400, -100, 400, 1300), viewportScale: 20)!;
+
+        Assert.NotEmpty(content.SiteOutlines!);
+        if (!ambientShadows)
+        {
+            Assert.Null(content.AmbientSiteCylinders);
+            return;
+        }
+        var ring = Assert.Single(content.AmbientSiteCylinders!);
+        var image = content.AmbientTones![ring].Image;
+        int row = image.Height / 2 * image.Width * 3;
+        byte lit = image.Rgb[row];
+        byte shaded = image.Rgb[row + 3 * (image.Width - 1)];
+        Assert.True(lit - shaded > 20);
+        Assert.InRange(image.Rgb[row + 3 * (image.Width / 2)], (byte)(shaded + 1), (byte)(lit - 1));
+    }
+
+    [Theory]
     [InlineData(-0.5, false, 3)]
     [InlineData(0.5, false, 0)]
     [InlineData(2.0, false, 3)]

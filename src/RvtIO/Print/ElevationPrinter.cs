@@ -153,6 +153,7 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<List<(double X, double Y)>, PdfColor>? SolidSurfaces = null,
         IReadOnlyList<(PdfColor Color, List<List<(double X, double Y)>> Rings)>? SolidCuts = null,
         bool WhiteSiteSilhouettes = false,
+        IReadOnlyList<List<(double X, double Y)>>? AmbientSiteCylinders = null,
         IReadOnlyDictionary<List<(double X, double Y)>, SmoothSurface>? FurnitureAmbientSurfaces = null,
         IReadOnlyList<BillboardTone>? BillboardTones = null,
         SectionSiteProjection? SectionSite = null,
@@ -517,6 +518,8 @@ public static partial class ElevationPrinter
         var sectionSiteOutlines = new List<(List<CollectedEdge> Edges, double Far)>();
         List<CastShadow>? siteSolidShadows = null;
         var sectionBillboards = new List<List<(double X, double Y)>>();
+        var ambientSiteCylinders = paintDetailCuts && ambient != null && Math.Abs(V[2] - 1) < 1e-9
+            ? new List<List<(double X, double Y)>>() : null;
         var plantMasks = new List<(List<(double X, double Y)> Points, double Far)>();
         var siteModelMasks = new List<(List<(double X, double Y)> Points, double Near, double Far)>();
         double[]? towardViewer = drawTerrainCut && !cut ? [-D[0], -D[1], -D[2]] : null;
@@ -732,6 +735,12 @@ public static partial class ElevationPrinter
                         && solids.All(solid => solid.IsClosed)
                         ? new ElevationShadows.SiteCreases(H, V, D, planeOrigin, farClipDepth) : null;
                     bool foregroundSolid = siteCreases != null && sectionSiteFills != null;
+                    if (ambientSiteCylinders != null && siteCreases != null && !foregroundSolid)
+                        foreach (var cylinder in ProjectSiteCylinders(placedGeometry, H, V, D, viewPlaneDepth, farClipDepth))
+                        {
+                            ambientSiteCylinders.Add(cylinder.Ring);
+                            ambient!.AddSiteCylinder(cylinder);
+                        }
                     // Keep the solid's self-shadows separate from the other receivers in the elevation.
                     var solidLight = siteCreases != null ? shadows?.ForSiteSolid() : null;
                     if (billboardPlanes != null && opaqueSection && drawTerrainCut
@@ -3502,6 +3511,7 @@ public static partial class ElevationPrinter
             SolidSurfaces: solidSurfaces.Count > 0 ? solidSurfaces : null,
             SolidCuts: solidCuts.Count > 0 ? solidCuts : null,
             WhiteSiteSilhouettes: projectFineSectionEntourage,
+            AmbientSiteCylinders: ambientSiteCylinders is { Count: > 0 } ? ambientSiteCylinders : null,
             FurnitureAmbientSurfaces: furnitureAmbientSurfaces is { Count: > 0 } ? furnitureAmbientSurfaces : null,
             BillboardTones: billboardFills?.Project(ambientTones),
             SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets),
@@ -6340,6 +6350,21 @@ public static partial class ElevationPrinter
                     ring.Select(point => (ToX(point.X), ToY(point.Y))).ToList());
             double fill = content.WhiteSiteSilhouettes || content.SkyGradient != null ? 1 : 0.9;
             page.FillPolygonUnion(rings, fill);
+            if (content.AmbientSiteCylinders is { } cylinders)
+                foreach (var ring in cylinders)
+                {
+                    var clipped = ClipToWindow(ring, clipX0, clipX1, clipY0, clipY1);
+                    if (clipped.Count < 3) continue;
+                    var polygon = ToPage(clipped);
+                    if (content.AmbientTones?.GetValueOrDefault(ring) is { } tone)
+                    {
+                        page.BeginPolygonClip([polygon]);
+                        page.DrawImage(tone.Image, ToX(tone.X0), ToY(tone.Y0),
+                            (tone.X1 - tone.X0) / scale, (tone.Y1 - tone.Y0) / scale);
+                        page.EndClip();
+                    }
+                    else page.FillPolygonUnion([polygon], SiteCylinderGray);
+                }
             if (content.PlantTones is { } shades)
                 foreach (var (gray, visible) in shades)
                 {

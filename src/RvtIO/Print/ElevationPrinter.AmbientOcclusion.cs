@@ -28,6 +28,9 @@ public static partial class ElevationPrinter
             bool ProjectedFinishShadows, bool BinaryTerrainVisibility, double? StructuralWallLight,
             bool TerrainLightingOnly, bool SampleProjectedSectionLight)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
+        private readonly List<ProjectedSiteCylinder> _siteCylinders = [];
+
+        internal void AddSiteCylinder(ProjectedSiteCylinder cylinder) => _siteCylinders.Add(cylinder);
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
             int Axis, List<Point> Outline, List<List<Point>>? Holes, bool FrontFaceOnly, int RoofId, bool Terrain,
@@ -79,7 +82,7 @@ public static partial class ElevationPrinter
             IReadOnlySet<List<Point>>? windowGlass = null,
             IReadOnlyDictionary<List<Point>, List<List<Point>>>? receiverClips = null)
         {
-            if (_receivers.Count == 0 || _occluders.Count == 0) return null;
+            if ((_receivers.Count == 0 && _siteCylinders.Count == 0) || _occluders.Count == 0) return null;
             var occluders = _occluders.ToArray();
             bool hasTerrain = occluders.Any(face => face.Terrain);
             var tree = Build(occluders, 0, occluders.Length);
@@ -301,7 +304,65 @@ public static partial class ElevationPrinter
 
                 static PdfRasterImage Raster(byte[] samples) => new(gridSize, gridSize, samples) { Interpolate = true };
             }
+            if (_siteCylinders.Count > 0) ShadeSiteCylinders(tree, occluders, cutDepth, result);
             return result.Count > 0 ? result : null;
+        }
+
+        private void ShadeSiteCylinders(Node tree, Occluder[] occluders, double cutDepth,
+            Dictionary<List<Point>, AmbientPatch> result)
+        {
+            const int siteRayCount = 128;
+            Span<Vector3> rays = stackalloc Vector3[siteRayCount];
+            for (int i = 0; i < rays.Length; i++)
+            {
+                float directionDepth = (i + 0.5f) / rays.Length;
+                float angle = i * MathF.PI * (3 - MathF.Sqrt(5));
+                float span = MathF.Sqrt(1 - directionDepth * directionDepth);
+                rays[i] = new(MathF.Cos(angle) * span, MathF.Sin(angle) * span, -directionDepth);
+            }
+
+            double baseLinear = Math.Pow((SiteCylinderGray + 0.055) / 1.055, 2.4);
+            foreach (var (ring, centerX, centerDepth, radius) in _siteCylinders)
+            {
+                double left = Math.Max(crop.X0, ring[0].X), right = Math.Min(crop.X1, ring[1].X);
+                double bottom = Math.Max(crop.Y0, ring[0].Y), top = Math.Min(crop.Y1, ring[2].Y);
+                if (left >= right || bottom >= top) continue;
+                // Keep enough samples across the narrow silhouette while bounding tall shafts.
+                int columns = Math.Clamp((int)Math.Ceiling((right - left) / 7.5), 3, 64);
+                int rows = Math.Clamp((int)Math.Ceiling((top - bottom) / 25), 3, 360);
+                var rgb = new byte[rows * columns * 3];
+                for (int column = 0; column < columns; column++)
+                {
+                    float x = (float)(left + (right - left) * (column + 0.5) / columns);
+                    float radial = (float)Math.Clamp((x - centerX) / radius, -1, 1);
+                    var normal = new Vector3(radial, 0, -MathF.Sqrt(1 - radial * radial));
+                    float depth = (float)(centerDepth + radius * normal.Z);
+                    for (int row = 0; row < rows; row++)
+                    {
+                        float y = (float)(top - (top - bottom) * (row + 0.5) / rows);
+                        var origin = new Vector3(x, y, depth) + normal * RayBias;
+                        double blocked = 0, incident = 0;
+                        foreach (var ray in rays)
+                        {
+                            float cosine = Vector3.Dot(ray, normal);
+                            if (cosine <= 0) continue;
+                            incident += cosine;
+                            float reach = (depth - (float)cutDepth) / -ray.Z;
+                            if (FindHit(tree, occluders, origin, ray, false, false, null, ref reach))
+                                blocked += cosine;
+                        }
+                        // Approximate the Hidden Line display response observed on the unobstructed and
+                        // wall-occluded shaft. The open part of the cylinder retains most of its base tone.
+                        double occlusion = blocked / incident;
+                        double loss = Math.Min(1, 3.5 * occlusion * occlusion * occlusion);
+                        byte tone = ToTone(baseLinear * (1 - loss));
+                        int pixel = 3 * (row * columns + column);
+                        rgb[pixel] = rgb[pixel + 1] = rgb[pixel + 2] = tone;
+                    }
+                }
+                result.Add(ring, new(new PdfRasterImage(columns, rows, rgb) { Interpolate = true },
+                    left, bottom, right, top));
+            }
         }
 
         internal static byte ToTone(double linear)
