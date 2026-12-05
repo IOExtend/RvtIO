@@ -2944,6 +2944,15 @@ residual is not missing geometry in most places:
   the extra darkness to its edge-on face. Excluding that face from the projected finish's ambient
   calculation and using the neutral base improve the sampled wall regions.
 
+- Native colour overrides in the Main Stair Detail distinguish the railing post, the projected curtain
+  mullion and the cut edge of the glass. Revit prints the post and mullion faces at gray 253 in the
+  control. The ambient trace in RvtIO found edge-on faces of the intersected floors and mullion above
+  the post. Fine callouts drawn through the full section now use the same neutral base and projected
+  blockers for aligned railing and mullion faces as cropped details. The section uses the complete
+  placed railing body for both drawing and ambient lighting when the generated symbol is already
+  expanded alongside a separate rail instance. At 288 dpi, the right mullion junction's mean
+  absolute gray error drops from 17.60 to 15.90. A105's dark straight PDF strokes are identical.
+  The line-mask recall on that sheet, with the timestamp excluded, changes from 93.8298% to 93.8151%.
 
 | Sheet | Printed | Still different |
 |---|---|---|

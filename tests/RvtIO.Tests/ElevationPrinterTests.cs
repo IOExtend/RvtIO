@@ -11770,21 +11770,25 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(BuiltInCategory.OST_Floors, true, false, true, false)]
-    [InlineData(BuiltInCategory.OST_Floors, true, false, false, true)]
-    [InlineData(BuiltInCategory.OST_Floors, true, true, true, true)]
-    [InlineData(BuiltInCategory.OST_Floors, false, false, true, true)]
-    [InlineData(BuiltInCategory.OST_StairsRailing, true, false, true, false)]
-    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, true, false)]
-    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, false, true)]
-    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, true, true, true)]
-    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, false, false, true, true)]
-    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, false, true, false)]
-    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, false, false, true)]
-    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, true, true, true)]
-    [InlineData(BuiltInCategory.OST_CurtainWallMullions, false, false, true, true)]
+    [InlineData(BuiltInCategory.OST_Floors, true, false, false, true, false)]
+    [InlineData(BuiltInCategory.OST_Floors, true, false, false, false, true)]
+    [InlineData(BuiltInCategory.OST_Floors, true, false, true, true, true)]
+    [InlineData(BuiltInCategory.OST_Floors, false, false, false, true, true)]
+    [InlineData(BuiltInCategory.OST_StairsRailing, true, false, false, true, false)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, false, true, false)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, false, false, true)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, true, false, true, true, true)]
+    [InlineData(BuiltInCategory.OST_StairsRailingBaluster, false, false, false, true, true)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, false, false, true, false)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, false, false, false, true)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, false, true, true, true)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, false, false, false, true, true)]
+    [InlineData(BuiltInCategory.OST_StairsRailing, true, true, false, true, false)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, true, false, true, false)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, true, false, false, true)]
+    [InlineData(BuiltInCategory.OST_CurtainWallMullions, true, true, true, true, true)]
     public void Collect_ShadesProjectedDetailSidesWithVisibleBlockers(
-        BuiltInCategory category, bool detailView, bool crossesCut, bool edgeOn, bool shaded)
+        BuiltInCategory category, bool detailView, bool fullSection, bool crossesCut, bool edgeOn, bool shaded)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 10);
@@ -11811,11 +11815,50 @@ public class ElevationPrinterTests
         document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
 
         var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "section",
-            planeView: view, isDetail: true, cropWindow: SheetComposer.CropContentRect(view.ViewCrop!)));
+            planeView: view, isDetail: !fullSection,
+            cropWindow: fullSection ? null : SheetComposer.CropContentRect(view.ViewCrop!)));
 
         var side = Assert.Single(content.Faces, face => Math.Abs(face.Depth - 4 * FeetToMillimetres) < 1e-6).Points;
         Assert.Equal(detailView && !crossesCut ? 253 / 255d : (double?)null, content.FaceFills?.GetValueOrDefault(side));
         Assert.Equal(shaded, content.AmbientTones?.ContainsKey(side) == true);
+    }
+
+    [Theory]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, true, false, true)]
+    public void Collect_UsesTheExpandedRailingInAFullSectionCallout(
+        bool callout, bool placed, bool clipped, bool drawsSymbol)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.SectionViewerId = 904;
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        var rail = QuadWall(901, [[-3, 0, 0], [-3, 2, 0], [-3, 2, 1], [-3, 0, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StairsRailing);
+        var symbol = QuadWall(902, [[-2, 0, 0], [-2, 2, 0], [-2, 2, 1], [-2, 0, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_IOSModelGroups);
+        symbol.NativeRecordClass = 492;
+        symbol.SerializedOwningElementId = rail.Id;
+        rail.SerializedBaseRailingSymbolId = symbol.Id;
+        rail.Geometry!.Faces.Add(new GeoFace
+        {
+            OuterVertices = [[-4, 0, 2], [-4, 2, 2], [-4, 2, 3], [-4, 0, 3]], Normal = [1, 0, 0],
+        });
+        rail.Geometry.PlacedSymbolClipped = clipped;
+        var additionalRail = new GeoInstance { SymbolId = 903, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] };
+        var placedRail = new GeoInstance { SymbolId = symbol.Id, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0, 0] };
+        rail.Geometry.Instances = placed ? [additionalRail, placedRail] : [additionalRail];
+
+        var document = Document(view, rail, symbol);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        if (callout) document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            { [904] = (905, 20, null) };
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Contains(content.Faces, face => Math.Abs(face.Depth - 3 * FeetToMillimetres) < 1e-6);
+        Assert.Equal(drawsSymbol, content.Faces.Any(face => Math.Abs(face.Depth - 2 * FeetToMillimetres) < 1e-6));
     }
 
     [Theory]

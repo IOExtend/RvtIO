@@ -446,6 +446,7 @@ public static partial class ElevationPrinter
             && document.RawData.DetailSectionViews?.Contains(planeView.Id) == true;
         bool opaqueSection = cut && planeView != null && document.RawData.OpaquePlanViews?.Contains(planeView.Id) == true;
         bool opaqueFineSection = opaqueSection && fineSection && sectionCrop != null;
+        bool fullSectionCallout = opaqueFineSection && detailCallout && !detailPath;
         bool regularFineSection = opaqueFineSection && !detailPath && !detailCallout;
         bool regularOpaqueSection = regularFineSection || opaqueSection && drawTerrainCut && showSurfacePatterns;
         var sectionTerrainCrop = opaqueSection && drawTerrainCut && showSurfacePatterns
@@ -671,8 +672,12 @@ public static partial class ElevationPrinter
             // The section projects the generated railing symbol through its saved occurrence.
             if (cut && element.NativeRecordClass == 492 && element.SerializedOwningElementId is > 0 and int railingId
                 && document.GetElement(railingId) is { SerializedBaseRailingSymbolId: int symbolId,
-                    Geometry: { Faces.Count: > 0, UnresolvedSymbol: false, Instances: [{ SymbolId: var placedId }] } railing }
-                && symbolId == element.Id && placedId == symbolId && railing.Faces.Count == element.Geometry?.Faces.Count)
+                    Geometry: { Faces.Count: > 0, UnresolvedSymbol: false } railing }
+                && symbolId == element.Id
+                && (railing.Instances is [{ SymbolId: var placedId }] && placedId == symbolId
+                        && railing.Faces.Count == element.Geometry?.Faces.Count
+                    || fullSectionCallout && railing is { PlacedSymbolClipped: false, PlacedSymbolBox: false, UntriangulatedFaces: 0 }
+                        && railing.Instances?.Any(instance => instance.SymbolId == symbolId) == true))
                 continue;
             if (element.IsDiscovered && element.CategoryId is (int)BuiltInCategory.OST_Materials
                 or (int)BuiltInCategory.OST_Constraints or (int)BuiltInCategory.OST_CLines
@@ -1125,9 +1130,11 @@ public static partial class ElevationPrinter
                 && element.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.Value is > 0 and int slabMaterial
                 && document.GetElement(slabMaterial) is { HasShadingAppearance: true,
                     SerializedMaterialUsesRenderAppearance: false, SerializedMaterialTransparency: 0 };
-            bool projectedDetailBody = savedDetailCallout && physicalOccluder
-                && categoryId is ((int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StairsRailing
-                    or (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions)
+            bool projectedDetailBody = physicalOccluder
+                && (savedDetailCallout && categoryId == (int)BuiltInCategory.OST_Floors
+                    || (savedDetailCallout || fullSectionCallout)
+                        && categoryId is ((int)BuiltInCategory.OST_StairsRailing
+                            or (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions))
                 && geometry.Faces.All(face => face.OuterVertices is { Count: >= 3 } ring
                     && ring.All(point => Project(point, D) > viewPlaneDepth));
             var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
@@ -1509,7 +1516,7 @@ public static partial class ElevationPrinter
                 {
                     ambientNormal = AmbientVector(face.Normal, 1);
                     ambientOrigin = AmbientVector(corners[0], 1);
-                    if (paneCasters != null && projectedDetailBody && facing > 1e-6)
+                    if (paneCasters != null && savedDetailCallout && projectedDetailBody && facing > 1e-6)
                         paneCasters.Add((corners.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList(),
                             corners.Average(point => Project(point, D, 1)), element.Id,
                             face.InnerVertices?.Select(ring => ring.Select(point => (Project(point, H), Project(point, V))).ToList()).ToList()));

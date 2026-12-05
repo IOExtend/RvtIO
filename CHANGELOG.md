@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Use the visible projected faces for ambient shading on railings and curtain mullions in Fine section callouts.
 - Shade oblique exterior wall cores from neighboring visible walls in overview sections.
 - Print interior creases and cylindrical rims on closed site solids.
 - Shade unpatterned exterior wall cores from placed terrain in opaque overview sections.
@@ -292,6 +293,8 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 - `SaveAs` and `Rewrite` to another directory also check the saved paths of the linked images of a project, as they already did for linked models and point clouds. They refuse with `relative-reference-relocation` when a relative image path would resolve to a different file or the layout of a link cannot be verified. See the [writing guide](docs/writing.md).
 
 ### Fixed
+
+- Avoid drawing the generated railing symbol a second time in section callouts that already contain its complete placement.
 
 - Mask projected surfaces and edges behind closed ceiling and curtain mullion cuts in Fine sections.
 - Clip overlapping opaque wall fills at their actual depth in overview sections.
