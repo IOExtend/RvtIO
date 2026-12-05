@@ -15,10 +15,11 @@ internal static class ShadedViewport
     private readonly record struct TerrainStroke(double[] Start, double[] End, Point From, Point To, bool Primary);
     private sealed record TerrainContourEdges(ViewportSurfaceEdges? Primary, ViewportSurfaceEdges? Secondary);
     private sealed record Surface(Point[][] Rings, double DepthX, double DepthY, int Rgb, ShadowReceiver Receiver,
-        double Transmission, ViewportSurfacePattern? Pattern, ViewportSurfaceEdges? Edges, TerrainContourEdges? Contours = null);
+        double Transmission, ViewportSurfacePattern? Pattern, ViewportSurfaceEdges? Edges, TerrainContourEdges? Contours = null,
+        ViewportSurfaceEdges? CutEdges = null);
     private readonly record struct Pane(Surface Surface, int Order, int FirstRow, int LastRow);
     private readonly record struct PaneSpan(Pane Pane, int Start, int End);
-    private readonly record struct PaneHit(Pane Pane, double Depth, double PatternInk, double EdgeInk, double ShadowFactor);
+    private readonly record struct PaneHit(Pane Pane, double Depth, double PatternInk, double EdgeInk, double CutInk, double ShadowFactor);
 
     // Flat Colors and Realistic use the stored material colors. Appearance textures are not decoded here.
     internal static bool SupportsSavedModelView(Element view) => view is
@@ -63,14 +64,15 @@ internal static class ShadedViewport
         bool showPatterns = (view.SolarStudy?.ShowSurfacePatterns ?? display?.ShowSurfacePatterns) == true;
         bool showEdges = (view.SolarStudy?.ShowEdges ?? display?.ShowEdges) == true;
         var patternOrigin = Project([0, 0, 0]);
-        var pens = new Dictionary<int, (double Width, int Color)>();
-        (double Width, int Color) Pen(int category)
+        var pens = new Dictionary<(int Category, bool Cut), (double Width, int Color)>();
+        (double Width, int Color) Pen(int category, bool cut = false)
         {
-            if (pens.TryGetValue(category, out var value)) return value;
-            double width = PenWidths.TryGetWidth(document, category, false, scale, out double savedWidth) ? savedWidth : 0.1;
-            value = (width, PenWidths.TryGetStyle(document, category, false, out _, out int color)
+            var key = (category, cut);
+            if (pens.TryGetValue(key, out var value)) return value;
+            double width = PenWidths.TryGetWidth(document, category, cut, scale, out double savedWidth) ? savedWidth : 0.1;
+            value = (width, PenWidths.TryGetStyle(document, category, cut, out _, out int color)
                 && color is >= 0 and <= 0xffffff ? color : 0);
-            pens.Add(category, value);
+            pens.Add(key, value);
             return value;
         }
 
@@ -167,13 +169,13 @@ internal static class ShadedViewport
         bool rebarPainted = false;
         void AddSurface(Point[][] rings, double[] normal, double facing, int rgb, double transmission = 0,
             ViewportSurfacePattern? pattern = null, ViewportSurfaceEdges? edges = null, bool prelit = false,
-            TerrainContourEdges? contours = null)
+            TerrainContourEdges? contours = null, ViewportSurfaceEdges? cutEdges = null)
         {
             var receiver = prelit ? ShadowReceiver.Prelit
                 : shadows?.FacesLight(normal) == true ? ShadowReceiver.FacingSun : ShadowReceiver.FacingAway;
             AddProjectedSurface(new(rings, -Dot(normal[0], normal[1], normal[2], camera.Right) / (factor * facing),
                 -Dot(normal[0], normal[1], normal[2], camera.Up) / (factor * facing), rgb, receiver, transmission, pattern, edges,
-                contours));
+                contours, cutEdges));
         }
 
         void AddProjectedSurface(Surface surface)
@@ -424,10 +426,20 @@ internal static class ShadedViewport
                         Pen(pen).Width, sceneLight.HasValue && materialId > 0 ? material.Color : null);
                 }
                 // shortcut: saved planar boundary loops, until non-planar source edges are projected.
-                ViewportSurfaceEdges? edges = showEdges && face.PlaneSurface && face.SourceLoops is { Count: > 0 } loops
-                    ? SourceEdges(loops, category) : null;
-                if (edges == null && showEdges && display != null && face.PlaneSurface && !face.PolygonMesh)
-                    edges = SourceEdges([ring], category);
+                ViewportSurfaceEdges? edges = null;
+                ViewportSurfaceEdges? slabCutEdges = null;
+                if (showEdges)
+                {
+                    if (face.PlaneSurface && face.SourceLoops is { Count: > 0 } loops)
+                    {
+                        edges = SourceEdges(loops, category);
+                        if (view.SolarStudy != null && category == (int)BuiltInCategory.OST_Floors)
+                            slabCutEdges = SourceEdges(loops, category, sectionCut: true);
+                    }
+                    if (edges == null && (face.PolygonMesh && category == (int)BuiltInCategory.OST_Entourage
+                        || display != null && face.PlaneSurface && !face.PolygonMesh))
+                        edges = SourceEdges([ring], category);
+                }
                 int surfaceColor = material.Color;
                 if (showPatterns && display?.CategoryProjectionFills?.GetValueOrDefault(category) is { PatternId: > 0 } fill
                     && document.RawData.FillPatterns?.GetValueOrDefault(fill.PatternId) is { Grids.Count: 0 })
@@ -445,7 +457,8 @@ internal static class ShadedViewport
                 AddSurface(rings.Select(loop => loop.Select(Project).ToArray()).ToArray(), normal, facing,
                     surfaceColor, transmission, pattern, edges,
                     contours: terrainContours.Count > 0 && normal[2] > 0
-                        ? ContoursOnFace(terrainContours, rings[0], normal) : null);
+                        ? ContoursOnFace(terrainContours, rings[0], normal) : null,
+                    cutEdges: slabCutEdges);
                 if (terrainSides.Length == 0 || element.CategoryId != (int)BuiltInCategory.OST_Topography
                     || normal[2] <= 0) continue;
                 for (int i = 0; i < clipped.Count; i++)
@@ -500,7 +513,7 @@ internal static class ShadedViewport
             foreach (var stroke in analytical)
                 AddLineSurface(stroke.From, stroke.To, stroke.Width, stroke.Color);
         }
-        ViewportSurfaceEdges? SourceEdges(IReadOnlyList<List<double[]>> loops, int category)
+        ViewportSurfaceEdges? SourceEdges(IReadOnlyList<List<double[]>> loops, int category, bool sectionCut = false)
         {
             var lines = new List<((double X, double Y) Start, (double X, double Y) End)>();
             foreach (var loop in loops)
@@ -508,15 +521,15 @@ internal static class ShadedViewport
                 var clipped = Clip(loop);
                 for (int i = 0; i < clipped.Count; i++)
                 {
-                    // The box can introduce a new side on the clipped face.
-                    if (!clipped[i].IncomingEdge) continue;
+                    // Edges created by the section box use the cut pen. Saved edges use the projection pen.
+                    if (clipped[i].IncomingEdge == sectionCut) continue;
                     var a = Project(clipped[(i + clipped.Count - 1) % clipped.Count].Point);
                     var b = Project(clipped[i].Point);
                     lines.Add(((a.X, a.Y), (b.X, b.Y)));
                 }
             }
             if (lines.Count == 0) return null;
-            var (edgeWidth, color) = Pen(category);
+            var (edgeWidth, color) = Pen(category, cut: sectionCut);
             return new(lines, edgeWidth, color);
         }
         if (shadows?.GroundShadowBounds is { } footprint)
@@ -585,7 +598,7 @@ internal static class ShadedViewport
                         if (!(z < depth[pixel])) continue;
                         depth[pixel] = z;
                         if (shadowReceivers != null) shadowReceivers[pixel] = surface.Receiver;
-                        if (surface.Pattern == null && surface.Edges == null && surface.Contours == null)
+                        if (surface.Pattern == null && surface.Edges == null && surface.Contours == null && surface.CutEdges == null)
                         {
                             rgbBytes[3 * pixel] = (byte)surface.Rgb;
                             rgbBytes[3 * pixel + 1] = (byte)(surface.Rgb >> 8);
@@ -594,6 +607,7 @@ internal static class ShadedViewport
                         }
                         double patternInk = surface.Pattern?.Coverage(x, y, stepX, stepY) ?? 0;
                         double edgeInk = surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0;
+                        double cutInk = surface.CutEdges?.Coverage(x, y, stepX, stepY) ?? 0;
                         var primary = surface.Contours?.Primary;
                         var secondary = surface.Contours?.Secondary;
                         double primaryInk = primary?.Coverage(x, y, stepX, stepY) ?? 0;
@@ -601,7 +615,7 @@ internal static class ShadedViewport
                         for (int channel = 0; channel < 3; channel++)
                         {
                             int tint = (surface.Rgb >> (channel * 8)) & 255;
-                            double inked = ApplyInk(surface, channel, tint, patternInk, edgeInk);
+                            double inked = ApplyInk(surface, channel, tint, patternInk, edgeInk, cutInk);
                             if (secondary != null) inked += (((secondary.Color >> (channel * 8)) & 255) - inked) * secondaryInk;
                             if (primary != null) inked += (((primary.Color >> (channel * 8)) & 255) - inked) * primaryInk;
                             rgbBytes[3 * pixel + channel] = (byte)Math.Round(inked);
@@ -688,7 +702,8 @@ internal static class ShadedViewport
                             && (surface.Receiver == ShadowReceiver.FacingAway || shadedAt?.Invoke(x, y, z) == true)
                             ? shadows.ShadowMultiplier : 1;
                         hits.Add(new(span.Pane, z, surface.Pattern?.Coverage(x, y, stepX, stepY) ?? 0,
-                            surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0, light));
+                            surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0,
+                            surface.CutEdges?.Coverage(x, y, stepX, stepY) ?? 0, light));
                     }
                     if (hits.Count == 0) continue;
                     // Surfaces can cross in the view. Sort where each output ray actually meets them.
@@ -702,7 +717,7 @@ internal static class ShadedViewport
                             var surface = hit.Pane.Surface;
                             double tint = ((surface.Rgb >> (channel * 8)) & 255) * hit.ShadowFactor;
                             color = tint * (1 - surface.Transmission) + color * surface.Transmission;
-                            color = ApplyInk(surface, channel, color, hit.PatternInk, hit.EdgeInk);
+                            color = ApplyInk(surface, channel, color, hit.PatternInk, hit.EdgeInk, hit.CutInk);
                         }
                         rgbBytes[3 * pixel + channel] = (byte)Math.Round(color);
                     }
@@ -789,12 +804,14 @@ internal static class ShadedViewport
         return Scale(0) | Scale(8) << 8 | Scale(16) << 16;
     }
 
-    private static double ApplyInk(Surface surface, int channel, double color, double patternInk, double edgeInk)
+    private static double ApplyInk(Surface surface, int channel, double color, double patternInk, double edgeInk, double cutInk)
     {
         if (surface.Pattern is { } pattern)
             color += (((pattern.Color >> (channel * 8)) & 255) - color) * patternInk;
         if (surface.Edges is { } edges)
             color += (((edges.Color >> (channel * 8)) & 255) - color) * edgeInk;
+        if (surface.CutEdges is { } cut)
+            color += (((cut.Color >> (channel * 8)) & 255) - color) * cutInk;
         return color;
     }
 

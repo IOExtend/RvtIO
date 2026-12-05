@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print visible entourage mesh edges and use the cut pen where a solar section box clips a slab.
 - Draw site property boundaries over roofs and other model surfaces within the viewport crop.
 - Screen hidden floor edges below a projected exterior structural wall's base in Fine section ambient shading.
 - Use terrain geometry for pad ground shadows in Fine sections and callouts.

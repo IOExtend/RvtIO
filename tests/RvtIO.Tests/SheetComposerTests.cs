@@ -1936,6 +1936,105 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShadedViewport_StrokesTheSlabEdgeAtTheSolarSectionBox(bool showEdges)
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [3, -1, 3, -3, 5, 0], [true, true, true, true, true, true]);
+        view.SolarStudy = new([-2, -2, 0, 2, 2, 3], 150, 0, 0, 0, 0, 0, 0, ShowEdges: showEdges);
+        List<double[]> outline = [[-2, -2, 1], [2, -2, 1], [2, 2, 1], [-2, 2, 1]];
+        var slab = new Element
+        {
+            Id = 400,
+            CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new()
+            {
+                Faces = [new GeoFace
+                {
+                    Normal = [0, 0, 1], OuterVertices = outline, SourceLoops = [outline], PlaneSurface = true,
+                }],
+            },
+        };
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, slab],
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [51] = (slab.CategoryId!.Value, -1, 1, 1, 0x0000ff, -1),
+                [52] = (slab.CategoryId.Value, -1, 2, 1, 0xff0000, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [1d / 864] }, []),
+        });
+        var frame = ShadedViewport.Render(page, document, view, 100, 100, 100)!.Value;
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+
+        (byte Red, byte Blue) Color(int x)
+        {
+            int index = 3 * ((image.Height / 2) * image.Width + x);
+            return (image.Rgb[index], image.Rgb[index + 2]);
+        }
+        var projectedEdge = Color(image.Width - 1);
+        var cutEdge = Color(0);
+        Assert.Equal(3 * FeetToMillimetres / 100, frame.Width, 8);
+        Assert.Equal(((byte)192, (byte)192), Color(image.Width / 2));
+        Assert.True(showEdges == (projectedEdge.Red > projectedEdge.Blue), $"Projection edge {projectedEdge}");
+        Assert.True(showEdges == (cutEdge.Blue > cutEdge.Red), $"Cut edge {cutEdge}");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShadedViewport_StrokesOnlyVisibleEntourageMeshEdges(bool showEdges)
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [2, -2, 2, -2, 5, 0], [true, true, true, true, true, true]);
+        view.SolarStudy = new([-2, -2, 0, 2, 2, 3], 150, 0, 0, 0, 0, 0, 0, ShowEdges: showEdges);
+        var car = new Element
+        {
+            Id = 400,
+            CategoryId = (int)BuiltInCategory.OST_Entourage,
+            Geometry = new()
+            {
+                Faces =
+                [
+                    new GeoFace { Normal = [0, 0, 1], PolygonMesh = true, OuterVertices = [[-2, -2, 1], [2, -2, 1], [2, 2, 1]] },
+                    new GeoFace { Normal = [0, 0, 1], PolygonMesh = true, OuterVertices = [[-2, -2, 1], [2, 2, 1], [-2, 2, 1]] },
+                ],
+            },
+        };
+        var red = new Element { Id = 502 };
+        Add(red, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x0000ff);
+        var cover = new Element
+        {
+            Id = 401,
+            CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = new()
+            {
+                Faces = [new GeoFace
+                {
+                    Normal = [0, 0, 1], RenderStyleId = red.Id,
+                    OuterVertices = [[-0.5, -0.5, 2], [0.5, -0.5, 2], [0.5, 0.5, 2], [-0.5, 0.5, 2]],
+                }],
+            },
+        };
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        Assert.NotNull(ShadedViewport.Render(page, Document(view, car, cover, red), view, 100, 100, 100));
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+
+        byte Red(int x, int y) => image.Rgb[3 * (y * image.Width + x)];
+        int quarter = image.Width / 4;
+        Assert.Equal(showEdges, Red(quarter, image.Height - 1 - quarter) < 192);
+        Assert.Equal((byte)255, Red(image.Width / 2, image.Height / 2));
+        Assert.Equal((byte)192, Red(quarter, quarter));
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, false)]

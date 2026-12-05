@@ -382,9 +382,10 @@ The view's surface-pattern switch controls continuous and dashed model grids anc
 For narrow continuous model patterns in a lit solar study, the raster mixes the saved foreground pattern color with
 the unlit material color. The projected length of a stroke determines its opacity at raster resolution. The resulting
 tone can approach the lit face color on a foreshortened surface.
-The edge switch adds saved planar boundary loops. Solar studies also draw saved primary and secondary
-contours on visible opaque terrain faces and the outline of terrain cut by the section box. These markings
-use the projection pens and follow the painted faces,
+The edge switch adds saved planar boundary loops and the visible edges of entourage meshes with their
+projection pens. Solar studies also draw the edges where the section box clips a floor face, using the
+floor category's cut pen. Saved primary and secondary terrain contours and the outline of the terrain
+cut by the section box use their projection pens and follow the painted faces,
 so openings, foreground geometry and the model section box hide the corresponding parts.
 To include Revit's full rendered study, export and crop the viewport image above its title, then supply the image
 and its sheet bounds to the composer.
