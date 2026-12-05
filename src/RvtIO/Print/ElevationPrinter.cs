@@ -1866,7 +1866,8 @@ public static partial class ElevationPrinter
                         - Project(corners[0], face.Normal, 1)) < 1e-6);
                 bool exactStairProjectionDepth = overviewSection && face.PlaneSurface
                     && (IsStairBodyCategory(categoryId) || categoryId == (int)BuiltInCategory.OST_Walls);
-                bool transverseHostWallFace = opaqueFineSection && (paintDetailCuts || detailCallout && viewScale < 100)
+                bool transverseHostWallFace = (!cut && drawTerrainCut
+                        || opaqueFineSection && (paintDetailCuts || detailCallout && viewScale < 100))
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                     && element.Location is { CurveType: "Line", Direction.Length: 3 } wallAxis
                     && Math.Abs(Project(face.Normal, wallAxis.Direction!, 1)) >= 1 - 1e-9;
@@ -4170,7 +4171,7 @@ public static partial class ElevationPrinter
                     sloped = plane;
                 if (elementId == source.HostId)
                 {
-                    // In a fine detail, a transverse wall face can stand in front of the window it hosts.
+                    // A wall end can stand in front of the window hosted farther along the wall.
                     bool hidesWindow = !edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Windows
                         && plane?.TransverseHostWallFace == true && !cover.Transparent;
                     if (categoryId == (int)BuiltInCategory.OST_Walls && !hidesWindow

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Clip projected window edges behind the ends of their host walls in overview elevations.
 - Exclude fill-pattern definition faces from overview linework and skip local extrusions with resolved placements in elevations and sections.
 - Keep visible small equipment faces in Fine overview sections, including appliance controls.
 - Draw the exposed boundary of closed stair solids at jogs in a section plane.

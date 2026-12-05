@@ -9543,6 +9543,34 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 0, 2)]
+    [InlineData(false, 0, 1)]
+    [InlineData(true, 2, 1)]
+    public void Collect_OverviewElevationClipsWindowAtTheEndOfItsHostWall(bool acrossWall, double wallDepth,
+        double visibleBottom)
+    {
+        var host = QuadWall(600, [[0, wallDepth, 0], [4, wallDepth, 0], [4, wallDepth, 2], [0, wallDepth, 2]],
+            [0, -1, 0]);
+        host.Geometry!.Faces[0].PlaneSurface = true;
+        host.Location = new LocationCurve { CurveType = "Line", Direction = acrossWall ? [0, 1, 0] : [1, 0, 0] };
+        var window = QuadWall(601, [[1, 1, 1], [2, 1, 1], [2, 1, 3], [1, 1, 3]],
+            [0, -1, 0], (int)BuiltInCategory.OST_Windows);
+        window.SerializedHostId = host.Id;
+        var view = ElevationView(900, "South", 100);
+        view.ViewOrigin = [0, -5, 0];
+        view.ViewHorizontalDirection = [1, 0, 0];
+        view.ViewVerticalDirection = [0, 0, 1];
+        view.ViewDirection = [0, 1, 0];
+
+        var content = ElevationPrinter.Collect(Document(host, window, view), "south", planeView: view)!;
+
+        var edge = Assert.Single(content.Edges, edge => edge.CategoryId == window.CategoryId
+            && Math.Abs(edge.X1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - FeetToMillimetres) < 1e-6);
+        Assert.Equal(visibleBottom * FeetToMillimetres, Math.Min(edge.Y1, edge.Y2), 6);
+        Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.Y1, edge.Y2), 6);
+    }
+
+    [Theory]
     [InlineData(2, 600, 100, true)]
     [InlineData(1, 600, 100, false)]
     [InlineData(2, 603, 100, false)]

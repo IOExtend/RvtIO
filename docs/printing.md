@@ -948,7 +948,9 @@ material tint over the opaque view base, with surface marks and model edges draw
 glazing marks take their width from the saved Fill Patterns projection pen at the viewport scale.
 In opaque overview sections, the nearer opaque frame of a window hides the projected sash edges it
 covers. The frame's decoded openings leave the sash edges inside them visible.
-In a fine opaque detail, a nearer transverse face of the host wall hides the spans of a projected window edge it covers.
+In overview elevations with a saved view plane and in fine opaque details, a nearer transverse face
+of the host wall hides the spans of a projected window edge it covers. The wall's broad faces still
+allow the inserted window to show through its opening.
 Opaque fine section callouts with ambient shadows also account for entirely glazed curtain panels
 in a screen-space depth pass clipped to the saved crop. The pass adds the contribution of visible
 panes to view-aligned walls with the default surface fill. The sampling extent follows the paper
