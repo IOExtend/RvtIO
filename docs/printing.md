@@ -401,6 +401,10 @@ In the A101 Solar Analysis control, hiding only the railings changes 5,091 pixel
 levels in the walkway crop at 288 dpi. On those pixels, RvtIO's RGB mean absolute error is 66.82 against
 the saved native view and 27.39 against the view with railings hidden. Hiding the walkway slab itself
 increases the error on the pixels affected by its removal from 20.75 to 98.29.
+With native cast shadows disabled, the dark rail outlines remain. Solar studies draw the projected planar
+rail edges and the silhouette edges of decoded cylindrical rails at the full saved pen width, testing
+their depth against opaque geometry. In the supplied A101 PDF, this lowers walkway RGB mean absolute
+error from 14.10 to 9.43 at 288 dpi.
 To include Revit's full rendered study, export and crop the viewport image above its title, then supply the image
 and its sheet bounds to the composer.
 

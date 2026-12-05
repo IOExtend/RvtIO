@@ -383,6 +383,10 @@ internal static class ShadedViewport
                 && category == (int)BuiltInCategory.OST_Topography
                 && document.RawData.SiteContours?.TryGetValue(element.Id, out var contours) == true
                 ? ProjectContours(contours) : [];
+            bool solarRailing = showEdges && view.SolarStudy != null
+                && category is (int)BuiltInCategory.OST_StairsRailing or (int)BuiltInCategory.OST_RailingTopRail
+                    or (int)BuiltInCategory.OST_RailingHandRail;
+            var cylinderEdges = solarRailing ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look) : null;
             foreach (var face in geometry.Faces)
             {
                 if (face.OuterVertices is not { Count: >= 3 } ring
@@ -430,14 +434,21 @@ internal static class ShadedViewport
                 ViewportSurfaceEdges? slabCutEdges = null;
                 if (showEdges)
                 {
-                    if (face.PlaneSurface && face.SourceLoops is { Count: > 0 } loops)
+                    bool[]? incoming = cylinderEdges?.GetValueOrDefault(face);
+                    if (solarRailing && !face.PolygonMesh && (face.PlaneSurface || incoming != null))
+                    {
+                        if (face.PlaneSurface && face.SourceLoops is { Count: > 0 } railingLoops)
+                            foreach (var loop in railingLoops) DrawRailingEdges(loop, null, category);
+                        else DrawRailingEdges(ring, incoming, category);
+                    }
+                    else if (face.PlaneSurface && face.SourceLoops is { Count: > 0 } loops)
                     {
                         edges = SourceEdges(loops, category);
                         if (view.SolarStudy != null && category == (int)BuiltInCategory.OST_Floors)
                             slabCutEdges = SourceEdges(loops, category, sectionCut: true);
                     }
-                    if (edges == null && (face.PolygonMesh && category == (int)BuiltInCategory.OST_Entourage
-                        || display != null && face.PlaneSurface && !face.PolygonMesh))
+                    else if (face.PolygonMesh && category == (int)BuiltInCategory.OST_Entourage
+                        || display != null && face.PlaneSurface && !face.PolygonMesh)
                         edges = SourceEdges([ring], category);
                 }
                 int surfaceColor = material.Color;
@@ -532,6 +543,15 @@ internal static class ShadedViewport
             var (edgeWidth, color) = Pen(category, cut: sectionCut);
             return new(lines, edgeWidth, color);
         }
+
+        void DrawRailingEdges(List<double[]> ring, bool[]? incoming, int category)
+        {
+            var (width, color) = Pen(category);
+            for (int i = 0; i < ring.Count; i++)
+                if (incoming?[i] != false && ProjectLine(ring[(i + ring.Count - 1) % ring.Count], ring[i]) is { } line)
+                    AddLineSurface(line.From, line.To, width, color);
+        }
+
         if (shadows?.GroundShadowBounds is { } footprint)
         {
             left = Math.Min(left, anchorX + factor * footprint.Left);

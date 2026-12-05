@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print the visible edges of solar study railings with their full projection pen.
 - Clip solar study guides behind opaque model geometry.
 - Draw round RPC planting outlines as curves in site plans.
 - Print continuous soil hatch grids and the saved cut-pattern color on elevations and sections.

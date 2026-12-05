@@ -26,6 +26,18 @@ public static partial class ElevationPrinter
         return surfaces;
     }
 
+    internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry, double[] direction)
+    {
+        if (SmoothSurfaces(elementId, geometry) is not { Count: > 0 } surfaces) return null;
+        var facets = geometry.Faces.Where(face => !face.PlaneSurface && face.OuterVertices is { Count: >= 3 }
+            && surfaces.TryGetValue((face.GeometryNode, face.MeshMarker), out var surface) && surface.Radius > 0).ToArray();
+        if (facets.Length == 0) return null;
+        var flags = CylinderFacetEdges(facets, surfaces, direction);
+        foreach (var face in facets)
+            if (!flags.ContainsKey(face)) flags.Add(face, Enumerable.Repeat(true, face.OuterVertices!.Count).ToArray());
+        return flags;
+    }
+
     private static Dictionary<GeoFace, bool[]> CylinderFacetEdges(IEnumerable<GeoFace> faces,
         IReadOnlyDictionary<(int Node, uint Marker), SmoothSurface> surfaces, double[] direction)
     {
