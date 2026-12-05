@@ -1132,6 +1132,9 @@ their patterns and cast shadows, and the portions of projected edges known to li
 In cropped opaque overview sections with surface patterns, the same depth clipping applies to wall faces.
 Projected terrain covers the parts of retaining walls behind it, including their surface hatches.
 The native Longitudinal Section exposes the continuation of the concrete hatch when the topography is hidden.
+Overlapping opaque wall faces are clipped at their plane depths across the overlap when either face is
+oblique. Openings in the nearer face leave the farther surface visible. This keeps the shaded face of
+the slanted retaining wall visible in Building Section where its back face has a nearer mean depth.
 With ambient shadows enabled, these sections also sample the placed terrain between a patterned wall
 and the section plane. The saved ambient intensity and distance along each ray control the terrain
 contribution. Native controls on the Longitudinal and Building Sections show that hiding the terrain

@@ -320,11 +320,15 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(5.5, false)]
-    [InlineData(5.5, true)]
-    [InlineData(5, false)]
-    [InlineData(4.5, false)]
-    public void Collect_ClipsAnObliqueWallAtTheActualDepthOfAnOpaqueWall(double alignedDepth, bool backFacing)
+    [InlineData(5.5, false, false)]
+    [InlineData(5.5, true, false)]
+    [InlineData(5, false, false)]
+    [InlineData(4.5, false, false)]
+    [InlineData(5.5, false, true)]
+    [InlineData(5.5, true, true)]
+    [InlineData(4.5, false, true)]
+    public void Collect_ClipsAnObliqueWallAtTheActualDepthOfAnOpaqueWall(
+        double alignedDepth, bool backFacing, bool section)
     {
         var view = SectionView(927, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -343,10 +347,12 @@ public class ElevationPrinterTests
         }
         var document = Document(view, material, oblique, aligned);
         document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        if (section) document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
             { [view.Id] = (Math.PI, Math.PI / 4, 1, 60) };
 
-        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "east", planeView: view));
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, section ? "section" : "east", planeView: view));
         var (outline, visible) = Assert.Single(content.WallClippedFaces!);
 
         if (alignedDepth > 5)
@@ -9616,7 +9622,7 @@ public class ElevationPrinterTests
     public void SectionWallPaint_UsesTheRoofPlaneAtThePointOfOverlap()
     {
         var visibility = new ElevationPrinter.ElevationShadows.WallPaintVisibility(
-            [1, 0, 0], [0, 0, 1], [0, 1, 0], roofOcclusionOnly: true);
+            [1, 0, 0], [0, 0, 1], [0, 1, 0]);
         List<(double X, double Y)> roof = [(0, 0), (10, 0), (10, 10), (0, 10)];
         List<(double X, double Y)> wall = [.. roof];
         double n = Math.Sqrt(5);

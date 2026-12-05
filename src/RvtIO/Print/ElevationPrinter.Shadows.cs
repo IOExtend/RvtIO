@@ -170,7 +170,7 @@ public static partial class ElevationPrinter
             return result;
         }
 
-        internal sealed class WallPaintVisibility(double[] h, double[] v, double[] d, bool roofOcclusionOnly = false)
+        internal sealed class WallPaintVisibility(double[] h, double[] v, double[] d)
         {
             private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique, bool Roof)> _covers = [];
             private readonly List<(VisibleFacet Facet, (double Depth, int Index) Order, bool Oblique, bool RoofOnly)> _faces = [];
@@ -184,8 +184,8 @@ public static partial class ElevationPrinter
                 if (!roofCover)
                 {
                     bool cap = face.Normal[2] > 1e-9;
-                    _faces.Add((facet, order, oblique, cap || roofOcclusionOnly));
-                    if (cap || roofOcclusionOnly) return;
+                    _faces.Add((facet, order, oblique, cap));
+                    if (cap) return;
                 }
                 var triangles = new List<VisibleFacet>();
                 AddOccluder(triangles, h, v, d, points, face.Normal, corners[0], depth, holes);

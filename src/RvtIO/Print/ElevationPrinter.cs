@@ -560,7 +560,7 @@ public static partial class ElevationPrinter
         bool patternedOverviewElevation = !cut && drawTerrainCut && showSurfacePatterns;
         bool sectionRoofPaint = overviewSection && opaqueSection && showSurfacePatterns;
         var wallPaintVisibility = patternedOverviewElevation && shadows != null || sectionRoofPaint
-            ? new ElevationShadows.WallPaintVisibility(H, V, D, roofOcclusionOnly: sectionRoofPaint) : null;
+            ? new ElevationShadows.WallPaintVisibility(H, V, D) : null;
         bool drawElevationFloorLayers = patternedOverviewElevation && viewDetail == 3 && elevationTerrainCrop.HasValue
             && document.RawData.OpaquePlanViews?.Contains(planeView!.Id) == true;
         List<DetailAnnotations.LayerBoundary>? layerBoundaries =
