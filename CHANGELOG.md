@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Use the fixture projection pen where the base of a projection-only plumbing fixture meets a cut building pad in a Fine overview section.
 - Print closed site solids in front of farther model faces in opaque overview sections.
 - Shade visible site terrain that faces away from the saved light direction.
 - Ink the soil half of an inset terrain cut where it meets a cut wall or pad in an opaque section.

@@ -372,4 +372,30 @@ public static partial class ElevationPrinter
                 : VisibleTerrainEdges([edge], masks, [], coverBoundary: false, preserveDashOrigin: true);
         }
     }
+
+    private static List<CollectedEdge> ApplyFixturePadContacts(List<CollectedEdge> edges, List<CollectedEdge> contacts)
+    {
+        const double tolerance = 0.1;
+        const int pad = (int)BuiltInCategory.OST_BuildingPad;
+        const int fixture = (int)BuiltInCategory.OST_PlumbingFixtures;
+        var retained = new List<CollectedEdge>(edges.Count);
+        var replaced = new List<CollectedEdge>();
+        foreach (var edge in edges)
+        {
+            if (!edge.IsCut || edge.CategoryId != pad)
+            {
+                retained.Add(edge);
+                continue;
+            }
+            // The underside's intersection with the section plane supplies the shared boundary.
+            var covered = contacts.Select(contact => CommonCollinearSpan(edge, contact, tolerance))
+                .OfType<CollectedEdge>().ToArray();
+            retained.AddRange(UncoveredCollinearSpans(edge, covered, tolerance));
+            replaced.AddRange(covered.Select(span => span with { CategoryId = fixture, IsCut = false }));
+        }
+        var projections = retained.Where(edge => !edge.IsCut && edge.CategoryId == fixture).ToArray();
+        foreach (var span in MergeOverlaps(replaced))
+            retained.AddRange(UncoveredCollinearSpans(span, projections, tolerance));
+        return retained;
+    }
 }

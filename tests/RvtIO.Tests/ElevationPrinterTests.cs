@@ -3995,6 +3995,54 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(-3, 0, false)]
+    [InlineData(0, 0.25, false)]
+    public void Collect_UsesAProjectionOnlyFixturePenWhereItsBaseMeetsACutPad(
+        double depthOffset, double baseOffset, bool contact)
+    {
+        const int padCategory = (int)BuiltInCategory.OST_BuildingPad;
+        const int fixtureCategory = (int)BuiltInCategory.OST_PlumbingFixtures;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        var pad = new Element
+        {
+            Id = 901, CategoryId = padCategory, Geometry = ZoneBox(-0.5, 0, -3, 3),
+            BoundingBox = [8, -3, -0.5, 12, 3, 0],
+        };
+        var geometry = ZoneBox(baseOffset, baseOffset + 1, -1, 1);
+        foreach (var face in geometry.Faces)
+            foreach (var vertex in face.OuterVertices!)
+                vertex[0] += depthOffset;
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        var fixture = new Element
+        {
+            Id = 902, CategoryId = fixtureCategory, Geometry = geometry,
+            BoundingBox = [8 + depthOffset, -1, baseOffset, 12 + depthOffset, 1, baseOffset + 1],
+        };
+        var document = Document(view, pad, fixture);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [1] = (padCategory, -1, 2, 2, 0, 0),
+            [2] = (fixtureCategory, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var topEdges = content.Edges.Where(edge => Math.Abs(edge.Y1) < 1e-6 && Math.Abs(edge.Y2) < 1e-6).ToArray();
+        var padSpans = topEdges.Where(edge => edge.IsCut && edge.CategoryId == padCategory)
+            .Select(edge => (Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 6),
+                Math.Round(Math.Max(edge.X1, edge.X2) / FeetToMillimetres, 6))).OrderBy(span => span.Item1);
+        Assert.Equal(contact ? [(-3d, -1d), (1d, 3d)] : [(-3d, 3d)], padSpans);
+        if (contact)
+        {
+            var projection = Assert.Single(topEdges, edge => !edge.IsCut && edge.CategoryId == fixtureCategory);
+            Assert.Equal(2 * FeetToMillimetres, Math.Abs(projection.X2 - projection.X1), 6);
+        }
+    }
+
+    [Theory]
     [InlineData(true, true, 1, true)]
     [InlineData(true, false, 1, false)]
     [InlineData(false, true, 1, false)]

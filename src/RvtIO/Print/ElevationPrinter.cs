@@ -540,6 +540,7 @@ public static partial class ElevationPrinter
         var terrainSideEdges = new List<(CollectedEdge Edge, double SectionOffset, int SoilSide)>();
         var terrainPads = new List<(double From, double To)>();
         var padProfile = new List<CollectedEdge>();
+        var fixturePadContacts = new List<CollectedEdge>();
         var terrainForeground = new List<List<(double X, double Y)>>();
         var terrainSectionMasks = new List<List<(double X, double Y)>>();
         var cutFaces = paintDetailCuts ? terrainSectionMasks : modelSectionMasks;
@@ -1034,6 +1035,9 @@ public static partial class ElevationPrinter
                 : null;
             if (meshSilhouette != null && fineFurniture) supplementalSilhouettes.Add(element.Id);
             bool finePlumbing = viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
+            bool canMaskPad = finePlumbing && overviewSection && opaqueSection && PlacedSiteElement(element)
+                && PenWidths.NeverCuts(document, categoryId)
+                && geometry.BrepSolids is { Count: > 0 } fixtureSolids && fixtureSolids.All(solid => solid.IsClosed);
             IReadOnlySet<int>? fixtureOutlineFaces = null;
             if (overviewSection && opaqueSection && (overviewFurnitureMesh || finePlumbing
                     || categoryId == (int)BuiltInCategory.OST_LightingFixtures)
@@ -1378,6 +1382,10 @@ public static partial class ElevationPrinter
                 if (chords != null)
                 {
                     double planeDepth = planeOrigin[0] * D[0] + planeOrigin[1] * D[1] + planeOrigin[2] * D[2];
+                    bool fixtureBase = canMaskPad && face.PlaneSurface && Project(face.Normal, V, 1) < -1 + 1e-9
+                        && face.InnerLoops is not { Count: > 0 } && face.InnerVertices is not { Count: > 0 }
+                        && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                            ?.SerializedMaterialTransparency is not > 0;
                     foreach (var (ca, cb) in chords)
                     {
                         double ax = ca[0] * H[0] + ca[1] * H[1] + ca[2] * H[2];
@@ -1407,6 +1415,9 @@ public static partial class ElevationPrinter
                             wallChordSources.Add(rawChords.Count, (element.Id, chordMaterial));
                         rawChords.Add((ax, ay, bx, by, nnx, nny, nnz,
                             element.TypeId, element.CategoryId ?? 0, planeDepth));
+                        if (fixtureBase && Math.Abs(ay - by) < 1e-6)
+                            fixturePadContacts.Add(new CollectedEdge(ax, ay, bx, by, planeDepth, planeDepth,
+                                -1, -1, 0, 0, 0, 0, CategoryId: categoryId));
                         minX = Math.Min(minX, Math.Min(ax, bx)); maxX = Math.Max(maxX, Math.Max(ax, bx));
                         minY = Math.Min(minY, Math.Min(ay, by)); maxY = Math.Max(maxY, Math.Max(ay, by));
                     }
@@ -3286,6 +3297,8 @@ public static partial class ElevationPrinter
         for (int i = 0; i < edges.Count; i++)
             if (edges[i].IsCut && PenWidths.NeverCuts(document, edges[i].CategoryId))
                 edges[i] = edges[i] with { IsCut = false };
+        if (fixturePadContacts.Count > 0)
+            edges = ApplyFixturePadContacts(edges, fixturePadContacts);
         // Visibility uses face indices in collection order. Reorder the fills only for painting.
         // Stable at each depth. Shaded electrical views paint equipment and duct caps over muted context.
         var painted = shadedElectricalView
