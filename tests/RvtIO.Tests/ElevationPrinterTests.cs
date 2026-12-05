@@ -7139,6 +7139,50 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(1, 0, true, true, true)]
+    [InlineData(8, 0, true, true, false)]
+    [InlineData(1, 0, false, false, false)]
+    [InlineData(1, 0.25, true, false, false)]
+    public void Collect_OverviewSectionShadesUnpatternedExteriorWallCores(
+        double terrainDepth, double transparency, bool ambientLight, bool neutralFill, bool shaded)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+            ViewCrop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0], -3, -1, 6, 6, true),
+        };
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var material = new Element { Id = 903, SerializedMaterialTransparency = transparency };
+        var type = new Element
+        {
+            Id = 904, SerializedBasicWallTypeFunction = 1,
+            SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(0.5), 1, 0, material.Id, -1, 0, 0)],
+        };
+        var wall = QuadWall(901, [[0, 4, 1], [4, 6, 1], [4, 6, 4], [0, 4, 4]], [1 / Math.Sqrt(5), -2 / Math.Sqrt(5), 0]);
+        wall.TypeId = type.Id;
+        var face = Assert.Single(wall.Geometry!.Faces);
+        face.PlaneSurface = true;
+        face.RenderStyleId = material.Id;
+        var terrain = QuadWall(902,
+            [[-5, terrainDepth, 0], [7, terrainDepth, 0], [7, terrainDepth + 2, 3], [-5, terrainDepth + 2, 3]],
+            [0, -1.5, 1], (int)BuiltInCategory.OST_Topography);
+        Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, wall, type, material, terrain);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        if (ambientLight) document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.8 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var points = Assert.Single(content.Faces).Points;
+        Assert.Equal(neutralFill ? 253 / 255d : (double?)null, content.FaceFills?.GetValueOrDefault(points));
+        var tone = content.AmbientTones?.GetValueOrDefault(points);
+        Assert.Equal(shaded, tone != null);
+        if (tone != null) Assert.Contains(tone.Image.Rgb, gray => gray < 253);
+    }
+
+    [Theory]
     [InlineData(3, 0, false, true)]
     [InlineData(55, 0, false, false)]
     [InlineData(3, 0.5, false, false)]

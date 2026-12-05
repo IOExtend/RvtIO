@@ -1131,6 +1131,13 @@ public static partial class ElevationPrinter
             var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
                 && categoryId == (int)BuiltInCategory.OST_Walls
                 ? document.GetElement(element.TypeId) : null;
+            int? overviewWallMaterial = overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Walls
+                && PlacedSiteElement(element) && document.GetElement(element.TypeId) is
+                    { SerializedBasicWallTypeFunction: 1,
+                        SerializedHostTypeLayers: [{ RawFunction: 1, RawMaterialId: > 0 and int overviewCore }] }
+                && document.GetElement(overviewCore)?.SerializedMaterialTransparency is not > 0
+                && document.RawData.MaterialPatterns?.GetValueOrDefault(overviewCore).SurfacePatternId is not > 0
+                ? overviewCore : null;
             var wallFaceLayers = detailCallout && !detailPath ? wallType?.SerializedHostTypeLayers : null;
             int? calloutWallCore = paintDetailCuts && wallType is
                 { SerializedBasicWallTypeFunction: 1,
@@ -1638,6 +1645,11 @@ public static partial class ElevationPrinter
                     && document.RawData.GraphicsStyles?.GetValueOrDefault(face.GeometryStyle).Category
                         == (int)BuiltInCategory.OST_WindowsGlassProjection;
                 if (overviewGlass) sideGray = overviewGlassGray;
+                const double neutralWallGray = 253 / 255d;
+                bool shadeOverviewWall = overviewWallMaterial is int coreMaterialId
+                    && face.RenderStyleId == coreMaterialId && face.PlaneSurface && minDepth > viewPlaneDepth
+                    && Math.Abs(face.Normal[2]) <= 1e-6 && Project(face.Normal, D, 1) < -1e-9;
+                if (shadeOverviewWall) sideGray = neutralWallGray;
                 bool structuralWallProjection = structuralWallMaterial.HasValue && ambientBlocker
                     && face.RenderStyleId == structuralWallMaterial && Project(face.Normal, D, 1) < -1 + 1e-9
                     && minDepth > viewPlaneDepth;
@@ -1830,6 +1842,10 @@ public static partial class ElevationPrinter
                         AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1),
                         overviewGlassGray, sampleTerrainToSectionPlane: true);
                 }
+                if (shadeOverviewWall)
+                    overviewTerrainAmbient!.AddReceiver(points, faceOpenings,
+                        AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1), neutralWallGray,
+                        sampleTerrainToSectionPlane: true, extendToneAtBoundary: true);
                 if (!regularPaneOverride && detailGlass?.GetValueOrDefault(points).Opacity is > 0)
                     ambient?.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
                 double? authoredDoorGray = shadeDoorFinish ? faceFills.GetValueOrDefault(points) : null;
