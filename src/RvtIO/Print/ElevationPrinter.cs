@@ -1135,8 +1135,8 @@ public static partial class ElevationPrinter
             bool projectedDetailBody = physicalOccluder
                 && (savedDetailCallout && categoryId == (int)BuiltInCategory.OST_Floors
                     || (savedDetailCallout || fullSectionCallout)
-                        && (IsRailingCategory(categoryId)
-                            || categoryId is (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions))
+                        && categoryId is ((int)BuiltInCategory.OST_StairsRailing
+                            or (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions))
                 && geometry.Faces.All(face => face.OuterVertices is { Count: >= 3 } ring
                     && ring.All(point => Project(point, D) > viewPlaneDepth));
             var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
@@ -1656,7 +1656,7 @@ public static partial class ElevationPrinter
                 bool neutralCalloutSlab = detailCallout && !paintDetailCuts && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Floors;
                 bool projectedDetailSide = projectedDetailBody && alignedUprightSide;
-                // The projected face can lie beyond the section even when a connected rail crosses it.
+                // Use each rail face's depth. A saved top rail keeps edge-on shadow casters.
                 bool projectedCalloutRail = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
                     && IsRailingCategory(categoryId);
                 bool projectedFurnitureSide = regularFineSection && alignedUprightSide

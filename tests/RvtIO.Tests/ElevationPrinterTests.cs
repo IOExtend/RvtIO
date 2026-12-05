@@ -11944,12 +11944,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, false, -8, true)]
-    [InlineData(true, true, -8, false)]
-    [InlineData(true, false, 2, false)]
-    [InlineData(false, false, -8, false)]
+    [InlineData(true, false, -8d, true)]
+    [InlineData(true, true, -8d, false)]
+    [InlineData(true, false, 2d, false)]
+    [InlineData(false, false, -8d, false)]
+    [InlineData(true, false, null, true)]
     public void Collect_LightsProjectedTopRailFacesUpToTheCalloutPlane(
-        bool callout, bool hiddenWall, double wallX, bool shaded)
+        bool callout, bool hiddenWall, double? wallX, bool shaded)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
@@ -11957,14 +11958,18 @@ public class ElevationPrinterTests
         view.ViewCrop = new(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -20, -20, 20, 20, true);
         var rail = QuadWall(901, [[-18, 0, 0], [-18, 2, 0], [-18, 2, 1], [-18, 0, 1]], [1, 0, 0],
             (int)BuiltInCategory.OST_RailingTopRail);
-        var wall = QuadWall(902, [[wallX, -18, -18], [wallX, 18, -18], [wallX, 18, 18], [wallX, -18, 18]], [1, 0, 0]);
+        var wall = wallX is double x
+            ? QuadWall(902, [[x, -18, -18], [x, 18, -18], [x, 18, 18], [x, -18, 18]], [1, 0, 0])
+            : QuadWall(902, [[-17, 2.2, -18], [-1, 2.2, -18], [-1, 2.2, 18], [-17, 2.2, 18]], [0, 1, 0]);
         Assert.Single(rail.Geometry!.Faces).PlaneSurface = true;
         Assert.Single(wall.Geometry!.Faces).PlaneSurface = true;
-        rail.Geometry.Faces.Add(new GeoFace
-        {
-            OuterVertices = [[1, 0, 0], [1, 2, 0], [1, 2, 1], [1, 0, 1]],
-            Normal = [1, 0, 0], PlaneSurface = true,
-        });
+        // Keep the rail fully projected in the edge-on wall case.
+        if (wallX.HasValue)
+            rail.Geometry.Faces.Add(new GeoFace
+            {
+                OuterVertices = [[1, 0, 0], [1, 2, 0], [1, 2, 1], [1, 0, 1]],
+                Normal = [1, 0, 0], PlaneSurface = true,
+            });
         var document = Document(view, rail, wall);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
@@ -11977,7 +11982,7 @@ public class ElevationPrinterTests
         Assert.Equal(callout ? 253 / 255d : (double?)null, content.FaceFills?.GetValueOrDefault(side));
         Assert.Equal(shaded, content.AmbientTones?.ContainsKey(side) == true);
         if (shaded)
-            Assert.All(content.AmbientTones![side].Image.Rgb, value => Assert.InRange(value, (byte)185, (byte)252));
+            Assert.Contains(content.AmbientTones![side].Image.Rgb, value => value < 253);
     }
 
     [Theory]

@@ -3049,8 +3049,12 @@ residual is not missing geometry in most places:
 - A projected, view-aligned railing face in a Fine full-section callout receives local ambient
   shadows and shadows from opaque surfaces and terrain up to the section plane. This also applies
   to saved top rails and to projected faces on a continuous rail that crosses the cut elsewhere.
+  Saved top rails retain shadows from faces projected edge-on, including when the entire rail lies
+  behind the cut plane.
   In Main Stair Detail, hiding the Timber Clad wall 234869 in Revit lightens the far rail by 27 gray
-  levels. That wall lies beyond the local ambient sampling reach.
+  levels. That wall lies beyond the local ambient sampling reach. Retaining the edge-on casters
+  lowers the upper rail crop's mean absolute gray error at 432 dpi from 20.02 to 9.22. The four
+  sampled rail interiors are still 6 to 11 gray levels darker than the supplied Revit print.
 
 - In the same callout, the unlayered end of the composite wall below the Level 2 slab prints at
   gray 253 in isolation, 251 with the floors visible and 244–246 with only the terrain visible
