@@ -100,12 +100,12 @@ internal static class PartitionFraming
         Action<int, uint, uint, ReadOnlyMemory<byte>> Chain, Action End);
 
     internal static bool WalkStream(Stream stored, Tags tags, int idWidth, Action<Record> onRecord,
-        out string? failure, out int blocks, BlockCallbacks? onBlock = null) =>
-        WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock);
+        out string? failure, out int blocks, BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null) =>
+        WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock, chainBuffer);
 
     private static bool WalkCore(ReadOnlyMemory<byte> raw, Stream? stored, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, List<int>? segmentLengths, List<byte[]>? segmentBytes,
-        BlockCallbacks? onBlock = null)
+        BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null)
     {
         failure = null;
         blocks = 0;
@@ -119,7 +119,10 @@ internal static class PartitionFraming
             using var prefetch = segmentBytes == null || OperatingSystem.IsBrowser() ? null : new SegmentPrefetch(tags);
             long inflated = 0; // output of all finished chains
             // One buffer for every chain of the stream: a chain is read by onRecord while it lies there and is gone with the next.
-            using var chain = new MemoryStream();
+            using var ownedBuffer = chainBuffer is null ? new MemoryStream() : null;
+            var chain = chainBuffer ?? ownedBuffer!;
+            chain.SetLength(0);
+            chain.Position = 0;
             while (true)
             {
                 Require(input.U16() == tags.ContentMarker, "content-marker");

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using ICSharpCode.SharpZipLib.Checksum;
 using RvtIO.Parsing;
 
@@ -24,13 +25,13 @@ internal static class DowngradePartitionRewriter
         IReadOnlyList<Addition> Additions, IReadOnlyDictionary<(ulong Owner, int Channel), byte[]> Replacements);
 
     internal static ContainerEntry Rewrite(
-        Stream stored, Stream destination,
+        Stream stored, Stream destination, MemoryStream chainBuffer,
         PartitionFraming.Tags sourceTags, int sourceWidth,
         PartitionFraming.Tags targetTags, int targetWidth,
         R22Transcoder transcoder,
         IReadOnlySet<ulong> knownDropped,
         IReadOnlyDictionary<int, uint> keptCounts,
-        Func<byte[], byte[], byte[]?>? tagFixer,
+        Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
         ProjectEdits? projectEdits = null)
     {
         if (sourceWidth is not (4 or 8) || targetWidth is not (4 or 8))
@@ -72,7 +73,7 @@ internal static class DowngradePartitionRewriter
                 BinaryPrimitives.WriteUInt16LittleEndian(signature, targetTags.SignatureMarker);
                 output.Write(signature);
             });
-        if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, _ => { }, out var sourceFailure, out _, blocks))
+        if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, _ => { }, out var sourceFailure, out _, blocks, chainBuffer))
             throw new InvalidDataException($"Partition stream framing is invalid: {sourceFailure}.");
 
         WriteHeader("", uint.MaxValue);
@@ -93,7 +94,7 @@ internal static class DowngradePartitionRewriter
             else adler.Update(record.Body.ToArray());
             if ((uint)adler.Value != record.Extra)
                 throw new InvalidDataException($"Rewritten record (block {record.Block}, channel {record.Channel}, owner {record.Owner}) has a mismatched Adler-32 checksum.");
-        }, out string? failure, out _);
+        }, out string? failure, out _, chainBuffer: chainBuffer);
         if (!ok) throw new InvalidDataException($"Rewritten partition stream failed framing verification: {failure}.");
         return entry;
 
@@ -119,7 +120,7 @@ internal static class DowngradePartitionRewriter
     internal sealed record PartitionState(HashSet<ulong> Owners, HashSet<ulong> Dropped);
 
     internal static PartitionState Inspect(
-        Stream stored, PartitionFraming.Tags tags, int width, R22Transcoder transcoder,
+        Stream stored, PartitionFraming.Tags tags, int width, R22Transcoder transcoder, MemoryStream chainBuffer,
         IReadOnlySet<ulong>? knownDropped = null, Dictionary<int, uint>? keptCounts = null)
     {
         ulong terminator = width == 8 ? ulong.MaxValue : uint.MaxValue;
@@ -152,18 +153,14 @@ internal static class DowngradePartitionRewriter
             if (transcoder.HasSourceClass(tag))
             {
                 shouldDrop = !transcoder.CanWriteRecord(tag, isElement);
-                if (!shouldDrop)
-                {
-                    byte[] body = record.Body.ToArray();
-                    shouldDrop = transcoder.Payload(body, 0, body.Length, out _) is null;
-                }
+                if (!shouldDrop) shouldDrop = transcoder.Payload(record.Body) is null;
             }
             if (shouldDrop)
             {
                 blockDropped.Add(record.Owner);
                 dropped.Add(record.Owner);
             }
-        }, out var failure, out _))
+        }, out var failure, out _, chainBuffer: chainBuffer))
             throw new InvalidDataException($"Partition stream framing is invalid: {failure}.");
         if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
         return new PartitionState(owners, dropped);
@@ -181,7 +178,7 @@ internal static class DowngradePartitionRewriter
         ulong sourceTerminator,
         ulong targetTerminator,
         IReadOnlySet<ulong> dropOwners,
-        Func<byte[], byte[], byte[]?>? tagFixer,
+        Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
         ProjectEdits? projectEdits,
         HashSet<int> addedChannels,
         HashSet<(ulong, int)> replacedRecords)
@@ -194,7 +191,8 @@ internal static class DowngradePartitionRewriter
         void FlushBatch()
         {
             if (batchCount == 0) return;
-            WriteSegment(output, targetTags, chain.UpperFlags, batchCount, checked((uint)batchBodyBytes), (uint)chain.Channel, chain.Opaque, batch.ToArray());
+            WriteSegment(output, targetTags, chain.UpperFlags, batchCount, checked((uint)batchBodyBytes),
+                (uint)chain.Channel, chain.Opaque, batch.GetBuffer().AsSpan(0, (int)batch.Length));
             batch.SetLength(0);
             batch.Position = 0;
             batchCount = 0;
@@ -257,7 +255,7 @@ internal static class DowngradePartitionRewriter
                     throw new DowngradeRefusedException("id-beyond-32-bits",
                         $"Element id {owner} does not fit in 32 bits and cannot be downgraded to a 4-byte release.");
                 newOwner = owner;
-                var rawBody = inf.Slice(bodyAt, bodySize);
+                var rawBody = chain.Inflated.Slice(bodyAt, bodySize);
                 byte[]? converted;
                 if (projectEdits?.Replacements.TryGetValue((owner, chain.Channel), out var edit) == true)
                 {
@@ -266,9 +264,8 @@ internal static class DowngradePartitionRewriter
                 }
                 else
                 {
-                    byte[] body = rawBody.ToArray();
-                    converted = bodySize >= 2 ? transcoder.Payload(body, 0, bodySize, out _) : null;
-                    if (converted is not null && tagFixer is not null && tagFixer(body, converted) is { } fixedBody)
+                    converted = bodySize >= 2 ? transcoder.Payload(rawBody) : null;
+                    if (converted is not null && tagFixer is not null && tagFixer(rawBody, converted) is { } fixedBody)
                         converted = fixedBody;
                 }
                 if (converted == null)
@@ -276,7 +273,7 @@ internal static class DowngradePartitionRewriter
                     // A body that cannot be rewritten on its own (an unknown nested structure) keeps its bytes
                     // behind an unknown class tag; the element stays framed and is left out by readers.
                     converted = new byte[bodySize >= 2 ? bodySize : 2];
-                    if (bodySize >= 2) rawBody[2..].CopyTo(converted.AsSpan(2));
+                    if (bodySize >= 2) rawBody.Span[2..].CopyTo(converted.AsSpan(2));
                     BinaryPrimitives.WriteUInt16LittleEndian(converted.AsSpan(0, 2), R22Transcoder.UnknownTag);
                 }
                 newBody = converted;
@@ -296,13 +293,13 @@ internal static class DowngradePartitionRewriter
         void WriteRecord(ulong owner, byte[] recordBody, uint checksum)
         {
             bool hasExtra = chain.Channel != 101;
-            byte[] header = new byte[targetWidth + (hasExtra ? 4 : 0) + 4];
+            Span<byte> header = stackalloc byte[targetWidth + (hasExtra ? 4 : 0) + 4];
             int hp = 0;
-            if (targetWidth == 8) { BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(hp, 8), owner); hp += 8; }
-            else { BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(hp, 4), (uint)owner); hp += 4; }
-            if (hasExtra) { BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(hp, 4), checksum); hp += 4; }
-            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(hp, 4), (uint)recordBody.Length);
-            byte[] footer = new byte[4];
+            if (targetWidth == 8) { BinaryPrimitives.WriteUInt64LittleEndian(header, owner); hp += 8; }
+            else { BinaryPrimitives.WriteUInt32LittleEndian(header, (uint)owner); hp += 4; }
+            if (hasExtra) { BinaryPrimitives.WriteUInt32LittleEndian(header[hp..], checksum); hp += 4; }
+            BinaryPrimitives.WriteUInt32LittleEndian(header[hp..], (uint)recordBody.Length);
+            Span<byte> footer = stackalloc byte[4];
             BinaryPrimitives.WriteUInt32LittleEndian(footer, (uint)recordBody.Length);
 
             int itemLength = header.Length + recordBody.Length + 4;
@@ -338,7 +335,7 @@ internal static class DowngradePartitionRewriter
         int offset = MaxSegmentBodyBytes;
         while (recordBody.Length - offset > MaxSegmentBodyBytes)
         {
-            byte[] middleSlice = recordBody.Slice(offset, MaxSegmentBodyBytes).ToArray();
+            ReadOnlySpan<byte> middleSlice = recordBody.Slice(offset, MaxSegmentBodyBytes);
             WriteSegment(output, tags, chain.UpperFlags | 3u, 0u, MaxSegmentBodyBytes, (uint)chain.Channel, chain.Opaque, middleSlice);
             offset += MaxSegmentBodyBytes;
         }
@@ -360,7 +357,7 @@ internal static class DowngradePartitionRewriter
         uint opaque,
         ReadOnlySpan<byte> inflatedBytes)
     {
-        byte[] gzPayload = GzipMember.Write(inflatedBytes);
+        byte[] gzPayload = GzipMember.Write(inflatedBytes, CompressionLevel.Optimal);
         uint segmentSize = checked((uint)(gzPayload.Length + 8));
 
         Span<byte> header = stackalloc byte[26];

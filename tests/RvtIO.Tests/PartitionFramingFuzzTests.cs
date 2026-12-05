@@ -119,6 +119,24 @@ public class PartitionFramingFuzzTests
         Assert.Equal("page-framing", failure);
     }
 
+    [Fact]
+    public void WalkStream_ReusesTheBorrowedChainBuffer()
+    {
+        using var input = new PageSizedReads(WithTails(LargePayload()));
+        using var chain = new MemoryStream();
+        chain.WriteByte(42);
+        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => { }, out var failure, out _,
+            chainBuffer: chain), failure);
+        byte[] first = chain.GetBuffer();
+        Assert.NotEmpty(first);
+
+        int records = 0;
+        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => records++, out failure, out _,
+            chainBuffer: chain), failure);
+        Assert.Equal(3, records);
+        Assert.Same(first, chain.GetBuffer());
+    }
+
     private sealed class PageSizedReads(byte[] bytes) : MemoryStream(bytes, writable: false)
     {
         public override int Read(Span<byte> buffer)

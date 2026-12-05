@@ -64,13 +64,14 @@ internal static class PagedGzipStream
         if (body == null) return null;
         int start = IsGzipHeader(body, 0) ? 0 : IsGzipHeader(body, PrefixLength) ? PrefixLength : -1;
         if (start < 0) return null;
-        return Inflate(body, start);
+        return InflateMember(body, start);
     }
 
     /// <summary>Inflates one gzip member and requires its CRC-32 and length trailer right after the deflate data.
     /// GZipStream cannot be used: it does not fail on a member cut before the trailer.</summary>
-    private static byte[]? Inflate(byte[] body, int start)
+    internal static byte[]? InflateMember(byte[] body, int start)
     {
+        if (start < 0 || start > body.Length - 18 || !IsGzipHeader(body, start)) return null;
         int deflateStart = HeaderEnd(body, start);
         if (deflateStart < 0) return null;
         var inflater = new Inflater(noHeader: true);

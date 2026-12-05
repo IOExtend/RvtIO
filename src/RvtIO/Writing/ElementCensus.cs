@@ -15,7 +15,8 @@ internal static class ElementCensus
     /// <summary>Elements per class name, or null with the reason in <paramref name="failure"/> when the count cannot be made from this
     /// file's layout: the class table has no framing classes, the id width is not known, or there is no partition stream.</summary>
     /// <exception cref="RvtInputException">A partition stream is present but its framing does not hold or a record has no class tag.</exception>
-    internal static Dictionary<string, int>? CountByClass(RootStorage root, SchemaDocument document, out string? failure, IReadOnlySet<ulong>? onlyOwners = null)
+    internal static Dictionary<string, int>? CountByClass(RootStorage root, SchemaDocument document,
+        out string? failure, IReadOnlySet<ulong>? onlyOwners = null, MemoryStream? chainBuffer = null)
     {
         failure = null;
         var schema = new FormatsSchema(document);
@@ -41,7 +42,7 @@ internal static class ElementCensus
                     || onlyOwners is not null && !onlyOwners.Contains(record.Owner)) return;
                 if (record.Body.Length < 2) { bad = true; return; }
                 tagOfOwner[record.Owner] = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
-            }, out string? walkFailure, out _);
+            }, out string? walkFailure, out _, chainBuffer: chainBuffer);
             if (!ok) throw new RvtInputException("truncated-or-damaged", $"Partition stream {name} is damaged: its framing does not hold ({walkFailure}).");
             if (bad) throw new RvtInputException("truncated-or-damaged", $"Partition stream {name} is damaged: it holds a record without a class tag.");
         }

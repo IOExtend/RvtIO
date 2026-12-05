@@ -14,7 +14,7 @@ namespace RvtIO.Writing;
 /// </summary>
 internal static class TagCellRewriter
 {
-    internal static Func<byte[], byte[], byte[]?>? Create(
+    internal static Func<ReadOnlyMemory<byte>, byte[], byte[]?>? Create(
         SchemaDocument sourceDoc, SchemaDocument targetDoc, IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas, int sourceWidth)
     {
         var target = new FormatsSchema(targetDoc);
@@ -25,8 +25,8 @@ internal static class TagCellRewriter
             sourceDoc.Classes.FirstOrDefault(c => c.Name == "FabricReinSpanSymbol") is { } fabricSymbol &&
             !sourceDoc.Classes.Any(c => c.Name == "IndependentTag" && c.Fields.Any(f => f.Name == "m_taggedElementId")))
             return (source, generic) => source.Length >= sizeof(ushort) &&
-                BinaryPrimitives.ReadUInt16LittleEndian(source) == fabricSymbol.Id
-                ? RewriteFabricHost(source, generic, sourceDoc, targetDoc, entitySchemas, sourceWidth, fabricSymbol.Id)
+                BinaryPrimitives.ReadUInt16LittleEndian(source.Span) == fabricSymbol.Id
+                ? RewriteFabricHost(source.ToArray(), generic, sourceDoc, targetDoc, entitySchemas, sourceWidth, fabricSymbol.Id)
                 : null;
         if (tag.Fields.All(f => f.Name != "m_taggedEntitiesCell") ||
             target.Get("TaggedEntitiesCell") is not { } targetCell ||
@@ -37,8 +37,8 @@ internal static class TagCellRewriter
         var sourceWalker = new WideBlockWalker(sourceDoc, (d, f) => d.Name + "." + f.Name, []);
         if (entitySchemas is not null) sourceWalker.UseEntitySchemas(entitySchemas, passUnknown: true);
         var tags = sourceDoc.Classes.Where(c => sourceWalker.IsA(c.Id, "IndependentTag")).Select(c => c.Id).ToHashSet();
-        return (source, generic) => source.Length >= sizeof(ushort) && tags.Contains(BinaryPrimitives.ReadUInt16LittleEndian(source))
-            ? Rewrite(source, generic, sourceWalker, targetDoc, transcoder, targetCell, (ushort)taggedElem.Id)
+        return (source, generic) => source.Length >= sizeof(ushort) && tags.Contains(BinaryPrimitives.ReadUInt16LittleEndian(source.Span))
+            ? Rewrite(source.ToArray(), generic, sourceWalker, targetDoc, transcoder, targetCell, (ushort)taggedElem.Id)
             : null;
     }
 

@@ -380,7 +380,7 @@ public sealed class DowngradeWriterTests : IDisposable
     }
 
     [Fact]
-    public void BasicFileInfoPatcher_ReplacesEveryYearOccurrence_KeepingLength()
+    public void BasicFileInfoPatcher_RewritesReleaseFields_KeepingLength()
     {
         byte[] data = RvtWriterTests.BuildBasicFileInfoBytes(2026);
         byte[] patched = BasicFileInfoPatcher.Patch(data, 2026, 2025);
@@ -389,6 +389,22 @@ public sealed class DowngradeWriterTests : IDisposable
         var info = BasicFileInfoReader.Parse(patched);
         Assert.Equal("2025", info["RevitVersion"]);
         Assert.DoesNotContain(Encoding.Unicode.GetBytes("2026"), patched);
+    }
+
+    [Fact]
+    public void BasicFileInfoPatcher_PreservesModelPathsThatContainTheReleaseYear()
+    {
+        const string central = @"C:\Models\2026\Central.rvt";
+        const string local = @"D:\Copies\Hospital-2026.rvt";
+        byte[] data = RvtWriterTests.BuildBasicFileInfoBytes(2026, worksharing: "File-Based Central",
+            centralPath: central, lastSavePath: local);
+
+        byte[] patched = BasicFileInfoPatcher.Patch(data, 2026, 2024);
+
+        var info = BasicFileInfoReader.Parse(patched);
+        Assert.Equal("2024", info["RevitVersion"]);
+        Assert.Equal(central, info["Central Model Path"]);
+        Assert.Equal(local, info["LastSavePath"]);
     }
 
     [Fact]

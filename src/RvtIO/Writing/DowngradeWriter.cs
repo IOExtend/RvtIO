@@ -137,10 +137,11 @@ internal static class DowngradeWriter
         // Clear references at the same transition as the omission, while their old owners are known.
         var knownOwners = new HashSet<ulong>();
         var knownDropped = new HashSet<ulong>();
+        using var chainBuffer = new MemoryStream();
         foreach (var (_, open) in sourcePartitions)
         {
             using var partition = open();
-            var state = DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder);
+            var state = DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer);
             knownOwners.UnionWith(state.Owners);
             knownDropped.UnionWith(state.Dropped);
         }
@@ -177,7 +178,7 @@ internal static class DowngradeWriter
             {
                 using var partition = open();
                 var ownersByBlock = new Dictionary<int, uint>();
-                var restate = DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder,
+                var restate = DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
                     knownDropped, ownersByBlock);
                 survivingOwnersByPartition.Add(path, ownersByBlock);
                 knownOwners.UnionWith(restate.Owners);
@@ -232,7 +233,8 @@ internal static class DowngradeWriter
             ["Formats/Latest"] = profileStored,
             ["BasicFileInfo"] = patchedBfi,
         };
-        if (ArchiveContents.ForTarget(sourceContents, profileContents) is { } contents && contents != sourceContents)
+        if (ArchiveContents.ForTarget(sourceContents, profileContents, sourceDoc, profileDoc, transcoder) is { } contents
+            && contents != sourceContents)
             replacements["Contents"] = contents;
         // Single-object Global streams: transcode the class object by class and field name.
         // A stream that does not open with a class of the source schema holds no class object
@@ -486,7 +488,7 @@ internal static class DowngradeWriter
         Dictionary<string, int>? omittedProjectElements = null;
         if (droppedOwners.Count != 0 || planResult.TargetRelease <= 2022)
         {
-            omittedProjectElements = ElementCensus.CountByClass(sourceRoot, sourceDoc, out _, droppedOwners);
+            omittedProjectElements = ElementCensus.CountByClass(sourceRoot, sourceDoc, out _, droppedOwners, chainBuffer);
         }
         var omittedOwners = new HashSet<ulong>(droppedOwners);
         if (restored is not null)
@@ -533,12 +535,12 @@ internal static class DowngradeWriter
                 {
                     // The last planning pass used the drop set from before the last update.
                     keptCounts.Clear();
-                    var state = DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder,
+                    var state = DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
                         knownDropped, keptCounts);
                     if (!state.Dropped.IsSubsetOf(knownDropped))
                         throw new InvalidDataException("Additional omitted elements were detected after writing the element table.");
                 }
-                return DowngradePartitionRewriter.Rewrite(partition, destination, sourceTags, sourceWidth,
+                return DowngradePartitionRewriter.Rewrite(partition, destination, chainBuffer, sourceTags, sourceWidth,
                     targetTags, targetWidth, transcoder, knownDropped, keptCounts, tagFixer, edits);
             }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)

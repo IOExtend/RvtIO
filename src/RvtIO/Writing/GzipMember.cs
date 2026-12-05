@@ -21,14 +21,14 @@ internal static class GzipMember
     private static readonly byte[] EmptyDeflate = [0x03, 0x00];
 
     /// <summary>The gzip member that inflates to <paramref name="data"/>.</summary>
-    internal static byte[] Write(ReadOnlySpan<byte> data)
+    internal static byte[] Write(ReadOnlySpan<byte> data, CompressionLevel compression = CompressionLevel.SmallestSize)
     {
         using var stream = new MemoryStream();
         stream.Write(Header);
         if (data.IsEmpty)
             stream.Write(EmptyDeflate); // DeflateStream writes nothing at all for empty input on some runtimes
         else
-            using (var deflate = new DeflateStream(stream, CompressionLevel.SmallestSize, leaveOpen: true))
+            using (var deflate = new DeflateStream(stream, compression, leaveOpen: true))
                 deflate.Write(data);
         var crc = new Crc32();
         crc.Update(data.ToArray());
