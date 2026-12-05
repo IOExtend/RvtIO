@@ -926,6 +926,9 @@ the dimensions of the embedded shadow tile and the sampled wall's median tones.
 Regular fine sections also approximate ambient shadows on supported planar opaque surfaces. Nearby
 placed geometry reduces the ambient light at sampled points. Regular cropped sections include placed terrain
 and other verified planar facets. An opaque hit inside the local sampling radius blocks its ray completely.
+In regular fine sections, view-aligned upright furniture faces use a neutral Hidden Line base.
+Only blockers with projected area contribute to their ambient shading. In the Stair Section control,
+hiding the adjacent walls, floors or railings left the bench tone unchanged.
 Fine section callouts also sample ambient shadows on the saved mesh facets of opaque cylindrical furniture surfaces.
 The closed furniture mesh supplies the small facets of rounded ends as well as the long side facets.
 Facets of the same cylinder can share one shaded image clipped to their combined outlines. The printer

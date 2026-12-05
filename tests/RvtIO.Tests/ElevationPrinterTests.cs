@@ -3376,6 +3376,32 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_ShadesProjectedFurnitureFromBlockersWithAVisibleSurface(bool projectedBlocker)
+    {
+        var view = SectionView(900, [12, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(12, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -2, 5, 5, true);
+        var furniture = QuadWall(901, [[8, 0, 0], [8, 1, 0], [8, 1, 1], [8, 0, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Furniture);
+        Assert.Single(furniture.Geometry!.Faces).PlaneSurface = true;
+        var blocker = projectedBlocker
+            ? QuadWall(902, [[9, -2, -2], [9, 2, -2], [9, 2, 2], [9, -2, 2]], [-1, 0, 0])
+            : QuadWall(902, [[7, 1.1, -2], [11, 1.1, -2], [11, 1.1, 2], [7, 1.1, 2]], [0, -1, 0]);
+        Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, furniture, blocker);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var front = Assert.Single(content.Faces, face => Math.Abs(face.Depth + 8 * FeetToMillimetres) < 1e-6);
+        Assert.Equal(253 / 255d, content.FaceFills![front.Points]);
+        Assert.Equal(projectedBlocker, content.AmbientTones?.ContainsKey(front.Points) == true);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

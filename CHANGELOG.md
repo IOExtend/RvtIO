@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Use the neutral Hidden Line fill and projected blockers to shade upright furniture faces in fine sections.
 - Shade opaque door finishes in fine building sections using terrain visible through the section opening.
 - Draw the terrain cut pen on the soil side where a grade step meets a cut wall in an elevation.
 - Draw the projected part of a sloping wall below an architectural plan cut and exclude walls owned by family definitions from standalone plan linework.

@@ -1550,7 +1550,9 @@ public static partial class ElevationPrinter
                 bool neutralCalloutSlab = detailCallout && !paintDetailCuts && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Floors;
                 bool projectedDetailSide = projectedDetailBody && alignedUprightSide;
-                double? sideGray = neutralCalloutSlab || projectedDetailSide ? 253 / 255d : null;
+                bool projectedFurnitureSide = regularFineSection && alignedUprightSide
+                    && categoryId == (int)BuiltInCategory.OST_Furniture;
+                double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedFurnitureSide ? 253 / 255d : null;
                 // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
                 bool overviewGlass = overviewWindow && paneTransparency == 0 && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1e-9
@@ -1788,7 +1790,7 @@ public static partial class ElevationPrinter
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: belowWallBase || projectedDetailSide || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
+                        ignoreEdgeOnHits: belowWallBase || projectedDetailSide || projectedFurnitureSide || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
                                     || exteriorFinish is int outside && face.RenderStyleId == outside)),
