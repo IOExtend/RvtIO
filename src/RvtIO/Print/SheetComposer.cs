@@ -1061,8 +1061,10 @@ public static partial class SheetComposer
                 false => no,
                 _ => cell.Text,
             }).ToList()).ToList();
-        bool separateTableBlocks = columnTable
-            || authoredRows != null && schedule.InitialSpacer && schedule.BodySections.Count == 1;
+        bool groupedPlantingSpacer = schedule.CategoryId == PlantingCategoryId
+            && schedule.BodySections is [{ LeadingEmpty: > 0 }];
+        bool separateTableBlocks = columnTable || schedule.InitialSpacer && schedule.BodySections.Count == 1
+            && (authoredRows != null || groupedPlantingSpacer);
         if (revision)
         {
             // The revisions explicitly present on this sheet (rvt-prt sheet_revs): the reference lists none,

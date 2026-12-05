@@ -1888,6 +1888,7 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   row pitch, and a 4 mm cap height gives a 21.732 pt pitch.
   Planting rows group the placed instances by their resolved type (type mark with the T{n} fallback, common
   name from the type), with the stored leading empty rows and a header that wraps into its columns.
+  A saved initial spacer interrupts the internal column rules between the headings and the grouped body rows.
 - **The table grids of the title block family**: the linework, fixed texts and labels of the symbol are drawn, and the
   per-sheet schedule instances (revision tables, planting schedule, How-do-I table) print from their decoded view
   blocks; the symbol-embedded schedule template itself (the cached revision grid with GINFO_NOT_PRINTED) is left out.

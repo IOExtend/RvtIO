@@ -894,8 +894,10 @@ public class SheetComposerTests
         Assert.Contains($"{left} 487.4 Td <{glyphs}> Tj ET", page.Content);
     }
 
-    [SkippableFact]
-    public void Render_UsesSavedPlantingBodyStyleForGroupedRows()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Render_UsesSavedPlantingBodyStyleAndSpacerForGroupedRows(bool initialSpacer)
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
         if (!string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase))
@@ -921,13 +923,22 @@ public class SheetComposerTests
         {
             [schedule] = new(headings.Select(heading => (heading, 100 / pointsPerFoot)).ToList(),
                 (int)BuiltInCategory.OST_Planting, false, true, true, true, 0, 0, 0, [],
-                [new([.. headings], 1, 2) { UniformBodyStyle = new(12, 0, 0, "Arial", 1) }], 0),
+                [new([.. headings], 1, 2) { UniformBodyStyle = new(12, 0, 0, "Arial", 1) }], 0)
+            { RowBindings = new() { InitialSpacer = initialSpacer } },
         };
 
         string content = Assert.Single(SheetComposer.Render(document, sheet).Pages).Content;
         string glyphs = string.Concat(mark.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
         Assert.Contains($"102.7 452.9 Td <{glyphs}> Tj ET", content);
         Assert.Contains("100 448.25 m 400 448.25 l S", content);
+        if (initialSpacer)
+        {
+            Assert.Contains("200 500 m 200 482.75 l S", content);
+            Assert.Contains("200 465.5 m 200 448.25 l S", content);
+            Assert.DoesNotContain("200 500 m 200 448.25 l S", content);
+        }
+        else
+            Assert.Contains("200 500 m 200 448.25 l S", content);
     }
 
     [Fact]
