@@ -23,9 +23,10 @@ public static partial class SitePrinter
         int RailId = 0, (double X, double Y, double Radius)? Circle = null,
         (TfBlockDeserializer.PatternGrid Grid, double X, double Y)? WallHatch = null,
         PdfColor? RoofPatternColor = null, IReadOnlySet<int>? OmittedRoofEdges = null,
-        bool OutlineOnly = false);
+        bool OutlineOnly = false, bool WallHatchOnly = false, double? WallPlane = null);
 
-    internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis)
+    internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis,
+        IReadOnlySet<int>? drawnWalls = null)
     {
         if (PlanPrinter.GetPlanRange(document, -1, viewId) is not { } range) return null;
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
@@ -56,7 +57,7 @@ public static partial class SitePrinter
             var category = (BuiltInCategory)element.CategoryId.Value;
             if (category == BuiltInCategory.OST_Walls)
             {
-                if (showPatterns) CollectWallHatches(element, geometry);
+                CollectWallTops(element, geometry);
                 continue;
             }
             if (category == BuiltInCategory.OST_GenericModel)
@@ -160,28 +161,39 @@ public static partial class SitePrinter
             (Math.Round(point[0] * FeetToMillimetres * 10), Math.Round(point[1] * FeetToMillimetres * 10),
                 Math.Round(point[2] * FeetToMillimetres * 10));
 
-        void CollectWallHatches(Element wall, GeometryData geometry)
+        void CollectWallTops(Element wall, GeometryData geometry)
         {
             if (wall.NativeIsSymbol == true || wall.SerializedUnplacedOwnerId is > 0
                 || wall.OwnerViewId is > 0 && wall.OwnerViewId != viewId) return;
+            bool hatchOnly = drawnWalls?.Contains(wall.Id) == true;
+            if (hatchOnly && !showPatterns) return;
             var (x, y) = basis == null ? (0.0, 0.0) : InView([basis.OriginX, basis.OriginY, basis.OriginZ]);
             foreach (var face in geometry.Faces)
             {
-                if (face is not { PlaneSurface: true, CurvedSurface: false, Normal: [_, _, > 0.999999],
-                        OuterVertices: { Count: >= 3 } outer } || !InRange(outer, range.Bottom)
-                    || outer.Any(point => Math.Abs(point[2] - outer[0][2]) > 1e-8)
+                if (face is not { PlaneSurface: true, CurvedSurface: false, ExcludedFromTopPlan: false,
+                        Normal: [_, _, > 1e-9], OuterVertices: { Count: >= 3 } outer }
+                    || outer.Any(point => !Valid(point) || point[2] > range.Cut + 1e-9)
+                    || outer.All(point => point[2] <= range.Bottom + 1e-9)
                     || face.InnerLoops is { Count: > 0 } && face.InnerVertices is not { Count: > 0 }
-                    || face.InnerVertices?.Any(hole => hole.Count < 3 || hole.Any(point => !Valid(point))) == true
-                    || document.RawData.MaterialPatterns?.GetValueOrDefault(face.RenderStyleId
-                        ?? face.NestedRenderStyleId ?? -1) is not { SurfacePatternColor: 0 } material
-                    || document.RawData.FillPatterns?.GetValueOrDefault(material.SurfacePatternId).Grids
-                        is not [{ Target: 0, Orientation: 0, Segments.Length: 0, Offset: > 0 } grid])
+                    || face.InnerVertices?.Any(hole => hole.Count < 3 || hole.Any(point => !Valid(point))) == true)
                     continue;
+
+                bool flat = outer.All(point => Math.Abs(point[2] - outer[0][2]) <= 1e-8);
+                (TfBlockDeserializer.PatternGrid, double, double)? hatch = null;
+                if (showPatterns && flat
+                    && document.RawData.MaterialPatterns?.GetValueOrDefault(face.RenderStyleId
+                        ?? face.NestedRenderStyleId ?? -1) is { SurfacePatternColor: 0 } material
+                    && document.RawData.FillPatterns?.GetValueOrDefault(material.SurfacePatternId).Grids
+                        is [{ Target: 0, Orientation: 0, Segments.Length: 0, Offset: > 0 } grid])
+                    hatch = (grid, x, y);
+                if (hatchOnly && hatch == null) continue;
 
                 var rings = Rings(face);
                 if (rings.Count == 0) continue;
-                surfaces.Add((outer[0][2], face, new SiteSurface(rings, null,
-                    Category: BuiltInCategory.OST_Walls, WallHatch: (grid, x, y)), 0));
+                double height = flat ? outer[0][2] : outer.Average(point => point[2]);
+                double? plane = flat ? Math.Round(height * FeetToMillimetres * 10) : null;
+                surfaces.Add((height, face, new SiteSurface(rings, null,
+                    Category: BuiltInCategory.OST_Walls, WallHatch: hatch, WallHatchOnly: hatchOnly, WallPlane: plane), 0));
                 clippedFaces.Add(face);
             }
         }
@@ -383,6 +395,18 @@ public static partial class SitePrinter
             printedScale, out width) ? width : 0.1;
         double wallHatchPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_WallsSurfacePattern, false,
             printedScale, out width) ? width : 0.1;
+        const BuiltInCategory walls = BuiltInCategory.OST_Walls;
+        const double edgeTolerance = 0.1;
+        double wallPen = PenWidths.TryGetWidth(document, (int)walls, false, printedScale, out width) ? width : 0.1;
+        var wallOutlines = graphics.Surfaces
+            .Where(surface => surface.WallPlane.HasValue)
+            .GroupBy(surface => surface.WallPlane!.Value)
+            .ToDictionary(group => group.Key, group => ElevationPrinter.OutlineJoinedRings(
+                group.SelectMany(surface => surface.Rings).ToList(), (int)walls, coverOppositeEdges: true).ToList());
+        var drawnEdges = graphics.Surfaces.Any(surface => surface.Category == walls && !surface.WallHatchOnly)
+            ? graphics.Surfaces.Where(surface => surface.Category != walls && surface.Circle == null)
+                .SelectMany(VisibleSurfaceEdges).ToList()
+            : [];
         foreach (var surface in graphics.Surfaces)
         {
             if (surface.Visible is { Count: 0 }) continue;
@@ -395,17 +419,8 @@ public static partial class SitePrinter
             };
             var projected = surface.Rings.Select(OnPage).ToList();
             if (surface.Visible is { } visible) page.BeginPolygonClip(visible.Select(OnPage), evenOdd: false);
-            if (surface.WallHatch is { } hatch)
-            {
-                // Drafting patterns use paper lengths and follow the paper axes even on a rotated site plan.
-                var (x, y) = PagePoint((hatch.X, hatch.Y));
-                page.FillWithParallelLines(projected, hatch.Grid.Offset * FeetToMillimetres, hatch.Grid.Angle,
-                    x + hatch.Grid.OriginX * FeetToMillimetres, y + hatch.Grid.OriginY * FeetToMillimetres, wallHatchPen);
-                if (surface.Visible != null) page.EndClip();
-                continue;
-            }
             // Below-range projections retain the ground and its shadow behind the outline.
-            if (!surface.OutlineOnly)
+            if (!surface.OutlineOnly && !surface.WallHatchOnly)
             {
                 page.FillPolygonUnion(projected, 1);
                 if (surface.Shadows is { Count: > 0 } shadows)
@@ -414,6 +429,13 @@ public static partial class SitePrinter
                     page.FillPolygonUnion(shadows.Select(OnPage), graphics.ShadowGray);
                     page.EndClip();
                 }
+            }
+            if (surface.WallHatch is { } hatch)
+            {
+                // Drafting patterns use paper lengths and follow the paper axes even on a rotated site plan.
+                var (x, y) = PagePoint((hatch.X, hatch.Y));
+                page.FillWithParallelLines(projected, hatch.Grid.Offset * FeetToMillimetres, hatch.Grid.Angle,
+                    x + hatch.Grid.OriginX * FeetToMillimetres, y + hatch.Grid.OriginY * FeetToMillimetres, wallHatchPen);
             }
             if (surface.Grid is { } grid)
                 page.FillWithClippedParallelLines(projected, grid.Spacing / scale, grid.Angle,
@@ -431,6 +453,10 @@ public static partial class SitePrinter
             {
                 var (x, y) = PagePoint((circle.X,circle.Y));
                 page.DrawArc(x, y, circle.Radius / scale, 0, 360, pen);
+            }
+            else if (surface.Category == walls)
+            {
+                if (!surface.WallHatchOnly) DrawWallOutline(surface);
             }
             else if (surface.RailId == 0)
             {
@@ -457,6 +483,47 @@ public static partial class SitePrinter
                 page.DrawLine(x1, y1, x2, y2, railPen);
             }
             if (clipped) page.EndClip();
+        }
+
+        void DrawWallOutline(SiteSurface wall)
+        {
+            var exposed = VisibleSurfaceEdges(wall);
+            if (wall.WallPlane is double plane)
+                exposed = exposed.SelectMany(edge => wallOutlines[plane].Select(outline =>
+                    ElevationPrinter.CommonCollinearSpan(edge, outline, edgeTolerance)).OfType<ElevationPrinter.CollectedEdge>());
+            foreach (var edge in exposed)
+                foreach (var span in ElevationPrinter.UncoveredCollinearSpans(edge, drawnEdges, edgeTolerance))
+                {
+                    var (x1, y1) = PagePoint((span.X1, span.Y1));
+                    var (x2, y2) = PagePoint((span.X2, span.Y2));
+                    page.DrawLine(x1, y1, x2, y2, wallPen);
+                    drawnEdges.Add(span);
+                }
+        }
+
+        static IEnumerable<ElevationPrinter.CollectedEdge> VisibleSurfaceEdges(SiteSurface surface)
+        {
+            var original = RingEdges(surface.Rings, surface.Category).ToList();
+            if (surface.Visible == null) return original;
+            var visible = RingEdges(surface.Visible, surface.Category).ToList();
+            // Keep the source edges that bound visible facets and leave occlusion boundaries unstroked.
+            return original.SelectMany(edge =>
+            {
+                var covered = ElevationPrinter.UncoveredCollinearSpans(edge, visible, edgeTolerance).ToList();
+                return ElevationPrinter.UncoveredCollinearSpans(edge, covered, edgeTolerance);
+            });
+        }
+
+        static IEnumerable<ElevationPrinter.CollectedEdge> RingEdges(
+            IReadOnlyList<List<(double X, double Y)>> rings, BuiltInCategory category)
+        {
+            foreach (var ring in rings)
+                for (int i = 0; i < ring.Count; i++)
+                {
+                    var a = ring[i];
+                    var b = ring[(i + 1) % ring.Count];
+                    yield return new(a.X, a.Y, b.X, b.Y, 0, 0, -1, -1, 0, 0, 0, 0, false, (int)category);
+                }
         }
 
         void DrawOpenOutline(List<(double X, double Y)> ring, IReadOnlySet<int> omitted, double pen)

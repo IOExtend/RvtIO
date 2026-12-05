@@ -422,6 +422,39 @@ public class SitePrinterTests
     }
 
     [Fact]
+    public void SiteProjection_DrawsJoinedWallTopsOutsideTheFootprintWithoutTheSharedSeam()
+    {
+        var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var first = WallTop(1, 0, 4, 2);
+        var second = WallTop(2, 4, 8, 2);
+        var below = WallTop(3, 10, 14, 0);
+        var footprint = WallTop(4, 16, 20, 2);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, first, second, below, footprint },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
+        });
+
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(
+            SitePrinter.CollectOpaqueGraphics(document, 20, null, new HashSet<int> { footprint.Id }));
+        Assert.Equal(2, graphics.Surfaces.Count);
+        var page = new RvtIO.Pdf.PdfDocument().AddPage(RvtIO.Pdf.PdfPageSize.A4);
+        SitePrinter.DrawSurfaces(page, document, graphics, new SitePrinter.SiteContent([], [], [], [],
+            0, 0, 20 * FeetToMillimetres, 4 * FeetToMillimetres), 200, 0, 0);
+        Assert.Equal(6, page.Content.Split('\n').Count(line => line.EndsWith(" l S", StringComparison.Ordinal)));
+
+        static Element WallTop(int id, double left, double right, double height)
+        {
+            var wall = Topography(id, [left, 0, height], [right, 0, height], [right, 4, height], [left, 4, height]);
+            wall.CategoryId = (int)BuiltInCategory.OST_Walls;
+            wall.Geometry!.Faces[0].PlaneSurface = true;
+            return wall;
+        }
+    }
+
+    [Fact]
     public void RoofProjection_PrintsTheContinuousSurfacePatternWithItsOwnPenAndMaterialColor()
     {
         var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };

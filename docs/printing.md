@@ -1236,6 +1236,9 @@ Site plans use placed model geometry for these surfaces and shadows. For element
 their visible placement comes from the family occurrence.
 Floor and stair tops up to four feet below the plan's bottom plane contribute their visible projected
 outlines in opaque site plans. These outlines leave the ground and its shadow visible behind them.
+Walls outside the level used for the site footprint can contribute visible planar top faces above the
+bottom plane and below the cut. The top outlines follow the saved geometry, omit seams between joined
+coplanar faces, and skip coincident spans drawn by other site surfaces.
 View-relative lighting uses the view's right, up and depth axes for the saved azimuth and altitude.
 At a fixed azimuth, the altitude changes the shadow displacement along the view's up axis only.
 A zero altitude can still cast shadows along the view's right axis.

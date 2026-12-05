@@ -517,7 +517,10 @@ public static partial class SheetComposer
                         siteDrawOriginX = frameX;
                         siteDrawOriginY = frameY;
                     }
-                    var graphics = opaqueSite ? SitePrinter.CollectOpaqueGraphics(document, viewId, basisCrop) : null;
+                    var graphics = opaqueSite
+                        ? SitePrinter.CollectOpaqueGraphics(document, viewId, basisCrop,
+                            sitePlan?.Walls.Select(wall => wall.Id).ToHashSet())
+                        : null;
                     var plantingTags = SitePrinter.CollectTags(document, viewId, basisCrop);
                     var outlines = document.RawData.PlanOutlineAnnotations?.GetValueOrDefault(viewId);
                     SitePrinter.DrawContent(page2, site, drawScale, siteDrawOriginX, siteDrawOriginY, document,
