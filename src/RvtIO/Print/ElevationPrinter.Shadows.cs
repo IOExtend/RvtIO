@@ -19,7 +19,7 @@ public static partial class ElevationPrinter
         private readonly List<ShadowCaster> _casters = [];
         private readonly List<Receiver> _receivers = [];
         private readonly List<VisibleFacet> _visibleFacets = [];
-        private readonly List<VisibleFacet> _unlitBillboardFacets = [];
+        private readonly List<VisibleFacet> _unlitFacets = [];
         private readonly List<VisibleFacet> _terrainFacets = [];
         private readonly List<VisibleFacet> _planting = [];
         private readonly List<VisibleFacet> _entourage = [];
@@ -115,7 +115,8 @@ public static partial class ElevationPrinter
 
         internal void AddVisibleFacet(List<(double X, double Y)> points, GeoFace face, List<double[]> corners,
             bool planting = false, bool twoSidedBillboard = false, bool receivesShadow = true,
-            bool receivesOffscreenPlantShadows = false, int? retainedPlantId = null, bool entourageMesh = false)
+            bool receivesOffscreenPlantShadows = false, int? retainedPlantId = null, bool entourageMesh = false,
+            bool shadeBackFaces = false)
         {
             var facet = CreateVisibleFacet(h, v, d, points, face, corners);
             if (facet == null) return;
@@ -123,7 +124,7 @@ public static partial class ElevationPrinter
             if (planting) _planting.Add(facet);
             if (twoSidedBillboard || entourageMesh) _entourage.Add(facet);
             if (receivesShadow)
-                AddPlanarReceiver(points, face, corners, facet, twoSidedBillboard: twoSidedBillboard,
+                AddPlanarReceiver(points, face, corners, facet, shadeBackFaces: twoSidedBillboard || shadeBackFaces,
                     receivesOffscreenPlantShadows: receivesOffscreenPlantShadows, retainedPlantId: retainedPlantId);
         }
 
@@ -825,16 +826,16 @@ public static partial class ElevationPrinter
         }
 
         private void AddPlanarReceiver(List<(double X, double Y)> points, GeoFace face, List<double[]> corners,
-            VisibleFacet? facet, bool soilCut = false, bool terrain = false, bool twoSidedBillboard = false, int? roofId = null,
+            VisibleFacet? facet, bool soilCut = false, bool terrain = false, bool shadeBackFaces = false, int? roofId = null,
             bool site = true, bool meshFacet = false, bool receivesOffscreenPlantShadows = false, int? retainedPlantId = null)
         {
             double nx = Dot(face.Normal, h), ny = Dot(face.Normal, v);
             double viewNormal = Dot(face.Normal, d);
             double nz = viewNormal - nx * shiftX - ny * shiftY;
-            // A two-sided display face receives direct light only from the side visible in the view.
-            if (twoSidedBillboard && facet != null && (viewNormal < 0 ? nz >= -1e-9 : nz <= 1e-9))
+            // A face shaded by its orientation receives direct light only on the side visible in the view.
+            if (shadeBackFaces && facet != null && (viewNormal < 0 ? nz >= -1e-9 : nz <= 1e-9))
             {
-                _unlitBillboardFacets.Add(facet);
+                _unlitFacets.Add(facet);
                 return;
             }
             // Foundation mesh facets can receive a verified model shadow from either side.
@@ -962,7 +963,7 @@ public static partial class ElevationPrinter
                     return true;
                 }
             }
-            foreach (var facet in _unlitBillboardFacets)
+            foreach (var facet in _unlitFacets)
             {
                 var shade = VisibleParts(facet, facets);
                 if (shade.Count > 0) result.Add(facet.Points, new CastShadow(light, shade, []));

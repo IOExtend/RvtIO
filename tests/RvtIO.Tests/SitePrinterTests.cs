@@ -910,6 +910,32 @@ public class SitePrinterTests
             }) > 0;
     }
 
+    [Theory]
+    [InlineData(135, 60, true)]
+    [InlineData(225, 60, false)]
+    [InlineData(135, 0, false)]
+    public void SiteShadows_ShadeTerrainFacingAwayFromTheSavedLight(int azimuth, int intensity, bool shaded)
+    {
+        var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var slope = Topography(1, [0, 0, 1], [2, 0, 5], [2, 4, 5], [0, 4, 1]);
+        slope.Geometry!.Faces[0].Normal = [-2 / Math.Sqrt(5), 0, 1 / Math.Sqrt(5)];
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, slope },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
+            ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+            {
+                [20] = (azimuth * Math.PI / 180, 0, level.Id, intensity),
+            },
+        });
+
+        var graphics = SitePrinter.CollectOpaqueGraphics(document, 20, null);
+        Assert.Equal(shaded, graphics?.GroundShadows.Any(ring =>
+            PlanPrinter.PointInPolygon(0.75 * FeetToMillimetres, 2 * FeetToMillimetres, ring)) == true);
+    }
+
     [Fact]
     public void Collect_ReturnsNullWithoutSiteEntities()
     {

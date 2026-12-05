@@ -1157,6 +1157,8 @@ rail wires. Facets excluded by the saved top-plan filter are skipped. Copies of 
 to the top rail's own visibility. Thin shadows remain vector fills, so their fine raster coverage can differ
 from a Revit raster export.
 The closest visible receiving surface above the authored ground plane receives the shadow, including sloping terrain.
+Visible terrain faces that turn away from the saved light also use the view's shadow tone. Nearer
+surfaces clip this shade in the same way as cast shadows.
 Terrain edges also cast onto the ground plane outside the terrain mesh. The PDF joins the shadow facets in a single fill.
 Roof shadows retain their receiving face and print above that face's fill and below its surface pattern.
 Continuous roof model patterns in opaque site plans use the saved roof surface-pattern pen and material color.

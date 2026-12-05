@@ -95,7 +95,8 @@ public static partial class SitePrinter
                 var source = surfaceFaces.Contains(face) ? face : null;
                 bool receivesShadow = castShadows && (aboveGround
                     || source != null && outer.All(point => point[2] >= ground));
-                AddReceiverFacets(outer, face, source, receivesShadow);
+                AddReceiverFacets(outer, face, source, receivesShadow,
+                    shadeBackFaces: element.CategoryId == (int)BuiltInCategory.OST_Topography);
             }
         }
 
@@ -128,11 +129,12 @@ public static partial class SitePrinter
             }
         return (projected?.Values.SelectMany(shadow => shadow.Rings).ToList() ?? [], gray);
 
-        void AddReceiverFacets(List<double[]> outer, GeoFace face, GeoFace? source, bool receivesShadow, bool paneCover = false)
+        void AddReceiverFacets(List<double[]> outer, GeoFace face, GeoFace? source, bool receivesShadow,
+            bool paneCover = false, bool shadeBackFaces = false)
         {
             if (outer.Count == 3 && face.InnerVertices is not { Count: > 0 })
             {
-                AddReceiver(outer, face, source, receivesShadow, paneCover);
+                AddReceiver(outer, face, source, receivesShadow, paneCover, shadeBackFaces);
                 return;
             }
             var vertices = outer.ToList();
@@ -146,11 +148,11 @@ public static partial class SitePrinter
             var outerFlags = new bool[loops.Count];
             outerFlags[0] = true;
             foreach (var (a, b, c) in GeTess.TriangulateProfile(vertices.Select(InView).ToArray(), loops, outerFlags))
-                AddReceiver([vertices[a], vertices[b], vertices[c]], plane, source, receivesShadow, paneCover);
+                AddReceiver([vertices[a], vertices[b], vertices[c]], plane, source, receivesShadow, paneCover, shadeBackFaces);
         }
 
         void AddReceiver(List<double[]> vertices, GeoFace face, GeoFace? source = null, bool receivesShadow = true,
-            bool paneCover = false)
+            bool paneCover = false, bool shadeBackFaces = false)
         {
             var points = vertices.Select(InView).Select(point => (point.X * FeetToMillimetres,
                 point.Y * FeetToMillimetres)).ToList();
@@ -162,7 +164,7 @@ public static partial class SitePrinter
                 if (cover != null) paneCovers.Add(cover);
                 return;
             }
-            shadows.AddVisibleFacet(points, face, corners, receivesShadow: receivesShadow);
+            shadows.AddVisibleFacet(points, face, corners, receivesShadow: receivesShadow, shadeBackFaces: shadeBackFaces);
             if (source != null) sourceFaces.Add(points, source);
         }
 
