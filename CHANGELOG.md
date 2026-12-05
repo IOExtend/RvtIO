@@ -296,6 +296,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 - Clip projected furniture profiles behind higher saved furniture masks in opaque plans.
 - Honor saved projection pen widths on visible furniture profiles in opaque plans.
+- Include terrain in the ambient shading of projected lighting fixtures in fine sections and callouts.
 - Draw analytic circular tangencies of transparent revolved fixtures in architectural hidden-line plans.
 - Draw the placed face outlines of revolved generic models in opaque plans.
 - Print recessed circular rims from generic-model solids in opaque plans.

@@ -1649,8 +1649,8 @@ public static partial class ElevationPrinter
                     solidSurfaces.Add(points, ink);
                 bool projectedSlabSide = shadeStructuralSlab && face.PlaneSurface && facing > 0.5
                     && Math.Abs(face.Normal[2]) <= 1e-6;
-                bool projectedFixtureSide = regularFineSection && fineFixture && face.PlaneSurface
-                    && Math.Abs(facing - 1) < 1e-9;
+                bool projectedFixtureSide = ambientBlocker && (regularFineSection || fullSectionCallout)
+                    && fineFixture && face.PlaneSurface && Math.Abs(facing - 1) < 1e-9;
                 bool alignedUprightSide = ambientBlocker && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1 + 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
                 bool neutralCalloutSlab = detailCallout && !paintDetailCuts && alignedUprightSide
@@ -1665,7 +1665,7 @@ public static partial class ElevationPrinter
                     && (face.RenderStyleId ?? face.NestedRenderStyleId) is > 0 and int calloutEndMaterial
                     && !wallFaceLayers.Any(layer => layer.RawMaterialId == calloutEndMaterial);
                 double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedFurnitureSide
-                    || projectedCalloutWallEnd ? 253 / 255d : null;
+                    || projectedCalloutWallEnd || projectedFixtureSide ? 253 / 255d : null;
                 // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
                 bool overviewGlass = overviewWindow && paneTransparency == 0 && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1e-9
@@ -1946,9 +1946,10 @@ public static partial class ElevationPrinter
                             ? (exteriorBase, (float)viewPlaneDepth) : null,
                         structuralWallLight: structuralWallProjection
                             ? document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) : null,
-                        sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
+                        sampleToSectionPlane: projectedSlabSide || regularFineSection && projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
-                            || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain,
+                            || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain
+                            || projectedFixtureSide,
                         extendToneAtBoundary: structuralWallProjection,
                         projectedFinishShadows: projectedFinishShadows,
                         binaryTerrainVisibility: belowWallBase && alignedUprightSide

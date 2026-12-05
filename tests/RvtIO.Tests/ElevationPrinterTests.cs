@@ -7890,8 +7890,48 @@ public class ElevationPrinterTests
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
         var projected = Assert.Single(content.Faces, face => Math.Abs(face.Depth + 8 * FeetToMillimetres) < 1e-6);
-        Assert.Null(content.FaceFills);
+        Assert.Equal(253 / 255d, content.FaceFills![projected.Points]);
         Assert.Equal(hasShadow, content.AmbientTones?.ContainsKey(projected.Points) == true);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Collect_FineSectionShadesProjectedLightingFixturesWithTerrain(bool callout, bool terrainVisible)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -1, 5, 5, true);
+        var fixture = QuadWall(901, [[0, 0, 0], [0, 4, 0], [0, 4, 2], [0, 0, 2]],
+            [1, 0, 0], (int)BuiltInCategory.OST_LightingFixtures);
+        Assert.Single(fixture.Geometry!.Faces).PlaneSurface = true;
+        var terrain = QuadWall(902, [[5, -40, -2.5], [9.5, -40, 2], [9.5, 40, 2], [5, 40, -2.5]],
+            [-1, 0, 1], (int)BuiltInCategory.OST_Topography);
+        Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, fixture, terrain);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+        if (callout)
+        {
+            view.SectionViewerId = 904;
+            document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+                { [904] = (909, 20, null) };
+            document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+            document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.5 };
+        }
+        if (!terrainVisible)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [view.Id] = [(int)BuiltInCategory.OST_Topography] };
+
+        var section = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: callout ? 20 : 50)!;
+
+        var points = Assert.Single(section.Faces).Points;
+        Assert.Equal(253 / 255d, section.FaceFills![points]);
+        var shade = section.AmbientTones?.GetValueOrDefault(points);
+        Assert.Equal(terrainVisible, shade?.Image.Rgb.Any(channel => channel < 253) == true);
     }
 
     [Theory]

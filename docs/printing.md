@@ -1098,10 +1098,11 @@ pixels. A distance-weighted world-space ray probe calibrated on the same section
 plants and model geometry also contribute to the native tone in a complete scene.
 
 Discovered light-source construction faces are omitted from elevations and sections.
-Regular Fine Hidden Line sections shade planar lighting fixture faces over a neutral base.
-View-aligned faces sample nearby geometry and light through the section opening. In the native
-Stair Section, changing the pendant's graphics material color leaves its tone unchanged, while
-hiding surrounding model geometry lightens the fixture.
+Fine Hidden Line sections and full-section callouts shade view-aligned, opaque lighting fixture faces over
+the neutral base of an isolated fixture. They sample nearby geometry and the terrain in front of the fixture
+up to the section plane. Regular sections also sample more distant model surfaces through the section opening.
+In the native Stair Section, changing the pendant's graphics material color preserves its tone. Hiding the
+terrain or surrounding model geometry lightens the fixture.
 Fine sections retain small planar faces of placed lighting fixtures, including the facets of thin
 suspensions. Coincident projections remain separate by depth until visibility is resolved.
 Opaque building sections saved with the Fine detail level retain these faces at overview scales as well.
