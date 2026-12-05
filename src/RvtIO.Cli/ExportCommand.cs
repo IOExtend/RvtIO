@@ -8,6 +8,7 @@ using RvtIO.BuiltIns;
 using RvtIO.Ifc;
 using RvtIO.Gltf;
 using RvtIO.Model;
+using RvtIO.Parsing;
 
 internal static partial class Program
 {
@@ -22,8 +23,20 @@ internal static partial class Program
 
     private static ExportInput ReadExportInput(string path, RvtReaderOptions options, bool compact, bool dumpSolids, bool debugNative)
     {
-        var reader = new RvtFileReader(options) { ReleaseExportPartitions = compact && !debugNative && !dumpSolids };
+        JsonReadFacts? scratchNames = null;
+        uint[]? scratchRows = null;
+        var reader = new RvtFileReader(options)
+        {
+            ReleaseExportPartitions = compact && !debugNative && !dumpSolids,
+            CaptureScratchExportFacts = options.CreatePartitionScratch is null ? null : state =>
+            {
+                scratchNames = new JsonReadFacts(state, withValues: false);
+                scratchRows = state.ElemTable.Keys.ToArray();
+            },
+        };
         var model = reader.Read(path);
+        if (scratchNames is not null && scratchRows is not null)
+            return new(model, model, scratchNames, scratchNames, null, scratchRows);
         var state = reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
         var json = reader.WideModel ?? model;
         var names = new JsonReadFacts(state, compact && reader.WideState == null, debugNative && reader.WideState == null);
@@ -33,8 +46,26 @@ internal static partial class Program
         return new(model, json, names, reader.WideState is { } wide ? new JsonReadFacts(wide, compact, debugNative) : names, quantities, state.ElemTable.Keys);
     }
 
+    // The caller owns the archive until the exporter has finished reading geometry and parameters from it.
+    internal static int RunIfcWithScratch(string[] args, Func<Stream> createPartitions, Stream archive, IProgress<RvtReadProgress> progress)
+    {
+        if (args is not [_, _] and not [_, _, "--ifc-revit-parameters"] ||
+            !Path.GetExtension(args[1]).Equals(".ifc", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Expected a Revit input and an IFC destination.", nameof(args));
+        var storage = new PartitionChunks.Backing(archive);
+        return Run(args, options =>
+        {
+            options.R22Layout = false;
+            options.ReadSourceSceneGeometry = true;
+            options.CreatePartitionScratch = createPartitions;
+            options.ArchiveExportGeometry = new GeometryFaceStore(storage).ArchiveForExport;
+            options.ArchiveSceneParameters = new ElementParameterArchive(storage).Archive;
+            options.Progress = progress;
+        });
+    }
+
     // The export: reads the file and writes the requested formats (IFC, GLB, element CSV, scene JSON, compact JSON, full JSON).
-    private static int Export(ExportArguments arguments)
+    private static int Export(ExportArguments arguments, Action<RvtReaderOptions>? configureReader)
     {
         var (args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath, externalDumpPath, externalDumpClassPrefix, profile, jsonClassPrefix, mergedIfcConfig, saveIfcConfigPath) = arguments;
         WarnIfRevitLocalization(args);
@@ -91,6 +122,7 @@ internal static partial class Program
             PreserveWideLayout = (needIfcLayout || multiJson) && hasJsonOutput && !explicitR22 && !noR22,
             ResolveCurrentCopies = RvtIO.Cli.CurrentCopiesOption.Resolve(args),
         };
+        configureReader?.Invoke(options);
 
         // --report <json>: the machine-readable report of the run; --allow-partial: export a read that a reader limit cut (exit 0 instead of 3);
         // --strict: fail when a read is partial even without hitting a limit (exit 6 instead of 0);
@@ -292,20 +324,18 @@ internal static partial class Program
                 if (args[i] == "--dev-fact-names") factNames = args[i + 1].Split(',');
                 if (args[i] == "--dev-solids") solidsPath = args[i + 1];
             }
-            // A wide layout does not decode geometry or curves: their quantities come from a second read in the Revit 2022 layout,
-            // or from the in-memory R22 model when available.
+            // Wide JSON properties use the file's schema even when another output needs the Revit 2022 layout.
             var compactGate = RvtIO.Compact.CompactValueGate.ForLayout(jsonModel.GeometryUndecoded);
             CompactSolidQuantities? compactQuantities = null;
-            // Only wide-layout property rules and the explicit solids dump consume this index.
-            if ((jsonModel.GeometryUndecoded || solidsPath != null) && input.QuantityState is { } quantityState)
-            {
-                compactQuantities = CompactSolidQuantities.From(ifcModel, quantityState, compactGate.HasSolidRules);
-            }
-            else if (jsonModel.GeometryUndecoded)
+            if (jsonModel.GeometryUndecoded)
             {
                 compactQuantities = CompactSolidQuantities.Read(rvtPath, options, compactGate.HasSolidRules);
             }
-            // --dev-solids <tsv>: measurement dump of the solid quantities of every element read in the Revit 2022 layout;
+            else if (solidsPath != null && input.QuantityState is { } quantityState)
+            {
+                compactQuantities = CompactSolidQuantities.From(ifcModel, quantityState, compactGate.HasSolidRules);
+            }
+            // --dev-solids <tsv>: measurement dump of the solid quantities of decoded elements;
             // --dev-solids-only stops after it
             if (solidsPath != null)
             {

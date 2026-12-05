@@ -40,10 +40,9 @@ passes (`element-blocks`) or decoded stream bytes (`parameter-stream`). `Complet
 A zero total means the reader has no work count for that update. Counts describe units within one phase. `complete`
 (1 of 1) is the last update of a read.
 
-`CompactJsonExporter.Export` passes `Progress` to its first read only. A file of a wide layout is then read a second time
-for solid quantities; that read reports the single update `quantities` after the first read's `complete`, and the JSON
-writing that follows reports nothing. Large Compact JSON exports can prepare row properties in bounded parallel batches.
-Rows are written in element ID order.
+`CompactJsonExporter.Export` passes `Progress` to its first read only. The second read of a wide-layout file uses
+the file's schema to measure solids and curves. It reports one `quantities` update after the first read's `complete`.
+The JSON writer prepares properties in bounded parallel batches for large models and writes rows in element ID order.
 
 The reader reuses a family's local symbol geometry across its placements. Each placement retains its own transformed
 coordinates. Parameters can share immutable definition metadata internally and materialize their own mutable

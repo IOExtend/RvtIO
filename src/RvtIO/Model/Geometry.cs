@@ -18,12 +18,25 @@ namespace RvtIO.Model
         /// <summary>The m_bbox of the root representation (feet, in the frame of the geometry), which may exceed the tight box.</summary>
         internal double[]? RootBoundingBox { get; set; }
 
+        private IReadOnlyList<GeoFace>? storedFaces;
+        private (int BoundaryCount, bool Taken, bool Untaken, bool OnlyUnfilled) storedFaceFacts;
+
         /// <summary>List of geometry nodes (GGroups containing faces/edges).</summary>
         public List<GeoFace> Faces
         {
-            get => Volatile.Read(ref _facesOnDemand) == null ? _faces : BuildFacesOnDemand();
+            get
+            {
+                if (storedFaces is { } stored)
+                {
+                    _faces = stored.ToList();
+                    storedFaces = null;
+                    return _faces;
+                }
+                return Volatile.Read(ref _facesOnDemand) == null ? _faces : BuildFacesOnDemand();
+            }
             set
             {
+                storedFaces = null;
                 if (Volatile.Read(ref _facesOnDemand) is not { } build) { _faces = value; return; }
                 // behind a reader that is building the faces left to demand, so that the list set here is the one that stays
                 lock (build)
@@ -57,6 +70,7 @@ namespace RvtIO.Model
         /// then <paramref name="facts"/> answer what the readers on the way to a scene ask of them.</summary>
         internal void LeaveFacesToDemand(FaceFacts facts, Func<List<GeoFace>> build)
         {
+            storedFaces = null;
             _factsOnDemand = facts;
             _faces = [];
             Volatile.Write(ref _facesOnDemand, build);
@@ -113,19 +127,107 @@ namespace RvtIO.Model
             return _faces;
         }
 
+        internal IReadOnlyList<GeoFace> ReadFaces => storedFaces ?? Faces;
+
+        // Give readers fast indexed access without replacing the archive with a resident list.
+        internal IReadOnlyList<GeoFace> SnapshotFaces()
+        {
+            if (storedFaces is not { } stored) return Faces;
+            var snapshot = new List<GeoFace>(stored.Count);
+            snapshot.AddRange(stored);
+            return snapshot;
+        }
+
+        internal int BoundaryFaceCount => storedFaces == null
+            ? Faces?.Count(HasOuterBoundary) ?? 0
+            : storedFaceFacts.BoundaryCount;
+
+        internal bool HasTakenFaceNode => storedFaces != null ? storedFaceFacts.Taken
+            : FacesOnDemand?.AnyTakenNode ?? ReadFaces.Any(face => face.GeometryNode > 0);
+
+        internal bool HasUntakenFaceNode => storedFaces != null ? storedFaceFacts.Untaken
+            : ReadFaces.Any(face => face.GeometryNode < 0);
+
+        internal bool HasOnlyUnfilledFaces => storedFaces != null ? storedFaceFacts.OnlyUnfilled
+            : FacesOnDemand is { } left ? left.Count > 0 && left.OnlyUnfilled
+            : ReadFaces is { Count: > 0 } faces && faces.All(ProductRules.IsUnfilledFace);
+
+        internal void ArchiveFaces(Func<List<GeoFace>, IReadOnlyList<GeoFace>> store)
+        {
+            if (storedFaces != null || FacesOnDemand != null || _faces is not { Count: > 0 } faces) return;
+            storedFaces = store(faces);
+            int boundaries = 0;
+            bool taken = false, untaken = false, onlyUnfilled = true;
+            foreach (var face in faces)
+            {
+                if (HasOuterBoundary(face)) boundaries++;
+                taken |= face.GeometryNode > 0;
+                untaken |= face.GeometryNode < 0;
+                onlyUnfilled = onlyUnfilled && ProductRules.IsUnfilledFace(face);
+            }
+            storedFaceFacts = (boundaries, taken, untaken, onlyUnfilled);
+            _faces = [];
+        }
+
+        private static bool HasOuterBoundary(GeoFace face) => face.OuterVertices is { Count: >= 3 };
+
         /// <summary>Classifier-only faces: no boundary and no rendered geometry.</summary>
         internal List<GeoFace>? InactiveFaces { get { BuildRestOnDemand(); return _inactiveFaces; } set { BuildRestOnDemand(); _inactiveFaces = value; } }
 
         /// <summary>The Geometry nodes written as triangle sets, in the frame of <see cref="Faces"/> (see GRepParserV2.BuildNodes).</summary>
         internal List<RvtIO.Parsing.GeometryNode>? MeshNodes { get { BuildRestOnDemand(); return _meshNodes; } set { BuildRestOnDemand(); _meshNodes = value; } }
 
+        private MeshNodeSummary[]? sceneMeshNodes;
+
+        private readonly record struct MeshNodeSummary(int Node, bool Curved,
+            (double Area, double Volume)? Measures, uint[]? Markers);
+
+        internal int MeshNodeCount => MeshNodes?.Count ?? sceneMeshNodes?.Length ?? 0;
+
+        // The scene tessellates the polygons. Keep the analytic node facts used to compute element properties.
+        internal void KeepSceneMeshNodeFacts()
+        {
+            if (MeshNodes is not { Count: > 0 } nodes) return;
+            sceneMeshNodes = nodes.Select(node => new MeshNodeSummary(node.Node,
+                node.Faces.Any(face => face.SurfaceKind != RvtIO.Geometry.Meshing.SurfaceKind.Plane),
+                node.SourceMeasures, node.SourceMeasures.HasValue ? node.Faces.Select(face => (uint)face.Marker).ToArray() : null)).ToArray();
+            MeshNodes = null;
+        }
+
+        internal bool TryGetMeshNodeMeasures(int node, IEnumerable<uint> markers, out (double Area, double Volume) measures)
+        {
+            if (sceneMeshNodes != null)
+            {
+                foreach (var summary in sceneMeshNodes)
+                {
+                    if (summary.Node != node) continue;
+                    if (summary.Measures is { } source && markers.ToHashSet().SetEquals(summary.Markers!))
+                    {
+                        measures = source;
+                        return true;
+                    }
+                    break;
+                }
+            }
+            else if (MeshNodes?.FirstOrDefault(item => item.Node == node) is { SourceMeasures: { } source } original
+                && markers.ToHashSet().SetEquals(original.Faces.Select(face => (uint)face.Marker)))
+            {
+                measures = source;
+                return true;
+            }
+            measures = default;
+            return false;
+        }
+
         /// <summary>The surface integrals of the Geometry nodes (see GRepData.NodeMeasures), under the node ids of <see cref="Faces"/>.</summary>
         internal List<RvtIO.Parsing.MeshNodeMeasure>? NodeMeasures { get { BuildRestOnDemand(); return _nodeMeasures; } set { BuildRestOnDemand(); _nodeMeasures = value; } }
 
         /// <summary>A Geometry node written as a triangle set has a face that is not a plane (a round end, a hole): the body is the face meshes,
         /// whatever the dense polygons of the planar faces close into.</summary>
-        internal bool HasCurvedFace(IReadOnlyCollection<int>? nodes = null) => MeshNodes?.Any(node => (nodes == null || nodes.Contains(node.Node))
-            && node.Faces.Any(face => face.SurfaceKind != RvtIO.Geometry.Meshing.SurfaceKind.Plane)) == true;
+        internal bool HasCurvedFace(IReadOnlyCollection<int>? nodes = null) => sceneMeshNodes != null
+            ? sceneMeshNodes.Any(node => node.Curved && (nodes == null || nodes.Contains(node.Node)))
+            : MeshNodes?.Any(node => (nodes == null || nodes.Contains(node.Node))
+                && node.Faces.Any(face => face.SurfaceKind != RvtIO.Geometry.Meshing.SurfaceKind.Plane)) == true;
 
         /// <summary>List of edges with 3D coordinates.</summary>
         public List<GeoEdge>? Edges { get; set; }
@@ -246,8 +348,18 @@ namespace RvtIO.Model
             public List<int>? EdgeIndices;
         }
 
+        internal GeoFace(double[] origin, double[] xVector, double[] yVector, double[] normal)
+        {
+            Origin = origin;
+            Normal = normal;
+            _xVector = xVector;
+            _yVector = yVector;
+        }
+
         // Placed polygon faces expose writable zero axes, which a mesh export rarely reads.
-        private static readonly double[] DeferredAxis = new double[0];
+        internal static readonly double[] DeferredAxis = new double[0];
+        internal double[] StoredXVector => Volatile.Read(ref _xVector);
+        internal double[] StoredYVector => Volatile.Read(ref _yVector);
         private double[] _xVector;
         private double[] _yVector;
 

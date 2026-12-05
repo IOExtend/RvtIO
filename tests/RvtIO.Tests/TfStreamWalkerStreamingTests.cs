@@ -214,6 +214,121 @@ public class TfStreamWalkerStreamingTests
     }
 
     [Fact]
+    public void BackedWindowsPreserveAnchorsRecordsAndTargetedVisitOrder()
+    {
+        uint[] ids = Enumerable.Range(101, 68).Select(id => (uint)id).ToArray();
+        byte[] bytes = Blocks(ids);
+        // Cross several 16 MiB boundaries with different targeted classes and keep their visit order.
+        const int length = 800_016;
+        ushort[] markers = [0x07D6, 0x07D7, 0x0346];
+        for (int i = 0; i < ids.Length; i++)
+            BitConverter.GetBytes(markers[i % markers.Length]).CopyTo(bytes, i * length + 12);
+        byte[][] chunks = bytes.Chunk(189_911).ToArray();
+        using var scratch = new MemoryStream();
+        var backed = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        foreach (var chunk in chunks) backed.Add(chunk);
+
+        Assert.Equal(Visits(chunks, false), Visits(backed, false));
+        Assert.Equal(Visits(chunks, true), Visits(backed, true));
+        Assert.Equal(ids.Length, Visits(backed, true).Count);
+
+        var anchored = new List<PartitionChunks.Block>();
+        var windows = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        var scanned = new List<PartitionChunks.Block>();
+        TfStreamWalker.WalkLocated(backed, [], (data, _, _, _, _, block) =>
+        {
+            windows.Add(data);
+            anchored.Add(block);
+        });
+        TfStreamWalker.ScanLocated(backed, ids.ToHashSet(), (_, _, _, _, _, block) => scanned.Add(block));
+        Assert.Equal(bytes.Length, scratch.Length);
+        Assert.Equal(3, windows.Count); // first, reusable full window, and final partial window
+        Assert.Equal(ids, anchored.Select(CheckBlock));
+        Assert.Equal(Visits(chunks, true).Select(visit => visit.Owner), scanned.Select(CheckBlock));
+        foreach (int limit in new[] { 0, ids.Length - 1, ids.Length })
+        {
+            var buffered = new List<(uint Owner, uint Size, ushort Class)>();
+            TfStreamWalker.ScanTargetLocations(backed, ids.ToHashSet(), (size, cls, owner, block) =>
+            {
+                Assert.Equal(owner, CheckBlock(block));
+                buffered.Add((owner, size, cls));
+            }, limit);
+            Assert.Equal(Visits(chunks, true), buffered);
+        }
+
+        uint CheckBlock(PartitionChunks.Block block)
+        {
+            var (source, start) = block.Read();
+            uint owner = BitConverter.ToUInt32(source, start);
+            int index = Array.IndexOf(ids, owner);
+            Assert.True(index >= 0 && bytes.AsSpan(index * length, length).SequenceEqual(source.AsSpan(start, length)));
+            return owner;
+        }
+
+        List<(uint Owner, uint Size, ushort Class)> Visits(IReadOnlyList<byte[]> source, bool targeted)
+        {
+            var result = new List<(uint, uint, ushort)>();
+            void Visit(byte[] data, int start, uint size, ushort kind, uint owner)
+            {
+                Assert.Equal(size, BitConverter.ToUInt32(data, start + 12 + (int)size));
+                result.Add((owner, size, kind));
+            }
+            if (targeted) TfStreamWalker.ScanBlocks(source, ids.ToHashSet(), Visit);
+            else TfStreamWalker.Walk(source, [], Visit);
+            return result;
+        }
+    }
+
+    [Fact]
+    public void LocatedBlocksUseLongOffsetsInTheConcatenatedChunks()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        // Only the final chunk is read. The virtual length of the preceding chunks tests
+        // the address without allocating a multi-gigabyte array.
+        const int largeChunk = 1_000_000_000;
+        for (int i = 0; i < 10; i++) chunks.Add(new PartitionChunks.Chunk(largeChunk, null, 0));
+        byte[] payload = [1, 2, 3, 4, 5, 6];
+        chunks.Add(payload[..3]);
+        chunks.Add(payload[3..]);
+        var range = new PartitionChunks.Block(new PartitionChunks.WindowSource(chunks), 10L * largeChunk + 1, 4);
+
+        var (data, start) = range.Read();
+
+        Assert.Equal(0, start);
+        Assert.Equal(payload[1..5], data);
+    }
+
+    [Fact]
+    public void ScratchBlockReadsFetchOnlyTheirRangeOutsideTheChunkCache()
+    {
+        using var scratch = new TrackingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var first = new byte[256 * 1024];
+        var second = new byte[256 * 1024];
+        first[^2] = 1;
+        first[^1] = 2;
+        second[0] = 3;
+        second[1] = 4;
+        chunks.Add(first);
+        chunks.Add(second);
+        var record = chunks.StoredBlock(0, first.Length - 2, 2)!.Value;
+        var acrossChunks = new PartitionChunks.Block(new PartitionChunks.WindowSource(chunks), first.Length - 2, 4);
+
+        Assert.Equal(new byte[] { 1, 2 }, record.Read().Data);
+        Assert.Equal(2, scratch.ReadBytes);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, acrossChunks.Read().Data);
+        Assert.Equal(6, scratch.ReadBytes);
+
+        _ = chunks[0];
+        Assert.Equal(new byte[] { 1, 2 }, record.Read().Data);
+        Assert.Equal(first.Length + 6, scratch.ReadBytes);
+
+        chunks.Clear();
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, acrossChunks.Read().Data);
+    }
+
+    [Fact]
     public void EmptyAndEmptyChunkStreamsHaveNoVisits()
     {
         TfStreamWalker.WalkStreaming([], [], (_, _, _, _, _) => Assert.Fail("Unexpected visit"));
@@ -299,5 +414,17 @@ public class TfStreamWalkerStreamingTests
             BitConverter.GetBytes(size).CopyTo(result, start + length - 4);
         }
         return result;
+    }
+
+    private sealed class TrackingScratch : MemoryStream
+    {
+        internal int ReadBytes { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int count = base.Read(buffer);
+            ReadBytes += count;
+            return count;
+        }
     }
 }

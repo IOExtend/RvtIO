@@ -23,7 +23,7 @@ internal class JsonReadFacts
     public Dictionary<uint, (int BlockCount, ushort ClassId, RawCompoundStructureLayer[]? Layers, string? TypeName)>
         HostTypeCompoundStructures { get; } = new();
     /// <summary>Native m_pParamValueSet stores and captured fields by element.</summary>
-    public Dictionary<uint, TfBlockDeserializer.NativeParams> NativeParams { get; set; } = new();
+    public NativeParameterStore NativeParams { get; init; } = new(null);
 
     internal readonly record struct JsonStores(
         TfBlockDeserializer.NativeRows<(int ParamId, double Value)> Doubles,

@@ -1,0 +1,454 @@
+using System.Buffers.Binary;
+using System.Collections;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Parsing;
+
+namespace RvtIO.Internal;
+
+/// <summary>Keeps element parameters in scratch during model construction and export.</summary>
+internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+{
+    private const int DefinitionLimit = 4096;
+
+    private const int TextLimit = 4096;
+    private const int TextLengthLimit = 512;
+
+    private enum ValueKind : byte { None, Integer, Double, Text, Boolean, SharedText }
+
+    [Flags]
+    private enum ParameterFlags : byte
+    {
+        ReadOnly = 1, Approximate = 2, Missing = 4, ResolvedZero = 8, Native = 16, Metadata = 32,
+    }
+
+    private enum DimensionValue : byte { Absent, Other, Double }
+
+    private readonly MemoryStream output = new(64 * 1024);
+    private BinaryWriter? outputWriter;
+    private readonly PartitionChunks.Backing backing = storage;
+    private readonly object readLock = new();
+    private readonly Dictionary<int, Stack<long>> freeSlots = new();
+    private readonly Dictionary<string, int> textIds = new(StringComparer.Ordinal);
+    private readonly List<string> texts = new();
+    internal long ReusedCapacity { get; private set; }
+    internal long SavedTextBytes { get; private set; }
+    private readonly Dictionary<(int Id, string? Name, string? BuiltIn), int> definitionIds = new();
+    private readonly List<Parameter.DefinitionData> definitions = new();
+    private readonly int[] definitionSlots = new int[DefinitionLimit];
+    private PartitionChunks.Chunk? cached;
+    private Parameter[]? cachedParameters;
+
+    internal void Archive(Element element) => element.ArchiveParameters(Store);
+
+    private PartitionChunks.Chunk Allocate(ReadOnlySpan<byte> data, int capacity)
+    {
+        if (!freeSlots.TryGetValue(capacity, out var slots) || !slots.TryPop(out long offset))
+        {
+            int padding = capacity - data.Length;
+            if (padding > 0 && padding <= PartitionChunks.Backing.SmallPaddingBytes
+                && capacity <= output.Capacity)
+            {
+                var slot = output.GetBuffer().AsSpan(0, capacity);
+                // The encoded data already occupies the start of this buffer.
+                slot[data.Length..].Clear();
+                return backing.AddPadded(slot, data.Length);
+            }
+            return backing.Add(data, capacity);
+        }
+        var chunk = backing.Overwrite(offset, data, capacity);
+        ReusedCapacity += capacity;
+        return chunk;
+    }
+
+    private void Release(long offset, int capacity)
+    {
+        if (!freeSlots.TryGetValue(capacity, out var slots)) freeSlots.Add(capacity, slots = new());
+        slots.Push(offset);
+    }
+
+    private IReadOnlyList<Parameter>? Store(List<Parameter> parameters, IReadOnlyList<Parameter>? previous)
+    {
+        if (parameters.Any(parameter => parameter.Value is not (null or int or double or string or bool)))
+            return null;
+
+        var writer = outputWriter ??= new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
+        Span<byte> guidBytes = stackalloc byte[16];
+        var zeroReferences = Parameter.ZeroReferenceKinds.None;
+        int firstPhase = -1;
+        Element.ArchivedPhaseParameter createdPhase = new(-1, null), demolishedPhase = new(-1, null);
+        var workset = Element.WorksetParameter.Absent;
+        bool quantityPlaceholder = false;
+        bool hasFreeHost = false;
+        bool needsFinalization = false;
+        var localRules = Element.LocalParameterRules.None;
+        bool hasWallStructuralSignal = false;
+        bool hasWallStructuralUsage = false;
+        bool hasPositiveLevel = false;
+        bool validWallBase = false;
+        bool hasScheduleLevel = false, hasScheduleLevelSource = false, seenTypeParameter = false;
+        bool seenSymbolParameter = false;
+        int? firstBuiltInTypeParameterValue = null;
+        int? productPhase = null, exportToIfc = null, exportTypeToIfc = null;
+        bool seenExportToIfc = false, seenExportTypeToIfc = false;
+        DimensionValue height = default, panelHeight = default, width = default, panelWidth = default;
+        for (int index = 0; index < parameters.Count; index++)
+        {
+            var parameter = parameters[index];
+            zeroReferences |= parameter.ClassifyZeroReference();
+            switch ((BuiltInParameter)parameter.Id)
+            {
+                case BuiltInParameter.PHASE_CREATED:
+                    if (!createdPhase.IsPresent)
+                    {
+                        createdPhase = ReadPhase(parameter, index);
+                        productPhase = parameter.Value as int?;
+                    }
+                    if (parameter.Value is int phase)
+                    {
+                        if (phase < 0) localRules |= Element.LocalParameterRules.UnresolvedCreatedPhase;
+                        else if (phase > 0 && firstPhase < 0) firstPhase = phase;
+                    }
+                    break;
+                case BuiltInParameter.PHASE_DEMOLISHED:
+                    if (!demolishedPhase.IsPresent) demolishedPhase = ReadPhase(parameter, index);
+                    break;
+                case BuiltInParameter.IFC_EXPORT_ELEMENT when !seenExportToIfc:
+                    seenExportToIfc = true;
+                    exportToIfc = parameter.Value as int?;
+                    break;
+                case BuiltInParameter.IFC_EXPORT_ELEMENT_TYPE when !seenExportTypeToIfc:
+                    seenExportTypeToIfc = true;
+                    exportTypeToIfc = parameter.Value as int?;
+                    break;
+                case BuiltInParameter.ELEM_PARTITION_PARAM:
+                    if (workset.Index < 0) workset = Element.WorksetParameter.Read(parameter, index);
+                    break;
+                case BuiltInParameter.LEVEL_PARAM:
+                    hasScheduleLevelSource = parameter.Value is int and > 0;
+                    hasPositiveLevel |= hasScheduleLevelSource;
+                    break;
+                case BuiltInParameter.SCHEDULE_LEVEL_PARAM:
+                    hasScheduleLevel = true;
+                    break;
+                case BuiltInParameter.ELEM_TYPE_PARAM when !seenTypeParameter:
+                    seenTypeParameter = true;
+                    firstBuiltInTypeParameterValue = parameter.Value as int?;
+                    break;
+                case BuiltInParameter.SYMBOL_ID_PARAM when !seenSymbolParameter:
+                    seenSymbolParameter = true;
+                    if (parameter.Value is int and <= 0) localRules |= Element.LocalParameterRules.UnresolvedSymbolId;
+                    break;
+                case BuiltInParameter.GENERIC_HEIGHT: height = GetDimensionValue(parameter); break;
+                case BuiltInParameter.CURTAIN_WALL_PANELS_HEIGHT: panelHeight = GetDimensionValue(parameter); break;
+                case BuiltInParameter.GENERIC_WIDTH: width = GetDimensionValue(parameter); break;
+                case BuiltInParameter.CURTAIN_WALL_PANELS_WIDTH: panelWidth = GetDimensionValue(parameter); break;
+                case BuiltInParameter.WALL_BASE_CONSTRAINT:
+                    validWallBase = parameter.Value is int and > 0;
+                    break;
+                case BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT:
+                    hasWallStructuralSignal |= parameter.Value is 0 or 1;
+                    break;
+                case BuiltInParameter.WALL_STRUCTURAL_USAGE_PARAM:
+                    hasWallStructuralUsage = true;
+                    break;
+            }
+            quantityPlaceholder |= Parameter.IsHostQuantityPlaceholder(parameter);
+            hasFreeHost |= parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM;
+            needsFinalization |= parameter.StorageType == StorageType.Double || parameter.HasResolvedZeroElementId
+                || (parameter.StorageType == StorageType.ElementId && parameter.Value is 0);
+            writer.Write(parameter.Id);
+            writer.Write7BitEncodedInt((int)parameter.StorageType);
+            ParameterFlags flags = 0;
+            if (parameter.IsReadOnly) flags |= ParameterFlags.ReadOnly;
+            if (parameter.IsApproximate) flags |= ParameterFlags.Approximate;
+            if (parameter.HasNoRevitValue) flags |= ParameterFlags.Missing;
+            if (parameter.HasResolvedZeroElementId) flags |= ParameterFlags.ResolvedZero;
+            if (parameter.FromNativeFields) flags |= ParameterFlags.Native;
+            if (parameter.HasSupplementalMetadata) flags |= ParameterFlags.Metadata;
+            writer.Write((byte)flags);
+            WriteValue(writer, parameter.Value);
+            WriteDefinition(writer, parameter.DefinitionFields);
+            if (!parameter.HasSupplementalMetadata) continue;
+            writer.Write(parameter.Guid.HasValue);
+            if (parameter.Guid is Guid guid)
+            {
+                guid.TryWriteBytes(guidBytes);
+                writer.Write(guidBytes);
+            }
+            WriteText(writer, parameter.ForgeId);
+            WriteText(writer, parameter.SpecType);
+            WriteText(writer, parameter.UnitSymbol);
+            writer.Write(parameter.ConversionFactor.HasValue);
+            if (parameter.ConversionFactor is double factor) writer.Write(factor);
+            writer.Write(parameter.NativeElementId.HasValue);
+            if (parameter.NativeElementId is long id) writer.Write(id);
+        }
+        var encoded = output.GetBuffer().AsSpan(0, checked((int)output.Length));
+        var archived = previous is ParameterList prior && ReferenceEquals(prior.Owner, this)
+            ? prior : new ParameterList(this);
+        if (hasWallStructuralSignal && hasWallStructuralUsage) localRules |= Element.LocalParameterRules.WallStructuralUsage;
+        if (hasPositiveLevel && !validWallBase) localRules |= Element.LocalParameterRules.WallBaseConstraint;
+        if (hasScheduleLevelSource && !hasScheduleLevel) localRules |= Element.LocalParameterRules.ScheduleLevel;
+        if (NeedsOtherDimension(height, panelHeight) || NeedsOtherDimension(width, panelWidth))
+            localRules |= Element.LocalParameterRules.PanelDimensions;
+        archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, workset,
+            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
+            new(productPhase, exportToIfc, exportTypeToIfc));
+        output.SetLength(0);
+        if (output.Capacity > 128 * 1024) output.Capacity = 64 * 1024;
+        return archived;
+    }
+
+    private static DimensionValue GetDimensionValue(Parameter parameter) =>
+        parameter.Value is double ? DimensionValue.Double : DimensionValue.Other;
+
+    private static bool NeedsOtherDimension(DimensionValue generic, DimensionValue panel) =>
+        (generic, panel) is (DimensionValue.Double, DimensionValue.Absent) or (DimensionValue.Absent, DimensionValue.Double);
+
+    private static Element.ArchivedPhaseParameter ReadPhase(Parameter parameter, int index)
+        => new(index, parameter.StorageType == StorageType.ElementId && !parameter.HasNoRevitValue
+            && !parameter.HasResolvedZeroElementId && parameter.Value is int id ? id : null);
+
+    private Parameter[] Read(PartitionChunks.Chunk block, int count)
+    {
+        lock (readLock)
+        {
+            if (ReferenceEquals(cached, block)) return cachedParameters!;
+            var reader = new ParameterReader(backing.Read(block));
+            var parameters = new Parameter[count];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                int id = reader.ReadInt32();
+                StorageType storageType = (StorageType)reader.Read7BitEncodedInt();
+                var flags = (ParameterFlags)reader.ReadByte();
+                object? value = ReadValue(ref reader);
+                var parameter = ReadParameter(ref reader);
+                parameter.Id = id;
+                parameter.StorageType = storageType;
+                parameter.IsReadOnly = (flags & ParameterFlags.ReadOnly) != 0;
+                parameter.IsApproximate = (flags & ParameterFlags.Approximate) != 0;
+                parameter.Value = value;
+                parameter.HasNoRevitValue = (flags & ParameterFlags.Missing) != 0;
+                parameter.HasResolvedZeroElementId = (flags & ParameterFlags.ResolvedZero) != 0;
+                parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
+                parameters[i] = parameter;
+                if ((flags & ParameterFlags.Metadata) == 0) continue;
+                if (reader.ReadBoolean()) parameter.Guid = new Guid(reader.Take(16));
+                parameter.ForgeId = reader.ReadText();
+                parameter.SpecType = reader.ReadText();
+                parameter.UnitSymbol = reader.ReadText();
+                if (reader.ReadBoolean()) parameter.ConversionFactor = reader.ReadDouble();
+                if (reader.ReadBoolean()) parameter.NativeElementId = reader.ReadInt64();
+            }
+            cached = block;
+            return cachedParameters = parameters;
+        }
+    }
+
+    private void WriteDefinition(BinaryWriter writer, (int Id, string? Name, string? BuiltIn)? fields)
+    {
+        if (fields is not { } definition)
+        {
+            writer.Write7BitEncodedInt(0);
+            return;
+        }
+        int slot = definition.Id & (definitionSlots.Length - 1);
+        int entry = definitionSlots[slot];
+        if (entry != 0)
+        {
+            var previous = definitions[entry - 1];
+            // Shared definitions can skip string hashing. Equal strings with different references use the dictionary.
+            if (previous.Id == definition.Id && ReferenceEquals(previous.Name, definition.Name)
+                && ReferenceEquals(previous.BuiltInParameter, definition.BuiltIn))
+            {
+                writer.Write7BitEncodedInt(entry + 1);
+                return;
+            }
+        }
+        if (definitionIds.TryGetValue(definition, out int index))
+        {
+            definitionSlots[slot] = index + 1;
+            writer.Write7BitEncodedInt(index + 2);
+            return;
+        }
+        if (definitions.Count < DefinitionLimit
+            && (definition.Name?.Length ?? 0) + (definition.BuiltIn?.Length ?? 0) <= 512)
+        {
+            writer.Write7BitEncodedInt(definitions.Count + 2);
+            definitionIds.Add(definition, definitions.Count);
+            definitions.Add(new Parameter.DefinitionData(definition.Id, definition.Name, definition.BuiltIn));
+            definitionSlots[slot] = definitions.Count;
+            return;
+        }
+        writer.Write7BitEncodedInt(1);
+        writer.Write(definition.Id);
+        WriteText(writer, definition.Name);
+        WriteText(writer, definition.BuiltIn);
+    }
+
+    private Parameter ReadParameter(ref ParameterReader reader)
+    {
+        int tag = reader.Read7BitEncodedInt();
+        return tag switch
+        {
+            0 => new Parameter((Parameter.DefinitionData?)null),
+            1 => new Parameter(new Definition { Id = reader.ReadInt32(), Name = reader.ReadText(), BuiltInParameter = reader.ReadText() }),
+            _ => new Parameter(definitions[tag - 2]),
+        };
+    }
+
+    private sealed class ParameterList(ElementParameterArchive store) : Element.IArchivedParameters
+    {
+        private PartitionChunks.Chunk? block;
+        private int capacity;
+        internal ElementParameterArchive Owner => store;
+        public int Count { get; private set; }
+        public int FamilyTypeId { get; private set; }
+        public int FamilyAndTypeReferenceId { get; private set; }
+        public int? FirstBuiltInTypeParameterValue { get; private set; }
+        public Parameter.ZeroReferenceKinds ZeroReferences { get; private set; }
+        public int FirstPositiveCreatedPhase { get; private set; }
+        public Element.ArchivedPhaseParameter CreatedPhase { get; private set; }
+        public Element.ArchivedPhaseParameter DemolishedPhase { get; private set; }
+        public Element.WorksetParameter Workset { get; private set; }
+        public bool HasHostQuantityPlaceholder { get; private set; }
+        public bool HasFreeHostParameter { get; private set; }
+        public bool NeedsValueFinalization { get; private set; }
+        public Element.LocalParameterRules LocalRules { get; private set; }
+        public Element.ProductParameterValues ProductParameters { get; private set; }
+        public Parameter this[int index] => store.Read(block!, Count)[index];
+        public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, Count)).GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        internal void Save(ReadOnlySpan<byte> data, List<Parameter> parameters, Parameter.ZeroReferenceKinds zeroReferences,
+            int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase,
+            Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
+            Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
+            Element.ProductParameterValues productParameters)
+        {
+            if (block != null && data.Length <= capacity)
+            {
+                // An unchanged edit keeps its previous block and decoded cache entry.
+                if (Count == parameters.Count && data.Length == block.Length
+                    && data.SequenceEqual(store.backing.Read(block))) return;
+                block = store.backing.Overwrite(block.Offset, data, capacity);
+            }
+            else
+            {
+                // Grow geometrically so repeated edits keep one slot while they fit.
+                int nextCapacity = (int)Math.Min((uint)int.MaxValue, BitOperations.RoundUpToPowerOf2((uint)Math.Max(256, data.Length)));
+                var previous = block;
+                block = store.Allocate(data, nextCapacity);
+                if (previous != null) store.Release(previous.Offset, capacity);
+                capacity = nextCapacity;
+            }
+            Count = parameters.Count;
+            FamilyTypeId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: false);
+            FamilyAndTypeReferenceId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: true);
+            FirstBuiltInTypeParameterValue = firstBuiltInTypeParameterValue;
+            ZeroReferences = zeroReferences;
+            FirstPositiveCreatedPhase = firstPhase;
+            CreatedPhase = createdPhase;
+            DemolishedPhase = demolishedPhase;
+            Workset = workset;
+            HasHostQuantityPlaceholder = quantityPlaceholder;
+            HasFreeHostParameter = hasFreeHost;
+            NeedsValueFinalization = needsFinalization;
+            LocalRules = localRules;
+            ProductParameters = productParameters;
+        }
+    }
+
+    private void WriteValue(BinaryWriter writer, object? value)
+    {
+        switch (value)
+        {
+            case null: writer.Write((byte)ValueKind.None); break;
+            case int number: writer.Write((byte)ValueKind.Integer); writer.Write(number); break;
+            case double number: writer.Write((byte)ValueKind.Double); writer.Write(number); break;
+            case string text: WriteParameterText(writer, text); break;
+            case bool flag: writer.Write((byte)ValueKind.Boolean); writer.Write(flag); break;
+            default: throw new InvalidDataException("Unsupported archived parameter value.");
+        }
+    }
+
+    private void WriteParameterText(BinaryWriter writer, string value)
+    {
+        if (!textIds.TryGetValue(value, out int index))
+        {
+            if (value.Length > TextLengthLimit || texts.Count == TextLimit)
+            {
+                writer.Write((byte)ValueKind.Text);
+                WriteText(writer, value);
+                return;
+            }
+
+            index = texts.Count;
+            texts.Add(value);
+            textIds.Add(value, index);
+        }
+
+        writer.Write((byte)ValueKind.SharedText);
+        writer.Write7BitEncodedInt(index);
+        SavedTextBytes += sizeof(int) + value.Length * sizeof(char) - (index < 128 ? 1 : 2);
+    }
+
+    private object? ReadValue(ref ParameterReader reader) => (ValueKind)reader.ReadByte() switch
+    {
+        ValueKind.None => null,
+        ValueKind.Integer => Parameter.BoxParsedValue(reader.ReadInt32()),
+        ValueKind.Double => Parameter.BoxParsedValue(reader.ReadDouble()),
+        ValueKind.Text => reader.ReadText(),
+        ValueKind.SharedText => texts[reader.Read7BitEncodedInt()],
+        ValueKind.Boolean => reader.ReadBoolean(),
+        _ => throw new InvalidDataException("Unknown archived parameter value."),
+    };
+
+    private static void WriteText(BinaryWriter writer, string? value)
+    {
+        writer.Write(value?.Length ?? -1);
+        if (value != null) writer.Write(MemoryMarshal.AsBytes(value.AsSpan()));
+    }
+
+    private ref struct ParameterReader(ReadOnlySpan<byte> bytes)
+    {
+        private ReadOnlySpan<byte> remaining = bytes;
+        internal byte ReadByte() => Take(1)[0];
+        internal bool ReadBoolean() => ReadByte() != 0;
+        internal int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(sizeof(int)));
+        internal long ReadInt64() => BinaryPrimitives.ReadInt64LittleEndian(Take(sizeof(long)));
+        internal double ReadDouble() => BitConverter.Int64BitsToDouble(ReadInt64());
+
+        internal int Read7BitEncodedInt()
+        {
+            uint value = 0;
+            for (int shift = 0; shift < 28; shift += 7)
+            {
+                byte part = ReadByte();
+                value |= (uint)(part & 0x7f) << shift;
+                if (part < 0x80) return (int)value;
+            }
+            byte last = ReadByte();
+            if (last > 0x0f) throw new InvalidDataException("Invalid archived parameter integer.");
+            return (int)(value | (uint)last << 28);
+        }
+
+        internal string? ReadText()
+        {
+            int length = ReadInt32();
+            return length == -1 ? null : new string(MemoryMarshal.Cast<byte, char>(Take(checked(length * sizeof(char)))));
+        }
+
+        internal ReadOnlySpan<byte> Take(int count)
+        {
+            if ((uint)count > (uint)remaining.Length) throw new EndOfStreamException("Truncated archived parameter record.");
+            var part = remaining[..count];
+            remaining = remaining[count..];
+            return part;
+        }
+    }
+}

@@ -281,6 +281,31 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void ClipGeometryToBounds_RemapsFacesAndDropsMeasuresOfCutNodes()
+    {
+        static GeoFace Triangle(double x, int node) => new()
+        {
+            GeometryNode = node,
+            OuterVertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]],
+        };
+        var source = new GeometryData
+        {
+            Faces = [Triangle(-3, 1), Triangle(0, 2), Triangle(0, 2), Triangle(0, 2), Triangle(0.5, 1)],
+            BrepSolids = [new() { IsClosed = true, FaceIndices = [-1, 0, 1, 2, 3, 4, 4, 5] }],
+            NodeMeasures = [new(1, 1, 1), new(2, 2, 2)],
+        };
+
+        var result = Assert.IsType<GeometryData>(
+            ElementBuilder.ClipGeometryToBounds(source, [0, 0, 0, 1, 1, 1], out bool changed));
+
+        Assert.True(changed);
+        var solid = Assert.Single(result.BrepSolids!);
+        Assert.Equal([0, 1, 2, 3], solid.FaceIndices);
+        Assert.False(solid.IsClosed);
+        Assert.Equal(2, Assert.Single(result.NodeMeasures!).Node);
+    }
+
+    [Fact]
     public void ExactFaceDeduplicationKeepsBitwiseDistinctCornersAndTheFirstEquivalentFace()
     {
         double[] a = [0, 0, 0], b = [1, 0, 0], c = [0, 1, 0];
@@ -316,6 +341,7 @@ public class ElementBuilderGeometryTests
         var clipped = Assert.IsType<GeometryData>(Assert.Single(info.Elements).Geometry);
         var clippedFace = Assert.Single(clipped.Faces);
         Assert.True(clipped.PlacedSymbolClipped);
+        Assert.Equal([0.5, 0, 0, 1, 1, 1], clipped.BoundingBox!);
         Assert.All(clippedFace.OuterVertices!, point => Assert.InRange(point[0], 0.5, 1));
         Assert.Equal(clippedFace.OuterVertices![0], clippedFace.Origin);
         Assert.NotSame(clippedFace.OuterVertices[0], clippedFace.Origin);
@@ -430,6 +456,49 @@ public class ElementBuilderGeometryTests
             Assert.True(solid.IsClosed);
             Assert.Equal([4, 3, 2, 1, 0], solid.FaceIndices);
         }
+    }
+
+    [Fact]
+    public void ScratchPlacementCacheReusesEachRepresentationWithoutChangingPlacedFaces()
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var fine = TriangleAt(0);
+        var coarse = TriangleAt(10);
+        fine.Coarse = coarse;
+        var cache = ElementBuilder.CacheScratchSymbolGeometry(false);
+        var state = new ParsingState { ScratchSymbolPlacementGeometry = cache };
+        state.GrepBlocks[1] = fine;
+
+        var local = Assert.IsType<GeometryData>(cache(fine));
+        Assert.Same(local, cache(fine));
+        Assert.NotSame(local, cache(coarse));
+        Assert.Equal(10, Assert.Single(cache(coarse)!.Faces).OuterVertices![0][0]);
+        var placed = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+        Assert.Single(placed.Faces).OuterVertices![0][0] = 100;
+        Assert.Equal(0, Assert.Single(local.Faces).OuterVertices![0][0]);
+    }
+
+    [Fact]
+    public void PlacedSymbol_OffsetsNestedNodesByTheLargestAbsoluteNodeAlreadyPlaced()
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var state = new ParsingState();
+        for (int index = 1; index <= 4; index++)
+            state.GrepBlocks[(uint)index] = TriangleAt(index);
+        state.GrepBlocks[1].Faces[0] = state.GrepBlocks[1].Faces[0] with { GeometryNode = 3 };
+        state.GrepBlocks[2].Faces[0] = state.GrepBlocks[2].Faces[0] with { GeometryNode = -5 };
+        state.GrepBlocks[4].Faces[0] = state.GrepBlocks[4].Faces[0] with { GeometryNode = 2 };
+        state.GrepBlocks[1].Instances =
+        [
+            new() { SymbolElemId = 2, Transform = identity },
+            new() { SymbolElemId = 3, Transform = identity },
+            new() { SymbolElemId = 4, Transform = identity },
+        ];
+
+        var result = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+
+        Assert.Equal([3, -8, 0, 10], result.Faces.Select(face => face.GeometryNode).ToArray());
+        Assert.Equal([1, 0, 0, 5, 1, 0], result.BoundingBox!);
     }
 
     private static GRepData TriangleAt(double x) => new()

@@ -24,11 +24,9 @@ public class RvtReaderOptions
     /// are one rectangle with different holes. Off by default, which keeps the geometry the legacy profile export is built on.</summary>
     public bool SeparateFacesWithDistinctOpenings { get; set; }
 
-    /// <summary>Rewrite the partition streams of a file that is read by its own class schema into the Revit 2022 layout, so that the
-    /// geometry and element readers written for 2022 see them (see <see cref="Parsing.R22Transcoder"/>). The reader keeps the layout it
-    /// ships only for a file of Revit 2022 (or of an unknown release); any other file whose own schema it can read is read by that
-    /// schema, and its element geometry is decoded only with this option (measured on samples of Revit 2020 and 2025; the Revit 2022
-    /// samples decode the same either way). Off by default; the command line tool turns it on for an IFC export.</summary>
+    /// <summary>Rewrite partition streams that have a source class schema into the Revit 2022 layout for consumers of the
+    /// Revit 2022 element and geometry readers (see <see cref="Parsing.R22Transcoder"/>). Off by default. The command-line IFC
+    /// export enables this compatibility path by default. The browser source-geometry path decodes the original partitions.</summary>
     public bool R22Layout { get; set; }
 
     /// <summary>When true and reading with R22Layout on a 64-bit wide-schema file, also decodes and preserves
@@ -119,6 +117,18 @@ public class RvtReaderOptions
 
     /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }
+
+    /// <summary>Opens a private, empty, readable, writable and seekable scratch stream for inflated partition segments.
+    /// The reader owns the stream and disposes it when the read ends. Use storage outside managed memory to reduce the
+    /// working set. Null keeps the segments in memory.</summary>
+    public Func<Stream>? CreatePartitionScratch { get; set; }
+
+    internal bool SceneOnly { get; set; }
+    internal bool ReadSourceSceneGeometry { get; set; }
+    internal bool ReadSourceCurveLengths { get; set; }
+    internal Action<Model.Element>? ArchiveSceneGeometry { get; set; }
+    internal Action<Model.Element>? ArchiveExportGeometry { get; set; }
+    internal Action<Model.Element>? ArchiveSceneParameters { get; set; }
 
     /// <summary>Receives phase and work-count updates from <see cref="RvtFileReader.Read"/> in the order the phases run.
     /// The reader calls <see cref="IProgress{T}.Report"/> synchronously on the thread that calls <c>Read</c>, one call at a time, and

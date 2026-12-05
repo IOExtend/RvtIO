@@ -1,0 +1,294 @@
+using System.Collections;
+using System.Diagnostics.CodeAnalysis;
+using RvtIO.Parsing;
+
+namespace RvtIO.Internal;
+
+/// <summary>Keeps decoded geometry for resident reads and exact block references for scratch-backed reads.</summary>
+internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null) : IEnumerable<KeyValuePair<uint, GRepData>>
+{
+    [Flags]
+    internal enum DetailAlternatives : byte
+    {
+        Coarse = 1, Medium = 2, CoarseQuantities = 4,
+    }
+
+    private readonly Dictionary<uint, Entry> entries = [];
+    internal bool RecordProjectReferences { get; set; }
+
+    internal readonly record struct SourceRecord(NativeGRepReader Reader, Func<long, int> RuntimeId, int Owner);
+
+    private readonly record struct Entry(GRepData? Resident, Replay? Stored)
+    {
+        internal List<GRepInstance> Instances => Resident?.Instances ?? Stored!.Instances;
+        internal int FaceCount => Resident?.Faces.Count ?? Stored!.FaceCount;
+        internal double[]? BoundingBox => Resident is { } geometry ? geometry.BoundingBox : Stored!.BoundingBox;
+        internal Rank Rank => Resident is { } geometry ? Rank.From(geometry) : Stored!.Rank;
+        internal GRepData Read() => Resident ?? Stored!.Read();
+
+        internal bool HasAlternative(DetailAlternatives alternatives)
+        {
+            if (Resident is not { } geometry) return Stored!.HasAlternative(alternatives);
+            return (GetVisibleAlternatives(geometry) & alternatives) != 0
+                || (alternatives & DetailAlternatives.CoarseQuantities) != 0 && geometry.CoarseQuantities != null;
+        }
+    }
+
+    private sealed class Replay(PartitionChunks.Block block, uint size, GRepData decoded, bool nativeWallBody,
+        bool recordProjectReferences, GeometryReplayArchive? archive, SourceRecord? source = null,
+        ReadOnlyMemory<byte> encoded = default, Rank? deferredSceneRank = null)
+    {
+        private const int DeferredQuantity = 0, NoQuantity = 1, HasQuantity = 2;
+
+        internal readonly Rank Rank = deferredSceneRank ?? Rank.From(decoded);
+        internal int FaceCount => Rank.FaceCount;
+        internal readonly double[]? BoundingBox = decoded.BoundingBox;
+        internal readonly List<GRepInstance> Instances = decoded.Instances;
+        private readonly DetailAlternatives visibleAlternatives = GetVisibleAlternatives(decoded);
+        private int quantityAvailability = decoded.CoarseQuantityAvailability switch
+        {
+            true => HasQuantity, false => NoQuantity, null => DeferredQuantity,
+        };
+        private readonly WeakReference<GRepData>? quantitySource = decoded.CoarseQuantityAvailability == null ? new(decoded) : null;
+        internal readonly ProjectReferences? References = recordProjectReferences ? CaptureProjectReferences(decoded) : null;
+        internal int Symbol { get; private set; } = decoded.SymbolElemId;
+        private double[]? transform = decoded.InstanceTransform;
+        private WeakReference<GRepData>? cached;
+        // A native wall candidate is decoded with a different validation path.
+        private readonly GeometryReplayArchive.Record? archived = nativeWallBody || archive == null ? null
+            : encoded.IsEmpty ? archive.TryWrite(decoded, allowDeferredRootQuantities: true) : archive.TryWriteEncoded(encoded.Span);
+
+        internal bool HasAlternative(DetailAlternatives alternatives)
+        {
+            if ((visibleAlternatives & alternatives) != 0) return true;
+            if ((alternatives & DetailAlternatives.CoarseQuantities) == 0) return false;
+            int availability = Volatile.Read(ref quantityAvailability);
+            if (availability == DeferredQuantity)
+            {
+                // Only consumers that ask for quantities need the hidden geometry decode.
+                var source = quantitySource?.TryGetTarget(out var original) == true ? original : Read();
+                availability = source.CoarseQuantities != null ? HasQuantity : NoQuantity;
+                Volatile.Write(ref quantityAvailability, availability);
+            }
+            return availability == HasQuantity;
+        }
+
+        internal void MergeInstances(List<GRepInstance> source)
+        {
+            BlockParser.MergeGRepInstances(Instances, source);
+            if (Instances.Count == 0) return;
+            Symbol = Instances[0].SymbolElemId;
+            transform = Instances[0].Transform;
+            Volatile.Write(ref cached, null);
+        }
+
+        internal GRepData Read()
+        {
+            if (Volatile.Read(ref cached)?.TryGetTarget(out var recent) == true) return recent;
+            GRepData geometry;
+            try { geometry = archived is { } record ? archive!.Read(record) : ReadSource(); }
+            catch (Exception error) when (deferredSceneRank != null && archived != null
+                && error is InvalidDataException or EndOfStreamException)
+            {
+                DiagnosticSink.WriteLine($"Replaying source geometry: {error.Message}");
+                geometry = ReadSource();
+            }
+            if (archived is not null && quantitySource != null)
+                geometry.SetCoarseQuantityFactory(ReadDeferredQuantities);
+            geometry.Instances = Instances;
+            geometry.SymbolElemId = Symbol;
+            geometry.InstanceTransform = transform;
+            // Repeated lookups can reuse the decoded graph while it remains reachable.
+            Volatile.Write(ref cached, new WeakReference<GRepData>(geometry));
+            return geometry;
+        }
+
+        private GRepData? ReadDeferredQuantities() =>
+            quantitySource?.TryGetTarget(out var original) == true
+                ? original.CoarseQuantities
+                : ReadSource().CoarseQuantities;
+
+        private GRepData ReadSource()
+        {
+            if (source != null) archive?.RecordSourceReplay();
+            var (data, start) = block.Read();
+            // The initial decode already reported this block's diagnostics.
+            using var silenceReplay = DiagnosticSink.Use(TextWriter.Null);
+            return (source is { } native
+                    ? native.Reader.ReadSceneGeometry(data, start, checked((int)size), native.Owner, native.RuntimeId)
+                    : GRepParserV2.Parse(data, start, size, nativeWallBody: nativeWallBody))
+                ?? throw new InvalidOperationException("A previously decoded geometry block could not be read from scratch.");
+        }
+    }
+
+    internal readonly record struct Rank(int VertexCount, int FaceCount, bool Transformed, bool Angled, bool Mapped)
+    {
+        internal static Rank From(GRepData geometry) => new(
+            geometry.Faces.Sum(face => face.Vertices?.Count ?? 0),
+            geometry.Faces.Count,
+            geometry.Transform != null,
+            geometry.Faces.Any(face => Math.Abs(face.XVector[0]) > 0.01 && Math.Abs(face.XVector[1]) > 0.01),
+            geometry.Instances.Count != 0);
+    }
+
+    internal GRepData this[uint id]
+    {
+        get => entries[id].Read();
+        set => Set(id, value);
+    }
+
+    internal int Count => entries.Count;
+    internal IEnumerable<uint> Keys => entries.Keys;
+    internal IEnumerable<GRepData> Values => entries.Values.Select(entry => entry.Read());
+    internal bool ContainsKey(uint id) => entries.ContainsKey(id);
+    internal bool Remove(uint id) => entries.Remove(id);
+    internal IReadOnlyList<GRepInstance> Instances(uint id) => entries[id].Instances;
+    internal void Clear() => entries.Clear();
+    internal void TrimExcess() => entries.TrimExcess();
+
+    internal void Set(uint id, GRepData value, PartitionChunks.Block? block = null, uint size = 0,
+        bool nativeWallBody = false, SourceRecord? source = null, ReadOnlyMemory<byte> encoded = default,
+        Rank? deferredSceneRank = null) =>
+        entries[id] = block is { } stored
+            ? new(null, new Replay(stored, size, value, nativeWallBody, RecordProjectReferences, archive, source, encoded, deferredSceneRank))
+            : new(value, null);
+
+    internal bool TryGetBoundingBox(uint id, out double[]? box)
+    {
+        bool found = entries.TryGetValue(id, out var entry);
+        box = found ? entry.BoundingBox : null;
+        return found;
+    }
+
+    internal bool TryAdd(uint id, GRepData value, PartitionChunks.Block? block, uint size)
+    {
+        if (entries.ContainsKey(id)) return false;
+        entries.Add(id, block is { } stored
+            ? new(null, new Replay(stored, size, value, nativeWallBody: false, RecordProjectReferences, archive))
+            : new(value, null));
+        return true;
+    }
+
+    internal void ReportArchive() => archive?.Report();
+
+    internal bool TryGetValue(uint id, [NotNullWhen(true)] out GRepData? value)
+    {
+        value = entries.TryGetValue(id, out var entry) ? entry.Read() : null;
+        return value != null;
+    }
+
+    internal bool TryGetRank(uint id, out Rank rank)
+    {
+        bool found = entries.TryGetValue(id, out var entry);
+        rank = found ? entry.Rank : default;
+        return found;
+    }
+
+    private static DetailAlternatives GetVisibleAlternatives(GRepData geometry)
+    {
+        DetailAlternatives alternatives = 0;
+        if (geometry.Coarse != null) alternatives |= DetailAlternatives.Coarse;
+        if (geometry.Medium != null) alternatives |= DetailAlternatives.Medium;
+        return alternatives;
+    }
+
+    /// <summary>Checks the retained detail flags and links before replaying the geometry of an element or symbol.</summary>
+    internal bool HasDetailAlternative(uint id, DetailAlternatives alternatives, HashSet<uint> visited)
+    {
+        if (!entries.TryGetValue(id, out var entry)) return false;
+        if (entry.HasAlternative(alternatives)) return true;
+        foreach (var instance in entry.Instances)
+            if (instance.SymbolElemId > 0 && visited.Add((uint)instance.SymbolElemId)
+                && HasDetailAlternative((uint)instance.SymbolElemId, alternatives, visited))
+                return true;
+        return false;
+    }
+
+    internal void MergeInstances(uint id, List<GRepInstance> source)
+    {
+        var entry = entries[id];
+        if (entry.Resident is { } resident) BlockParser.MergeGRepInstances(resident, source);
+        else entry.Stored!.MergeInstances(source);
+    }
+
+    private readonly record struct ProjectReferences(int[] Elements, uint[] Styles);
+
+    internal bool HasArchivedProjectReferences(uint id) =>
+        entries.TryGetValue(id, out var entry) && entry.Stored?.References != null;
+
+    internal void VisitProjectReferences(uint id, Action<long> element, Action<uint> style)
+    {
+        if (!entries.TryGetValue(id, out var entry)) return;
+        if (entry.Stored is { References: { } references } replay)
+        {
+            VisitPlacement(replay.Symbol, replay.Instances, element);
+            foreach (int value in references.Elements) element(value);
+            foreach (uint value in references.Styles) style(value);
+            return;
+        }
+
+        var geometry = entry.Read();
+        VisitPlacement(geometry.SymbolElemId, geometry.Instances, element);
+        VisitStaticReferences(geometry, element, style);
+    }
+
+    private static ProjectReferences CaptureProjectReferences(GRepData geometry)
+    {
+        HashSet<int>? elements = null;
+        HashSet<uint>? styles = null;
+        VisitStaticReferences(geometry,
+            id => { if (id > 0) (elements ??= []).Add((int)id); },
+            id => (styles ??= []).Add(id));
+        return new(elements is null ? [] : [.. elements], styles is null ? [] : [.. styles]);
+    }
+
+    private static void VisitStaticReferences(GRepData geometry, Action<long> element, Action<uint> style)
+    {
+        VisitFaces(geometry);
+        // Only the detail alternatives that the project dependency walk uses.
+        VisitAlternative(geometry.Coarse);
+        VisitAlternative(geometry.Medium);
+
+        void VisitAlternative(GRepData? alternative)
+        {
+            if (alternative is null) return;
+            VisitPlacement(alternative.SymbolElemId, alternative.Instances, element);
+            VisitFaces(alternative);
+        }
+
+        void VisitFaces(GRepData data)
+        {
+            foreach (var face in data.Faces)
+            {
+                if (face.RenderStyleId is > 0 and int material) element(material);
+                if (face.GeometryStyle > 0) style((uint)face.GeometryStyle);
+            }
+        }
+    }
+
+    private static void VisitPlacement(int symbol, List<GRepInstance> instances, Action<long> element)
+    {
+        element(symbol);
+        foreach (var instance in instances) element(instance.SymbolElemId);
+    }
+
+    internal IEnumerable<uint> ReferencedSymbols()
+    {
+        foreach (var entry in entries.Values)
+            foreach (var instance in entry.Instances)
+                if (instance.SymbolElemId > 0) yield return (uint)instance.SymbolElemId;
+    }
+
+    internal IEnumerable<uint> BlockOnlyCandidates(HashSet<uint> referencedSymbols)
+    {
+        foreach (var (id, entry) in entries)
+            if (entry.FaceCount >= 4 || referencedSymbols.Contains(id)) yield return id;
+    }
+
+    public IEnumerator<KeyValuePair<uint, GRepData>> GetEnumerator()
+    {
+        foreach (var (id, entry) in entries) yield return new(id, entry.Read());
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+}

@@ -33,10 +33,10 @@ namespace RvtIO.Model
         public Parameter() => _definition = EmptyDefinition;
 
         internal Parameter(Definition definition) => _definition = definition;
-        internal Parameter(DefinitionData definition)
+        internal Parameter(DefinitionData? definition)
         {
             _definition = definition;
-            _metadata = definition.External;
+            _metadata = definition?.External;
         }
 
         internal void SetDefinitionData(DefinitionData definition) => Volatile.Write(ref _definition, definition);
@@ -180,6 +180,18 @@ namespace RvtIO.Model
             Definition definition => definition.Id,
             _ => null,
         };
+
+        internal bool HasSupplementalMetadata => Volatile.Read(ref _metadata) != null;
+
+        internal (int Id, string? Name, string? BuiltIn)? DefinitionFields => Volatile.Read(ref _definition) switch
+        {
+            DefinitionData stored => (stored.Id, stored.Name, stored.BuiltInParameter),
+            Definition definition => (definition.Id, definition.Name, definition.BuiltInParameter),
+            _ => null,
+        };
+
+        internal static bool IsHostQuantityPlaceholder(Parameter parameter) => parameter.Id is -1012805 or -1012806 or -1012807
+            && ((parameter.Value is double number && number <= 0) || (parameter.Value is int integer && integer <= 0));
 
         /// <summary>Storage type. Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
@@ -358,14 +370,48 @@ namespace RvtIO.Model
             return false;
         }
 
+        [Flags]
+        internal enum ZeroReferenceKinds : byte
+        {
+            None = 0,
+            Resolved = 1,
+            Phase = 2,
+            DimensionStyle = 4,
+        }
+
+        internal ZeroReferenceKinds ClassifyZeroReference()
+        {
+            var kinds = HasResolvedZeroElementId ? ZeroReferenceKinds.Resolved : ZeroReferenceKinds.None;
+            if (StorageType != StorageType.ElementId || Value is not int id || id != 0) return kinds;
+            if (IsPhaseElementIdParameter(Id)) kinds |= ZeroReferenceKinds.Phase;
+            if (IsTypeElementIdParameter(Id)) kinds |= ZeroReferenceKinds.DimensionStyle;
+            return kinds;
+        }
+
         /// <summary>Marks <see cref="HasResolvedZeroElementId"/> on each parameter whose <c>0</c> element-id
         /// value resolves to a real target element with id <c>0</c> in its domain.</summary>
-        internal static void ResolveZeroElementIds(RevitFileInfo info, RvtIO.Internal.ParsingState? state = null)
+        internal static void ResolveZeroElementIds(RevitFileInfo info, RvtIO.Internal.ParsingState? state = null,
+            Action<Element>? archiveParameters = null)
         {
+            archiveParameters ??= state?.ArchiveSceneParameters;
             var (hasZeroPhase, hasZeroDimStyle) = ResolveZeroElementIdDomains(info, state);
+            var relevant = ZeroReferenceKinds.Resolved;
+            if (hasZeroPhase) relevant |= ZeroReferenceKinds.Phase;
+            if (hasZeroDimStyle) relevant |= ZeroReferenceKinds.DimensionStyle;
             foreach (var element in info.Elements)
-                foreach (var parameter in element.Parameters)
-                    parameter.ResolveZeroElementId(element, hasZeroPhase, hasZeroDimStyle);
+            {
+                if (element.ArchivedZeroReferences is { } kinds && (kinds & relevant) == 0) continue;
+                int index = -1;
+                foreach (var parameter in element.ReadParameters)
+                {
+                    index++;
+                    bool resolves = parameter.StorageType == StorageType.ElementId && parameter.Value is int eid && eid == 0
+                        && IsValidZeroElementIdTarget(element, parameter.Id, hasZeroPhase, hasZeroDimStyle);
+                    if (parameter.HasResolvedZeroElementId != resolves)
+                        element.Parameters[index].HasResolvedZeroElementId = resolves;
+                }
+                archiveParameters?.Invoke(element);
+            }
         }
 
         internal static (bool Phase, bool DimensionStyle) ResolveZeroElementIdDomains(

@@ -20,7 +20,8 @@ internal static partial class GRepParserV2
     {
         ShareEqualVerticesOfOneLevel(block);
         if (block.Coarse != null) ShareEqualVerticesOfOneLevel(block.Coarse);
-        if (block.Medium != null) ShareEqualVerticesOfOneLevel(block.Medium);
+        if (block.Medium is { } medium && !ReferenceEquals(block.Coarse?.Faces, medium.Faces))
+            ShareEqualVerticesOfOneLevel(medium);
     }
 
     private static void ShareEqualVerticesOfOneLevel(GRepData level)

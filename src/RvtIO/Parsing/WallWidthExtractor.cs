@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
@@ -18,32 +21,51 @@ internal static class WallWidthExtractor
     /// <summary>Extract wall widths from 0xFFFF block Tf data (half-width anchor pattern).</summary>
     private static List<(byte[] Chunk, uint Id, int Start, int End)> ExtractFromBlocks(ParsingState state, HashSet<uint> wallIds)
     {
-        var nonRecordChunks = state.NonRecordChunks;
-        var recordChunks = state.RecordChunks;
         var wallTypeWidths = state.WallTypeWidths;
         var elemBipDoubles = state.ElemBipDoubles;
 
         var wallInstWidths = new Dictionary<uint, (double width, uint typeId)>(); // instanceId to (width, typeId)
         var wallBlocks = new List<(byte[] Chunk, uint Id, int Start, int End)>();
-        foreach (var chunk in nonRecordChunks.Concat(recordChunks))
+        // A block contributes only when its owner has a wall record.
+        var candidateChunks = wallIds.Count == 0
+            ? Enumerable.Empty<byte[]>()
+            : state.NonRecordChunks.Concat(state.RecordChunks);
+        foreach (var chunk in candidateChunks)
         {
             int pos = 0;
-            while (pos + 16 <= chunk.Length)
+            while (pos <= chunk.Length - 16)
             {
                 uint eid = BitConverter.ToUInt32(chunk, pos);
-                if (pos + 12 <= chunk.Length)
+                uint dsz = BitConverter.ToUInt32(chunk, pos + 8);
+                ushort rm = BitConverter.IsLittleEndian ? (ushort)dsz : (ushort)(dsz >> 16);
+                if (rm == 0x053C && ElementIdEncoding.IsSupported(eid))
                 {
                     uint rbs = BitConverter.ToUInt32(chunk, pos + 4);
-                    ushort rm = BitConverter.ToUInt16(chunk, pos + 8);
-                    if (rm == 0x053C && ElementIdEncoding.IsSupported(eid)
-                        && rbs > 0 && rbs < 500_000 && pos + 12 + (int)rbs <= chunk.Length)
-                    { pos += 12 + (int)rbs; continue; }
+                    if (rbs > 0 && rbs < 500_000 && rbs <= chunk.Length - pos - 12)
+                    {
+                        pos += 12 + (int)rbs;
+                        continue;
+                    }
                 }
-                uint dsz = BitConverter.ToUInt32(chunk, pos + 8);
-                if (dsz > 1_000_000) { pos++; continue; }
-                if (eid == 0) { pos += 4; continue; }
+                if (dsz > 1_000_000)
+                {
+                    pos = NextPossibleBlock(chunk, pos + 1);
+                    continue;
+                }
+                if (eid == 0)
+                {
+                    if (dsz == 0 && BitConverter.ToUInt64(chunk, pos + 4) == 0)
+                    {
+                        int nonzero = chunk.AsSpan(pos + 12).IndexOfAnyExcept((byte)0);
+                        if (nonzero < 0) break;
+                        // The zero-owner path advances in four-byte steps until a header can change it.
+                        pos += (nonzero & ~3) + 4;
+                    }
+                    else pos += 4;
+                    continue;
+                }
                 if (dsz == 0) { pos++; continue; }
-                if (pos + 16 + (int)dsz > chunk.Length) break;
+                if (dsz > chunk.Length - pos - 16) break;
                 int dataStart = pos + 16;
                 pos = dataStart + (int)dsz;
                 if (!wallIds.Contains(eid)) continue;
@@ -88,6 +110,31 @@ internal static class WallWidthExtractor
         }
         DiagnosticSink.WriteLine($"Wall widths extracted: {wallInstWidths.Count} instances, {wallTypeWidths.Count} types");
         return wallBlocks;
+    }
+
+    private static int NextPossibleBlock(byte[] chunk, int position)
+    {
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated) return position;
+        ref byte first = ref MemoryMarshal.GetArrayDataReference(chunk);
+        int width = Vector128<byte>.Count;
+        int limit = chunk.Length - 15;
+        var middleSizeLimit = Vector128.Create((byte)16);
+        var recordLow = Vector128.Create((byte)0x3C);
+        var recordHigh = Vector128.Create((byte)0x05);
+        for (; position <= limit - width; position += width)
+        {
+            var low = Vector128.LoadUnsafe(ref first, (nuint)(position + 8));
+            var high = Vector128.LoadUnsafe(ref first, (nuint)(position + 9));
+            var middleSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 10));
+            var highSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 11));
+            // Blocks of at most 1,000,000 bytes fit in 20 bits. The scalar loop checks the exact limit.
+            var block = Vector128.LessThan(middleSize, middleSizeLimit)
+                & Vector128.Equals(highSize, Vector128<byte>.Zero);
+            var record = Vector128.Equals(low, recordLow) & Vector128.Equals(high, recordHigh);
+            uint candidates = (block | record).ExtractMostSignificantBits();
+            if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
+        }
+        return position;
     }
 
     /// <summary>Extract wall widths from CompoundStructure Grid patterns near PreviewElemId.</summary>

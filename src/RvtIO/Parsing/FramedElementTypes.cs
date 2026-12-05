@@ -209,7 +209,7 @@ internal sealed class FramedElementTypes
                 int headerSize = frame.IdWidth + 8;
                 if (item.Channel != 102 || item.Length < headerSize + 6 || item.Owner > long.MaxValue
                     || !LocalId(state.ElementIds, (long)item.Owner, out int key) || !state.ElemTable.ContainsKey((uint)key)) continue;
-                var (header, start, _) = frame.Bytes(item with { Length = headerSize + 2 });
+                var (header, start) = frame.ReadItem(item with { Length = headerSize + 2 });
                 int tag = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(start + headerSize, 2));
                 if (!reader._classes.Contains(tag) || reader._walker.Class(tag) is not { } kind) continue;
                 bool routed = routes?.ContainsKey((uint)key) == true && RoutedTypes.ContainsKey(kind.Name);

@@ -161,7 +161,9 @@ internal static partial class Program
         "--decode-blocks", "--decode-catc", "--wide", "--blocks", "--no-recover", "--no-d64", "--trim", "--dump-partial",
     ];
 
-    internal static int Main(string[] args)
+    internal static int Main(string[] args) => Run(args);
+
+    private static int Run(string[] args, Action<RvtReaderOptions>? configureReader = null)
     {
         if (args.Length < 1)
         {
@@ -512,7 +514,7 @@ internal static partial class Program
 
         return Export(new ExportArguments(args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath,
             externalDumpPath, externalDumpClassPrefix, resolvedIfcConfiguration.Profile,
-            jsonClassPrefix, mergedIfcConfiguration, cliIfcOptions.SaveConfigPath));
+            jsonClassPrefix, mergedIfcConfiguration, cliIfcOptions.SaveConfigPath), configureReader);
     }
 
     /// <summary>The value after the last occurrence of <paramref name="option"/>, null when the option is absent or ends the arguments.</summary>

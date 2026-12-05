@@ -16,7 +16,7 @@ public partial class IfcExporter
         shapeId = 0;
         if (!CurrentProfile || elem.SerializedPlanBoundary is not { Count: >= 3 } outline || !(storeyHeightMetres > 0)) return false;
         // The placement of the space is the one of its storey, so the lower offset is all that remains of the elevation.
-        double lowerOffset = elem.Parameters.FirstOrDefault(parameter => parameter.Id == RoomLowerOffsetParam)?.Value is double offset ? offset : 0;
+        double lowerOffset = elem.ReadParameters.FirstOrDefault(parameter => parameter.Id == RoomLowerOffsetParam)?.Value is double offset ? offset : 0;
         var ring = outline.Select(point => new[] { point.X, point.Y, lowerOffset }).ToList();
         var extrusion = new OthersCurrentExtrusion
         {

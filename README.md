@@ -91,7 +91,7 @@ Export multiple formats in a single read:
 rvtio project.rvt --ifc project.ifc --glb project.glb --csv elements.csv --compact-json project.compact.json --scene project.scene.json
 ```
 
-A `.ifc` output path selects IFC and a `.glb` output path selects binary glTF 2.0 (GLB). Any other positional output path selects JSON, which is compact by default. With explicit output options, the model is read once and each requested format is exported sequentially. Single-output and multi-output exports produce byte-identical files. On Revit 2023+ (own-schema) models, JSON formats retain their wide-schema representation by default (use `--r22-layout` to export JSON in Revit 2022 layout too), while IFC, GLB, CSV, and Scene exports use the Revit 2022 layout. If no output path is given, the tool writes `output.json`. Diagnostics go to standard error. See [GLB export and element CSV](docs/glb-export.md).
+A `.ifc` output path selects IFC and a `.glb` output path selects binary glTF 2.0 (GLB). Any other positional output path selects JSON, which is compact by default. With explicit output options, the requested formats share the primary read and export sequentially. Wide-layout Compact JSON measures quantities in a separate read using the file's schema, so its output is identical in standalone and combined exports. On Revit 2023+ (own-schema) models, JSON formats retain their wide-schema representation by default (use `--r22-layout` to export JSON in Revit 2022 layout too), while IFC, GLB, CSV, and Scene exports use the Revit 2022 layout. If no output path is given, the tool writes `output.json`. Diagnostics go to standard error. See [GLB export and element CSV](docs/glb-export.md).
 
 List the sheets and the viewports placed on them:
 

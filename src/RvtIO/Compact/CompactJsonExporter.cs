@@ -38,7 +38,7 @@ public static class CompactJsonExporter
         var names = new CompactElementNames(info, state);
         names.ApplyValidatedNames(info, state);
         var identity = new CompactIdentity(CompactUniverse.Enumerate(info));
-        // A wide layout does not decode geometry or curves: their quantities come from a second read in the Revit 2022 layout.
+        // The initial read of a wide layout skips geometry. Measure the saved geometry in a second read.
         var gate = CompactValueGate.ForLayout(info.GeometryUndecoded);
         var quantities = info.GeometryUndecoded ? CompactSolidQuantities.Read(rvtPath, readerOptions, gate.HasSolidRules) : null;
         // A project (.rvt) is a document without an owner family; an .rfa is not decided.

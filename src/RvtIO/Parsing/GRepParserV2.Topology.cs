@@ -17,6 +17,7 @@ internal static partial class GRepParserV2
     {
         var edges = EdgesByHandle(c);
         MeshMarkFreeformEdges(edges, surfaces);
+        bool rawPoints = Environment.GetEnvironmentVariable("RVTIO_TOPO_RAW_POINTS") == "1";
         var bodyFacesSet = bodyFaces.ToHashSet();
         var faceQueueIndex = new Dictionary<uint, int>();
         for (int qi = 0; qi < c.Queue.Count; qi++) if (c.Queue[qi].Cls == 1589 && c.Queue[qi].V > 0) faceQueueIndex.TryAdd((uint)c.Queue[qi].V, qi);
@@ -128,7 +129,9 @@ internal static partial class GRepParserV2
                     sb.Append("{\"edge\":").Append(e.Handle).Append(",\"etag\":").Append(c.ObjectGInfo.TryGetValue((int)e.Handle, out var einfo) ? einfo.Tag : -999).Append(",\"q\":").Append(e.QueueIndex).Append(",\"fa\":").Append(e.FaceA).Append(",\"fb\":").Append(e.FaceB).Append(",\"nx\":").Append(sideA ? e.NextA : e.NextB).Append(",\"pv\":").Append(sideA ? e.PrevA : e.PrevB).Append(",\"sideA\":").Append(sideA ? "true" : "false")
                       .Append(",\"flags\":").Append(e.Flags).Append(",\"endpoints\":").Append(e.HasEndpoints ? "true" : "false")
                       .Append(",\"other\":").Append(sideA ? e.FaceB : e.FaceA).Append(",\"uv\":[");
-                    var pts = e.AuthoredPoints();
+                    var pts = rawPoints && e.RawInterior != null
+                        ? e.RawInterior.Prepend(e.RawStart).Append(e.RawEndP).ToList()
+                        : e.AuthoredPoints();
                     for (int i = 0; i < pts.Count; i++)
                     {
                         double u = sideA ? pts[i].UA : pts[i].UB, v = sideA ? pts[i].VA : pts[i].VB;

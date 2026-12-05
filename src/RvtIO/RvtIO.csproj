@@ -21,8 +21,10 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RvtIO.Tests" />
+    <InternalsVisibleTo Include="RvtIO.Scene" />
     <InternalsVisibleTo Include="RvtIO.Cli" />
     <InternalsVisibleTo Include="RvtIO.RootProbe" />
+    <InternalsVisibleTo Include="IOExtend.Web" />
   </ItemGroup>
 
   <ItemGroup>

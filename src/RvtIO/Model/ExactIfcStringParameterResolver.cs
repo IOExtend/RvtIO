@@ -36,7 +36,7 @@ internal static class ExactIfcStringParameterResolver
         Element element, string propertyName)
     {
         string cleanPropertyName = RemoveAsciiSpaces(propertyName);
-        var candidates = element.Parameters.Where(parameter =>
+        var candidates = element.ReadParameters.Where(parameter =>
             parameter.DefinitionName is string name
             && string.Equals(
                 RemoveAsciiSpaces(name), cleanPropertyName,

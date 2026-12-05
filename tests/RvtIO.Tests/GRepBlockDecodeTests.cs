@@ -21,6 +21,78 @@ public class GRepBlockDecodeTests
         Enumerable.Range(0, count).Select(i => i % 3 == 0 ? null : new GRepData()).ToArray();
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BrowserGeometryAppliesWorkerResultsInOrderAndReplaysOnlyMissingResults(bool duplicate)
+    {
+        var jobs = new BlockParser.PendingGRep[]
+        {
+            new(new byte[16], 10, 0, 0, false),
+            new(new byte[16], 11, 0, 0, false),
+            new(new byte[16], 12, 0, 0, false),
+        };
+        using var encoded = new MemoryStream();
+        using var geometryWriter = new BinaryWriter(encoded);
+        Assert.True(new BrowserGRepWire(writer: geometryWriter).TryWrite(new GRepData { GStyleElemId = 99 }));
+        int size = checked((int)encoded.Length);
+        using var reply = new MemoryStream();
+        using var replyWriter = new BinaryWriter(reply);
+        replyWriter.Write(16 + size);
+        replyWriter.Write(2);
+        replyWriter.Write(size);
+        replyWriter.Write(encoded.ToArray());
+        replyWriter.Write(duplicate ? 2 : 0);
+        replyWriter.Write(0);
+        for (int i = 0; i < 3; i++) replyWriter.Write(0);
+
+        var replays = new List<uint>();
+        var applied = new List<(int Index, int? Style)>();
+        BrowserPendingGeometry.Decode(jobs, packet =>
+        {
+            Assert.Equal(72, packet.Length);
+            return reply.ToArray();
+        }, _ => false, job =>
+        {
+            replays.Add(job.Eid);
+            return new GRepData { GStyleElemId = (int)job.Eid };
+        }, (index, geometry) => applied.Add((index, geometry?.GStyleElemId)));
+
+        if (duplicate)
+        {
+            Assert.Equal(new uint[] { 10, 11, 12 }, replays);
+            Assert.Equal(new (int, int?)[] { (0, 10), (1, 11), (2, 12) }, applied);
+        }
+        else
+        {
+            Assert.Equal(new uint[] { 11 }, replays);
+            Assert.Equal(new (int, int?)[] { (0, null), (1, 11), (2, 99) }, applied);
+        }
+    }
+
+    [Fact]
+    public void BrowserWorkerRejectsATruncatedGeometryPacket()
+    {
+        Assert.Throws<InvalidDataException>(() => BrowserPendingGeometry.DecodeWorkerBatch(new byte[23]));
+    }
+
+    [Fact]
+    public void BrowserGeometryLeavesOversizedRecordsWithTheLocalDecoder()
+    {
+        var job = new BlockParser.PendingGRep([], 10, 0, uint.MaxValue, false);
+        var decoded = new GRepData();
+        var applied = new List<GRepData?>();
+
+        BrowserPendingGeometry.Decode([job], _ => throw new InvalidOperationException("Unexpected worker dispatch."),
+            _ => false, local =>
+            {
+                Assert.Equal(job, local);
+                return decoded;
+            }, (_, geometry) => applied.Add(geometry));
+
+        Assert.Same(decoded, Assert.Single(applied));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
@@ -84,6 +156,7 @@ public class GRepBlockDecodeTests
         var applied = new List<int>();
         int caller = Environment.CurrentManagedThreadId;
         int retained = 0;
+        var updates = new List<int>();
 
         BlockParser.DecodeGRepBlocksInOrder(count,
             index =>
@@ -99,10 +172,20 @@ public class GRepBlockDecodeTests
                 retained--;
                 applied.Add(index);
             },
-            sequential: true);
+            sequential: true,
+            progress: (completed, total) =>
+            {
+                Assert.Equal(caller, Environment.CurrentManagedThreadId);
+                Assert.Equal(count, total);
+                Assert.Equal(applied.Count, completed);
+                updates.Add(completed);
+            });
 
         Assert.Equal(0, retained);
         Assert.Equal(Enumerable.Range(0, count), applied);
+        Assert.Equal(0, updates[0]);
+        Assert.Equal(count, updates[^1]);
+        Assert.Equal(updates.Distinct().Order(), updates);
     }
 
     [Fact]
@@ -141,6 +224,25 @@ public class GRepBlockDecodeTests
     };
 
     [Fact]
+    public void ApplyPendingGReps_ReportsStartAndCompletionOfItsPass()
+    {
+        var state = new ParsingState();
+        var updates = new List<(int Completed, int Total)>();
+        var pending = new List<BlockParser.PendingGRep>
+        {
+            new(new byte[16], 7, 0, 0, IsFamilyCut: false),
+            new(new byte[16], 8, 0, 0, IsFamilyCut: false),
+        };
+
+        BlockParser.ApplyPendingGReps(state, pending, progress: (completed, total) => updates.Add((completed, total)));
+
+        Assert.Equal((0, 2), updates[0]);
+        Assert.Equal((2, 2), updates[^1]);
+        Assert.All(updates, update => Assert.Equal(2, update.Total));
+        Assert.Empty(state.GrepBlocks);
+    }
+
+    [Fact]
     public void ApplyPendingGRep_KeepsTheFirstAuthoredFamilyCutterOfAnElement()
     {
         var state = new ParsingState();
@@ -177,6 +279,29 @@ public class GRepBlockDecodeTests
         BlockParser.ApplyPendingGRep(state, job, new GRepData());
         Assert.Same(withFace, state.GrepBlocks[9]);
         Assert.Empty(state.FamilyCutGreps);
+    }
+
+    [Fact]
+    public void SequentialRecoverySkipsAlreadyResolvedOwnersAndTriesAfterAFailure()
+    {
+        var parsing = new ParsingState();
+        parsing.GrepBlocks[9] = new GRepData();
+        RvtFileReader.RecoveryJob[] jobs = [new(default, 1, 9), new(default, 2, 3),
+            new(default, 3, 4), new(default, 4, 3), new(default, 5, 3), new(default, 6, 4)];
+        var decoded = new List<uint>();
+        var updates = new List<(int Completed, int Total)>();
+        var winner = new GRepData();
+
+        var counts = RvtFileReader.ApplyFirstDecodableGRepsInOrder(parsing, jobs, job =>
+        {
+            decoded.Add(job.Size);
+            return job.Size == 2 ? null : job.Size == 4 ? winner : new GRepData();
+        }, progress: (done, total) => updates.Add((done, total)));
+
+        Assert.Equal((2, 3), counts);
+        Assert.Equal(new uint[] { 2, 3, 4 }, decoded);
+        Assert.Same(winner, parsing.GrepBlocks[3]);
+        Assert.Equal((6, 6), updates[^1]);
     }
 
     [Fact]

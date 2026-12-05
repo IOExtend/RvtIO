@@ -57,90 +57,80 @@ internal sealed class R22Transcoder
     /// returned, for <see cref="Length"/> bytes; the block was <see cref="SourceLength"/> bytes in the input.</summary>
     internal readonly record struct Placed(long At, int Length, int SourceLength, bool Rewritten);
 
-    /// <summary>The chunks of one partition stream in the 2022 layout, cut at item boundaries; the input is the stream as
-    /// its chunks, read in place. Bytes outside the section grammar are copied as they are. <paramref name="placed"/>, when
-    /// given, receives every block by its offset in the input.</summary>
-    internal List<byte[]> Stream(IReadOnlyList<byte[]> chunks, out Stats stats, Dictionary<long, Placed>? placed = null)
+    /// <summary>The chunks of one partition stream in the 2022 layout, cut at item boundaries; the input is the same stream
+    /// concatenated. Bytes outside the section grammar are copied as they are.</summary>
+    internal PartitionChunks Stream(IReadOnlyList<byte[]> chunks, out Stats stats, Dictionary<long, Placed>? placed = null,
+        PartitionChunks.Backing? backing = null)
     {
-        var input = new ChunkedInput(chunks);
-        var result = new List<byte[]>();
-        var output = new MemoryStream();
+        var source = new ChunkInput(chunks);
+        var result = new PartitionChunks(backing);
+        using var output = new MemoryStream();
         stats = new Stats();
         int w = _sourceWidth;
-        long n = input.Length, p = 0;
+        long n = source.Length, p = 0;
         long flushed = 0;
         var counts = stats;
         void Flush(bool force)
         {
-            if (output.Length > 0 && (force || output.Length >= 1 << 20))
-            {
-                flushed += output.Length;
-                result.Add(output.ToArray());
-                output.SetLength(0);
-            }
+            if (output.Length == 0 || (!force && output.Length < 1 << 20)) return;
+            flushed += output.Length;
+            result.Add(output.ToArray());
+            output.SetLength(0);
         }
         void Block(int length, bool root)
         {
             long at = flushed + output.Length;
-            var (data, from) = input.Bytes(p, length);
-            bool rewritten = WriteBlock(data, from, output, counts, root);
+            var (data, start) = source.Bytes(p, length);
+            bool rewritten = WriteBlock(data, start, output, counts, root);
             placed?.Add(p, new(at, (int)(flushed + output.Length - at), length, rewritten));
         }
         void Separator(int length, bool counted)
         {
             // ff*W [u32 k]? 00*8 in the source width, ff*4 ... in the target width
-            var sep = new byte[(counted ? 4 : 0) + 4 + 8];
-            sep.AsSpan(0, 4).Fill(0xFF);
-            if (counted) BinaryPrimitives.WriteUInt32LittleEndian(sep.AsSpan(4), input.U32(p + w));
-            output.Write(sep);
+            Span<byte> sep = stackalloc byte[16];
+            sep.Clear();
+            sep[..4].Fill(0xFF);
+            if (counted) BinaryPrimitives.WriteUInt32LittleEndian(sep[4..], source.UInt32(p + w));
+            output.Write(sep[..(counted ? 16 : 12)]);
             p += length;
         }
-        bool IsSeparator(long at) => at + w <= n && input.All(at, w, 0xFF);
-        // [id:W][u32 size][size bytes][u32 size]
-        bool TryRecord(long at, out int length)
+        bool IsSeparator(long at) => at + w <= n && source.Span(at, w).IndexOfAnyExcept((byte)0xFF) < 0;
+        bool TryItem(long at, bool block, out int length)
         {
             length = 0;
-            if (at + w + 8 > n) return false;
-            uint size = input.U32(at + w);
-            if (size < 2 || size > 8_000_000 || at + w + 8 + size > n || input.U32(at + w + 4 + size) != size) return false;
-            length = w + 8 + (int)size;
-            return true;
-        }
-        // [id:W][u32][u32 size][size bytes][u32 size]
-        bool TryBlock(long at, out int length)
-        {
-            length = 0;
-            if (at + w + 12 > n) return false;
-            uint size = input.U32(at + w + 4);
-            if (size < 2 || size > 64_000_000 || at + w + 12 + size > n || input.U32(at + w + 8 + size) != size) return false;
-            length = w + 12 + (int)size;
+            int head = w + (block ? 8 : 4);
+            if (at + head + 4 > n) return false;
+            uint size = source.UInt32(at + head - 4);
+            if (size < 2 || size > (block ? 64_000_000u : 8_000_000u) || at + head + 4 + size > n
+                || source.UInt32(at + head + size) != size) return false;
+            length = head + (int)size + 4;
             return true;
         }
         bool HasRecordlessSectionAhead(long at)
         {
-            if (at + w + 8 > n || !IsSeparator(at) || !input.All(at + w, 8, 0)) return false;
+            if (at + w + 8 > n || !IsSeparator(at) || source.Span(at + w, 8).IndexOfAnyExcept((byte)0) >= 0) return false;
             long q = at + w + 8;
-            while (q + w + 12 <= n && !IsSeparator(q) && TryBlock(q, out int len)) q += len;
-            if (q + w + 12 > n || !IsSeparator(q) || !input.All(q + w + 4, 8, 0)) return false;
+            while (!IsSeparator(q) && TryItem(q, true, out int len)) q += len;
+            if (q + w + 12 > n || !IsSeparator(q) || source.Span(q + w + 4, 8).IndexOfAnyExcept((byte)0) >= 0) return false;
             q += w + 12;
-            while (q + w + 12 <= n && !IsSeparator(q) && TryBlock(q, out int len)) q += len;
-            return q + w + 12 <= n && IsSeparator(q) && input.All(q + w + 4, 8, 0);
+            while (!IsSeparator(q) && TryItem(q, true, out int len)) q += len;
+            return q + w + 12 <= n && IsSeparator(q) && source.Span(q + w + 4, 8).IndexOfAnyExcept((byte)0) < 0;
         }
         while (p < n)
         {
             // section: records
             long recordsAt = p;
-            while (p + w + 8 <= n && !IsSeparator(p) && TryRecord(p, out int length))
+            while (!IsSeparator(p) && TryItem(p, false, out int length))
             {
-                var (data, from) = input.Bytes(p, length);
-                WriteRecord(data, from, output, stats);
+                var (data, start) = source.Bytes(p, length);
+                WriteRecord(data, start, output, stats);
                 p += length;
                 Flush(false);
             }
             if (!IsSeparator(p) || p + w + 8 > n || (p == recordsAt && !HasRecordlessSectionAhead(p))) break;
             Separator(w + 8, false);
             // root blocks
-            while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length))
+            while (!IsSeparator(p) && TryItem(p, true, out int length))
             {
                 Block(length, root: true);
                 p += length;
@@ -149,7 +139,7 @@ internal sealed class R22Transcoder
             if (!IsSeparator(p) || p + w + 12 > n) break;
             Separator(w + 12, true);
             // second blocks (one per record: placeholders and geometry)
-            while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length))
+            while (!IsSeparator(p) && TryItem(p, true, out int length))
             {
                 Block(length, root: false);
                 p += length;
@@ -159,92 +149,118 @@ internal sealed class R22Transcoder
             Separator(w + 12, true);
             Flush(true);
         }
-        if (p < n) input.CopyTo(p, output);
+        if (p < n)
+        {
+            if (n - p > Array.MaxLength - output.Length)
+            {
+                // The tail cannot be exposed as one array. Keep its original segments.
+                Flush(true);
+                source.AppendTail(p, result);
+            }
+            else
+            {
+                // Preserve the original unparsed tail as one chunk for the legacy scanners.
+                source.CopyTail(p, output);
+            }
+            stats.StoppedBytes = Convert.ToHexString(source.Span(p, (int)Math.Min(48, n - p)));
+        }
         Flush(true);
         stats.UnparsedBytes = n - p;
         stats.StoppedAt = p;
-        if (p < n)
-        {
-            int shown = (int)Math.Min(48, n - p);
-            var (data, from) = input.Bytes(p, shown);
-            stats.StoppedBytes = Convert.ToHexString(data, from, shown);
-        }
         return result;
     }
 
-    /// <summary>The chunks of a stream read as the one run of bytes they are, without a copy of the whole of it: a stream is
-    /// hundreds of megabytes, and an item of it lies in one chunk except where it runs into the next.</summary>
-    private sealed class ChunkedInput
+    private sealed class ChunkInput
     {
         private readonly IReadOnlyList<byte[]> _chunks;
         private readonly long[] _starts;
-        private int _at;   // the chunk of the last position asked for: the stream is read forwards
+        private int _current = -1;
+        private byte[] _data = [];
 
-        internal ChunkedInput(IReadOnlyList<byte[]> chunks)
+        internal ChunkInput(IReadOnlyList<byte[]> chunks)
         {
             _chunks = chunks;
             _starts = new long[chunks.Count + 1];
-            for (int i = 0; i < chunks.Count; i++) _starts[i + 1] = _starts[i] + chunks[i].Length;
+            for (int index = 0; index < chunks.Count; index++)
+                _starts[index + 1] = _starts[index] + PartitionChunks.LengthAt(chunks, index);
         }
 
         internal long Length => _starts[^1];
 
-        /// <summary>The chunk that holds the byte at <paramref name="position"/> and the place of the byte in it.</summary>
-        private (byte[] Chunk, int Offset) Locate(long position)
+        private int Locate(long at)
         {
-            while (position < _starts[_at]) _at--;
-            while (position >= _starts[_at + 1]) _at++;
-            return (_chunks[_at], (int)(position - _starts[_at]));
-        }
-
-        private byte At(long position)
-        {
-            var (chunk, offset) = Locate(position);
-            return chunk[offset];
-        }
-
-        internal uint U32(long position)
-        {
-            var (chunk, offset) = Locate(position);
-            return offset + 4 <= chunk.Length ? BitConverter.ToUInt32(chunk, offset)
-                : (uint)(At(position) | At(position + 1) << 8 | At(position + 2) << 16 | At(position + 3) << 24);
-        }
-
-        /// <summary>True when the <paramref name="count"/> bytes from <paramref name="position"/> all are <paramref name="value"/>.</summary>
-        internal bool All(long position, int count, byte value)
-        {
-            var (chunk, offset) = Locate(position);
-            if (offset + count <= chunk.Length) return chunk.AsSpan(offset, count).IndexOfAnyExcept(value) < 0;
-            for (int i = 0; i < count; i++)
-                if (At(position + i) != value) return false;
-            return true;
-        }
-
-        /// <summary>The <paramref name="length"/> bytes from <paramref name="position"/>: in their chunk when they lie in one,
-        /// else in a copy.</summary>
-        internal (byte[] Data, int Start) Bytes(long position, int length)
-        {
-            var (chunk, offset) = Locate(position);
-            if (offset + (long)length <= chunk.Length) return (chunk, offset);
-            var copy = new byte[length];
-            for (int done = 0; done < length;)
+            if (_current < 0 || at < _starts[_current] || at >= _starts[_current + 1])
             {
-                (chunk, offset) = Locate(position + done);
-                int part = Math.Min(length - done, chunk.Length - offset);
-                Buffer.BlockCopy(chunk, offset, copy, done, part);
-                done += part;
+                int index = Array.BinarySearch(_starts, at);
+                if (index < 0) index = ~index - 1;
+                while (at == _starts[index + 1]) index++;
+                _data = _chunks[index];
+                _current = index;
             }
-            return (copy, 0);
+            return (int)(at - _starts[_current]);
         }
 
-        /// <summary>Writes the bytes from <paramref name="position"/> to the end of the stream.</summary>
-        internal void CopyTo(long position, Stream output)
+        internal (byte[] Data, int Offset) Bytes(long at, int count)
         {
-            while (position < Length)
+            int offset = Locate(at);
+            if (count <= _data.Length - offset) return (_data, offset);
+            var buffer = new byte[count];
+            for (int copied = 0; copied < count;)
             {
-                var (chunk, offset) = Locate(position);
-                output.Write(chunk, offset, chunk.Length - offset);
-                position += chunk.Length - offset;
+                offset = Locate(at + copied);
+                int length = Math.Min(count - copied, _data.Length - offset);
+                _data.AsSpan(offset, length).CopyTo(buffer.AsSpan(copied));
+                copied += length;
+            }
+            return (buffer, 0);
+        }
+
+        internal ReadOnlySpan<byte> Span(long at, int count)
+        {
+            var (data, offset) = Bytes(at, count);
+            return data.AsSpan(offset, count);
+        }
+
+        internal uint UInt32(long at) => BinaryPrimitives.ReadUInt32LittleEndian(Span(at, 4));
+
+        internal void CopyTail(long at, Stream output)
+        {
+            while (at < Length)
+            {
+                int offset = Locate(at);
+                int length = _data.Length - offset;
+                output.Write(_data, offset, length);
+                at += length;
+            }
+        }
+
+        internal void AppendTail(long at, PartitionChunks output)
+        {
+            int offset = Locate(at);
+            var stored = _chunks as PartitionChunks;
+            bool sameStorage = stored != null && ReferenceEquals(stored.Store, output.Store);
+            for (int index = _current; index < _chunks.Count; index++, offset = 0)
+            {
+                int length = PartitionChunks.LengthAt(_chunks, index) - offset;
+                if (length == 0) continue;
+
+                if (sameStorage)
+                {
+                    var chunk = stored!.Reference(index);
+                    if (offset == 0)
+                    {
+                        output.Add(chunk);
+                        continue;
+                    }
+                    if (chunk.Memory == null)
+                    {
+                        output.Add(new PartitionChunks.Chunk(length, null, checked(chunk.Offset + offset)));
+                        continue;
+                    }
+                }
+
+                var data = _chunks[index];
+                output.Add(offset == 0 ? data : data[offset..]);
             }
         }
     }
@@ -252,26 +268,59 @@ internal sealed class R22Transcoder
     /// <summary>The channel-102 and 103 records of the project's own block of one framed stream in the 2022 layout, each rewritten as
     /// <see cref="Stream"/> rewrites a block and none running into the next segment; channel 101 is left out. Null when the frame's id
     /// width is not the one of the file's schema.</summary>
-    internal PartitionFraming.Framed? Framed(PartitionFraming.Framed source, out Stats stats)
+    internal PartitionFraming.Framed? Framed(PartitionFraming.Framed source, out Stats stats, PartitionChunks.Backing? backing = null)
     {
-        stats = new Stats();
+        var rewriteStats = new Stats();
+        stats = rewriteStats;
         if (source.IdWidth != _sourceWidth) return null;
-        var segments = new List<byte[]>();
+        var segments = new PartitionChunks(backing);
         var items = new List<PartitionFraming.ProjectItem>();
-        var output = new MemoryStream();
+        using var output = new MemoryStream();
+        PartitionChunks.WindowSource? windows = null;
+        byte[]? transferBuffer = null;
         long flushed = 0;
         foreach (var item in source.Items)
         {
             if (item.Channel == 101 || item.Length < _sourceWidth + 14) continue;
-            var (data, start, _) = source.Bytes(item);
+            ulong owner = _ids == null ? item.Owner : unchecked((uint)_ids.Key(unchecked((long)item.Owner)));
+            if (backing != null && !PartitionChunks.Backing.IsCacheable(item.Length))
+            {
+                Flush();
+                var input = LargePayload(source, item);
+                var buffer = transferBuffer ??= new byte[1024 * 1024];
+                var chunk = backing.Append(target => WriteLargeBlock(input, target, rewriteStats, item.Channel == 102, buffer));
+                items.Add(new(item.Channel, owner, flushed, chunk.Length));
+                segments.Add(chunk);
+                flushed += chunk.Length;
+                continue;
+            }
+
+            var (data, start) = source.ReadItem(item);
             long at = flushed + output.Length;
             WriteBlock(data, start, output, stats, root: item.Channel == 102);
-            ulong owner = _ids == null ? item.Owner : unchecked((uint)_ids.Key(unchecked((long)item.Owner)));
-            items.Add(new(item.Channel, owner, at, (int)(flushed + output.Length - at)));
-            if (output.Length >= 1 << 20) { flushed += output.Length; segments.Add(output.ToArray()); output.SetLength(0); }
+            items.Add(new(item.Channel, owner, at, checked((int)(flushed + output.Length - at))));
+            if (output.Length >= 1 << 20) Flush();
         }
-        if (output.Length > 0) segments.Add(output.ToArray());
+        Flush();
         return new(segments, items, 4, source.Partition);
+
+        PayloadInput LargePayload(PartitionFraming.Framed frame, PartitionFraming.ProjectItem item)
+        {
+            if (frame.Segments is PartitionChunks stored)
+                return new(new PagedPayload(windows ??= new(stored), item.Offset, item.Length));
+            var (data, start) = frame.ReadItem(item);
+            return new(data.AsMemory(start, item.Length));
+        }
+
+        void Flush()
+        {
+            if (output.Length == 0) return;
+            int length = checked((int)output.Length);
+            if (backing == null) segments.Add(output.ToArray());
+            else segments.Add(backing.Add(output.GetBuffer().AsSpan(0, length)));
+            flushed += length;
+            output.SetLength(0);
+        }
     }
 
     /// <summary>The frame <see cref="Framed"/> gives, read from the chunks <see cref="Stream"/> wrote for the stream of
@@ -314,7 +363,7 @@ internal sealed class R22Transcoder
         public readonly Dictionary<string, int> Failures = new();
     }
 
-    private void WriteId(byte[] b, int p, MemoryStream output)
+    private void WriteId(byte[] b, int p, Stream output)
     {
         Span<byte> id = stackalloc byte[4];
         uint key = _ids != null && _sourceWidth == 8
@@ -347,6 +396,76 @@ internal sealed class R22Transcoder
         int size = (int)BitConverter.ToUInt32(b, p + w + 4);
         var payload = Payload(b, p + w + 8, size, out var failure);
         bool rewritten = payload != null;
+        CountBlock(stats, root, rewritten, failure);
+        payload ??= Unknown(b, p + w + 8, size);
+        WriteId(b, p, output);
+        WriteFramed(output, payload, adler: true);
+        return rewritten;
+    }
+
+    private void WriteLargeBlock(PayloadInput input, Stream output, Stats stats, bool root, byte[] buffer)
+    {
+        // Source reads can move the cursor on the same scratch stream.
+        long outputStart = output.Position;
+        int payloadStart = _sourceWidth + 8;
+        int size = checked((int)input.UInt32(payloadStart - sizeof(uint)));
+        int end = checked(payloadStart + size);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(end, input.Length);
+        var plan = PreparePayload(input, payloadStart, size, out string? failure);
+        CountBlock(stats, root, plan != null, failure);
+        plan ??= PlanEdits(payloadStart, end,
+            [new(payloadStart, payloadStart + sizeof(ushort), Tag(UnknownTag))]);
+
+        // The source and destination may be views of the same scratch stream.
+        // Preserve the append cursor while reading source ranges.
+        uint checksum = 1;
+        Pump(copy: false);
+        uint key = _ids != null && _sourceWidth == 8
+            ? unchecked((uint)_ids.Key(input.Int64(0))) : input.UInt32(0);
+        output.Position = outputStart;
+        Span<byte> word = stackalloc byte[sizeof(uint)];
+        BinaryPrimitives.WriteUInt32LittleEndian(word, key);
+        output.Write(word);
+        BinaryPrimitives.WriteUInt32LittleEndian(word, checksum);
+        output.Write(word);
+        BinaryPrimitives.WriteUInt32LittleEndian(word, (uint)plan.Length);
+        output.Write(word);
+        Pump(copy: true);
+        output.Write(word);
+
+        void Pump(bool copy)
+        {
+            int source = payloadStart;
+            foreach (var edit in plan.Edits)
+            {
+                PumpRange(source, edit.Start, copy);
+                if (copy) output.Write(edit.Replacement);
+                else checksum = Adler32(edit.Replacement, checksum);
+                source = edit.End;
+            }
+            PumpRange(source, end, copy);
+        }
+
+        void PumpRange(int from, int to, bool copy)
+        {
+            while (from < to)
+            {
+                Span<byte> bytes = buffer.AsSpan(0, Math.Min(to - from, buffer.Length));
+                long destination = output.Position;
+                input.CopyTo(from, bytes);
+                if (copy)
+                {
+                    output.Position = destination;
+                    output.Write(bytes);
+                }
+                else checksum = Adler32(bytes, checksum);
+                from += bytes.Length;
+            }
+        }
+    }
+
+    private static void CountBlock(Stats stats, bool root, bool rewritten, string? failure)
+    {
         if (!rewritten)
         {
             string reason = failure ?? "unknown";
@@ -354,12 +473,7 @@ internal sealed class R22Transcoder
         }
         if (root) { stats.RootBlocks++; if (rewritten) stats.RootBlocksRewritten++; }
         else { stats.OtherBlocks++; if (rewritten) stats.OtherBlocksRewritten++; }
-        payload ??= Unknown(b, p + w + 8, size);
-        WriteId(b, p, output);
-        WriteFramed(output, payload, adler: true);
-        return rewritten;
     }
-
     private static byte[] Unknown(byte[] b, int offset, int size)
     {
         var copy = b.AsSpan(offset, size).ToArray();
@@ -381,21 +495,95 @@ internal sealed class R22Transcoder
         output.Write(word);
     }
 
-    private static uint Adler32(byte[] data)
+    private static uint Adler32(ReadOnlySpan<byte> data, uint checksum = 1)
     {
-        uint a = 1, b = 0;
-        foreach (byte x in data)
+        uint a = checksum & 0xffff, b = checksum >> 16;
+        const uint Base = 65521;
+        // 5552 consecutive bytes can be summed before reducing without overflowing uint.
+        while (!data.IsEmpty)
         {
-            a = (a + x) % 65521;
-            b = (b + a) % 65521;
+            int count = Math.Min(data.Length, 5552);
+            foreach (byte value in data[..count])
+            {
+                a += value;
+                b += a;
+            }
+            a %= Base;
+            b %= Base;
+            data = data[count..];
         }
         return (b << 16) | a;
     }
 
 
-    private sealed class Context(byte[] data, int pos, int end)
+    private readonly struct PayloadInput
     {
-        public readonly byte[] D = data;
+        private readonly ReadOnlyMemory<byte> resident;
+        private readonly PagedPayload? paged;
+
+        internal PayloadInput(ReadOnlyMemory<byte> bytes) => resident = bytes;
+        internal PayloadInput(PagedPayload bytes) => paged = bytes;
+        internal int Length => paged?.Length ?? resident.Length;
+
+        internal ushort UInt16(int at)
+        {
+            if (paged == null) return BitConverter.ToUInt16(resident.Span[at..]);
+            Span<byte> bytes = stackalloc byte[sizeof(ushort)];
+            paged.ReadScalar(at, bytes);
+            return BitConverter.ToUInt16(bytes);
+        }
+
+        internal uint UInt32(int at)
+        {
+            if (paged == null) return BitConverter.ToUInt32(resident.Span[at..]);
+            Span<byte> bytes = stackalloc byte[sizeof(uint)];
+            paged.ReadScalar(at, bytes);
+            return BitConverter.ToUInt32(bytes);
+        }
+
+        internal long Int64(int at)
+        {
+            if (paged == null) return BitConverter.ToInt64(resident.Span[at..]);
+            Span<byte> bytes = stackalloc byte[sizeof(long)];
+            paged.ReadScalar(at, bytes);
+            return BitConverter.ToInt64(bytes);
+        }
+
+        internal void CopyTo(int at, Span<byte> target)
+        {
+            if (paged == null) resident.Span.Slice(at, target.Length).CopyTo(target);
+            else paged.CopyTo(at, target);
+        }
+    }
+
+    private sealed class PagedPayload(PartitionChunks.WindowSource source, long start, int length)
+    {
+        private readonly byte[] page = new byte[64 * 1024];
+        private int pageStart = -1, pageLength;
+        internal int Length => length;
+
+        internal void CopyTo(int at, Span<byte> destination)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(at);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(destination.Length, length - at);
+            source.Read(start + at, destination);
+        }
+
+        internal void ReadScalar(int at, Span<byte> destination)
+        {
+            if (pageStart < 0 || at < pageStart || at + (long)destination.Length > pageStart + pageLength)
+            {
+                pageStart = at;
+                pageLength = Math.Min(page.Length, length - at);
+                CopyTo(at, page.AsSpan(0, pageLength));
+            }
+            page.AsSpan(at - pageStart, destination.Length).CopyTo(destination);
+        }
+    }
+
+    private sealed class Context(PayloadInput data, int pos, int end)
+    {
+        public readonly PayloadInput D = data;
         public int Pos = pos;
         public readonly int End = end;
         public readonly List<(int Tag, bool Dropped)> Queue = [];
@@ -413,9 +601,16 @@ internal sealed class R22Transcoder
     /// <param name="failure">Why the payload cannot be rewritten (the root class and the first rule that failed), null when it can.</param>
     internal byte[]? Payload(byte[] data, int offset, int size, out string? failure)
     {
+        var input = new PayloadInput(data);
+        var edits = PreparePayload(input, offset, size, out failure);
+        return edits == null ? null : ApplyPlanned(input, offset, edits);
+    }
+
+    private PayloadPlan? PreparePayload(PayloadInput data, int offset, int size, out string? failure)
+    {
         failure = null;
         if (size < 2 || offset + (long)size > data.Length) { failure = "short payload"; return null; }
-        int rootClass = BitConverter.ToUInt16(data, offset);
+        int rootClass = data.UInt16(offset);
         if (!_tagMap.ContainsKey(rootClass))
         {
             failure = (_source.TryGetValue(rootClass, out var unknown) ? unknown.Name : "tag " + rootClass) + ": root class without a 2022 counterpart";
@@ -450,7 +645,10 @@ internal sealed class R22Transcoder
             failure = _source[rootClass].Name + ": " + fail.Message;
             return null;
         }
-        try { return Apply(data, offset, offset + size, c.Edits); }
+        try
+        {
+            return PlanEdits(offset, offset + size, c.Edits);
+        }
         catch (Fail fail)
         {
             failure = _source[rootClass].Name + ": " + fail.Message;
@@ -459,38 +657,51 @@ internal sealed class R22Transcoder
     }
 
     /// <summary>The bytes <c>[start, end)</c> with the edits applied (insertions sort before the replacement that starts at the same place).</summary>
-    private static byte[] Apply(byte[] data, int start, int end, List<Edit> edits)
+    private static byte[] Apply(PayloadInput data, int start, int end, List<Edit> edits) =>
+        ApplyPlanned(data, start, PlanEdits(start, end, edits));
+
+    private static byte[] ApplyPlanned(PayloadInput data, int start, PayloadPlan plan)
     {
-        // The edits are added as the bytes are read, so they come nearly in order: an insertion sort moves few of them, and
-        // it keeps the order of equal ones as the ordering by two keys did. A loop also stays in compiled code in the
-        // browser, where the ordering of a list of structs by its keys runs through the interpreter.
+        var output = new byte[plan.Length];
+        int at = 0, source = start;
+        foreach (var edit in plan.Edits)
+        {
+            int gap = edit.Start - source;
+            data.CopyTo(source, output.AsSpan(at, gap));
+            at += gap;
+            edit.Replacement.CopyTo(output, at);
+            at += edit.Replacement.Length;
+            source = edit.End;
+        }
+        data.CopyTo(source, output.AsSpan(at));
+        return output;
+    }
+
+    private sealed record PayloadPlan(Edit[] Edits, int Length);
+
+    private static PayloadPlan PlanEdits(int start, int end, List<Edit> edits)
+    {
+        // Edits are added in source order. This insertion sort keeps equal edits stable.
         var ordered = edits.ToArray();
-        int growth = 0;
-        for (int i = 0; i < ordered.Length; i++)
+        for (int i = 1; i < ordered.Length; i++)
         {
             var edit = ordered[i];
-            growth = checked(growth + edit.Replacement.Length - (edit.End - edit.Start));
             int j = i - 1;
             for (; j >= 0 && After(ordered[j], edit); j--) ordered[j + 1] = ordered[j];
             ordered[j + 1] = edit;
         }
-        var output = new byte[end - start + growth];
-        int at = 0, source = start;
-        foreach (var e in ordered)
-        {
-            int gap = e.Start - source;
-            if (gap < 0 || e.End > end) throw new Fail("overlapping edits");
-            Buffer.BlockCopy(data, source, output, at, gap);
-            at += gap;
-            Buffer.BlockCopy(e.Replacement, 0, output, at, e.Replacement.Length);
-            at += e.Replacement.Length;
-            source = e.End;
-        }
-        Buffer.BlockCopy(data, source, output, at, end - source);
-        return output;
 
-        // an edit that starts later, or a replacement against an insertion at the same place
-        static bool After(Edit a, Edit b) => a.Start > b.Start || a.Start == b.Start && a.End > a.Start && !(b.End > b.Start);
+        static bool After(Edit a, Edit b) => a.Start > b.Start || a.Start == b.Start && a.End > a.Start && b.End == b.Start;
+        int source = start;
+        int length = 0;
+        foreach (var edit in ordered)
+        {
+            int gap = edit.Start - source;
+            if (gap < 0 || edit.End > end) throw new Fail("overlapping edits");
+            length = checked(length + gap + edit.Replacement.Length);
+            source = edit.End;
+        }
+        return new(ordered, checked(length + (end - source)));
     }
 
     private static byte[] Tag(int id)
@@ -627,7 +838,7 @@ internal sealed class R22Transcoder
         return p;
     }
 
-    private static uint U32(Context c) => BitConverter.ToUInt32(c.D, Take(c, 4));
+    private static uint U32(Context c) => c.D.UInt32(Take(c, 4));
 
     private void ReadField(Context c, SchemaField f, int depth)
     {
@@ -641,7 +852,7 @@ internal sealed class R22Transcoder
         if (hi == 5)
         {
             int countAt = Take(c, 4);
-            uint n = BitConverter.ToUInt32(c.D, countAt);
+            uint n = c.D.UInt32(countAt);
             if (n == 0xFFFFFFFF) n = 0;
             if (n > 5_000_000) throw new Fail("count");
             if (f.Type is 1 or 2 && (f.Mods & 15) == 0) { Take(c, (int)n); return; }
@@ -669,7 +880,7 @@ internal sealed class R22Transcoder
                 int p = Take(c, 8);
                 if (c.Narrow && !c.Cutting)
                 {
-                    long value = BitConverter.ToInt64(c.D, p);
+                    long value = c.D.Int64(p);
                     if (value < int.MinValue || value > int.MaxValue) throw new Fail("value beyond 32 bits");
                     c.Edits.Add(new(p, p + 8, BitConverter.GetBytes((int)value)));
                 }
@@ -681,7 +892,7 @@ internal sealed class R22Transcoder
                 int p = Take(c, 2);
                 if (!c.Cutting)
                 {
-                    int tag = BitConverter.ToUInt16(c.D, p);
+                    int tag = c.D.UInt16(p);
                     if (tag != 0) c.Edits.Add(new(p, p + 2, Tag(_tagMap.GetValueOrDefault(tag, UnknownTag))));
                 }
                 return;
@@ -713,7 +924,7 @@ internal sealed class R22Transcoder
         if (lo is 1 or 2 or 4)
         {
             int handleAt = Take(c, 4);
-            if (BitConverter.ToUInt32(c.D, handleAt) == 0) return;
+            if (c.D.UInt32(handleAt) == 0) return;
             Pointer(c, handleAt);
             return;
         }
@@ -724,7 +935,7 @@ internal sealed class R22Transcoder
                 int p = Take(c, _sourceWidth);
                 if (_sourceWidth == 8 && !c.Cutting)
                 {
-                    long id = BitConverter.ToInt64(c.D, p);
+                    long id = c.D.Int64(p);
                     if (_ids == null && (id < int.MinValue || id > int.MaxValue)) throw new Fail("id beyond 32 bits");
                     c.Edits.Add(new(p, p + 8, BitConverter.GetBytes(_ids?.Key(id) ?? (int)id)));
                 }
@@ -743,7 +954,7 @@ internal sealed class R22Transcoder
         }
         {
             int handleAt = Take(c, 4);
-            if (BitConverter.ToUInt32(c.D, handleAt) == 0xFFFFFFFF) Pointer(c, handleAt);
+            if (c.D.UInt32(handleAt) == 0xFFFFFFFF) Pointer(c, handleAt);
         }
     }
 
@@ -753,7 +964,7 @@ internal sealed class R22Transcoder
     private void Pointer(Context c, int handleAt)
     {
         int tagAt = Take(c, 2);
-        int tag = BitConverter.ToUInt16(c.D, tagAt);
+        int tag = c.D.UInt16(tagAt);
         if (tag == 0) return;
         if (!_source.ContainsKey(tag)) throw new Fail("class tag " + tag);
         if (c.Queue.Count >= 1_000_000) throw new Fail("queue");

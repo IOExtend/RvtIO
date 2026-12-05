@@ -55,6 +55,89 @@ public class WideBlockWalkerTests
     private static WideBlockWalker Walker(IEnumerable<string>? records = null) =>
         new(Schema(), (declaring, field) => declaring.Name + "." + field.Name, records ?? []);
 
+    [Fact]
+    public void WalkRental_ClearsFailedAndQueuedStateBeforeReuse()
+    {
+        var walker = Walker(["Store"]);
+        var queued = DerivedBlock(withStore: true);
+        var empty = DerivedBlock(withStore: false);
+        using var outstanding = walker.RentWalk();
+        WideBlockWalker.Walk first;
+        using (var rented = walker.RentWalk())
+        {
+            first = walker.Run(queued, 0, queued.Length - 1, DerivedId,
+                trackQueueLinks: true, reusable: rented.Value);
+            Assert.False(first.Exact);
+            Assert.NotNull(first.Error);
+            Assert.Single(first.Queue);
+            Assert.Single(first.QueueLinks!);
+            Assert.NotSame(first, outstanding.Value);
+        }
+
+        using var again = walker.RentWalk();
+        var restored = walker.Run(empty, 0, empty.Length, DerivedId, reusable: again.Value);
+        var fresh = walker.Run(empty, 0, empty.Length, DerivedId);
+        Assert.Same(first, restored);
+        Assert.True(restored.Exact, restored.Error);
+        Assert.Null(restored.StopField);
+        Assert.Null(restored.StopClass);
+        Assert.Null(restored.QueueLinks);
+        Assert.Empty(restored.Queue);
+        Assert.Empty(restored.QueueStart);
+        Assert.Empty(restored.Records);
+        Assert.Equal(fresh.Captures, restored.Captures);
+    }
+
+    [Theory]
+    [InlineData(4, 9d, 2d, 7d)]
+    [InlineData(5, 0.5d, 1d, 2d)]
+    [InlineData(5, 1d, 1d, 8 * Math.PI)]
+    [InlineData(6, 0, Math.PI, 12.5663508238776)]
+    [InlineData(4, double.NaN, 2d, null)]
+    public void CurveElementLength_UsesItsOwnedCurveFromTheSourceSchema(int curveClass, double start,
+        double end, double? expected)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "CurveElem", 0, 1, [Field("m_pOther", 14, 1), Field("m_pCurveDriver", 14, 1)], []),
+                new(2, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 1)], []),
+                new(3, "GCurve", 0, 1, [Field("m_endParams", 7, 16, fixedCount: 2)], []),
+                new(4, "GLine", 3, 1, [], []),
+                new(5, "GArc", 3, 1, [Field("m_radius", 7)], []),
+                new(6, "GEllipse", 3, 1, [Field("m_xLen", 7), Field("m_yLen", 7)], []),
+            ],
+        };
+        var block = Block(1, w =>
+        {
+            static void Pointer(BinaryWriter writer, int classId)
+            {
+                writer.Write(uint.MaxValue);
+                writer.Write((ushort)classId);
+            }
+            Pointer(w, 5);
+            Pointer(w, 2);
+            w.Write(0d);
+            w.Write(2d);
+            w.Write(3d);
+            Pointer(w, curveClass);
+            w.Write(start);
+            w.Write(end);
+            if (curveClass is 5 or 6) w.Write(4d);
+            if (curveClass == 6) w.Write(4d);
+        });
+        var reader = new WideNativeParams(schema, captureCurveLengths: true);
+        var walk = reader.Walker.Run(block, 0, block.Length, 1, trackQueueLinks: true);
+        Assert.True(walk.Exact, walk.Error);
+        var actual = reader.CurveElementLength(walk);
+        if (expected is double length) Assert.Equal(length, actual!.Value, 9);
+        else Assert.Null(actual);
+
+        var truncated = reader.Walker.Run(block, 0, block.Length - 1, 1, trackQueueLinks: true);
+        Assert.Null(reader.CurveElementLength(truncated));
+    }
+
     [Theory]
     [InlineData(150_000u, true)]            // longer than any fixed limit, but in the body: read
     [InlineData(150_001u, false)]           // one character more than the body holds
@@ -110,6 +193,67 @@ public class WideBlockWalkerTests
         var backReference = captures["Derived.m_back"];
         Assert.Equal(1, backReference.Integer);
         Assert.Equal(1u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(block.AsSpan(backReference.ValueOffset)));
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(17)]
+    public void CapturedFixedArrayKeepsItsKeysAndValuesAcrossWalks(int count)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes = [new(1, "Mesh", 0, 1, [Field("fixed", 4, 16, fixedCount: count)], [])],
+        };
+        var walker = new WideBlockWalker(schema, (_, field) => field.Name, []);
+        var bytes = Block(1, writer =>
+        {
+            for (int index = 0; index < count; index++) writer.Write(index);
+        });
+
+        var first = walker.Run(bytes, 0, bytes.Length, 1);
+        var second = walker.Run(bytes, 0, bytes.Length, 1);
+
+        Assert.True(first.Exact, first.Error);
+        Assert.Equal(first.Captures, second.Captures);
+        Assert.Equal(count, second.Captures.Count);
+        Assert.Equal($"fixed@{count - 1}", second.Captures[^1].Key);
+        Assert.Equal(count - 1, second.Captures[^1].Integer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UncapturedFixedWidthArraysKeepTheFollowingFieldAndTheFailureOffset(bool truncated)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes = [new(1, "Mesh", 0, 1,
+                [Field("fixed", 7, 16, fixedCount: 2),
+                 Field("triangles", 13, 80) with { Args = [Field("", 3, 16, fixedCount: 3)] },
+                 Field("tail", 4)], [])],
+        };
+        var block = Block(1, writer =>
+        {
+            writer.Write(1.5);
+            writer.Write(2.5);
+            writer.Write(2u);
+            for (short index = 0; index < (truncated ? 5 : 6); index++) writer.Write(index);
+            if (!truncated) writer.Write(77);
+        });
+        var walker = new WideBlockWalker(schema, (_, field) => field.Name == "tail" ? field.Name : null, []);
+        var fast = walker.Run(block, 0, block.Length, 1);
+        walker.StepBudget = 100;
+        var scalar = walker.Run(block, 0, block.Length, 1);
+
+        Assert.Equal(!truncated, fast.Exact);
+        Assert.Equal(scalar.Position, fast.Position);
+        Assert.Equal(scalar.Error, fast.Error);
+        Assert.Equal(scalar.StopField, fast.StopField);
+        Assert.Equal(scalar.Captures, fast.Captures);
+        if (!truncated) Assert.Equal(77, Assert.Single(fast.Captures).Integer);
+
+        walker.StepBudget = 1;
+        Assert.Equal("step budget", walker.Run(block, 0, block.Length, 1).Error);
     }
 
     [Fact]

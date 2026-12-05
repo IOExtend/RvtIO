@@ -21,8 +21,15 @@ internal static partial class ElementBuilder
             element.OwnWallTrimmedAxis = null;
             element.OwnWallCrossSection = null;
             element.OwnWallHelper = null;
-            if (element.Id <= 0 || !IsUnique(element.Id)
-                || !state.ComputedSymbolTargetClasses.TryGetValue((uint)element.Id, out var root)
+            if (element.Id <= 0 || !IsUnique(element.Id)) continue;
+            uint id = (uint)element.Id;
+            if (state.OwnSourceWallPrimaryCuts.TryGetValue(id, out var exactWall))
+            {
+                element.OwnWallCutoutInstanceIds = exactWall.Instances;
+                element.OwnWallCrossSection = exactWall.CrossSection;
+                element.OwnWallAxisLine = AxisPoints(exactWall.Axis);
+            }
+            if (!state.ComputedSymbolTargetClasses.TryGetValue(id, out var root)
                 || root.BlockCount != 1) continue;
             if (root.ClassId is 3524 or 361
                 && state.OwnWallHelpers.TryGetValue((uint)element.Id, out var helper) && helper.BlockCount == 1)
@@ -35,8 +42,7 @@ internal static partial class ElementBuilder
                 element.OwnWallCutoutSteps = wall.Steps;
                 element.OwnWallCrossSection = wall.CrossSection;
                 if (wall.Axis is { OriginPoint.Length: 3, DirectionVector.Length: 3, EndParams.Length: 2 } axis)
-                    element.OwnWallAxisLine = axis.EndParams.Select(parameter => Enumerable.Range(0, 3)
-                        .Select(index => axis.OriginPoint[index] + parameter * axis.DirectionVector[index]).ToArray()).ToArray();
+                    element.OwnWallAxisLine = AxisPoints(axis);
                 if (wall.Axis is { } trimmedAxis && state.OwnWallTrimmedRanges.TryGetValue((uint)element.Id, out var range))
                     element.OwnWallTrimmedAxis = new[] { range.Lo, range.Hi }.Select(parameter => Enumerable.Range(0, 3)
                         .Select(index => trimmedAxis.OriginPoint[index] + parameter * trimmedAxis.DirectionVector[index]).ToArray()).ToArray();
@@ -63,6 +69,9 @@ internal static partial class ElementBuilder
         bool IsUniqueRoot(int id, ushort cls) => id > 0
             && state.ComputedSymbolTargetClasses.TryGetValue((uint)id, out var root)
             && root.BlockCount == 1 && root.ClassId == cls;
+
+        static double[][] AxisPoints(CurveDriverData axis) => axis.EndParams.Select(parameter => Enumerable.Range(0, 3)
+            .Select(index => axis.OriginPoint[index] + parameter * axis.DirectionVector[index]).ToArray()).ToArray();
     }
 
     /// <summary>Trimmed axis of a straight wall without a face-history trim: its location line bounded by the extreme parameters
@@ -74,7 +83,7 @@ internal static partial class ElementBuilder
             if (element.OwnWallTrimmedAxis != null || element.CategoryId != -2000011
                 || element.Location is not { CurveType: "Line", DriverOrigin: { Length: 3 } o, DriverDirection: { Length: 3 } d,
                     DriverEndParams: { Length: 2 } endParams }
-                || element.Geometry?.Faces is not { Count: > 0 } faces) continue;
+                || element.Geometry?.ReadFaces is not { Count: > 0 } faces) continue;
             var solidFaces = element.Geometry.BrepSolids is { Count: > 0 } solids
                 ? solids[0].FaceIndices.Where(i => (uint)i < (uint)faces.Count).Select(i => faces[i]) : faces;
             if (SolidTrimmedRange(solidFaces, o, d, endParams) is not var (lo, hi)) continue;

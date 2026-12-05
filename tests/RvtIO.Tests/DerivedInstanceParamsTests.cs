@@ -357,6 +357,42 @@ public class DerivedInstanceParamsTests
         Assert.Null(Value(inWall, -1001363));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HostLabelsUseTheStoredFamilyLevelOfAnExplicitlyUnhostedInstance(bool useStoredLevelHosts)
+    {
+        var names = RvtIO.Lookup.RevitSystemFamilyNames.ForTests(
+            new Dictionary<RvtIO.Lookup.SystemFamilyKind, string>(), null,
+            new Dictionary<RvtIO.Lookup.RevitUiText, string> { [RvtIO.Lookup.RevitUiText.LevelFamily] = "Level" });
+        var level = new Element { Id = 30, IsNativeLevel = true };
+        level.Parameters.Add(P(-1007101, StorageType.String, "Ground"));
+        Element Instance(int id, int? storedHost, int levelId, bool storedAssociation = true, int? associatedLevel = null)
+        {
+            var instance = new Element { Id = id, NativeMasterSymbolId = 7, SerializedHostId = storedHost,
+                ScheduleLevelFromStoredFields = storedAssociation };
+            instance.Parameters.Add(P(-1001352, StorageType.ElementId, levelId));
+            instance.Parameters.Add(P(-1001952, StorageType.ElementId, associatedLevel ?? levelId));
+            return instance;
+        }
+        var free = Instance(1, -1, 30);
+        var noHostRecord = Instance(2, null, 30);
+        var noResolvedLevel = Instance(3, -1, -1);
+        var noStoredAssociation = Instance(4, -1, 30, storedAssociation: false);
+        var scheduleOnly = Instance(5, -1, 30, associatedLevel: 31);
+
+        ElementBuilder.ApplyHostLabels(new RevitFileInfo
+        {
+            Elements = [level, free, noHostRecord, noResolvedLevel, noStoredAssociation, scheduleOnly],
+        }, names, classByElement: null, useStoredLevelHosts: useStoredLevelHosts);
+
+        Assert.Equal(useStoredLevelHosts ? "Level : Ground" : null, Value(free, -1001363));
+        Assert.Null(Value(noHostRecord, -1001363));
+        Assert.Null(Value(noResolvedLevel, -1001363));
+        Assert.Null(Value(noStoredAssociation, -1001363));
+        Assert.Null(Value(scheduleOnly, -1001363));
+    }
+
     private static Element Beam(double[][] vertices, (double X, double Y, double Z)? direction, double? coping)
     {
         var beam = new Element
@@ -703,9 +739,10 @@ public class DerivedInstanceParamsTests
         };
         var uncertified = new Element { Id = 5, CategoryId = -2001330, NativeMasterSymbolId = 5, LevelSolidCounts = [1, 1, 1], LevelShells = new SolidQuantities.Shell?[3] };
         var door = new Element { Id = 6, CategoryId = -2000023, NativeMasterSymbolId = 5, LevelSolidCounts = [1, 1, 1], LevelShells = shells };
-        var classes = new Dictionary<uint, ushort> { [1] = 1794, [2] = 1794, [3] = 1829, [4] = 1794, [5] = 1794, [6] = 1794 };
+        var unmeasured = new Element { Id = 7, CategoryId = -2001330, NativeMasterSymbolId = 5 };
+        var classes = new Dictionary<uint, ushort> { [1] = 1794, [2] = 1794, [3] = 1829, [4] = 1794, [5] = 1794, [6] = 1794, [7] = 1794 };
 
-        ElementBuilder.ApplyInstanceQuantities(new RevitFileInfo { Elements = [column, fixture, symbol, coped, uncertified, door] }, classes);
+        ElementBuilder.ApplyInstanceQuantities(new RevitFileInfo { Elements = [column, fixture, symbol, coped, uncertified, door, unmeasured] }, classes);
 
         Assert.Equal(2.0, Value(column, -1012806));
         Assert.Null(Value(column, -1012805));
@@ -715,6 +752,7 @@ public class DerivedInstanceParamsTests
         Assert.Null(Value(coped, -1012806));
         Assert.Null(Value(uncertified, -1012806));
         Assert.Null(Value(door, -1012806));
+        Assert.Null(Value(unmeasured, -1012806));
     }
 
     [Fact]

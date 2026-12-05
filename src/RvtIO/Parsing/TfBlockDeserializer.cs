@@ -4152,29 +4152,12 @@ internal static partial class TfBlockDeserializer
             foreach (var g in cur.Curves!)
             {
                 if (g.Kind != pref) continue;
-                double sweep = Math.Abs(g.Ep1 - g.Ep0);
-                if (g.Kind == 0x7B6) // GArc: params are angles
+                length = g.Kind switch
                 {
-                    if (sweep < 1e-12) sweep = 2 * Math.PI;
-                    length = sweep * g.R;
-                }
-                else if (g.Kind == 0x6C8) // GLine: params are distances
-                    length = sweep;
-                else // GEllipse: numeric arc length
-                {
-                    double a = g.XL, b = g.YL, ep0 = g.Ep0, ep1 = g.Ep1;
-                    if (sweep < 1e-12) { ep0 = 0; ep1 = 2 * Math.PI; }
-                    const int N = 512;
-                    double prevx = 0, prevy = 0, L = 0;
-                    for (int k = 0; k < N; k++)
-                    {
-                        double t = ep0 + (ep1 - ep0) * k / (N - 1);
-                        double x = a * Math.Cos(t), y = b * Math.Sin(t);
-                        if (k > 0) L += Math.Sqrt((x - prevx) * (x - prevx) + (y - prevy) * (y - prevy));
-                        prevx = x; prevy = y;
-                    }
-                    length = L;
-                }
+                    0x7B6 => MeasureCurveArc(g.Ep0, g.Ep1, g.R),
+                    0x7DA => MeasureCurveEllipse(g.Ep0, g.Ep1, g.XL, g.YL),
+                    _ => Math.Abs(g.Ep1 - g.Ep0), // GLine: parameters are distances.
+                };
                 break;
             }
             if (length != null) break;
@@ -4183,6 +4166,29 @@ internal static partial class TfBlockDeserializer
         int gs = cur.GStyle == int.MinValue ? -1 : cur.GStyle;
         if (gs < 0 && length == null) return null;
         return (gs, length ?? 0, arc);
+    }
+
+    internal static double MeasureCurveArc(double start, double end, double radius)
+    {
+        double sweep = Math.Abs(end - start);
+        return (sweep < 1e-12 ? 2 * Math.PI : sweep) * radius;
+    }
+
+    internal static double MeasureCurveEllipse(double start, double end, double xRadius, double yRadius)
+    {
+        if (Math.Abs(end - start) < 1e-12) { start = 0; end = 2 * Math.PI; }
+        const int sampleCount = 512;
+        double previousX = 0, previousY = 0, length = 0;
+        for (int sample = 0; sample < sampleCount; sample++)
+        {
+            double t = start + (end - start) * sample / (sampleCount - 1);
+            double x = xRadius * Math.Cos(t), y = yRadius * Math.Sin(t);
+            double dx = x - previousX, dy = y - previousY;
+            if (sample != 0) length += Math.Sqrt(dx * dx + dy * dy);
+            previousX = x;
+            previousY = y;
+        }
+        return length;
     }
 
     private static Model.LocationCurve? CreateCurveElementArc(double[] center, double[] x, double[] y, double radius, double start, double end)

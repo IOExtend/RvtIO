@@ -1,0 +1,183 @@
+using System.Buffers.Binary;
+using System.Text;
+using RvtIO.Internal;
+
+namespace RvtIO.Parsing;
+
+internal static class BrowserPendingGeometry
+{
+    internal const int BlockHeaderSize = 16;
+    internal const int FrameHeaderSize = 8;
+    internal const int MaxPacketBytes = 1024 * 1024;
+    private const int MaxRecordBytes = 8 * 1024 * 1024;
+
+    internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
+
+    internal static void Decode(IReadOnlyList<BlockParser.PendingGRep> jobs, Func<byte[], byte[]> dispatch,
+        Func<BlockParser.PendingGRep, bool> skip, Func<BlockParser.PendingGRep, GRepData?> decodeLocally,
+        Action<int, GRepData?> apply)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet, Encoding.UTF8, leaveOpen: true);
+        for (int first = 0; first < jobs.Count;)
+        {
+            int end = first;
+            packet.SetLength(0);
+            while (end < jobs.Count)
+            {
+                var job = jobs[end];
+                if (!skip(job))
+                {
+                    if (job.Size > MaxPacketBytes - FrameHeaderSize - BlockHeaderSize - packet.Length) break;
+                    int length = (int)job.Size + BlockHeaderSize;
+                    var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
+                    writer.Write(end - first);
+                    writer.Write(job.Size);
+                    writer.Write(data.AsSpan(start, length));
+                }
+                end++;
+            }
+            if (end == first)
+            {
+                apply(first, decodeLocally(jobs[first]));
+                first++;
+                continue;
+            }
+
+            byte[] reply = packet.Length == 0 ? [] : dispatch(packet.ToArray());
+            var records = ReadReply(reply, end - first);
+            var wire = records == null ? null : new BrowserGRepWire(reply);
+            for (int index = first; index < end; index++)
+            {
+                var job = jobs[index];
+                if (skip(job))
+                {
+                    apply(index, null);
+                    continue;
+                }
+                var (offset, length) = records?[index - first] ?? (0, 0);
+                apply(index, ReadGeometry(job, wire, offset, length));
+            }
+            first = end;
+        }
+
+        GRepData? ReadGeometry(BlockParser.PendingGRep job, BrowserGRepWire? wire, int offset, int length)
+        {
+            if (offset == 0 || length < 0) return decodeLocally(job);
+            if (length == 0) return null;
+            try { return wire!.ReadRecord(offset, length); }
+            catch (InvalidDataException error)
+            {
+                DiagnosticSink.WriteLine($"Replaying geometry block {job.Eid}: {error.Message}");
+                return decodeLocally(job);
+            }
+        }
+    }
+
+    // A reply consists of four length-prefixed shards; their results can arrive in any order.
+    internal static (int Offset, int Length)[]? ReadReply(byte[] packet, int count)
+    {
+        if (packet.Length == 0) return null;
+        var ranges = new (int Offset, int Length)[count];
+        int position = 0;
+        for (int shard = 0; shard < 4; shard++)
+        {
+            if (packet.Length - position < sizeof(int)) return null;
+            int size = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position));
+            position += sizeof(int);
+            if (size < 0 || size > packet.Length - position) return null;
+            int end = position + size;
+            while (position < end)
+            {
+                if (end - position < FrameHeaderSize) return null;
+                int index = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position));
+                int length = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position + sizeof(int)));
+                position += FrameHeaderSize;
+                if ((uint)index >= (uint)ranges.Length || ranges[index].Offset != 0
+                    || length < -1 || length > MaxRecordBytes || length > end - position) return null;
+                ranges[index] = (position, length);
+                if (length > 0) position += length;
+            }
+        }
+        return position == packet.Length ? ranges : null;
+    }
+
+    internal static byte[] DecodeWorkerBatch(byte[] packet) =>
+        EncodeWorkerBatch(packet, (start, size, _, codec) =>
+            GRepParserV2.Parse(packet, start, size) is not { } geometry || codec.TryWrite(geometry));
+
+    internal static byte[] EncodeWorkerBatch(byte[] packet, Func<int, uint, BinaryWriter, BrowserGRepWire, bool> writeResult,
+        bool boundOutput = false)
+    {
+        if (packet.Length > MaxPacketBytes) throw new InvalidDataException("The geometry packet is too large.");
+        var bounded = boundOutput ? new GeometryResultStream() : null;
+        using var output = bounded ?? new MemoryStream();
+        using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
+        var codec = new BrowserGRepWire(writer: writer);
+        for (int position = 0; position < packet.Length;)
+        {
+            if (boundOutput && output.Length + FrameHeaderSize >= 2L * MaxRecordBytes) break;
+            if (packet.Length - position < FrameHeaderSize + BlockHeaderSize)
+                throw new InvalidDataException("Incomplete geometry header.");
+            int index = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position));
+            uint size = BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(position + sizeof(int)));
+            int start = position + FrameHeaderSize;
+            if (size > packet.Length - start - BlockHeaderSize)
+                throw new InvalidDataException("Incomplete geometry block.");
+            position = start + BlockHeaderSize + (int)size;
+
+            writer.Write(index);
+            long resultStart = output.Position;
+            writer.Write(0);
+            if (bounded != null) bounded.Limit = Math.Min(output.Position + MaxRecordBytes, 2L * MaxRecordBytes);
+            bool supported;
+            try { supported = writeResult(start, size, writer, codec); }
+            catch (GeometryResultTooLarge) { supported = false; }
+            finally { if (bounded != null) bounded.Limit = long.MaxValue; }
+            long resultEnd = output.Position;
+            int length = checked((int)(resultEnd - resultStart - sizeof(int)));
+            output.Position = resultStart;
+            if (supported && length <= MaxRecordBytes)
+            {
+                writer.Write(length);
+                output.Position = resultEnd;
+            }
+            else
+            {
+                writer.Write(-1);
+                output.SetLength(output.Position);
+            }
+        }
+        return output.ToArray();
+    }
+
+    private sealed class GeometryResultTooLarge : Exception;
+
+    private sealed class GeometryResultStream : MemoryStream
+    {
+        internal long Limit { get; set; } = long.MaxValue;
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            CheckLength(buffer.Length);
+            base.Write(buffer);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            CheckLength(count);
+            base.Write(buffer, offset, count);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            CheckLength(1);
+            base.WriteByte(value);
+        }
+
+        private void CheckLength(int count)
+        {
+            if (count > Limit - Position) throw new GeometryResultTooLarge();
+        }
+    }
+}

@@ -10,6 +10,65 @@ namespace RvtIO.Tests;
 public class ReaderScanTests
 {
     [Fact]
+    public void ReadOnlyChunkScanVisitsOnlyTheRequestedBytesFromStorageAndMemory()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        byte[] stored = Enumerable.Range(0, 517).Select(i => (byte)i).ToArray();
+        byte[] shortStored = [17, 42, 255];
+        byte[] resident = [13, 37];
+        chunks.Add([99]);
+        chunks.Add(stored);
+        chunks.Add(new PartitionChunks.Chunk(resident.Length, resident, 0));
+        chunks.Add(shortStored);
+        chunks.Add(Array.Empty<byte>());
+        chunks.Add([101]);
+
+        // Populate the ordinary chunk cache for one of the two stored inputs.
+        var cached = chunks[1];
+        var observed = new byte[]?[chunks.Count];
+        PartitionChunks.ScanReadOnly(chunks, 1, 5, (index, bytes) => observed[index] = bytes.ToArray());
+
+        Assert.Null(observed[0]);
+        Assert.Equal(stored, observed[1]);
+        Assert.Equal(resident, observed[2]);
+        Assert.Equal(shortStored, observed[3]);
+        Assert.Empty(Assert.IsType<byte[]>(observed[4]));
+        Assert.Null(observed[5]);
+        Assert.Same(cached, chunks[1]);
+    }
+
+    [Fact]
+    public void RawCaptionScanKeepsFirstLayoutAndStillFindsMarkedOwnerLayout()
+    {
+        const uint owner = 280001;
+        byte[] chunk = new byte[64];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(16), owner);
+        chunk.AsSpan(20, 4).Fill(0xFF);
+        for (int i = 0; i < 16; i++) chunk[24 + i] = (byte)(i + 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(42), 3);
+        System.Text.Encoding.Unicode.GetBytes("AZ\0").CopyTo(chunk, 46);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(52), 4);
+        System.Text.Encoding.Unicode.GetBytes("&BIM").CopyTo(chunk, 56);
+        var state = new ParsingState();
+        state.AllKnownIds.Add(owner);
+        state.OwnedElementClassRoots[owner] = new(1, 2870);
+
+        var captions = RvtFileReader.ScanRawParameterCaptions(chunk, state, out var matches);
+
+        Assert.Equal(new KeyValuePair<Guid, string>(new Guid(chunk.AsSpan(24, 16)), "AZ\0"), Assert.Single(captions!));
+        Assert.Equal(new KeyValuePair<uint, (Guid, string)>(owner, (new Guid(chunk.AsSpan(34, 16)), "BIM")), Assert.Single(matches!));
+        Assert.Empty(state.ParamDefGuids);
+
+        var truncated = RvtFileReader.ScanRawParameterCaptions(chunk[..62], state, out var partialMatches);
+        Assert.Equal(Assert.Single(captions!), Assert.Single(truncated!));
+        Assert.Null(partialMatches);
+
+        RvtFileReader.ScanRawParameterCaptions(chunk, null, out var recordChunkMatches);
+        Assert.Null(recordChunkMatches);
+    }
+
+    [Fact]
     public void NameTableKeepsBothMarkersAndTheFirstNameForEachElement()
     {
         byte[] chunk = new byte[388];
@@ -134,6 +193,102 @@ public class ReaderScanTests
     }
 
     [Theory]
+    [InlineData(63u, 8, 5)]
+    [InlineData(uint.MaxValue, 4, 4)]
+    public void ElementIdIndexTestsExactMembershipAcrossByteAndRangeBoundaries(uint largest, int packedBytes, int packedCount)
+    {
+        HashSet<uint> ids = [1, 7, 8, 31, largest];
+        var index = new StringScanner.ElementIdIndex(ids);
+
+        Assert.Equal(packedBytes, index.PackedBytes);
+        Assert.Equal(packedCount, index.PackedCount);
+        for (uint id = 0; id <= 64; id++)
+            Assert.Equal(ids.Contains(id), index.Contains(id));
+        ids.Clear();
+        Assert.Equal(5, index.Count);
+        Assert.True(index.Contains(largest));
+        Assert.False(index.Contains(uint.MaxValue - 1));
+    }
+
+    [Fact]
+    public void ElementIdIndexKeepsAHighOnlyRangeSparse()
+    {
+        var index = new StringScanner.ElementIdIndex([uint.MaxValue - 1, uint.MaxValue]);
+
+        Assert.Equal(0, index.PackedBytes);
+        Assert.True(index.Contains(uint.MaxValue - 1));
+        Assert.True(index.Contains(uint.MaxValue));
+        Assert.False(index.Contains(1));
+    }
+
+    [Fact]
+    public void ElementIdIndexPacksDenseHighPagesAndKeepsSparseMembershipExact()
+    {
+        const uint denseStart = 0xFEDC_0000, lastPage = 0xFFFF_0000;
+        var ids = new HashSet<uint> { 0, 1, 7, uint.MaxValue };
+        for (uint page = 1_000; page < 65_536; page++) ids.Add((page << 16) | 7);
+        for (uint i = 0; i < 2_048; i++)
+        {
+            ids.Add(denseStart + i * 2);
+            ids.Add(lastPage + i * 2);
+        }
+
+        var index = new StringScanner.ElementIdIndex(ids);
+
+        Assert.Equal(2 * 8_192 + 1, index.PackedBytes);
+        Assert.Equal(2 * 2_049 + 4, index.PackedCount);
+        foreach (uint id in ids) Assert.True(index.Contains(id));
+        for (uint value = 0; value < 65_536; value++)
+        {
+            Assert.Equal(ids.Contains(denseStart + value), index.Contains(denseStart + value));
+            Assert.Equal(ids.Contains(lastPage + value), index.Contains(lastPage + value));
+        }
+        Assert.False(index.Contains(0x10000)); // absent page
+        Assert.False(index.Contains(0x04000008)); // absent key on a sparse page
+        ids.Clear();
+        Assert.True(index.Contains(uint.MaxValue));
+        Assert.True(index.Contains(0x04000007));
+    }
+
+    [Fact]
+    public void NameImmediatelyAfterThreeZeroBytesIsStillFound()
+    {
+        const uint id = 70_042;
+        byte[] chunk = new byte[100];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(10), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(14), 6);
+        System.Text.Encoding.Unicode.GetBytes("A name", chunk.AsSpan(18));
+        var strings = new Dictionary<uint, List<string>>();
+
+        StringScanner.ScanChunk(chunk, [id], strings);
+
+        Assert.Equal("A name", Assert.Single(strings[id]));
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(13)]
+    [InlineData(24)]
+    [InlineData(25)]
+    [InlineData(26)]
+    [InlineData(39)]
+    public void NamePrefixAtVectorBoundaryAndEndOfChunkIsFound(int offset)
+    {
+        const uint id = 70_042;
+        const string name = "A name";
+        var chunk = new byte[offset + sizeof(uint) + name.Length * sizeof(char)];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset), (uint)name.Length);
+        System.Text.Encoding.Unicode.GetBytes(name, chunk.AsSpan(offset + sizeof(uint)));
+        var strings = new Dictionary<uint, List<string>>();
+
+        StringScanner.ScanChunk(chunk, [id], strings);
+
+        Assert.Equal(name, Assert.Single(strings[id]));
+    }
+
+    [Theory]
     [InlineData("Ширина", true)]
     [InlineData("abc123def", true)]
     [InlineData("abcd123def", false)]
@@ -201,9 +356,45 @@ public class ReaderScanTests
         BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(10), 1);
         BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(14), marker);
 
-        Assert.True(RecordParser.ContainsAnchoredR22Record(chunk, new HashSet<uint> { 42 }));
-        Assert.False(RecordParser.ContainsAnchoredR22Record(chunk, new HashSet<uint>()));
-        Assert.False(RecordParser.ContainsAnchoredR22Record(chunk[..^1], new HashSet<uint> { 42 }));
+        Assert.Equal(6, RecordParser.FindAnchoredR22Record(chunk, new HashSet<uint> { 42 }));
+        Assert.Equal(-1, RecordParser.FindAnchoredR22Record(chunk, new HashSet<uint>()));
+        Assert.Equal(-1, RecordParser.FindAnchoredR22Record(chunk[..^1], new HashSet<uint> { 42 }));
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(17)]
+    [InlineData(18)]
+    [InlineData(127)]
+    public void R25ScanReturnsTheFirstValidatedRecordAcrossVectorBoundaries(int start)
+    {
+        const int recordSize = 24;
+        byte[] chunk = new byte[start + 2 * recordSize + 32];
+        WriteRecord(start, 41);
+        WriteRecord(start + recordSize, 42);
+        var known = new HashSet<uint>();
+
+        // Two adjacent headers can anchor unknown IDs. The first footer must still match.
+        Assert.Equal(start, RecordParser.FindAnchoredR25Record(chunk, known));
+        chunk[start + 20] = 3;
+        Assert.Equal(-1, RecordParser.FindAnchoredR25Record(chunk, known));
+        known.Add(42);
+        Assert.Equal(start + recordSize, RecordParser.FindAnchoredR25Record(chunk, known));
+        Assert.Equal(-1, RecordParser.FindAnchoredR25Record(chunk[..(start + 2 * recordSize - 1)], known));
+
+        var state = new ParsingState();
+        state.AllKnownIds.Add(42);
+        RecordParser.ParseChunkR25(chunk, state, firstRecord: start + recordSize);
+        Assert.Equal(42u, Assert.Single(state.Records).Key);
+
+        void WriteRecord(int offset, uint id)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset), id);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset + 12), 4);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset + 20), 4);
+        }
     }
 
     [Theory]
@@ -302,6 +493,33 @@ public class ReaderScanTests
 
         Assert.NotNull(transform);
         var (sin, cos) = Math.SinCos(angle);
+        Assert.Equal(cos, transform[0]);
+        Assert.Equal(sin, transform[1]);
+    }
+
+    [Theory]
+    [InlineData(0.9999999995)]
+    [InlineData(1.0000000005)]
+    [InlineData(double.NaN)]
+    public void SharedTransformCountsUnalignedVotesThroughTheEndOfTheChunk(double axis)
+    {
+        var (sin, cos) = Math.SinCos(0.25);
+        double[] matrix = [cos, sin, 0, -sin, cos, 0, 0, 0, axis];
+        const int stride = 80, start = 5, copies = 8;
+        var chunk = new byte[(copies - 1) * stride + start + matrix.Length * sizeof(double)];
+        for (int i = 0; i < copies; i++)
+        {
+            for (int entry = 0; entry < matrix.Length; entry++)
+            {
+                int offset = start + i * stride + entry * sizeof(double);
+                BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(offset), matrix[entry]);
+            }
+        }
+
+        var transform = RvtFileReader.FindSharedTransform([chunk],
+            new Dictionary<uint, (double[], double[])>(), new Dictionary<uint, ElementRecord>(), null);
+
+        Assert.NotNull(transform);
         Assert.Equal(cos, transform[0]);
         Assert.Equal(sin, transform[1]);
     }

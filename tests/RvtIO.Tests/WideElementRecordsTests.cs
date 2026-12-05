@@ -545,6 +545,32 @@ public class WideElementRecordsTests
     }
 
     [Fact]
+    public void FramedIndex_ReadsRootsBeyondTheSigned32BitPartitionBoundary()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        byte[] header = Record(ids, 10, [], -2000011), root = Block(10, ids.Level);
+        var chunks = new PartitionChunks();
+        var padding = new byte[1 << 20];
+        for (int segment = 0; segment < 2049; segment++) chunks.Add(padding);
+        long offset = (long)chunks.Count * padding.Length;
+        chunks.Add(root);
+        chunks.Add(header);
+        var frame = new PartitionFraming.Framed(chunks,
+            [new(102, 10, offset, root.Length), new(101, 10, offset + root.Length, header.Length)], 8);
+        var payloads = new List<byte[]>();
+
+        var index = WideElementRecords.BuildIndex([chunks], schema, new HashSet<uint> { 10 },
+            (_, buffer, start, size, _) => payloads.Add(buffer.AsSpan(start, size).ToArray()), [frame]);
+
+        Assert.NotNull(index);
+        Assert.Equal((1, 1), (index.Records, index.Blocks));
+        Assert.Equal(ids.Level, index.RootClasses[10]);
+        Assert.Equal(-2000011, index.HeaderCategories[10]);
+        Assert.Equal(root[16..^4], Assert.Single(payloads));
+    }
+
+    [Fact]
     public void FramedIndex_AllocationDoesNotScaleWithUnindexedFamilyData()
     {
         var (stream, ids) = BuildSchema();

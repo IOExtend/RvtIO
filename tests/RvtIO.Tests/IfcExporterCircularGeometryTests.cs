@@ -1,5 +1,6 @@
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -7,13 +8,20 @@ namespace RvtIO.Tests;
 
 public class IfcExporterCircularGeometryTests
 {
-    [Fact]
-    public void AnalyticCylinderProvenance_RecoversExactCircularExtrusion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnalyticCylinderProvenance_RecoversExactCircularExtrusion(bool archiveFaces)
     {
         GeometryData geometry = CircularPrism(includeAnalyticProvenance: true);
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+        var sourceFaces = geometry.ReadFaces;
 
         Assert.True(IfcExporter.TryGetExactCircularExtrusion(
             geometry, out var extrusion));
+        Assert.Same(sourceFaces, geometry.ReadFaces);
         Assert.Equal(0.25, extrusion.RadiusFt, 10);
         Assert.Equal(4, extrusion.LengthFt, 10);
         Assert.Equal([0, -2, 0.5], extrusion.StartCentreFt);

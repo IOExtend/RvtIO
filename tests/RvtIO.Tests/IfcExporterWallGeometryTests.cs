@@ -25055,6 +25055,31 @@ public class IfcExporterWallGeometryTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FacetedAtomicEdgeUses_SplitsAtTheOnlyInteriorLatticePoint(bool reverse)
+    {
+        double unit = FacetedShell.IfcGeometryPrecisionMetres / 0.3048;
+        double[] Point(int x, int y) => [x * unit, y * unit, 0];
+        var a = Point(0, 0);
+        var b = Point(2, 4);
+        var middle = Point(1, 2);
+        var c = Point(3, 0);
+        var faces = new Dictionary<int, GeoFace>
+        {
+            [1] = Face(reverse ? [b, a, c] : [a, b, c]),
+            [2] = Face([Point(0, 1), middle, Point(2, 3)]),
+        };
+
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [1, 2], out var edges));
+        var first = (FacetedShell.IfcPrecisionKeyFeet(a), FacetedShell.IfcPrecisionKeyFeet(middle));
+        var second = (FacetedShell.IfcPrecisionKeyFeet(middle), FacetedShell.IfcPrecisionKeyFeet(b));
+        Assert.Equal(reverse ? new[] { second, first } : new[] { first, second }, edges.Keys.Take(2));
+        Assert.Equal(reverse ? -1 : 1, edges[first].First.Direction);
+        Assert.Equal(reverse ? -1 : 1, edges[second].First.Direction);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -25315,7 +25340,7 @@ public class IfcExporterWallGeometryTests
         double[] displacedA = [0.75 * ifcPrecisionFeet, 0, 0];
         var faces = new List<GeoFace>
         {
-            Face([a, c, b]),
+            Face([a, c, c, b, a]),
             Face([a, b, d]),
             Face([b, c, d]),
             Face([c, displacedA, d]),
@@ -25331,6 +25356,19 @@ public class IfcExporterWallGeometryTests
             faces, [0, 1, 2, 3], out var retained, out var oriented));
         Assert.Equal([0, 1, 2, 3], retained);
         Assert.True(FacetedShell.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
+        Assert.Equal([a, c, c, b, a], faces[0].OuterVertices!);
+        Assert.Equal(3, oriented[0].OuterVertices!.Count);
+        Assert.Equal(faces[0].Origin, oriented[0].Origin);
+        Assert.NotSame(faces[0].Origin, oriented[0].Origin);
+        var sourceDisplayPoint = faces[0].AlternativeOuterVertices![0];
+        var resultDisplayPoint = oriented[0].AlternativeOuterVertices![0];
+        Assert.Equal(sourceDisplayPoint, resultDisplayPoint);
+        Assert.NotSame(sourceDisplayPoint, resultDisplayPoint);
+        var sharedCorners = oriented.SelectMany(face => face.OuterVertices!)
+            .Where(point => point.SequenceEqual(a)).ToArray();
+        Assert.Equal(3, sharedCorners.Length);
+        Assert.Equal(3, sharedCorners.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.All(sharedCorners, point => Assert.NotSame(a, point));
     }
 
     [Fact]
@@ -25364,6 +25402,45 @@ public class IfcExporterWallGeometryTests
         Assert.Contains(pairs, pair => pair.First == second && pair.Second == parallelSecond);
         Assert.DoesNotContain(pairs, pair =>
             Math.Abs(pair.First.X - pair.Second.X) == railOffset);
+    }
+
+    [Fact]
+    public void ExactFacetedShell_SkipsExistingNeighboursWhenMatchingParallelPaths()
+    {
+        var pairs = IfcExporter.GetReciprocalInteriorAxisBoundaryPairs(
+        [
+            ((0, 0, 0), (1, 0, 0)), ((1, 0, 0), (2, 0, 0)), ((2, 0, 0), (3, 0, 0)),
+            ((8, 0, 0), (9, 0, 0)), ((9, 0, 0), (10, 0, 0)), ((10, 0, 0), (11, 0, 0)),
+        ]);
+
+        Assert.Equal(((2L, 0L, 0L), (9L, 0L, 0L)), Assert.Single(pairs));
+    }
+
+    [Fact]
+    public void ExactFacetedShell_RejectsEquallyCloseCandidatesAcrossAxes()
+    {
+        var pairs = IfcExporter.GetReciprocalInteriorAxisBoundaryPairs(
+        [
+            ((0, 0, -1), (0, 0, 0)), ((0, 0, 0), (0, 0, 1)),
+            ((2, 0, -1), (2, 0, 0)), ((2, 0, 0), (2, 0, 1)),
+            ((0, 2, -1), (0, 2, 0)), ((0, 2, 0), (0, 2, 1)),
+        ]);
+
+        Assert.Empty(pairs);
+    }
+
+    [Fact]
+    public void ExactFacetedShell_MatchesBoundaryAcrossFullSignedCoordinateRange()
+    {
+        var first = (long.MinValue, 0L, 0L);
+        var second = (long.MaxValue, 0L, 0L);
+        var pairs = IfcExporter.GetReciprocalInteriorAxisBoundaryPairs(
+        [
+            ((second.Item1, 0, -1), second), (second, (second.Item1, 0, 1)),
+            ((first.Item1, 0, -1), first), (first, (first.Item1, 0, 1)),
+        ]);
+
+        Assert.Equal((first, second), Assert.Single(pairs));
     }
 
     [Fact]

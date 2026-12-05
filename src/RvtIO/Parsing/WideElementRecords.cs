@@ -148,13 +148,8 @@ internal static class WideElementRecords
         for (int s = 0; s < streams.Count; s++)
         {
             var frame = framed?[s] is { } f && f.IdWidth == width ? f : null;
-            var chunks = frame?.Segments ?? streams[s];
-            long total = 0;
-            foreach (var c in chunks) total += c.Length;
-            if (total > int.MaxValue - 64) return null;
             var recordIds = new HashSet<long>();
             var blockClasses = new Dictionary<long, int>();   // -1: the stream holds blocks of two classes for the id
-            var rootBlocks = onRootBlock == null ? null : new List<(long Id, byte[] Data, int Offset, int Size, int Class)>();
             void Header(byte[] buf, int p, int size, long id)
             {
                 index.Records++;
@@ -162,44 +157,60 @@ internal static class WideElementRecords
                 recordIds.Add(id);
                 RecordCategory(buf, p + width - 8, size, categoryWidth, entry, id, index, conflictCategory, conflictDesignOption, outlineTags);
             }
-            void Block(byte[] buf, int p, int size, long id, int cls)
+            bool RecordBlockClass(long id, int cls)
             {
                 index.Blocks++;
-                if (!isElement[cls] || !wanted(id)) return;
+                if (!isElement[cls] || !wanted(id)) return false;
                 blockClasses[id] = blockClasses.TryGetValue(id, out int prior) && prior != cls ? -1 : cls;
-                rootBlocks?.Add((id, buf, p + width + 8, size, cls));
+                return true;
             }
             if (frame == null)
             {
+                var chunks = streams[s];
+                long total = 0;
+                for (int i = 0; i < chunks.Count; i++) total += PartitionChunks.LengthAt(chunks, i);
+                if (total > int.MaxValue - 64) return null;
                 var buf = new byte[total];
                 int off = 0;
                 foreach (var c in chunks) { Buffer.BlockCopy(c, 0, buf, off, c.Length); off += c.Length; }
-                Walk(buf, header.Id, width, known, wanted, Header, Block);
+                var rootBlocks = onRootBlock == null ? null : new List<(long Id, int Offset, int Size, int Class)>();
+                Walk(buf, header.Id, width, known, wanted, Header, (_, p, size, id, cls) =>
+                {
+                    if (RecordBlockClass(id, cls)) rootBlocks?.Add((id, p + width + 8, size, cls));
+                });
+                if (rootBlocks != null)
+                    foreach (var (id, offset, size, cls) in rootBlocks)
+                        if (recordIds.Contains(id)) onRootBlock!(id, buf, offset, size, cls, null);
             }
             else
+            {
                 foreach (var item in frame.Items)
                 {
-                    if (item.Owner > long.MaxValue) continue;
+                    if (item.Channel != 101 || item.Length < width + 16 || item.Owner > long.MaxValue) continue;
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
-                    if (item.Channel == 101 && item.Length >= width + 16)
-                    {
-                        var (data, p, _) = frame.Bytes(item);
-                        if (BitConverter.ToUInt16(data, p + width + 4) == header.Id)
-                            Header(data, p, item.Length - width - 8, owner);
-                    }
-                    else if (item.Channel == 102 && item.Length >= width + 20)
-                    {
-                        var (data, p, _) = frame.Bytes(item);
-                        int cls = BitConverter.ToUInt16(data, p + width + 8);
-                        if (cls < known.Length && known[cls])
-                            Block(data, p, item.Length - width - 12, owner, cls);
-                    }
+                    var (prefix, pos) = frame.ReadItem(item with { Length = width + 6 });
+                    if (BitConverter.ToUInt16(prefix, pos + width + 4) != header.Id) continue;
+                    if (!wanted(owner)) { index.Records++; continue; }
+                    var (data, start) = frame.ReadItem(item);
+                    Header(data, start, item.Length - width - 8, owner);
                 }
-            // payload (class id first) of every Element-derived block whose stream holds the header record of its id
-            if (rootBlocks != null)
-                foreach (var (blockId, data, offset, size, cls) in rootBlocks)
-                    if (recordIds.Contains(blockId)) onRootBlock!(blockId, data, offset, size, cls, frame?.Partition);
+
+                // Headers are indexed first. A root body is only read for the callback, in saved order.
+                // Framed offsets are 64-bit even though one record must fit in an array.
+                foreach (var item in frame.Items)
+                {
+                    if (item.Channel != 102 || item.Length < width + 20 || item.Owner > long.MaxValue) continue;
+                    long owner = (long)item.Owner;
+                    if (owner > uint.MaxValue && !wanted(owner)) continue;
+                    var (prefix, pos) = frame.ReadItem(item with { Length = width + 10 });
+                    int cls = BitConverter.ToUInt16(prefix, pos + width + 8);
+                    if (cls >= known.Length || !known[cls] || !RecordBlockClass(owner, cls)
+                        || onRootBlock == null || !recordIds.Contains(owner)) continue;
+                    var (data, start) = frame.ReadItem(item);
+                    onRootBlock(owner, data, start + width + 8, item.Length - width - 12, cls, frame.Partition);
+                }
+            }
             foreach (var (id, cls) in blockClasses)
             {
                 if (!recordIds.Contains(id)) continue;

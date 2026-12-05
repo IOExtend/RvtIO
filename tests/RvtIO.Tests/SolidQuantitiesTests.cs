@@ -43,6 +43,81 @@ public class SolidQuantitiesTests
     }
 
     [Fact]
+    public void QuantityCalculationsLeaveArchivedFacesInScratch()
+    {
+        var box = Box(0, 0, 0, 2, 3, 4, 1, 4);
+        foreach (var face in box.Faces) face.PlaneSurface = true;
+        var expected = SolidQuantities.OfSingleClosedShell(box);
+        Assert.NotNull(expected);
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = box });
+        var archived = box.ReadFaces;
+        Assert.True(scratch.Length > 0);
+
+        Assert.Equal(expected, SolidQuantities.OfSingleClosedShell(box));
+        Assert.Equal(expected, SolidQuantities.OfAllSolids(box));
+        Assert.Equal(6, SolidQuantities.RoomPlanArea(box)!.Value, 9);
+        Assert.Same(archived, box.ReadFaces);
+    }
+
+    [Fact]
+    public void ScratchFacePageKeepsDeferredAxesAndPointLengths()
+    {
+        var deferred = new GeoFace([0, 0, 0], [0, 0, 1])
+        {
+            OuterVertices = [[-0.0, 1, 2], [3, 4, 5], [6, 7, 8]],
+            InnerVertices = [[[], [1, 2], [3, 4, 5, 6]], []],
+        };
+        var explicitAxes = new GeoFace([0, 0, 0], [0, 0, 1], includePlaneAxes: false)
+        {
+            XVector = [1, 2, 3],
+            OuterVertices = [],
+        };
+        var geometry = Geometry(deferred, explicitAxes);
+        using var scratch = new MemoryStream();
+
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = geometry });
+
+        Assert.Same(GeoFace.DeferredAxis, deferred.StoredXVector);
+        var restored = geometry.ReadFaces[0];
+        Assert.Same(GeoFace.DeferredAxis, restored.StoredXVector);
+        Assert.Same(GeoFace.DeferredAxis, restored.StoredYVector);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0),
+            BitConverter.DoubleToInt64Bits(restored.OuterVertices![0][0]));
+        for (int i = 0; i < deferred.OuterVertices!.Count; i++)
+            Assert.Equal(deferred.OuterVertices[i], restored.OuterVertices[i]);
+        Assert.Empty(restored.InnerVertices![0][0]);
+        Assert.Equal(new double[] { 1, 2 }, restored.InnerVertices[0][1]);
+        Assert.Equal(new double[] { 3, 4, 5, 6 }, restored.InnerVertices[0][2]);
+        Assert.Empty(restored.InnerVertices[1]);
+
+        var second = geometry.ReadFaces[1];
+        Assert.Equal(new double[] { 1, 2, 3 }, second.XVector);
+        Assert.Empty(second.YVector);
+        Assert.Empty(second.OuterVertices!);
+        Assert.NotSame(restored.XVector, restored.YVector);
+        restored.XVector[0] = 10;
+        Assert.Equal(0, restored.YVector[0]);
+    }
+
+    [Fact]
+    public void BoundaryFaceCountLeavesArchivedFacesInScratch()
+    {
+        var box = Box(0, 0, 0, 2, 3, 4);
+        box.Faces.Add(new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0]] });
+        Assert.Equal(6, box.BoundaryFaceCount);
+
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = box });
+        var archived = box.ReadFaces;
+
+        Assert.Equal(6, box.BoundaryFaceCount);
+        Assert.Same(archived, box.ReadFaces);
+        box.Faces[0].OuterVertices = null;
+        Assert.Equal(5, box.BoundaryFaceCount);
+    }
+
+    [Fact]
     public void HoleThroughAFacePairIsSubtracted()
     {
         // 4 x 4 x 1 plate with a 2 x 2 hole: the top and bottom faces carry the hole, four more faces line it.

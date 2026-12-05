@@ -15,6 +15,9 @@ internal static partial class TfStreamWalker
 {
     public delegate void BlockVisitor(byte[] segment, int blockStart, uint dataSize, ushort classId, uint eid);
 
+    internal delegate void LocatedBlockVisitor(byte[] segment, int blockStart, uint dataSize, ushort classId, uint eid,
+        PartitionChunks.Block block);
+
     /// <summary>Called for every record ([eid][bodySize][0x053C or 0x04F8][body]) the walk accepts, with the segment and the record start.</summary>
     public delegate void RecordVisitor(byte[] segment, int recordStart, uint eid);
 
@@ -66,7 +69,32 @@ internal static partial class TfStreamWalker
         RecordVisitor? visitRecord = null, Action<long, long>? progress = null, long segTarget = SegmentTarget,
         SegmentSources? sources = null)
     {
+        // The carried overlap and two maximum-sized items must fit in a segment.
         if (segTarget <= 3 * MaxBlock) throw new ArgumentOutOfRangeException(nameof(segTarget));
+        if (chunks is PartitionChunks { Store: not null } stored)
+            WalkWindows(stored, knownIds, (data, start, size, cls, eid, _) => visit(data, start, size, cls, eid),
+                visitRecord, progress, segTarget);
+        else
+            WalkResident(chunks, knownIds, visit, visitRecord, progress, segTarget, sources);
+    }
+
+    // A scratch-backed walk reuses its byte array. Use the block location to read data again after the callback.
+    internal static void WalkLocated(IReadOnlyList<byte[]> chunks, HashSet<uint> knownIds, LocatedBlockVisitor visit,
+        RecordVisitor? visitRecord = null, Action<long, long>? progress = null, long segTarget = SegmentTarget)
+    {
+        // The carried overlap and two maximum-sized items must fit in a segment.
+        if (segTarget <= 3 * MaxBlock) throw new ArgumentOutOfRangeException(nameof(segTarget));
+        if (chunks is PartitionChunks { Store: not null } stored)
+            WalkWindows(stored, knownIds, visit, visitRecord, progress, segTarget, reuseWindow: true);
+        else
+            WalkResident(chunks, knownIds, (data, start, size, cls, eid) =>
+                visit(data, start, size, cls, eid, new(data, start, checked((int)size + 16), null)),
+                visitRecord, progress, segTarget);
+    }
+
+    private static void WalkResident(IReadOnlyList<byte[]> chunks, HashSet<uint> knownIds, BlockVisitor visit,
+        RecordVisitor? visitRecord, Action<long, long>? progress, long segTarget, SegmentSources? sources = null)
+    {
         long total = 0;
         if (progress != null)
         {
@@ -140,7 +168,7 @@ internal static partial class TfStreamWalker
             if (!it.HasValue)
             {
                 aligned = false;
-                pos = reportPosition == null ? NextPossibleItem(buf, n, pos + 1) : pos + 1;
+                pos = NextPossibleItem(buf, n, pos + 1, (int)Math.Min(visitLimit, nextReport));
                 continue;
             }
             var (isBlock, size, eid, cls, dataSize) = it.Value;
@@ -154,30 +182,36 @@ internal static partial class TfStreamWalker
         return pos;
     }
 
-    // Skip only positions where the serialized size and both record markers rule out a header.
-    // The anchor and size-echo checks still run on every candidate, including unaligned ones.
-    private static int NextPossibleItem(byte[] data, int length, int position)
+    // Scanning stops before a progress boundary. Header lookahead uses the full
+    // window so an item starting just before the boundary remains a candidate.
+    private static int NextPossibleItem(byte[] data, int length, int position, int stop)
     {
-        if (position <= length - 16 && BitConverter.ToUInt64(data, position) == 0
+        int candidateLimit = Math.Min(stop, length - 15);
+        if (position < candidateLimit && BitConverter.ToUInt64(data, position) == 0
             && BitConverter.ToUInt64(data, position + 8) == 0)
         {
-            // No all-zero header can anchor. Keep starts whose header reaches the first nonzero byte.
-            int nonzero = data.AsSpan(position + 16, length - position - 16).IndexOfAnyExcept((byte)0);
-            if (nonzero < 0) return length - 15;
+            int nonzero = data.AsSpan(position + 16, candidateLimit - position - 1).IndexOfAnyExcept((byte)0);
+            if (nonzero < 0) return candidateLimit;
             position += nonzero + 1;
         }
-        if (!BitConverter.IsLittleEndian || !Vector256.IsHardwareAccelerated) return position;
-        int width = Vector256<byte>.Count;
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated) return position;
+        int width = Vector128<byte>.Count;
+        int vectorLimit = Math.Min(stop, length - 11);
+        var blockSizeLimit = Vector128.Create((byte)16);
+        var r22Low = Vector128.Create((byte)0x3C);
+        var r22High = Vector128.Create((byte)0x05);
+        var r20Low = Vector128.Create((byte)0xF8);
+        var r20High = Vector128.Create((byte)0x04);
         ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
-        for (; position <= length - 11 - width; position += width)
+        for (; position <= vectorLimit - width; position += width)
         {
-            var low = Vector256.LoadUnsafe(ref first, (nuint)(position + 8));
-            var high = Vector256.LoadUnsafe(ref first, (nuint)(position + 9));
-            var middleSize = Vector256.LoadUnsafe(ref first, (nuint)(position + 10));
-            var highSize = Vector256.LoadUnsafe(ref first, (nuint)(position + 11));
-            var block = Vector256.LessThan(middleSize, Vector256.Create((byte)16)) & Vector256.Equals(highSize, Vector256<byte>.Zero);
-            var r22 = Vector256.Equals(low, Vector256.Create((byte)0x3C)) & Vector256.Equals(high, Vector256.Create((byte)0x05));
-            var r20 = Vector256.Equals(low, Vector256.Create((byte)0xF8)) & Vector256.Equals(high, Vector256.Create((byte)0x04));
+            var low = Vector128.LoadUnsafe(ref first, (nuint)(position + 8));
+            var high = Vector128.LoadUnsafe(ref first, (nuint)(position + 9));
+            var middleSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 10));
+            var highSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 11));
+            var block = Vector128.LessThan(middleSize, blockSizeLimit) & Vector128.Equals(highSize, Vector128<byte>.Zero);
+            var r22 = Vector128.Equals(low, r22Low) & Vector128.Equals(high, r22High);
+            var r20 = Vector128.Equals(low, r20Low) & Vector128.Equals(high, r20High);
             uint candidates = (block | r22 | r20).ExtractMostSignificantBits();
             if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
         }
@@ -189,10 +223,26 @@ internal static partial class TfStreamWalker
     /// ids never anchor. Vectorized: hunt the classIdx byte, then validate [eid in targets]
     /// [dataSize plausible] at the implied block start. The visitor's parser is the final
     /// validator (returns null on a false positive).</summary>
+    internal static void ScanLocated(IReadOnlyList<byte[]> chunks, HashSet<uint> targetIds, LocatedBlockVisitor visit)
+    {
+        if (targetIds.Count == 0) return;
+        if (chunks is PartitionChunks { Store: not null } stored)
+            ScanWindows(stored, targetIds, visit, SegmentTarget, MaxTargetBlock);
+        else
+            ScanBlocks(chunks, targetIds, (data, start, size, cls, eid) =>
+                visit(data, start, size, cls, eid, new(data, start, checked((int)size + 16), null)));
+    }
+
     public static void ScanBlocks(IReadOnlyList<byte[]> chunks, HashSet<uint> targetIds, BlockVisitor visit,
         SegmentSources? sources = null, int segmentTarget = SegmentTarget)
     {
         if (targetIds.Count == 0) return;
+        if (chunks is PartitionChunks { Store: not null } stored)
+        {
+            ScanWindows(stored, targetIds, (data, start, size, cls, eid, _) => visit(data, start, size, cls, eid),
+                segmentTarget, MaxTargetBlock);
+            return;
+        }
         int i = 0;
         var carry = Array.Empty<byte>();
         var currentGeometry = new List<int>();
@@ -280,6 +330,28 @@ internal static partial class TfStreamWalker
         }
         for (; position < end; position++)
             if (IsBlockMarker(data[position], data[position + 1])) record(position);
+    }
+
+    private static void ScanWindow(byte[] bytes, int length, int start, int stop, byte? marker, int maxBlock,
+        HashSet<uint> targetIds, BlockVisitor visit)
+    {
+        int end = Math.Min(stop, length - 13) + 12;
+        var span = bytes.AsSpan(0, length);
+        for (int p = start + 12; p < end; p++)
+        {
+            var search = span[p..end];
+            int rel = marker is byte selected ? search.IndexOf(selected) : search.IndexOfAny((byte)0xD7, (byte)0xD6, (byte)0x46);
+            if (rel < 0) break;
+            p += rel;
+            int bs = p - 12;
+            byte hi = span[p] == 0x46 ? (byte)0x03 : (byte)0x07;
+            if (span[p + 1] != hi) continue;
+            uint eid = BitConverter.ToUInt32(span[bs..]);
+            if (!targetIds.Contains(eid)) continue;
+            uint ds = BitConverter.ToUInt32(span[(bs + 8)..]);
+            if (ds >= 20 && ds < maxBlock && bs + 16L + ds <= length)
+                visit(bytes, bs, ds, BitConverter.ToUInt16(span[p..]), eid);
+        }
     }
 
     private static (bool IsBlock, int Size, uint Eid, ushort Cls, uint DataSize)? ParseItem(

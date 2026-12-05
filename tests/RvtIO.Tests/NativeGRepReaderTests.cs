@@ -1,0 +1,393 @@
+using RvtIO.Internal;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+public class NativeGRepReaderTests
+{
+    [Fact]
+    public void SourceBoundsComeFromTheRootRatherThanAnInlineGRep()
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(100, "GRep", 0,
+                    Field("m_bBox", 13, 16, count: 2, args: [Field("", 7, 16, count: 3)])),
+                Class(102, "GElement", 100, Field("m_inline", 14, reference: 100)),
+            ],
+        };
+        double[] rootBounds = [-1, -2, -3, 10, 20, 30];
+        double[] childBounds = [1, 2, 3, 4, 5, 6];
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((ushort)102);
+            foreach (double value in rootBounds.Concat(childBounds)) writer.Write(value);
+        }
+
+        byte[] stored = payload.ToArray();
+        var geometry = Assert.IsType<NativeGRepReader.Geometry>(new NativeGRepReader(schema).Read(stored, 0, stored.Length));
+
+        Assert.Equal(rootBounds, geometry.BoundingBox);
+        Assert.Null(geometry.TightBoundingBox);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(0xE0, false)]
+    public void SourceSchemaReadsBoundsAndAnInstanceWithAWideId(int flags, bool visible)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId", 0),
+                Class(21, "Identifier", 0, Field("m_id64", 11)),
+                Class(100, "GRep", 0,
+                    Field("m_bBox", 13, 16, count: 2, args: [Field("", 7, 16, count: 3)]),
+                    Field("m_tightbBox", 13, 16, count: 2, args: [Field("", 7, 16, count: 3)]),
+                    Field("m_subNodes", 14, 81)),
+                Class(102, "GElement", 100),
+                Class(200, "GInfo", 0, Field("m_flags", 5)),
+                Class(202, "GInstance", 0, Field("m_GInfo", 14, reference: 200), Field("m_instanceInfo", 14, 1)),
+                Class(300, "Trf", 0,
+                    Field("m_3x3", 13, 16, count: 3, args: [Field("", 7, 16, count: 3)]),
+                    Field("m_or", 7, 16, count: 3)),
+                Class(301, "InstInfoBase", 0, Field("m_Trf", 14, reference: 300), Field("m_symbolId", 14, reference: 20)),
+                Class(302, "InstanceInfo", 301),
+            ],
+        };
+        double[] box = [-1, -2, -3, 10, 20, 30];
+        double[] tight = [1, 2, 3, 4, 5, 6];
+        double[] transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 9, 10];
+        const long symbolId = 4_500_000_003;
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((ushort)102);
+            foreach (double value in box.Concat(tight)) writer.Write(value);
+            writer.Write(1u);
+            writer.Write(17u);
+            writer.Write((ushort)202);
+            writer.Write(flags);
+            writer.Write(18u);
+            writer.Write((ushort)302);
+            foreach (double value in transform) writer.Write(value);
+            writer.Write(symbolId);
+        }
+
+        byte[] stored = payload.ToArray();
+        var reader = new NativeGRepReader(schema);
+        var geometry = Assert.IsType<NativeGRepReader.Geometry>(reader.Read(stored, 0, stored.Length));
+        Assert.Equal(box, geometry.BoundingBox);
+        Assert.Equal(tight, geometry.TightBoundingBox);
+        if (visible)
+        {
+            var instance = Assert.Single(geometry.Instances);
+            Assert.Equal(symbolId, instance.SymbolId);
+            Assert.Equal(transform, instance.Transform);
+            Assert.Equal(0, instance.NodeIndex);
+        }
+        else Assert.Empty(geometry.Instances);
+        Assert.Null(reader.Read(stored, 0, stored.Length - 1));
+    }
+
+    [Theory]
+    [InlineData(0, 5_100_000_077L, false)]
+    [InlineData(1_048_576, 123L, false)]
+    [InlineData(0, 123L, true)]
+    [InlineData(0, 2_147_483_647L, false)]
+    public void SourceFacetedMeshKeepsItsTrianglesAndMaterialId(int paddingLength, long materialId, bool acceptsWorker)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId", 0),
+                Class(21, "Identifier", 0, Field("m_id64", 11)),
+                Class(100, "GElement", 0, Field("m_padding", 2, 80), Field("m_subNodes", 14, 81)),
+                Class(200, "GPolyMesh", 0, Field("m_pFacetedTopology", 14, 1),
+                    Field("m_materialID", 14, reference: 20)),
+                Class(300, "FloatNormalsFacetedTopology", 0, Field("m_normalsFlag", 4),
+                    Field("m_commonNormal", 6, 16, count: 3),
+                    Field("m_normalsArr", 13, 80, args: [Field("", 6, 16, count: 3)])),
+                Class(301, "FloatFacetedTopology", 300,
+                    Field("m_pointsArr", 13, 80, args: [Field("", 6, 16, count: 3)])),
+                Class(302, "FacetedTopology0", 301,
+                    Field("m_facetsArr", 13, 80, args: [Field("", 3, 16, count: 3)])),
+                Class(303, "FacetedTopology8", 302, Field("m_edgeVisFlagsArr", 2, 80)),
+            ],
+        };
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((ushort)100);
+            writer.Write((uint)paddingLength);
+            writer.Write(new byte[paddingLength]);
+            writer.Write(1u);
+            writer.Write(17u);
+            writer.Write((ushort)200);
+            writer.Write(18u);
+            writer.Write((ushort)303);
+            writer.Write(materialId);
+            writer.Write(0u);
+            writer.Write(0f);
+            writer.Write(0f);
+            writer.Write(1f);
+            writer.Write(0u);
+            writer.Write(3u);
+            foreach (float value in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 }) writer.Write(value);
+            writer.Write(1u);
+            writer.Write((ushort)0);
+            writer.Write((ushort)1);
+            writer.Write((ushort)2);
+            writer.Write(1u);
+            writer.Write((byte)7);
+        }
+
+        byte[] stored = payload.ToArray();
+        var geometry = Assert.IsType<NativeGRepReader.Geometry>(new NativeGRepReader(schema).Read(stored, 0, stored.Length));
+        var mesh = Assert.Single(geometry.Meshes);
+        Assert.Equal(materialId, mesh.MaterialId);
+        Assert.Equal(3, mesh.Topology.Points.Count);
+        Assert.Equal(new double[] { 0, 1, 0 }, mesh.Topology.Points[2]);
+        Assert.Equal((0, 1, 2), Assert.Single(mesh.Topology.Triangles));
+        Assert.Equal((byte)7, Assert.Single(mesh.Topology.EdgeVisibility!));
+
+        var built = new NativeGRepReader(schema, captureSceneGraph: true)
+            .ReadSceneGeometry(stored, 0, stored.Length, elementId: 19, id => id == materialId ? 999 : (int)id);
+        Assert.NotNull(built);
+        var rendered = Assert.Single(built.Faces);
+        Assert.Equal(999, rendered.RenderStyleId);
+        Assert.Equal(new double[] { 0, 0, 0 }, rendered.Vertices![0]);
+        Assert.Equal(new double[] { 1, 0, 0 }, rendered.Vertices[1]);
+        Assert.Equal(new double[] { 0, 1, 0 }, rendered.Vertices[2]);
+
+        // A direct scene can discard the decoded graph and replay the original bytes from scratch.
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var raw = new PartitionChunks.Block(stored, 0, stored.Length, backing);
+        var store = new GRepBlockStore();
+        store.Set(19, built, raw, (uint)stored.Length, source: new(new NativeGRepReader(schema, captureSceneGraph: true),
+            id => id == materialId ? 999 : (int)id, 19));
+        var reconstructed = Assert.Single(store[19].Faces);
+        Assert.Equal(rendered.RenderStyleId, reconstructed.RenderStyleId);
+        Assert.Equal(rendered.Vertices[2], reconstructed.Vertices![2]);
+
+        using var record = new MemoryStream();
+        using (var writer = new BinaryWriter(record, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(19L);
+            writer.Write(0u);
+            writer.Write((uint)stored.Length);
+            writer.Write(stored);
+            writer.Write((uint)stored.Length);
+        }
+        byte[] frameBytes = record.ToArray();
+        var frame = new PartitionFraming.Framed([frameBytes], [new(103, 19, 0, frameBytes.Length)], 8);
+        var state = new ParsingState();
+        RvtFileReader.ReadSourceSceneGeometry(state, schema, [frame], diag: null);
+        Assert.True(state.GrepBlocks.TryGetValue(19, out var matched));
+        Assert.Equal(rendered.Vertices[2], Assert.Single(matched.Faces).Vertices![2]);
+
+        var ids = new ElementIdMap([]);
+        Assert.Equal(int.MaxValue, ids.Key(5_100_000_078));
+        var workerSchema = TfSchemaReader.ReadJson(TfSchemaReader.WriteJson(schema));
+        foreach (bool includeDetailLevels in new[] { false, true })
+        foreach (bool archiveGeometry in new[] { false, true })
+        {
+            var worker = new BrowserSourceGeometry.Worker(workerSchema, includeDetailLevels);
+            bool? accepted = null;
+            using var batch = new BrowserSourceGeometry.Batch(packet => SourceWorkerReply(worker.Decode(packet)), ids, (job, result) =>
+            {
+                accepted = result.HasValue;
+                Assert.Equal(19L, job.Owner);
+                if (result is not { } decoded) return;
+
+                var geometryFromWorker = decoded.Geometry!;
+                if (archiveGeometry)
+                {
+                    Assert.Empty(geometryFromWorker.Faces);
+                    Assert.Equal(rendered.Vertices!.Count, decoded.DeferredSceneRank!.Value.VertexCount);
+                    using var archiveData = new MemoryStream();
+                    var archived = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(archiveData)));
+                    BlockParser.ApplyGRepBlock(archived, 19, geometryFromWorker, raw, (uint)stored.Length,
+                        encoded: decoded.Encoding, deferredSceneRank: decoded.DeferredSceneRank);
+                    Assert.True(archived.TryGetRank(19, out var savedRank));
+                    Assert.Equal(decoded.DeferredSceneRank.Value, savedRank);
+
+                    BlockParser.ApplyGRepBlock(archived, 20, geometryFromWorker, raw, (uint)stored.Length,
+                        source: new(new NativeGRepReader(schema, captureSceneGraph: true, includeDetailLevels: false),
+                            id => (int)id, 19), encoded: new byte[sizeof(int)], deferredSceneRank: decoded.DeferredSceneRank);
+                    Assert.Equal(rendered.Vertices[2], Assert.Single(archived[20].Faces).Vertices![2]);
+                    geometryFromWorker = archived[19];
+                }
+                var face = Assert.Single(geometryFromWorker.Faces);
+                Assert.Equal((int)materialId, face.RenderStyleId);
+                Assert.Equal(rendered.Vertices[2], face.Vertices![2]);
+            }, archiveGeometry);
+            batch.Add(new(19, stored, 0, stored.Length, raw));
+            batch.Flush();
+            Assert.Equal(acceptsWorker, accepted);
+        }
+    }
+
+    [Fact]
+    public void SourceWorkerKeepsDetailGeometriesWhenArchiveIsAvailable()
+    {
+        var geometry = new GRepData
+        {
+            Coarse = new GRepData { SymbolElemId = 20 },
+            Medium = new GRepData { SymbolElemId = 21 },
+        };
+        BrowserSourceGeometry.Result? accepted = null;
+        using var batch = new BrowserSourceGeometry.Batch(packet => SourceWorkerReply(
+            BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+            {
+                output.Write(1);
+                output.Write(19);
+                return BrowserSourceGeometry.WriteGeometryReply(output, codec, geometry);
+            })), ids: null, (_, result) => accepted = result, archiveGeometry: true);
+
+        batch.Add(new(19, [], 0, 0, null));
+        batch.Flush();
+
+        Assert.NotNull(accepted);
+        var decoded = accepted.Value;
+        Assert.Null(decoded.DeferredSceneRank);
+        Assert.True(decoded.Encoding.IsEmpty);
+        Assert.Equal(20, decoded.Geometry?.Coarse?.SymbolElemId);
+        Assert.Equal(21, decoded.Geometry?.Medium?.SymbolElemId);
+    }
+
+    private static byte[] SourceWorkerReply(byte[] body)
+    {
+        using var response = new MemoryStream();
+        using var reply = new BinaryWriter(response);
+        reply.Write(body.Length);
+        reply.Write(body);
+        reply.Write(0);
+        reply.Write(0);
+        reply.Write(0);
+        return response.ToArray();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void SourceBRepReadsPlaneAndOnlyConsistentClosedLoops(bool brokenBackLink, bool openLoop)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId", 0),
+                Class(21, "Identifier", 0, Field("m_id64", 11)),
+                Class(100, "GElement", 0, Field("m_subNodes", 14, 81)),
+                Class(201, "GBRep", 0, Field("m_pFaces", 14, 81)),
+                Class(202, "Geometry", 201, Field("m_pEdges", 14, 81)),
+                Class(301, "GFace", 0, Field("m_pFirstLoop", 14, 1), Field("m_renderStyleId", 14, reference: 20)),
+                Class(302, "Face", 301, Field("m_pSurf", 14, 1)),
+                Class(401, "Envelope", 0, Field("m_corners", 13, 16, count: 2, args: [Field("", 7, 16, count: 2)])),
+                Class(402, "Surface", 0, Field("m_Envelope", 14, reference: 401), Field("m_orientFlag", 1)),
+                Class(403, "Plane", 402, Field("m_origin", 7, 16, count: 3), Field("m_xVec", 7, 16, count: 3),
+                    Field("m_yVec", 7, 16, count: 3)),
+                Class(501, "GEdgeLoop", 0, Field("m_nextLoop", 14, 1), Field("m_pFace", 14, 3),
+                    Field("m_next", 14, 3), Field("m_prev", 14, 3), Field("m_open", 1)),
+                Class(502, "EdgeLoop", 501),
+                Class(601, "EdgePnt", 0, Field("uv", 13, 16, count: 2, args: [Field("", 7, 16, count: 2)])),
+                Class(602, "GEdge", 0, Field("m_pFace", 14, 19, count: 2), Field("m_next", 14, 19, count: 2),
+                    Field("m_prev", 14, 19, count: 2), Field("m_interiorEdgePnts", 14, 80, reference: 601),
+                    Field("m_firstAndLastEdgePnts", 14, 16, count: 2, reference: 601), Field("m_flags", 2)),
+                Class(603, "Edge", 602),
+            ],
+        };
+
+        const uint faceHandle = 30, loopHandle = 50;
+        const long style = 5_181_200_999;
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write((ushort)100);
+        writer.Write(1u);
+        Pointer(17, 202);
+        writer.Write(1u);
+        Pointer(faceHandle, 302);
+        writer.Write(3u);
+        for (uint handle = 60; handle < 63; handle++) Pointer(handle, 603);
+        Pointer(loopHandle, 502);
+        writer.Write(style);
+        Pointer(40, 403);
+
+        Edge(0, 61, loopHandle, (0, 0), (4, 0), midpoint: (2, 0));
+        Edge(1, 62, brokenBackLink ? loopHandle : 60, (4, 0), (4, 6));
+        Edge(0, loopHandle, 61, (4, 6), (0, 0));
+
+        writer.Write(0u);
+        writer.Write(faceHandle);
+        writer.Write(60u);
+        writer.Write(62u);
+        writer.Write(openLoop ? (byte)1 : (byte)0);
+        foreach (double number in new double[] { 0, 0, 4, 6 }) writer.Write(number);
+        writer.Write((byte)1);
+        foreach (double number in new double[] { 9, 8, 7, 1, 0, 0, 0, 1, 0 }) writer.Write(number);
+
+        byte[] stored = payload.ToArray();
+        var geometry = Assert.IsType<NativeGRepReader.Geometry>(new NativeGRepReader(schema).Read(stored, 0, stored.Length));
+        var face = Assert.Single(geometry.PlanarFaces);
+        Assert.Equal(faceHandle, face.Handle);
+        Assert.Equal(loopHandle, face.FirstLoopHandle);
+        Assert.Equal(style, face.RenderStyleId);
+        Assert.Equal(new double[] { 9, 8, 7 }, face.Surface.Origin);
+        Assert.Equal(new double[] { 0, 0, 4, 6 }, face.Surface.Envelope);
+        Assert.Equal((byte)1, face.Surface.Orientation);
+        if (brokenBackLink || openLoop)
+        {
+            Assert.Null(face.Loops);
+            return;
+        }
+        var loop = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<NativeGRepReader.PlanarLoop>>(face.Loops));
+        Assert.Collection(loop.Edges,
+            edge => Assert.Equal(new NativeGRepReader.Uv[] { new(0, 0), new(2, 0), new(4, 0) }, edge.Points),
+            edge => { Assert.Equal(1, edge.FaceSide); Assert.Equal(new NativeGRepReader.Uv(4, 6), edge.Points[1]); },
+            edge => Assert.Equal(62u, edge.Handle));
+
+        void Pointer(uint handle, ushort type) { writer.Write(handle); writer.Write(type); }
+
+        void Edge(int side, uint next, uint previous, (double U, double V) start, (double U, double V) end,
+            (double U, double V)? midpoint = null)
+        {
+            Pair(faceHandle);
+            Pair(next);
+            Pair(previous);
+            writer.Write(midpoint.HasValue ? 1u : 0u);
+            if (midpoint is { } point) Point(point);
+            Point(start);
+            Point(end);
+            writer.Write((byte)6);
+
+            void Pair(uint value)
+            {
+                writer.Write(side == 0 ? value : 0u);
+                writer.Write(side == 1 ? value : 0u);
+            }
+
+            void Point((double U, double V) point)
+            {
+                writer.Write(side == 0 ? point.U : double.NaN);
+                writer.Write(side == 0 ? point.V : double.NaN);
+                writer.Write(side == 1 ? point.U : double.NaN);
+                writer.Write(side == 1 ? point.V : double.NaN);
+            }
+        }
+    }
+
+    private static SchemaClass Class(int id, string name, int parent, params SchemaField[] fields) =>
+        new(id, name, parent, 0, [.. fields], []);
+
+    private static SchemaField Field(string name, byte type, byte mods = 0, int? count = null,
+        int? reference = null, List<SchemaField>? args = null) =>
+        new(name, type, mods, 0, count, reference, null, args);
+}

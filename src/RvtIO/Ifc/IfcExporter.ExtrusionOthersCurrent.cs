@@ -36,12 +36,12 @@ public partial class IfcExporter
     private sealed class OthersCurrentFace
     {
         public required List<GeoFace> Regions { get; init; }
-        public double[] Normal { get; set; } = [0, 0, 0];
+        public double[] Normal { get; set; } = [];
         public bool Valid { get; set; }
         public bool Curved { get; set; }
         public bool HasOpenings { get; set; }
         public double NetArea { get; set; }
-        public double[] Point { get; set; } = [0, 0, 0];
+        public double[] Point { get; set; } = [];
     }
 
     private static double OthersCurrentDot(IReadOnlyList<double> a, IReadOnlyList<double> b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -88,9 +88,9 @@ public partial class IfcExporter
     private static bool OthersCurrentFinite(IReadOnlyList<double[]> loop) =>
         loop.All(p => p.Length >= 3 && double.IsFinite(p[0]) && double.IsFinite(p[1]) && double.IsFinite(p[2]));
 
-    private static List<OthersCurrentFace> OthersCurrentMergeRegions(IEnumerable<GeoFace> faces)
+    private static List<OthersCurrentFace> OthersCurrentMergeRegions(IReadOnlyList<GeoFace> faces)
     {
-        var result = new List<OthersCurrentFace>();
+        var result = new List<OthersCurrentFace>(faces.Count);
         var bySource = new Dictionary<uint, OthersCurrentFace>();
         foreach (var face in faces)
         {
@@ -105,19 +105,32 @@ public partial class IfcExporter
         }
         foreach (var face in result)
         {
-            var rings = face.Regions.Where(region => region.OuterVertices is { Count: >= 3 } outer && OthersCurrentFinite(outer)).ToList();
-            face.Valid = rings.Count > 0;
             face.Curved = face.Regions.Any(region => region.CurvedSurface || region.AnalyticCylinderAxis != null && region.AnalyticCylinderRadius > 0);
             face.HasOpenings = face.Regions.Any(region => region.InnerVertices is { Count: > 0 });
-            if (!face.Valid) continue;
-            var normal = OthersCurrentAreaVector(rings[0].OuterVertices!);
+            if (face.Regions.FirstOrDefault(HasValidOuter) is not { } first) continue;
+            face.Valid = true;
+            var normal = OthersCurrentAreaVector(first.OuterVertices!);
             face.Normal = OthersCurrentUnit(normal);
-            face.Point = rings[0].OuterVertices![0];
-            face.NetArea = face.Regions.Select(region => region.QuadratureArea).FirstOrDefault(area => area != null)
-                ?? rings.Sum(region => OthersCurrentLength(OthersCurrentAreaVector(region.OuterVertices!)))
-                - rings.Sum(region => (region.InnerVertices ?? []).Sum(inner => OthersCurrentLength(OthersCurrentAreaVector(inner))));
+            face.Point = first.OuterVertices![0];
+            if (face.Regions.Select(region => region.QuadratureArea).FirstOrDefault(area => area != null) is { } area)
+            {
+                face.NetArea = area;
+                continue;
+            }
+            double outerArea = 0, innerArea = 0;
+            foreach (var region in face.Regions)
+            {
+                if (!HasValidOuter(region)) continue;
+                outerArea += OthersCurrentLength(OthersCurrentAreaVector(region.OuterVertices!));
+                if (region.InnerVertices is { } holes)
+                    innerArea += holes.Sum(inner => OthersCurrentLength(OthersCurrentAreaVector(inner)));
+            }
+            face.NetArea = outerArea - innerArea;
         }
         return result;
+
+        static bool HasValidOuter(GeoFace region) =>
+            region.OuterVertices is { Count: >= 3 } outer && OthersCurrentFinite(outer);
     }
 
     internal static OthersCurrentExtrusion? CalculateOthersCurrentExtrusion(IReadOnlyList<GeoFace> solidFaces, IReadOnlyList<double[]> axes)
@@ -309,16 +322,25 @@ public partial class IfcExporter
 
     internal static List<(int Node, List<GeoFace> Faces)>? OthersCurrentSolids(GeometryData geo)
     {
-        if (geo.Faces.Count == 0 || geo.GhostNodes is { Count: > 0 } || geo.BrepSolids is not { Count: > 0 } shells) return null;
-        var closedFaces = shells.Where(shell => shell.IsClosed).SelectMany(shell => shell.FaceIndices).ToHashSet();
-        bool anyNode = geo.Faces.Any(face => face.GeometryNode > 0);
+        if (geo.GhostNodes is { Count: > 0 } || geo.BrepSolids is not { Count: > 0 } shells
+            || geo.ReadFaces.Count == 0)
+            return null;
+        var faces = geo.SnapshotFaces();
+        var closedFaces = new bool[faces.Count];
+        foreach (var shell in shells)
+            if (shell.IsClosed)
+                foreach (int index in shell.FaceIndices)
+                    if ((uint)index < (uint)closedFaces.Length)
+                        closedFaces[index] = true;
+        bool anyNode = faces.Any(face => face.GeometryNode > 0);
+        if (!anyNode && shells.Count > 1) return null;
         var solids = new List<(int Node, List<GeoFace> Faces)>();
         var slotByNode = new Dictionary<int, int>();
-        for (int index = 0; index < geo.Faces.Count; index++)
+        for (int index = 0; index < faces.Count; index++)
         {
-            var face = geo.Faces[index];
+            var face = faces[index];
             if (face.GeometryNode < 0 && anyNode) continue;
-            if (face.GeometryNode == 0 && anyNode || !closedFaces.Contains(index)) return null;
+            if (face.GeometryNode == 0 && anyNode || !closedFaces[index]) return null;
             if (!slotByNode.TryGetValue(face.GeometryNode, out int slot))
             {
                 slotByNode[face.GeometryNode] = solids.Count;
@@ -327,21 +349,27 @@ public partial class IfcExporter
             }
             solids[slot].Faces.Add(face);
         }
-        // Without any node every face belongs to one solid, as long as the decoded topology has one shell.
-        if (!anyNode && shells.Count > 1) return null;
         // A face that two Geometry nodes share is decoded once, under the node that comes first, but each node has it in its own shell:
         // a node is the solid of its shells (the node of a shell is the largest node among its faces, as the Brep writer takes it).
         if (anyNode)
         {
-            var members = solids.Select(solid => solid.Faces.ToHashSet()).ToList();
+            var members = new HashSet<GeoFace>?[solids.Count];
             foreach (var shell in shells.Where(shell => shell.IsClosed))
             {
-                var shellFaces = shell.FaceIndices.Distinct().Where(index => (uint)index < geo.Faces.Count).ToList();
-                int node = shellFaces.Select(index => geo.Faces[index].GeometryNode).DefaultIfEmpty(0).Max();
+                int node = 0;
+                foreach (int index in shell.FaceIndices)
+                    if ((uint)index < (uint)faces.Count)
+                        node = Math.Max(node, faces[index].GeometryNode);
                 if (node <= 0 || !slotByNode.TryGetValue(node, out int nodeSlot)) continue;
-                foreach (int index in shellFaces)
-                    if (geo.Faces[index].GeometryNode >= 0 && members[nodeSlot].Add(geo.Faces[index]))
-                        solids[nodeSlot].Faces.Add(geo.Faces[index]);
+                var solidFaces = solids[nodeSlot].Faces;
+                foreach (int index in shell.FaceIndices)
+                {
+                    if ((uint)index >= (uint)faces.Count) continue;
+                    var face = faces[index];
+                    if (face.GeometryNode < 0 || face.GeometryNode == node) continue;
+                    if ((members[nodeSlot] ??= solidFaces.ToHashSet()).Add(face))
+                        solidFaces.Add(face);
+                }
             }
         }
         return solids.Count == 0 ? null : solids

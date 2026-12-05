@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using RvtIO.Internal;
 using RvtIO.Lookup;
@@ -6,7 +9,7 @@ namespace RvtIO.Parsing;
 
 internal static class RecordParser
 {
-    internal static bool ContainsAnchoredR22Record(byte[] chunk, IReadOnlySet<uint> knownIds)
+    internal static int FindAnchoredR22Record(byte[] chunk, IReadOnlySet<uint> knownIds)
     {
         int limit = chunk.Length - 11;
         for (int position = 0; position < limit; position++)
@@ -21,34 +24,58 @@ internal static class RecordParser
                 || (next == chunk.Length
                     ? position == 0
                     : TryReadR22Header(chunk, next, out _, out _)))
-                return true;
+                return position;
         }
-        return false;
+        return -1;
     }
 
-    internal static bool ContainsAnchoredR25Record(byte[] chunk, IReadOnlySet<uint> knownIds)
+    internal static int FindAnchoredR25Record(byte[] chunk, IReadOnlySet<uint> knownIds)
     {
-        for (int position = 0; position + 20 <= chunk.Length; position++)
+        int position = 0;
+        int limit = chunk.Length - 19;
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
-            // The padding and the high bytes of the 19-bit body size precede the footer check.
-            if (BitConverter.ToUInt32(chunk, position + 4) != 0
-                || chunk[position + 15] != 0 || chunk[position + 14] > 7)
-                continue;
-            if (!TryReadR25Header(chunk, position, out uint elementId, out int recordSize))
-                continue;
-            int next = position + recordSize;
-            if (knownIds.Contains(elementId)
-                || (next == chunk.Length
-                    ? position == 0
-                    : TryReadR25Header(chunk, next, out _, out _)))
-                return true;
+            // Each vector covers nine complete [element ID:4][zero padding:4] prefixes.
+            const int startsPerVector = 9;
+            ref byte first = ref MemoryMarshal.GetArrayDataReference(chunk);
+            for (; position <= limit - startsPerVector; position += startsPerVector)
+            {
+                var prefix = Vector128.LoadUnsafe(ref first, (nuint)position);
+                uint zeros = Vector128.Equals(prefix, Vector128<byte>.Zero).ExtractMostSignificantBits();
+                uint zeroWords = zeros & (zeros >> 1) & (zeros >> 2) & (zeros >> 3);
+                uint candidates = ~zeroWords & (zeroWords >> 4);
+                while (candidates != 0)
+                {
+                    int offset = position + BitOperations.TrailingZeroCount(candidates);
+                    candidates &= candidates - 1;
+                    if (chunk[offset + 15] == 0 && chunk[offset + 14] <= 7
+                        && IsAnchoredR25Record(chunk, offset, knownIds))
+                        return offset;
+                }
+            }
         }
-        return false;
+        for (; position < limit; position++)
+        {
+            if (BitConverter.ToUInt32(chunk, position + 4) == 0
+                && chunk[position + 15] == 0 && chunk[position + 14] <= 7
+                && IsAnchoredR25Record(chunk, position, knownIds))
+                return position;
+        }
+        return -1;
     }
 
-    public static void ParseChunk(byte[] chunk, ParsingState state)
+    private static bool IsAnchoredR25Record(byte[] chunk, int position, IReadOnlySet<uint> knownIds)
     {
-        int pos = 0;
+        if (!TryReadR25Header(chunk, position, out uint elementId, out int recordSize)) return false;
+        int next = position + recordSize;
+        return knownIds.Contains(elementId)
+            || (next == chunk.Length ? position == 0 : TryReadR25Header(chunk, next, out _, out _));
+    }
+
+    public static void ParseChunk(byte[] chunk, ParsingState state, PartitionChunks? source = null, int segment = 0,
+        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
+    {
+        int pos = firstRecord;
         bool aligned = false;
         while (pos + 12 <= chunk.Length)
         {
@@ -79,6 +106,9 @@ internal static class RecordParser
                     state.Records[elemId] = rec;
                     // Extract after storing record (needs references for SymbolId validation)
                     BlockParser.ExtractFamilyInstanceTransform(chunk, bodyStart, next, elemId, state.FamilyInstanceTransforms, state.Records);
+                    if (source?.StoredBlock(segment, pos + 12, body.Length) is { } stored)
+                        rec.RetainBodyInScratch(stored);
+                    if (fieldStore != null) rec.ArchiveFields(fieldStore);
                 }
                 pos = next;
                 aligned = true;
@@ -90,9 +120,10 @@ internal static class RecordParser
     }
 
     /// <summary>Parse R25 records: [elemId:4][zero:4][hash:4][bodySize:4][body][bodySize:4]</summary>
-    public static void ParseChunkR25(byte[] chunk, ParsingState state)
+    public static void ParseChunkR25(byte[] chunk, ParsingState state, PartitionChunks? source = null, int segment = 0,
+        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
     {
-        int pos = 0;
+        int pos = firstRecord;
         bool aligned = false;
         while (pos + 20 <= chunk.Length)
         {
@@ -117,6 +148,9 @@ internal static class RecordParser
 
                     BlockParser.ExtractBlockStrings(chunk, bodyStart, bodyEnd, elemId, state.ElemStrings);
                     state.Records[elemId] = rec;
+                    if (source?.StoredBlock(segment, pos + 16, body.Length) is { } stored)
+                        rec.RetainBodyInScratch(stored);
+                    if (fieldStore != null) rec.ArchiveFields(fieldStore);
                 }
                 pos = next;
                 aligned = true;
@@ -228,7 +262,7 @@ internal static class RecordParser
                     if (ElementIdEncoding.IsSupported(refId) && refId != 0xFFFFFFFF && pad == 0 && refId != rec.ElemId)
                     {
                         if (!rec.References.Contains(refId))
-                            rec.References.Add(refId);
+                            rec.EditFields().References.Add(refId);
                     }
                     off += 8;
                 }
@@ -243,7 +277,7 @@ internal static class RecordParser
             if (ElementIdEncoding.IsSupported(refId) && pad == 0 && refId != rec.ElemId && refId != 0xFFFFFFFF)
             {
                 if (!rec.References.Contains(refId))
-                    rec.References.Add(refId);
+                    rec.EditFields().References.Add(refId);
             }
         }
 
@@ -319,7 +353,7 @@ internal static class RecordParser
             for (int i = 0; i < count; i++)
             {
                 uint refId = BitConverter.ToUInt32(body.Slice(refStart + i * 4));
-                if (refId > 0 && refId < 0xFFFFFF00) rec.References.Add(refId);
+                if (refId > 0 && refId < 0xFFFFFF00) rec.EditFields().References.Add(refId);
             }
             refStart += count * 4;
             if (refStart + 4 > body.Length) break;
@@ -379,11 +413,14 @@ internal static class RecordParser
                 break;
             }
 
+            var fields = rec.EditFields();
+            fields.EntryValues.Add(rawValue);
+
             if (paramKey == -1)
             {
                 if (rawValue != -1 && (fieldType == 3 || fieldType == 4))
                 {
-                    rec.BipParams.Add(new BipEntry(0, null, fieldType, rawValue));
+                    fields.BipParams.Add(new BipEntry(0, null, fieldType, rawValue));
                 }
                 continue;
             }
@@ -400,8 +437,8 @@ internal static class RecordParser
             int? intVal = rawValue;
             // ft=205 entries mark user params as writable (non-readonly)
             if (fieldType == 205 && paramKey > 0)
-                (rec.WritableParamIds ??= new()).Add(paramKey);
-            rec.BipParams.Add(new BipEntry(paramKey, bipName, fieldType, intVal));
+                fields.WritableParamIds.Add(paramKey);
+            fields.BipParams.Add(new BipEntry(paramKey, bipName, fieldType, intVal));
         }
 
         // Do not infer geometry from bytes following class id 0x0548
