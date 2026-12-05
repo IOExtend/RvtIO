@@ -904,6 +904,9 @@ occlusion.
 Regular fine sections outline placed specialty equipment made of multiple native revolved meshes when the
 decoded shells are closed and lie behind the cutting plane. Edge-on auxiliary faces are allowed. Nearer faces
 clip the outline, and the individual facets of the equipment do not add seams.
+Fine overview sections retain small view-aligned planar faces of placed specialty equipment when all
+decoded shells are closed. The normal visibility pass clips covered details. This prints the microwave
+controls and the raised marks on the appliance fronts in Building Section.
 At fine detail, these overview sections draw the layer boundaries and saved material cut patterns of supported
 closed floor sections. Rectangular compound cuts follow the layer thicknesses from the floor type.
 Regular opaque sections with the saved Fine detail level also draw the layer boundaries of verified closed floor

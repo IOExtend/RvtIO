@@ -981,6 +981,10 @@ public static partial class ElevationPrinter
                 && PenWidths.NeverCuts(document, categoryId) && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool fineEquipmentMesh = regularFineSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
                 && element.RootClassIs("FamilyInstance");
+            bool fineOverviewEquipment = fineOverviewSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
+                && PlacedSiteElement(element) && geometry is { BrepSolids.Count: > 0, UntriangulatedFaces: 0,
+                    UnresolvedSymbol: false, PlacedSymbolBox: false, PlacedSymbolClipped: false }
+                && geometry.BrepSolids.All(solid => solid.IsClosed);
             bool fineFurnitureMesh = calloutFurnitureMeshes && categoryId == (int)BuiltInCategory.OST_Furniture
                 && element.RootClassIs("FamilyInstance");
             bool fineFurnitureCurves = regularFineSection && categoryId == (int)BuiltInCategory.OST_Furniture
@@ -1495,7 +1499,9 @@ public static partial class ElevationPrinter
                 // A small planar sash or sill face still carries a visible edge in a fine section.
                 bool fineWindowFace = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Windows
                     && face.PlaneSurface && facing > 1 - 1e-9;
+                bool fineEquipmentFace = fineOverviewEquipment && face.PlaneSurface && facing > 1 - 1e-9;
                 bool fineFace = ruledFurniture || roundServiceFront || fineFixtureCylinder || fineWindowFace || visibleEquipment && face.PlaneSurface
+                    || fineEquipmentFace
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
                         || corners.All(corner => Math.Abs(Project(corner, face.Normal, 1)
                             - Project(corners[0], face.Normal, 1)) < 1e-6));

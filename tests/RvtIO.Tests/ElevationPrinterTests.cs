@@ -5453,6 +5453,35 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(3, true, false, 4)]
+    [InlineData(3, true, true, 0)]
+    [InlineData(3, false, false, 0)]
+    [InlineData(2, true, false, 0)]
+    public void Collect_KeepsVisibleSmallEquipmentFacesInFineOverviewSections(
+        int detailLevel, bool closed, bool covered, int edgeCount)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -1, 2, 5, true);
+        var geometry = ZoneBox(1, 1.1, 0, 0.1);
+        foreach (var point in geometry.Faces.SelectMany(face => face.OuterVertices!))
+            point[0] = 8 + (point[0] - 8) / 8;
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        int category = (int)BuiltInCategory.OST_SpecialityEquipment;
+        var button = new Element { Id = 901, CategoryId = category, Geometry = geometry };
+        double wallStart = covered ? -1 : 0.5;
+        var wall = QuadWall(902, [[9, wallStart, 0], [9, 1, 0], [9, 1, 3], [9, wallStart, 3]], [1, 0, 0]);
+        var document = Document(view, button, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(edgeCount, content.Edges.Count(edge => edge.CategoryId == category && !edge.IsCut));
+    }
+
+    [Theory]
     [InlineData("south")]
     [InlineData("section")]
     public void Collect_KeepsSlopingGroupedEquipmentEdgesThroughStoredGlass(string direction)
