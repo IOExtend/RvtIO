@@ -3061,8 +3061,14 @@ residual is not missing geometry in most places:
   projected area and counts each blocked direction once. The upper rail error changes from 9.22 to
   8.32 in the saved view and from 21.75 to 10.95 in the control with the Timber Clad wall hidden.
   The four samples lighten by 9 to 12 levels in that control, compared with 27 levels in Revit.
-  Hiding the nearby SIP wall still lightens the same samples by 21 to 25 levels in RvtIO and by
-  0 to 3 in Revit. This control isolates the remaining excessive contact shadow.
+  In that version, hiding the nearby SIP wall lightened the same samples by 21 to 25 levels in
+  RvtIO and by 0 to 3 in Revit.
+- The SIP wall has two verified closed cut rings. Edge-on sides of a wall with a closed cut are
+  screened from the rail's contact rays in a full-section callout. Faces with projected area still
+  obstruct the opening, whose visible fraction now scales the entire incident light at the rail.
+  The saved crop error falls from 8.32 to 7.42 at 432 dpi. The distant wall control now lightens
+  the four samples by 23 to 30 gray levels, against 27 in Revit. The near-wall control lightens
+  the four samples by 0 to 7 levels, against 0 to 3 in Revit.
 
 - In the same callout, the unlayered end of the composite wall below the Level 2 slab prints at
   gray 253 in isolation, 251 with the floors visible and 244–246 with only the terrain visible

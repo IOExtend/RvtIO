@@ -31,12 +31,12 @@ public static partial class ElevationPrinter
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
             int Axis, List<Point> Outline, List<List<Point>>? Holes, bool FrontFaceOnly, int RoofId, bool Terrain,
-            bool ProjectedFloor, bool TerrainReceiversOnly, bool EdgeOnWall, float? FloorTop);
+            bool ProjectedFloor, bool TerrainReceiversOnly, bool EdgeOnWall, float? FloorTop, bool EdgeOnCutWall);
         private sealed record Node(Vector3 Min, Vector3 Max, int Start, int Count, Node? Left, Node? Right);
 
         internal void AddOccluder(List<Vector3> ring, Vector3 normal, List<List<Vector3>>? holes = null,
             bool frontFaceOnly = false, int roofId = 0, bool terrain = false, bool projectedFloor = false,
-            bool terrainReceiversOnly = false, bool edgeOnWall = false, float? floorTop = null)
+            bool terrainReceiversOnly = false, bool edgeOnWall = false, float? floorTop = null, bool edgeOnCutWall = false)
         {
             if (ring.Count < 3 || !(normal.LengthSquared() > 0.5f)) return;
             Vector3 min = ring[0], max = ring[0];
@@ -50,7 +50,8 @@ public static partial class ElevationPrinter
             List<Point> Flatten(List<Vector3> points) => points.Select(point => Flat(point, axis)).ToList();
             var margin = new Vector3(RayBias);
             _occluders.Add(new(ring[0], normal, min - margin, max + margin, axis, Flatten(ring),
-                holes?.Select(Flatten).ToList(), frontFaceOnly, roofId, terrain, projectedFloor, terrainReceiversOnly, edgeOnWall, floorTop));
+                holes?.Select(Flatten).ToList(), frontFaceOnly, roofId, terrain, projectedFloor, terrainReceiversOnly,
+                edgeOnWall, floorTop, edgeOnCutWall));
         }
 
         internal void AddReceiver(List<Point> polygon, List<List<Point>>? holes, Vector3 origin, Vector3 normal,
@@ -211,7 +212,7 @@ public static partial class ElevationPrinter
                         var rayOrigin = receiver + normal * RayBias;
                         if (!terrainOnly && FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, ignoreEdgeOnHits,
                             attachedRoofIds, ref distance, view: sampleView, projectedFinishShadows: projectedFinishShadows,
-                            terrainReceiver: sampleTerrain))
+                            terrainReceiver: sampleTerrain, ignoreCutWallSides: sampleProjectedSectionLight))
                         {
                             if (distance < reach)
                             {
@@ -227,7 +228,7 @@ public static partial class ElevationPrinter
                         }
                         if (sampleProjectedSectionLight)
                         {
-                            // Edge-on faces cast contact shadows. Only faces with projected area obstruct the opening light.
+                            // Only faces with projected area obstruct the opening light.
                             if (rayReach > reach && FindHit(tree, occluders, rayOrigin, ray, ignoreStairExitHits, true,
                                 attachedRoofIds, ref rayReach, terrainReceiver: sampleTerrain))
                                 sectionBlocked++;
@@ -249,7 +250,8 @@ public static partial class ElevationPrinter
                     }
                     double ambientLoss = ambientFraction * blocked / RayCount;
                     // Approximate the reduced light through the section opening separately from contact shadows.
-                    double sectionLight = 1 - (1 - ambientFraction) * sectionBlocked / RayCount;
+                    double openingLightFraction = sampleProjectedSectionLight ? 1 : 1 - ambientFraction;
+                    double sectionLight = 1 - openingLightFraction * sectionBlocked / RayCount;
                     double localLight = baseLinear * (1 - ambientLoss - directLightLoss);
                     byte tone = ToTone(localLight * sectionLight);
                     if (terrainWallTone is byte terrainTone)
@@ -335,15 +337,15 @@ public static partial class ElevationPrinter
             bool ignoreEdgeOnHits,
             int[]? attachedRoofIds, ref float limit, bool terrainOnly = false,
             (Node Root, float CutDepth, double? FloorTopLimit, IReadOnlyList<List<Point>>? CutCaps)? view = null,
-            bool projectedFinishShadows = false, bool terrainReceiver = false)
+            bool projectedFinishShadows = false, bool terrainReceiver = false, bool ignoreCutWallSides = false)
         {
             if (!HitsBounds(node.Min, node.Max, origin, direction, limit)) return false;
             if (node.Left != null)
             {
                 bool left = FindHit(node.Left, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits,
-                    attachedRoofIds, ref limit, terrainOnly, view, projectedFinishShadows, terrainReceiver);
+                    attachedRoofIds, ref limit, terrainOnly, view, projectedFinishShadows, terrainReceiver, ignoreCutWallSides);
                 bool right = FindHit(node.Right!, faces, origin, direction, ignoreStairExitHits, ignoreEdgeOnHits,
-                    attachedRoofIds, ref limit, terrainOnly, view, projectedFinishShadows, terrainReceiver);
+                    attachedRoofIds, ref limit, terrainOnly, view, projectedFinishShadows, terrainReceiver, ignoreCutWallSides);
                 return left || right;
             }
             bool found = false;
@@ -352,6 +354,7 @@ public static partial class ElevationPrinter
                 ref readonly var face = ref faces[i];
                 // Patterned finishes receive the projected floor shadow and see no area on an edge-on wall face.
                 if (projectedFinishShadows && (face.ProjectedFloor || face.EdgeOnWall)) continue;
+                if (ignoreCutWallSides && face.EdgeOnCutWall) continue;
                 if (terrainOnly ? !face.Terrain : face.TerrainReceiversOnly && !terrainReceiver) continue;
                 if (face.RoofId > 0 && attachedRoofIds != null && Array.IndexOf(attachedRoofIds, face.RoofId) >= 0)
                     continue;

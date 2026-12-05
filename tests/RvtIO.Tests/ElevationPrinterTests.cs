@@ -8245,8 +8245,9 @@ public class ElevationPrinterTests
         Assert.True(both < contactOnly);
         Assert.True(both < openingOnly);
         Assert.Equal(255, Tone(withContact: false, casterDepth: -7000));
+        Assert.Equal(openingOnly, Tone(withContact: true, casterDepth: -4000, cutWall: true));
 
-        static byte Tone(bool withContact, float casterDepth)
+        static byte Tone(bool withContact, float casterDepth, bool cutWall = false)
         {
             var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10));
             var polygon = new List<(double X, double Y)> { (0, 0), (10, 0), (10, 10), (0, 10) };
@@ -8254,7 +8255,8 @@ public class ElevationPrinterTests
                 sampleProjectedSectionLight: true);
             if (withContact)
                 ambient.AddOccluder([new(12, -6000, -1), new(12, 6000, -1),
-                    new(12, 6000, -2000), new(12, -6000, -2000)], System.Numerics.Vector3.UnitX);
+                    new(12, 6000, -2000), new(12, -6000, -2000)], System.Numerics.Vector3.UnitX,
+                    edgeOnWall: cutWall, edgeOnCutWall: cutWall);
             ambient.AddOccluder([new(40, -20000, casterDepth), new(20000, -20000, casterDepth),
                 new(20000, 20000, casterDepth), new(40, 20000, casterDepth)], System.Numerics.Vector3.UnitZ);
             var tones = ambient.Calculate(cutDepth: -6000);
