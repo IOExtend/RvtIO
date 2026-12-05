@@ -10182,6 +10182,55 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, 0, false, true)]
+    [InlineData(false, true, 0, false, false)]
+    [InlineData(true, false, 0, false, false)]
+    [InlineData(true, true, 100, false, false)]
+    [InlineData(true, true, 0, true, false)]
+    public void Collect_LitOverviewSectionFillsSavedWindowGlass(bool ambient, bool glassStyle,
+        int transparency, bool hidden, bool filled)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 6, 7, true);
+        var window = QuadWall(901, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_Windows);
+        var pane = Assert.Single(window.Geometry!.Faces);
+        pane.PlaneSurface = true;
+        pane.GeometryStyle = 902;
+        var frame = QuadWall(903, [[9, -1, -1], [9, 3, -1], [9, 3, 3], [9, -1, 3]], [1, 0, 0])
+            .Geometry!.Faces[0];
+        frame.PlaneSurface = true;
+        frame.InnerVertices = [[[9, 0, 0], [9, 0, 2], [9, 2, 2], [9, 2, 0]]];
+        window.Geometry.Faces.Add(frame);
+        window.SerializedHostId = 904;
+        view.SectionDisplay = new ViewModelDisplay(1, true, true, 0)
+        {
+            ElementTransparency = new Dictionary<int, int> { [window.Id] = transparency },
+        };
+        var document = Document(view, window);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStyles = new Dictionary<int, (int Material, int Category)>
+        {
+            [pane.GeometryStyle] = (-1, (int)(glassStyle
+                ? BuiltInCategory.OST_WindowsGlassProjection : BuiltInCategory.OST_Windows)),
+        };
+        if (ambient) document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.8 };
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+        {
+            [view.Id] = [(int)BuiltInCategory.OST_WindowsGlassProjection],
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var paneRing = Assert.Single(content.Faces, face => face.Points.Min(p => p.X) == 0).Points;
+        var frameRing = Assert.Single(content.Faces, face => face.Points.Min(p => p.X) < 0).Points;
+        Assert.Equal(filled ? 253 / 255d : null, content.FaceFills?.GetValueOrDefault(paneRing));
+        Assert.Equal(ambient && transparency == 0 && !hidden, content.FaceOpenings?.ContainsKey(frameRing) == true);
+    }
+
+    [Theory]
     [InlineData(50, 0, false)]
     [InlineData(50, 80, true)]
     [InlineData(100, 0, false)]

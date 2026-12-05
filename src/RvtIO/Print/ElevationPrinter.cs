@@ -1017,7 +1017,10 @@ public static partial class ElevationPrinter
                     ?.SerializedMaterialTransparency is > 0))
                 overviewWallCasters.Add(element.Id);
             int paneTransparency = 0;
-            if (savedDetailCallout && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
+            bool overviewWindow = overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Windows
+                && hiddenCategories?.Contains((int)BuiltInCategory.OST_WindowsGlassProjection) != true
+                && PlacedSiteElement(element);
+            if ((overviewWindow || savedDetailCallout && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
                 && planeView?.SectionDisplay is { } display && PlacedSiteElement(element))
                 paneTransparency = display.ElementTransparency?.GetValueOrDefault(element.Id) is > 0 and int percent
                     ? percent : display.CategoryTransparency?.GetValueOrDefault(categoryId) ?? 0;
@@ -1509,6 +1512,12 @@ public static partial class ElevationPrinter
                     && categoryId == (int)BuiltInCategory.OST_Floors;
                 bool projectedDetailSide = projectedDetailBody && alignedUprightSide;
                 double? sideGray = neutralCalloutSlab || projectedDetailSide ? 253 / 255d : null;
+                // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
+                if (overviewWindow && paneTransparency == 0 && face.PlaneSurface
+                    && Project(face.Normal, D, 1) < -1e-9
+                    && document.RawData.GraphicsStyles?.GetValueOrDefault(face.GeometryStyle).Category
+                        == (int)BuiltInCategory.OST_WindowsGlassProjection)
+                    sideGray = 253 / 255d;
                 if (structuralWallBaseY is double baseY && ambientBlocker
                     && face.RenderStyleId == structuralWallMaterial && Project(face.Normal, D, 1) < -1 + 1e-9
                     && minDepth > viewPlaneDepth && points.Any(point => point.Y > baseY)
@@ -1789,6 +1798,8 @@ public static partial class ElevationPrinter
                             ? face.InnerVertices!.Where(hole => hole.Count >= 3)
                                 .Select(hole => hole.Select(p => (Project(p, H), Project(p, V))).ToList()).ToList()
                             : null;
+                        if (overviewWindow && paneTransparency == 0 && windowFrameOpenings is { Count: > 0 })
+                            paintOpenings.TryAdd(points, windowFrameOpenings);
                         occludingPlane = new PlanarOcclusion(
                             -(normal[0] * H[0] + normal[1] * H[1] + normal[2] * H[2]) / nd,
                             -(normal[0] * V[0] + normal[1] * V[1] + normal[2] * V[2]) / nd,

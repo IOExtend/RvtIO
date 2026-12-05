@@ -580,6 +580,12 @@ Opaque frame faces hide farther edges and transparent glazing usually leaves the
 sections, a pane that reaches the cut plane hides the edges of its own frame behind it. The glazing edge stays
 visible where it runs along the projected boundary of a frame bevel. The visible edges are then merged in
 projection. Other inserts use a 500 mm clearance for their own faces to keep inset frame details visible.
+In ambient-lit Hidden Line overview sections, front-facing faces in the saved window glass subcategory
+use the neutral 253/255 base measured in Revit 2022 with the windows isolated. The face painter uses
+the frame's saved inner rings to expose the panes. The linework uses the existing frame opening and
+depth rules. In the architectural sample, the surrounding model darkens this base to 251 or 249.
+Material color and material transparency controls preserve the default tone. Hiding a window or
+setting its view transparency to 100% exposes the backing in Revit.
 Faces of other elements use the standard depth tolerance. At 1:100 and coarser, adjacent windows on the same host keep
 their vertical junction when the incident faces project to opposite sides of it. Actual overlapping faces
 still occlude. Elevations and sections omit viewport annotation geometry and skip discovered material,
