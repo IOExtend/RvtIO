@@ -961,7 +961,8 @@ public static partial class SheetComposer
             if (element.OwnerViewId != sheet.Id || element.CategoryId != (int)BuiltInCategory.OST_ScheduleGraphics) continue;
             if (!placements.TryGetValue(element.Id, out var placement)) continue;
             if (!tables.TryGetValue(placement.ScheduleId, out var table)) continue;
-            string title = document.GetElement(placement.ScheduleId)?.Name ?? "";
+            string title = table.TitleText ?? document.GetElement(placement.ScheduleId)?.Name ?? "";
+            if (table.TitleText == null && title.StartsWith("<", StringComparison.Ordinal)) title = "";
             result.Add(new(element.Id, placement.ScheduleId, placement.Ox, placement.Oy,
                 table.Columns, table.CategoryId, table.ShowTitle, table.ShowHeaders,
                 table.ShowGridLines, table.ShowOutline, title,
@@ -981,13 +982,14 @@ public static partial class SheetComposer
             DrawSchedule(page, document, sheet, schedule, originX, originY);
     }
 
-    internal static double? ScheduleTextSize(PdfTrueTypeFont? font, TfBlockDeserializer.ScheduleTextStyle style)
+    internal static double? ScheduleTextSize(PdfTrueTypeFont? font, TfBlockDeserializer.ScheduleTextStyle style,
+        bool roundForPdf = true)
     {
         if (font is not { CapHeight: > 0 } || style is not
-            { CapHeightPixels: > 0 and <= 256, HorizontalAlignment: 0 or 1, VerticalAlignment: 4 or 8 }) return null;
+            { CapHeightPixels: > 0 and <= 256, HorizontalAlignment: 0 or 1 or 2, VerticalAlignment: 0 or 4 or 8 }) return null;
         // The schedule style stores cap height in 96-dpi pixels; PDF places an em at the corresponding half-point size.
         double emPoints = style.CapHeightPixels * 72 / 96 * font.UnitsPerEm / font.CapHeight;
-        double points = Math.Round(emPoints * 2, MidpointRounding.AwayFromZero) / 2;
+        double points = roundForPdf ? Math.Round(emPoints * 2, MidpointRounding.AwayFromZero) / 2 : emPoints;
         return points > 0 ? points * 25.4 / 72 : null;
     }
 
@@ -1100,7 +1102,7 @@ public static partial class SheetComposer
         double y = yTop;
         double tableTop = yTop;
         bool drewTitleArea = false;
-        if (schedule.ShowTitle && titlePt > 0 && schedule.Title.Length > 0 && !schedule.Title.StartsWith("<", StringComparison.Ordinal))
+        if (schedule.ShowTitle && titlePt > 0 && schedule.Title.Length > 0)
         {
             if (ScheduleTextSize(page.Owner.Font, schedule.TitleStyle) is double size)
                 DrawCellText([schedule.Title], titleH, size, schedule.TitleStyle, edges[0], edges[^1]);
@@ -1119,14 +1121,21 @@ public static partial class SheetComposer
             if (!(bandH > 0) || bandH > 1000) continue;
             if (band.Text.Length > 0)
             {
-                page.BeginClip(edges[0], y - bandH, edges[^1] - edges[0], bandH);
+                double width = edges[^1] - edges[0];
                 if (ScheduleTextSize(page.Owner.Font, band.Style) is double size)
                 {
-                    var lines = Wrap(band.Text, edges[^1] - edges[0] - 6 * pixelMm, size);
+                    // Wrap before rounding for the PDF. The visible glyphs can extend past the layout width.
+                    double wrapSize = IsRegularArial(band.Style)
+                        ? ScheduleTextSize(page.Owner.Font, band.Style, roundForPdf: false) ?? size : size;
+                    double textWidth = width - 6 * pixelMm;
+                    double extraWidth = Math.Max(0, textWidth * (size / wrapSize - 1));
+                    page.BeginClip(edges[0], y - bandH, width + extraWidth, bandH);
+                    var lines = Wrap(band.Text, textWidth, wrapSize);
                     DrawCellText(lines, bandH, size, band.Style, edges[0], edges[^1]);
                 }
                 else
                 {
+                    page.BeginClip(edges[0], y - bandH, width, bandH);
                     double fallbackSize = bodyPt * PtToMm;
                     double baseline = y - insetMm - fallbackSize * 0.85;
                     foreach (string line in Wrap(band.Text, edges[^1] - edges[0] - 2 * insetMm, fallbackSize))
@@ -1142,17 +1151,50 @@ public static partial class SheetComposer
             if (schedule.ShowGridLines)
                 page.DrawLine(edges[0], y, edges[^1], y, gridMm);
         }
+        bool IsRegularArial(TfBlockDeserializer.ScheduleTextStyle style) =>
+            style.Flags == 1 && string.Equals(style.FontName, "Arial", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(page.Owner.Font?.Name, style.FontName, StringComparison.OrdinalIgnoreCase);
+
         void DrawCellText(IReadOnlyList<string> lines, double height, double size,
             TfBlockDeserializer.ScheduleTextStyle style, double left, double right)
         {
             var font = page.Owner.Font!;
-            double linePitch = Math.Round(size * (font.Ascent - font.Descent) / font.UnitsPerEm / pixelMm) * pixelMm;
-            double baseline = style.VerticalAlignment == 8
-                ? y - height + 3 * pixelMm - size * font.Descent / font.UnitsPerEm + (lines.Count - 1) * linePitch
-                : y - height / 2 - size * (font.Ascent + font.Descent) / (2 * font.UnitsPerEm)
-                    + (lines.Count - 1) * linePitch / 2;
-            var alignment = style.HorizontalAlignment == 1 ? PdfTextAlignment.Center : PdfTextAlignment.Left;
-            double x = alignment == PdfTextAlignment.Center ? (left + right) / 2 : left + 3 * pixelMm;
+            double ascent = size * font.Ascent / font.UnitsPerEm;
+            double descent = size * font.Descent / font.UnitsPerEm;
+            double linePitch = Math.Round((ascent - descent) / pixelMm) * pixelMm;
+            double baseline;
+            if (IsRegularArial(style))
+            {
+                if (WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double nativeAscent, out double nativePitch))
+                    (ascent, linePitch) = (nativeAscent, nativePitch);
+
+                // The cell positions the text block using its saved size, then each PDF line uses the Arial layout pitch.
+                double layoutSize = style.CapHeightPixels * PtToMm;
+                double blockHeight = lines.Count * layoutSize * 1.2125;
+                double inset = layoutSize * 0.1125;
+                double blockTop = style.VerticalAlignment switch
+                {
+                    0 => inset,
+                    8 => height - blockHeight - inset,
+                    _ => (height - blockHeight) / 2,
+                };
+                baseline = y - blockTop - ascent;
+            }
+            else
+            {
+                baseline = style.VerticalAlignment switch
+                {
+                    0 => y - 3 * pixelMm - ascent,
+                    8 => y - height + 3 * pixelMm - descent + (lines.Count - 1) * linePitch,
+                    _ => y - height / 2 - (ascent + descent) / 2 + (lines.Count - 1) * linePitch / 2,
+                };
+            }
+            var (x, alignment) = style.HorizontalAlignment switch
+            {
+                1 => ((left + right) / 2, PdfTextAlignment.Center),
+                2 => (right - 3 * pixelMm, PdfTextAlignment.Right),
+                _ => (left + 3 * pixelMm, PdfTextAlignment.Left),
+            };
             for (int i = 0; i < lines.Count; i++)
                 page.DrawText(lines[i], x, baseline - i * linePitch, size, alignment);
         }

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print the authored schedule caption and match the regular Arial title and instruction-band baselines.
 - Apply the saved element and category transparency to glazed curtain panels in regular fine sections.
 - Match the position, scale and colors of the solar study labels and print both date boundaries across years.
 - Draw the active sun as a split sphere and tint it where the solar band is in front.

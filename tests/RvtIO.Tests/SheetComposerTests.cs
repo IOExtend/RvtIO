@@ -836,6 +836,38 @@ public class SheetComposerTests
     }
 
     [SkippableFact]
+    public void Render_PlacesAScheduleTitleAtItsSavedTopRightAlignment()
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
+        if (!string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            || !WindowsArialLayout.TryMeasureAtSize(" ", 12.5 * 25.4 / 72, out _, out _, out _))
+            throw new SkipException("The comparison uses the measured Windows Arial baseline.");
+
+        const int sheet = 100, instance = 401, schedule = 402;
+        const string title = "Schedule title";
+        const double pointsPerFoot = 12 * 72;
+        var document = Document(Sheet(sheet, "A001", "Schedules"), TitleBlockType(300), TitleBlock(301, sheet, 300),
+            new Element
+            {
+                Id = instance, CategoryId = (int)BuiltInCategory.OST_ScheduleGraphics, SerializedOwnerDbViewId = sheet,
+            });
+        document.RawData.ScheduleInstances = new Dictionary<int, (int, double, double)>
+            { [instance] = (schedule, 100 / pointsPerFoot, 500 / pointsPerFoot) };
+        document.RawData.ScheduleTables = new Dictionary<int, TfBlockDeserializer.ScheduleTableDef>
+        {
+            [schedule] = new([("Heading", 200 / pointsPerFoot)], (int)BuiltInCategory.OST_GenericModel,
+                true, false, false, false, 0, 0, 20.25 / pointsPerFoot, [], [], 0)
+            { TitleText = title, TitleStyle = new(12, 2, 0, "Arial", 1) },
+        };
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet).Pages);
+        string glyphs = string.Concat(title.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        double rightInset = 297.75 - page.MeasureText(title, 12.5 * 25.4 / 72) * 72 / 25.4;
+        string left = rightInset.ToString("0.####", CultureInfo.InvariantCulture);
+        Assert.Contains($"{left} 487.4 Td <{glyphs}> Tj ET", page.Content);
+    }
+
+    [SkippableFact]
     public void Render_UsesSavedPlantingBodyStyleForGroupedRows()
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");

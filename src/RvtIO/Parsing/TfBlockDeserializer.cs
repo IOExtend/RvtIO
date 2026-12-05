@@ -4703,6 +4703,7 @@ internal static partial class TfBlockDeserializer
     {
         internal ScheduleRowBindings? RowBindings { get; init; }
         internal ScheduleTextStyle TitleStyle { get; init; }
+        internal string? TitleText { get; init; }
         internal (int Header, int Body) TextTypeIds { get; init; }
         internal (double Header, double Body)? RevisionCapHeightsFt { get; init; }
     }
@@ -5329,10 +5330,13 @@ internal static partial class TfBlockDeserializer
                 return false;
             }
             AssembleScheduleTitleBody(sectionInfos, rowHeights, rowCellQis, cellInfos, cellStyles,
-                out double titleHeightFt, out var titleStyle, out var titleBands, out var bodySections);
+                out double titleHeightFt, out var titleStyle, out var titleText, out var titleBands, out var bodySections);
             table = new ScheduleTableDef(columns, categoryId, showTitle, showHeaders, showGridLines, showOutline,
                 gridStyleId, outlineStyleId, titleHeightFt, titleBands, bodySections, fixedHeightFt)
-                { RowBindings = rowBindings, TitleStyle = titleStyle, TextTypeIds = (headerTextTypeId, bodyTextTypeId) };
+                {
+                    RowBindings = rowBindings, TitleStyle = titleStyle, TitleText = titleText,
+                    TextTypeIds = (headerTextTypeId, bodyTextTypeId),
+                };
             return true;
         }
         catch (DecodeFail)
@@ -5352,11 +5356,12 @@ internal static partial class TfBlockDeserializer
         Dictionary<int, List<int>> rowCellQis,
         Dictionary<int, (string Text, int CellType, int CoverBottom, int CoverRight, int Style)> cellInfos,
         Dictionary<int, ScheduleTextStyle> cellStyles,
-        out double titleHeightFt, out ScheduleTextStyle titleStyle,
+        out double titleHeightFt, out ScheduleTextStyle titleStyle, out string? titleText,
         out List<(double HeightFt, string Text, ScheduleTextStyle Style)> titleBands, out List<ScheduleBodySection> bodySections)
     {
         titleHeightFt = 0;
         titleStyle = default;
+        titleText = null;
         titleBands = new();
         bodySections = new();
         var shown = sectionInfos.Where(section => !section.Hide).OrderBy(section => section.Index).ToList();
@@ -5365,7 +5370,11 @@ internal static partial class TfBlockDeserializer
         var first = shown[0].Index == 0 ? shown[0] : (Index: 0, RowQis: new List<int>(), CellQis: new List<int>(), Hide: true);
         if (first.CellQis.Count > 0 && rowCellQis.GetValueOrDefault(first.CellQis[0]) is { Count: > 0 } titleCells
             && cellInfos.TryGetValue(titleCells[0], out var titleCell))
+        {
             titleStyle = cellStyles.GetValueOrDefault(titleCell.Style);
+            if (!string.IsNullOrEmpty(titleCell.Text))
+                titleText = titleCell.Text;
+        }
         if (first.RowQis.Count > 0 && rowHeights.TryGetValue(first.RowQis[0], out double titleHeight)
             && titleHeight > 0 && titleHeight <= 10)
             titleHeightFt = titleHeight;

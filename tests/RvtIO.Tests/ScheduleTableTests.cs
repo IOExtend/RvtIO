@@ -22,7 +22,9 @@ public class ScheduleTableTests
         var centered = new TfBlockDeserializer.ScheduleTextStyle(pixels, 1, 4);
         Assert.Equal(16 * 25.4 / 72, SheetComposer.ScheduleTextSize(font, centered)!.Value, 6);
         Assert.Equal(16 * 25.4 / 72, SheetComposer.ScheduleTextSize(font, centered with { VerticalAlignment = 8 })!.Value, 6);
-        Assert.Null(SheetComposer.ScheduleTextSize(font, centered with { VerticalAlignment = 0 }));
+        Assert.Equal(16 * 25.4 / 72, SheetComposer.ScheduleTextSize(font,
+            centered with { HorizontalAlignment = 2, VerticalAlignment = 0 })!.Value, 6);
+        Assert.Null(SheetComposer.ScheduleTextSize(font, centered with { VerticalAlignment = 16 }));
         Assert.Null(SheetComposer.ScheduleTextSize(font, centered with { CapHeightPixels = double.NaN }));
         Assert.Null(SheetComposer.ScheduleTextSize(null, centered));
     }

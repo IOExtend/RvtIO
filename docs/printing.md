@@ -1709,9 +1709,11 @@ come from the RVT family and view. The annotation crop uses the saved paper offs
   and integer equality or inequality filters, RvtIO evaluates the body from the stored instance values. This covers
   the sample's 40 rows in "How do I". Unsupported schedules retain their stored body grid.
   The Russian print UI culture renders evaluated Yes/No cells as «Да» and «Нет». Text cells keep their stored values.
-  The title, merged instruction bands and ordinary column headings use supported saved cell styles. The styles
-  store cap height in logical pixels at 96 dpi. The printer uses the embedded font's cap height to convert to
-  half-point sizes and applies the stored horizontal and vertical alignment.
+  The title, merged instruction bands and ordinary column headings use supported saved cell styles. An authored title
+  cell supplies the printed caption. The style stores cap height in logical pixels at 96 dpi. Regular Arial bands wrap
+  using the corresponding unrounded em size. The printed font size is rounded to half points.
+  Regular Arial cells position the entire text block from the saved size and alignment. On Windows, the
+  baseline and successive line spacing use the Arial ascent and line height measured at 384 dpi.
   Evaluated rows use a column's horizontal alignment when all of its stored data rows agree. The regular Arial
   12-pixel body style retains its print row pitch and baseline when the saved cells share that style, including
   schedules that fill otherwise empty stored cells from evaluated values and planting schedules whose rows
