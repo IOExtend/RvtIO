@@ -67,7 +67,7 @@ public partial class RvtFileReader
                 || info.GraphicsStylePens?.GetValueOrDefault(arc.StyleId) is not { PenNumber: > 0, LinePatternId: -3000010 } border
                 || border.Color is < 0 or > 0xFFFFFF
                 || RtfText.Parse(text.Rtf, 0, text.Rtf.Length) is not { Text.Length: > 0, FontSizePoints: > 0 and <= 200 } caption
-                || !TryCircularAnnotationTextStyle(text.Rtf, out int ink, out bool bold)) continue;
+                || !TryCircularAnnotationTextStyle(text.Rtf, out int ink, out bool bold, out bool arial)) continue;
 
             var fills = new List<int>();
             foreach (var style in group.Values.Where(m => m.ClassId == 2050))
@@ -77,7 +77,7 @@ public partial class RvtFileReader
                     fills.Add(color);
             if (fills is [int fill])
                 styles.Add(symbol, new(arc, fill, border.Color, border.PenNumber,
-                    text, caption.Text, caption.FontSizePoints.Value, ink, bold));
+                    text, caption.Text, caption.FontSizePoints.Value, ink, bold) { UsesArialLayout = arial });
         }
 
         var annotations = new Dictionary<int, List<RevitFileInfo.CircularAnnotation>>();
@@ -95,16 +95,21 @@ public partial class RvtFileReader
         info.CircularAnnotations = annotations;
     }
 
-    private static bool TryCircularAnnotationTextStyle(byte[] rtf, out int color, out bool bold)
+    private static bool TryCircularAnnotationTextStyle(byte[] rtf, out int color, out bool bold, out bool arial)
     {
         color = 0;
-        bold = false;
+        bold = arial = false;
         // shortcut: a single horizontal run, extend when filled-region families need richer text.
         string text = Encoding.ASCII.GetString(rtf);
         var run = Regex.Match(text,
             @"\\pard(?<style>(?:\s*\\(?:q[lcr]|cf\d+|fs\d+|f\d+|b[01]?)(?![a-zA-Z0-9]))+)\s+[^{}\\\r\n]+\\par\s*\}\s*\x00*$");
         if (!run.Success) return false;
         var controls = run.Groups["style"].Value;
+        var selectedFont = Regex.Matches(controls, @"\\f(\d+)").Cast<Match>().LastOrDefault()
+            ?? Regex.Match(text, @"\\deff(\d+)");
+        if (selectedFont.Success)
+            arial = Regex.IsMatch(text, $@"\{{\\f{selectedFont.Groups[1].Value}(?!\d)(?:\\[a-z]+-?\d*)*\s+Arial;\}}",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         foreach (Match m in Regex.Matches(controls, @"\\b([01])?(?![a-zA-Z0-9])"))
             bold = m.Groups[1].Value != "0";
         var cf = Regex.Matches(controls, @"\\cf(\d+)");

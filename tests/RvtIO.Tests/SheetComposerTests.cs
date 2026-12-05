@@ -836,6 +836,33 @@ public class SheetComposerTests
     }
 
     [SkippableFact]
+    public void CircularAnnotation_DrawsTheBorderAndWrapsTheSavedBoldCaption()
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
+        if (!WindowsArialLayout.TryMeasureAtSize("W", 17.5 * 25.4 / 72, out _, out _, out _, bold: true)
+            || !string.Equals(PdfFonts.TryFindBold()?.Name, "arialbd", StringComparison.OrdinalIgnoreCase))
+            throw new SkipException("The comparison uses the Windows bold Arial baseline.");
+
+        const double pointsPerFoot = 864;
+        const double point = 25.4 / 72;
+        var text = new TfBlockDeserializer.TitleBlockText(0, 0, 0, 0, 1, 1, 0,
+            40.5 / pointsPerFoot, 32 / pointsPerFoot, 0, 0x280, []);
+        var style = new RevitFileInfo.CircularAnnotationStyle(
+            new(0, 0, 9 / pointsPerFoot, 0, 360, 0), 0, 0, 3, text, "WW", 17.5, 0xf0f0f0, true)
+            { UsesArialLayout = true };
+        var pdf = new PdfDocument { Font = font };
+        var page = pdf.AddPage(PdfPageSize.A1.Landscape);
+
+        CircularAnnotations.Draw(page, Document(), [new(100 * point, 100 * point, 1, style)], 1, x => x, y => y);
+
+        string glyph = pdf.BoldFont!.GlyphOf('W').ToString("X4", CultureInfo.InvariantCulture);
+        Assert.Equal(23, page.Content.Split(" l ", StringSplitOptions.None).Length - 1);
+        Assert.Contains("h B\n", page.Content);
+        Assert.Contains($"83.6875 Td <{glyph}> Tj ET", page.Content);
+        Assert.Contains($"63.4375 Td <{glyph}> Tj ET", page.Content);
+    }
+
+    [SkippableFact]
     public void Render_PlacesAScheduleTitleAtItsSavedTopRightAlignment()
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");

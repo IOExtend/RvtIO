@@ -21,14 +21,15 @@ internal static class WindowsArialLayout
     internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent)
         => TryMeasureAtSize(text, sizeMm, out width, out ascent, out _);
 
-    internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent, out double height)
+    internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent,
+        out double height, bool bold = false)
     {
         width = ascent = height = 0;
         double pixels = Math.Round(sizeMm / MillimetresPerPixel);
         if (!OperatingSystem.IsWindows() || !(pixels is > 0 and <= int.MaxValue)) return false;
         nint dc = CreateCompatibleDC(0);
         if (dc == 0) return false;
-        nint font = CreateFontW(-(int)pixels, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial");
+        nint font = CreateFontW(-(int)pixels, 0, 0, 0, bold ? 700 : 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial");
         nint previous = 0;
         try
         {

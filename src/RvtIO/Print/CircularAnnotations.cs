@@ -62,16 +62,56 @@ internal static class CircularAnnotations
             double x = toX(originX), y = toY(originY);
             double pen = PenWidths.TryAnnotationWidth(document, style.BorderPen, out double width) ? width : 0.1;
             var circle = style.Outline;
-            page.DrawFilledCircle(x + circle.X * unit, y + circle.Y * unit, circle.Radius * unit, pen,
-                Rgb(style.FillColor), Rgb(style.BorderColor));
+            double cx = x + circle.X * unit, cy = y + circle.Y * unit, radius = circle.Radius * unit;
+            var fill = Rgb(style.FillColor);
+            var outline = Rgb(style.BorderColor);
+            // Revit uses 15-degree chords for filled circles at common annotation sizes.
+            if (radius <= 16 * PointsToMillimetres)
+            {
+                var ring = new (double X, double Y)[24];
+                for (int i = 0; i < ring.Length; i++)
+                {
+                    double angle = i * Math.Tau / ring.Length;
+                    ring[i] = (cx + radius * Math.Cos(angle), cy + radius * Math.Sin(angle));
+                }
+                page.DrawPolyline(ring, pen, closed: true, fillColor: fill, strokeColor: outline);
+            }
+            else page.DrawFilledCircle(cx, cy, radius, pen, fill, outline);
             if (regular == null) continue;
             var text = style.Text;
             var font = style.Bold ? page.Owner.BoldFont ?? regular : regular;
             var alignment = (text.Flags & 0x80) != 0 ? PdfTextAlignment.Center
                 : (text.Flags & 0x100) != 0 ? PdfTextAlignment.Right : PdfTextAlignment.Left;
             double size = style.FontPoints * PointsToMillimetres * factor / scale;
-            double baseline = y + text.Oy * unit - size * font.Ascent / font.UnitsPerEm;
-            page.DrawStyledText(style.Value, x + text.Ox * unit, baseline, size, alignment, 0, style.Bold, Rgb(style.TextColor));
+            double ascent = size * font.Ascent / font.UnitsPerEm;
+            double pitch = size * (font.Ascent - font.Descent) / font.UnitsPerEm;
+            string arialName = style.Bold ? "arialbd" : "Arial";
+            if (style.UsesArialLayout && string.Equals(font.Name, arialName, StringComparison.OrdinalIgnoreCase)
+                && WindowsArialLayout.TryMeasureAtSize(style.Value, size, out _, out double nativeAscent,
+                    out double nativePitch, style.Bold))
+                (ascent, pitch) = (nativeAscent, nativePitch);
+
+            double anchor = x + text.Ox * unit;
+            double textWidth = text.Width * unit;
+            double baseline = y + text.Oy * unit + ((text.Flags & 0xe00) is 0x200 or 0x400 or 0x800
+                ? SheetComposer.TitleBlockFirstBaseline(ascent, text.Height * unit, text.Flags)
+                : -ascent);
+            var lines = PlanPrinter.WrapPlanNoteText(page, style.Value, size, textWidth, wrap: textWidth > 0,
+                useBold: style.Bold, breakLongWords: true);
+            var color = Rgb(style.TextColor);
+            foreach (string line in lines)
+            {
+                double measured = page.MeasureText(line, size, style.Bold);
+                double layoutWidth = textWidth > 0 ? Math.Min(textWidth, measured) : measured;
+                double left = alignment switch
+                {
+                    PdfTextAlignment.Center => anchor - layoutWidth / 2,
+                    PdfTextAlignment.Right => anchor - layoutWidth,
+                    _ => anchor,
+                };
+                page.DrawStyledText(line, left, baseline, size, PdfTextAlignment.Left, 0, style.Bold, color);
+                baseline -= pitch;
+            }
         }
 
         static PdfColor Rgb(int color) => new((color & 255) / 255d, ((color >> 8) & 255) / 255d,

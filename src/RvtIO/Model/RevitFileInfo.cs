@@ -214,7 +214,10 @@ namespace RvtIO.Model
         internal sealed record CircularAnnotation(double[] Transform, CircularAnnotationStyle Style);
         internal sealed record CircularAnnotationStyle(
             Parsing.TfBlockDeserializer.FamilyAnnotationArc Outline, int FillColor, int BorderColor, int BorderPen,
-            Parsing.TfBlockDeserializer.TitleBlockText Text, string Value, double FontPoints, int TextColor, bool Bold);
+            Parsing.TfBlockDeserializer.TitleBlockText Text, string Value, double FontPoints, int TextColor, bool Bold)
+        {
+            internal bool UsesArialLayout { get; init; }
+        }
 
         internal IReadOnlyDictionary<int, ViewportTitle>? ViewportTitles { get; set; }
         internal IReadOnlyDictionary<int, ViewportTitleStyle>? ViewportTitleStyles { get; set; }

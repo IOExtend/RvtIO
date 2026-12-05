@@ -1691,8 +1691,10 @@ selection nor drawing.
 
 Circular generic annotations with one solid filled region, a solid circular border and one horizontal text run
 print on their owning sheet or viewport. Geometry, colours, pen weight, text placement and instance transforms
-come from the RVT family and view. The annotation crop uses the saved paper offsets. This covers the sample's
-41 help symbols, including the four on the rotated Site view.
+come from the RVT family and view. Filled circles at the tested paper radii up to 16 points use the native
+15-degree chords. The saved text frame controls caption wrapping and alignment. On Windows, Arial and
+Arial Bold captions use the font ascent and line height measured at 384 dpi. The annotation crop uses the
+saved paper offsets. This covers the sample's 41 help symbols, including the four on the rotated Site view.
 
 ## What is still not drawn
 
