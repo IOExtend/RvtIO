@@ -1,4 +1,6 @@
 using RvtIO.BuiltIns;
+using RvtIO.Families;
+using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Writing;
 using Xunit;
@@ -40,7 +42,8 @@ public sealed class ParameterFormulaEvaluatorTests
     }, (_, _) => null, []);
     private const string Arguments = WideBlockWalker.AllItemsKeyPrefix + "FunctionExpression.m_subexpressions";
 
-    private static Value? Evaluate(Node root, Func<long, int, Value>? resolve = null, int depth = ParameterFormulaEvaluator.MaxDepth)
+    /// <summary>The objects and fields a walk would capture of the expression, and the slot of its root.</summary>
+    private static (WideBlockWalker.Walk Walk, int Root) Tree(Node root)
     {
         var walk = new WideBlockWalker.Walk();
         int Emit(Node node)
@@ -95,7 +98,12 @@ public sealed class ParameterFormulaEvaluatorTests
             return slot;
         }
 
-        int rootSlot = Emit(root);
+        return (walk, Emit(root));
+    }
+
+    private static Value? Evaluate(Node root, Func<long, int, Value>? resolve = null, int depth = ParameterFormulaEvaluator.MaxDepth)
+    {
+        var (walk, rootSlot) = Tree(root);
         var pointer = new WideBlockWalker.Capture("root", WideBlockWalker.CaptureKind.PointerClass, walk.Queue[rootSlot], 0, null, true, -1,
             "Root", "root", QueuePosition: rootSlot);
         return ParameterFormulaEvaluator.Evaluate(Walker, walk, pointer, depth,
@@ -140,6 +148,34 @@ public sealed class ParameterFormulaEvaluatorTests
         var value = Calculate(new Binary(operation, new Num(left), new Num(right)));
         Assert.Equal(ParameterFormulaEvaluator.ValueKind.Boolean, value.Kind);
         Assert.Equal(expected, value.Number != 0);
+    }
+
+    // The evaluator of the formulas of a family document calculates the same trees: a comparison or a logical function gives
+    // the yes or no that a yes/no parameter holds and that decides which branch an `if` takes.
+    [Fact]
+    public void TheFamilyEvaluatorDecidesByComparisonsAndLogicalFunctions()
+    {
+        static double InFamily(Node formula)
+        {
+            var (walk, root) = Tree(formula);
+            var rows = new Dictionary<long, FamilyFormulas.Row> { [1] = new(1, StorageType.Double, root, false, default) };
+            var (values, refusal) = new FamilyFormulas(Walker, walk, rows, []).Evaluate(_ => null);
+            Assert.Null(refusal);
+            return values![1];
+        }
+
+        Assert.Equal(1, InFamily(True));
+        Assert.Equal(0, InFamily(False));
+        Assert.Equal(1, InFamily(new Binary(Equal, new Num(2), new Num(2))));
+        Assert.Equal(1, InFamily(Call(And, True, True)));
+        Assert.Equal(0, InFamily(Call(And, True, False)));
+        Assert.Equal(1, InFamily(Call(Or, False, True)));
+        Assert.Equal(0, InFamily(Call(Or, False, False)));
+        Assert.Equal(1, InFamily(Call(Not, False)));
+        Assert.Equal(0, InFamily(Call(Not, True)));
+        Assert.Equal(10, InFamily(Call(If, True, new Num(10), new Num(20))));
+        Assert.Equal(20, InFamily(Call(If, False, new Num(10), new Num(20))));
+        Assert.Equal(10, InFamily(Call(If, Call(Not, False), new Num(10), new Num(20))));
     }
 
     [Fact]

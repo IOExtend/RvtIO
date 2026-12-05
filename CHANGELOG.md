@@ -6,8 +6,82 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
+
+## [0.7.0] - 2026-12-04
+
 ### Added
 
+- Export IFC4 Reference View 1.2 or Design Transfer View 1.0, with shared JSON and API configuration presets.
+  IFC2X3 remains the default schema.
+- Export binary glTF 2.0 with shared family meshes and Revit metadata. Element CSV uses the same identifiers as
+  GLB and reports quantities in SI units.
+- Compare Revit revisions with `rvtio diff`, inspect files and folders with `rvtio info`, and compare model
+  definitions against a Revit shared parameter file with `rvtio audit-shared-parameters`.
+- Print level plans as SVG. The sheet catalog exposes native 64-bit sheet and viewport IDs, and print
+  selectors accept native level, view and sheet IDs.
+- Support short CRCIO final pages when reading and rewriting framed Revit streams.
+- Export experimental native RVT downgrade output using a target-release profile. The CLI writes a separate
+  file and can report known omissions. Writing projects for Revit 2020 or 2021 requires a complete target
+  project with unit data.
+- `RvtDocument.FamilyOwnerId` names the owner family of a family document (`.rfa`). `ProjectElementsOnly` no longer
+  leaves out the content of a family document: it was the whole model, so a scene of a family had no geometry.
+- The meshes and the scene of a family file show the family at its saved type: solid forms and nested families, without
+  the hosts, reference planes and voids of the template. A form hidden by the family parameter that drives its visibility
+  has no geometry. `MeshSet.FamilyGaps` and the `family-incomplete` scene diagnostic say when the shape is incomplete.
+- `RvtDocument.FamilyTypes` reads the types of a family file and their parameter values from its records, and
+  `RvtSceneResult.FamilyTypes` lists them with value texts. The scene still holds the saved type only.
+- `ElementMeshes.ComputeFamilyType` computes the shape of a family file in another of its types from the relations of the
+  family, and `RvtSceneResult.FamilyTypes` gives each computed type its instances. Families of extrusions whose sides are
+  straight lines along the family axes, or arcs and circles whose centre and radius the dimensions fix, are computed, and only
+  when the computed saved type is what the file stores; any other type says why it is not computed, and no approximate shape
+  is given. A circle takes the faces the file stores for it: the caps of a loop of arcs alone, or of a circle with circular
+  holes (a ring), face inward, as the file keeps them, and a circle the file tessellates otherwise than evenly is refused as `saved-state-mismatch`. The circle of a hole
+  is read whichever way round the file draws its halves.
+- A revolution of a whole turn about a line of its sketch along an axis of the sketch plane, whose profile is closed loops of
+  straight lines (a cylinder, a ring, a cone, a stepped body, a slanted side) is computed like an extrusion: the surface of each
+  line is cut into 18 facets, a line on the axis makes no face, a loop inside an odd number of loops is a hole, and a profile that
+  crosses the axis or itself, or loops that meet, are refused as `degenerate-geometry`. For the saved type the file's own faces of a
+  revolution are accepted when every corner of each lies on one surface of the revolution (or inside it, on a side of the polygon
+  the file cuts a circle of it into: a chord between two neighbouring stored corners of the circle that go round the axis, up to
+  3.8 mm inside the body of the valve; where the file leaves a corner out, as the rim of the valve at 90 degrees, a chord between
+  two corners of the regular polygon the stored corners define, when they are all on the grid of one whole number of sections to
+  the turn, the step being the smallest gap), every surface has faces that reach both its circles, and the faces of a surface
+  share a material (the one its parameter gives), because the file cuts round surfaces as it likes; the way a stored face faces
+  is not compared, since the file stores half of the side of a cone facing into the solid. A corner inside the circle that is on
+  no such side (to the tolerance of 1e-6 feet) is a `saved-state-mismatch`.
+- A combination of forms (`FamilyGeomCombination`, joined solid geometry) of extrusions and revolutions of the family is
+  computed: it is drawn as the faces of its members, whole, so where the members overlap the faces inside the union stay and the
+  shell is not a trimmed one. The file stores the joined shape trimmed and tessellated again, so for the saved type each member is
+  checked on its own stored faces and the joined shape only by its bounding box against that of the stored faces of its members.
+  A combination without members, a form that two combinations hold, a member that is no extrusion or revolution of the family or
+  that a family parameter shows or hides, and a parameter that drives the combination itself are refused. A side alignment of two
+  joined lines of a sketch that run along one axis is read as the relation the join already gives.
+- An instance of a family loaded into the family (the flanges of a valve) is computed in every type from the document of the
+  loaded family, which the file keeps in a block of its own: that family takes the values of the type of the host through the
+  associations of the instance, its extrusions are solved like those of the host, and its faces are placed by the origin and
+  the basis of the instance. For the saved type the placed faces must be the faces the file stores for the instance, one for
+  one, and each face takes the style of the stored face it is. A type of the host that chooses another type of the loaded
+  family is refused alone. A loaded family of several types, with hidden or void content, a revolution, a combination, an
+  instance or a parameter of visibility or material of its own, or an instance whose basis is no rotation, is refused with the
+  reason. A shared parameter that a loaded family uses is read from the first block of the file. A dimension that holds an
+  angle, reference lines that lie apart from the drawn lines of a sketch and an instance tied to a work plane are read as relations.
+- The scene of a family file and the computed types of it draw a round form round: a circle of an extrusion or a surface of a
+  revolution that the file keeps as a few flat faces (eight facets for the circles of the flanges of the valve, 18 for a revolution)
+  is cut into 720 facets, so the volume of what is drawn is the exact volume to 1.3e-5 (the valve: the body to 1e-3, the ring and
+  the flanges to 1e-4 of the volumes Revit gives). The scene reader smooths the saved type when it extracts the meshes.
+  The overload that accepts a `MeshSet` uses the supplied meshes for the saved type. The members of a combination keep
+  their 18 facets, as Revit draws them. The faces that are checked against the file are those it stores, and
+  `ElementMeshes.ComputeFamilyType(document, index, smooth)` is the overload that gives the finer ones. A scene of a family has
+  many more vertices than before (the valve: some 25 MB of viewer page for all its types, from 1.8 MB).
+- A parameter that drives a dimension or a form of a family and is given by a formula no longer makes the family refuse: each
+  type stores the value its parameter has, that value is used as stored, and the formula is not evaluated again. For the saved
+  type the computed faces are still checked against the stored ones.
+- `RvtReaderOptions.FineCircularEdges` and `RvtSceneOptions.FineCircularEdges` (off by default). A circle where a cylinder meets a
+  plane is sampled by default as Revit's low detail level samples it, a polygon of about eight sides for a pipe; with the option the
+  faces take the finer points the file stores, so the circle looks round. The faces of other surfaces do not change.
 - Report progress while reading a Revit file: `RvtReadProgress` (phase, completed and total units),
   `RvtReaderOptions.Progress` and `RvtSceneOptions.ReadProgress` (for `RvtSceneReader.Read(path)`). The reader calls
   `IProgress<RvtReadProgress>.Report` synchronously on the reading thread, in phase order; see
@@ -161,6 +235,11 @@ API between minor releases.
 
 ### Fixed
 
+- A cylinder or a surface of revolution with no trim edge, or a trimmed one with a single row of samples, takes no more
+  grid cells than a trimmed face may (20000; 1024 at the coarse level), and the angular samples of a surface of a huge
+  radius are bounded. A damaged file could otherwise ask for tens of gigabytes.
+- A face of a surface of revolution that is bounded only by its meridians and meets the axis at both ends, such as half
+  a sphere, is no longer drawn flat: its triangles now follow the angle between the meridians.
 - IFC export with Revit parameters grouped (`--ifc-revit-parameter-groups`) no longer writes several properties of one
   name in a property set. Entries of one name and value are merged into one property; if only one is left, it keeps the
   plain name. If values differ, each remaining property gets ` [parameter id]` appended, then ` #2`, ` #3`, … if that
@@ -184,6 +263,53 @@ API between minor releases.
   from. An element that placed that definition, or a later build from the block, could hold the same data twice, and which
   elements did could differ between two reads of one file. The IFC export uses this data for triangle-set bodies and for
   some base quantities.
+- The rewrite of a Revit 2023 or later file into the 2022 layout keeps the fields it adds at the end of an object when
+  the object that follows has no Revit 2022 class and is cut out. Those fields were lost, which shifted the data after
+  them.
+- A graphic style (`GStyleElem`) no longer gets a name from bytes that only look like one, from a string stored near its
+  id or from a linked type, and no `FamilyName` through such a link. The class stores no name and has no type, so its
+  `FamilyName` is now `null`, and so is its `Name` unless the element name table of the file holds one. String built-in
+  parameters are no longer read from byte runs that only look like a block header, with no closing copy of the block
+  size. Such a run could attach the text behind it to an element that does not store it. Values that were copied from
+  those names change with them: an element that took its name or type name through a link to a graphic style now has its
+  own name or none, an IFC `Structural Material` that pointed at a graphic style is written as the element id instead of
+  that name, and the fill pattern guess of a wall, which accepts a named element, no longer accepts a graphic style and
+  takes the next candidate or none.
+- A category element (`CategoryElem`) takes its `Name` from the name its category stores, and has none when the file
+  stores an empty name, a repeated block or no name that could be read, unless the element name table, a name the file
+  stores for the element itself or the schema walk of the file holds one. Before, a string found in its blocks or near
+  its id, which is nearly always the name of a neighbouring element, or the name of a type it was linked to, became its
+  name. Like a graphic style it has no type, so it takes no type name and no `FamilyName` through a link.
+- A guess of the type of an element that names a graphic style or a category element makes no type. Neither stores a
+  type, so an element that took one as its type took the name, the family and the values behind it from something that is
+  no type. This covers the type id taken from the references or from a type parameter, the type parameters
+  (`ELEM_TYPE_PARAM`, `SYMBOL_ID_PARAM`, `ELEM_FAMILY_AND_TYPE_PARAM`) voted from the references of an element, the dim
+  style of a weak dimension and the type that `RvtDocument` takes from the references of an element that has none. Such
+  an element now has no type id and no such type parameter instead (its `TypeId` is -1), and
+  `FilteredElementCollector.WhereElementIsElementType` and `TypeElementIds` no longer count a graphic style or a category
+  element that only a guess named as a type. The other guesses are unchanged, and where the guess was of another category
+  than the element, the type parameters follow the type id of the element. What the file stores in the block of an
+  element stays as it was read.
+- The structural material (`STRUCTURAL_MATERIAL_PARAM`, the IFC `Structural Material`) is taken only from a material
+  element (`MaterialElem`) instead of any element that carries the category of materials, which an element also gets from
+  the elements it refers to. An IFC `Structural Material` that named a graphic style, a category element or another
+  element that is no material now names the material or is left out, and the values derived from the material (thermal and
+  analytical properties) change with it. The fill pattern guess of a wall accepts only a fill pattern element
+  (`FillPatternElem`) instead of any named element in the id range, so it no longer names a dimension style or a
+  parameter element.
+- A graphic style (`GStyleElem`) and a category element (`CategoryElem`) get no type from a guess. The file stores no
+  type for either, and the references they hold were taken for one: the lowest-id element of the same category among
+  them, or the voted one. They now have `TypeId` -1 and none of `ELEM_TYPE_PARAM`, `SYMBOL_ID_PARAM` and
+  `ELEM_FAMILY_AND_TYPE_PARAM` unless the file stores one; `ELEM_FAMILY_PARAM`, where the file stores a family, stays.
+  What they took through that type goes with it: `CLEAR_COVER_*`, `FAMILY_LEVEL_PARAM`, `STRUCTURAL_MATERIAL_PARAM`, the
+  fill pattern, and the user and shared parameters of the elements of that type, which they were given as if they were
+  one of them. An element that only such a guess named as its type is no longer in `TypeElementIds` or
+  `FilteredElementCollector.WhereElementIsElementType`. An element whose own type guess took such a known type as
+  evidence may now get another type or none, since the evidence was no type.
+- A material (`MaterialElem`) keeps the name the reader gave it. `RvtDocument` replaced it with the name of the element
+  its `ELEM_TYPE_PARAM` names, which for a material is a guess, unless a graphic style happened to name the material as
+  its type. The name pass of the reader already left materials alone; an element that only carries the category of
+  materials, which it gets from what it refers to, is still named by its type.
 
 ## [0.6.3] - 2026-11-20
 

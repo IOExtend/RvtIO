@@ -106,9 +106,10 @@ public class ReaderScanTests
     [Fact]
     public void KeyedStringsKeepUnalignedBoundaryIdsAndTheLastPossibleEntry()
     {
-        byte[] chunk = new byte[16 + 31];
+        byte[] chunk = new byte[16 + 35];
         BinaryPrimitives.WriteUInt32LittleEndian(chunk, 42);
-        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(8), 31);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(8), 35);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(12 + 35), 35); // the copy of the size that closes the block
         WriteString(17, -1_200_000, 'A');
         WriteString(27, -1_200_001, 'B');
         WriteString(37, -1_000_000, 'C');

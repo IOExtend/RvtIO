@@ -28,6 +28,26 @@ public class GeometryReplayArchiveTests
     }
 
     [Fact]
+    public void LocalArchivePreservesExactFamilySurfaceByFace()
+    {
+        using var scratch = new MemoryStream();
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch));
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2)!;
+        var plain = new GRepFace { Vertices = [[2, 0, 0]] };
+        var curved = new GRepFace { Vertices = [[2, 0, 0]], Surface = surface };
+        var geometry = new GRepData { Faces = [plain, curved, curved] };
+        var record = Assert.IsType<GeometryReplayArchive.Record>(archive.TryWrite(geometry));
+        var result = archive.Read(record);
+
+        Assert.Null(result.Faces[0].Surface);
+        Assert.Same(surface, result.Faces[1].Surface);
+        Assert.Same(result.Faces[1], result.Faces[2]);
+        Assert.False(new BrowserGRepWire(writer: writer).TryWrite(geometry));
+    }
+
+    [Fact]
     public void ArchiveWritesTheSameRecordAsTheWireWriterAfterAnOversizeRecord()
     {
         using var scratch = new MemoryStream();

@@ -1,0 +1,273 @@
+using RvtIO.BuiltIns;
+using RvtIO.Families;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+/// <summary>A family loaded into a family can hold nothing that is drawn in any type (parts that only exist for schedules):
+/// its instances are no part of the shape, and what only places them moves nothing.</summary>
+public class FamilyEmptyContentTests
+{
+    private const int Instance = 60, Symbol = 61, Choice = 90;
+    private static readonly double[][] Identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+    // The family 999 of Symbol, and the family 998 of the symbol 66.
+    private static readonly FamilySymbolRecord[] Symbols =
+    [
+        new(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>
+        {
+            [1] = new([0, 0, 0], [1, 0, 0]), [3] = new([0, 0, 0], [0, 1, 0]), [4] = new([0, 0, 0], [0, 0, 1]),
+        }),
+        new(66, 998, [], new Dictionary<int, FamilyLocalPlane>()),
+    ];
+
+    private static FamilyData Document(FamilyElementFacts[]? facts = null, FamilyRecords? records = null, bool read = true,
+        RvtFamilyTypes? types = null) =>
+        new() { Elements = facts ?? [], ElementRecordsRead = read, Records = records, Types = types };
+
+    private static FamilyDocumentTree Tree(FamilyData data, params (long Family, FamilyData Data)[] loaded) =>
+        new(data, family => loaded.Where(item => item.Family == family).Select(item => Tree(item.Data)).FirstOrDefault());
+
+    private static FamilyElementFacts Nested(int id, bool geometry = false) =>
+        new(id, "FamilyInstance", true, geometry, false, true, false);
+
+    private static FamilyInstanceRecord Placed(int id, int symbol = Symbol, int host = -1, FamilyReference? follows = null,
+        double[]? normal = null) =>
+        new(id, symbol, symbol, [0, 0, 0], Identity, host, follows, normal);
+
+    private static FamilyRecords Instances(params FamilyInstanceRecord[] instances) =>
+        SyntheticFamily.Leaf() with { Instances = instances, Symbols = Symbols };
+
+    private static FamilyData Part() => Document();
+
+    private static FamilyData Solid() => Document([new(1, "ExtrusionElem", true, true, false, true, false)]);
+
+    [Fact]
+    public void AFamilyWithoutContentDrawsNothing() => Assert.True(FamilyEmptyContent.DrawsNothing(Tree(Document())));
+
+    [Fact]
+    public void AFamilyWhoseElementsWereNotReadIsNotKnownToDrawNothing() =>
+        Assert.False(FamilyEmptyContent.DrawsNothing(Tree(Document(read: false))));
+
+    [Theory]
+    // void, shown in Fine, hidden by the saved type, draws nothing
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, false, false, true)]
+    // A void can cut what the family is placed in.
+    [InlineData(true, true, false, false)]
+    public void AFormCounts(bool cutting, bool shown, bool hidden, bool nothing) =>
+        Assert.Equal(nothing, FamilyEmptyContent.DrawsNothing(Tree(Document([new(1, "ExtrusionElem", true, true, cutting, shown, hidden)]))));
+
+    [Fact]
+    public void AFamilyOfInstancesOfFamiliesThatDrawNothingDrawsNothing()
+    {
+        var family = Document([Nested(Instance)], Instances(Placed(Instance)));
+
+        Assert.True(FamilyEmptyContent.DrawsNothing(Tree(family, (999, Part()))));
+        Assert.False(FamilyEmptyContent.DrawsNothing(Tree(family)));
+        Assert.False(FamilyEmptyContent.DrawsNothing(Tree(family, (999, Solid()))));
+        Assert.False(FamilyEmptyContent.DrawsNothing(Tree(Document([Nested(Instance, geometry: true)], Instances(Placed(Instance))), (999, Part()))));
+        // Without records the families the instances are of are not known.
+        Assert.False(FamilyEmptyContent.DrawsNothing(Tree(Document([Nested(Instance)]), (999, Part()))));
+    }
+
+    [Theory]
+    // the symbol one of the types gives the parameter that chooses the type of the instance, draws nothing
+    [InlineData(Symbol, true)]
+    [InlineData(66, false)]
+    [InlineData(null, false)]
+    public void AParameterThatChoosesTheTypeCanOnlyChooseWhatDrawsNothing(int? second, bool nothing)
+    {
+        RvtFamilyType Type(string name, int? symbol) => new(name,
+            [new Parameter(new Definition { Id = Choice }) { Id = Choice, StorageType = StorageType.ElementId, Value = symbol }]);
+        var records = Instances(Placed(Instance)) with { Associations = [new(Instance, -1, Choice)] };
+        var family = Document([Nested(Instance)], records, types: new RvtFamilyTypes(0, [Type("a", Symbol), Type("b", second)]));
+
+        Assert.Equal(nothing, FamilyEmptyContent.InstanceDrawsNothing(Tree(family, (999, Part()), (998, Solid())), Instance));
+    }
+
+    // A loaded family that chooses the type of an instance of its own by a parameter can be given one that draws.
+    [Theory]
+    // a parameter the instance takes; one its symbol takes; only what shows the instance
+    [InlineData(500, false, false)]
+    [InlineData(null, true, false)]
+    [InlineData((int)BuiltInParameter.IS_VISIBLE_PARAM, false, true)]
+    public void AnInstanceThatHandsAParameterToAFamilyThatChoosesTypesIsNotKnownToDrawNothing(int? taken, bool ofTheSymbol,
+        bool nothing)
+    {
+        var chooses = Document(records: SyntheticFamily.Leaf() with { Associations = [new(70, -1, 91)] });
+        var records = Instances(Placed(Instance)) with
+        {
+            Associations = taken is int property ? [new(Instance, property, Choice)] : [],
+            Symbols = ofTheSymbol ? [Symbols[0] with { Associations = [new(Symbol, 500, Choice)] }, Symbols[1]] : Symbols,
+        };
+
+        Assert.Equal(nothing, FamilyEmptyContent.InstanceDrawsNothing(
+            Tree(Document([Nested(Instance)], records), (999, chooses)), Instance));
+    }
+
+    private static FamilyRecords With(FamilyInstanceRecord[] instances, params FamilyDimensionRecord[] dimensions) =>
+        Instances(instances) with { Dimensions = [.. SyntheticFamily.Leaf().Dimensions, .. dimensions] };
+
+    private static FamilyRecords Group(FamilyRecords records, int group, int member) =>
+        records.Add(new FamilyReferrer(group, "ElementGroup", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", member))
+            .Add(new FamilyReferrer(member, "FamilyInstance", "ElementGroupMembership.GroupMembership.m_groupId", group));
+
+    private static void AssertBuilt(FamilyRecords records)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(refusal);
+        Assert.Empty(model!.Placements);
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 5, [101] = 4 }).Refusal);
+    }
+
+    private static void AssertRefused(FamilyRecords records, string detail)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Contains(detail, refusal!.Detail);
+    }
+
+    // A parameter of the family changes the loaded one in the instance.
+    private static FamilyRecords Changed(FamilyRecords records, int instance = Instance) =>
+        records with { Associations = [.. records.Associations, new(instance, 500, 100)] };
+
+    // The centre plane and the level never move, so a lock to them holds only the instance, whatever it is locked by.
+    [Fact]
+    public void ALockOfAnInstanceNoTypeShowsToPlanesThatStayMovesNothing() => AssertBuilt(Changed(With([Placed(Instance)],
+        SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 9, 0)), SyntheticFamily.Alignment(63, 2, (7, 0, -1), (Instance, 9, 0)))));
+
+    // An instance nothing changes goes with the one plane it is locked to along an axis.
+    [Fact]
+    public void ALockToOnePlaneThatMovesPlacesOnlyAnInstanceNothingChanges()
+    {
+        var records = With([Placed(Instance)], SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 9, 0)));
+
+        AssertBuilt(records);
+        // Whether the plane would go where a changed loaded family puts that part of the instance is not known.
+        AssertRefused(Changed(records), "62");
+        AssertRefused(records with { Symbols = [Symbols[0] with { Associations = [new(Symbol, 500, 100)] }, Symbols[1]] }, "62");
+    }
+
+    // The planes 9, pinned, and 10, with the records given.
+    private static FamilyRecords Between(FamilyRecords records) => records with
+    {
+        Planes = [.. records.Planes, new(9, "RefPlane", 12, [-3, 0, 0], [1, 0, 0], Pinned: true), new(10, "RefPlane", 12, [3, 0, 0], [1, 0, 0])],
+    };
+
+    // A pinned plane holds what a dimension ties to it, so the centre plane moves from it.
+    [Fact]
+    public void ACentrePlaneHeldFromAPinnedPlaneDoesNotStay() => AssertRefused(Between(Changed(With([Placed(Instance)],
+        SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 9, 0)),
+        SyntheticFamily.Linear(63, 0, 136, [(9, 0, -1), (1, 0, -1), (10, 0, -1)], [2, 2], [-1, -1], [3, 3])))), "62");
+
+    // A plane that a length or a lock holds from one that stays goes where that says, so a lock of an instance to it places
+    // only the instance, whatever the instance is and whatever the part of it the lock names.
+    [Theory]
+    // a labelled length; a locked one; a length the family computes from others holds nothing
+    [InlineData(100, 0, false, true)]
+    [InlineData(-1, 1, false, true)]
+    [InlineData(100, 0, true, false)]
+    public void ALockToAPlaneHeldFromOneThatStaysPlacesOnlyTheInstance(int parameter, int segment, bool driven, bool built)
+    {
+        var length = SyntheticFamily.Linear(63, 0, 8, [(9, 0, -1), (10, 0, -1)], [segment], [parameter], [6]);
+        if (driven) length = length with { DrivenSegments = new HashSet<int> { 0 } };
+        var records = Between(Changed(With([Placed(Instance)],
+            SyntheticFamily.Alignment(62, 0, (10, 0, -1), (Instance, 9, 0)), length)));
+
+        if (built) AssertBuilt(records);
+        else AssertRefused(records, "62");
+    }
+
+    [Fact]
+    public void LocksToTwoPlanesAlongAnAxisAreStillRead() => AssertRefused(With([Placed(Instance)],
+        SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 9, 0)), SyntheticFamily.Alignment(63, 0, (1, 0, -1), (Instance, 9, 0))), "62");
+
+    // An array holds its copies by a dimension between their groups.
+    [Fact]
+    public void WhatHoldsEmptyInstancesAmongThemselvesMovesNothing()
+    {
+        var array = new FamilyDimensionRecord(72, false, [1, 0, 0], 76, [0], [new(70, 0, -1), new(71, 0, -1)], [-1], [0], new HashSet<int>());
+        var records = With([Placed(Instance), Placed(63)], array,
+            SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 9, 0)), SyntheticFamily.Alignment(64, 0, (1, 0, -1), (63, 9, 0)));
+
+        AssertBuilt(Group(Group(records, 70, Instance), 71, 63));
+        // Held together, they could carry a plane that moves with one of them to the other.
+        AssertRefused(Group(Group(records.Add(SyntheticFamily.Alignment(65, 0, (3, 0, -1), (63, 1, -1))), 70, Instance), 71, 63), "72");
+    }
+
+    [Fact]
+    public void ALabelledDimensionToAnEmptyInstanceIsStillRead() => AssertRefused(
+        With([Placed(Instance)], SyntheticFamily.Linear(62, 0, 8, [(1, 0, -1), (Instance, 9, 0)], [0], [100], [1])), "62");
+
+    [Fact]
+    public void ADimensionThatOnlyShowsTheDistanceToAnEmptyInstanceMovesNothing() => AssertBuilt(
+        With([Placed(Instance)], SyntheticFamily.Linear(62, 0, 8, [(3, 0, -1), (Instance, 9, 0)], [0], [-1], [1])));
+
+    // A shared part of a part is an instance of the family too.
+    [Fact]
+    public void APartNoTypeShowsOfAnInstanceMovesNothingWithIt()
+    {
+        var records = Changed(With([Placed(Instance), Placed(63)], SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1))));
+
+        AssertBuilt(records.Add(new FamilyReferrer(63, "FamilyInstance", "FamilyInstance.m_superInstanceId", Instance)));
+    }
+
+    // A form no type draws, 80, with a sketch of its own, 81: a plane of the sketch 82, a line 83 of it and a dimension 84 of
+    // the sketch between the two, which names a plane nothing reads.
+    private static FamilyRecords Undrawn(params FamilyDimensionRecord[] dimensions)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        FamilyReferrer Member(int member, string className, string by) => new(member, className, by + "Membership.GroupMembership.m_groupId", 81);
+        return leaf with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Lines = [.. leaf.Lines, new(83, 81, true, [0, 0, 0], [0, 1, 0])],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1]), .. dimensions],
+            Referrers = [.. leaf.Referrers, new(81, "VarSketch", "SketchBase.m_userId", 80), Member(82, "ProfileRefPlane", "Sketch"),
+                Member(83, "CurveElem", "Sketch"), Member(84, "LinearDimString", "Sketch"), new(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82),
+                new(87, "SketchPlane", "SketchPlane.m_userId", 81), new(81, "VarSketch", "Sketch.m_sketchPlaneId", 87)],
+        };
+    }
+
+    [Fact]
+    public void ASketchOfAFormNoTypeDrawsMovesNothing() => AssertBuilt(Undrawn(
+        // A lock of what is in it to a plane that stays moves nothing either.
+        SyntheticFamily.Alignment(85, 0, (1, 0, -1), (83, 0, -1))));
+
+    [Fact]
+    public void ASketchOfADrawnFormIsRead() => AssertRefused(Undrawn() with { UndrawnForms = new HashSet<int>() }, "84");
+
+    // What reaches out of the sketch could carry what is in it to the rest of the family.
+    [Fact]
+    public void ASketchTiedToAPlaneThatMovesIsRead() =>
+        AssertRefused(Undrawn(SyntheticFamily.Alignment(85, 0, (3, 0, -1), (83, 0, -1))), "84");
+
+    [Fact]
+    public void ASketchWithADimensionBetweenPlanesThatMoveIsRead() => AssertRefused(Undrawn(
+            SyntheticFamily.Alignment(85, 0, (3, 0, -1), (2, 0, -1)))
+        .Add(new FamilyReferrer(85, "Alignment", "SketchMembership.GroupMembership.m_groupId", 81)), "84");
+
+    [Theory]
+    // another record stands on what is in the sketch; the sketch plane of the sketch is that of another sketch too
+    [InlineData(90, "ExtrusionElem", "ElementPlaneRef.m_elemId", 82)]
+    [InlineData(87, "SketchPlane", "SketchPlane.m_userId", 91)]
+    public void ASketchThatSomethingElseRefersToIsRead(int record, string className, string field, int target)
+    {
+        var records = Undrawn().Add(new FamilyReferrer(record, className, field, target));
+        // The shared sketch plane follows the plane of the sketch.
+        AssertRefused(records.Add(new FamilyReferrer(87, "SketchPlane", "OnDatumPlaneRef.OneElementMovablePlaneRef.m_datumPlaneId", 82)), "84");
+    }
+
+    // The instance goes where the plane it stands on goes, and so would what it is locked to.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AWorkPlaneHoldsWhatStandsOnItAlongItsNormal(bool moves) => AssertRefused(
+        With([Placed(Instance, host: 52, follows: moves ? new(8, 0, -1) : null, normal: [0, 0, 1])],
+            SyntheticFamily.Alignment(62, 2, (moves ? 7 : 8, 0, -1), (Instance, 9, 0))), "62");
+}

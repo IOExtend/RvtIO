@@ -1,0 +1,342 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using RvtIO.Meshes;
+using RvtIO.Model;
+
+namespace RvtIO.Families;
+
+/// <summary>What a page needs to compute the types of a family itself: the script that computes them and what it reads about one
+/// family. The script is the twin of <see cref="ElementMeshes.ComputeShape"/> and of what that uses. Reading the file, building the
+/// model, checking the saved type and calculating the formulas of the loaded families stay here.</summary>
+internal static class FamilyTypeProgram
+{
+    public static string Script { get; } = ReadScript();
+
+    /// <summary>The data of a prepared family for the types with the values <paramref name="types"/>, in their order, and the
+    /// materials a mesh of those types can have.</summary>
+    public static (string Data, IReadOnlyList<int> MaterialIds) Describe(FamilyPreparation prepared, FamilyRecords? records,
+        IReadOnlyList<IReadOnlyDictionary<long, double>> types, Func<GeoFace, int> materialOf, Func<int, bool> isMaterial,
+        double unitsPerFoot, int facetsPerTurn)
+    {
+        var model = prepared.Model!;
+        var nested = prepared.Nested ?? new Dictionary<int, NestedPlacementState>();
+        var shapes = nested.Values.Select(state => state.Shape).Distinct().ToList();
+        var forms = model.Extrusions.Select(extrusion => (extrusion.MaterialParameterId, extrusion.VisibilityParameterId))
+            .Concat(model.Revolutions.Select(revolution => (revolution.MaterialParameterId, revolution.VisibilityParameterId)))
+            .ToList();
+        // The parameters of the host a page reads.
+        var read = model.Equations.Select(equation => equation.ParameterId)
+            .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
+            .Concat(model.Placements.Select(placement => placement.VisibilityParameterId))
+            .OfType<long>().Distinct().Order().ToList();
+
+        // The stored face of each face of a form: the material it has without a parameter, and what gives it one without its own.
+        var extrusions = model.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
+        var faces = prepared.Faces!.Select(pair =>
+        {
+            var ((element, key), held) = (pair.Key, pair.Value);
+            bool extruded = extrusions.TryGetValue(element, out var extrusion);
+            int own = extruded ? extrusion!.Materials.GetValueOrDefault(key) : Math.Max(held.RenderStyleId ?? 0, 0);
+            int fallback = materialOf(new GeoFace([0, 0, 0], [0, 0, 1])
+            {
+                GeometryStyle = held.GeometryStyle, NestedRenderStyleId = held.NestedRenderStyleId,
+            });
+            long? parameter = extruded ? extrusion!.MaterialParameterId
+                : model.Revolutions.Single(revolution => revolution.ElementId == element).MaterialParameterId;
+            return (Element: element, Key: key, Own: own, Fallback: fallback, Parameter: parameter);
+        }).ToList();
+        var candidates = faces.SelectMany(face => face.Parameter is long parameter
+                ? types.Where(values => values.ContainsKey(parameter)).Select(values => (int)values[parameter])
+                : [face.Own])
+            .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
+        var constant = nested.ToDictionary(pair => pair.Key,
+            pair => pair.Value.Stored.ToDictionary(face => face.Key, face => materialOf(face.Value)));
+        // An instance taken from the file has its triangles already: a page only moves them.
+        var carried = (prepared.Carried ?? new Dictionary<int, CarriedInstance>()).ToDictionary(pair => pair.Key,
+            pair => ElementMeshes.CarriedMeshes(pair.Value, materialOf, facetsPerTurn > 0));
+        var used = candidates.Concat(faces.Select(face => face.Fallback))
+            .Concat(constant.Values.SelectMany(materials => materials.Values))
+            .Concat(carried.Values.SelectMany(instance => instance.Meshes.Select(mesh => mesh.MaterialId)))
+            .Where(id => id > 0).Distinct().Order().ToList();
+
+        var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream))
+        {
+            json.WriteStartObject();
+            Number("scale", unitsPerFoot);
+            json.WriteNumber("facets", facetsPerTurn);
+            Integers("materials", candidates.Select(id => (long)id));
+            json.WritePropertyName("model");
+            WriteModel(model);
+            Integers("elements", prepared.Elements.Select(id => (long)id));
+            json.WriteStartObject("faces");
+            foreach (var element in faces.GroupBy(face => face.Element))
+            {
+                json.WriteStartObject(Id(element.Key));
+                foreach (var face in element) Integers(Key(face.Key), [face.Own, face.Fallback]);
+                json.WriteEndObject();
+            }
+            json.WriteEndObject();
+            json.WriteStartArray("shapes");
+            foreach (var shape in shapes) WriteModel(shape.Model);
+            json.WriteEndArray();
+            json.WriteStartObject("nested");
+            foreach (var (id, state) in nested)
+            {
+                json.WriteStartObject(Id(id));
+                json.WriteNumber("shape", shapes.IndexOf(state.Shape));
+                json.WriteStartObject("faces");
+                foreach (var ((element, key), material) in constant[id]) json.WriteNumber($"{Id(element)} {Key(key)}", material);
+                json.WriteEndObject();
+                json.WriteEndObject();
+            }
+            foreach (var (id, (meshes, failed)) in carried)
+            {
+                json.WriteStartObject(Id(id));
+                if (failed > 0) json.WriteNull("meshes");
+                else Meshes(meshes);
+                json.WriteEndObject();
+            }
+            json.WriteEndObject();
+            json.WriteStartArray("types");
+            foreach (var values in types)
+            {
+                json.WriteStartObject();
+                Values("values", read.Where(values.ContainsKey).Select(id => KeyValuePair.Create(id, values[id])));
+                json.WriteStartObject("nested");
+                foreach (var placement in model.Placements)
+                {
+                    if (!ElementMeshes.IsShown(placement.VisibilityParameterId, values)) continue;
+                    json.WriteStartObject(Id(placement.ElementId));
+                    if (nested.TryGetValue(placement.ElementId, out var state))
+                    {
+                        var (given, refusal) = FamilyNested.Values(state.Shape, placement, records!, values);
+                        if (given == null) Refusal(refusal!);
+                        else
+                        {
+                            var needed = state.Shape.Model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct();
+                            Values("values", needed.Where(given.ContainsKey).Select(id => KeyValuePair.Create(id, given[id])));
+                        }
+                    }
+                    else if (!prepared.Carried![placement.ElementId].TakesTheSame(values)) Refusal(prepared.Carried[placement.ElementId].Why);
+                    json.WriteEndObject();
+                }
+                json.WriteEndObject();
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+
+            // JSON has no number for the values that are not finite: they are written as the text a page reads back as the number.
+            void Number(string? name, double value)
+            {
+                if (name != null) json.WritePropertyName(name);
+                if (double.IsFinite(value)) json.WriteNumberValue(value);
+                else json.WriteStringValue(value.ToString(CultureInfo.InvariantCulture));
+            }
+            void Integers(string name, IEnumerable<long> values)
+            {
+                json.WriteStartArray(name);
+                foreach (long value in values) json.WriteNumberValue(value);
+                json.WriteEndArray();
+            }
+            void Optional(string name, long? value)
+            {
+                if (value is long present) json.WriteNumber(name, present);
+                else json.WriteNull(name);
+            }
+            void Values(string name, IEnumerable<KeyValuePair<long, double>> values)
+            {
+                json.WriteStartObject(name);
+                foreach (var (id, value) in values) Number(id.ToString(CultureInfo.InvariantCulture), value);
+                json.WriteEndObject();
+            }
+            void Refusal(RvtFamilyRefusal refusal)
+            {
+                json.WriteStartObject("refusal");
+                json.WriteString("code", refusal.Code);
+                json.WriteString("detail", refusal.Detail);
+                json.WriteEndObject();
+            }
+            // Triangles in the units of the page, compressed: single precision positions and normals, and the indices, each as
+            // its difference from the one before, which repeats in a mesh of many small faces.
+            void Meshes(IReadOnlyList<TriangleMesh> meshes)
+            {
+                json.WriteStartArray("meshes");
+                foreach (var mesh in meshes)
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("material", mesh.MaterialId);
+                    json.WriteNumber("vertices", mesh.Positions.Length / 3);
+                    var steps = new int[mesh.Indices.Length];
+                    for (int i = 0; i < steps.Length; i++) steps[i] = mesh.Indices[i] - (i > 0 ? mesh.Indices[i - 1] : 0);
+                    var packed = new MemoryStream();
+                    using (var gzip = new GZipStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+                    {
+                        gzip.Write(Singles(mesh.Positions, unitsPerFoot));
+                        gzip.Write(Singles(mesh.Normals, 1));
+                        gzip.Write(MemoryMarshal.AsBytes<int>(steps));
+                    }
+                    json.WriteBase64String("triangles", packed.ToArray());
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+
+                static ReadOnlySpan<byte> Singles(double[] values, double scale) =>
+                    MemoryMarshal.AsBytes<float>(Array.ConvertAll(values, value => (float)(value * scale)));
+            }
+            void Loops(IReadOnlyList<IReadOnlyList<FamilyVertex>> loops)
+            {
+                json.WriteStartArray("loops");
+                foreach (var loop in loops)
+                {
+                    json.WriteStartArray();
+                    foreach (var vertex in loop)
+                    {
+                        json.WriteStartArray();
+                        json.WriteNumberValue(vertex.X);
+                        json.WriteNumberValue(vertex.Y);
+                        json.WriteNumberValue(vertex.Z);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
+            }
+            void Arcs(IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs)
+            {
+                if (arcs == null)
+                {
+                    json.WriteNull("arcs");
+                    return;
+                }
+                json.WriteStartArray("arcs");
+                foreach (var loop in arcs)
+                {
+                    json.WriteStartArray();
+                    foreach (var segment in loop)
+                    {
+                        if (segment is not { } arc) json.WriteNullValue();
+                        else
+                        {
+                            json.WriteStartArray();
+                            foreach (int item in new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.Way, arc.StartQuarter, arc.Quarters, arc.Facets })
+                                json.WriteNumberValue(item);
+                            json.WriteEndArray();
+                        }
+                    }
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
+            }
+            void WriteModel(FamilyModel written)
+            {
+                json.WriteStartObject();
+                json.WriteStartArray("stored");
+                foreach (var variable in written.Variables) Number(null, variable.Stored);
+                json.WriteEndArray();
+                json.WriteStartArray("anchored");
+                foreach (var variable in written.Variables) json.WriteBooleanValue(variable.Anchored);
+                json.WriteEndArray();
+                json.WriteStartArray("equations");
+                foreach (var equation in written.Equations)
+                {
+                    json.WriteStartObject();
+                    json.WriteStartArray("terms");
+                    foreach (var term in equation.Terms)
+                    {
+                        json.WriteStartArray();
+                        json.WriteNumberValue(term.Variable);
+                        json.WriteNumberValue(term.Coefficient);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                    Optional("parameter", equation.ParameterId);
+                    json.WriteNumber("sign", equation.Sign);
+                    Number("constant", equation.Constant);
+                    json.WriteNumber("source", equation.SourceElementId);
+                    json.WriteBoolean("weak", equation.IsWeak);
+                    json.WriteBoolean("offset", equation.IsOffset);
+                    json.WriteBoolean("mayBeEmpty", equation.MayBeEmpty);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteStartArray("extrusions");
+                foreach (var extrusion in written.Extrusions)
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("id", extrusion.ElementId);
+                    Loops(extrusion.Loops);
+                    json.WriteNumber("axis", extrusion.Axis);
+                    json.WriteNumber("start", extrusion.Start);
+                    json.WriteNumber("end", extrusion.End);
+                    Arcs(extrusion.Arcs);
+                    Optional("material", extrusion.MaterialParameterId);
+                    Optional("visibility", extrusion.VisibilityParameterId);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteStartArray("revolutions");
+                foreach (var revolution in written.Revolutions)
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("id", revolution.ElementId);
+                    Loops(revolution.Loops);
+                    json.WriteNumber("axis", revolution.Axis);
+                    json.WriteNumber("normal", revolution.Normal);
+                    json.WriteNumber("axisPosition", revolution.AxisPosition);
+                    json.WriteNumber("planePosition", revolution.PlanePosition);
+                    Arcs(revolution.Arcs);
+                    Optional("material", revolution.MaterialParameterId);
+                    Optional("visibility", revolution.VisibilityParameterId);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteStartArray("combinations");
+                foreach (var combination in written.Combinations)
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("id", combination.ElementId);
+                    Integers("members", combination.Members.Select(id => (long)id));
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteStartArray("placements");
+                foreach (var placement in written.Placements)
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("id", placement.ElementId);
+                    Integers("origin", placement.Origin.Select(variable => (long)variable));
+                    json.WriteStartArray("basis");
+                    foreach (var vector in placement.Basis)
+                    {
+                        json.WriteStartArray();
+                        foreach (double component in vector) Number(null, component);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                    Optional("visibility", placement.VisibilityParameterId);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteEndObject();
+            }
+        }
+        return (Encoding.UTF8.GetString(stream.ToArray()), used);
+
+        static string Id(int id) => id.ToString(CultureInfo.InvariantCulture);
+        static string Key(FamilyFaceKey key) => string.Create(CultureInfo.InvariantCulture, $"{(int)key.Kind} {key.Loop} {key.Segment}");
+    }
+
+    private static string ReadScript()
+    {
+        var assembly = typeof(FamilyTypeProgram).Assembly;
+        using var stream = assembly.GetManifestResourceStream("RvtIO.Resources.family_types.js")
+            ?? throw new InvalidOperationException("The assembly lacks the script of the family types.");
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+}

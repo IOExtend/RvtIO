@@ -46,6 +46,7 @@ internal static class BlockParser
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         progress?.Invoke(0, pending.Count);
         if (OperatingSystem.IsBrowser() && state.PartitionScratch != null && !GRepParserV2.IsDecodeTracingEnabled()
+            && !state.FineCircularEdges && !state.KeepSurfaces
             && BrowserPendingGeometry.WorkerDecoder is { } dispatch)
         {
             BrowserPendingGeometry.Decode(pending, dispatch, Skip, Decode, Apply);
@@ -74,7 +75,7 @@ internal static class BlockParser
             if (Skip(job)) return null;
             var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
             var geometry = GRepParserV2.Parse(data, start, job.Size, shareEqualVertices: state.ShareEqualVertices,
-                keepSource: state.KeepBlockSources && !job.IsFamilyCut);
+                keepSource: state.KeepBlockSources && !job.IsFamilyCut, fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
             if (geometry != null && !job.IsFamilyCut)
                 ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size);
             return geometry;
@@ -2407,7 +2408,9 @@ internal static class BlockParser
             if (dataSize == 0) { pos++; continue; }
             if (pos + 16 + (int)dataSize > d.Length) break;
 
-            if (ElementIdEncoding.IsSupported(eid))
+            // A block repeats its size at its end. Without that copy the bytes only read as a header, and the strings behind
+            // them are not those of the id they happen to hold.
+            if (ElementIdEncoding.IsSupported(eid) && BitConverter.ToUInt32(d, pos + 12 + (int)dataSize) == dataSize)
             {
                 int ds = pos + 16, de = ds + (int)dataSize;
                 int limit = de - 9;

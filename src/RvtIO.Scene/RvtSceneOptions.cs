@@ -30,4 +30,16 @@ public sealed class RvtSceneOptions
     /// <summary>Reads scene geometry using the class schema of the file when <see cref="RvtSceneReader"/> opens it.
     /// This skips conversion to the Revit 2022 layout. Off by default.</summary>
     public bool ReadSourceSceneGeometry { get; set; }
+
+    /// <summary>Draws the circular edges of cylinders with the points the file stores, so a circle looks round instead of a polygon
+    /// of about eight sides. It is <see cref="RvtReaderOptions.FineCircularEdges"/> of the read, and for a family file it also cuts
+    /// the curved faces finer on their surfaces (<see cref="RvtIO.Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>); default false,
+    /// which keeps the scene equal to Revit's low detail level. More faces are built, so a viewer of a single family asks for it and
+    /// a viewer of a large project leaves it off.</summary>
+    public bool FineCircularEdges { get; set; }
+
+    /// <summary>Gives the types of a family file other than its saved one as a program a page computes them with
+    /// (<see cref="RvtSceneFamilyTypes.Program"/>) instead of computing their instances here; default false. A scene does not
+    /// grow with the number of types then, and the consumer runs JavaScript to show them.</summary>
+    public bool FamilyTypeProgram { get; set; }
 }

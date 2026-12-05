@@ -5,7 +5,7 @@ namespace RvtIO.Parsing;
 
 /// <summary>Reads geometry from a GRep in the file's own class schema.</summary>
 internal sealed partial class NativeGRepReader(SchemaDocument schema, bool captureSceneGraph = false,
-    bool includeDetailLevels = true)
+    bool includeDetailLevels = true, bool fineCircularEdges = false, bool keepSurfaces = false)
 {
     internal sealed record Instance(long SymbolId, double[] Transform, int NodeIndex);
 

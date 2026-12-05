@@ -5,7 +5,8 @@ using RvtIO.Parsing;
 namespace RvtIO.Internal;
 
 /// <summary>Keeps decoded geometry for resident reads and exact block references for scratch-backed reads.</summary>
-internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null) : IEnumerable<KeyValuePair<uint, GRepData>>
+internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool fineCircularEdges = false, bool keepSurfaces = false)
+    : IEnumerable<KeyValuePair<uint, GRepData>>
 {
     [Flags]
     internal enum DetailAlternatives : byte
@@ -35,7 +36,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null) : IE
     }
 
     private sealed class Replay(PartitionChunks.Block block, uint size, GRepData decoded, bool nativeWallBody,
-        bool recordProjectReferences, GeometryReplayArchive? archive, SourceRecord? source = null,
+        bool recordProjectReferences, GeometryReplayArchive? archive, bool fineCircularEdges, bool keepSurfaces, SourceRecord? source = null,
         ReadOnlyMemory<byte> encoded = default, Rank? deferredSceneRank = null)
     {
         private const int DeferredQuantity = 0, NoQuantity = 1, HasQuantity = 2;
@@ -116,7 +117,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null) : IE
             using var silenceReplay = DiagnosticSink.Use(TextWriter.Null);
             return (source is { } native
                     ? native.Reader.ReadSceneGeometry(data, start, checked((int)size), native.Owner, native.RuntimeId)
-                    : GRepParserV2.Parse(data, start, size, nativeWallBody: nativeWallBody))
+                    : GRepParserV2.Parse(data, start, size, nativeWallBody: nativeWallBody, fineCircularEdges: fineCircularEdges, keepSurfaces: keepSurfaces))
                 ?? throw new InvalidOperationException("A previously decoded geometry block could not be read from scratch.");
         }
     }
@@ -150,7 +151,8 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null) : IE
         bool nativeWallBody = false, SourceRecord? source = null, ReadOnlyMemory<byte> encoded = default,
         Rank? deferredSceneRank = null) =>
         entries[id] = block is { } stored
-            ? new(null, new Replay(stored, size, value, nativeWallBody, RecordProjectReferences, archive, source, encoded, deferredSceneRank))
+            ? new(null, new Replay(stored, size, value, nativeWallBody, RecordProjectReferences, archive,
+                fineCircularEdges, keepSurfaces, source, encoded, deferredSceneRank))
             : new(value, null);
 
     internal bool TryGetBoundingBox(uint id, out double[]? box)
@@ -164,7 +166,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null) : IE
     {
         if (entries.ContainsKey(id)) return false;
         entries.Add(id, block is { } stored
-            ? new(null, new Replay(stored, size, value, nativeWallBody: false, RecordProjectReferences, archive))
+            ? new(null, new Replay(stored, size, value, nativeWallBody: false, RecordProjectReferences, archive, fineCircularEdges, keepSurfaces))
             : new(value, null));
         return true;
     }

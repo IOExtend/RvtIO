@@ -1107,6 +1107,7 @@ public static partial class RvtRevisionDiffer
             DetailLevelQuantities = source.DetailLevelQuantities,
             PlacedFacesOnDemand = source.PlacedFacesOnDemand,
             ShareEqualVertices = source.ShareEqualVertices,
+            FineCircularEdges = source.FineCircularEdges,
             UndrawnFacesOnDemand = source.UndrawnFacesOnDemand,
             Diagnostics = diag,
             Progress = source.Progress,

@@ -42,17 +42,20 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
         using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
         var pages = new List<Page>();
         List<ExportSourceLoops>? sourceLoops = null;
+        List<(int Face, ExactSurface Surface)>? surfaces = null;
         int first = 0;
         for (int i = 0; i < faces.Count; i++)
         {
             var face = faces[i];
             if (retainSourceLoops && (face.FirstSourceLoop != null || face.SourceLoops != null))
                 (sourceLoops ??= []).Add(new(i - first, face.FirstSourceLoop, face.SourceLoops));
+            if (face.Surface is { } surface) (surfaces ??= []).Add((i - first, surface));
             WriteFace(writer, face, retainSourceLoops);
             if (output.Length < PageBytes && i + 1 < faces.Count) continue;
             var block = storage.Add(output.GetBuffer().AsSpan(0, checked((int)output.Length)));
-            pages.Add(new Page(first, i + 1, block, sourceLoops));
+            pages.Add(new Page(first, i + 1, block, sourceLoops, surfaces));
             sourceLoops = null;
+            surfaces = null;
             first = i + 1;
             output.SetLength(0);
             if (output.Capacity > 2 * PageBytes) output.Capacity = PageBytes;
@@ -74,6 +77,9 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
                     faces[loops.Face].FirstSourceLoop = loops.First;
                     faces[loops.Face].SourceLoops = loops.All;
                 }
+            if (page.Surfaces != null)
+                foreach (var (index, surface) in page.Surfaces)
+                    faces[index].Surface = surface;
             if (page.Block.Length <= 2 * PageBytes)
             {
                 cachedPage = page;
@@ -87,7 +93,8 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
     private readonly record struct ExportSourceLoops(int Face, IReadOnlyList<double[]>? First,
         IReadOnlyList<List<double[]>>? All);
 
-    private sealed record Page(int First, int End, PartitionChunks.Chunk Block, List<ExportSourceLoops>? SourceLoops);
+    private sealed record Page(int First, int End, PartitionChunks.Chunk Block, List<ExportSourceLoops>? SourceLoops,
+        List<(int Face, ExactSurface Surface)>? Surfaces);
 
     private sealed class FaceList(GeometryFaceStore store, Page[] pages, int count) : IReadOnlyList<GeoFace>
     {

@@ -13,10 +13,12 @@ internal sealed partial class BrowserGRepWire
     private readonly List<object?> _read = [];
     private readonly List<BrFace> _solidFaces = [];
     private GRepData? _deferredQuantityRoot;
-    private bool _keepArchiveProfiles;
+    private bool _keepArchiveExtras;
     private int _revolvedIndex;
     private Dictionary<int, Func<double, double[]>>? _writtenProfiles;
     private readonly IReadOnlyDictionary<int, Func<double, double[]>>? _archivedProfiles;
+    private Dictionary<int, ExactSurface>? _writtenSurfaces;
+    private readonly IReadOnlyDictionary<int, ExactSurface>? _archivedSurfaces;
     internal static readonly bool Reuse = Environment.GetEnvironmentVariable("IOEXTEND_PROBE_WIRE_ALLOC_CONTROL") != "1";
     internal static readonly bool UseBoundedCursor =
         Environment.GetEnvironmentVariable("IOEXTEND_PROBE_GREP_WIRE_CURSOR") == "1";
@@ -29,8 +31,9 @@ internal sealed partial class BrowserGRepWire
     internal BrowserGRepWire(BinaryWriter? writer = null, BinaryReader? reader = null) =>
         (Writer, Reader) = (writer!, reader == null ? null! : new GeometryWireReader(reader));
 
-    internal BrowserGRepWire(byte[] encoded, IReadOnlyDictionary<int, Func<double, double[]>>? archivedProfiles = null)
-        => (Writer, Reader, _archivedProfiles) = (null!, new GeometryWireReader(encoded), archivedProfiles);
+    internal BrowserGRepWire(byte[] encoded, IReadOnlyDictionary<int, Func<double, double[]>>? archivedProfiles = null,
+        IReadOnlyDictionary<int, ExactSurface>? archivedSurfaces = null)
+        => (Writer, Reader, _archivedProfiles, _archivedSurfaces) = (null!, new GeometryWireReader(encoded), archivedProfiles, archivedSurfaces);
 
     internal void WriteSceneHeader(GRepData geometry)
     {
@@ -79,17 +82,18 @@ internal sealed partial class BrowserGRepWire
     }
 
     internal bool TryWrite(GRepData value, bool allowDeferredRootQuantities = false)
-        => TryWrite(value, allowDeferredRootQuantities, keepArchiveProfiles: false, out _);
+        => TryWrite(value, allowDeferredRootQuantities, keepArchiveExtras: false, out _, out _);
 
     internal bool TryWriteArchive(GRepData value, bool allowDeferredRootQuantities,
-        out Dictionary<int, Func<double, double[]>>? profiles)
-        => TryWrite(value, allowDeferredRootQuantities, keepArchiveProfiles: true, out profiles);
+        out Dictionary<int, Func<double, double[]>>? profiles, out Dictionary<int, ExactSurface>? surfaces)
+        => TryWrite(value, allowDeferredRootQuantities, keepArchiveExtras: true, out profiles, out surfaces);
 
-    private bool TryWrite(GRepData value, bool allowDeferredRootQuantities, bool keepArchiveProfiles,
-        out Dictionary<int, Func<double, double[]>>? profiles)
+    private bool TryWrite(GRepData value, bool allowDeferredRootQuantities, bool keepArchiveExtras,
+        out Dictionary<int, Func<double, double[]>>? profiles, out Dictionary<int, ExactSurface>? surfaces)
     {
         profiles = null;
-        _keepArchiveProfiles = keepArchiveProfiles;
+        surfaces = null;
+        _keepArchiveExtras = keepArchiveExtras;
         _revolvedIndex = 0;
         _deferredQuantityRoot = allowDeferredRootQuantities && value.CoarseQuantityAvailability == null ? value : null;
         _written.Clear();
@@ -102,6 +106,7 @@ internal sealed partial class BrowserGRepWire
             for (int i = 0; i < _solidFaces.Count; i++)
                 WriteList(_solidFaces[i].Solid, face => WriteRef(face, WriteBrFace));
             profiles = _writtenProfiles;
+            surfaces = _writtenSurfaces;
             return true;
         }
         catch (UnsupportedShapeException)
@@ -112,6 +117,7 @@ internal sealed partial class BrowserGRepWire
         {
             _deferredQuantityRoot = null;
             _writtenProfiles = null;
+            _writtenSurfaces = null;
             _written.Clear();
             _solidFaces.Clear();
         }
@@ -149,7 +155,13 @@ internal sealed partial class BrowserGRepWire
 
     private void WriteRef<T>(T? value, Action<T> write) where T : class
     {
-        if (BeginReference(value)) write(value!);
+        if (!BeginReference(value)) return;
+        if (value is GRepFace { Surface: { } surface })
+        {
+            if (!_keepArchiveExtras) throw Unsupported;
+            (_writtenSurfaces ??= []).Add(_written.Count - 1, surface);
+        }
+        write(value!);
     }
 
     private int BeginReadReference<T>(out T? value) where T : class
@@ -172,6 +184,8 @@ internal sealed partial class BrowserGRepWire
         int slot = BeginReadReference<T>(out var value);
         if (slot < 0) return value;
         value = read();
+        if (_archivedSurfaces?.TryGetValue(slot, out var surface) == true && value is GRepFace face)
+            face.Surface = surface;
         _read[slot] = value;
         return value;
     }

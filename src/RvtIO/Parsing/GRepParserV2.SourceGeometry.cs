@@ -51,7 +51,7 @@ internal static partial class GRepParserV2
             fields[field] = value;
         }
 
-        internal GRepData? Build(Func<long, int> runtimeId, bool includeDetailLevels)
+        internal GRepData? Build(Func<long, int> runtimeId, bool includeDetailLevels, bool fineCircularEdges = false, bool keepSurfaces = false)
         {
             foreach (var instance in primitives.Instances)
             {
@@ -65,10 +65,21 @@ internal static partial class GRepParserV2
                 if (mesh.MaterialId is long material)
                     cursor.QueueInts[mesh.Topology.OwnerQueueIndex] = new() { ["m_materialID"] = runtimeId(material) };
             }
-            var geometry = BuildRepresentation(cursor);
-            if (includeDetailLevels && geometry is { HasDetailLevelAlternatives: true })
-                PopulateVisibleDetailLevels(cursor, geometry, replay: null);
-            return geometry;
+            bool priorFineEdges = t_fineCircularEdges, priorKeepSurfaces = t_keepSurfaces;
+            t_fineCircularEdges = fineCircularEdges;
+            t_keepSurfaces = keepSurfaces;
+            try
+            {
+                var geometry = BuildRepresentation(cursor);
+                if (includeDetailLevels && geometry is { HasDetailLevelAlternatives: true })
+                    PopulateVisibleDetailLevels(cursor, geometry, replay: null);
+                return geometry;
+            }
+            finally
+            {
+                t_fineCircularEdges = priorFineEdges;
+                t_keepSurfaces = priorKeepSurfaces;
+            }
         }
     }
 }

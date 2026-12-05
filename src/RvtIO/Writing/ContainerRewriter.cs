@@ -60,12 +60,13 @@ internal static class ContainerRewriter
     /// <paramref name="replacements"/> (its path, for example <c>Formats/Latest</c>; names compare without regard to case, as in the
     /// container) holds the given bytes.</summary>
     /// <param name="beforeCheck">Called with the path of the temporary file once it is written and before it is read back; tests change the file there.</param>
+    /// <param name="beforePublish">Called after verification, before the temporary file is moved to its final path.</param>
     /// <exception cref="ArgumentException">A key names no stream of the source (it may name a storage), or two keys name the same stream.</exception>
     /// <exception cref="IOException">The output exists (the source itself included), its folder is missing, the source is open for writing in
     /// another process (Windows only), or a file cannot be read or written.</exception>
     /// <exception cref="InvalidDataException">The source directory is damaged, or the written file differs from what was meant to be written.</exception>
     internal static ContainerRewriteResult Rewrite(string sourcePath, string outputPath, IReadOnlyDictionary<string, byte[]> replacements,
-        Action<string>? beforeCheck = null)
+        Action<string>? beforeCheck = null, Action? beforePublish = null)
     {
         var replacementByName = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, bytes) in replacements)
@@ -81,6 +82,7 @@ internal static class ContainerRewriter
             var result = WriteTemporary(sourcePath, temporary, replacementByName);
             beforeCheck?.Invoke(temporary);
             CheckWritten(temporary, result.Entries, result.RootStorage);
+            beforePublish?.Invoke();
             File.Move(temporary, output, overwrite: false);
             return result;
         }

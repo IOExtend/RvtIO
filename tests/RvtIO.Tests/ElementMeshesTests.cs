@@ -262,6 +262,22 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Partial, element.Coverage);
     }
 
+    [Fact]
+    public void SceneScratchPreservesExactFamilySurface()
+    {
+        using var scratch = new MemoryStream();
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2)!;
+        var face = Face([[2, 0, 0], [0, 2, 0], [0, 2, 1]], [1, 1, 0]);
+        face.Surface = surface;
+        var geometry = new GeometryData { Faces = [face] };
+
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = geometry });
+
+        var restored = Assert.Single(geometry.ReadFaces);
+        Assert.NotSame(face, restored);
+        Assert.Same(surface, restored.Surface);
+    }
+
     [Theory]
     [InlineData(null, false)]
     [InlineData(0u, true)]
@@ -763,13 +779,13 @@ public class ElementMeshesTests
         var info = new RevitFileInfo
         {
             IsStandaloneFamily = true,
-            StandaloneFamilyOwnerId = 17,
+            FamilyOwnerId = 17,
             Elements = [owned, nestedDefinition],
         };
 
         Assert.Same(owned, Assert.Single(ElementMeshes.DrawableElements(info)).Element);
 
-        info.StandaloneFamilyOwnerId = null;
+        info.FamilyOwnerId = null;
         Assert.Empty(ElementMeshes.DrawableElements(info));
     }
 

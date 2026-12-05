@@ -1,0 +1,454 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+using RvtIO.Families;
+using RvtIO.Meshes;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+/// <summary>The script a page computes the types of a family with, run in Node, gives what <see cref="ElementMeshes"/> gives:
+/// the same refusals, elements, materials and triangles, with corners and normals to 1e-9. Without Node on the PATH the
+/// comparisons are skipped.</summary>
+public class FamilyTypeProgramTests
+{
+    private const double Scale = 0.3048, Tolerance = 1e-9;
+    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103, Finish = 200, Visible = 201;
+
+    // The materials of the synthetic families, and the graphics style 5 that gives material 9.
+    private static bool IsMaterial(int id) => id is 7 or 8 or 9;
+
+    private static int MaterialOf(GeoFace face) =>
+        face.RenderStyleId is { } own && IsMaterial(own) ? own
+        : face.NestedRenderStyleId is { } nested && IsMaterial(nested) ? nested
+        : face.GeometryStyle == 5 ? 9 : 0;
+
+    [Fact]
+    public void TheScriptCanStandInAPage()
+    {
+        Assert.NotEmpty(RvtFamilyTypeProgram.Script);
+        Assert.DoesNotContain("<!--", RvtFamilyTypeProgram.Script);
+    }
+
+    // A page computes the types from its own copy of the model: a member added here reaches the page only when
+    // FamilyTypeProgram writes it and family_types.js reads it, and the comparisons below see its loss only in a family that
+    // uses it.
+    [Theory]
+    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model Nested Refusal")]
+    // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
+    [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
+    [InlineData(typeof(FamilyModel), "Combinations Equations Extrusions Placements Revolutions Variables")]
+    [InlineData(typeof(FamilyVariable), "Anchored Stored")]
+    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MayBeEmpty ParameterId Sign SourceElementId Terms")]
+    [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
+    [InlineData(typeof(FamilyVertex), "X Y Z")]
+    [InlineData(typeof(FamilyExtrusion), "Arcs Axis ElementId End Loops MaterialParameterId Materials Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius StartQuarter Way")]
+    [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId Loops MaterialParameterId Materials Normal PlanePosition VisibilityParameterId")]
+    [InlineData(typeof(FamilyCombination), "ElementId Members")]
+    // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
+    [InlineData(typeof(FamilyPlacement), "Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
+    [InlineData(typeof(FamilyFaceKey), "Kind Loop Segment")]
+    [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
+    [InlineData(typeof(NestedPlacementState), "Shape Stored")]
+    // Link, formulas and type values of a loaded family are read in C# only.
+    [InlineData(typeof(NestedShape), "Formulas Link Model TypeValues")]
+    public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
+    {
+        var found = (type.IsEnum ? Enum.GetNames(type) : type
+                .GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .Select(property => property.Name).Where(name => name != "EqualityContract"))
+            .Order(StringComparer.Ordinal);
+
+        Assert.True(string.Join(' ', found) == members, $"{type.Name} has the members '{string.Join(' ', found)}'. Pass a new one "
+            + "to the page (FamilyTypeProgram.cs and family_types.js) unless only C# reads it, then list it here.");
+    }
+
+    [SkippableFact]
+    public void ABoxIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(SyntheticFamily.Leaf())),
+            [(Width, 3), (Height, 2)], [(Width, 5), (Height, 4)], [(Width, 0), (Height, 2)], [(Width, 3)],
+            [(Width, double.NaN), (Height, 2)]);
+
+        Assert.Equal(["", "", "degenerate-geometry", "underdetermined", "inconsistent"], codes);
+    }
+
+    [SkippableFact]
+    public void ASegmentSavedWithoutALengthIsComputedAsInCSharp()
+    {
+        const long Apron = 106;
+        var codes = AssertSame(Prepared(Model(SyntheticFamily.Apron(Apron, -1))),
+            [(Width, 3), (Height, 2), (Apron, 0.5)], [(Width, 3), (Height, 2), (Apron, 0)], [(Width, 3), (Height, 2), (Apron, -0.5)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], codes);
+    }
+
+    [SkippableFact]
+    public void AMaterialAndAVisibilityParameterActAsInCSharp()
+    {
+        var model = Model(SyntheticFamily.Leaf());
+        model = model with { Extrusions = [model.Extrusions[0] with { MaterialParameterId = Finish, VisibilityParameterId = Visible }] };
+
+        var codes = AssertSame(Prepared(model),
+            [(Width, 3), (Height, 2), (Finish, 7), (Visible, 1)], [(Width, 3), (Height, 2), (Finish, 1234), (Visible, 1)],
+            [(Width, 3), (Height, 2), (Visible, 0)], [(Width, 3), (Height, 2), (Finish, 7)], [(Width, 3), (Height, 2), (Visible, 1)]);
+
+        Assert.Equal(["", "", "", "underdetermined", "underdetermined"], codes);
+    }
+
+    [SkippableFact]
+    public void ArcsAreComputedAsInCSharp()
+    {
+        var disc = AssertSame(Prepared(Model(SyntheticArcs.Disc())),
+            [(Height, 2), (Diameter, 2)], [(Height, 3), (Diameter, 5)], [(Height, 2), (Diameter, 0)], [(Height, -1), (Diameter, 2)]);
+        var rounded = AssertSame(Prepared(Model(SyntheticArcs.RoundedLeaf())),
+            [(Width, 3), (Height, 2), (Radius, 0.25)], [(Width, 4), (Height, 1), (Radius, 0.4)],
+            [(Width, 3), (Height, 2), (Radius, 0.6)], [(Width, 0.4), (Height, 2), (Radius, 0.25)]);
+
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], disc);
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], rounded);
+    }
+
+    [SkippableFact]
+    public void RevolutionsAreComputedAsInCSharp()
+    {
+        var cylinder = AssertSame(Prepared(Model(SyntheticRevolution.Cylinder())),
+            [(Width, 1), (Height, 2)], [(Width, 2.5), (Height, 0.5)], [(Width, 0), (Height, 2)]);
+        var cone = AssertSame(Prepared(Model(SyntheticRevolution.Frustum())),
+            [(Width, 1), (Height, 2), (Diameter, 0.5)], [(Width, 1), (Height, 2), (Diameter, 2)],
+            [(Width, 1), (Height, 2), (Diameter, 1)], [(Width, 1), (Height, 2), (Diameter, -1)]);
+        // A tube with a hollow in its wall: flat rings, and a loop inside a loop.
+        var tube = AssertSame(Prepared(Tube()), [(Width, 2), (Height, 2)], [(Width, 3), (Height, 4)], [(Width, 0.8), (Height, 2)],
+            [(Width, 2), (Height, 1)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], cylinder);
+        Assert.Equal(["", "", "", "degenerate-geometry"], cone);
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], tube);
+    }
+
+    [SkippableFact]
+    public void RevolutionsOfArcsAreComputedAsInCSharp()
+    {
+        var rounded = AssertSame(Prepared(Model(SyntheticRevolution.Rounded())),
+            [(Width, 2), (Height, 2), (Diameter, 0.5)], [(Width, 3), (Height, 4), (Diameter, 1)],
+            [(Width, 2), (Height, 2), (Diameter, 2)], [(Width, 2), (Height, 2), (Diameter, 0)]);
+        var kept = AssertSame(Prepared(Model(SyntheticRevolution.Rounded(heldEnds: 1))),
+            [(Width, 2), (Height, 2), (Diameter, 0.5)], [(Width, 3), (Height, 2), (Diameter, 0.5)]);
+
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], rounded);
+        Assert.Equal(["", "inconsistent"], kept);
+    }
+
+    [SkippableFact]
+    public void HolesAndCombinationsAreComputedAsInCSharp()
+    {
+        // A plate with a round hole and a ring, joined; and an element of the shape that the model holds nothing of.
+        var model = new FamilyModel(
+            [
+                new(-2, true), new(2, true), new(-2, true), new(2, true), new(0, true), new(0.5, false), new(-0.5, false),
+                new(0.5, false), new(0, true), new(1, false), new(1, false), new(-1, false), new(0.5, false), new(-0.5, false),
+                new(0.5, false),
+            ],
+            [
+                Labelled(5, 1), Labelled(6, -1), Labelled(7, 1), Labelled(9, 1, Height),
+                Labelled(10, 2), Labelled(11, -2), Labelled(12, 1), Labelled(13, -1), Labelled(14, 1),
+            ],
+            [
+                new(50, [[new(0, 2, 0), new(1, 2, 0), new(1, 3, 0), new(0, 3, 0)], [new(5, 4, 0), new(6, 4, 0)]], 2, 8, 9,
+                    new Dictionary<FamilyFaceKey, int> { [new(FamilyFaceKind.EndCap, 0)] = 7 }, null, null,
+                    [[null, null, null, null], Circle(4, 4, 7)]),
+                new(51, [[new(10, 4, 0), new(11, 4, 0)], [new(12, 4, 0), new(13, 4, 0)]], 2, 9, 3,
+                    new Dictionary<FamilyFaceKey, int>(), null, null, [Circle(4, 4, 10), Circle(4, 4, 14)]),
+            ])
+        {
+            Combinations = [new(60, [50, 51])],
+        };
+        var prepared = Prepared(model) with { Elements = [60, 999] };
+
+        var codes = AssertSame(prepared, [(Radius, 0.5), (Height, 1)], [(Radius, 0.75), (Height, 1.5)], [(Radius, 1.5), (Height, 1)],
+            [(Radius, 2.5), (Height, 1)]);
+
+        Assert.Equal(["", "", "", "degenerate-geometry"], codes);
+
+        static FamilyEquation Labelled(int variable, int sign, long parameter = Radius) =>
+            new([new(variable, 1)], parameter, sign, 0, 70 + variable);
+        static IReadOnlyList<FamilyArcSegment?> Circle(int centreU, int centreV, int radius) =>
+            [new FamilyArcSegment(centreU, centreV, radius, 1, 0, 2, 12), new FamilyArcSegment(centreU, centreV, radius, 1, 2, 2, 12)];
+    }
+
+    // The instance stands at the height of one parameter; the other is what it takes, and the file stores it for the value 1.
+    [SkippableFact]
+    public void AnInstanceTakenFromTheFileIsMovedAsInCSharp()
+    {
+        var model = new FamilyModel([new(0, true), new(0, true), new(1, false)], [new([new(2, 1)], Height, 1, 0, 70)], [])
+        {
+            Placements = [new(80, 61, 61, [0, 1, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Visible)],
+        };
+        var held = new GeoFace([0, 0, 1], [0, 0, 1])
+        {
+            OuterVertices = [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], RenderStyleId = 7,
+        };
+        var why = new RvtFamilyRefusal("unsupported-construct", "nested family 5: forms that a parameter hides");
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80], null)
+        {
+            Carried = new Dictionary<int, CarriedInstance> { [80] = new([held], new Dictionary<long, double?> { [Width] = 1 }, why) },
+        };
+
+        var codes = AssertSame(prepared, [(Height, 1), (Width, 1), (Visible, 1)], [(Height, 3), (Width, 1), (Visible, 1)],
+            [(Height, 3), (Width, 2), (Visible, 1)], [(Height, 3), (Width, 2), (Visible, 0)]);
+
+        Assert.Equal(["", "", "unsupported-construct", ""], codes);
+        var moved = ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [Height] = 3, [Width] = 1, [Visible] = 1 }, MaterialOf, 0);
+        var mesh = Assert.Single(Assert.Single(moved.Elements!).Meshes);
+        Assert.Equal(7, mesh.MaterialId);
+        Assert.All(Enumerable.Range(0, mesh.Positions.Length / 3), i => Assert.Equal(3, mesh.Positions[3 * i + 2], 1e-12));
+    }
+
+    // An imported drawing is hundreds of thousands of triangles: a page holds them compressed.
+    [Fact]
+    public void TheTrianglesOfAnInstanceTakenFromTheFileAreCompressed()
+    {
+        var model = new FamilyModel([new(0, true)], [], [])
+        {
+            Placements = [new(80, 61, 61, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null)],
+        };
+        var faces = Enumerable.Range(0, 1000).Select(i => new GeoFace([0, 0, 0], [0, 0, 1])
+        {
+            OuterVertices = [[i, 0, 0], [i + 1, 0, 0], [i + 1, 1, 0], [i, 1, 0]],
+        }).ToArray();
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80], null)
+        {
+            Carried = new Dictionary<int, CarriedInstance>
+            {
+                [80] = new(faces, new Dictionary<long, double?>(), new RvtFamilyRefusal("unsupported-construct", "")),
+            },
+        };
+
+        var (data, _) = FamilyTypeProgram.Describe(prepared, null, [new Dictionary<long, double>()], MaterialOf, IsMaterial, Scale, 0);
+
+        // 2002 vertices of 24 bytes and 6000 indices of 4 are 96 thousand characters as they are.
+        Assert.True(data.Length < 30_000, $"{data.Length} characters");
+    }
+
+    [SkippableFact]
+    public void EveryTypeOfEverySampleIsComputedAsInCSharp()
+    {
+        int computed = 0;
+        foreach (string file in FamilyFiles.All())
+        {
+            var document = RvtDocument.Open(file,
+                new RvtReaderOptions { R22Layout = true, FineCircularEdges = true, SeparateFacesWithDistinctOpenings = true });
+            if (document.FamilyTypes is not { Types.Count: > 0 } types) continue;
+            var indexes = Enumerable.Range(0, types.Types.Count).ToList();
+            var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+            var program = ElementMeshes.BuildFamilyTypeProgram(document, indexes, Scale);
+            if (program.Data == null)
+            {
+                Assert.All(expected, type => Assert.Equal(program.Refusal, type.Refusal));
+                continue;
+            }
+            computed += Compare(expected, Run(program.Data), Path.GetFileName(file), document.RawData.Family!.Prepared!);
+            var used = expected.SelectMany(type => type.Elements ?? []).SelectMany(element => element.Meshes)
+                .Select(mesh => mesh.MaterialId).Where(id => id > 0);
+            Assert.Empty(used.Except(program.MaterialIds));
+        }
+        Assert.True(computed > 0, "No type of a sample was computed.");
+    }
+
+    private static FamilyModel Model(FamilyRecords records)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        return model!;
+    }
+
+    // A wall from the radius 1 to the radius of the parameter, up to the height of the other, with a hollow in it.
+    private static FamilyModel Tube()
+    {
+        // Variables: 0 the axis and the plane, 1 and 2 the radii of the wall, 3 and 4 its ends, 5 to 8 the hollow.
+        FamilyVariable[] variables =
+            [new(0, true), new(0.5, true), new(2, false), new(0, true), new(2, false), new(0.75, true), new(1, true), new(0.5, true), new(1.5, true)];
+        IReadOnlyList<FamilyVertex> Rectangle(int inner, int outer, int bottom, int top) =>
+            [new(inner, 0, bottom), new(outer, 0, bottom), new(outer, 0, top), new(inner, 0, top)];
+        return new FamilyModel(variables, [new([new(2, 1)], Width, 1, 0, 70), new([new(4, 1)], Height, 1, 0, 71)], [])
+        {
+            Revolutions =
+            [
+                new(50, [Rectangle(1, 2, 3, 4), Rectangle(5, 6, 7, 8)], 2, 1, 0, 0,
+                    new Dictionary<FamilyFaceKey, int>(), null, null),
+            ],
+        };
+    }
+
+    /// <summary>The model with a stored face for each face it has at its stored positions, and its forms as the elements.</summary>
+    private static FamilyPreparation Prepared(FamilyModel model)
+    {
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var faces = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>();
+        // The stored faces give by turns their own material, that of the symbol face, that of the graphics style and none.
+        GeoFace Stored() => (faces.Count % 4) switch
+        {
+            0 => new([0, 0, 0], [0, 0, 1]) { RenderStyleId = 7 },
+            1 => new([0, 0, 0], [0, 0, 1]) { NestedRenderStyleId = 8 },
+            2 => new([0, 0, 0], [0, 0, 1]) { GeometryStyle = 5 },
+            _ => new([0, 0, 0], [0, 0, 1]) { RenderStyleId = -1 },
+        };
+        foreach (var extrusion in model.Extrusions)
+            FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
+            {
+                if (!faces.ContainsKey((extrusion.ElementId, key))) faces[(extrusion.ElementId, key)] = Stored();
+                return 0;
+            });
+        foreach (var revolution in model.Revolutions)
+            FamilyRevolutionBuilder.Faces(revolution, positions, key =>
+            {
+                if (!faces.ContainsKey((revolution.ElementId, key))) faces[(revolution.ElementId, key)] = Stored();
+                return 0;
+            });
+        var elements = model.Extrusions.Select(extrusion => extrusion.ElementId)
+            .Concat(model.Revolutions.Select(revolution => revolution.ElementId)).ToArray();
+        return new FamilyPreparation(model, faces, elements, null);
+    }
+
+    /// <summary>Compares the types of a synthetic family and returns the refusal code of each, "" for a computed one.</summary>
+    private static string[] AssertSame(FamilyPreparation prepared, params (long Id, double Value)[][] types)
+    {
+        var values = types.Select(type => type.ToDictionary(item => item.Id, item => item.Value)).ToList();
+        var expected = values.Select(type =>
+            ElementMeshes.ComputeShape(prepared, null, type, MaterialOf, ElementMeshes.SmoothFacets)).ToList();
+        var (data, materials) = FamilyTypeProgram.Describe(prepared, null, values, MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        Compare(expected, Run(data), "synthetic", prepared);
+        var used = expected.SelectMany(type => type.Elements ?? []).SelectMany(element => element.Meshes)
+            .Select(mesh => mesh.MaterialId).Where(id => id > 0);
+        Assert.Empty(used.Except(materials));
+        return expected.Select(type => type.Refusal?.Code ?? "").ToArray();
+    }
+
+    private sealed record Mesh(int Material, double[] Positions, double[] Normals, int[] Indices);
+
+    private sealed record Answer(RvtFamilyRefusal? Refusal, List<(long Id, List<Mesh> Meshes)>? Elements);
+
+    // The page holds the meshes of an instance taken from the file in single precision.
+    private static int Compare(IReadOnlyList<RvtFamilyTypeMeshes> expected, IReadOnlyList<Answer> actual, string family,
+        FamilyPreparation prepared)
+    {
+        Assert.Equal(expected.Count, actual.Count);
+        int computed = 0;
+        for (int type = 0; type < expected.Count; type++)
+        {
+            string where = $"{family}, type {type}";
+            Assert.True(expected[type].Refusal == actual[type].Refusal,
+                $"{where}: C# {expected[type].Refusal?.ToString() ?? "computes"}, the script {actual[type].Refusal?.ToString() ?? "computes"}");
+            if (expected[type].Elements is not { } elements) continue;
+            computed++;
+            Assert.Equal(elements.Select(element => (long)element.ElementId), actual[type].Elements!.Select(element => element.Id));
+            for (int i = 0; i < elements.Count; i++)
+            {
+                var (id, meshes) = actual[type].Elements![i];
+                string at = $"{where}, element {id}";
+                Assert.True(elements[i].Meshes.Select(mesh => mesh.MaterialId).SequenceEqual(meshes.Select(mesh => mesh.Material)),
+                    $"{at}: materials {string.Join(",", elements[i].Meshes.Select(mesh => mesh.MaterialId))} and {string.Join(",", meshes.Select(mesh => mesh.Material))}");
+                foreach (var (own, other) in elements[i].Meshes.Zip(meshes))
+                {
+                    Assert.True(own.Indices.SequenceEqual(other.Indices), $"{at}: other triangles");
+                    double tolerance = prepared.Carried?.ContainsKey((int)id) == true ? 1e-6 : Tolerance;
+                    Close(own.Positions, other.Positions, Scale, tolerance, $"{at}: corner");
+                    Close(own.Normals, other.Normals, 1, tolerance, $"{at}: normal");
+                }
+            }
+        }
+        return computed;
+
+        static void Close(IReadOnlyList<double> own, IReadOnlyList<double> other, double scale, double tolerance, string what)
+        {
+            Assert.True(own.Count == other.Count, $"{what}s: {own.Count} and {other.Count} numbers");
+            for (int i = 0; i < own.Count; i++)
+                Assert.True(Math.Abs(own[i] * scale - other[i]) <= tolerance * Math.Max(1, Math.Abs(other[i])),
+                    $"{what} number {i}: {own[i] * scale} and {other[i]}");
+        }
+    }
+
+    // Writes what each type gives as bytes: the numbers of a large family do not fit a text.
+    private const string Harness = """
+        'use strict';
+        const fs = require('fs');
+        const [script, data, output] = process.argv.slice(2);
+        require(script);
+        const out = fs.openSync(output, 'w');
+        const bytes = array => fs.writeSync(out, new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+        const int = value => bytes(Int32Array.of(value));
+        const text = value => { const encoded = Buffer.from(value, 'utf8'); int(encoded.length); bytes(encoded); };
+        (async () => {
+          const program = await globalThis.familyTypeProgram(fs.readFileSync(data, 'utf8'));
+          int(program.count);
+          for (let type = 0; type < program.count; type++) {
+            const answer = program.compute(type);
+            if (answer.refusal) { int(1); text(answer.refusal.code); text(answer.refusal.detail); continue; }
+            int(0);
+            int(answer.elements.length);
+            for (const element of answer.elements) {
+              text(String(element.id));
+              int(element.meshes.length);
+              for (const mesh of element.meshes) {
+                int(mesh.material); int(mesh.positions.length); int(mesh.indices.length);
+                bytes(mesh.positions); bytes(mesh.normals); bytes(mesh.indices);
+              }
+            }
+          }
+          fs.closeSync(out);
+        })();
+        """;
+
+    private static List<Answer> Run(string data)
+    {
+        string folder = Directory.CreateTempSubdirectory("rvtio-family-program-").FullName;
+        try
+        {
+            string script = Path.Combine(folder, "family_types.js"), harness = Path.Combine(folder, "harness.js"),
+                input = Path.Combine(folder, "data.json"), output = Path.Combine(folder, "answers.bin");
+            File.WriteAllText(script, RvtFamilyTypeProgram.Script);
+            File.WriteAllText(harness, Harness);
+            File.WriteAllText(input, data);
+            var start = new ProcessStartInfo("node") { RedirectStandardError = true, UseShellExecute = false };
+            foreach (string argument in new[] { harness, script, input, output }) start.ArgumentList.Add(argument);
+            Process? process = null;
+            try { process = Process.Start(start); }
+            catch (Win32Exception) { }
+            using (process ?? throw new SkipException("Node.js is not on the PATH."))
+            {
+                string error = process!.StandardError.ReadToEnd();
+                process.WaitForExit();
+                Assert.True(process.ExitCode == 0, error);
+            }
+            using var reader = new BinaryReader(File.OpenRead(output), Encoding.UTF8);
+            string Text() => Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
+            double[] Doubles(int count) => [.. Enumerable.Range(0, count).Select(_ => reader.ReadDouble())];
+            return [.. Enumerable.Range(0, reader.ReadInt32()).Select(_ =>
+            {
+                if (reader.ReadInt32() != 0) return new Answer(new(Text(), Text()), null);
+                var elements = new List<(long, List<Mesh>)>();
+                for (int count = reader.ReadInt32(); count > 0; count--)
+                {
+                    long id = long.Parse(Text(), System.Globalization.CultureInfo.InvariantCulture);
+                    var meshes = new List<Mesh>();
+                    for (int mesh = reader.ReadInt32(); mesh > 0; mesh--)
+                    {
+                        int material = reader.ReadInt32(), numbers = reader.ReadInt32(), indices = reader.ReadInt32();
+                        meshes.Add(new(material, Doubles(numbers), Doubles(numbers),
+                            [.. Enumerable.Range(0, indices).Select(_ => reader.ReadInt32())]));
+                    }
+                    elements.Add((id, meshes));
+                }
+                return new Answer(null, elements);
+            })];
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+}

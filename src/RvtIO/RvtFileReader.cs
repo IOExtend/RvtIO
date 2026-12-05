@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using OpenMcdf;
+using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -130,8 +131,11 @@ public partial class RvtFileReader
         diag?.WriteLine($"ProjectInfo: {projectInfo.Count} fields");
         bool isStandaloneFamily = root.TryOpenStream("PartAtom", out var partAtom);
         partAtom?.Dispose();
-        int? familyOwnerId = isStandaloneFamily && elemTableIsExact
-            ? StandaloneFamilyOwner.ReadExistingKey(root, ids, elemTable) : null;
+        // Only a file with the family catalogue entry is asked for its owner: the question decompresses the document stream.
+        long? owner = isStandaloneFamily ? FamilyDocument.OwnerId(root) : null;
+        int? familyOwnerId = owner is not long id ? null : ids != null ? ids.Key(id) : id <= int.MaxValue ? (int)id : null;
+        // The content of a family document is its elements: nothing of it is left out as a loaded family's content.
+        bool projectElementsOnly = _options.ProjectElementsOnly && familyOwnerId == null;
 
         var transmissionData = TransmissionDataReader.Read(root);
         diag?.WriteLine($"TransmissionData: {transmissionData?.ExternalReferences.Count ?? 0} external refs");
@@ -171,9 +175,10 @@ public partial class RvtFileReader
             var (wideInfo, wideState) = ParseModel(root, chunks, framedStreams, partitionStreams.Sum(s => s.Count),
                 r22View: false, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
                 projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-                staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids);
+                staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly,
+                keepSurfaces: familyOwnerId != null);
             wideInfo.IsStandaloneFamily = isStandaloneFamily;
-            wideInfo.StandaloneFamilyOwnerId = familyOwnerId;
+            wideInfo.FamilyOwnerId = familyOwnerId;
             WideModel = wideInfo;
             WideState = backing == null ? wideState : null;
         }
@@ -201,11 +206,13 @@ public partial class RvtFileReader
         var (rvtInfo, state) = ParseModel(root, chunks, readFrames, partitionChunkCount,
             r22View, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
             projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
-            staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, progress);
+            staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly,
+            keepSurfaces: familyOwnerId != null, progress);
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
-        rvtInfo.StandaloneFamilyOwnerId = familyOwnerId;
+        rvtInfo.FamilyOwnerId = familyOwnerId;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
         storage?.Apply(rvtInfo);
+        if (owner is long familyId) rvtInfo.Family = FamilyRecordReader.Read(root, rvtInfo, ids, familyId, routing.Current);
         ElementBuilder.ReportUndrawnFacesBuiltAgain(state, diag);
         CaptureScratchExportFacts?.Invoke(state);
         LastParsingState = backing == null ? state : null;
@@ -274,6 +281,8 @@ public partial class RvtFileReader
         TextWriter? diag,
         Action<string> LogPhase,
         ElementIdMap? ids,
+        bool projectElementsOnly,
+        bool keepSurfaces,
         IProgress<RvtReadProgress>? progress = null)
     {
         if (ids != null && !r22View)
@@ -291,6 +300,8 @@ public partial class RvtFileReader
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
             PlacedFaces = !archiveSourceGeometry && _options.PlacedFacesOnDemand ? new() : null,
             ShareEqualVertices = _options.ShareEqualVertices,
+            FineCircularEdges = _options.FineCircularEdges,
+            KeepSurfaces = keepSurfaces,
             KeepBlockSources = keepBlockSources,
             // Without the measures at the other detail levels nothing but the placements reads a block again.
             UndrawnFaces = keepBlockSources ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
@@ -319,10 +330,14 @@ public partial class RvtFileReader
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
             PartitionChunkCount = partitionChunkCount,
         };
-        if (chunks.Store is { } geometryBacking && (state.ReadSourceSceneGeometry
-            || Environment.GetEnvironmentVariable("RVTIO_GEOMETRY_REPLAY_ARCHIVE") == "1"))
-            state.GrepBlocks = new(new GeometryReplayArchive(geometryBacking, largeSourceRecords: state.ReadSourceSceneGeometry));
-        state.GrepBlocks.RecordProjectReferences = _options.ProjectElementsOnly && elemTableIsExact && wideSchema is null;
+        if (chunks.Store is { } geometryBacking)
+        {
+            bool archive = state.ReadSourceSceneGeometry || Environment.GetEnvironmentVariable("RVTIO_GEOMETRY_REPLAY_ARCHIVE") == "1";
+            if (archive || state.FineCircularEdges || state.KeepSurfaces)
+                state.GrepBlocks = new(archive ? new GeometryReplayArchive(geometryBacking, largeSourceRecords: state.ReadSourceSceneGeometry) : null,
+                    state.FineCircularEdges, state.KeepSurfaces);
+        }
+        state.GrepBlocks.RecordProjectReferences = projectElementsOnly && elemTableIsExact && wideSchema is null;
         progress?.Report(new("element-records"));
         var sourceRecordTimer = state.ReadSourceSceneGeometry && progress != null ? Stopwatch.StartNew() : null;
         long sourceRecordBytes = sourceRecordTimer == null ? 0 : GC.GetTotalAllocatedBytes(precise: false);
@@ -357,7 +372,7 @@ public partial class RvtFileReader
         LogPhase("Records parsed");
 
         // With the option, the geometry of a record outside an exact element table waits until something kept refers to it.
-        if (_options.ProjectElementsOnly && elemTableIsExact && state.WideSchema == null)
+        if (projectElementsOnly && elemTableIsExact && state.WideSchema == null)
             state.RecordsNotReferredTo = state.Records.Keys.Where(id => !state.ElemTable.ContainsKey(id)).ToHashSet();
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
@@ -1063,7 +1078,7 @@ public partial class RvtFileReader
         long geometryArchiveTicks = 0;
         long parameterArchiveTicks = 0;
         var familyContent = state.FamilyDocumentElements;
-        bool buildProjectDependencies = _options.ProjectElementsOnly && elemTableIsExact
+        bool buildProjectDependencies = projectElementsOnly && elemTableIsExact
             && (extraRecordIds.Count > 0 || familyContent is { Count: > 0 });
         HashSet<int>? archivedParameterReferences = buildProjectDependencies && archiveParameters != null
             && familyContent is not { Count: > 0 } ? [] : null;
@@ -1907,7 +1922,8 @@ public partial class RvtFileReader
     internal static void ReadSourceSceneGeometry(ParsingState state, SchemaDocument schema,
         IReadOnlyList<PartitionFraming.Framed?> partitions, TextWriter? diag, bool includeDetailLevels = true)
     {
-        var reader = new NativeGRepReader(schema, captureSceneGraph: true, includeDetailLevels);
+        var reader = new NativeGRepReader(schema, captureSceneGraph: true, includeDetailLevels,
+            fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
         var sourceTypes = schema.Classes.Where(type => type.Name is "GElement" or "GRep").Select(type => type.Id).ToHashSet();
         var ids = state.ElementIds;
         int RuntimeId(long source) => ids?.Key(source) ?? unchecked((int)source);
@@ -1915,7 +1931,7 @@ public partial class RvtFileReader
             : ids.TryGetKey(source, out int key) ? key
             : throw new InvalidOperationException("A decoded geometry record referred to an unregistered element ID.");
         int eligible = 0, built = 0;
-        var dispatch = BrowserSourceGeometry.WorkerFactory?.Invoke(schema, includeDetailLevels);
+        var dispatch = state.FineCircularEdges || state.KeepSurfaces ? null : BrowserSourceGeometry.WorkerFactory?.Invoke(schema, includeDetailLevels);
         using var batches = dispatch == null ? null : new BrowserSourceGeometry.Batch(dispatch, ids, Apply,
             archiveGeometry: state.PartitionScratch != null);
         foreach (var frame in partitions)
@@ -3870,7 +3886,8 @@ public partial class RvtFileReader
         {
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
             var (data, start) = job.Block.Read();
-            var geometry = GRepParserV2.Parse(data, start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources);
+            var geometry = GRepParserV2.Parse(data, start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
+                fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;
@@ -4629,18 +4646,25 @@ public partial class RvtFileReader
                 var units = bySource.GetOrAdd(key, static (source, parsingState) =>
                 {
                     string? specType = source.ForgeId == null ? null : parsingState.ForgeParamSpecs.GetValueOrDefault(source.ForgeId);
-                    string? unitCat = specType != null ? GetUnitCategory(specType) : null;
-                    if (unitCat == null && source.Name is { } bipName)
-                        unitCat = GetUnitCategoryFromBipName(bipName);
-                    if (unitCat == null) return null;
-                    var (symbol, factor) = GetUnitDisplay(unitCat);
-                    return new Parameter.Metadata(SpecType: specType, Symbol: symbol, Factor: factor);
+                    return DisplayUnits(specType, source.Name);
                 }, state);
                 if (units != null && (units.SpecType != param.SpecType || units.Symbol != param.UnitSymbol || units.Factor != param.ConversionFactor))
                     elem.Parameters[index].SetDisplayUnits(units);
             }
             archive?.Invoke(elem);
         }
+    }
+
+    /// <summary>The display unit of a number: by its spec, else by the words of its built-in name; null when neither gives
+    /// one.</summary>
+    internal static Parameter.Metadata? DisplayUnits(string? specType, string? name)
+    {
+        string? unitCat = specType != null ? GetUnitCategory(specType) : null;
+        if (unitCat == null && name != null)
+            unitCat = GetUnitCategoryFromBipName(name);
+        if (unitCat == null) return null;
+        var (symbol, factor) = GetUnitDisplay(unitCat);
+        return new Parameter.Metadata(SpecType: specType, Symbol: symbol, Factor: factor);
     }
 
     /// <summary>Extract unit category from spec type URN.</summary>

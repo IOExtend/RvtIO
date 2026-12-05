@@ -70,7 +70,8 @@ public class RvtReaderOptions
     /// the type given to an element whose own one was not decoded) is derived from the built elements only, as it is for a
     /// file read by its own class schema, where the records outside the table are never built. For a consumer that draws or
     /// lists the project, such as a scene. It applies when the element table of the file was read exactly; otherwise every
-    /// element is built. Off by default.</summary>
+    /// element is built. It has no effect on a family document (<see cref="RvtDocument.FamilyOwnerId"/>), whose elements are
+    /// the content of its family. Off by default.</summary>
     public bool ProjectElementsOnly { get; set; }
 
     /// <summary>Measure doors, windows and structural columns at the detail levels the IFC export measures them at: the surface of
@@ -97,6 +98,13 @@ public class RvtReaderOptions
     /// vertex arrays are not kept twice. For a consumer that only reads the geometry, as a scene does: writing into a vertex
     /// of one face in place then moves it in every face that shares it. Off by default.</summary>
     public bool ShareEqualVertices { get; set; }
+
+    /// <summary>The circular edge where a cylinder meets a plane square to its axis is sampled for the faces of a body the way Revit's
+    /// low detail level samples it: about eight points to the circle of a pipe of the size of a hand. The file stores finer points for
+    /// the same edge. With the option the faces take the stored points, so a circle looks round where the default shows a polygon. A
+    /// consumer that shows the geometry asks for it; an export that has to equal the low level leaves it off, which is the default.
+    /// More faces are built, and the faces of the other kinds of surface do not change.</summary>
+    public bool FineCircularEdges { get; set; }
 
     /// <summary>Some elements are never drawn by a mesh extraction: a group template and its members, an element outside an exact
     /// element table (a record found outside it, a definition that is a geometry block alone) and, with

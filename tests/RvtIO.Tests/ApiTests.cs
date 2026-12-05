@@ -1025,7 +1025,7 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
         foreach (int id in new[] { 263584, 263597, 263610, 263623, 263733, 263865 })
             Assert.Equal(1757, _doc.GetElement(id)!.TypeId);
         Assert.Equal(100907, _doc.GetElement(290112)!.TypeId);
-        Assert.Equal(16, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Фундамент")));
+        Assert.Equal(12, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Фундамент")));
         Assert.Equal([6844], Enumerable.Range(6840, 11).Where(id => _doc.GetElement(id) != null));
 
         var e6844 = _doc.GetElement(6844);
@@ -1094,12 +1094,14 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     [SkippableFact]
     public void SearchBetonString()
     {
-        // both counts include id 172544, a load case by its header that Revit does not return as an element
-        Assert.Equal(46, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
-        Assert.Equal(55,_doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
+        // both counts include id 172544, a load case by its header that Revit does not return as an element; a graphic
+        // style and a category element have no name of their own here and are in neither, and a material keeps its own
+        // name instead of the name of the element that its type link guessed
+        Assert.Equal(38, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
+        Assert.Equal(48, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
         var material = _doc.GetElement(100935)!;
         Assert.Equal("OST_Materials", material.Category);
-        Assert.Equal("Бетон", material.Name);
+        Assert.Equal("Бетон - Железобетон", material.Name);
         var legend = _doc.GetElement(158904)!;
         Assert.Equal("OST_PreviewLegendComponents", legend.Category);
         Assert.Equal("Фундамент - Бетон 300мм", legend.Name);
@@ -1889,8 +1891,9 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
         Assert.Equal(TypeName, type.Name);
         Assert.Equal("OST_Walls", type.Category);
         Assert.Equal([100907, 100928, 100935, 100940, 100941, 159011, 105725], type.References!);
-        Assert.Equal("Бетон", _doc.GetElement(100935)!.Name);
-        Assert.Equal("Гипсовый штукатурный раствор", _doc.GetElement(100941)!.Name);
+        // the names that the materials of the wall layers store, not the names of the elements that their type links guessed
+        Assert.Equal("Бетон - Железобетон", _doc.GetElement(100935)!.Name);
+        Assert.Equal("Штукатурка", _doc.GetElement(100941)!.Name);
 
         var wall = _doc.GetElement(290112);
         Console.WriteLine($"Wall 290112: Name={wall?.Name ?? "NULL"}, Cat={wall?.Category}, TypeId={wall?.TypeId}");

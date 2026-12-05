@@ -302,7 +302,7 @@ internal sealed partial class BrowserGRepWire
         if (value.ProfileAt is { } profile)
         {
             // Curve evaluators stay in the local archive and are never sent to another worker.
-            if (!_keepArchiveProfiles) throw Unsupported;
+            if (!_keepArchiveExtras) throw Unsupported;
             (_writtenProfiles ??= new()).Add(index, profile);
         }
 

@@ -97,7 +97,7 @@ internal sealed partial class NativeGRepReader
                         graph.AddConditionValue(index, condition.Field, (int)condition.Integer);
         }
         unsupported = null;
-        return graph.Build(runtimeId, includeDetailLevels);
+        return graph.Build(runtimeId, includeDetailLevels, fineCircularEdges, keepSurfaces);
     }
 
     private static string? CaptureSceneField(SchemaClass declaring, SchemaField field)

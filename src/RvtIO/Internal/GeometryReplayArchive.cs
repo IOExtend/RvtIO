@@ -12,7 +12,8 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
     private long bytes, records, reads, deferredRoots;
     private long sizeLimited, unsupported, sourceReplays;
 
-    internal readonly record struct Record(PartitionChunks.Chunk Chunk, Dictionary<int, Func<double, double[]>>? Profiles);
+    internal readonly record struct Record(PartitionChunks.Chunk Chunk, Dictionary<int, Func<double, double[]>>? Profiles,
+        Dictionary<int, ExactSurface>? Surfaces);
 
     internal Record? TryWrite(GRepData geometry, bool allowDeferredRootQuantities = false)
     {
@@ -24,12 +25,12 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
             codec ??= new BrowserGRepWire(writer: new BinaryWriter(buffer));
             try
             {
-                if (!codec.TryWriteArchive(geometry, allowDeferredRootQuantities, out var profiles))
+                if (!codec.TryWriteArchive(geometry, allowDeferredRootQuantities, out var profiles, out var surfaces))
                 {
                     unsupported++;
                     return null;
                 }
-                var record = Store(buffer.WrittenSpan, profiles);
+                var record = Store(buffer.WrittenSpan, profiles, surfaces);
                 if (allowDeferredRootQuantities && geometry.CoarseQuantityAvailability == null) deferredRoots++;
                 return record;
             }
@@ -54,18 +55,19 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
         }
     }
 
-    private Record Store(ReadOnlySpan<byte> encoded, Dictionary<int, Func<double, double[]>>? profiles = null)
+    private Record Store(ReadOnlySpan<byte> encoded, Dictionary<int, Func<double, double[]>>? profiles = null,
+        Dictionary<int, ExactSurface>? surfaces = null)
     {
         var record = backing.Add(encoded);
         bytes += encoded.Length;
         records++;
-        return new(record, profiles);
+        return new(record, profiles, surfaces);
     }
 
     internal GRepData Read(Record record)
     {
         byte[] encoded = backing.Read(record.Chunk);
-        var geometry = new BrowserGRepWire(encoded, record.Profiles).ReadRecord(0, encoded.Length);
+        var geometry = new BrowserGRepWire(encoded, record.Profiles, record.Surfaces).ReadRecord(0, encoded.Length);
         Interlocked.Increment(ref reads);
         return geometry;
     }

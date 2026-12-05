@@ -51,6 +51,47 @@ public class R22TranscoderTests
     private static void Owned(BinaryWriter w, int tag) { w.Write(0xFFFFFFFFu); w.Write((ushort)tag); }
 
     [Fact]
+    public void Payload_PrunesExplicitlyDroppedIdsFromSameWidthRecords()
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "Identifier", 0, 1, [Field("m_id", 4)], []),
+                new(2, "ElementId", 0, 1, [Field("m_id", 14, 0, 1)], []),
+                new(30, "Holder", 0, 1, [Field("m_host", 14, 0, 2), Field("m_members", 14, 0x50, 2)], []),
+            ],
+        };
+        var record = Bytes(writer =>
+        {
+            writer.Write((ushort)30);
+            writer.Write(7);
+            writer.Write(2u);
+            writer.Write(7);
+            writer.Write(42);
+        });
+        var transcoder = new R22Transcoder(schema, schema, 4);
+        Assert.Equal(record, transcoder.Payload(record, 0, record.Length));
+
+        var walker = new WideBlockWalker(schema, (owner, field) => WideBlockWalker.AllItemsKeyPrefix + owner.Name + "." + field.Name, []);
+        var walk = walker.Run(record, 0, record.Length, 30);
+        Assert.True(walk.Exact, walk.Error);
+        Assert.Collection(walk.Captures.Where(c => c.IsElementId),
+            first => { Assert.Equal(7, first.Integer); Assert.Equal(2, first.Offset); },
+            second => { Assert.Equal(7, second.Integer); Assert.Equal(10, second.Offset); },
+            third => { Assert.Equal(42, third.Integer); Assert.Equal(14, third.Offset); });
+
+        transcoder.SetDroppedElementIds(new HashSet<ulong> { 7 });
+        var expected = Bytes(writer =>
+        {
+            writer.Write((ushort)30);
+            writer.Write(-1);
+            writer.Write(1u);
+            writer.Write(42);
+        });
+        Assert.Equal(expected, transcoder.Payload(record, 0, record.Length));
+    }
+    [Fact]
     public void Payload_RenumbersCutsInsertsAndLeavesOutUnknownObjects()
     {
         var block = Bytes(w =>
@@ -83,12 +124,90 @@ public class R22TranscoderTests
         Assert.True(walk.Exact, walk.Error);
     }
 
+    // the fields the 2022 class adds at the end of an object are inserted where the next object starts: cutting that one keeps them
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Payload_KeepsTheFieldsAddedAtTheEndOfAnObjectBeforeOneItCuts(bool forReader)
+    {
+        var target = Target();
+        target.Classes[target.Classes.FindIndex(c => c.Id == 10)] = new(10, "Store", 0, 1, [Field("m_value", 4), Field("m_later", 4)], []);
+        var block = Bytes(w =>
+        {
+            w.Write((ushort)5);
+            Owned(w, 3);                                   // m_pStore
+            w.Write(1u); Owned(w, 4);                      // m_items: an Extra
+            w.Write(77L); w.Write(5);                      // m_id, m_added
+            w.Write(0u);                                   // m_name, empty
+            w.Write(42);                                   // Store
+            w.Write(9);                                    // Extra
+        });
+        var expected = Bytes(w =>
+        {
+            w.Write((ushort)11);
+            Owned(w, 10);
+            w.Write(0u);
+            w.Write(77); w.Write(0);                       // m_id, m_gone
+            w.Write(0u);
+            w.Write(42); w.Write(0);                       // Store: m_value, m_later
+        });
+        var result = new R22Transcoder(Source(), target, 8, forReader: forReader).Payload(block, 0, block.Length);
+        Assert.Equal(expected, result);
+        var walk = new WideBlockWalker(target, (_, _) => null, []).Run(result!, 0, result!.Length, 11);
+        Assert.True(walk.Exact, walk.Error);
+    }
+
     [Fact]
     public void Payload_WritesFieldsInTheOrderOfThe2022Class()
     {
         var block = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
         var expected = Bytes(w => { w.Write((ushort)12); w.Write(77); w.Write(2); w.Write(1); });
         Assert.Equal(expected, new R22Transcoder(Source(), Target(), 8).Payload(block, 0, block.Length));
+    }
+
+    [Fact]
+    public void Payload_TakesARenamedNarrowedFieldFromTheSource()
+    {
+        var source = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "Identifier", 0, 2, [Field("m_id64", 11)], []),
+                new(2, "ElementId", 0, 1, [Field("m_id", 14, 0, 1)], []),
+                new(30, "Holder", 0, 1, [Field("m_nodes", 14, 0x50, 31)], []),
+                new(31, "TreeItemData", 0, 1, [Field("m_identifier", 11), Field("m_parentOrOtherDataId", 11), Field("m_type", 4)], []),
+            ],
+        };
+        var target = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "Identifier", 0, 1, [Field("m_id", 4)], []),
+                new(2, "ElementId", 0, 1, [Field("m_id", 14, 0, 1)], []),
+                new(40, "Holder", 0, 1, [Field("m_nodes", 14, 0x50, 41)], []),
+                new(41, "TreeItemData", 0, 1, [Field("m_id", 4), Field("m_parentIdOrOtherData", 4), Field("m_type", 4)], []),
+            ],
+        };
+        var block = Bytes(w =>
+        {
+            w.Write((ushort)30);
+            w.Write(2u);
+            w.Write(1069808L); w.Write(1069828L); w.Write(5);
+            w.Write(1069463L); w.Write(1069433L); w.Write(1);
+        });
+        var expected = Bytes(w =>
+        {
+            w.Write((ushort)40);
+            w.Write(2u);
+            w.Write(1069808); w.Write(1069828); w.Write(5);
+            w.Write(1069463); w.Write(1069433); w.Write(1);
+        });
+
+        var result = new R22Transcoder(source, target, 8).Payload(block, 0, block.Length);
+
+        Assert.Equal(expected, result);
+        var walk = new WideBlockWalker(target, (_, _) => null, []).Run(result!, 0, result!.Length, 40);
+        Assert.True(walk.Exact, walk.Error);
     }
 
     [Fact]
@@ -583,7 +702,7 @@ public class R22TranscoderTests
             expected.AddRange(data[source..end]);
 
             var given = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(editType))!;
-            foreach (var e in edits) given.Add(Activator.CreateInstance(editType, e.Start, e.End, e.Replacement));
+            foreach (var e in edits) given.Add(Activator.CreateInstance(editType, e.Start, e.End, e.Replacement, null));
             Assert.Equal(expected.ToArray(), (byte[])apply.Invoke(null, [input.Invoke([new ReadOnlyMemory<byte>(data)]), start, end, given])!);
         }
 
@@ -591,7 +710,7 @@ public class R22TranscoderTests
         foreach (var overlapping in new[] { new[] { (2, 6), (4, 8) }, new[] { (4, 8), (2, 6) } })
         {
             var given = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(editType))!;
-            foreach (var (from, to) in overlapping) given.Add(Activator.CreateInstance(editType, from, to, Array.Empty<byte>()));
+            foreach (var (from, to) in overlapping) given.Add(Activator.CreateInstance(editType, from, to, Array.Empty<byte>(), null));
             var refused = Assert.Throws<System.Reflection.TargetInvocationException>(() => apply.Invoke(null, [input.Invoke([new ReadOnlyMemory<byte>(new byte[10])]), 0, 10, given]));
             Assert.Equal("overlapping edits", refused.InnerException!.Message);
         }
