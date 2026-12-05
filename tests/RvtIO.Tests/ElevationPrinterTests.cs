@@ -4904,12 +4904,13 @@ public class ElevationPrinterTests
 
     [Theory]
     [InlineData(false, false)]
+    [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void Collect_ClipsProjectedRailsBehindVerifiedStairCutsInCallouts(bool closed, bool callout)
+    public void Collect_ClipsProjectedRailsBehindVerifiedStairCutsInFineSections(bool closed, bool callout)
     {
         var view = SectionView(900, [10, 0, 0]);
-        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, callout ? 20 : 50);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -1, 2, 4, true);
         view.SectionViewerId = 905;
@@ -4939,8 +4940,8 @@ public class ElevationPrinterTests
         bool projectedTread = content.Edges.Any(edge => !edge.IsCut && edge.CategoryId == stairs.CategoryId
             && Math.Abs(edge.Y1 - 1.4 * FeetToMillimetres) < 1e-6
             && Math.Abs(edge.Y2 - edge.Y1) < 1e-6);
-        Assert.Equal(!(closed && callout), projectedTread);
-        if (closed && callout)
+        Assert.Equal(!closed, projectedTread);
+        if (closed)
         {
             Assert.Single(content.DetailCutFaces!);
             Assert.Equal(new[] { (0d, 1d), (2d, 3d) },

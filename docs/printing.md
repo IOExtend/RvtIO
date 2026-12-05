@@ -844,6 +844,9 @@ in feet. At three heights, sampling the upward-facing triangles of the Revit sec
 same ray visibility counts as sampling the decoded model. Including the section mesh's cut caps increased the main
 surface's coverage but left the pad-associated surface dominant in the trial.
 Regular cropped fine sections with the saved opaque display exclude model geometry in categories hidden in that view.
+In regular fine sections, closed stair solids supply cut masks as they do in fine callouts. A projected
+edge that recedes from the section plane is clipped inside the cut tread or riser. The cut boundary
+and projected spans outside the closed solid keep their usual strokes.
 In every elevation and section, when the project element table has been read exactly, geometry that places nothing
 stays out of the drawing: records discovered outside the table, which are loaded family content or records the
 document no longer holds, and family types, whose geometry is in the family's own coordinates.

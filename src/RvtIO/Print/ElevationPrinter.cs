@@ -537,7 +537,7 @@ public static partial class ElevationPrinter
         var terrainForeground = new List<List<(double X, double Y)>>();
         var terrainSectionMasks = new List<List<(double X, double Y)>>();
         var cutFaces = paintDetailCuts ? terrainSectionMasks : modelSectionMasks;
-        bool hasClosedCalloutStairCut = false;
+        bool hasClosedStairCut = false;
         List<List<(double X, double Y)>>? detailRoofCuts = paintDetailCuts ? [] : null;
         bool joinSectionCores = regularFineSection && viewDetail == 3;
         Dictionary<int, List<List<(double X, double Y)>>>? jointRings = paintDetailCuts || joinSectionCores
@@ -2025,13 +2025,13 @@ public static partial class ElevationPrinter
                     requireClosed: true, includeFaceOpenings: true).ToList();
                 if (rings.Count > 0) solidCuts.Add((cutInk, rings));
             }
-            bool cutStairInCallout = opaqueFineSection && (detailCallout || paintDetailCuts)
-                && categoryId == (int)BuiltInCategory.OST_Stairs;
-            if (cutStairInCallout && cutFaces != null && geometry.BrepSolids is { Count: > 0 } calloutStairSolids)
+            bool capStair = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Stairs;
+            bool cappedStair = false;
+            if (capStair && cutFaces != null && geometry.BrepSolids is { Count: > 0 } stairSolidsToCap)
             {
                 // A cut tread or riser masks the projection behind it. Trace each solid separately
                 // so adjoining parts cannot leave branches in the cut profile.
-                foreach (var solid in calloutStairSolids)
+                foreach (var solid in stairSolidsToCap)
                 {
                     if (!solid.IsClosed || solid.FaceIndices.Count < 4
                         || solid.FaceIndices.Any(index => (uint)index >= (uint)geometry.Faces.Count))
@@ -2040,7 +2040,8 @@ public static partial class ElevationPrinter
                     if (ClosedSectionWithOpenings(solidFaces, planeOrigin, D, H, V) is { } caps)
                     {
                         cutFaces.AddRange(caps);
-                        hasClosedCalloutStairCut = true;
+                        cappedStair = true;
+                        hasClosedStairCut = true;
                     }
                 }
             }
@@ -2053,7 +2054,7 @@ public static partial class ElevationPrinter
                 var stairCut = ClosedSectionRings(geometry.Faces, planeOrigin, D, H, V, requireClosed: true).ToList();
                 if (!HasNestedSectionRings(stairCut))
                 {
-                    if (!cutStairInCallout && geometry.BrepSolids is { Count: > 0 } stairSolids
+                    if (regularFineSection && !cappedStair && geometry.BrepSolids is { Count: > 0 } stairSolids
                         && stairSolids.All(solid => solid.IsClosed))
                         modelSectionMasks?.AddRange(stairCut);
                     foreach (var ring in stairCut)
@@ -3053,7 +3054,7 @@ public static partial class ElevationPrinter
             bool BehindCap(CollectedEdge edge) =>
                 edge.FaceA >= 0 && !edge.IsCut && (edge.NearDepth > viewPlaneDepth + 1
                     // A projected stair edge can start at the cut plane and recede behind a cut riser.
-                    || hasClosedCalloutStairCut && IsStairBodyCategory(edge.CategoryId)
+                    || hasClosedStairCut && IsStairBodyCategory(edge.CategoryId)
                         && edge.NearDepth >= viewPlaneDepth - 1e-6 && edge.MidDepth > viewPlaneDepth + 1);
             var visible = VisibleTerrainEdges(edges.Where(BehindCap), cutFaces, [], coverBoundary: false).ToList();
             edges.RemoveAll(edge => BehindCap(edge));
