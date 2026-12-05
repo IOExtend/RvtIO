@@ -1495,7 +1495,10 @@ public static partial class ElevationPrinter
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
                         || corners.All(corner => Math.Abs(Project(corner, face.Normal, 1)
                             - Project(corners[0], face.Normal, 1)) < 1e-6));
-                if (Math.Abs(projected) < (projectedSilhouette || fineFace ? 1e-6 : 4000)) continue;
+                bool fineFurnitureSurface = furnitureCylinder is { Radius: > 0 } && meshSilhouette != null
+                    && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
+                        ?.SerializedMaterialTransparency is not > 0;
+                if (Math.Abs(projected) < (projectedSilhouette || fineFace || fineFurnitureSurface ? 1e-6 : 4000)) continue;
                 depth /= corners.Count;
                 foreach (var (x, y) in points)
                 {

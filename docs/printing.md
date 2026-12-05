@@ -926,6 +926,7 @@ Regular fine sections also approximate ambient shadows on supported planar opaqu
 placed geometry reduces the ambient light at sampled points. Regular cropped sections include placed terrain
 and other verified planar facets. An opaque hit inside the local sampling radius blocks its ray completely.
 Fine section callouts also sample ambient shadows on the saved mesh facets of opaque cylindrical furniture surfaces.
+The closed furniture mesh supplies the small facets of rounded ends as well as the long side facets.
 Facets of the same cylinder can share one shaded image clipped to their combined outlines. The printer
 preserves separate fills when an intervening projected face overlaps the cylinder.
 For the cylindrical television housing in Main Stair Detail, analytic radial normals and denser ray

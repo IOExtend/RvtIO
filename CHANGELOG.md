@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Preserve the shaded surfaces of rounded furniture ends in fine section callouts.
 - Account for blocked light from visible terrain on projected interior walls in fine sections.
 - Print saved nosings, risers and landing outlines for a single straight stair arriving on an upper plan, with the inclined top rails.
 - Shade curtain panes in saved detail callouts collected as full sections.

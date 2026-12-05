@@ -3628,7 +3628,15 @@ public class ElevationPrinterTests
         geometry.Faces[facingOpening ? 2 : 3].InnerLoops = [[0.01, 0.1, 0.08, 0.3]];
         geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList() }];
         geometry.MeshNodes = [new GeometryNode(11, 0,
-            [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [] }], 1)];
+            [new BrFace
+            {
+                Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+                Cylinder = new CylinderSurface
+                {
+                    Radius = 0.1, Origin = [6.9, 0, 0.5], Axis = [0, 0, 1], Ref = [1, 0, 0],
+                    UScale = 0.1, AngleLo = 0, AngleHi = Math.PI / 2, HeightLo = 0, HeightHi = 0.1,
+                },
+            }], 1)];
         var document = Document(view, furniture);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
@@ -3638,6 +3646,8 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
         var contour = content.Edges.Where(edge => edge.SilhouetteOwnerId == furniture.Id).ToList();
+        Assert.Equal(!facingOpening, content.Faces.Any(face => face.Points.Count == 3
+            && Math.Abs(face.Points.Max(point => point.Y) - 0.6 * FeetToMillimetres) < 1e-6));
         if (facingOpening)
             Assert.Empty(contour);
         else
