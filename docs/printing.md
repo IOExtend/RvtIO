@@ -405,6 +405,12 @@ With native cast shadows disabled, the dark rail outlines remain. Solar studies 
 rail edges and the silhouette edges of decoded cylindrical rails at the full saved pen width, testing
 their depth against opaque geometry. In the supplied A101 PDF, this lowers walkway RGB mean absolute
 error from 14.10 to 9.43 at 288 dpi.
+Roof-hosted windows in a solar study draw the saved planar frame and opening edges at the full
+projection pen width. The strokes follow the decoded face boundaries and share the depth test with
+opaque model geometry. In a native A101 control, overriding the skylight's projection pen recolors the
+frame. Turning off model edges removes its dark outline even though the glass remains visible.
+In the supplied A101 PDF, the RGB mean absolute error in the skylight crop drops from 10.90 to
+7.57 at 576 dpi.
 To include Revit's full rendered study, export and crop the viewport image above its title, then supply the image
 and its sheet bounds to the composer.
 

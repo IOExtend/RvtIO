@@ -386,6 +386,9 @@ internal static class ShadedViewport
             bool solarRailing = showEdges && view.SolarStudy != null
                 && category is (int)BuiltInCategory.OST_StairsRailing or (int)BuiltInCategory.OST_RailingTopRail
                     or (int)BuiltInCategory.OST_RailingHandRail;
+            bool solarRoofWindow = showEdges && view.SolarStudy != null && category == (int)BuiltInCategory.OST_Windows
+                && element.SerializedHostId is > 0 and int roofId
+                && document.GetElement(roofId)?.CategoryId == (int)BuiltInCategory.OST_Roofs;
             var cylinderEdges = solarRailing ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look) : null;
             foreach (var face in geometry.Faces)
             {
@@ -435,11 +438,16 @@ internal static class ShadedViewport
                 if (showEdges)
                 {
                     bool[]? incoming = cylinderEdges?.GetValueOrDefault(face);
-                    if (solarRailing && !face.PolygonMesh && (face.PlaneSurface || incoming != null))
+                    if (!face.PolygonMesh && (face.PlaneSurface && (solarRailing || solarRoofWindow) || incoming != null))
                     {
-                        if (face.PlaneSurface && face.SourceLoops is { Count: > 0 } railingLoops)
-                            foreach (var loop in railingLoops) DrawRailingEdges(loop, null, category);
-                        else DrawRailingEdges(ring, incoming, category);
+                        if (face.PlaneSurface && face.SourceLoops is { Count: > 0 } projectionLoops)
+                            foreach (var loop in projectionLoops) DrawProjectionEdges(loop, null, category);
+                        else
+                        {
+                            DrawProjectionEdges(ring, incoming, category);
+                            if (solarRoofWindow && face.InnerVertices != null)
+                                foreach (var hole in face.InnerVertices) DrawProjectionEdges(hole, null, category);
+                        }
                     }
                     else if (face.PlaneSurface && face.SourceLoops is { Count: > 0 } loops)
                     {
@@ -544,7 +552,7 @@ internal static class ShadedViewport
             return new(lines, edgeWidth, color);
         }
 
-        void DrawRailingEdges(List<double[]> ring, bool[]? incoming, int category)
+        void DrawProjectionEdges(List<double[]> ring, bool[]? incoming, int category)
         {
             var (width, color) = Pen(category);
             for (int i = 0; i < ring.Count; i++)

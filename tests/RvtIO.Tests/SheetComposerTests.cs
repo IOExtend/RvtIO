@@ -1986,20 +1986,26 @@ public class SheetComposerTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void ShadedViewport_DepthTestsTheFullProjectionPenOfASolarRailing(bool showEdges, bool covered)
+    [InlineData(BuiltInCategory.OST_RailingTopRail, null, false, false, false)]
+    [InlineData(BuiltInCategory.OST_RailingTopRail, null, true, false, true)]
+    [InlineData(BuiltInCategory.OST_RailingTopRail, null, true, true, false)]
+    [InlineData(BuiltInCategory.OST_Windows, BuiltInCategory.OST_Roofs, false, false, false)]
+    [InlineData(BuiltInCategory.OST_Windows, BuiltInCategory.OST_Roofs, true, false, true)]
+    [InlineData(BuiltInCategory.OST_Windows, BuiltInCategory.OST_Roofs, true, true, false)]
+    [InlineData(BuiltInCategory.OST_Windows, BuiltInCategory.OST_Walls, true, false, false)]
+    public void ShadedViewport_DepthTestsSolarProjectionEdges(BuiltInCategory category, BuiltInCategory? hostCategory,
+        bool showEdges, bool covered, bool expectedInk)
     {
         var view = View(300, "Solar Analysis", 0);
         view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
         view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             [3, -3, 3, -3, 5, 0], [true, true, true, true, true, true]);
         view.SolarStudy = new([-2, -2, 0, 2, 2, 3], 150, 0, 0, 0, 0, 0, 0, ShowEdges: showEdges);
-        var rail = new Element
+        var outline = new Element
         {
             Id = 400,
-            CategoryId = (int)BuiltInCategory.OST_RailingTopRail,
+            CategoryId = (int)category,
+            SerializedHostId = hostCategory.HasValue ? 450 : null,
             Geometry = new()
             {
                 Faces = [new() { Normal = [0, 0, 1], OuterVertices = [[-2, -0.1, 1], [2, -0.1, 1],
@@ -2016,12 +2022,15 @@ public class SheetComposerTests
                     [2.5, 1, 2], [-2.5, 1, 2]], PlaneSurface = true }],
             },
         };
+        var elements = new List<Element> { view, outline };
+        if (hostCategory is { } host) elements.Add(new() { Id = 450, CategoryId = (int)host });
+        if (covered) elements.Add(blocker);
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = covered ? [view, rail, blocker] : [view, rail],
+            Elements = elements,
             GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
             {
-                [51] = (rail.CategoryId!.Value, -1, 1, 1, 0x0000ff, -1),
+                [51] = ((int)category, -1, 1, 1, 0x0000ff, -1),
             },
             PenWidthTable = (new Dictionary<int, double[]> { [100] = [1d / 864] }, []),
         });
@@ -2032,9 +2041,9 @@ public class SheetComposerTests
         bool red = Enumerable.Range(0, image.Width * image.Height)
             .Any(i => image.Rgb[3 * i] == 255 && image.Rgb[3 * i + 1] == 0 && image.Rgb[3 * i + 2] == 0);
 
-        Assert.Equal(showEdges && !covered, red);
+        Assert.Equal(expectedInk, red);
         if (!covered)
-            Assert.Equal(FeetToMillimetres * (4 / 100d + (showEdges ? 1d / 864 : 0)), frame.Width, 8);
+            Assert.Equal(FeetToMillimetres * (4 / 100d + (expectedInk ? 1d / 864 : 0)), frame.Width, 8);
     }
 
     [Theory]
