@@ -384,6 +384,50 @@ public class SitePrinterTests
     }
 
     [Theory]
+    [InlineData(7d, true)]
+    [InlineData(5d, false)]
+    public void RoofProjection_DepthClipsTheFramedSkylightAtTheRoofSurface(double height, bool inFront)
+    {
+        var level = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
+            "LEVEL_ELEV", StorageType.Double, 0d));
+        var roof = Topography(1, [0, 0, 6], [8, 0, 6], [8, 8, 6], [0, 8, 6]);
+        roof.CategoryId = (int)BuiltInCategory.OST_Roofs;
+        roof.Geometry!.Faces[0].InnerVertices = [[[2, 2, 6], [5, 2, 6], [5, 5, 6], [2, 5, 6]]];
+        var window = Topography(2, [1, 2, height], [4, 2, height], [4, 4, height], [1, 4, height]);
+        window.CategoryId = (int)BuiltInCategory.OST_Windows;
+        window.SerializedHostId = roof.Id;
+        window.Geometry!.Faces[0].PlaneSurface = true;
+        window.Geometry.Faces[0].RenderStyleId = 3;
+        double frameHeight = height + 0.25;
+        window.Geometry.Faces.Add(new GeoFace
+        {
+            PlaneSurface = true, Normal = [0, 0, 1], RenderStyleId = 4,
+            OuterVertices = [[1, 2, frameHeight], [1.25, 2, frameHeight], [1.25, 4, frameHeight], [1, 4, frameHeight]],
+        });
+        var glass = new Element { Id = 3, SerializedMaterialTransparency = 0.9 };
+        var frameMaterial = new Element { Id = 4, SerializedMaterialTransparency = 0 };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { level, roof, window, glass, frameMaterial },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [20] = ([20, 20, 0], [10, 10, 10]) },
+        });
+
+        var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, 20, null));
+        var pane = Assert.Single(graphics.Surfaces, surface => surface.WindowPane);
+        var frame = Assert.Single(graphics.Surfaces, surface => surface.Category == BuiltInCategory.OST_Windows
+            && !surface.WindowPane);
+        Assert.Equal(inFront, Covers(pane, 1.5, 2.8));
+        Assert.True(Covers(pane, 3, 2.8));
+        Assert.Equal(inFront, Covers(frame, 1.125, 2.8));
+        Assert.False(Covers(pane, 1.125, 2.8));
+
+        static bool Covers(SitePrinter.SiteSurface surface, double x, double y) =>
+            (surface.Visible ?? surface.Rings).Any(ring =>
+                PlanPrinter.PointInPolygon(x * FeetToMillimetres, y * FeetToMillimetres, ring));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Floors, "Floor", 0, true)]
     [InlineData(BuiltInCategory.OST_Floors, "Floor", -4, true)]
     [InlineData(BuiltInCategory.OST_Floors, "Floor", -4.01, false)]
@@ -579,15 +623,16 @@ public class SitePrinterTests
         });
 
         var graphics = Assert.IsType<SitePrinter.SiteGraphics>(SitePrinter.CollectOpaqueGraphics(document, 20, null));
-        var surface = Assert.Single(graphics.Surfaces);
+        var roofSurface = Assert.Single(graphics.Surfaces, surface => surface.Category == BuiltInCategory.OST_Roofs);
+        Assert.Equal(expected, graphics.Surfaces.Any(surface => surface.Category == BuiltInCategory.OST_Windows));
         if (expected)
         {
-            var points = Assert.IsType<List<List<(double X, double Y)>>>(surface.Shadows).SelectMany(ring => ring);
+            var points = Assert.IsType<List<List<(double X, double Y)>>>(roofSurface.Shadows).SelectMany(ring => ring);
             Assert.Equal(3 * FeetToMillimetres, points.Min(p => p.X), 4);
             Assert.Equal(5 * FeetToMillimetres, points.Max(p => p.X), 4);
         }
         else
-            Assert.Null(surface.Shadows);
+            Assert.Null(roofSurface.Shadows);
 
         var page = new RvtIO.Pdf.PdfDocument().AddPage(RvtIO.Pdf.PdfPageSize.A4);
         SitePrinter.DrawSurfaces(page, document, graphics, new SitePrinter.SiteContent([], [], [], [],

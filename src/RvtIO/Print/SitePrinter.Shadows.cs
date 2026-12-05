@@ -106,7 +106,11 @@ public static partial class SitePrinter
         // The site view paints the transparent pane white. Include that cover when clipping the
         // projected model below it, while retaining the existing shadow geometry behind the pane.
         foreach (var pane in opaquePanes)
-            AddReceiverFacets(pane.OuterVertices!, pane, null, receivesShadow: false, paneCover: true);
+        {
+            bool projectedPane = surfaceFaces.Contains(pane);
+            AddReceiverFacets(pane.OuterVertices!, pane, projectedPane ? pane : null,
+                receivesShadow: false, paneCover: !projectedPane);
+        }
 
         var targets = sourceFaces.Where(entry => clippedFaces.Contains(entry.Value)).Select(entry => entry.Key).ToHashSet();
         var clipped = shadows.ClippedReceivers(targets, paneCovers);

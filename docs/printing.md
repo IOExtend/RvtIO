@@ -512,8 +512,10 @@ A site view that hides the Property Lines category, the segments' own category o
 boundaries nor their tags.
 
 Opaque hidden-line site views print roofs within their saved view range. The boundary and skylight openings
-come from the model face loops. The view projects planar glazing of visible hosted windows and clips the
-white hidden-line fill to the roof openings. Where the view shows surface patterns, continuous model grids
+come from the model face loops. Visible roof windows project their saved opaque frame faces with the
+window projection pen and cast shadows. Framed glazing uses its own depth for the white hidden-line fill.
+Glazing with no projected frame uses the roof opening as the fill boundary.
+Where the view shows surface patterns, continuous model grids
 use the face's saved pattern placement, with the face loops clipping the ink around openings. With relative lighting and a level
 ground plane enabled, the saved sun angles project the roof shadow onto that plane at the view's shadow intensity.
 The site view also projects horizontal treads and landings from visible placed stairs within the saved view

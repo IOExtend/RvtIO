@@ -24,7 +24,7 @@ public static partial class SitePrinter
         int RailId = 0, (double X, double Y, double Radius)? Circle = null,
         (TfBlockDeserializer.PatternGrid Grid, double X, double Y)? WallHatch = null,
         PdfColor? RoofPatternColor = null, IReadOnlySet<int>? OmittedRoofEdges = null,
-        bool OutlineOnly = false, bool WallHatchOnly = false, double? WallPlane = null);
+        bool OutlineOnly = false, bool WallHatchOnly = false, double? WallPlane = null, bool WindowPane = false);
 
     internal static SiteGraphics? CollectOpaqueGraphics(RvtDocument document, int viewId, ViewCropFrame? basis,
         IReadOnlySet<int>? drawnWalls = null)
@@ -215,21 +215,47 @@ public static partial class SitePrinter
             foreach (var window in roofWindows[hostId])
             {
                 var frameFaces = new List<GeoFace>();
+                var windowPanes = new List<(GeoFace Face, List<(double X, double Y)> Ring)>();
+                bool hasProjectedFrame = false;
                 foreach (var face in window.Geometry!.Faces)
                 {
                     if (!face.PlaneSurface || face.CurvedSurface
                         || face.OuterVertices is not { Count: >= 3 } vertices || !InRange(vertices, range.Bottom)) continue;
                     var material = document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1);
                     if (material?.SerializedMaterialTransparency == 0)
+                    {
                         frameFaces.Add(face);
+                        if (!face.ExcludedFromTopPlan && face.Normal is [_, _, > 1e-9]
+                            && (face.InnerLoops is not { Count: > 0 } || face.InnerVertices is { Count: > 0 })
+                            && (face.InnerVertices?.All(hole => hole.Count >= 3 && hole.All(Valid)) ?? true)
+                            && Rings(face) is { Count: > 0 } frame)
+                        {
+                            surfaces.Add((vertices.Average(point => point[2]), face,
+                                new SiteSurface(frame, null, Category: BuiltInCategory.OST_Windows), 0));
+                            clippedFaces.Add(face);
+                            hasProjectedFrame = true;
+                        }
+                    }
                     else if (material?.SerializedMaterialTransparency is > 0 and <= 1
                         && face.Normal is [_, _, > 0]
                         && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 }
                         && Project(vertices, true) is { } pane)
+                        windowPanes.Add((face, pane));
+                }
+                foreach (var (face, ring) in windowPanes)
+                {
+                    opaquePanes.Add(face);
+                    if (!hasProjectedFrame || face.ExcludedFromTopPlan)
                     {
-                        panes.Add(pane);
-                        opaquePanes.Add(face);
+                        panes.Add(ring);
+                        continue;
                     }
+
+                    // A placed pane can project over the roof beyond the opening. Use its own
+                    // depth and the surrounding frame to determine the visible white fill.
+                    surfaces.Add((face.OuterVertices!.Average(point => point[2]), face,
+                        new SiteSurface([ring], null, Category: BuiltInCategory.OST_Windows, WindowPane: true), 0));
+                    clippedFaces.Add(face);
                 }
                 if (frameFaces.Count > 0) addedCasters.Add(window.Id, frameFaces);
             }
@@ -384,6 +410,8 @@ public static partial class SitePrinter
             printedScale, out width) ? width : 0.1;
         double railPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_RailingTopRail, false,
             printedScale, out width) ? width : stairPen;
+        double windowPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Windows, false,
+            printedScale, out width) ? width : 0.1;
         if (graphics.DoorSymbols.Count > 0)
         {
             double doorPen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, false,
@@ -418,6 +446,7 @@ public static partial class SitePrinter
                 BuiltInCategory.OST_Stairs => stairPen,
                 BuiltInCategory.OST_Floors => floorPen,
                 BuiltInCategory.OST_GenericModel => capPen,
+                BuiltInCategory.OST_Windows => windowPen,
                 _ => roofPen,
             };
             var projected = surface.Rings.Select(OnPage).ToList();
@@ -461,7 +490,7 @@ public static partial class SitePrinter
             {
                 if (!surface.WallHatchOnly) DrawWallOutline(surface);
             }
-            else if (surface.RailId == 0)
+            else if (surface.RailId == 0 && !surface.WindowPane)
             {
                 if (surface.OmittedRoofEdges is { } omitted)
                     DrawOpenOutline(projected[0], omitted, pen);
