@@ -550,6 +550,76 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, false, 0, 5, 33)]
+    [InlineData(true, true, false, 0, 0, 0)]
+    [InlineData(false, false, false, 0, 0, 0)]
+    [InlineData(true, false, true, 0, 5, 38)]
+    [InlineData(true, false, false, 3, 0, 0)]
+    public void DrawContent_ProjectsPadPerimeterOutsideWallsAndFloorsWhenTopographyIsHidden(bool hideTerrain,
+        bool hidePad, bool hideWall, double padHeight, int expectedEdges, double expectedLength)
+    {
+        const int level = 10, viewId = 30, padCategory = (int)BuiltInCategory.OST_BuildingPad;
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE,
+            "VIEW_DISCIPLINE", StorageType.Integer, 1));
+        var pad = new Element
+        {
+            Id = 21, NativeRootClassName = "BuildingPad", CategoryId = padCategory,
+            Geometry = new GeometryData
+            {
+                Faces =
+                {
+                    new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices =
+                        [[0, 0, padHeight], [10, 0, padHeight], [10, 10, padHeight], [0, 10, padHeight]] },
+                },
+            },
+        };
+        var wall = Wall(22, level, -0.5, 0, -0.5, 10, 1);
+        wall.BoundingBox = [-1, 0, 0, 0, 10, 3];
+        wall.Geometry = new GeometryData
+        {
+            Faces =
+            {
+                new() { PlaneSurface = true, Normal = [0, -1 / Math.Sqrt(26), 5 / Math.Sqrt(26)],
+                    OuterVertices = [[-1, 0, 1], [0, 0, 1], [0, 10, 3], [-1, 10, 3]] },
+            },
+        };
+        var floor = new Element
+        {
+            Id = 23, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new GeometryData
+            {
+                Faces =
+                {
+                    new() { PlaneSurface = true, Normal = [0, 0, 1],
+                        OuterVertices = [[4, -1, 1], [6, -1, 1], [6, 2, 1], [4, 2, 1]] },
+                },
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), view, pad, wall, floor, Wall(20, level, 0, 15, 10, 15) },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenCategories = hideTerrain ? new Dictionary<int, HashSet<int>>
+                { [viewId] = [(int)BuiltInCategory.OST_Topography] } : null,
+            ViewHiddenElements = hidePad || hideWall ? new Dictionary<int, HashSet<int>>
+                { [viewId] = [hidePad ? pad.Id : wall.Id] } : null,
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([2, 8, 0], [level, level, level]) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [70] = (padCategory, -1, 1, 1, 0, -1) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8] }, []),
+        });
+        var plan = PlanPrinter.CollectLevel(document, level, viewId)!;
+        var edges = plan.PadEdges ?? [];
+        Assert.Equal(expectedEdges, edges.Count);
+        Assert.Equal(expectedLength, edges.Sum(edge => Math.Sqrt(
+            Math.Pow(edge.X1 - edge.X2, 2) + Math.Pow(edge.Y1 - edge.Y2, 2))) / 304.8, 8);
+        PdfPage page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, plan, 100, 20, 20, document: document, planViewId: viewId);
+        Assert.Equal(expectedEdges, page.Content.Split('\n').Count(line => line == "0.2835 w"));
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, true)]
     [InlineData(true, false)]

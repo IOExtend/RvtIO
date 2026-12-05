@@ -1549,6 +1549,13 @@ the overlap, and the exposed wall top uses white. The floor boundary within the 
 with the floor projection pen. In A102 the saved floor edge bisects the top at the boundary of the
 white strip in the Revit PDF.
 
+When an architectural hidden-line floor plan hides topography, the printer projects the saved planar
+pad top within the view range. Nearer floor faces, cut wall profiles and wall tops below the cut trim
+the perimeter. A sloped wall top can extend beyond the end of its cut profile. A pad edge coinciding
+with a nearer model edge is covered. In A102 Level 1, the isolated pad has eight perimeter edges.
+With the saved walls and floors visible, the Revit DXF has four exposed spans. The model clipping
+reproduces those same spans, including the two short corners beside the projected floor.
+
 Doors draw saved leaf lines and circular swing arcs using the computed family variant and its
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.
