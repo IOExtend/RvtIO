@@ -22,7 +22,7 @@ public static partial class PlanPrinter
     }
 
     internal static bool DrawTextNote(PdfPage page, RvtDocument document, RevitFileInfo.PlanNote note,
-        Func<double, double> toX, Func<double, double> toY)
+        Func<double, double> toX, Func<double, double> toY, bool useSheetFontMetrics = false)
     {
         if (page.Owner.Font is not { } font) return false;
         if (note.DraftingAnchor is { } anchor)
@@ -46,9 +46,14 @@ public static partial class PlanPrinter
         if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindBold();
         var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap, note.Bold);
         var textFont = (note.Bold ? page.Owner.BoldFont : null) ?? font;
-        double baseline = y - size * textFont.Ascent / textFont.UnitsPerEm;
+        double ascent = size * textFont.Ascent / textFont.UnitsPerEm;
         var alignment = note.Centered ? PdfTextAlignment.Center : PdfTextAlignment.Left;
         double linePitch = height / lines.Count;
+        if (useSheetFontMetrics && note.RegularArial && !note.Centered
+            && string.Equals(textFont.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            && WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double sheetAscent, out double sheetPitch))
+            (ascent, linePitch) = (sheetAscent, sheetPitch);
+        double baseline = y - ascent;
         if (note.Centered)
         {
             // A centered note's drawn background follows the laid-out text, even when its saved

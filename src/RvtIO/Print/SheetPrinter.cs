@@ -224,7 +224,7 @@ public static class SheetPrinter
         {
             if (element.OwnerViewId != sheetId) continue;
             if (nativeNotes?.TryGetValue(element.Id, out var note) == true
-                && PlanPrinter.DrawTextNote(page, document, note, X, Y))
+                && PlanPrinter.DrawTextNote(page, document, note, X, Y, useSheetFontMetrics: true))
             {
                 drewText = true;
                 continue;

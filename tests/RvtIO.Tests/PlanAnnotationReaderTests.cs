@@ -460,6 +460,24 @@ public class PlanAnnotationReaderTests
         Assert.Null(note.DraftingLayout);
     }
 
+    [Theory]
+    [InlineData("Arial", 0, 0, true)]
+    [InlineData("Arial", 1, 0, false)]
+    [InlineData("Arial", 0, 1, false)]
+    [InlineData("Times New Roman", 0, 0, false)]
+    public void Note_ReadsRegularArialFromItsSavedStyle(string face, int bold, int italic, bool expected)
+    {
+        var state = Notes();
+        Int(state, NoteStyle, "625:m_fontId", (int)Font);
+        Int(state, NoteStyle, "625:m_bBold", bold);
+        Int(state, NoteStyle, "625:m_bItalic", italic);
+        Text(state, Font, "1923:m_name", face);
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+
+        Assert.Equal(expected, note.RegularArial);
+    }
+
     [Fact]
     public void Note_WithoutALeaderArrowKeepsItsTextWithoutAnArrow()
     {

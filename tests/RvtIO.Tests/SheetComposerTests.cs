@@ -551,6 +551,40 @@ public class SheetComposerTests
         Assert.InRange(double.Parse(mask[3], CultureInfo.InvariantCulture), 20, 40);
     }
 
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Render_SheetNoteUsesTheLayoutMetricsOfItsSavedFont(bool regularArial)
+    {
+        const double fontPoints = 20;
+        const double millimetresPerPoint = 25.4 / 72;
+        double size = fontPoints * millimetresPerPoint;
+        if (PdfFonts.TryFind(out _) is not { } font
+            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            || !WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent, out double arialPitch))
+            throw new SkipException("Windows Arial metrics are required.");
+
+        const int sheetId = 100;
+        var note = new RevitFileInfo.PlanNote("First\nSecond", fontPoints, 0.25, 0.5, 0.4, 0.1,
+            false, false, false, 0, 71, false, [], 0, 0, 101) { RegularArial = regularArial };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [new Element { Id = note.ElementId, SerializedOwnerDbViewId = sheetId }],
+            PlanNotes = new Dictionary<int, List<RevitFileInfo.PlanNote>> { [sheetId] = [note] },
+        });
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+
+        Assert.True(SheetPrinter.DrawSheetNotes(page, document, sheetId, 0, 0));
+
+        double x = note.X * FeetToMillimetres / millimetresPerPoint;
+        double ascent = regularArial ? arialAscent : size * font.Ascent / font.UnitsPerEm;
+        double pitch = regularArial ? arialPitch : note.HeightFeet * FeetToMillimetres / 2;
+        double first = (note.Y * FeetToMillimetres - ascent) / millimetresPerPoint;
+        double second = first - pitch / millimetresPerPoint;
+        Assert.Contains(FormattableString.Invariant($" Tf {x:0.####} {first:0.####} Td"), page.Content);
+        Assert.Contains(FormattableString.Invariant($" Tf {x:0.####} {second:0.####} Td"), page.Content);
+    }
+
     [Fact]
     public void Render_DraftingImportPlacesNestedGraphicsAndClipsTheSavedHatch()
     {
