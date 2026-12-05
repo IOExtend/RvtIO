@@ -1,13 +1,12 @@
 namespace RvtIO.Print;
 
-using RvtIO.BuiltIns;
 using RvtIO.Model;
 
 public static partial class ElevationPrinter
 {
     private readonly record struct SectionJog(double X, double DeeperPlane);
 
-    private static IEnumerable<CollectedEdge> CollectJogWallEdges(GeometryData geometry,
+    private static IEnumerable<CollectedEdge> CollectJogSolidEdges(GeometryData geometry, int categoryId,
         double[] right, double[] up, double[] look, SectionJog jog, double near, double? farClip)
     {
         const double tolerance = 0.01; // Same cut-plane precision as the ordinary section profiles.
@@ -65,7 +64,7 @@ public static partial class ElevationPrinter
                         double slope = (end - start) / (top - bottom);
                         double closest = Math.Min(start, end);
                         yield return new CollectedEdge(jog.X, bottom, jog.X, top, middleDepth, middleDepth,
-                            -1, -1, 0, 0, 0, 0, false, (int)BuiltInCategory.OST_Walls, closest)
+                            -1, -1, 0, 0, 0, 0, false, categoryId, closest)
                         {
                             EdgeDepth = new FaceDepth(0, slope, start - slope * bottom, closest, Math.Max(start, end)),
                         };

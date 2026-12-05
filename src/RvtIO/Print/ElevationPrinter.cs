@@ -970,9 +970,10 @@ public static partial class ElevationPrinter
             // A stair section draws the stair, not the building around it.
             if (stairsOnly && !StairCategories.Contains(element.CategoryId ?? -1)) continue;
             int categoryId = element.CategoryId ?? 0;
-            if (jogEdges != null && categoryId == (int)BuiltInCategory.OST_Walls && PlacedSiteElement(element))
+            if (jogEdges != null && categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Stairs
+                && PlacedSiteElement(element))
                 foreach (var jog in jogs!)
-                    jogEdges.AddRange(CollectJogWallEdges(geometry, H, V, D, jog, viewPlaneDepth, farClipDepth));
+                    jogEdges.AddRange(CollectJogSolidEdges(geometry, categoryId, H, V, D, jog, viewPlaneDepth, farClipDepth));
             // These projection-only families stay whole where the section passes through their geometry.
             bool projectWholeFamily = overviewSection && opaqueSection
                 && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)

@@ -1395,14 +1395,17 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(8, true, false, 1)]
-    [InlineData(6, true, false, 1)]
-    [InlineData(5, true, false, 0)]
-    [InlineData(10, true, false, 0)]
-    [InlineData(8, false, false, 0)]
-    [InlineData(8, true, true, 2)]
-    public void Collect_ProjectsTheWallBoundaryBetweenSectionPlanes(
-        double center, bool closed, bool covered, int spans)
+    [InlineData(BuiltInCategory.OST_Walls, 8, true, false, 1)]
+    [InlineData(BuiltInCategory.OST_Walls, 6, true, false, 1)]
+    [InlineData(BuiltInCategory.OST_Walls, 5, true, false, 0)]
+    [InlineData(BuiltInCategory.OST_Walls, 10, true, false, 0)]
+    [InlineData(BuiltInCategory.OST_Walls, 8, false, false, 0)]
+    [InlineData(BuiltInCategory.OST_Walls, 8, true, true, 2)]
+    [InlineData(BuiltInCategory.OST_Stairs, 8, true, false, 1)]
+    [InlineData(BuiltInCategory.OST_Stairs, 8, true, true, 2)]
+    [InlineData(BuiltInCategory.OST_Stairs, 8, false, false, 0)]
+    public void Collect_ProjectsTheSolidBoundaryBetweenSectionPlanes(
+        BuiltInCategory category, double center, bool closed, bool covered, int spans)
     {
         const int viewerId = 800;
         var view = SectionView(900, [10, 0, 0]);
@@ -1412,9 +1415,9 @@ public class ElevationPrinterTests
             foreach (var point in face.OuterVertices!)
                 point[0] = center + (point[0] - 10) / 4;
         geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [0, 1, 2, 3, 4, 5] }];
-        var wall = new Element { Id = 600, CategoryId = (int)BuiltInCategory.OST_Walls, Geometry = geometry };
+        var solid = new Element { Id = 600, CategoryId = (int)category, Geometry = geometry };
         var occluder = QuadWall(601, [[9, 1, 1], [9, 3, 1], [9, 3, 3], [9, 1, 3]], [1, 0, 0]);
-        var document = covered ? Document(view, wall, occluder) : Document(view, wall);
+        var document = covered ? Document(view, solid, occluder) : Document(view, solid);
         document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
         {
             [viewerId] = (-1, 0, [[10, -3, 0], [10, 2, 0], [6, 2, 0], [6, 6, 0]]),
@@ -1430,6 +1433,7 @@ public class ElevationPrinterTests
             Assert.Equal(2 * FeetToMillimetres, edge.X1, 6);
             Assert.Equal(edge.X1, edge.X2);
             Assert.False(edge.IsCut);
+            Assert.Equal((int)category, edge.CategoryId);
         }
         if (covered)
         {

@@ -682,10 +682,11 @@ Sections with an orthogonal jog in the saved front-cut polyline project each hor
 own cut plane and join the spans at the saved jog. The end planes extend to the crop beyond the plan
 symbol's end marks. At a shifted cut plane, the printer clips the parts of projected strokes that
 coincide with cut strokes. Levels, grids and view-owned annotations draw once across the viewport.
-The jog also supplies a projection edge where it slices through closed wall geometry between the two
-section planes. A wall that reaches the shallower plane at that height already belongs to the ordinary cut.
-The jog edge follows the nearest part of the wall profile and the section's model and terrain occlusion.
-In Building Section this restores the timber wall boundary at model Y −13.316265 ft.
+The jog also supplies a projection edge where it slices through closed wall or stair geometry between
+the two section planes. A solid that reaches the shallower plane at that height already belongs to
+the ordinary cut. The jog edge follows the nearest part of the solid profile and the section's model
+and terrain occlusion. In Building Section it closes the exposed ends of the timber wall and the
+precast stair at the saved jog.
 
 Elevations and sections can identify supported round datum heads from the saved family graphics,
 including renamed families. The head symbol supplies the radius.
@@ -778,6 +779,8 @@ In aligned fine sections, a stair with one decoded face material and closed cut 
 material's drafting cut pattern. The stair body's profiles supply the hatch once even when a modeled
 landing shares part of the cut. Fine overview sections with surface patterns use the saved Fill Patterns
 pen at the viewport scale for these cuts.
+In the Building Section, the native DXF and RvtIO place the concrete pattern origins at the same point.
+Revit's 300 and 600 dpi PDF exports can place the same hatch on neighboring raster pixels.
 When two walls have the same single face material, a simple closed cut of one wall clips the interior spans
 of the other's cut edges. The outlines and layer lines print at their own boundaries.
 In opaque cropped details, view-parallel wall faces without openings clip horizontal wall projection edges
