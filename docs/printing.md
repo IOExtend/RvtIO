@@ -833,6 +833,16 @@ In regular fine sections with the saved opaque display and ambient shadows enabl
 panels cover geometry behind their glazing. Their printed tone uses the pane material and the view's saved ambient intensity
 with local ambient shadow sampling. Other supported glazing blends visible backing surfaces in model depth order
 within the pane.
+In a Revit 2022 control on the lower Stair Section panel, changing the glass graphics colour
+or material transparency left the Hidden Line rendering unchanged. A 100% element transparency
+override exposed the same backing as hiding the panel. Hiding the terrain lightened eight sampled
+points on the pane by 43 to 47 grayscale levels. Across those points, hiding the main surface
+raised the median tone by 33.5 levels in Revit and by 5 in the model-space ray trial. Hiding the
+pad-associated surface raised it by 10 in Revit and by 37 in the trial. The decoded upward-facing
+model triangles for both surfaces matched those returned by the Revit API to five decimal places
+in feet. At three heights, sampling the upward-facing triangles of the Revit section mesh gave the
+same ray visibility counts as sampling the decoded model. Including the section mesh's cut caps increased the main
+surface's coverage but left the pad-associated surface dominant in the trial.
 Regular cropped fine sections with the saved opaque display exclude model geometry in categories hidden in that view.
 In every elevation and section, when the project element table has been read exactly, geometry that places nothing
 stays out of the drawing: records discovered outside the table, which are loaded family content or records the
