@@ -95,6 +95,70 @@ internal static class PageCodec
         return Encode(padded);
     }
 
+    /// <summary>Writes the same padded pages as <see cref="EncodePadded"/> with one page of working storage.</summary>
+    internal sealed class PagedOutput(Stream output) : IDisposable
+    {
+        private readonly byte[] page = new byte[PagedGzipStream.PageStride];
+        private readonly System.Security.Cryptography.IncrementalHash hash =
+            System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        private int used;
+        private long length;
+
+        internal void Write(ReadOnlySpan<byte> bytes)
+        {
+            while (!bytes.IsEmpty)
+            {
+                int take = Math.Min(bytes.Length, PagedGzipStream.PageDataLength - used);
+                bytes[..take].CopyTo(page.AsSpan(used));
+                used += take;
+                bytes = bytes[take..];
+                if (used == PagedGzipStream.PageDataLength)
+                {
+                    Seal(page, FullPageLanes);
+                    WriteStored(page);
+                    used = 0;
+                }
+            }
+        }
+
+        internal ContainerEntry Finish()
+        {
+            var (lanes, codeBits, parityBits, tap) = TailLayout(Math.Max(used, MinTailLength));
+            int tailLength = (lanes * codeBits + 7) / 8;
+            page.AsSpan(used, tailLength - used).Clear();
+            var tail = page.AsSpan(0, tailLength);
+            Seal(tail, lanes, codeBits, parityBits, tap);
+            WriteStored(tail);
+            return new ContainerEntry(true, length, Convert.ToHexString(hash.GetHashAndReset()));
+        }
+
+        private void WriteStored(ReadOnlySpan<byte> data)
+        {
+            output.Write(data);
+            hash.AppendData(data);
+            length += data.Length;
+        }
+
+        public void Dispose() => hash.Dispose();
+    }
+
+    internal static PageCheck VerifyStream(Stream stored)
+    {
+        stored.Position = 0;
+        long remaining = stored.Length;
+        var buffer = new byte[PagedGzipStream.PageStride];
+        int page = 0;
+        for (; remaining >= buffer.Length; page++, remaining -= buffer.Length)
+        {
+            stored.ReadExactly(buffer);
+            if (!IsSealed(buffer, FullPageLanes))
+                return new PageCheck(PageCheckStatus.BadPage, page);
+        }
+        var tail = buffer.AsSpan(0, (int)remaining);
+        stored.ReadExactly(tail);
+        return new PageCheck(Verify(tail).Status, page);
+    }
+
     /// <summary>Number of zero bytes to append to content of this length so that <see cref="Encode"/> accepts it: 0 when the last
     /// page already holds <see cref="MinTailLength"/> to <see cref="MaxTailLength"/> bytes, otherwise enough to make it
     /// <see cref="MinTailLength"/> bytes.</summary>

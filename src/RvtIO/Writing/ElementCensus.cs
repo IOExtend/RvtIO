@@ -34,10 +34,8 @@ internal static class ElementCensus
         foreach (string name in names)
         {
             using var stream = storage.OpenStream(name);
-            var raw = new byte[stream.Length];
-            stream.ReadExactly(raw);
             bool bad = false;
-            bool ok = PartitionFraming.Walk(raw, tags, width, record =>
+            bool ok = PartitionFraming.WalkStream(stream, tags, width, record =>
             {
                 if (record.Block != 0 || record.Channel != 102 || record.Owner == terminator
                     || onlyOwners is not null && !onlyOwners.Contains(record.Owner)) return;

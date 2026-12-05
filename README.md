@@ -203,6 +203,7 @@ rvtio downgrade project2027.rvt --target-profile profile2026.rvt --output projec
 
 Use a profile saved by the target release. `--check` compares class versions,
 stored fields, and upgrade identifiers and writes only the optional report.
+The element count used in the report reads stored partitions one page at a time.
 When writing a project for Revit 2020 or 2021, use a complete `.rvt` saved by
 that release. The writer uses project unit formats for 2020 and unit schema
 catalogs for 2021. A profile containing only a class table is usable with

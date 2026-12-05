@@ -100,6 +100,35 @@ public class PartitionFramingFuzzTests
     }
 
     [Fact]
+    public void Walk_StreamReadsPageSizedRangesAndChecksTailsAfterTheTerminal()
+    {
+        byte[] raw = PaddedLargeStream();
+        byte[] body = RandomBytes(2 * PagedGzipStream.PageDataLength, 42);
+        using var stored = new PageSizedReads(raw);
+        var channels = new List<int>();
+        Assert.True(PartitionFraming.WalkStream(stored, FramingTags(), 4, record =>
+        {
+            Assert.Equal(1001ul, record.Owner);
+            Assert.True(body.AsSpan().SequenceEqual(record.Body.Span));
+            channels.Add(record.Channel);
+        }, out var failure, out _), failure);
+        Assert.Equal(new[] { 101, 102, 103 }, channels);
+
+        raw[TailOffsets(raw.Length)[^1] + 1] = 1;
+        Assert.False(PartitionFraming.WalkStream(stored, FramingTags(), 4, _ => { }, out failure, out _));
+        Assert.Equal("page-framing", failure);
+    }
+
+    private sealed class PageSizedReads(byte[] bytes) : MemoryStream(bytes, writable: false)
+    {
+        public override int Read(Span<byte> buffer)
+        {
+            Assert.InRange(buffer.Length, 1, PagedGzipStream.PageStride);
+            return base.Read(buffer);
+        }
+    }
+
+    [Fact]
     public void Walk_ChecksTheTagOfEveryPageTailBeforeItReadsARecord()
     {
         byte[] clean = PaddedLargeStream();

@@ -104,7 +104,7 @@ internal static class DowngradeCommand
             DowngradeWriter.DowngradeWriteResult written;
             try
             {
-                written = DowngradeWriter.Write(source, profile, outputPath, rule, includeOmittedAnalytics: reportPath is not null,
+                written = DowngradeWriter.Write(source, profile, outputPath, result, includeOmittedAnalytics: reportPath is not null,
                     restoreLegacyAnalytics: restoreLegacyAnalytics, allowLoss: allowLoss,
                     beforePublish: reportPath is null ? null : prepared =>
                     {
