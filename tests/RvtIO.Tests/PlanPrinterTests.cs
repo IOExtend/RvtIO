@@ -4359,6 +4359,63 @@ public class PlanPrinterTests
         Assert.Contains("0.5102 w", page.Content);
     }
 
+    [Theory]
+    [InlineData(2, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, false)]
+    [InlineData(3, false, false)]
+    public void CollectLevel_ProjectsTheVisibleJointBetweenAWindowSillAndFloor(double height, bool hideFloor, bool cover)
+    {
+        const int viewId = 30, wallId = 100, floorId = 400;
+        const double mm = 304.8;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var wall = Wall(wallId, 1, 0, 0.25, 10, 0.25, 0.5);
+        wall.Geometry = new GeometryData
+        {
+            Faces = [Top([[1, 0, 2], [8, 0, 2], [8, 0.5, 2], [1, 0.5, 2]])],
+        };
+        var floor = new Element
+        {
+            Id = floorId, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new GeometryData { Faces = [Top([[1, -4, height], [8, -4, height], [8, 0, height], [1, 0, height]])] },
+        };
+        var upperFloor = new Element
+        {
+            Id = 401, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new GeometryData { Faces = [Top([[3, -1, 3], [5, -1, 3], [5, 1, 3], [3, 1, 3]])] },
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), view, wall, Window(200, 2), Window(201, 4), floor, upperFloor],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [1, 1, 1]) },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>>
+                { [viewId] = [.. hideFloor ? [floorId] : Array.Empty<int>(), .. cover ? Array.Empty<int>() : [upperFloor.Id]] },
+        };
+        var plan = PlanPrinter.CollectLevel(RvtDocument.FromInfo(info), 1, viewId)!;
+        var edges = plan.WindowSillJoints!;
+        if (hideFloor || height != 2)
+        {
+            Assert.Empty(edges);
+            return;
+        }
+
+        Assert.All(edges, edge => Assert.True(edge.Y1 == 0 && edge.Y2 == 0));
+        Assert.Equal(cover ? [(2 * mm, 3 * mm), (5 * mm, 6 * mm)] : [(2 * mm, 6 * mm)],
+            edges.Select(edge => (Math.Min(edge.X1, edge.X2), Math.Max(edge.X1, edge.X2))).OrderBy(span => span.Item1));
+
+        static GeoFace Top(List<double[]> vertices) => new()
+            { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = vertices };
+
+        static Element Window(int id, double x) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Windows,
+            OwnSingleFamilyCutout = (300 + id, wallId, [1, 0, 0, 0, 1, 0, 0, 0, 1, x, 0, 2],
+                new FamilyCutLoopData([[0, 0, 0], [2, 0, 0], [2, 0, 4], [0, 0, 4]], [0, -1, 0], 0)),
+        };
+    }
+
     // A saved tag of the view's own, or none, over a wall with a door D1 and a window W1; counts the texts drawn. The door
     // is hidden through its category or through its own id.
     private static int OpeningTagTexts(bool savedDoorTag, bool doorsHidden, bool windowTagged = false,

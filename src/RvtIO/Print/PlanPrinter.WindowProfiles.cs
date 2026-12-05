@@ -1,9 +1,73 @@
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 
 namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    private sealed record WindowSill(int HostId, double Height, ElevationPrinter.CollectedEdge Edge);
+
+    private static WindowSill? ReadWindowSill(int hostId, IReadOnlyList<double[]> vertices, double[] transform,
+        double bottom, double cut)
+    {
+        const double tolerance = 1e-8;
+        if (!UsableWallRing(vertices)) return null;
+        var points = vertices.Select(p => (
+            X: (transform[0] * p[0] + transform[1] * p[1] + transform[2] * p[2] + transform[9]) * FeetToMillimetres,
+            Y: (transform[3] * p[0] + transform[4] * p[1] + transform[5] * p[2] + transform[10]) * FeetToMillimetres,
+            Z: transform[6] * p[0] + transform[7] * p[1] + transform[8] * p[2] + transform[11])).ToList();
+        double elevation = points.Min(p => p.Z);
+        if (!(elevation >= bottom && elevation < cut && points.Max(p => p.Z) > cut)) return null;
+        var ends = points.Where(p => Math.Abs(p.Z - elevation) <= tolerance).Select(p => (p.X, p.Y)).Distinct().ToArray();
+        if (ends is not [var a, var b]) return null;
+        return new(hostId, elevation, new(a.X, a.Y, b.X, b.Y, 0, 0, -1, -1, 0, 0, 0, 0));
+    }
+
+    private static List<ElevationPrinter.CollectedEdge> CollectWindowSillJoints(RvtDocument document,
+        List<WindowSill> sills, List<FramingFloorCover> floors)
+    {
+        const double heightTolerance = 1e-8, edgeTolerance = 0.1;
+        const int category = (int)BuiltInCategory.OST_Walls;
+        var result = new List<ElevationPrinter.CollectedEdge>();
+        foreach (var group in sills.GroupBy(sill => sill.HostId))
+        {
+            if (document.GetElement(group.Key)?.Geometry is not { Faces.Count: > 0 } geometry) continue;
+            foreach (var face in geometry.Faces)
+            {
+                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, > 0.999999],
+                        OuterVertices: { Count: >= 3 } vertices }
+                    || face.InnerLoops is { Count: > 0 } || face.InnerVertices is { Count: > 0 }
+                    || !UsableWallRing(vertices)) continue;
+                double height = vertices[0][2];
+                var guides = group.Where(sill => Math.Abs(sill.Height - height) <= heightTolerance)
+                    .Select(sill => sill.Edge).ToList();
+                if (guides.Count == 0 || vertices.Any(point => Math.Abs(point[2] - height) > heightTolerance)) continue;
+
+                var adjacent = floors.Where(floor => Math.Abs(floor.Height - height) <= heightTolerance)
+                    .SelectMany(floor => floor.Rings.SelectMany((ring, index) => Boundary(ring, hole: index > 0)))
+                    .ToList();
+                var higher = floors.Where(floor => floor.Height > height + heightTolerance).Select(floor => floor.Rings).ToList();
+                var holes = higher.Where(rings => rings.Count > 1).ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList());
+                var contacts = new List<ElevationPrinter.CollectedEdge>();
+                foreach (var rim in Boundary(vertices.Select(InPlan).ToList()))
+                    foreach (var floor in adjacent)
+                    {
+                        // Opposite directions place the wall and the floor on either side of the joint.
+                        if ((rim.X2 - rim.X1) * (floor.X2 - floor.X1) + (rim.Y2 - rim.Y1) * (floor.Y2 - floor.Y1) >= 0
+                            || ElevationPrinter.CommonCollinearSpan(rim, floor, edgeTolerance) is not { } contact) continue;
+                        var remainder = ElevationPrinter.UncoveredCollinearSpans(contact, guides, edgeTolerance).ToList();
+                        contacts.AddRange(ElevationPrinter.UncoveredCollinearSpans(contact, remainder, edgeTolerance));
+                    }
+                result.AddRange(ElevationPrinter.VisibleTerrainEdges(contacts, higher.Select(rings => rings[0]), [], openings: holes));
+            }
+        }
+        return ElevationPrinter.MergeOverlaps(result);
+
+        static IEnumerable<ElevationPrinter.CollectedEdge> Boundary(List<(double X, double Y)> ring, bool hole = false) =>
+            ElevationPrinter.OutlineJoinedRings([(SignedArea(ring) < 0) != hole
+                ? ring.AsEnumerable().Reverse().ToList() : ring], category);
+    }
+
     private static List<ElevationPrinter.CollectedEdge>? CollectWindowPlanEdges(RvtDocument document, Element window,
         double cut, double? bottom, HashSet<int>? hiddenCategories)
     {

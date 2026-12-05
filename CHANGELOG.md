@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print visible joints between window sills and coplanar floors from their saved faces.
 - Clip descending stair outlines, nosings and fill to the arrival floor opening.
 - Omit duplicate strokes from vertical family cut loops in plans.
 - Clip projected generic model outlines behind opaque casework in architectural plans.

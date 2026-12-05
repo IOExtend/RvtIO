@@ -112,6 +112,7 @@ public static partial class PlanPrinter
         internal List<(int CategoryId, bool IsCut, List<(double X, double Y)> Ring)>? CurtainProfiles { get; init; }
         internal HashSet<int>? ResolvedCurtainWalls { get; init; }
         internal List<ElevationPrinter.CollectedEdge>? WindowPlanEdges { get; init; }
+        internal List<ElevationPrinter.CollectedEdge>? WindowSillJoints { get; init; }
         internal List<FramingProfile>? FramingProfiles { get; init; }
         internal List<FramingFloorCover>? FramingFloorCovers { get; init; }
     }
@@ -293,6 +294,7 @@ public static partial class PlanPrinter
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
             ResolvedCurtainWalls = content.ResolvedCurtainWalls,
             WindowPlanEdges = content.WindowPlanEdges?.Select(MapEdge).ToList(),
+            WindowSillJoints = content.WindowSillJoints?.Select(MapEdge).ToList(),
             ColumnProfiles = content.ColumnProfiles?.ToDictionary(entry => entry.Key, entry =>
             {
                 var profile = entry.Value;
@@ -730,6 +732,7 @@ public static partial class PlanPrinter
         var windowGaps = new List<(int HostId, double From, double To)>();
         var doorGaps = new List<(int HostId, double From, double To)>();
         List<ElevationPrinter.CollectedEdge>? windowPlanEdges = null;
+        var windowSills = new List<WindowSill>();
         List<(DoorPlanSymbol Symbol, double[] Transform)>? doorSymbols = null;
         List<List<(double X, double Y)>>? doorFrameCuts = null;
         var tags = new List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)>();
@@ -803,6 +806,9 @@ public static partial class PlanPrinter
             if (to - from < 1) continue;
             if (!gaps.TryGetValue(wall.Id, out var list)) gaps[wall.Id] = list = new List<(double From, double To)>();
             list.Add((from, to));
+            if (isWindow && planRange is { } sillRange
+                && ReadWindowSill(wall.Id, cutout.Loop.Vertices, matrix, sillRange.Bottom, sillRange.Cut) is { } sill)
+                windowSills.Add(sill);
             if (hiddenInsert) continue;
             if (isWindow)
             {
@@ -1028,7 +1034,7 @@ public static partial class PlanPrinter
         var savedTopRails = new HashSet<int>();
         var stairRailStrokes = new List<StairRailStroke>();
         var floorClippedStairFills = new List<FloorClippedStairFill>();
-        List<FramingFloorCover>? stairFloorCovers = null;
+        List<FramingFloorCover>? planFloorCovers = null;
         var stairRailings = opaqueFurniture && planRange != null
             && hiddenCategories?.Contains((int)BuiltInCategory.OST_StairsRailingAboveCut) != true
             ? document.Elements.Where(rail => rail is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
@@ -1126,7 +1132,7 @@ public static partial class PlanPrinter
                 && OnLevel(element, levelId)
                 && CollectSavedStair(document, element, planView, levelId, stairRange, stairTopRails?[element.Id] ?? [],
                     stairRailings?[element.Id] ?? [], savedTopRails, furnitureFill, stairRailStrokes,
-                    () => stairFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, stairRange.Bottom, stairRange.Cut),
+                    () => planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, stairRange.Bottom, stairRange.Cut),
                     floorClippedStairFills, ref fixtureLines))
             {
                 savedStairs.Add(element.Id);
@@ -1400,6 +1406,10 @@ public static partial class PlanPrinter
                 : null,
             CurtainProfiles = curtainProfiles, ResolvedCurtainWalls = resolvedCurtainWalls,
             WindowPlanEdges = windowPlanEdges,
+            WindowSillJoints = architecturalHiddenLine && windowSills.Count > 0 && planRange is { } junctionRange
+                ? CollectWindowSillJoints(document, windowSills,
+                    planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, junctionRange.Bottom, junctionRange.Cut))
+                : null,
         };
     }
 
@@ -1927,6 +1937,14 @@ public static partial class PlanPrinter
                 foreach (var profile in style)
                     DrawClippedOutline(canvas, profile.Ring, ToX, ToY, width, new PdfColor(1, 1, 1), clipRect, ink: ink);
             }
+        }
+
+        if (content.WindowSillJoints is { Count: > 0 } sillJoints)
+        {
+            var exposed = ElevationPrinter.VisibleTerrainEdges(sillJoints, cutProfiles.SelectMany(cut => cut.Rings), [],
+                coverBoundary: false);
+            DrawContextLines(exposed.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(),
+                wallsCategory, 0, useSavedStyle: true);
         }
 
         // A window without a saved profile uses a light line across its opening on the wall axis.

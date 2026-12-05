@@ -178,6 +178,9 @@ The saved top plane excludes a hosted opening whose cut loop lies entirely above
 This keeps the windows of upper storeys from cutting a continuous wall in a lower plan.
 Vertical family cut loops supply the gaps and jambs of their host walls. An opening receives its
 own plan outline only when its projected loop encloses an area, as it does for a skylight.
+In architectural Hidden Line plans, a window cut through the view plane can show the projection
+joint between the host's exposed sill face and a visible floor at the same elevation. The joint
+uses the wall projection pen and ends at the saved window opening or at an overlying floor.
 Hosted windows with closed, styled planar solids print the frame, sash and glazing profiles at the
 saved cut height. The projection below the cut uses the visible outlines of those solids within
 the plan range. Each component uses its saved cut and projection pen.

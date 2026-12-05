@@ -270,7 +270,7 @@ public static partial class PlanPrinter
         return new(wall.TypeId, rings, exterior);
     }
 
-    private static bool UsableWallRing(List<double[]>? ring) =>
+    private static bool UsableWallRing(IReadOnlyList<double[]>? ring) =>
         ring is { Count: >= 3 } && ring.All(point => point.Length == 3 && point.All(double.IsFinite));
 
     private static bool PreserveWallOpenings((int Id, double X1, double Y1, double X2, double Y2, double Width) wall,
