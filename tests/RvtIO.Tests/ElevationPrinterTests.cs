@@ -3930,6 +3930,42 @@ public class ElevationPrinterTests
         else Assert.DoesNotContain(soilClipAndBand, page.Content);
     }
 
+    [Theory]
+    [InlineData(true, true, 1, true)]
+    [InlineData(true, false, 1, false)]
+    [InlineData(false, true, 1, false)]
+    [InlineData(true, true, 0.82, false)]
+    public void DrawContent_InksTheSoilSideOfACutWallAtAGradeStep(
+        bool stepped, bool cut, double faceFill, bool drawsSoilCut)
+    {
+        const int walls = (int)BuiltInCategory.OST_Walls, terrain = (int)BuiltInCategory.OST_Topography;
+        var highGrade = new ElevationPrinter.CollectedEdge(0, 500, 500, 500, 0, 0, -1, -1,
+            0, 0, 0, 0, IsCut: true, CategoryId: terrain);
+        double low = stepped ? 300 : 500;
+        var lowGrade = highGrade with { X1 = 500, X2 = 1000, Y1 = low, Y2 = low };
+        var wall = highGrade with { X1 = 500, X2 = 500, Y1 = 100, Y2 = 600, CategoryId = walls, IsCut = cut };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.005, [0.004, 0.001]);
+        var hatch = new ElevationPrinter.TerrainHatch(0, 0, 0, [highGrade, lowGrade], [grid],
+            [[(500, 100), (600, 100), (600, 600), (500, 600)]]);
+        var content = new ElevationPrinter.ElevationContent([], [], [], [], [wall], 0, 0, 1000, 600, hatch);
+        var document = Document();
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [1] = (terrain, -1, 2, 2, 0, 0),
+            [2] = (walls, -1, 2, 1, 0, 0),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]>
+        {
+            [100] = [0.25 / FeetToMillimetres, 0.7 / FeetToMillimetres],
+        }, []);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        ElevationPrinter.DrawContent(page, content, 100, 0, 0, faceFill, document);
+
+        const string soilCut = "0 0 0 rg\n15.1654 8.5039 m 15.1654 14.1732 l 13.1811 14.1732 l 13.1811 8.5039 l h f";
+        Assert.Equal(drawsSoilCut, page.Content.Contains(soilCut, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Collect_CarvesCutChordsFromTransverseFaces()
     {

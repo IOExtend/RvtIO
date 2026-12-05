@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Draw the terrain cut pen on the soil side where a grade step meets a cut wall in an elevation.
 - Draw the projected part of a sloping wall below an architectural plan cut and exclude walls owned by family definitions from standalone plan linework.
 - Print exposed joints between coplanar floors assigned to other levels in architectural plans.
 - Preserve furniture silhouettes beside edge-on planar faces in architectural plans.

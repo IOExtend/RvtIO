@@ -6187,13 +6187,31 @@ public static partial class ElevationPrinter
             if (document != null
                 && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Topography, true, penScale, out double terrainOutline))
             {
-                var padCuts = content.Edges.Where(edge => edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_BuildingPad
+                var soilCuts = content.Edges.Where(edge => edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_BuildingPad
                     && terrainOutline > CutPen(edge)).ToList();
-                if (padCuts.Count > 0)
+                if (!isSection && content.GroundHatch is { } grade)
                 {
-                    // The intersected ground adds its cut pen only on the soil side of the pad's contour.
+                    var wallCuts = content.Edges.Where(edge => edge.IsCut && edge.CategoryId == (int)BuiltInCategory.OST_Walls
+                        && Math.Abs(edge.X1 - edge.X2) < 0.1 && terrainOutline > CutPen(edge)).ToList();
+                    if (wallCuts.Count > 0)
+                        foreach (var ring in JoinedGroundSpans(grade))
+                        for (int i = 1; i < ring.Count - 2; i++)
+                        {
+                            var (a, b) = (ring[i - 1], ring[i]);
+                            if (a.X != b.X) continue;
+                            foreach (var wall in wallCuts)
+                            {
+                                var step = wall with { X1 = a.X, Y1 = a.Y, X2 = b.X, Y2 = b.Y };
+                                if (CommonCollinearSpan(wall, step, 0.1) is { } span)
+                                    soilCuts.Add(span);
+                            }
+                        }
+                }
+                if (soilCuts.Count > 0)
+                {
+                    // The intersected ground adds its cut pen only on the soil side of the shared contour.
                     page.BeginPolygonClip(groundPolygons, evenOdd: false);
-                    foreach (var edge in padCuts)
+                    foreach (var edge in soilCuts)
                     {
                         double x1 = ToX(edge.X1), y1 = ToY(edge.Y1), x2 = ToX(edge.X2), y2 = ToY(edge.Y2);
                         double dx = x2 - x1, dy = y2 - y1;

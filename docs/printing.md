@@ -1108,6 +1108,9 @@ Supported dashed drafting grids in the ground hatch use reusable PDF tiling patt
 row spacing, shift and origin define the tile lattice. In elevations the opaque hatched cut hides projected
 faces and model edges behind the grade and pad profile. In elevations and sections, the topography cut pen
 adds ink on the soil side of a closed building pad cut. The pad keeps its own cut pen along the full contour.
+In an elevation, the terrain pen also follows the part of a cut wall shared with a step between adjacent
+ground spans. The wall's cut pen remains visible above and below the step. On A105 East, hiding native
+topography removes this additional ink and preserves the retaining wall's cut line.
 Nearer opaque faces clip the remaining spans of walls and foundations after the grade trims them. They also
 clip upright edges that project into a building pad excavation.
 Openings in the covering faces preserve the visible parts of those edges. In sections that show the cut terrain,
