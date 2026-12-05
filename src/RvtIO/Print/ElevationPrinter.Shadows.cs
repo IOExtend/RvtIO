@@ -601,6 +601,47 @@ public static partial class ElevationPrinter
             double[] corner, double depth, List<List<(double X, double Y)>>? holes) =>
             AddOccluder(_modelOccluders, h, v, d, points, normal, corner, depth, holes);
 
+        internal sealed class BillboardFills(double[] h, double[] v, double[] d)
+        {
+            private readonly List<VisibleFacet> _panels = [];
+            private readonly List<VisibleFacet> _covers = [];
+
+            internal void AddPanel(List<(double X, double Y)> ring, GeoFace face, List<double[]> corners)
+            {
+                if (CreateVisibleFacet(h, v, d, ring, face, corners) is { } facet) _panels.Add(facet);
+            }
+
+            internal void AddCover(List<(double X, double Y)> points, double[] normal, double[] corner,
+                double depth, List<List<(double X, double Y)>>? holes) =>
+                AddOccluder(_covers, h, v, d, points, normal, corner, depth, holes);
+
+            internal List<BillboardTone>? Project(IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? tones)
+            {
+                if (tones == null || _panels.Count == 0 || _covers.Count == 0) return null;
+                _covers.Sort((a, b) => a.Bounds.X0.CompareTo(b.Bounds.X0));
+                var result = new List<BillboardTone>();
+                foreach (var panel in _panels)
+                {
+                    if (!tones.TryGetValue(panel.Points, out var tone)) continue;
+                    var backing = new List<List<(double X, double Y)>>();
+                    foreach (var cover in _covers)
+                    {
+                        if (cover.Bounds.X0 >= panel.Bounds.X1) break;
+                        if (cover.Bounds.X1 <= panel.Bounds.X0 || cover.Bounds.Y1 <= panel.Bounds.Y0
+                            || cover.Bounds.Y0 >= panel.Bounds.Y1) continue;
+                        double Gap((double X, double Y) point) => cover.DepthAt(point) - panel.DepthAt(point) - PlaneTolerance;
+                        var farther = ClipHalfPlane(cover.Points, point => Gap(point) > 0, Gap);
+                        if (HasArea(farther)) backing.Add(farther);
+                    }
+                    if (backing.Count == 0) continue;
+                    // Above the farther model paint, leave the nearer geometry and the existing site fills in place.
+                    var rings = ClipRings(backing, VisibleParts(panel, _covers));
+                    if (rings.Count > 0) result.Add(new(rings, tone));
+                }
+                return result.Count > 0 ? result : null;
+            }
+        }
+
         private static void AddOccluder(List<VisibleFacet> occluders, double[] h, double[] v, double[] d,
             List<(double X, double Y)> points, double[] normal, double[] corner, double depth,
             List<List<(double X, double Y)>>? holes)

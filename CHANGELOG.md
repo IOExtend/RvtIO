@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Paint terrain-shaded entourage panels in front of farther surfaces in opaque overview sections.
 - Print the visible upright panel edges inside crossed entourage silhouettes in opaque overview sections.
 - Keep equipment visible through saved rectangular wall openings in elevations and sections.
 - Apply terrain ambient shading to projected window glass in ambient-lit Hidden Line overview sections.

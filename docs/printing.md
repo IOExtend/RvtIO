@@ -1159,6 +1159,8 @@ For a crossed entourage figure seen edge-on, the printer projects the upright pa
 within those depth limits. The second panel masks any part of the outline behind it.
 With saved cast lighting, materialless entourage triangles and their projected shadows are painted over
 farther model faces. Nearer model and planting facets still clip their visible area.
+In opaque overview sections with ambient shading, projected crossed entourage panels receive
+terrain shading in front of the farther model faces. Nearer surfaces still clip the visible fill.
 In opaque vertical overview sections, a crossed entourage figure that intersects the cutting plane
 prints whole. The nearer upright panel masks the farther panel where they overlap, and the figure
 occludes projected model lines behind it.

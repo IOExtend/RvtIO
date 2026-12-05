@@ -5867,6 +5867,27 @@ public class ElevationPrinterTests
         Assert.Equal(new[] { (-3d, -2d), (1d, 3d) }, visibleRail);
     }
 
+    [Fact]
+    public void BillboardFills_OverlaysAmbientToneOnlyWhereTheModelFaceIsBehindThePanel()
+    {
+        var fills = new ElevationPrinter.ElevationShadows.BillboardFills([1, 0, 0], [0, 0, 1], [0, 1, 0]);
+        List<(double X, double Y)> ring = [(0, 0), (2000, 0), (2000, 2000), (0, 2000)];
+        fills.AddPanel(ring, new GeoFace { Normal = [0, -1, 0] },
+            [[0, 2000, 0], [2000, 2000, 0], [2000, 2000, 2000], [0, 2000, 2000]]);
+        fills.AddCover(ring, [1, -1, 0], [0, 1000, 0], 2000, null);
+        var tone = new ElevationPrinter.AmbientPatch(new PdfRasterImage(1, 1, [230, 230, 230]), 0, 0, 2000, 2000);
+        var tones = new Dictionary<List<(double X, double Y)>, ElevationPrinter.AmbientPatch>
+        {
+            [ring] = tone,
+        };
+
+        Assert.Null(fills.Project(null));
+        var overlay = Assert.Single(fills.Project(tones)!);
+        Assert.Same(tone, overlay.Tone);
+        Assert.InRange(overlay.Rings.Sum(polygon => Math.Abs(PlanPrinter.SignedArea(polygon))), 1_999_000, 2_000_000);
+        Assert.InRange(overlay.Rings.SelectMany(polygon => polygon).Min(point => point.X), 1000, 1001);
+    }
+
     [Theory]
     [InlineData(8, true)]
     [InlineData(0, false)]
