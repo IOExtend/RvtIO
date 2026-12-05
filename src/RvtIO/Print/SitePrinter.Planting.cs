@@ -24,15 +24,7 @@ public static partial class SitePrinter
     private static void DrawRpcPlant(PdfPage page, double x, double y, double radius, ViewCropFrame? basis,
         double width, PdfColor color)
     {
-        const int perimeterSegments = 64;
-        var previous = (X: x + radius, Y: y);
-        for (int i = 1; i <= perimeterSegments; i++)
-        {
-            double angle = i * (2 * Math.PI / perimeterSegments);
-            var point = (X: x + Math.Cos(angle) * radius, Y: y + Math.Sin(angle) * radius);
-            page.DrawLine(previous.X, previous.Y, point.X, point.Y, width, color);
-            previous = point;
-        }
+        page.DrawArc(x, y, radius, 0, 360, width, color);
         foreach (double angle in RpcSpokeAngles)
         {
             double radians = angle * Math.PI / 180;

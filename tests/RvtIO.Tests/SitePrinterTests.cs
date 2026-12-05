@@ -209,7 +209,8 @@ public class SitePrinterTests
 
         var page = new RvtIO.Pdf.PdfDocument().AddPage(RvtIO.Pdf.PdfPageSize.A4);
         SitePrinter.DrawContent(page, site, 200, 0, 0, document, drawFallbackTags: false, drawFallbackNorth: false);
-        Assert.Equal(80, page.Content.Split(" l S\n", StringSplitOptions.None).Length - 1);
+        Assert.Equal(16, page.Content.Split(" l S\n", StringSplitOptions.None).Length - 1);
+        Assert.Equal(4, page.Content.Split(" c ", StringSplitOptions.None).Length - 1);
 
         var ordinaryPlant = RvtDocument.FromInfo(new RevitFileInfo { Elements = { Plant(200, 2, 2, 4) } });
         var fallback = Assert.Single(SitePrinter.Collect(ordinaryPlant)!.Plants);

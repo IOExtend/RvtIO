@@ -436,7 +436,12 @@ Cropped site viewports use the saved crop for the extent of the model. They draw
 contours from placed terrain surfaces with their Object Styles pens. Supported contour labels use the stored
 anchor, direction, text size and project length format. Planting instances use their saved insertion points.
 RPC planting with a saved model height uses a circular plan mark with a radius of 27.5% of that height.
-The 16 spokes use the shared profile measured on the Revit sample export and follow the saved view basis.
+The rim prints as a continuous curve. The 16 spokes use the shared profile measured on the Revit sample
+export and follow the saved view basis. On A101, drawing the rim as a curve reduces grayscale error
+around the 16 rims by 2.89% at 288 dpi compared with the previous 64-segment outline.
+The saved 1:200 pen widths for the native Site view are 0.10 mm for pens 1 and 2 and 0.18 mm for
+pen 3. Revit's Presentation PDF gives the corresponding rim ink widths of 0.2675, 0.2675 and
+0.5010 pt when integrated across clean radial samples. The supplied PDF gives 0.2591 pt for pen 1.
 The native Site DXF at 1:200 uses an analytic circle at 27.666% of plant height and slightly different angles.
 In the supplied Revit PDF, the darker centre of sampled spokes is closer to the PDF-derived angles.
 Across the 16 RPC marks, using the DXF geometry in the printer raised the 360 dpi grayscale mean absolute error
@@ -1890,6 +1895,9 @@ fine rail strokes in West and the outlines of glazing and other model geometry i
 On the six sheets printed at `2430ae0a`, the default `rvt_prt` tolerance of 0.03 in leaves
 106,395 vector misses on A103, 107,866 on A104 and 118,223 on A105. At 144 dpi, the same tolerance
 reaches reference raster ink below gray 140 for 86.71%, 77.96% and 95.98% of those misses respectively.
+On A101, the curved RPC rims increase the flattened outline length from 47.57 to 47.59 paper inches.
+`rvt_prt` increases its sample count on those rims from 6,528 to 8,400 because it subdivides the
+curves before sampling. Only 377 curve samples fall within the vector-layer tolerance of the reference.
 
 **Raster score and residual attribution.** The scorer is `tools/parity/score.py`: render both PDFs at 100 dpi,
 take ink below 140, keep the thin line ink `ink & ~erosion(ink, 3x3)` and match it with a 5x5 square. On the same
