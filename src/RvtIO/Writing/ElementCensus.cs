@@ -41,7 +41,7 @@ internal sealed class ElementCensus(SchemaDocument document, int width)
         return counts;
     }
 
-    private void CheckClassTags(IReadOnlySet<ulong>? onlyOwners)
+    internal void CheckClassTags(IReadOnlySet<ulong>? onlyOwners = null)
     {
         foreach (var (owner, partition) in _taglessRecords)
             if (onlyOwners is null || onlyOwners.Contains(owner))

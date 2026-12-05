@@ -121,7 +121,7 @@ internal static class DowngradePartitionRewriter
     internal static HashSet<ulong> Inspect(
         Stream stored, PartitionFraming.Tags tags, int width, R22Transcoder transcoder, MemoryStream chainBuffer,
         IReadOnlySet<ulong>? knownDropped = null, Dictionary<int, uint>? keptCounts = null,
-        Action<PartitionFraming.Record>? observe = null)
+        Action<PartitionFraming.Record>? observe = null, string? censusPartition = null)
     {
         ulong terminator = width == 8 ? ulong.MaxValue : uint.MaxValue;
         var dropped = new HashSet<ulong>();
@@ -160,7 +160,11 @@ internal static class DowngradePartitionRewriter
                 dropped.Add(record.Owner);
             }
         }, out var failure, out _, chainBuffer: chainBuffer))
+        {
+            if (censusPartition is not null)
+                throw new RvtInputException("truncated-or-damaged", $"Partition stream {censusPartition} is damaged: its framing does not hold ({failure}).");
             throw new InvalidDataException($"Partition stream framing is invalid: {failure}.");
+        }
         if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
         return dropped;
     }

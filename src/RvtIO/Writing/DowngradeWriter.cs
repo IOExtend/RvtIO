@@ -40,7 +40,8 @@ internal static class DowngradeWriter
     internal static DowngradeWriteResult Write(
         string sourcePath, string profilePath, string outputPath, DowngradePlanner.Result planResult,
         bool includeOmittedAnalytics = false, bool restoreLegacyAnalytics = false, bool allowLoss = false,
-        Action<DowngradeWriteResult>? beforePublish = null, MemoryStream? chainBuffer = null)
+        Action<DowngradeWriteResult>? beforePublish = null, MemoryStream? chainBuffer = null,
+        Action<DowngradePlanner.Result>? afterCensus = null)
     {
         if (restoreLegacyAnalytics && (planResult.SourceRelease < 2023 || planResult.TargetRelease != 2022))
             throw new DowngradeRefusedException("unsupported-analytical-restore",
@@ -49,14 +50,14 @@ internal static class DowngradeWriter
         int targetWidth = SchemaRelease.IdWidth(planResult.TargetRelease)!.Value;
         using var ownedChainBuffer = chainBuffer is null ? new MemoryStream() : null;
         return Transcode(sourcePath, profilePath, outputPath, planResult, sourceWidth, targetWidth, chainBuffer ?? ownedChainBuffer!,
-            includeOmittedAnalytics, restoreLegacyAnalytics, allowLoss, beforePublish);
+            includeOmittedAnalytics, restoreLegacyAnalytics, allowLoss, beforePublish, afterCensus);
     }
 
     private static DowngradeWriteResult Transcode(
         string sourcePath, string profilePath, string outputPath, DowngradePlanner.Result planResult,
         int sourceWidth, int targetWidth, MemoryStream chainBuffer,
         bool includeOmittedAnalytics, bool restoreLegacyAnalytics, bool allowLoss,
-        Action<DowngradeWriteResult>? beforePublish)
+        Action<DowngradeWriteResult>? beforePublish, Action<DowngradePlanner.Result>? afterCensus)
     {
         var plan = planResult.Plan;
         SchemaDocument sourceDoc, profileDoc;
@@ -154,8 +155,11 @@ internal static class DowngradeWriter
                 {
                     knownOwners.Add(record.Owner);
                     projectElements.Observe(record, name);
-                }));
+                }, censusPartition: planResult.CountInWriter ? name : null));
+            if (planResult.CountInWriter) projectElements.CheckClassTags();
         }
+        if (planResult.CountInWriter && afterCensus is not null)
+            afterCensus(DowngradePlanner.WithElementCounts(planResult, sourceDoc, profileDoc, projectElements.CountByClass()));
         transcoder.SetDroppedElementIds(knownDropped);
         // Orphaned rows: an element whose owning element is left out cannot stay, or the
         // older release reports a missing owner and fails the open. Close over the source

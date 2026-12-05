@@ -71,7 +71,11 @@ internal static class DowngradeCommand
         string sourceName = Path.GetFileName(source), profileName = Path.GetFileName(profile);
         using var chainBuffer = new MemoryStream();
         DowngradePlanner.Result result;
-        try { result = DowngradePlanner.Plan(source, profile, rule, chainBuffer: chainBuffer); }
+        try
+        {
+            result = DowngradePlanner.Plan(source, profile, rule, chainBuffer: chainBuffer,
+                countDuringWrite: outputPath is not null && !check);
+        }
         catch (RvtInputException exception)
         {
             return End(error, reportPath, RvtExitCodes.InputError, exception.Kind, exception.Message, sourceName, profileName, rule);
@@ -85,20 +89,24 @@ internal static class DowngradeCommand
             return End(error, reportPath, RvtExitCodes.InputError, "limit-exceeded", exception.Message, sourceName, profileName, rule);
         }
 
-        var plan = result.Plan;
         var inv = CultureInfo.InvariantCulture;
-        output.WriteLine($"Source: {sourceName} (release {result.SourceRelease}, {plan.SourceClasses.ToString(inv)} classes)");
-        output.WriteLine($"Profile: {profileName} (release {result.TargetRelease}, {plan.TargetClasses.ToString(inv)} classes)");
-        output.WriteLine($"Upgrade-identifier rule: {RuleName(rule)}");
-        output.WriteLine($"Classes in both: {plan.CommonClasses.ToString(inv)}; class versions to lower: {plan.HigherVersions.Count.ToString(inv)}; upgrade-identifier lists to change: {plan.GuidLists.Count.ToString(inv)}");
-        string elements = plan.ElementsInSourceOnlyClasses is int n ? $"; elements in them: {n.ToString(inv)}" : "; elements not counted";
-        output.WriteLine($"Classes only in the source: {plan.ClassesOnlyInSource.Count.ToString(inv)}{elements}");
-        output.WriteLine($"Classes only in the profile: {plan.ClassesOnlyInTarget.Count.ToString(inv)}; classes with different fields: {plan.FieldDifferences.Count.ToString(inv)}");
-        int emptied = plan.GuidLists.Count(g => g.Result == 0);
-        if (emptied > 0) output.WriteLine($"Upgrade-identifier lists that become empty: {emptied.ToString(inv)} (the rule yields no identifier for them)");
-        if (!restoreLegacyAnalytics && result.OmittedContextualMembers is > 0)
-            error.WriteLine($"warning: Revit 2022 cannot open independent analytical members. Downgrade omits {result.OmittedContextualMembers.Value.ToString(inv)} AnalyticalMember elements.");
-        if (result.CountFailure != null) error.WriteLine($"warning: the elements were not counted: {result.CountFailure}.");
+        void PrintPlan()
+        {
+            var plan = result.Plan;
+            output.WriteLine($"Source: {sourceName} (release {result.SourceRelease}, {plan.SourceClasses.ToString(inv)} classes)");
+            output.WriteLine($"Profile: {profileName} (release {result.TargetRelease}, {plan.TargetClasses.ToString(inv)} classes)");
+            output.WriteLine($"Upgrade-identifier rule: {RuleName(rule)}");
+            output.WriteLine($"Classes in both: {plan.CommonClasses.ToString(inv)}; class versions to lower: {plan.HigherVersions.Count.ToString(inv)}; upgrade-identifier lists to change: {plan.GuidLists.Count.ToString(inv)}");
+            string elements = plan.ElementsInSourceOnlyClasses is int n ? $"; elements in them: {n.ToString(inv)}" : "; elements not counted";
+            output.WriteLine($"Classes only in the source: {plan.ClassesOnlyInSource.Count.ToString(inv)}{elements}");
+            output.WriteLine($"Classes only in the profile: {plan.ClassesOnlyInTarget.Count.ToString(inv)}; classes with different fields: {plan.FieldDifferences.Count.ToString(inv)}");
+            int emptied = plan.GuidLists.Count(g => g.Result == 0);
+            if (emptied > 0) output.WriteLine($"Upgrade-identifier lists that become empty: {emptied.ToString(inv)} (the rule yields no identifier for them)");
+            if (!restoreLegacyAnalytics && result.OmittedContextualMembers is > 0)
+                error.WriteLine($"warning: Revit 2022 cannot open independent analytical members. Downgrade omits {result.OmittedContextualMembers.Value.ToString(inv)} AnalyticalMember elements.");
+            if (result.CountFailure != null) error.WriteLine($"warning: the elements were not counted: {result.CountFailure}.");
+        }
+        if (!result.CountInWriter) PrintPlan();
 
         if (outputPath != null)
         {
@@ -112,7 +120,11 @@ internal static class DowngradeCommand
                         if (WriteReport(error, reportPath, WriteReportBody(result, sourceName, profileName, prepared),
                                 RvtExitCodes.Success) != RvtExitCodes.Success)
                             throw new ReportWriteFailedException();
-                    }, chainBuffer: chainBuffer);
+                    }, chainBuffer: chainBuffer, afterCensus: counted =>
+                    {
+                        result = counted;
+                        PrintPlan();
+                    });
                 if (written.RestoredAnalyticalMembers is { } restored)
                     output.WriteLine($"Restored analytical members: {restored.Count.ToString(inv)}. Panels: {(written.RestoredAnalyticalPanels?.Count ?? 0).ToString(inv)}. Point supports: {(written.RestoredPointSupports?.Count ?? 0).ToString(inv)}. Line supports: {(written.RestoredLineSupports?.Count ?? 0).ToString(inv)}.");
                 if (written.RestoredAnalyticalOpenings is { Count: > 0 } openings)

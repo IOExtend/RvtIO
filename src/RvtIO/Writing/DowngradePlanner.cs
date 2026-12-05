@@ -146,13 +146,23 @@ internal static class DowngradePlanner
 
     /// <summary>The outcome of planning two files.</summary>
     internal sealed record Result(DowngradePlan Plan, int SourceRelease, int TargetRelease, int SourceStreamBytes,
-        int EditedStreamBytes, string? CountFailure, int? OmittedContextualMembers);
+        int EditedStreamBytes, string? CountFailure, int? OmittedContextualMembers, bool CountInWriter = false);
+
+    internal static Result WithElementCounts(Result result, SchemaDocument source, SchemaDocument profile,
+        IReadOnlyDictionary<string, int> counts) => result with
+    {
+        Plan = Compute(source, profile, result.Plan.Rule, counts),
+        OmittedContextualMembers = result.TargetRelease == 2022
+            ? counts.GetValueOrDefault(R22Transcoder.ContextualAnalyticalMember)
+            : null,
+        CountInWriter = false,
+    };
 
     /// <summary>Reads the source file and the profile file and plans the edit. Nothing is written.</summary>
     /// <exception cref="RvtInputException">A file is missing, not a compound file, cut or damaged, or its Formats/Latest cannot be read.</exception>
     /// <exception cref="DowngradeRefusedException">The releases are out of scope or the class tables cannot be planned.</exception>
     internal static Result Plan(string sourcePath, string profilePath, GuidRule rule, bool countElements = true,
-        MemoryStream? chainBuffer = null)
+        MemoryStream? chainBuffer = null, bool countDuringWrite = false)
     {
         RvtContainerCheck.Verify(sourcePath);
         RvtContainerCheck.Verify(profilePath);
@@ -175,17 +185,18 @@ internal static class DowngradePlanner
             throw new DowngradeRefusedException("profile-not-older", $"The profile file is from release {targetRelease}, which is not older than the source (release {sourceRelease}).");
 
         var plan = Compute(sourceSchema, profileSchema, rule);
+        // The writer visits these same numbered partitions in numeric order before writing any output.
+        bool countInWriter = countElements && countDuringWrite
+            && PartitionFraming.TagsOf(new FormatsSchema(sourceSchema)) != null
+            && PartitionFraming.TagsOf(new FormatsSchema(profileSchema)) != null
+            && sourceRoot.TryOpenStorage("Partitions", out var partitions)
+            && partitions.EnumerateEntries().Any(e => e.Type == EntryType.Stream
+                && int.TryParse(e.Name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _));
         string? countFailure = null;
-        int? omittedContextualMembers = null;
-        if (countElements)
+        IReadOnlyDictionary<string, int>? counts = null;
+        if (countElements && !countInWriter)
         {
-            var counts = ElementCensus.CountByClass(sourceRoot, sourceSchema, out countFailure, chainBuffer);
-            if (counts is not null)
-            {
-                plan = Compute(sourceSchema, profileSchema, rule, counts);
-                if (targetRelease == 2022)
-                    omittedContextualMembers = counts.GetValueOrDefault(R22Transcoder.ContextualAnalyticalMember);
-            }
+            counts = ElementCensus.CountByClass(sourceRoot, sourceSchema, out countFailure, chainBuffer);
         }
 
         byte[] edited;
@@ -194,7 +205,8 @@ internal static class DowngradePlanner
         {
             throw new DowngradeRefusedException("edit-not-applicable", $"The planned edit does not apply to the class table of the source: {exception.Message}");
         }
-        return new Result(plan, sourceRelease, targetRelease, sourceStream.Length, edited.Length, countFailure, omittedContextualMembers);
+        var result = new Result(plan, sourceRelease, targetRelease, sourceStream.Length, edited.Length, countFailure, null, countInWriter);
+        return counts is null ? result : WithElementCounts(result, sourceSchema, profileSchema, counts);
     }
 
     private static byte[] ReadStream(RootStorage root, string role, string path)
