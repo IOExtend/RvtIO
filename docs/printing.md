@@ -628,8 +628,9 @@ the wall's projection pen and follow the same visibility and crop as its exterio
 These elevations and sections hatch the ground between the profile and the stored poche base. The project
 `TrueNorth` record supplies the base elevation and cut material. The material's cut pattern uses its decoded
 drafting grids, anchored to the view origin. On elevations, the hatch follows the visible terrain spans and continues under the
-pad at its stored elevation. In sections, the fill follows the cut terrain and pad profiles. Projected model
-faces clip individual hatch strokes before PDF export. Overlapping and touching parts on the same hatch row
+pad at its stored elevation. In sections, the fill follows the cut terrain and pad profiles. Where the spans
+meet at a step, the soil below both profiles covers projected edges. Model faces clip individual hatch
+strokes before PDF export. Overlapping and touching parts on the same hatch row
 print as a single interval. The grade stroke is drawn over the hatch.
 Where the viewport decoded an axis-aligned crop box, the drawing is filtered to its rectangle
 at generation time (the scorer counts vectors, not the page clip), and levels, grids and the outline follow it. The

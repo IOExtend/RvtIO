@@ -2827,6 +2827,26 @@ public class ElevationPrinterTests
         Assert.Equal(grade, Assert.Single(content.GroundHatch!.Profile));
     }
 
+    [Fact]
+    public void JoinedGroundSpans_ConcealsProjectionBelowAPadStepAndKeepsExposedEdges()
+    {
+        var terrain = new ElevationPrinter.TerrainHatch(0, 0, 0,
+            [
+                new(2000, 700, 1000 + 1e-9, 700, 0, 0, -1, -1, 0, 0, 0, 0),
+                new(0, 1000, 1000, 1000, 0, 0, -1, -1, 0, 0, 0, 0),
+                new(3000, 1000, 4000, 1000, 0, 0, -1, -1, 0, 0, 0, 0),
+            ], []);
+        var seam = new ElevationPrinter.CollectedEdge(1000, 350, 1000, 1200, 0, 0, -1, -1, 0, 0, 0, 0);
+        var gap = seam with { X1 = 2500, X2 = 2500 };
+        var covers = ElevationPrinter.JoinedGroundSpans(terrain).ToList();
+
+        Assert.Equal(2, covers.Count);
+        var visible = ElevationPrinter.VisibleTerrainEdges([seam, gap], covers, [], coverBoundary: false).ToArray();
+        Assert.Collection(visible,
+            edge => Assert.Equal(seam with { Y1 = 700 }, edge),
+            edge => Assert.Equal(gap, edge));
+    }
+
     [Theory]
     [InlineData("section", 50, true, false, true)]
     [InlineData("section", 100, true, false, true)]

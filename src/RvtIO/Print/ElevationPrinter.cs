@@ -2631,7 +2631,7 @@ public static partial class ElevationPrinter
                 {
                     bool BehindGround(CollectedEdge edge) =>
                         !edge.IsCut && (edge.FaceA >= 0 || edge.EdgeDepth != null) && edge.MidDepth > viewPlaneDepth + 1;
-                    var covers = GroundSpans(groundHatch, groundHatch.BaseY);
+                    var covers = JoinedGroundSpans(groundHatch);
                     if (!cut) covers = covers.Concat(terrainSectionMasks);
                     var projected = edges.Where(BehindGround).ToList();
                     var visible = VisibleTerrainEdges(projected, covers, [], coverBoundary: false).ToList();
@@ -4898,6 +4898,38 @@ public static partial class ElevationPrinter
                 y2 = baseY;
             }
             yield return [(x1, y1), (x2, y2), (x2, baseY), (x1, baseY)];
+        }
+    }
+
+    internal static IEnumerable<List<(double X, double Y)>> JoinedGroundSpans(TerrainHatch terrain)
+    {
+        const double tolerance = 1e-6;
+        var spans = GroundSpans(terrain, terrain.BaseY)
+            .Select(ring => ring[0].X < ring[1].X ? (Left: ring[0], Right: ring[1]) : (Left: ring[1], Right: ring[0]))
+            .OrderBy(span => span.Left.X);
+        var profile = new List<(double X, double Y)>();
+        foreach (var (left, right) in spans)
+        {
+            if (profile.Count == 0) profile.Add(left);
+            else if (Math.Abs(profile[^1].X - left.X) > tolerance || right.X <= profile[^1].X)
+            {
+                yield return Close(profile);
+                profile = [left];
+            }
+            else if (Math.Abs(profile[^1].Y - left.Y) > tolerance)
+            {
+                // The grade can step at a pad edge. Below the step the two soil spans form one mask.
+                profile.Add((profile[^1].X, left.Y));
+            }
+            profile.Add(right);
+        }
+        if (profile.Count > 0) yield return Close(profile);
+
+        List<(double X, double Y)> Close(List<(double X, double Y)> points)
+        {
+            points.Add((points[^1].X, terrain.BaseY));
+            points.Add((points[0].X, terrain.BaseY));
+            return points;
         }
     }
 
