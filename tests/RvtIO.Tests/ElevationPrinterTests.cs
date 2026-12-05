@@ -2714,10 +2714,11 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(8.5, true, false)]
-    [InlineData(8.5, true, true)]
-    [InlineData(9.5, false, false)]
-    public void Collect_UsesTheNearTopRailEdgeForOcclusion(double coverDepth, bool visible, bool clipped)
+    [InlineData(8.5, true, false, false)]
+    [InlineData(8.5, true, true, false)]
+    [InlineData(9.5, false, false, false)]
+    [InlineData(9.5, true, false, true)]
+    public void Collect_UsesTheNearTopRailEdgeForOcclusion(double coverDepth, bool visible, bool clipped, bool partlyCovered)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
@@ -2736,16 +2737,26 @@ public class ElevationPrinterTests
             Face([[8, 6, 0], [9, 6, 0], [9, 6, height], [8, 6, height]], [0, 1, 0]),
         ]);
         foreach (var face in railFaces) face.PlaneSurface = true;
-        var cover = QuadWall(603, [[coverDepth, -1, -1], [coverDepth, 7, -1],
-            [coverDepth, 7, 1], [coverDepth, -1, 1]], [1, 0, 0]);
+        double coverStart = partlyCovered ? 1 : -1, coverEnd = partlyCovered ? 2 : 7;
+        var cover = QuadWall(603, [[coverDepth, coverStart, -1], [coverDepth, coverEnd, -1],
+            [coverDepth, coverEnd, 1], [coverDepth, coverStart, 1]], [1, 0, 0],
+            (int)(partlyCovered ? BuiltInCategory.OST_CurtainWallMullions : BuiltInCategory.OST_Walls));
 
         double cropStart = 2 * FeetToMillimetres;
         var content = ElevationPrinter.Collect(Document(railing, topRail, cover), "section", planeView: view,
             cropWindow: clipped ? (cropStart, -100, 7 * FeetToMillimetres, 100) : null)!;
 
         var edges = content.Edges.Where(edge => edge.CategoryId == topRail.CategoryId && edge.Y1 == edge.Y2).ToArray();
-        Assert.Equal(visible ? 2 : 0, edges.Length);
+        Assert.Equal(partlyCovered ? 4 : visible ? 2 : 0, edges.Length);
         Assert.All(edges, edge => Assert.Equal(-9 * FeetToMillimetres, edge.MidDepth, 6));
+        if (partlyCovered)
+        {
+            double first = coverStart * FeetToMillimetres, last = coverEnd * FeetToMillimetres;
+            Assert.Equal(2, edges.Count(edge => Math.Abs(Math.Min(edge.X1, edge.X2)) < 1e-6
+                && Math.Abs(Math.Max(edge.X1, edge.X2) - first) < 1e-6));
+            Assert.Equal(2, edges.Count(edge => Math.Abs(Math.Min(edge.X1, edge.X2) - last) < 1e-6
+                && Math.Abs(Math.Max(edge.X1, edge.X2) - 6 * FeetToMillimetres) < 1e-6));
+        }
         if (clipped)
         {
             Assert.All(edges, edge => Assert.Equal(cropStart, Math.Min(edge.X1, edge.X2), 6));

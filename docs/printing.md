@@ -1384,8 +1384,9 @@ depths until the visibility pass. Coarse elevations apply the same rule to walls
 the surviving segments. In elevations with a saved view plane, horizontal and vertical boundaries of the same visible railing
 face remain distinct when their separation on the sheet exceeds the projection pen width.
 For a single prismatic top rail viewed square-on, the printer checks the original face boundaries for
-visibility before removing duplicate projected outlines. The view crop trims the source edges without
-adding a cap where the rail crosses the crop boundary.
+visibility before removing duplicate projected outlines. It uses the depth of the rail face along
+each edge so that nearer geometry, such as a mullion, can hide only the covered span. The view crop
+trims the source edges without adding a cap where the rail crosses the crop boundary.
 
 Fallback level lines are thin and dashed (3 mm on, 1.5 mm off on the reference). Each spans its decoded datum
 envelope while the datum stays near the crop; where the datum runs far past a narrow crop (the stair at 1:50),

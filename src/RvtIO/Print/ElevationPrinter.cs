@@ -2159,7 +2159,10 @@ public static partial class ElevationPrinter
                             var key = ProjectedEdgeKey(x1, y1, x2, y2);
                             if (key.Ax == key.Bx && key.Ay == key.By) continue;
                             topRailEdges.Add(new CollectedEdge(x1, y1, x2, y2, depth, depth,
-                                faces.Count - 1, -1, 0, 0, 0, 0, false, element.CategoryId ?? 0));
+                                faces.Count - 1, -1, 0, 0, 0, 0, false, element.CategoryId ?? 0)
+                            {
+                                EdgeDepth = faceDepth,
+                            });
                         }
                     }
                 }
