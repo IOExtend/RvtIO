@@ -1140,7 +1140,12 @@ public static partial class PlanPrinter
                     continue;
                 }
                 bool planFurniture = opaqueFurniture && element.CategoryId == (int)BuiltInCategory.OST_Furniture;
-                var faces = planFurniture || lineOnlyFixture
+                bool projectedEquipment = opaqueFurniture && architecturalHiddenLine
+                    && element.CategoryId == (int)BuiltInCategory.OST_SpecialityEquipment
+                    && planRange is { } equipmentRange && element.BoundingBox is { Length: 6 } equipmentBounds
+                    && equipmentBounds[2] >= equipmentRange.Bottom && equipmentBounds[5] <= equipmentRange.Top;
+                bool filterTopPlan = planFurniture || lineOnlyFixture || projectedEquipment;
+                var faces = filterTopPlan
                     ? FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan
                         && (!lineOnlyFixture || face.GeometryNode >= 0))) : null;
                 // A direction filter can replace the entire model with a symbol. Until that
@@ -1162,8 +1167,8 @@ public static partial class PlanPrinter
                     ? Math.Max(5.0, Math.Sqrt((faces.Max(f => f.MaxX) - faces.Min(f => f.MinX))
                         * (faces.Max(f => f.MaxY) - faces.Min(f => f.MinY)) / 300_000))
                     : 5.0;
-                var outline = (containedFixture
-                    ? FixtureProfiles(geometry, respectTopPlanVisibility: planFurniture || lineOnlyFixture,
+                var outline = (containedFixture || projectedEquipment
+                    ? FixtureProfiles(geometry, respectTopPlanVisibility: filterTopPlan,
                         ignoreInactiveNodes: lineOnlyFixture) : null)
                     ?? SilhouetteLines(faces, cell);
                 if (outline.Count == 0) continue;

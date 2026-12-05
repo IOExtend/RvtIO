@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Print visible component outlines of closed-solid specialty equipment in architectural hidden-line plans.
 - Print saved straight room separation lines in architectural hidden-line plans.
 - Project the exposed perimeter of building pads in architectural hidden-line plans that hide topography.
 - Preserve the exposed white top of a projected wall and its joint with a coplanar floor in architectural plans.

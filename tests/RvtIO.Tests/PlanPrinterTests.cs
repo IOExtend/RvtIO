@@ -2257,13 +2257,15 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(false, false, BuiltInCategory.OST_PlumbingFixtures)]
-    [InlineData(true, false, BuiltInCategory.OST_PlumbingFixtures)]
-    [InlineData(false, true, BuiltInCategory.OST_PlumbingFixtures)]
-    [InlineData(false, false, BuiltInCategory.OST_Casework)]
-    [InlineData(false, false, BuiltInCategory.OST_Furniture)]
+    [InlineData(false, false, BuiltInCategory.OST_PlumbingFixtures, 4, 8)]
+    [InlineData(true, false, BuiltInCategory.OST_PlumbingFixtures, 4, 8)]
+    [InlineData(false, true, BuiltInCategory.OST_PlumbingFixtures, 4, 8)]
+    [InlineData(false, false, BuiltInCategory.OST_Casework, 4, 8)]
+    [InlineData(false, false, BuiltInCategory.OST_Furniture, 4, 8)]
+    [InlineData(false, false, BuiltInCategory.OST_SpecialityEquipment, 2, 8)]
+    [InlineData(false, false, BuiltInCategory.OST_SpecialityEquipment, 2, 2.5)]
     public void CollectLevel_KeepsVisibleFixtureComponentsAndClipsTheirHiddenSpans(
-        bool foldedSide, bool sharedFace, BuiltInCategory category)
+        bool foldedSide, bool sharedFace, BuiltInCategory category, double cut, double top)
     {
         const int view = 700;
         var geometry = new GeometryData { BrepSolids = [] };
@@ -2292,14 +2294,24 @@ public class PlanPrinterTests
             NativeRootClassName = "FamilyInstance", BoundingBox = [1, 0.75, 0, furniture ? 8 : 7, 7, 3],
             Geometry = geometry,
         };
+        var viewElement = new Element { Id = view };
+        viewElement.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE,
+            "VIEW_DISCIPLINE", StorageType.Integer, 1));
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = { Level(500, "Main", 0), Wall(600, 500, 0, 0, 10, 0), fixture },
-            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [500, 500, 500]) },
+            Elements = { Level(500, "Main", 0), Wall(600, 500, 0, 0, 10, 0), viewElement, fixture },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([cut, top, 0], [500, 500, 500]) },
             OpaquePlanViews = new HashSet<int> { view },
+            UnshadedHiddenLineViews = new HashSet<int> { view },
         });
 
         var lines = PlanPrinter.CollectLevel(document, 500, view)!.FurnitureLines!;
+        if (top < fixture.BoundingBox![5])
+        {
+            Assert.NotEmpty(lines);
+            Assert.DoesNotContain(lines, line => Horizontal(line, 2, 4, 2));
+            return;
+        }
         Assert.Contains(lines, line => Horizontal(line, 2, 4, 2));
         Assert.Contains(lines, line => Horizontal(line, 5, 6, 2));
         Assert.DoesNotContain(lines, line => Horizontal(line, 2, 6, 2));

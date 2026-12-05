@@ -1613,6 +1613,9 @@ Faces between that outline and the cut hide the spans they cover.
 In an opaque plan, supported plumbing fixtures, generic families and casework made of closed solids
 can also show individual solid silhouettes and the rims of top openings. Casework uses these profiles
 when its saved faces are all eligible for the top view. Surfaces above a line hide the covered spans.
+Architectural hidden-line plans also use these profiles for specialty equipment contained between the
+saved bottom and top planes. Equipment that crosses the cutting plane retains the visible component
+outlines, including the refrigerator and oven profiles in the Revit DXF for A102.
 Native surface tessellation supplies the outline when a folded polygon cannot be triangulated in its
 local projection.
 
