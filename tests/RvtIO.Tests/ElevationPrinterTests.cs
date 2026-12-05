@@ -7780,6 +7780,32 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, -300, true)]
+    [InlineData(false, -300, false)]
+    [InlineData(true, -2200, false)]
+    public void AmbientOcclusion_TerrainOnlyFinishUsesItsBaseToneAndTheSectionLimit(
+        bool terrain, float depth, bool shaded)
+    {
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 10, 10), binaryVisibility: true);
+        ambient.AddReceiver([(0, 0), (10, 0), (10, 10), (0, 10)], null,
+            System.Numerics.Vector3.Zero, -System.Numerics.Vector3.UnitZ,
+            gray: 0.8, sampleTerrainToSectionPlane: true, binaryTerrainVisibility: true, terrainLightingOnly: true);
+        AddPlane(-50, terrain: false);
+        AddPlane(depth, terrain);
+
+        var tones = ambient.Calculate(cutDepth: -2000);
+        if (shaded)
+            Assert.All(Assert.Single(tones!).Value.Image.Rgb, sample => Assert.InRange(sample, (byte)145, (byte)155));
+        else
+            Assert.Null(tones);
+
+        void AddPlane(float offset, bool terrain) =>
+            ambient.AddOccluder([new(-20000, -20000, offset), new(20000, -20000, offset),
+                new(20000, 20000, offset), new(-20000, 20000, offset)],
+                System.Numerics.Vector3.UnitZ, terrain: terrain);
+    }
+
+    [Theory]
     [InlineData(false, false, true)]
     [InlineData(true, false, false)]
     [InlineData(true, true, true)]

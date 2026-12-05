@@ -937,6 +937,9 @@ View-aligned interior wall faces in regular fine sections also sample placed ter
 plane. A terrain hit within the opening blocks the sampled ray independently of its distance from the wall.
 In Revit 2022 controls on the Stair Section, hiding the terrain lightened the wall by the landing by
 about 17 gray levels. Hiding the nearby perpendicular partitions changed the sampled tone by less than one level.
+Upright opaque door finishes in regular fine sections use their saved material color as the base.
+Placed terrain can darken the finish through the section opening. The calculation uses the saved cut plane
+as the distance limit for terrain and keeps the finish's existing treatment of nearby model geometry.
 In regular fine sections and cropped opaque details, only blockers with a projected face contribute to ambient
 shadows on view-aligned interior or exterior finish layers of an exterior wall with an explicitly unattached top.
 On a view-aligned exterior finish of a wall with its top attached, the occlusion contribution decreases

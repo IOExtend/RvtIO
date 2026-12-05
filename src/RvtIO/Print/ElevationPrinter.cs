@@ -1750,8 +1750,11 @@ public static partial class ElevationPrinter
                 }
                 if (detailGlass?.GetValueOrDefault(points).Opacity is > 0)
                     ambient!.AddGlazing(points, faceOpenings, corners.Max(point => Project(point, D, 1)));
+                double? authoredDoorGray = shadeDoorFinish ? faceFills.GetValueOrDefault(points) : null;
+                bool doorTerrain = authoredDoorGray.HasValue && regularFineSection && alignedUprightSide
+                    && minDepth > viewPlaneDepth;
                 if (ambientBlocker && (face.PlaneSurface || furnitureCylinderFacet) && !glazedFace && !neutralCalloutSlab
-                    && !(shadeDoorFinish && faceFills.ContainsKey(points)))
+                    && (!shadeDoorFinish || !faceFills.ContainsKey(points) || doorTerrain))
                 {
                     if (furnitureCylinder is { } cylinder)
                         furnitureAmbientSurfaces?.Add(points, cylinder);
@@ -1781,7 +1784,7 @@ public static partial class ElevationPrinter
                         && points.All(point => point.Y <= calloutBase + 1e-6);
                     bool interiorWallProjection = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
                         && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
-                    ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, sideGray ?? 1,
+                    ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, authoredDoorGray ?? sideGray ?? 1,
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
@@ -1799,10 +1802,11 @@ public static partial class ElevationPrinter
                             ? document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
-                            || interiorWallProjection || structuralWallProjection,
+                            || interiorWallProjection || structuralWallProjection || doorTerrain,
                         extendToneAtBoundary: structuralWallProjection,
                         projectedFinishShadows: projectedFinishShadows,
-                        binaryTerrainVisibility: interiorWallProjection || structuralWallProjection);
+                        binaryTerrainVisibility: interiorWallProjection || structuralWallProjection || doorTerrain,
+                        terrainLightingOnly: doorTerrain);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)
