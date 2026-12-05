@@ -482,13 +482,14 @@ internal sealed class SolarStudyOverlay
                     }
                     var from = Project(a.X, a.Y, a.Z);
                     var to = Project(b.X, b.Y, b.Z);
-                    PaintGuideSegment(from, to, ink);
+                    PaintGuideSegment(from, to, Vector3.Dot(a, _look), Vector3.Dot(b, _look), ink);
                 }
                 previous = vertex;
             }
         }
 
-        void PaintGuideSegment((double X, double Y) from, (double X, double Y) to, byte[] ink)
+        void PaintGuideSegment((double X, double Y) from, (double X, double Y) to,
+            double fromDepth, double toDepth, byte[] ink)
         {
             const double halfWidth = GuideWidthMm / 2;
             double vx = to.X - from.X, vy = to.Y - from.Y;
@@ -513,6 +514,9 @@ internal sealed class SolarStudyOverlay
                     double upper = Math.Min(distance + footprint / 2, halfWidth);
                     if (upper <= lower) continue;
                     int pixel = row * columns + col;
+                    if (modelDepth != null
+                        && _centerDepth + _modelRadius * (fromDepth + (toDepth - fromDepth) * along)
+                            > modelDepth[pixel] + 1e-5) continue;
                     ink[pixel] = Math.Max(ink[pixel], (byte)Math.Round(255 * (upper - lower) / footprint));
                 }
             }

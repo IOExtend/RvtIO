@@ -247,6 +247,32 @@ public class SolarStudyOverlayTests
     }
 
     [Fact]
+    public void ClipsSolarGuidesBehindOpaqueModelSurfaces()
+    {
+        var camera = new ViewCropFrame(0, -10, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0],
+            -80, -80, 80, 80, false);
+        var overlay = CreateLitStudy(camera, Packed(2024, 1, 1, 6, 0), Packed(2024, 12, 31, 18, 0), frame: 0);
+        const int columns = 480, rows = 250;
+        double step = 2 * overlay.Radius / columns;
+        double left = overlay.X - overlay.Radius, top = overlay.Y + overlay.Radius;
+        var rgb = new byte[columns * rows * 3];
+        var occluded = new byte[rgb.Length];
+        Array.Fill(rgb, byte.MaxValue);
+        Array.Fill(occluded, byte.MaxValue);
+        var depth = new double[columns * rows];
+        Array.Fill(depth, -1000);
+
+        overlay.Paint(rgb, columns, rows, left, top, step, step);
+        overlay.Paint(occluded, columns, rows, left, top, step, step, depth);
+
+        var guidePixels = Enumerable.Range(0, depth.Length)
+            .Where(i => rgb[3 * i] == 254 && rgb[3 * i + 1] == 162 && rgb[3 * i + 2] == 4).ToList();
+        Assert.NotEmpty(guidePixels);
+        Assert.All(guidePixels, i => Assert.False(
+            occluded[3 * i] == 254 && occluded[3 * i + 1] == 162 && occluded[3 * i + 2] == 4));
+    }
+
+    [Fact]
     public void CompoundsTransmissionWhenBothSidesOfTheBandOverlap()
     {
         var camera = new ViewCropFrame(0, -10, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0],

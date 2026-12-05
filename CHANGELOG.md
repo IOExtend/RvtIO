@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Clip solar study guides behind opaque model geometry.
 - Draw round RPC planting outlines as curves in site plans.
 - Print continuous soil hatch grids and the saved cut-pattern color on elevations and sections.
 - Use the visible projected faces for ambient shading on railings and curtain mullions in Fine section callouts.

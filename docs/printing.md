@@ -365,6 +365,9 @@ The start and end dates mark separate daily guides when their full dates differ,
 start and end on the same month and day in different years. Daily guides use a fixed daily declination
 and include atmospheric refraction above the geometric horizon. The orange guide strokes are 0.25 mm on paper.
 The saved clock times and the geometric horizon form the time boundaries of the study area.
+Guide strokes use the depth of the projected solar curve where it crosses an opaque model surface.
+On A101, terrain hides a span of the lower orange horizon guide. At 288 dpi, clipping that span
+reduces RGB mean absolute error from 25.72 to 16.02 in the affected crop.
 The boundary time labels keep the saved clock times and stop at the horizon. Date labels sit outside the daily
 guides at sunrise. The active day's sunrise and sunset labels sit inside the horizon and use the same daily
 ephemeris as the guide, rounded to the nearest minute. The active time is centered above the sun marker.
@@ -394,6 +397,10 @@ projection pens. Solar studies also draw the edges where the section box clips a
 floor category's cut pen. Saved primary and secondary terrain contours and the outline of the terrain
 cut by the section box use their projection pens and follow the painted faces,
 so openings, foreground geometry and the model section box hide the corresponding parts.
+In the A101 Solar Analysis control, hiding only the railings changes 5,091 pixels by more than eight
+levels in the walkway crop at 288 dpi. On those pixels, RvtIO's RGB mean absolute error is 66.82 against
+the saved native view and 27.39 against the view with railings hidden. Hiding the walkway slab itself
+increases the error on the pixels affected by its removal from 20.75 to 98.29.
 To include Revit's full rendered study, export and crop the viewport image above its title, then supply the image
 and its sheet bounds to the composer.
 
