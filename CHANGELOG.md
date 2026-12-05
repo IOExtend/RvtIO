@@ -294,6 +294,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Keep projected composite wall ends from picking up excessive shadows from edge-on geometry in Fine section callouts.
 - Avoid drawing the generated railing symbol a second time in section callouts that already contain its complete placement.
 
 - Mask projected surfaces and edges behind closed ceiling and curtain mullion cuts in Fine sections.

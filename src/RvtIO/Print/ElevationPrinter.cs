@@ -1656,7 +1656,14 @@ public static partial class ElevationPrinter
                 bool projectedDetailSide = projectedDetailBody && alignedUprightSide;
                 bool projectedFurnitureSide = regularFineSection && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Furniture;
-                double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedFurnitureSide ? 253 / 255d : null;
+                bool projectedCalloutWallEnd = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
+                    && wallFaceLayers is { Length: > 1 }
+                    && element.Location is { CurveType: "Line", Direction: { Length: 3 } calloutWallAxis }
+                    && Math.Abs(Project(face.Normal, calloutWallAxis, 1)) >= 1 - 1e-9
+                    && (face.RenderStyleId ?? face.NestedRenderStyleId) is > 0 and int calloutEndMaterial
+                    && !wallFaceLayers.Any(layer => layer.RawMaterialId == calloutEndMaterial);
+                double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedFurnitureSide
+                    || projectedCalloutWallEnd ? 253 / 255d : null;
                 // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
                 bool overviewGlass = overviewWindow && paneTransparency == 0 && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1e-9
@@ -1908,7 +1915,8 @@ public static partial class ElevationPrinter
                         orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase,
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: belowWallBase || projectedDetailSide || projectedFurnitureSide || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
+                        ignoreEdgeOnHits: belowWallBase || projectedDetailSide || projectedFurnitureSide || projectedCalloutWallEnd
+                            || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
                                     || exteriorFinish is int outside && face.RenderStyleId == outside)),
@@ -1922,7 +1930,7 @@ public static partial class ElevationPrinter
                             ? document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
-                            || interiorWallProjection || structuralWallProjection || doorTerrain,
+                            || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain,
                         extendToneAtBoundary: structuralWallProjection,
                         projectedFinishShadows: projectedFinishShadows,
                         binaryTerrainVisibility: interiorWallProjection || structuralWallProjection || doorTerrain,

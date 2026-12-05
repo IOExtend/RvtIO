@@ -12010,6 +12010,53 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, false, true, false)]
+    [InlineData(true, true, false, false, true)]
+    [InlineData(true, false, false, true, true)]
+    [InlineData(true, true, true, true, true)]
+    [InlineData(false, true, false, true, true)]
+    public void Collect_UsesVisibleAmbientBlockersForTheUnfinishedEndOfACalloutWall(
+        bool callout, bool end, bool hasLayerMaterial, bool edgeOn, bool castsShadow)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.SectionViewerId = 904;
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 5, 5, true);
+        var wall = QuadWall(901, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0]);
+        wall.Location = new LocationCurve { CurveType = "Line", Direction = end ? [1, 0, 0] : [0, 1, 0] };
+        var face = Assert.Single(wall.Geometry!.Faces);
+        face.PlaneSurface = true;
+        face.RenderStyleId = hasLayerMaterial ? 906 : 907;
+        var wallType = new Element
+        {
+            Id = 905,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.25), 1, 0, 906, -1, 0, 0),
+                new(BitConverter.DoubleToInt64Bits(0.1), 4, 0, 908, -1, 0, 0),
+            ],
+        };
+        wall.TypeId = wallType.Id;
+        var blocker = edgeOn
+            ? QuadWall(902, [[8.05, -0.25, -2], [9.9, -0.25, -2], [9.9, -0.25, 4], [8.05, -0.25, 4]], [0, 1, 0],
+                (int)BuiltInCategory.OST_Floors)
+            : QuadWall(902, [[9, -2, -2], [9, 4, -2], [9, 4, 4], [9, -2, 4]], [-1, 0, 0]);
+        Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, wallType, wall, blocker);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+        if (callout) document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            { [904] = (909, 20, null) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var receiver = Assert.Single(content.Faces, projected => Math.Abs(projected.Depth + 8 * FeetToMillimetres) < 1e-6);
+
+        Assert.Equal(callout && end && !hasLayerMaterial ? 253 / 255d : (double?)null,
+            content.FaceFills?.GetValueOrDefault(receiver.Points));
+        Assert.Equal(castsShadow, content.AmbientTones?.ContainsKey(receiver.Points) == true);
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_BuildingPad, false)]
     [InlineData(BuiltInCategory.OST_Floors, true)]
     public void Collect_KeepsPadsFromCastingAmbientShadowsInFineSections(

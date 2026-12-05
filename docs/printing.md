@@ -2954,6 +2954,13 @@ residual is not missing geometry in most places:
   absolute gray error drops from 17.60 to 15.90. A105's dark straight PDF strokes are identical.
   The line-mask recall on that sheet, with the timestamp excluded, changes from 93.8298% to 93.8151%.
 
+- In the same callout, the unlayered end of the composite wall below the Level 2 slab prints at
+  gray 253 in isolation, 251 with the floors visible and 244–246 with only the terrain visible
+  alongside the wall. Editing the wall's layer colours to white leaves the control unchanged.
+  The wall receives its neutral base, local shadows from faces with projected area and terrain
+  shading sampled toward the section plane. The decoded wall axis distinguishes this end from
+  the formed wall surfaces, which keep their saved finish treatment.
+
 | Sheet | Printed | Still different |
 |---|---|---|
 | A001 Title Sheet | the title text in its stored frame, the five renderings at their stored sizes, the title-block logo, the "How do I" table with its saved title and instruction-band styles, inline help marker, header and 40 evaluated rows at its instance origin, and every revision table with its header and empty body grid to its fixed height | remaining font and baseline differences in schedule text |
