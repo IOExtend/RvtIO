@@ -782,8 +782,9 @@ public static partial class ElevationPrinter
                             && wireFaces.All(face => face.Points.Count == 3)
                             && wireFaces.Any(face => face.Points.Any(point => Project(point, D, 1) >= viewPlaneDepth));
                         bool outlineBillboard = wholeMesh && crossedBillboard;
+                        bool showBothPanels = outlineBillboard && (!cut || opaqueSection && drawTerrainCut);
                         const int entourageCategory = (int)BuiltInCategory.OST_Entourage;
-                        var visiblePanels = outlineBillboard && !cut && !billboardPlanes!.Any(plane => plane.IsEdgeOn(D))
+                        var visiblePanels = showBothPanels && !billboardPlanes!.Any(plane => plane.IsEdgeOn(D))
                             ? ProjectBillboard(placedGeometry.Faces, billboardPlanes!, H, V, D,
                                 clipProxyAtViewPlane ? viewPlaneDepth : null, farClipDepth)
                             : null;
@@ -794,7 +795,7 @@ public static partial class ElevationPrinter
                                 siteSilhouettes.Skip(silhouetteStart).ToList(),
                                 entourageCategory, coverOppositeEdges: true)
                             : SiteWireEdges(wireFaces, H, V, D, viewPlaneDepth, cutMesh);
-                        if (outlineBillboard && !cut)
+                        if (showBothPanels)
                         {
                             var side = ProjectEdgeOnBillboard(placedGeometry.Faces, billboardPlanes!, H, V, D,
                                 viewPlaneDepth, farClipDepth);

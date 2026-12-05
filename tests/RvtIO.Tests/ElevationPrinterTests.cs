@@ -5722,9 +5722,12 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(1, 0.5)]
-    [InlineData(3, 2)]
-    public void Collect_ProjectsTheVisiblePartOfAnEdgeOnEntouragePanel(double sideDepth, double visibleBottom)
+    [InlineData("south", 1, 0.5)]
+    [InlineData("south", 3, 2)]
+    [InlineData("section", 1, 0.5)]
+    [InlineData("section", 3, 2)]
+    public void Collect_ProjectsTheVisiblePartOfAnEdgeOnEntouragePanel(string direction, double sideDepth,
+        double visibleBottom)
     {
         var view = new Element
         {
@@ -5744,7 +5747,11 @@ public class ElevationPrinterTests
                 Normal = [1, 0, 0], PolygonMesh = true },
         ]);
 
-        var content = ElevationPrinter.Collect(Document(view, figure), "south", planeView: view)!;
+        var wall = QuadWall(601, [[8, 2, 0], [10, 2, 0], [10, 2, 4], [8, 2, 4]], [0, -1, 0]);
+        var document = Document(view, figure, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, direction, planeView: view));
 
         var edge = Assert.Single(content.SiteOutlines!, edge => edge.CategoryId == category
             && edge.X1 == FeetToMillimetres && edge.X2 == edge.X1);
@@ -5752,8 +5759,10 @@ public class ElevationPrinterTests
         Assert.Equal(3 * FeetToMillimetres, Math.Max(edge.Y1, edge.Y2), 6);
     }
 
-    [Fact]
-    public void Collect_KeepsTheNearEdgeOfAnObliqueCrossedBillboardInElevation()
+    [Theory]
+    [InlineData("south")]
+    [InlineData("section")]
+    public void Collect_KeepsTheNearEdgeOfAnObliqueCrossedBillboard(string direction)
     {
         var view = new Element
         {
@@ -5771,7 +5780,11 @@ public class ElevationPrinterTests
             new() { OuterVertices = [[1, 5, 0], [3, 1, 2], [1, 5, 2]], Normal = [2, 1, 0], PolygonMesh = true },
         ]);
 
-        var content = ElevationPrinter.Collect(Document(view, figure), "south", planeView: view)!;
+        var wall = QuadWall(601, [[8, 2, 0], [10, 2, 0], [10, 2, 4], [8, 2, 4]], [0, -1, 0]);
+        var document = Document(view, figure, wall);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, direction, planeView: view));
         var edges = content.SiteOutlines!;
         double exposedX = 3 * FeetToMillimetres;
         var nearEdge = Assert.Single(edges, edge => edge.X1 == exposedX && edge.X2 == exposedX);
