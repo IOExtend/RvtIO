@@ -1242,7 +1242,8 @@ In those elevations, opaque model faces and site objects clip planting fills and
 the depth at each intersection. Model face openings leave the planting behind them visible.
 Placed site families retain the exterior boundaries of small mesh facets, including rotor blades.
 Closed site solids also print shared edges between distinct planar faces. The view depth and nearer facets
-clip these edges, and the silhouette supplies any coincident strokes.
+clip these edges, and the silhouette supplies any coincident strokes. In lit elevations the solid casts
+shadows from its tessellated geometry onto its own visible planar faces with the saved shadow intensity.
 Intact revolved site solids also use their placed circular trim curves. The same depth checks clip occluded
 parts of the curves, including the rear parts of wind turbine hub rings.
 In opaque overview sections, closed site solids can cover farther model faces. The visible overlap

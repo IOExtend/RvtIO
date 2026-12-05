@@ -155,7 +155,8 @@ public static partial class ElevationPrinter
         bool WhiteSiteSilhouettes = false,
         IReadOnlyDictionary<List<(double X, double Y)>, SmoothSurface>? FurnitureAmbientSurfaces = null,
         IReadOnlyList<BillboardTone>? BillboardTones = null,
-        SectionSiteProjection? SectionSite = null);
+        SectionSiteProjection? SectionSite = null,
+        List<CastShadow>? SiteSolidShadows = null);
 
     internal sealed record BillboardTone(List<List<(double X, double Y)>> Rings, AmbientPatch Tone);
     internal sealed record SectionSiteProjection(List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges);
@@ -509,6 +510,7 @@ public static partial class ElevationPrinter
         bool clipSiteContext = cut && !projectSiteMeshes;
         var siteObjects = new List<(List<CollectedEdge> Edges, double Near, bool WireMesh)>();
         var sectionSiteOutlines = new List<(List<CollectedEdge> Edges, double Far)>();
+        List<CastShadow>? siteSolidShadows = null;
         var sectionBillboards = new List<List<(double X, double Y)>>();
         var plantMasks = new List<(List<(double X, double Y)> Points, double Far)>();
         var siteModelMasks = new List<(List<(double X, double Y)> Points, double Near, double Far)>();
@@ -721,6 +723,8 @@ public static partial class ElevationPrinter
                         && solids.All(solid => solid.IsClosed)
                         ? new ElevationShadows.SiteCreases(H, V, D, planeOrigin, farClipDepth) : null;
                     bool foregroundSolid = siteCreases != null && sectionSiteFills != null;
+                    // Keep the solid's self-shadows separate from the other receivers in the elevation.
+                    var solidLight = siteCreases != null ? shadows?.ForSiteSolid() : null;
                     if (billboardPlanes != null && opaqueSection && drawTerrainCut
                         && ProjectSectionBillboard(placedGeometry.Faces, billboardPlanes, H, V, D, viewPlaneDepth)
                             is { } billboard)
@@ -746,6 +750,8 @@ public static partial class ElevationPrinter
                                 castsOnSoilCut: !groundOnly || !outlineBeforePlane, retainedPlantId: retainedPlantId);
                         var visible = clipProxyAtViewPlane ? ClipBehind(world, planeOrigin, D) : world;
                         if (farClipDepth is double siteBound) visible = ClipToDepth(visible, D, siteBound).Ring;
+                        // Curved tessellation is part of the solid and can cast a shadow onto a planar face.
+                        solidLight?.AddCaster(face, world, siteOnly: true);
                         var ring = visible.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList();
                         double area = PlanPrinter.SignedArea(ring);
                         siteCreases?.AddFacet(face, world, visible, ring, area);
@@ -753,6 +759,17 @@ public static partial class ElevationPrinter
                         if (Math.Abs(area) < 1e-6) continue;
                         if (area < 0) ring.Reverse();
                         siteSilhouettes.Add(ring);
+                        if (solidLight != null)
+                        {
+                            var holes = face.InnerVertices?.Select(loop =>
+                            {
+                                var corners = loop.Select(point => point.Select(value => value * FeetToMillimetres).ToArray()).ToList();
+                                if (clipProxyAtViewPlane) corners = ClipBehind(corners, planeOrigin, D);
+                                if (farClipDepth is double far) corners = ClipToDepth(corners, D, far).Ring;
+                                return corners.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList();
+                            }).Where(loop => loop.Count >= 3).ToList();
+                            solidLight.AddSiteSolidFacet(ring, face, visible, holes);
+                        }
                         if (foregroundSolid)
                         {
                             sectionSiteFills!.AddSolidFace(ring, face, visible);
@@ -800,6 +817,8 @@ public static partial class ElevationPrinter
                                 receivesOffscreenPlantShadows: receivesOffscreenPlantShadows, retainedPlantId: retainedPlantId,
                                 entourageMesh: entourageMesh);
                     }
+                    if (solidLight?.Project(viewPlaneDepth) is { Count: > 0 } siteShade)
+                        (siteSolidShadows ??= []).AddRange(siteShade.Values);
                     if (tree != null) plantingOutlines!.AddTree(tree);
                     if (outlineSiteObject && siteSilhouettes.Count > silhouetteStart)
                     {
@@ -3365,7 +3384,8 @@ public static partial class ElevationPrinter
             WhiteSiteSilhouettes: projectFineSectionEntourage,
             FurnitureAmbientSurfaces: furnitureAmbientSurfaces is { Count: > 0 } ? furnitureAmbientSurfaces : null,
             BillboardTones: billboardFills?.Project(ambientTones),
-            SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets));
+            SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets),
+            SiteSolidShadows: siteSolidShadows);
 
         System.Numerics.Vector3 AmbientVector(double[] point, double units) =>
             new((float)Project(point, H, units), (float)Project(point, V, units), (float)Project(point, D, units));
@@ -6168,19 +6188,15 @@ public static partial class ElevationPrinter
                         (shade.X1 - shade.X0) / scale, (shade.Y1 - shade.Y0) / scale);
                     page.EndClip();
                 }
-            if (content.CastShadows != null)
+            var siteShadows = content.CastShadows == null ? []
+                : background.Select(ring => content.CastShadows.GetValueOrDefault(ring)).OfType<CastShadow>().ToList();
+            if (content.SiteSolidShadows != null) siteShadows.AddRange(content.SiteSolidShadows);
+            if (siteShadows.Count > 0)
             {
-                var shadedPlants = background.Select(ring => content.CastShadows.GetValueOrDefault(ring))
-                    .OfType<CastShadow>().ToList();
-                if (shadedPlants.Count > 0)
-                {
-                    page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
-                    ClipShadowAtGround(ToX(clipX0), ToY(clipY0), ToX(clipX1), ToY(clipY1));
-                    page.FillPolygonUnion(shadedPlants.SelectMany(shadow => shadow.Rings)
-                        .Select(ring => ring.Select(point => (ToX(point.X), ToY(point.Y))).ToList()),
-                        fill * shadedPlants[0].Light);
-                    page.EndClip();
-                }
+                page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
+                ClipShadowAtGround(ToX(clipX0), ToY(clipY0), ToX(clipX1), ToY(clipY1));
+                page.FillPolygonUnion(siteShadows.SelectMany(shadow => shadow.Rings).Select(ToPage), fill * siteShadows[0].Light);
+                page.EndClip();
             }
         }
         var sectionMasks = content.GroundHatch?.SectionMasks;

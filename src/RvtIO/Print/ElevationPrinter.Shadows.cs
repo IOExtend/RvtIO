@@ -50,6 +50,23 @@ public static partial class ElevationPrinter
             return new(h, v, d, shift.X, shift.Y, 1 - settings.Intensity / 100.0);
         }
 
+        internal ElevationShadows ForSiteSolid() => new(h, v, d, shiftX, shiftY, light);
+
+        internal void AddSiteSolidFacet(List<(double X, double Y)> ring, GeoFace face, List<double[]> corners,
+            List<List<(double X, double Y)>>? holes)
+        {
+            int first = _visibleFacets.Count;
+            AddOccluder(_visibleFacets, h, v, d, ring, face.Normal, corners[0], Dot(corners[0], d), holes);
+            if (!face.PlaneSurface || Dot(face.Normal, d) >= -1e-9) return;
+
+            // Use the triangulated pieces both for visibility and as receivers, including concave faces and openings.
+            for (int i = first; i < _visibleFacets.Count; i++)
+            {
+                var facet = _visibleFacets[i];
+                AddPlanarReceiver(facet.Points, face, corners, facet, shadeBackFaces: true);
+            }
+        }
+
         internal static (double X, double Y)? ViewRelativeShift(double azimuth, double altitude)
         {
             // The view-relative angles describe the light in screen coordinates, even in a plan.

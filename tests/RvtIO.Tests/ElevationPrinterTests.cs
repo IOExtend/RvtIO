@@ -5727,6 +5727,47 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(60, true, true)]
+    [InlineData(0, true, false)]
+    [InlineData(60, false, false)]
+    public void Collect_UsesTheWholeSiteSolidToCastItsOwnElevationShadow(int intensity, bool closed, bool shades)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        var receiver = ZoneBox(0, 2, 3, 4);
+        var caster = ZoneBox(0, 2, 1, 1.5);
+        foreach (var face in caster.Faces)
+        {
+            face.PlaneSurface = false;
+            foreach (var point in face.OuterVertices!) point[0] = 11 + (point[0] - 8) / 4;
+        }
+        receiver.Faces.AddRange(caster.Faces);
+        receiver.BrepSolids =
+        [
+            new() { IsClosed = closed, FaceIndices = [0, 1, 2, 3, 4, 5] },
+            new() { IsClosed = closed, FaceIndices = [6, 7, 8, 9, 10, 11] },
+        ];
+        var solid = new Element
+        {
+            Id = 600, CategoryId = (int)BuiltInCategory.OST_Site, SerializedOwnElementClassId = 1794,
+            Geometry = receiver,
+        };
+        var document = Document(view, solid);
+        document.RawData.ViewGroundShadows = new Dictionary<int, (double, double, int, int)>
+            { [view.Id] = (3 * Math.PI / 4, 0, 1, intensity) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(document, "south", planeView: view));
+        Assert.Equal(shades, content.SiteSolidShadows?.SelectMany(shadow => shadow.Rings)
+            .Any(ring => PlanPrinter.PointInPolygon(10 * FeetToMillimetres, 0.8 * FeetToMillimetres, ring)) == true);
+        if (shades)
+            Assert.All(content.SiteSolidShadows!, shadow => Assert.Equal(0.4, shadow.Light, 8));
+    }
+
+    [Theory]
     [InlineData(6, true)]
     [InlineData(8, false)]
     public void Collect_ProjectsClosedSiteSolidsInFrontOfFartherSectionFaces(double wallX, bool visible)

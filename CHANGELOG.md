@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Draw self-shadows on planar faces of closed site solids in lit elevations.
 - Draw the compass axes to their full extent with the solar study's paper pen and ground-plane occlusion.
 - Print visible entourage mesh edges and use the cut pen where a solar section box clips a slab.
 - Draw site property boundaries over roofs and other model surfaces within the viewport crop.
