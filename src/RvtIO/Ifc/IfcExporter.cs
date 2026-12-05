@@ -9244,7 +9244,7 @@ public partial class IfcExporter
             for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
                 if (sourceFaces[faceIndex].GeometryNode < 0) assignedFaces.Add(faceIndex);
         var referenceWritten = keepClosedComponentsSeparate
-            ? [] : WriteTriangleNodes(w, geo, offX, offY, offZ, localFrame, shellItems);
+            ? [] : WriteTriangleNodes(w, geo, sourceFaces, offX, offY, offZ, localFrame, shellItems);
         if (referenceWritten.Count > 0)
             for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
                 if (referenceWritten.Contains(Math.Abs(sourceFaces[faceIndex].GeometryNode))) assignedFaces.Add(faceIndex);

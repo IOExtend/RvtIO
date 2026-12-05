@@ -24941,6 +24941,31 @@ public class IfcExporterWallGeometryTests
     }
 
     [Fact]
+    public void FacetedExport_KeepsFacesArchivedAfterExaminingMeshNodes()
+    {
+        var face = Face([[0, 0, 0], [1, 0, 0], [0, 1, 0]]);
+        face.GeometryNode = 1;
+        face.SourceFace = 1;
+        var geometry = new GeometryData
+        {
+            Faces = [face],
+            MeshNodes = [new GeometryNode(1, 0, [], 1)],
+        };
+        IReadOnlyList<GeoFace> archived = new[] { face };
+        geometry.ArchiveFaces(_ => archived);
+        var writer = new StepWriter();
+        var exporter = new IfcExporter { Profile = IfcProfile.Current };
+        var method = typeof(IfcExporter).GetMethod("CreateFacetedBrep",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        method.Invoke(exporter, [writer, geometry, 1, 0d, 0d, 0d, false, null]);
+
+        Assert.Same(archived, geometry.ReadFaces);
+        Assert.Contains(Enumerable.Range(0, writer.EntityCount).Select(writer.EntityAt),
+            entity => entity.Type == "IFCPRODUCTDEFINITIONSHAPE");
+    }
+
+    [Fact]
     public void FacetedVertexAxisIndex_PreservesLexicographicTies()
     {
         (long X, long Y, long Z)[] vertices =
