@@ -79,6 +79,8 @@ Visible outline spans use the projection pen of their source geometry style when
 resolves its width.
 The fallback outline of a revolved generic model below the cut uses the exterior of its placed face polygons.
 An occurrence trimmed by its saved bounds retains that trim in the plan outline.
+Transparent coaxial fixtures below the cut can use the circular tangencies of their saved revolved faces.
+The projected arcs must complete each circle, and the saved occurrence bounds limit the ink.
 Opaque plans clip supported closed generic-model instances between the saved bottom and cut planes.
 The visible projection has a white mask, and the closed section uses the category's cut pen. Shared
 projection spans use the cut pen once. Open geometry and nested cut rings are outside this path.

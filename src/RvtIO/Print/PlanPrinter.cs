@@ -1207,8 +1207,14 @@ public static partial class PlanPrinter
                 var outline = profiles?.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList();
                 if (outline == null || genericModel && geometry.BrepSolids?.Count == 1)
                 {
-                    var silhouette = (containedFixture && genericModel ? RevolvedFixtureSilhouette(geometry, faces) : null)
-                        ?? SilhouetteLines(faces, cell);
+                    List<(double X1, double Y1, double X2, double Y2)>? silhouette = null;
+                    if (containedFixture && genericModel)
+                    {
+                        if (outline == null && architecturalHiddenLine)
+                            silhouette = TransparentRevolvedFixtureOutline(document, geometry);
+                        silhouette ??= RevolvedFixtureSilhouette(geometry, faces);
+                    }
+                    silhouette ??= SilhouetteLines(faces, cell);
                     if (outline == null) outline = silhouette;
                     else outline.AddRange(silhouette);
                 }

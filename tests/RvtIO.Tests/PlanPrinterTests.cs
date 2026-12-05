@@ -1,5 +1,7 @@
 using System.Globalization;
 using RvtIO.BuiltIns;
+using Arc = RvtIO.Internal.Arc;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -2491,6 +2493,100 @@ public class PlanPrinterTests
                         PlaneSurface = !(withFold && i == 0), Normal = [0, -1, 0],
                         OuterVertices = [lower[i], lower[next], upper[next], upper[i]],
                     });
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public void CollectLevel_ProjectsCompleteTransparentRevolvedTangencies(
+        bool transparent, bool completeSweep, bool mirrored)
+    {
+        const int levelId = 500, viewId = 700, nodeId = 4, materialId = 801;
+        var geometry = new GeometryData();
+        var native = new List<BrFace>();
+        double[] placement = [mirrored ? -1 : 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        geometry.MeshNodes = [new GeometryNode(nodeId, 0, native, 9, placement)];
+        AddRim(3, 1, 2);
+        AddRim(1.5, 0.5, 1);
+
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE,
+            "VIEW_DISCIPLINE", StorageType.Integer, 1));
+        var fixture = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_GenericModel, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [-4, -4, 0, 4, 4, 3], Geometry = geometry,
+        };
+        var material = new Element { Id = materialId, SerializedMaterialTransparency = transparent ? 0.85 : 0 };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(levelId, "Main", 0), Wall(600, levelId, 0, -6, 10, -6), view, fixture, material },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+        });
+
+        var outline = PlanPrinter.CollectLevel(document, levelId, viewId)!.FurnitureLines!;
+        Assert.Equal(transparent && completeSweep, HasCircle(2));
+        Assert.Equal(transparent && completeSweep, HasCircle(4));
+
+        bool HasCircle(double radius) => outline.Any(edge =>
+            Math.Abs(double.Hypot(edge.X1, edge.Y1) / 304.8 - radius) < 1e-8
+            && Math.Abs(double.Hypot(edge.X2, edge.Y2) / 304.8 - radius) < 1e-8);
+
+        void AddRim(double offset, double radius, double height)
+        {
+            double u0 = -Math.PI / 6, u1 = Math.PI / 6;
+            for (int half = 0; half < (completeSweep ? 2 : 1); half++)
+            {
+                double v0 = half * Math.PI, v1 = v0 + Math.PI;
+                var surface = new RevolvedSurface
+                {
+                    Origin = [0, 0, 0], Axis = [0, 0, 1], U0 = 0, V0 = 0,
+                    ArcCenter = [offset, 0, height], ArcE1 = [1, 0, 0], ArcE2 = [0, 0, 1],
+                    ArcRadius = radius, GeEnvelope = [u0, u1, v0, v1],
+                };
+                var eval = new RevolvedEval(surface);
+                double[][] corners = [eval.Pt(u0, v0), eval.Pt(u0, v1), eval.Pt(u1, v1), eval.Pt(u1, v0)];
+                int marker = native.Count + 1;
+                native.Add(new BrFace
+                {
+                    Marker = marker, SurfaceKind = SurfaceKind.Revolved, Revolved = surface,
+                    Loops = [new Loop { Coedges = Enumerable.Range(0, 4).Select(Edge).ToArray() }],
+                });
+                geometry.Faces.Add(new GeoFace
+                {
+                    GeometryNode = nodeId, MeshMarker = (uint)marker, RenderStyleId = materialId,
+                    OuterVertices = new[] { corners[0], corners[1], eval.Pt(0, (v0 + v1) / 2) }
+                        .Select(point => ElementBuilder.TransformGeometryPoint(point, placement)).ToList(),
+                });
+
+                MeshCoedge Edge(int i)
+                {
+                    var a = corners[i];
+                    bool aroundAxis = i % 2 == 0;
+                    double angle = i == 1 ? v1 : v0;
+                    double sweep = aroundAxis ? Math.PI : u1 - u0;
+                    double[] centre = aroundAxis ? [0, 0, a[2]] : [offset * Math.Cos(angle), offset * Math.Sin(angle), height];
+                    return new MeshCoedge
+                    {
+                        V1 = a, V2 = corners[(i + 1) % corners.Length], ParamV2 = sweep,
+                        Curve = new MeshCurve
+                        {
+                            Kind = CurveKind.Arc, Lo = 0, Hi = sweep,
+                            Arc = new RvtIO.Geometry.Meshing.Arc
+                            {
+                                Center = centre, Radius = aroundAxis ? double.Hypot(a[0], a[1]) : radius,
+                                Normal = aroundAxis ? [0, 0, 1] : [-Math.Sin(angle), Math.Cos(angle), 0],
+                                Ref = [1, 0, 0], Start = 0, End = sweep,
+                            },
+                        },
+                    };
                 }
             }
         }
