@@ -1544,7 +1544,10 @@ Architectural hidden-line floor plans also project a wall whose base is associat
 when its saved planar top lies below the cut and inside the view range. A nearer opaque floor hides
 the parts under its face, retaining spans through floor openings. Cut walls take precedence over
 the projected edges. The A102 Level 1 DXF assigns the two edges beside the stair to this wall's
-projection, with the model's wall projection pen.
+projection, with the model's wall projection pen. A coplanar opaque floor keeps its own fill within
+the overlap, and the exposed wall top uses white. The floor boundary within the wall top prints
+with the floor projection pen. In A102 the saved floor edge bisects the top at the boundary of the
+white strip in the Revit PDF.
 
 Doors draw saved leaf lines and circular swing arcs using the computed family variant and its
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only

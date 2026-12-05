@@ -98,7 +98,7 @@ public static partial class PlanPrinter
         internal List<FoundationProjection>? Foundations { get; init; }
         internal List<WireframeWall>? WireframeWalls { get; init; }
         internal List<WallCut>? OtherLevelWallCuts { get; init; }
-        internal List<ElevationPrinter.CollectedEdge>? OtherLevelWallEdges { get; init; }
+        internal OtherLevelWallProjection? OtherLevelWalls { get; init; }
         internal List<LegacyStairStroke>? LegacyStairLines { get; init; }
         internal List<LegacyStairLabel>? LegacyStairLabels { get; init; }
         internal List<LegacyStairCover>? LegacyStairCovers { get; init; }
@@ -118,6 +118,12 @@ public static partial class PlanPrinter
     {
         (double X, double Y) Map(double x, double y) =>
             (x * right[0] + y * right[1], x * up[0] + y * up[1]);
+        ElevationPrinter.CollectedEdge MapEdge(ElevationPrinter.CollectedEdge edge)
+        {
+            var (x1, y1) = Map(edge.X1, edge.Y1);
+            var (x2, y2) = Map(edge.X2, edge.Y2);
+            return edge with { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2 };
+        }
         List<(double X, double Y)> MapPolygon(List<(double X, double Y)> polygon) =>
             polygon.Select(point => Map(point.X, point.Y)).ToList();
         var walls = content.Walls.Select(wall =>
@@ -258,12 +264,10 @@ public static partial class PlanPrinter
             DoorFrameCuts = content.DoorFrameCuts?.Select(MapPolygon).ToList(),
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
-            OtherLevelWallEdges = content.OtherLevelWallEdges?.Select(edge =>
-            {
-                var (x1, y1) = Map(edge.X1, edge.Y1);
-                var (x2, y2) = Map(edge.X2, edge.Y2);
-                return edge with { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2 };
-            }).ToList(),
+            OtherLevelWalls = content.OtherLevelWalls is { } projection ? new(
+                projection.Tops.Select(top => new OtherLevelWallTop(MapPolygon(top.Ring),
+                    top.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList())).ToList(),
+                projection.WallEdges.Select(MapEdge).ToList(), projection.FloorJoints.Select(MapEdge).ToList()) : null,
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = content.LegacyStairLabels?.Select(label =>
                 label with { Anchor = Map(label.Anchor.X, label.Anchor.Y) }).ToList(),
@@ -272,12 +276,7 @@ public static partial class PlanPrinter
             CurtainProfiles = content.CurtainProfiles?.Select(profile =>
                 (profile.CategoryId, profile.IsCut, MapPolygon(profile.Ring))).ToList(),
             ResolvedCurtainWalls = content.ResolvedCurtainWalls,
-            WindowPlanEdges = content.WindowPlanEdges?.Select(edge =>
-            {
-                var (ax, ay) = Map(edge.X1, edge.Y1);
-                var (bx, by) = Map(edge.X2, edge.Y2);
-                return edge with { X1 = ax, Y1 = ay, X2 = bx, Y2 = by };
-            }).ToList(),
+            WindowPlanEdges = content.WindowPlanEdges?.Select(MapEdge).ToList(),
             ColumnProfiles = content.ColumnProfiles?.ToDictionary(entry => entry.Key, entry =>
             {
                 var profile = entry.Value;
@@ -969,11 +968,11 @@ public static partial class PlanPrinter
         bool framingSurfacePatterns = viewId is int patternView
             && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(patternView) == true;
         var planViewElement = viewId is int detailView ? document.GetElement(detailView) : null;
-        var otherLevelWallEdges = viewId is int projectionView && planRange is { } wallProjection
+        var otherLevelWalls = viewId is int projectionView && planRange is { } wallProjection
             && document.RawData.UnshadedHiddenLineViews?.Contains(projectionView) == true
             && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1
-            ? ProjectOtherLevelWallEdges(document, levelId, wallProjection.Bottom, wallProjection.Cut, IsHidden) : null;
-        foreach (var edge in otherLevelWallEdges ?? [])
+            ? ProjectOtherLevelWalls(document, levelId, wallProjection.Bottom, wallProjection.Cut, IsHidden) : null;
+        foreach (var edge in otherLevelWalls?.WallEdges ?? [])
         {
             Grow(edge.X1, edge.Y1);
             Grow(edge.X2, edge.Y2);
@@ -1239,7 +1238,7 @@ public static partial class PlanPrinter
             && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }
             && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }
             && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }
-            && otherLevelWallEdges is not { Count: > 0 }) return null;
+            && otherLevelWalls?.WallEdges is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1279,7 +1278,7 @@ public static partial class PlanPrinter
             Foundations = foundations,
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
-            OtherLevelWallEdges = otherLevelWallEdges,
+            OtherLevelWalls = otherLevelWalls,
             LegacyStairLines = legacyStairLines,
             LegacyStairLabels = legacyStairLabels,
             LegacyStairCovers = legacyStairCovers,
@@ -1646,9 +1645,20 @@ public static partial class PlanPrinter
         var wallCuts = hiddenLine && document != null && planViewId is int cutView
             ? CollectWallCuts(document, cutView, content) : [];
         var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
-        if (content.OtherLevelWallEdges is { Count: > 0 } wallEdges)
-            DrawContextLines(ElevationPrinter.VisibleTerrainEdges(wallEdges, cutProfiles.SelectMany(cut => cut.Rings), [])
-                .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(), wallsCategory, 0, useSavedStyle: true);
+        if (content.OtherLevelWalls is { } otherLevel)
+        {
+            if (page != null)
+                foreach (var top in otherLevel.Tops)
+                    DrawUncoveredPlanFill(page, top.Ring, top.Covers, wallFill, ToX, ToY, clipRect);
+
+            var cutRings = cutProfiles.SelectMany(cut => cut.Rings).ToList();
+            DrawEdges(otherLevel.WallEdges, wallsCategory);
+            DrawEdges(otherLevel.FloorJoints, (int)BuiltInCategory.OST_Floors);
+
+            void DrawEdges(List<ElevationPrinter.CollectedEdge> edges, int category) =>
+                DrawContextLines(ElevationPrinter.VisibleTerrainEdges(edges, cutRings, [])
+                    .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList(), category, 0, useSavedStyle: true);
+        }
         if (content.LegacyStairLines is { Count: > 0 } stairLines)
         {
             var hidden = planViewId is int stairView

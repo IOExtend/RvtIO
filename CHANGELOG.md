@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Preserve the exposed white top of a projected wall and its joint with a coplanar floor in architectural plans.
 - Print visible upper edges of walls based on another level in architectural hidden-line floor plans.
 - Print the common ridge of adjoining faces on the same roof once in opaque site plans.
 - Use the neutral Hidden Line base and projected shadows for patterned exterior finishes in fine section callouts.

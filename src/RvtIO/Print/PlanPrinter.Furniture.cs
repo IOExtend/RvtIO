@@ -114,26 +114,32 @@ public static partial class PlanPrinter
         (double X0, double Y0, double X1, double Y1)? clip)
     {
         foreach (var profile in profiles.Where(profile => profile.Fill.HasValue).OrderBy(profile => profile.Height))
-        {
-            var ring = clip is { } bounds
-                ? ElevationPrinter.ClipToWindow(profile.Ring, bounds.X0, bounds.X1, bounds.Y0, bounds.Y1) : profile.Ring;
-            if (ring.Count < 3) continue;
+            DrawUncoveredPlanFill(page, profile.Ring, covers.Where(cover => cover.Height > profile.Height + 1e-8)
+                .Select(cover => cover.Rings), profile.Fill!.Value, toX, toY, clip);
+    }
 
-            var paper = OnPaper(ring);
-            double left = ring.Min(point => point.X), right = ring.Max(point => point.X);
-            double bottom = ring.Min(point => point.Y), top = ring.Max(point => point.Y);
-            var blockers = covers.Where(cover => cover.Height > profile.Height + 1e-8
-                && cover.Rings[0].Min(point => point.X) < right && cover.Rings[0].Max(point => point.X) > left
-                && cover.Rings[0].Min(point => point.Y) < top && cover.Rings[0].Max(point => point.Y) > bottom).ToList();
-            if (blockers.Count > 0)
-            {
-                page.BeginPolygonClip([paper]);
-                foreach (var blocker in blockers)
-                    page.IntersectPolygonClip([paper, .. blocker.Rings.Select(OnPaper)]);
-            }
-            page.DrawPolyline(paper, 0, true, profile.Fill);
-            if (blockers.Count > 0) page.EndClip();
+    private static void DrawUncoveredPlanFill(PdfPage page, List<(double X, double Y)> ring,
+        IEnumerable<List<List<(double X, double Y)>>> covers, PdfColor fill,
+        Func<double, double> toX, Func<double, double> toY,
+        (double X0, double Y0, double X1, double Y1)? clip)
+    {
+        if (clip is { } bounds)
+            ring = ElevationPrinter.ClipToWindow(ring, bounds.X0, bounds.X1, bounds.Y0, bounds.Y1);
+        if (ring.Count < 3) return;
+
+        var paper = OnPaper(ring);
+        double left = ring.Min(point => point.X), right = ring.Max(point => point.X);
+        double bottom = ring.Min(point => point.Y), top = ring.Max(point => point.Y);
+        var blockers = covers.Where(cover => cover[0].Min(point => point.X) < right && cover[0].Max(point => point.X) > left
+            && cover[0].Min(point => point.Y) < top && cover[0].Max(point => point.Y) > bottom).ToList();
+        if (blockers.Count > 0)
+        {
+            page.BeginPolygonClip([paper]);
+            foreach (var blocker in blockers)
+                page.IntersectPolygonClip([paper, .. blocker.Select(OnPaper)]);
         }
+        page.DrawPolyline(paper, 0, true, fill);
+        if (blockers.Count > 0) page.EndClip();
 
         (double X, double Y)[] OnPaper(List<(double X, double Y)> ring) =>
             ring.Select(point => (toX(point.X), toY(point.Y))).ToArray();

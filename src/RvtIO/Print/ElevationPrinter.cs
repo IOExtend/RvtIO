@@ -4829,10 +4829,9 @@ public static partial class ElevationPrinter
         IEnumerable<List<(double X, double Y)>> polygons, List<(double From, double To)> pads,
         double minimumLengthSquared = 0.01, bool coverBoundary = true, bool coverOppositeEdges = false,
         IReadOnlyDictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? openings = null,
-        bool preserveDashOrigin = false)
+        bool preserveDashOrigin = false, bool keepCovered = false)
     {
-        // Ground is background. Keep only its parts outside the opaque model polygons so covered lines
-        // do not remain as invisible strokes in the PDF.
+        // Clip projected segments to the requested side of the opaque polygons.
         var masks = polygons.Select(points => (Points: points, X0: points.Min(p => p.X), Y0: points.Min(p => p.Y),
             X1: points.Max(p => p.X), Y1: points.Max(p => p.Y))).ToList();
         foreach (var edge in terrainEdges)
@@ -4906,16 +4905,21 @@ public static partial class ElevationPrinter
             }
             if (covered.Count == 0)
             {
-                yield return edge;
+                if (!keepCovered) yield return edge;
                 continue;
             }
             double cursor = 0;
             foreach (var (from, to) in covered.OrderBy(interval => interval.From))
             {
-                if (from > cursor + 1e-9) yield return Slice(cursor, from);
+                if (keepCovered)
+                {
+                    double start = Math.Max(from, cursor);
+                    if (to > start + 1e-9) yield return Slice(start, to);
+                }
+                else if (from > cursor + 1e-9) yield return Slice(cursor, from);
                 cursor = Math.Max(cursor, to);
             }
-            if (cursor < 1 - 1e-9) yield return Slice(cursor, 1);
+            if (!keepCovered && cursor < 1 - 1e-9) yield return Slice(cursor, 1);
 
             CollectedEdge Slice(double from, double to) => edge with
             {

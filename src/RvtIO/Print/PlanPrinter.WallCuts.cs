@@ -141,7 +141,12 @@ public static partial class PlanPrinter
         return result;
     }
 
-    private static List<ElevationPrinter.CollectedEdge>? ProjectOtherLevelWallEdges(RvtDocument document,
+    internal sealed record OtherLevelWallTop(List<(double X, double Y)> Ring,
+        List<List<List<(double X, double Y)>>> Covers);
+    internal sealed record OtherLevelWallProjection(List<OtherLevelWallTop> Tops,
+        List<ElevationPrinter.CollectedEdge> WallEdges, List<ElevationPrinter.CollectedEdge> FloorJoints);
+
+    private static OtherLevelWallProjection? ProjectOtherLevelWalls(RvtDocument document,
         int levelId, double bottom, double cut, Func<Element, bool> isHidden)
     {
         const int category = (int)BuiltInCategory.OST_Walls;
@@ -151,18 +156,32 @@ public static partial class PlanPrinter
         var tops = CollectProjectedWallTops(document, walls.Select(wall => wall.Id), [], bottom, cut);
         if (tops.Count == 0) return null;
 
-        // An opaque floor above a wall hides its top outline. A floor at the same height can meet that edge.
+        const double heightTolerance = 1e-8;
         var floors = CollectFramingFloorCovers(document, isHidden, bottom, cut);
-        var edges = new List<ElevationPrinter.CollectedEdge>();
+        var projectedTops = new List<OtherLevelWallTop>();
+        var wallEdges = new List<ElevationPrinter.CollectedEdge>();
+        var joints = new List<ElevationPrinter.CollectedEdge>();
         foreach (var (id, top) in tops)
         {
             double height = document.GetElement(id)!.BoundingBox![5];
-            var covers = floors.Where(floor => floor.Height > height + 1e-8).Select(floor => floor.Rings).ToList();
+            var covers = floors.Where(floor => floor.Height > height + heightTolerance).Select(floor => floor.Rings).ToList();
             var openings = covers.Where(rings => rings.Count > 1).ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList());
             var outline = ElevationPrinter.OutlineJoinedRings([top], category);
-            edges.AddRange(ElevationPrinter.VisibleTerrainEdges(outline, covers.Select(rings => rings[0]), [], openings: openings));
+            // Higher floors cover both fill and outline. A coplanar floor keeps the outline and takes over the shared fill.
+            var exposed = ElevationPrinter.VisibleTerrainEdges(outline, covers.Select(rings => rings[0]), [], openings: openings);
+            wallEdges.AddRange(exposed);
+            var coplanar = floors.Where(floor => Math.Abs(floor.Height - height) <= heightTolerance).ToList();
+            projectedTops.Add(new(top, covers.Concat(coplanar.Select(floor => floor.Rings)).ToList()));
+            foreach (var floor in coplanar)
+            {
+                var borders = floor.Rings.SelectMany(ring =>
+                    ElevationPrinter.OutlineJoinedRings([ring], (int)BuiltInCategory.OST_Floors));
+                var insideTop = ElevationPrinter.VisibleTerrainEdges(borders, [top], [], coverBoundary: false, keepCovered: true);
+                joints.AddRange(ElevationPrinter.VisibleTerrainEdges(insideTop, covers.Select(rings => rings[0]), [], openings: openings));
+            }
         }
-        return edges;
+        return new(projectedTops, wallEdges, joints.DistinctBy(edge =>
+            ElevationPrinter.ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)).ToList());
     }
 
     private static List<WallCut> CollectOtherLevelWallCuts(

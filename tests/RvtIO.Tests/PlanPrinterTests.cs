@@ -506,10 +506,13 @@ public class PlanPrinterTests
             {
                 [70] = (category, -1, 1, 1, 0, -1),
                 [71] = (category, -1, 2, 2, 0, -1),
+                [72] = ((int)BuiltInCategory.OST_Floors, -1, 1, 1, 0, -1),
             },
             PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.25 / 304.8] }, []),
         };
         if (floorHeight is double height)
+        {
+            double floorBottom = height == 2 ? 2.5 : 1;
             info.Elements.Add(new Element
             {
                 Id = 22, CategoryId = (int)BuiltInCategory.OST_Floors,
@@ -518,18 +521,32 @@ public class PlanPrinterTests
                     Faces =
                     {
                         new() { PlaneSurface = true, Normal = [0, 0, 1],
-                            OuterVertices = [[1, 1, height], [9, 1, height], [9, 4, height], [1, 4, height]] },
+                            OuterVertices = [[1, floorBottom, height], [9, floorBottom, height],
+                                [9, 4, height], [1, 4, height]] },
                     },
                 },
             });
+        }
 
         var document = RvtDocument.FromInfo(info);
         var content = PlanPrinter.CollectLevel(document, level, viewId)!;
-        Assert.Equal(expectedEdges, content.OtherLevelWallEdges?.Count ?? 0);
+        Assert.Equal(expectedEdges, content.OtherLevelWalls?.WallEdges.Count ?? 0);
+        int expectedJoints = floorHeight == 2 ? 1 : 0;
+        Assert.Equal(expectedJoints, content.OtherLevelWalls?.FloorJoints.Count ?? 0);
+        if (expectedJoints > 0)
+        {
+            var projection = content.OtherLevelWalls!;
+            Assert.Single(Assert.Single(projection.Tops).Covers);
+            var edge = Assert.Single(projection.FloorJoints);
+            Assert.Equal(2.5 * 304.8, edge.Y1, 8);
+            Assert.Equal(edge.Y1, edge.Y2, 8);
+            Assert.Equal(6 * 304.8, Math.Abs(edge.X1 - edge.X2), 8);
+        }
         Assert.DoesNotContain(content.Walls, wall => wall.Id == lowWall.Id);
         PdfPage page = new PdfDocument().AddPage(PdfPageSize.A3);
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId);
-        Assert.Equal(expectedEdges, page.Content.Split('\n').Count(line => line == "0.2835 w"));
+        Assert.Equal(expectedEdges + expectedJoints, page.Content.Split('\n').Count(line => line == "0.2835 w"));
+        Assert.Equal(floorHeight.HasValue, page.Content.Contains("W* n", StringComparison.Ordinal));
     }
 
     [Theory]
