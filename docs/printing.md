@@ -992,6 +992,9 @@ At 1:100 the diffuse panel tone is further reduced where nearby projected terrai
 part of the circular screen-space sample around the panel. The filter uses the placed terrain geometry,
 including terrain outside the paper crop, and respects openings in the terrain. The shaded image is
 clipped to the depth-resolved panel fills. The original outlines remain vector strokes.
+The terrain correction reaches its full measured strength at the median coverage of the native
+Longitudinal Section control, where visible terrain lowers the isolated foliage by about 35 gray levels.
+Sparse coverage retains the original panel tone.
 
 Native Revit 2022 exports of the architectural sample show that crossed RPC foliage also responds
 to projected scale and nearby geometry. At 1:100 the median tone of the isolated Longitudinal Section

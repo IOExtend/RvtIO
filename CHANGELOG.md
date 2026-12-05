@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Restore the measured terrain shading strength on crossed planting panels in overview sections.
 - Shade projected exterior structural walls continuously from the saved ambient light and terrain in fine sections.
 - Print exposed internal planar steps of closed specialty equipment in architectural plans.
 - Print visible component outlines of closed-solid specialty equipment in architectural hidden-line plans.

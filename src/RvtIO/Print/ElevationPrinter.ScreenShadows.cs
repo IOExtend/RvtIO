@@ -143,6 +143,10 @@ public static partial class ElevationPrinter
             const double radius = 19500;
             const double backgroundCoverage = 0.17;
             const double gain = 158;
+            // The native 1:100 ground control loses about 35 gray levels at its median coverage.
+            // Restore the full measured response there while retaining the isolated panel tone at low coverage.
+            const double referenceCoverage = 35 / gain;
+            const double transitionGain = referenceCoverage / (referenceCoverage - backgroundCoverage);
             double x0 = Math.Max(crop.X0, plants.Values.SelectMany(r => r).Min(r => r.Min(p => p.X)));
             double y0 = Math.Max(crop.Y0, plants.Values.SelectMany(r => r).Min(r => r.Min(p => p.Y)));
             double x1 = Math.Min(crop.X1, plants.Values.SelectMany(r => r).Max(r => r.Max(p => p.X)));
@@ -196,7 +200,9 @@ public static partial class ElevationPrinter
                     int span = halfWidths[row];
                     covered += prefix[start + span + 1] - prefix[start - span];
                 }
-                shade[j * width + i] = (byte)Math.Round(gain * Math.Max(0, (double)covered / diskArea - backgroundCoverage));
+                double fraction = (double)covered / diskArea;
+                double exposed = Math.Max(0, fraction - backgroundCoverage);
+                shade[j * width + i] = (byte)Math.Round(gain * Math.Min(fraction, exposed * transitionGain));
             }
 
             var result = new Dictionary<byte, AmbientPatch>();

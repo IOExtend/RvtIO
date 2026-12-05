@@ -7956,7 +7956,9 @@ public class ElevationPrinterTests
         var image = Assert.Single(tones!).Value.Image;
         int stride = image.Width * 3;
         Assert.All(image.Rgb[..stride], gray => Assert.Equal(231, gray));
-        Assert.All(image.Rgb[^stride..], gray => Assert.InRange(gray, (byte)178, (byte)195));
+        Assert.All(image.Rgb[^stride..], gray => Assert.InRange(gray, (byte)156, (byte)160));
+        int middle = image.Height / 2 * stride;
+        Assert.All(image.Rgb[middle..(middle + stride)], gray => Assert.InRange(gray, (byte)210, (byte)216));
         Assert.Null(ElevationPrinter.ScreenSpaceShadows.PlantTerrainTones(crop, [(terrain, [opening])], plants));
     }
 
