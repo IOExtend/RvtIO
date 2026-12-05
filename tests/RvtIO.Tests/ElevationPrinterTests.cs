@@ -5997,15 +5997,17 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Collect_ShadesAnIntactSiteCylinderThroughTheSectionOpening(bool ambientShadows)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Collect_ProjectsAnIntactSiteCylinderThroughTheSectionOpening(bool ambientShadows, bool nativeCylinder)
     {
         var view = SectionView(630, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
         var lower = Enumerable.Range(0, 8).Select(i => new[]
         {
-            4 + Math.Cos(i * Math.PI / 4), Math.Sin(i * Math.PI / 4), 0d,
+            4 + Math.Cos((i + 0.5) * Math.PI / 4), Math.Sin((i + 0.5) * Math.PI / 4), 0d,
         }).ToList();
         var upper = lower.Select(point => new[] { point[0], point[1], 4d }).ToList();
         var geometry = new GeometryData();
@@ -6014,7 +6016,7 @@ public class ElevationPrinterTests
         for (int i = 0; i < lower.Count; i++)
         {
             int j = (i + 1) % lower.Count;
-            double angle = (i + 0.5) * Math.PI / 4;
+            double angle = (i + 1) * Math.PI / 4;
             geometry.Faces.Add(new()
             {
                 Normal = [Math.Cos(angle), Math.Sin(angle), 0],
@@ -6022,6 +6024,21 @@ public class ElevationPrinterTests
             });
         }
         geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList() }];
+        if (nativeCylinder)
+        {
+            const int nodeId = 69;
+            foreach (var face in geometry.Faces) face.GeometryNode = nodeId;
+            geometry.MeshNodes =
+            [
+                new(nodeId, 0,
+                [
+                    new() { Marker = 1, SurfaceKind = SurfaceKind.Plane, Loops = [] },
+                    new() { Marker = 2, SurfaceKind = SurfaceKind.Cylinder, Cylinder = HalfCylinder(0), Loops = [] },
+                    new() { Marker = 3, SurfaceKind = SurfaceKind.Cylinder, Cylinder = HalfCylinder(Math.PI), Loops = [] },
+                    new() { Marker = 4, SurfaceKind = SurfaceKind.Plane, Loops = [] },
+                ], 1, [1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0, 0]),
+            ];
+        }
         var mast = new Element
         {
             Id = 631, CategoryId = (int)BuiltInCategory.OST_Site, SerializedOwnElementClassId = 1794, Geometry = geometry,
@@ -6035,7 +6052,11 @@ public class ElevationPrinterTests
         var content = ElevationPrinter.Collect(document, "section", planeView: view,
             isDetail: true, cropWindow: (-400, -100, 400, 1300), viewportScale: 20)!;
 
-        Assert.NotEmpty(content.SiteOutlines!);
+        double halfWidth = FeetToMillimetres * (nativeCylinder ? 1 : Math.Cos(Math.PI / 8));
+        Assert.Equal(-halfWidth, content.SiteSilhouettes!.SelectMany(ring => ring).Min(point => point.X), 7);
+        Assert.Equal(halfWidth, content.SiteSilhouettes!.SelectMany(ring => ring).Max(point => point.X), 7);
+        Assert.Contains(content.SiteOutlines!, edge => Math.Abs(edge.X1 + halfWidth) < 1e-6
+            && Math.Abs(edge.X2 + halfWidth) < 1e-6);
         if (!ambientShadows)
         {
             Assert.Null(content.AmbientSiteCylinders);
@@ -6048,6 +6069,12 @@ public class ElevationPrinterTests
         byte shaded = image.Rgb[row + 3 * (image.Width - 1)];
         Assert.True(lit - shaded > 20);
         Assert.InRange(image.Rgb[row + 3 * (image.Width / 2)], (byte)(shaded + 1), (byte)(lit - 1));
+
+        static CylinderSurface HalfCylinder(double angle) => new()
+        {
+            Radius = 1, Origin = [0, 0, 0], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = 1,
+            AngleLo = angle, AngleHi = angle + Math.PI, HeightLo = 0, HeightHi = 4, Outer = true,
+        };
     }
 
     [Theory]

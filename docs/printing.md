@@ -1333,10 +1333,12 @@ own visible planar faces with the saved shadow intensity.
 Intact site solids also use placed circular trims of revolved surfaces and circular rims shared by
 cylindrical and planar faces. The same depth checks clip occluded parts of these curves. The wind
 turbines use these boundaries on the rotor hub and the recessed tail.
-In cropped opaque Fine sections with ambient shadows, intact vertical site cylinders recover the
-curved surface from the matching circular end rings. The projected fill samples the wall and other
-model geometry between the shaft and the section plane. The saved silhouette and its outlines
-retain their existing clipping, and the gradient uses an approximation of the Hidden Line tone.
+In cropped opaque Fine sections, an intact vertical site shaft with two saved cylindrical faces
+uses the exact tangent outlines and silhouette after its placed caps confirm the radius and extent.
+The view and intervening model faces retain their existing clipping. With ambient shadows enabled,
+the projected fill samples the wall and other model geometry between the shaft and the section plane.
+The gradient approximates the Hidden Line tone. When only the matching circular end rings are
+available, they provide the curved surface for shading inside the saved silhouette.
 In elevations, faces wholly behind a closed site solid leave its outline visible. Faces with
 overlapping depth ranges can still mask it.
 On the South elevation, the turbine masts continue in front of the farther retaining wall and

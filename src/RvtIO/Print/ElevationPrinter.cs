@@ -735,11 +735,22 @@ public static partial class ElevationPrinter
                         && solids.All(solid => solid.IsClosed)
                         ? new ElevationShadows.SiteCreases(H, V, D, planeOrigin, farClipDepth) : null;
                     bool foregroundSolid = siteCreases != null && sectionSiteFills != null;
-                    if (ambientSiteCylinders != null && siteCreases != null && !foregroundSolid)
-                        foreach (var cylinder in ProjectSiteCylinders(placedGeometry, H, V, D, viewPlaneDepth, farClipDepth))
+                    HashSet<GeoFace>? replacedSiteFaces = null;
+                    if (paintDetailCuts && opaqueFineSection && siteCreases != null && !foregroundSolid
+                        && Math.Abs(V[2] - 1) < 1e-9)
+                        foreach (var (cylinder, replaced) in ProjectSiteCylinders(placedGeometry, H, V, D,
+                            viewPlaneDepth, farClipDepth))
                         {
-                            ambientSiteCylinders.Add(cylinder.Ring);
-                            ambient!.AddSiteCylinder(cylinder);
+                            if (replaced != null)
+                            {
+                                (replacedSiteFaces ??= []).UnionWith(replaced);
+                                siteSilhouettes.Add(cylinder.Ring);
+                            }
+                            if (ambientSiteCylinders != null)
+                            {
+                                ambientSiteCylinders.Add(cylinder.Ring);
+                                ambient!.AddSiteCylinder(cylinder);
+                            }
                         }
                     // Keep the solid's self-shadows separate from the other receivers in the elevation.
                     var solidLight = siteCreases != null ? shadows?.ForSiteSolid() : null;
@@ -776,7 +787,7 @@ public static partial class ElevationPrinter
                         if (tree != null) plantingOutlines!.AddFacet(tree, world, ring, face, visible);
                         if (Math.Abs(area) < 1e-6) continue;
                         if (area < 0) ring.Reverse();
-                        siteSilhouettes.Add(ring);
+                        if (replacedSiteFaces?.Contains(face) != true) siteSilhouettes.Add(ring);
                         if (solidLight != null)
                         {
                             var holes = face.InnerVertices?.Select(loop =>
