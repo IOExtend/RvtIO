@@ -24,7 +24,7 @@ public static partial class ElevationPrinter
             bool ExcludeSamplesBehindCut, bool DistanceFalloff, int[]? AttachedRoofIds,
             (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane,
             bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly, bool ExtendToneAtBoundary,
-            bool ProjectedFinishShadows, bool BinaryTerrainVisibility)> _receivers = [];
+            bool ProjectedFinishShadows, bool BinaryTerrainVisibility, double? StructuralWallLight)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
 
         private readonly record struct Occluder(Vector3 Origin, Vector3 Normal, Vector3 Min, Vector3 Max,
@@ -57,13 +57,13 @@ public static partial class ElevationPrinter
             bool excludeSamplesBehindCut = false, bool distanceFalloff = false, int[]? attachedRoofIds = null,
             (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false,
             bool sampleTerrainToSectionPlane = false, bool visibleEdgeOccludersOnly = false, bool extendToneAtBoundary = false,
-            bool projectedFinishShadows = false, bool binaryTerrainVisibility = false)
+            bool projectedFinishShadows = false, bool binaryTerrainVisibility = false, double? structuralWallLight = null)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
                     exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane, visibleEdgeOccludersOnly,
-                    extendToneAtBoundary, projectedFinishShadows, binaryTerrainVisibility));
+                    extendToneAtBoundary, projectedFinishShadows, binaryTerrainVisibility, structuralWallLight));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -86,7 +86,8 @@ public static partial class ElevationPrinter
             float visibleSpan = (float)Math.Min(crop.X1 - crop.X0, crop.Y1 - crop.Y0);
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
                 excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane,
-                sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary, projectedFinishShadows, binaryTerrainVisibility) in _receivers)
+                sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary, projectedFinishShadows,
+                binaryTerrainVisibility, structuralWallLight) in _receivers)
             {
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 bool shadeWindowGlass = windowGlass?.Contains(polygon) == true;
@@ -152,6 +153,8 @@ public static partial class ElevationPrinter
                 byte unoccluded = directLightLoss > 0 ? ToTone(baseLinear * (1 - directLightLoss)) : unshaded;
                 Array.Fill(rgb, unoccluded);
                 bool hasShadow = unoccluded < unshaded;
+                byte? terrainWallTone = structuralWallLight is > 0 and < 1
+                    ? (byte)Math.Round(structuralWallLight.Value * unshaded) : null;
                 for (int i = 0; i < samples.Length; i++)
                 {
                     var (x, y, onFace) = samples[i];
@@ -220,7 +223,15 @@ public static partial class ElevationPrinter
                     double ambientLoss = ambientFraction * blocked / RayCount;
                     // Approximate the reduced light through the section opening separately from contact shadows.
                     double sectionLight = 1 - (1 - ambientFraction) * sectionBlocked / RayCount;
-                    byte tone = ToTone(baseLinear * (1 - ambientLoss - directLightLoss) * sectionLight);
+                    double localLight = baseLinear * (1 - ambientLoss - directLightLoss);
+                    byte tone = ToTone(localLight * sectionLight);
+                    if (terrainWallTone is byte terrainTone)
+                    {
+                        // A continuous projected wall uses the saved ambient tone where terrain blocks the
+                        // section opening. Keep stronger local shadows and extend sampled tones to its boundary.
+                        byte localTone = ToTone(localLight);
+                        tone = sectionBlocked > 0 ? Math.Min(localTone, terrainTone) : localTone;
+                    }
                     // The native topography visibility controls show a weaker response on glass with
                     // uniform tones two sRGB levels apart.
                     if (shadeWindowGlass)

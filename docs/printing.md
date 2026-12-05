@@ -779,9 +779,10 @@ Overview sections and regular fine sections with a usable model crop use white b
 opaque hidden-line display. Other fine sections use white surfaces when both saved shadow modes are off.
 In regular fine hidden-line sections, upright projected sides of structural floors use a white base.
 For supported opaque floors, ambient shading combines nearby blockers with distance-weighted visibility
-from the floor side to the section plane. Projected single-layer exterior structural walls use the saved ambient intensity
-to approximate their tone above their saved base level. For samples below that level, the section crop
-and the depth to the cut plane bound the ray reach for ambient occlusion.
+from the floor side to the section plane. Projected single-layer exterior structural walls sample terrain
+toward the section plane. Where terrain blocks the opening, the wall uses the darker of its saved ambient tone
+and local shadows. Boundary samples keep the tone continuous across the wall. For samples below its base level,
+the saved section crop and depth to the cut plane bound the reach for local ambient occlusion.
 When a projected end of a single-layer structural wall carries the finish of its joined wall, edge-on
 blockers are excluded from its ambient shading. Terrain still contributes up to the section plane.
 In opaque fine detail sections, projected vertical faces of single-layer exterior walls check the

@@ -145,7 +145,6 @@ public static partial class ElevationPrinter
         IReadOnlyList<List<(double X, double Y)>>? SectionBillboards = null,
         IReadOnlyDictionary<byte, List<List<(double X, double Y)>>>? PlantTones = null,
         IReadOnlyDictionary<byte, AmbientPatch>? PlantTerrainTones = null,
-        IReadOnlyDictionary<List<(double X, double Y)>, (double BaseY, double Light)>? ExteriorWallTones = null,
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? ScreenTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
         bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null,
@@ -375,7 +374,6 @@ public static partial class ElevationPrinter
         var solidCuts = new List<(PdfColor Color, List<List<(double X, double Y)>> Rings)>();
         Dictionary<List<(double X, double Y)>, List<SurfaceHatchRegion>>? regionHatches = null;
         var faceFills = new Dictionary<List<(double X, double Y)>, double?>();
-        var exteriorWallTones = new Dictionary<List<(double X, double Y)>, (double BaseY, double Light)>();
         var roundShaftFaces = new HashSet<int>();
         var paintOpenings = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
         var dashedSurfacePatterns = new Dictionary<List<(double X, double Y)>, DashedSurfaceHatch>();
@@ -1559,11 +1557,9 @@ public static partial class ElevationPrinter
                     && document.RawData.GraphicsStyles?.GetValueOrDefault(face.GeometryStyle).Category
                         == (int)BuiltInCategory.OST_WindowsGlassProjection;
                 if (overviewGlass) sideGray = overviewGlassGray;
-                if (structuralWallBaseY is double baseY && ambientBlocker
+                bool structuralWallProjection = structuralWallMaterial.HasValue && ambientBlocker
                     && face.RenderStyleId == structuralWallMaterial && Project(face.Normal, D, 1) < -1 + 1e-9
-                    && minDepth > viewPlaneDepth && points.Any(point => point.Y > baseY)
-                    && document.RawData.ViewAmbientLight?.TryGetValue(planeView!.Id, out double wallLight) == true)
-                    exteriorWallTones.Add(points, (baseY, wallLight));
+                    && minDepth > viewPlaneDepth;
                 if (wallFaceLayers != null && face.PlaneSurface && outline && Math.Abs(facing - 1) < 1e-9
                     && face.RenderStyleId is > 0 and int wallFaceFinish
                     && wallFaceLayers.Any(layer => layer.RawFunction is 4 or 5 && layer.RawMaterialId == wallFaceFinish)
@@ -1797,12 +1793,16 @@ public static partial class ElevationPrinter
                         attachedRoofIds: exposedFinish ? element.SerializedWallTopAttachmentTargets : null,
                         excludeSamplesBehindCut: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Floors
                             && Math.Abs(face.Normal[2]) <= 1e-6,
-                        exteriorWall: exteriorWallTones.TryGetValue(points, out var exteriorTone)
-                            ? (exteriorTone.BaseY, (float)viewPlaneDepth) : null,
+                        exteriorWall: structuralWallProjection && structuralWallBaseY is double exteriorBase
+                            ? (exteriorBase, (float)viewPlaneDepth) : null,
+                        structuralWallLight: structuralWallProjection
+                            ? document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) : null,
                         sampleToSectionPlane: projectedSlabSide || projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
-                            || interiorWallProjection,
-                        projectedFinishShadows: projectedFinishShadows, binaryTerrainVisibility: interiorWallProjection);
+                            || interiorWallProjection || structuralWallProjection,
+                        extendToneAtBoundary: structuralWallProjection,
+                        projectedFinishShadows: projectedFinishShadows,
+                        binaryTerrainVisibility: interiorWallProjection || structuralWallProjection);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)
@@ -3236,7 +3236,6 @@ public static partial class ElevationPrinter
             PlantTerrainTones: plantTerrain is { Count: > 0 } && visiblePlantTones is { Count: > 0 }
                 && sectionTerrainCrop is { } plantCrop
                 ? ScreenSpaceShadows.PlantTerrainTones(plantCrop, plantTerrain, visiblePlantTones) : null,
-            ExteriorWallTones: exteriorWallTones.Count > 0 ? exteriorWallTones : null,
             ScreenTones: screenTones,
             Reinforcement: !hideModel && cut && planeView?.ViewCrop is { Active: true } barCrop
                 && SheetComposer.ViewBasisMatches(planeView, barCrop)
@@ -6071,19 +6070,6 @@ public static partial class ElevationPrinter
                 double x = ToX(screenTone.X0), y = ToY(screenTone.Y0);
                 page.DrawImage(screenTone.Image, x, y, ToX(screenTone.X1) - x, ToY(screenTone.Y1) - y);
                 page.EndClip();
-            }
-            if (content.ExteriorWallTones?.TryGetValue(points, out var tone) == true && tone.Light < 1)
-            {
-                double lower = Math.Max(tone.BaseY, pagePoints.Min(point => point.Y));
-                double upper = pagePoints.Max(point => point.Y);
-                double left = pagePoints.Min(point => point.X);
-                double right = pagePoints.Max(point => point.X);
-                if (upper > lower && right > left)
-                {
-                    page.BeginClip(ToX(left), ToY(lower), (right - left) / scale, (upper - lower) / scale);
-                    page.FillPolygonUnion(rings ?? [polygon], 0, 1 - tone.Light);
-                    page.EndClip();
-                }
             }
             DrawShadow(points, polygon, shadowBase);
             if (surfaceHatches is { } hatch && hatch.Faces.TryGetValue(points, out var surfacePattern))

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Shade projected exterior structural walls continuously from the saved ambient light and terrain in fine sections.
 - Print exposed internal planar steps of closed specialty equipment in architectural plans.
 - Print visible component outlines of closed-solid specialty equipment in architectural hidden-line plans.
 - Print saved straight room separation lines in architectural hidden-line plans.

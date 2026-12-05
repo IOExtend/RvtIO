@@ -11344,13 +11344,12 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true, 1, 0.5, true)]
-    [InlineData(false, true, 1, 0.5, false)]
-    [InlineData(true, false, 1, 0.5, false)]
-    [InlineData(true, true, 0, 0.5, false)]
-    [InlineData(true, true, 1, 2.0, false)]
-    public void Collect_ShadesAProjectedSingleLayerExteriorStructuralWallAboveItsBaseLevel(
-        bool structural, bool matchesFace, int wallFunction, double baseLevelElevation, bool shaded)
+    [InlineData(true, true, 1, true, true)]
+    [InlineData(false, true, 1, true, false)]
+    [InlineData(true, false, 1, true, false)]
+    [InlineData(true, true, 1, false, false)]
+    public void Collect_ShadesAProjectedSingleLayerExteriorStructuralWallAcrossItsBaseLevel(
+        bool structural, bool matchesFace, int wallFunction, bool terrainVisible, bool shaded)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
@@ -11361,7 +11360,7 @@ public class ElevationPrinterTests
             Id = 902, SerializedBasicWallTypeFunction = wallFunction,
             SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(0.4), 1, -1, material.Id, -1, 0, 1)],
         };
-        var wall = QuadWall(903, [[8, 0, 0], [8, 4, 0], [8, 4, 1], [8, 0, 1]], [1, 0, 0]);
+        var wall = QuadWall(903, [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 0, 1]], [1, 0, 0]);
         wall.TypeId = type.Id;
         var face = Assert.Single(wall.Geometry!.Faces);
         face.PlaneSurface = true;
@@ -11369,23 +11368,29 @@ public class ElevationPrinterTests
         Add(wall, BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, StorageType.Integer, structural ? 1 : 0);
         Add(wall, BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, StorageType.ElementId, material.Id);
         var baseLevel = new Element { Id = 904, CategoryId = (int)BuiltInCategory.OST_Levels };
-        Add(baseLevel, BuiltInParameter.LEVEL_ELEV, StorageType.Double, baseLevelElevation);
+        Add(baseLevel, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0.25);
         Add(wall, BuiltInParameter.WALL_BASE_CONSTRAINT, StorageType.ElementId, baseLevel.Id);
-        var document = Document(view, wall, type, material, baseLevel);
+        var terrain = QuadWall(905, [[6, -40, 1.2], [9, -40, 1.2], [9, 40, 1.2], [6, 40, 1.2]],
+            [0, 0, 1], (int)BuiltInCategory.OST_Topography);
+        Assert.Single(terrain.Geometry!.Faces).PlaneSurface = true;
+        var document = terrainVisible ? Document(view, wall, type, material, baseLevel, terrain)
+            : Document(view, wall, type, material, baseLevel);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
         document.RawData.ViewAmbientLight = new Dictionary<int, double> { [view.Id] = 0.75 };
 
         var section = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: 50)!;
 
+        var receiver = Assert.Single(section.Faces).Points;
         if (shaded)
         {
-            var tone = Assert.Single(section.ExteriorWallTones!).Value;
-            Assert.Equal(baseLevelElevation * FeetToMillimetres, tone.BaseY, 10);
-            Assert.Equal(0.75, tone.Light, 10);
+            var samples = section.AmbientTones![receiver].Image.Rgb;
+            // The upper row sees over the terrain. The two rows straddling the level both receive shade.
+            Assert.All(samples[..9], channel => Assert.Equal((byte)255, channel));
+            Assert.All(samples[9..], channel => Assert.Equal((byte)191, channel));
         }
         else
-            Assert.Null(section.ExteriorWallTones);
+            Assert.False(section.AmbientTones?.ContainsKey(receiver) == true);
         Assert.Null(section.FaceFills);
     }
 
