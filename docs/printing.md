@@ -176,6 +176,8 @@ panels and its visible cells have plan geometry, the printer uses the component 
 plan cut. A wall with unresolved cells retains the fallback outline.
 The saved top plane excludes a hosted opening whose cut loop lies entirely above the view.
 This keeps the windows of upper storeys from cutting a continuous wall in a lower plan.
+Vertical family cut loops supply the gaps and jambs of their host walls. An opening receives its
+own plan outline only when its projected loop encloses an area, as it does for a skylight.
 Hosted windows with closed, styled planar solids print the frame, sash and glazing profiles at the
 saved cut height. The projection below the cut uses the visible outlines of those solids within
 the plan range. Each component uses its saved cut and projection pen.
@@ -1504,6 +1506,9 @@ fully inside the visible range below the cut uses the saved tread fronts and a w
 For a sketched run arriving at the plan's level below its cut, a stair path owned by the view identifies
 the descending projection. The saved nosings and both side paths draw the run through its opening,
 including treads below the plan's ordinary bottom clip. The joined side paths mask the room colour.
+Visible opaque floors within the plan range at or above the last physical tread clip both the
+stair strokes and its white fill. The projected floor rim over the flight prints above those fills.
+Decoded holes in the floor keep the stair visible through them.
 The attached top rail projects through the same opening when it lies below the plan cut plane. Its saved
 top faces mask the parts of each nosing they cover at that nosing's elevation.
 For a straight run meeting one sketched landing on the upper plan, the landing joint and run outline

@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Clip descending stair outlines, nosings and fill to the arrival floor opening.
+- Omit duplicate strokes from vertical family cut loops in plans.
 - Clip projected generic model outlines behind opaque casework in architectural plans.
 - Use the closed section cuts to screen hidden buried slab edges in wall shading.
 - Screen hidden stair back faces when shading upright risers in sections through the stair.

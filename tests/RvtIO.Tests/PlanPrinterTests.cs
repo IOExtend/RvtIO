@@ -1392,6 +1392,73 @@ public class PlanPrinterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void CollectLevel_MasksDescendingStairWithTheVisibleArrivalFloor(bool hideFloor)
+    {
+        const int level = 500, view = 700, stairId = 801, runId = 802, floorId = 810;
+        const int outlineStyle = 71, treadStyle = 72;
+        const double mm = 304.8;
+        TfBlockDeserializer.StairPlanLine[] treads =
+            [new(0, 0, 0, 1, -3), new(1, 0, 1, 1, -1), new(2, 0, 2, 1, 1), new(3, 0, 3, 1, 3)];
+        var run = new Element
+        {
+            Id = runId,
+            SerializedStairRunInput = new TfBlockDeserializer.StairRunInput(runId, stairId,
+                TfBlockDeserializer.StairRunStyle.Sketched, [],
+                new TfBlockDeserializer.StairRunNumbers(-3, 3, 1, 0, 3, 1, 0),
+                new TfBlockDeserializer.StairPlanInput(treads, [new(0, 0, 3, 0, 0)], [new(0, 1, 3, 1, 0)], [])),
+        };
+        var stair = new Element
+        {
+            Id = stairId, CategoryId = (int)BuiltInCategory.OST_Stairs,
+            SerializedStairCore = [new(runId, 3708)],
+        };
+        Add(stair, BuiltInParameter.STAIRS_TOP_LEVEL_PARAM, StorageType.ElementId, level);
+        Add(stair, BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, StorageType.ElementId, 499);
+        var floor = new Element
+        {
+            Id = floorId, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new GeometryData
+            {
+                Faces = [new GeoFace
+                {
+                    PlaneSurface = true, Normal = [0, 0, 1],
+                    OuterVertices = [[-1, -1, 1], [1.5, -1, 1], [1.5, 2, 1], [-1, 2, 1]],
+                    InnerVertices = [[[-0.5, 0.25, 1], [-0.5, 0.75, 1], [0.5, 0.75, 1], [0.5, 0.25, 1]]],
+                }],
+            },
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = { Level(level, "Upper", 1), Level(499, "Lower", -3), Wall(600, level, 0, -2, 10, -2),
+                stair, run, floor },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            OpaquePlanViews = new HashSet<int> { view },
+            PlanStairPaths = new Dictionary<int, List<RevitFileInfo.PlanStairPath>>
+                { [view] = [new(900, stairId, 0.1, 0.5, null, 0, 0, 0, false)] },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hideFloor ? [floorId] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [outlineStyle] = ((int)BuiltInCategory.OST_StairsOutlines, -1, 1, 1, 0, -1),
+                [treadStyle] = ((int)BuiltInCategory.OST_StairsNosingLines, -1, 1, 1, 0, -1),
+            },
+        };
+
+        var content = PlanPrinter.CollectLevel(RvtDocument.FromInfo(info), level, view)!;
+        var strokes = content.FixtureLines!;
+        var lowerNosing = Assert.Single(strokes, line => line.StyleId == treadStyle && line.X1 == 0);
+        Assert.Equal((hideFloor ? 0 : 0.25) * mm, lowerNosing.Y1, 6);
+        Assert.Equal((hideFloor ? 1 : 0.75) * mm, lowerNosing.Y2, 6);
+        Assert.Equal(hideFloor, strokes.Any(line => line.StyleId == treadStyle && line.X1 == mm));
+        Assert.Contains(strokes, line => line.StyleId == treadStyle && line.X1 == 2 * mm && line.Y2 == mm);
+        Assert.All(strokes.Where(line => line.StyleId == outlineStyle),
+            line => Assert.Equal((hideFloor ? 0 : 1.5) * mm, line.X1, 6));
+        if (hideFloor) Assert.Null(content.FloorClippedStairFills);
+        else Assert.Equal(2, Assert.Single(Assert.Single(content.FloorClippedStairFills!).Covers).Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void CollectLevel_UsesSavedTreadsAndLandingForAnArrivingStairWithOneRun(bool hideRail)
     {
         const int level = 500, view = 700, stairId = 801, runId = 802, landingId = 803;
@@ -4098,6 +4165,43 @@ public class PlanPrinterTests
             PlanPrinter.CollectLevel(document, 1, savedView ? viewId : null));
 
         Assert.Equal(expected, content.OpeningLoops.Count > 0);
+    }
+
+    [Fact]
+    public void DrawContent_SkipsEdgeOnFamilyCutLoopsAndKeepsRoofOpenings()
+    {
+        const int wallId = 100, roofId = 400;
+        var door = new Element
+        {
+            Id = 200,
+            CategoryId = (int)BuiltInCategory.OST_Doors,
+            OwnSingleFamilyCutout = (300, wallId, [0.6, -0.8, 0, 0.8, 0.6, 0, 0, 0, 1, 4000002, 4000000, 0],
+                new FamilyCutLoopData([[0, 0, 0], [1, 0, 0], [1, 0, 2], [0, 0, 2]], [0, -1, 0], 0)),
+        };
+        var skylight = new Element
+        {
+            Id = 201,
+            CategoryId = (int)BuiltInCategory.OST_Windows,
+            OwnSingleFamilyCutout = (301, roofId, [1, 0, 0, 0, 1, 0, 0, 0, 1, 4000005, 4000001, 8],
+                new FamilyCutLoopData([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 0, 1], 0)),
+        };
+        var document = Document(Level(1, "First", 0), Wall(wallId, 1, 4000000, 4000000, 4000006, 4000008),
+            door, skylight, new Element { Id = roofId, CategoryId = (int)BuiltInCategory.OST_Roofs });
+        var content = PlanPrinter.CollectLevel(document, 1)!;
+        Assert.Equal(2, content.OpeningLoops.Count);
+        string noOpenings = Draw(content with { OpeningLoops = [] });
+        string roofOnly = Draw(content with { OpeningLoops = [content.OpeningLoops[1]] });
+
+        Assert.Equal(4, Count(roofOnly, " l S\n") - Count(noOpenings, " l S\n"));
+        Assert.Equal(roofOnly, Draw(content));
+
+        string Draw(PlanPrinter.PlanContent plan)
+        {
+            var pdf = new PdfDocument();
+            PlanPrinter.DrawContent(pdf.AddPage(PdfPageSize.A3), plan, 100, plan.MinX / 100, plan.MinY / 100,
+                clipRect: (plan.MinX - 100, plan.MinY - 100, plan.MaxX + 100, plan.MaxY + 100));
+            return Content(pdf);
+        }
     }
 
     private static RvtDocument HostedOpening(BuiltInCategory category, bool hidden, bool categoryHidden,

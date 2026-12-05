@@ -90,6 +90,7 @@ public static partial class PlanPrinter
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? FixtureLines { get; init; }
         internal IReadOnlyDictionary<int, int>? FurnitureLineStyles { get; init; }
         internal List<StairRailStroke>? StairRailStrokes { get; init; }
+        internal List<FloorClippedStairFill>? FloorClippedStairFills { get; init; }
         internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
@@ -256,6 +257,8 @@ public static partial class PlanPrinter
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
             RailFillRings = content.RailFillRings?.Select(MapPolygon).ToList(),
+            FloorClippedStairFills = content.FloorClippedStairFills?.Select(fill => new FloorClippedStairFill(
+                MapPolygon(fill.Ring), fill.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList())).ToList(),
             FramingProfiles = framingProfiles,
             FramingFloorCovers = content.FramingFloorCovers?.Select(cover =>
                 cover with { Rings = cover.Rings.Select(MapPolygon).ToList() }).ToList(),
@@ -1024,6 +1027,8 @@ public static partial class PlanPrinter
         var savedStairs = new HashSet<int>();
         var savedTopRails = new HashSet<int>();
         var stairRailStrokes = new List<StairRailStroke>();
+        var floorClippedStairFills = new List<FloorClippedStairFill>();
+        List<FramingFloorCover>? stairFloorCovers = null;
         var stairRailings = opaqueFurniture && planRange != null
             && hiddenCategories?.Contains((int)BuiltInCategory.OST_StairsRailingAboveCut) != true
             ? document.Elements.Where(rail => rail is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
@@ -1120,7 +1125,9 @@ public static partial class PlanPrinter
                 && opaqueFurniture && viewId is int planView && planRange is { } stairRange
                 && OnLevel(element, levelId)
                 && CollectSavedStair(document, element, planView, levelId, stairRange, stairTopRails?[element.Id] ?? [],
-                    stairRailings?[element.Id] ?? [], savedTopRails, furnitureFill, stairRailStrokes, ref fixtureLines))
+                    stairRailings?[element.Id] ?? [], savedTopRails, furnitureFill, stairRailStrokes,
+                    () => stairFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, stairRange.Bottom, stairRange.Cut),
+                    floorClippedStairFills, ref fixtureLines))
             {
                 savedStairs.Add(element.Id);
                 continue;
@@ -1380,6 +1387,7 @@ public static partial class PlanPrinter
             DoorSymbols = doorSymbols, DoorFrameCuts = doorFrameCuts, FixtureLines = fixtureLines, ColumnProfiles = columnProfiles,
             FurnitureLineStyles = furnitureLineStyles,
             StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
+            FloorClippedStairFills = floorClippedStairFills.Count > 0 ? floorClippedStairFills : null,
             RailFillRings = railFillRings,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
@@ -1660,13 +1668,30 @@ public static partial class PlanPrinter
                     stairPatternCovers);
         }
 
+        const int floorCategory = (int)BuiltInCategory.OST_Floors;
+        double floorWidth = document != null
+            && PenWidths.TryGetWidth(document, floorCategory, false, scaleDenominator, out double floorPen)
+            ? floorPen : 0.1;
+        var stairFills = content.FloorClippedStairFills;
+        List<ElevationPrinter.CollectedEdge>? stairOpeningEdges = null;
         if (content.ProjectedFloorOutlines is { } floorOutlines)
         {
-            double width = document != null
-                && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Floors, false, scaleDenominator, out double pen)
-                ? pen : 0.1;
             foreach (var outline in floorOutlines)
-                DrawClippedOutline(canvas, outline, ToX, ToY, width, (PdfColor?)null, clipRect);
+            {
+                var stairMasks = stairFills?.Where(fill => fill.Covers.Any(cover => cover.Any(ring => ring.SequenceEqual(outline))))
+                    .Select(fill => fill.Ring).ToList();
+                if (stairMasks is not { Count: > 0 } || page == null)
+                {
+                    DrawClippedOutline(canvas, outline, ToX, ToY, floorWidth, (PdfColor?)null, clipRect);
+                    continue;
+                }
+
+                // Keep the floor's edge through the stair opening above the room and stair fills.
+                var edges = ElevationPrinter.OutlineJoinedRings([outline], floorCategory);
+                (stairOpeningEdges ??= []).AddRange(
+                    ElevationPrinter.VisibleTerrainEdges(edges, stairMasks, [], keepCovered: true));
+                DrawFloorEdges(ElevationPrinter.VisibleTerrainEdges(edges, stairMasks, []));
+            }
         }
 
         for (int i = 0; i < content.Rooms.Count; i++)
@@ -1719,6 +1744,18 @@ public static partial class PlanPrinter
             if (clipRect != null) page.EndClip();
         }
 
+        if (page != null && stairFills is { Count: > 0 })
+            foreach (var fill in stairFills)
+                DrawUncoveredPlanFill(page, fill.Ring, fill.Covers, new PdfColor(1, 1, 1), ToX, ToY, clipRect);
+        if (stairOpeningEdges != null) DrawFloorEdges(stairOpeningEdges);
+
+        void DrawFloorEdges(IEnumerable<ElevationPrinter.CollectedEdge> edges)
+        {
+            foreach (var edge in edges)
+                DrawClippedOutline(canvas, [(edge.X1, edge.Y1), (edge.X2, edge.Y2)], ToX, ToY, floorWidth,
+                    (PdfColor?)null, clipRect, closed: false);
+        }
+
         if (page != null && content.FramingProfiles is { Count: > 0 } framingProfiles)
             DrawFramingFills(page, framingProfiles, content.FramingFloorCovers ?? [], ToX, ToY, clipRect);
 
@@ -1740,7 +1777,6 @@ public static partial class PlanPrinter
         var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
         if (content.OtherLevelFloorJoints is { Count: > 0 } floorJoints)
         {
-            const int floorCategory = (int)BuiltInCategory.OST_Floors;
             var covers = cutProfiles.SelectMany(cut => cut.Rings)
                 .Concat(content.CurtainProfiles?.Select(profile => profile.Ring) ?? []).ToList();
             var coverEdges = covers.SelectMany(ring => ElevationPrinter.OutlineJoinedRings([ring], floorCategory))
@@ -2118,8 +2154,11 @@ public static partial class PlanPrinter
 
         if (drawFallbackDimensions) DimChains(canvas, content, ToX, ToY, clipRect);
 
+        // Vertical family cut loops already supply the wall gaps. Their edge-on projection
+        // collapses to coincident strokes across the opening.
         foreach (var opening in content.OpeningLoops)
-            DrawClippedOutline(canvas, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
+            if (Math.Abs(SignedArea(opening)) > 1e-8)
+                DrawClippedOutline(canvas, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
 
         if (page != null)
             DrawColumns(page, document, content, scale, columnLine, ToX, ToY, clipRect,
@@ -2484,12 +2523,14 @@ public static partial class PlanPrinter
     /// <summary>The signed area of a polygon (shoelace); its magnitude is the area and its sign the winding.</summary>
     internal static double SignedArea(List<(double X, double Y)> points)
     {
+        if (points.Count < 3) return 0;
+        var (originX, originY) = points[0];
         double sum = 0;
-        for (int i = 0; i < points.Count; i++)
+        for (int i = 1; i < points.Count - 1; i++)
         {
             var (x1, y1) = points[i];
-            var (x2, y2) = points[(i + 1) % points.Count];
-            sum += x1 * y2 - x2 * y1;
+            var (x2, y2) = points[i + 1];
+            sum += (x1 - originX) * (y2 - originY) - (x2 - originX) * (y1 - originY);
         }
         return sum / 2;
     }

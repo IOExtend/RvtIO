@@ -520,10 +520,13 @@ public static partial class PlanPrinter
         static bool SamePoint(Point a, Point b) => Math.Abs(a.X - b.X) < tolerance && Math.Abs(a.Y - b.Y) < tolerance;
     }
 
+    internal sealed record FloorClippedStairFill(List<Point> Ring, List<List<List<Point>>> Covers);
+
     private static bool CollectSavedStair(RvtDocument document, Element stair, int viewId, int levelId,
         (double Bottom, double Cut, double Top) range,
         IEnumerable<Element> topRails, IEnumerable<Element> railings, HashSet<int> savedTopRails,
-        List<List<Point>> fills, List<StairRailStroke> railingStrokes, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
+        List<List<Point>> fills, List<StairRailStroke> railingStrokes, Func<List<FramingFloorCover>> getFloors,
+        List<FloorClippedStairFill> clippedFills, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
     {
         // shortcut: one run with linear side paths and at most one landing.
         if (stair.SerializedStairCore is not { Length: > 0 } components)
@@ -579,6 +582,15 @@ public static partial class PlanPrinter
             int treadStyle = Style(BuiltInCategory.OST_StairsNosingLines);
             if (leftBoundary == null || rightBoundary == null || edgeStyle == 0 || treadStyle == 0) return false;
             var projected = lines ??= [];
+            // The terminal guide can be one pitch above the final tread. Only floors at or
+            // above the physical flight can cover its entire plan envelope.
+            double flightTop = levels.EndWithRiser == 0 && plan.Treads.Length >= 3
+                ? plan.Treads[^2].Elevation : end.Elevation;
+            var covers = sketchedDescending
+                ? getFloors().Where(floor => floor.Height >= flightTop - 1e-8).Select(floor => floor.Rings).ToList()
+                : [];
+            var apertures = covers.Where(rings => rings.Count > 1)
+                .ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList());
             var railTops = new List<List<double[]>>();
             const int railCategory = (int)BuiltInCategory.OST_RailingTopRail;
             int projectionRailStyle = sketchedDescending ? Style(BuiltInCategory.OST_RailingTopRail) : 0;
@@ -599,23 +611,34 @@ public static partial class PlanPrinter
                 }
             foreach (var edge in plan.Treads)
             {
-                if (railTops.Count == 0)
-                {
-                    AddStairLine(projected, (edge.X1, edge.Y1), (edge.X2, edge.Y2), treadStyle);
-                    continue;
-                }
                 // The attached rail can hide part of a nosing even when the run projects below the plan range.
                 var masks = railTops.Select(ring => ElevationPrinter.ClipBehind(ring, [0, 0, edge.Elevation], [0, 0, 1]))
-                    .Where(ring => ring.Count >= 3).Select(ProjectRailRing);
-                var line = new ElevationPrinter.CollectedEdge(edge.X1 * FeetToMillimetres, edge.Y1 * FeetToMillimetres,
-                    edge.X2 * FeetToMillimetres, edge.Y2 * FeetToMillimetres, 0, 0, -1, -1, 0, 0, 0, 0);
-                foreach (var span in ElevationPrinter.VisibleTerrainEdges([line], masks, [], coverBoundary: false))
-                    projected.Add((span.X1, span.Y1, span.X2, span.Y2, treadStyle));
+                    .Where(ring => ring.Count >= 3).Select(ProjectRailRing).ToList();
+                AddProjected(edge, treadStyle, masks);
             }
             foreach (var edge in plan.Left.Concat(plan.Right))
-                AddStairLine(projected, (edge.X1, edge.Y1), (edge.X2, edge.Y2), edgeStyle);
-            AddMask(leftBoundary.Concat(rightBoundary.AsEnumerable().Reverse()));
+                AddProjected(edge, edgeStyle, []);
+            AddMask(leftBoundary.Concat(rightBoundary.AsEnumerable().Reverse()), covers);
             return true;
+
+            void AddProjected(TfBlockDeserializer.StairPlanLine edge, int style,
+                List<List<Point>> railCovers)
+            {
+                if (covers.Count == 0 && railCovers.Count == 0)
+                {
+                    AddStairLine(projected, (edge.X1, edge.Y1), (edge.X2, edge.Y2), style);
+                    return;
+                }
+                var line = new ElevationPrinter.CollectedEdge(edge.X1 * FeetToMillimetres, edge.Y1 * FeetToMillimetres,
+                    edge.X2 * FeetToMillimetres, edge.Y2 * FeetToMillimetres, 0, 0, -1, -1, 0, 0, 0, 0);
+                var visible = covers.Count > 0
+                    ? ElevationPrinter.VisibleTerrainEdges([line], covers.Select(rings => rings[0]), [], openings: apertures)
+                    : [line];
+                if (railCovers.Count > 0)
+                    visible = ElevationPrinter.VisibleTerrainEdges(visible, railCovers, [], coverBoundary: false);
+                foreach (var span in visible)
+                    projected.Add((span.X1, span.Y1, span.X2, span.Y2, style));
+            }
         }
 
         double cut = range.Cut;
@@ -784,11 +807,12 @@ public static partial class PlanPrinter
             for (int i = 1; i < path.Count; i++) AddStairLine(strokes, path[i - 1], path[i], style);
         }
 
-        void AddMask(IEnumerable<Point> boundary)
+        void AddMask(IEnumerable<Point> boundary, List<List<List<Point>>>? covers = null)
         {
             var mask = boundary.Select(p => (p.X * FeetToMillimetres, p.Y * FeetToMillimetres)).ToList();
             if (SignedArea(mask) < 0) mask.Reverse();
-            fills.Add(mask);
+            if (covers is { Count: > 0 }) clippedFills.Add(new(mask, covers));
+            else fills.Add(mask);
         }
 
         static List<Point>? ReadSidePath(TfBlockDeserializer.StairPlanLine[] side)
