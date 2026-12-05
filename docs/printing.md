@@ -1625,6 +1625,8 @@ of a closed equipment body. Surfaces of the same body and of neighboring compone
 spans. This preserves the oven's interior step in the A102 kitchen plan.
 Native surface tessellation supplies the outline when a folded polygon cannot be triangulated in its
 local projection.
+An edge-on planar face contributes no area to the top-view silhouette. Skipping that face preserves
+the boundary shared by the furniture's upper and lower surfaces when placed vertices carry rounding noise.
 
 A plan viewport whose view decoded an axis-aligned crop frame draws only that rectangle at generation time, the way elevations do (the scorer counts vectors, not the page clip): walls, furniture and opening frames outside it are dropped, their crossing edges cut without inking the crop boundary, like the reference cuts linework at the viewport frame. Grids keep running past the crop to their bubbles, as the reference draws them to the bubble row.
 

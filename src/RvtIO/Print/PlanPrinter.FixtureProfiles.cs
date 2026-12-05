@@ -212,6 +212,11 @@ public static partial class PlanPrinter
         var contours = holes.Prepend(outer).ToList();
         if (contours.Any(loop => loop.Count < 3 || loop.Any(p => p.Length != 3 || !p.All(double.IsFinite))))
             return false;
+        // An edge-on plane has no area in plan. Noise in the placed vertices can otherwise
+        // put its two projected sides on opposite sides of an actual silhouette edge.
+        if (face is { PlaneSurface: true, Normal: [var nx, var ny, var nz] }
+            && Math.Abs(nz) <= 1e-9 && nx * nx + ny * ny > 1e-12)
+            return true;
         (outer, holes) = ResampleFixtureArcs(face, outer, holes);
         contours = holes.Prepend(outer).ToList();
         var projected = contours.Select(loop => loop.Select(InPlan).ToList()).ToList();

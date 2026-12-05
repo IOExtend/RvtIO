@@ -2371,6 +2371,58 @@ public class PlanPrinterTests
         }
     }
 
+    [Fact]
+    public void CollectLevel_KeepsTheFurnitureOutlineBesideAnEdgeOnFace()
+    {
+        const int levelId = 500, viewId = 700;
+        var geometry = new GeometryData { BrepSolids = [] };
+        AddBox(35, 41, -44, 1e-10);
+        AddBox(44, 45, -40, 0);
+        var furniture = new Element
+        {
+            Id = 800, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [35, -44, 0, 45, -38, 1], Geometry = geometry,
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(levelId, "Main", 0), Wall(600, levelId, 30, -45, 50, -45), furniture },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([3, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+        });
+
+        var lines = PlanPrinter.CollectLevel(document, levelId, viewId)!.FurnitureLines!;
+        var front = Assert.Single(lines, line => Near(line.Y1, -44) && Near(line.Y2, -44));
+        Assert.True(Near(front.X1, 35));
+        Assert.True(Near(front.X2, 41));
+
+        static bool Near(double millimetres, double feet) => Math.Abs(millimetres - feet * 304.8) < 1e-5;
+
+        void AddBox(double left, double right, double front, double error)
+        {
+            int start = geometry.Faces.Count;
+            List<double[]> At(double height, double near) =>
+                [[left, near, height], [right, near, height], [right, front + 2, height], [left, front + 2, height]];
+            var lower = At(0, front + error);
+            var upper = At(1, front);
+            geometry.Faces.Add(new GeoFace { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = lower });
+            geometry.Faces.Add(new GeoFace { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = upper });
+            double[][] normals = [[0, -1, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0]];
+            for (int i = 0; i < lower.Count; i++)
+            {
+                int next = (i + 1) % lower.Count;
+                geometry.Faces.Add(new GeoFace
+                {
+                    PlaneSurface = true, Normal = normals[i],
+                    OuterVertices = [lower[i], lower[next], upper[next], upper[i]],
+                });
+            }
+            geometry.BrepSolids!.Add(new GeoBrepSolid
+            {
+                FaceIndices = Enumerable.Range(start, geometry.Faces.Count - start).ToList(), IsClosed = true,
+            });
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
