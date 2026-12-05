@@ -10,6 +10,7 @@ internal sealed class SolarStudyOverlay
 {
     private const double CompassOutside = 1.05;
     private const double GuideWidthMm = 0.25;
+    private const double PointsToMillimetres = 25.4 / 72;
     private const int GuideRed = 255, GuideGreen = 162, GuideBlue = 4;
     private const int DeclinationSteps = 2048;
     private const double Radians = Math.PI / 180;
@@ -177,14 +178,16 @@ internal sealed class SolarStudyOverlay
         return (Math.Asin(Math.Sin(obliquity) * Math.Sin(apparentLongitude)), 4 * equation / Radians);
     }
 
-    internal static double GuideDeclination(DateTime date)
+    internal static double GuideDeclination(DateTime date) => GuideEphemeris(date).Declination;
+
+    private static (double Declination, double Equation) GuideEphemeris(DateTime date)
     {
         // Native frame exports repeat December 30 on December 31 and February 28 on February 29.
         if ((date.Month, date.Day) is (12, 31) or (2, 29)) date = date.AddDays(-1);
         // The native ephemeris lags by one day in March-based leap years and samples near 06:00 UTC.
         int calendarYear = date.Month <= 2 ? date.Year - 1 : date.Year;
         if (calendarYear > 0 && DateTime.IsLeapYear(calendarYear)) date = date.AddDays(-1);
-        return SolarEphemeris(date, 6).Declination;
+        return SolarEphemeris(date, 6);
     }
 
     private ((double Start, double End)[][] Hours, double Min, double Max) StudyHours()
@@ -231,13 +234,11 @@ internal sealed class SolarStudyOverlay
             (float)(sinLat * decSin + cosLat * meridian));
     }
 
-    private (double X, double Y) ProjectSun(double declination, double angle)
+    private (double X, double Y) ProjectSun(double declination, double angle, float radiusFactor = 1)
     {
-        var vector = SunVector(declination, angle);
+        var vector = SunVector(declination, angle) * radiusFactor;
         return Project(vector.X, vector.Y, vector.Z);
     }
-
-    private static bool SameCalendarDay(DateTime a, DateTime b) => a.Month == b.Month && a.Day == b.Day;
 
     internal void Paint(byte[] rgb, int columns, int rows, double left, double top, double dx, double dy,
         double[]? modelDepth = null, bool[]? surfaceShadows = null, double shadowMultiplier = 1)
@@ -552,56 +553,74 @@ internal sealed class SolarStudyOverlay
         Cardinal(russian ? "Ю" : "S", 0, -1.15);
         Cardinal(russian ? "З" : "W", -1.15, 0);
         if (_hours == null) return;
-        var ink = new PdfColor(0.94, 0.49, 0.01);
+        var ink = new PdfColor(252 / 255d, 137 / 255d, 9 / 255d);
+        double sunTimeSize = TextSize(0.0281);
         var timeDay = _active?.Date ?? _start.Date;
-        bool sharedDate = SameCalendarDay(_start, _end);
-        DateLabel(_start, bold: sharedDate);
-        if (!sharedDate) DateLabel(_end, bold: false);
-        if (!SameCalendarDay(timeDay, _start) && !SameCalendarDay(timeDay, _end)) DateLabel(timeDay, bold: false);
-        foreach (double minutes in new[] { _start.TimeOfDay.TotalMinutes, _end.TimeOfDay.TotalMinutes })
-        {
-            var (declination, equation) = StudyEphemeris(timeDay, minutes / 60);
-            TimeLabel(ProjectSun(declination, HourAngle(minutes, equation)), minutes, ink);
-        }
+        DateLabel(_end);
+        DateLabel(_start);
+        if (timeDay != _start.Date && timeDay != _end.Date) DateLabel(timeDay);
+        BoundaryTime(_start.TimeOfDay.TotalMinutes, PdfTextAlignment.Right);
+        BoundaryTime(_end.TimeOfDay.TotalMinutes, PdfTextAlignment.Left);
         if (_active is { } active && _sun is Vector3 sun)
         {
             DrawHorizonTimes(active);
             var (x, y) = Project(sun.X, sun.Y, sun.Z);
-            TimeLabel((x - 4, y + Radius * 0.075), active.TimeOfDay.TotalMinutes, new PdfColor(0.85, 0.28, 0.08));
+            TimeLabel((x, y + Radius * 0.081),
+                active.TimeOfDay.TotalMinutes, sunTimeSize, new PdfColor(236 / 255d, 105 / 255d, 0),
+                PdfTextAlignment.Center);
         }
 
         void Cardinal(string value, double east, double north)
         {
             var point = Project(east, north, 0);
-            page.DrawText(value, point.X, point.Y - 1, 4, PdfTextAlignment.Center);
+            page.DrawText(value, point.X, point.Y - Radius * 0.0163, TextSize(0.0448),
+                PdfTextAlignment.Center);
         }
 
-        void DateLabel(DateTime day, bool bold)
+        void DateLabel(DateTime day)
         {
-            var (dec, _) = StudyEphemeris(day, 12);
+            var dec = GuideDeclination(day);
             double horizon = Horizon(dec, 0);
             if (!(horizon > 0 && horizon < Math.PI)) return;
-            var rise = ProjectSun(dec, -horizon);
+            var rise = ProjectSun(dec, -horizon, 1.07f);
             var culture = russian ? CultureInfo.GetCultureInfo("ru-RU") : CultureInfo.GetCultureInfo("en-US");
-            page.DrawStyledText(day.ToString(russian ? "d MMMM" : "MMM d", culture), rise.X + 1, rise.Y - 4,
-                3.4, PdfTextAlignment.Left, 0, bold, ink);
+            page.DrawStyledText(day.ToString(russian ? "d MMMM" : "MMM d", culture), rise.X,
+                rise.Y - Radius * 0.0099, TextSize(0.03945), PdfTextAlignment.Left, 0, false, ink);
+        }
+
+        void BoundaryTime(double minutes, PdfTextAlignment alignment)
+        {
+            var (dec, equation) = StudyEphemeris(timeDay, minutes / 60);
+            double horizon = Horizon(dec, 0);
+            if (!(horizon > 0)) return;
+            double hour = Math.IEEERemainder(HourAngle(minutes, equation), Math.Tau);
+            var point = ProjectSun(dec, Math.Clamp(hour, -horizon, horizon));
+            TimeLabel((point.X, point.Y - Radius * 0.0276), minutes, TextSize(0.0312), ink, alignment);
         }
 
         void DrawHorizonTimes(DateTime day)
         {
-            var (dec, equation) = StudyEphemeris(day, 12);
+            var (dec, equation) = GuideEphemeris(day);
             double horizon = Horizon(dec, 0);
             if (!(horizon > 0 && horizon < Math.PI)) return;
             double noon = 720 - equation - 4 * _longitude / Radians + 60 * _zone;
-            TimeLabel(ProjectSun(dec, -horizon), Math.Ceiling(noon - 4 * horizon / Radians), ink);
-            TimeLabel(ProjectSun(dec, horizon), Math.Floor(noon + 4 * horizon / Radians), new PdfColor(1, 0.18, 0.2));
+            var rise = ProjectSun(dec, -horizon, 0.92f);
+            var set = ProjectSun(dec, horizon, 0.92f);
+            TimeLabel((rise.X, rise.Y - Radius * 0.0053), noon - 4 * horizon / Radians,
+                sunTimeSize, ink, PdfTextAlignment.Center);
+            TimeLabel((set.X, set.Y - Radius * 0.0053), noon + 4 * horizon / Radians,
+                sunTimeSize, new PdfColor(252 / 255d, 70 / 255d, 78 / 255d), PdfTextAlignment.Center);
         }
 
-        void TimeLabel((double X, double Y) point, double minutes, PdfColor ink)
+        // The angular labels scale with the projected diagram and use half-point text sizes.
+        double TextSize(double radiusFraction) =>
+            Math.Max(0.5, Math.Round(2 * Radius * radiusFraction / PointsToMillimetres) / 2) * PointsToMillimetres;
+
+        void TimeLabel((double X, double Y) point, double minutes, double size, PdfColor color, PdfTextAlignment alignment)
         {
             int time = ((int)Math.Round(minutes) % 1440 + 1440) % 1440;
             page.DrawStyledText(FormattableString.Invariant($"{time / 60}:{time % 60:00}"),
-                point.X + 1, point.Y + 1, 2.6, PdfTextAlignment.Left, 0, false, ink);
+                point.X, point.Y, size, alignment, 0, false, color);
         }
     }
 }

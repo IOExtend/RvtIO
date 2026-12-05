@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -254,6 +255,19 @@ public class SolarStudyOverlayTests
 
         Assert.True(hemisphere[1] - seam[1] > 40);
         Assert.True(hemisphere[2] - seam[2] > 30);
+    }
+
+    [Fact]
+    public void LabelsBothStudyBoundaryDatesWhenOnlyTheYearsDiffer()
+    {
+        var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1],
+            -80, -80, 80, 80, false);
+        var overlay = CreateLitStudy(camera, Packed(2024, 3, 18, 7, 0), Packed(2025, 3, 18, 17, 0), frame: 1);
+        var page = new PdfDocument().AddPage(new PdfPageSize(300, 300));
+
+        overlay.DrawLabels(page);
+
+        Assert.Equal(2, Regex.Matches(page.Content, @"\(Mar 18\) Tj").Count);
     }
 
     private static SolarStudyOverlay CreateLitStudy(ViewCropFrame camera, uint start, uint end, int frame)

@@ -352,7 +352,12 @@ and shade the exposed side of the solar band that faces away from the active sun
 The start and end dates mark separate daily guides when their full dates differ, including studies that
 start and end on the same month and day in different years. Daily guides use a fixed daily declination
 and include atmospheric refraction above the geometric horizon. The orange guide strokes are 0.25 mm on paper.
-The saved clock times and the geometric horizon form the time boundaries of the study area. The active date supplies its geometric sunrise and sunset labels.
+The saved clock times and the geometric horizon form the time boundaries of the study area.
+The boundary time labels keep the saved clock times and stop at the horizon. Date labels sit outside the daily
+guides at sunrise. The active day's sunrise and sunset labels sit inside the horizon and use the same daily
+ephemeris as the guide, rounded to the nearest minute. The active time is centered above the sun marker.
+The compass letters and time and date labels scale with the printed band radius, with font sizes rounded
+to half-point increments.
 Opaque model geometry hides the compass ring and ticks where they lie behind the model on the saved ground plane.
 In the supported shaded lighting mode, a visible side of the solar band can contain several passes
 over the same declination and hour angle. Each pass transmits half the background. Native controls

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Match the position, scale and colors of the solar study labels and print both date boundaries across years.
 - Draw the active sun as a split sphere and tint it where the solar band is in front.
 - Composite overlapping seasonal passes and intersecting sides of the solar study band.
 - Mask projected stair edges behind closed treads and risers in regular fine sections.
