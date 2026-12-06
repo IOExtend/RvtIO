@@ -999,7 +999,10 @@ public static partial class PlanPrinter
         List<(double X1, double Y1, double X2, double Y2, bool Cut)>? genericModelLines = null;
         List<(double X, double Y, double Radius)>? detailCircles = null;
         bool opaqueFurniture = viewId is int fixtureView && document.RawData.OpaquePlanViews?.Contains(fixtureView) == true;
-        bool framingSurfacePatterns = viewId is int patternView
+        // A wireframe plan that shows surface patterns still fills the top of a beam with its material's solid pattern.
+        bool wireframePatterns = viewId is int wireframePatternView
+            && document.RawData.WireframePlans?.GetValueOrDefault(wireframePatternView) == true;
+        bool framingSurfacePatterns = wireframePatterns || viewId is int patternView
             && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(patternView) == true;
         var planViewElement = viewId is int detailView ? document.GetElement(detailView) : null;
         bool architecturalHiddenLine = viewId is int projectionView
@@ -1174,14 +1177,15 @@ public static partial class PlanPrinter
                     if (replaceBody) continue;
                 }
                 bool framingMember = element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming;
-                if (framingMember && opaqueFurniture && planDetail == 3 && planRange is { } framingRange
+                if (framingMember && (opaqueFurniture || wireframePatterns) && planDetail == 3 && planRange is { } framingRange
                     && element.BoundingBox is { Length: 6 } framingBounds
                     && framingBounds[2] >= framingRange.Bottom && framingBounds[5] <= framingRange.Cut
                     && ProjectFramingTop(document, geometry, framingSurfacePatterns) is { } framing)
                 {
                     (framingProfiles ??= []).Add(framing);
                     foreach (var point in framing.Ring) Grow(point.X, point.Y);
-                    furnitureFill.Add(framing.Ring);
+                    // A wireframe hides nothing behind a beam.
+                    if (!wireframePatterns) furnitureFill.Add(framing.Ring);
                     framingDrawn = true;
                     continue;
                 }
@@ -1405,7 +1409,8 @@ public static partial class PlanPrinter
             RailFillRings = railFillRings,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
-            FramingFloorCovers = framingProfiles?.Any(profile => profile.Fill.HasValue) == true && planRange is { } coverRange
+            FramingFloorCovers = !wireframePatterns && framingProfiles?.Any(profile => profile.Fill.HasValue) == true
+                && planRange is { } coverRange
                 ? CollectFramingFloorCovers(document, IsHidden, coverRange.Bottom, coverRange.Cut) : null,
             DetailCircles = detailCircles, FixtureCircles = fixtureCircles,
             ProjectedWallTops = viewId is int wallView && planRange is { } wallRange

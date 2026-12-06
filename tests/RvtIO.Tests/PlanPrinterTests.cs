@@ -466,6 +466,89 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void DrawContent_AWireframePlanFillsAFramingTopWithItsMaterialPatternOnlyWhenPatternsShow(
+        bool showPatterns, bool floorAbove)
+    {
+        const int level = 10, view = 30, material = 80, fill = 90;
+        var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        var beam = new Element
+        {
+            Id = 40, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            BoundingBox = [0, 0, 1, 8, 1, 2],
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new()
+                    {
+                        PlaneSurface = true, Normal = [0, 0, 1], GeometryStyle = -1, NestedRenderStyleId = material,
+                        OuterVertices = [[0, 0, 2], [8, 0, 2], [8, 1, 2], [0, 1, 2]],
+                    },
+                    new()
+                    {
+                        PlaneSurface = true, Normal = [0, 0, -1],
+                        OuterVertices = [[0, 0, 1], [0, 1, 1], [8, 1, 1], [8, 0, 1]],
+                    },
+                ],
+            },
+        };
+        var elements = new List<Element> { Level(level, "Upper", 0), plan, beam };
+        if (floorAbove)
+            elements.Add(new Element
+            {
+                Id = 41, CategoryId = (int)BuiltInCategory.OST_Floors, NativeRootClassName = "Floor",
+                Geometry = new GeometryData
+                {
+                    Faces =
+                    [
+                        new()
+                        {
+                            Normal = [0, 0, 1], PlaneSurface = true,
+                            OuterVertices = [[0, -1, 3], [4, -1, 3], [4, 2, 3], [0, 2, 3]],
+                        },
+                    ],
+                },
+            });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = elements,
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            WireframePlans = new Dictionary<int, bool> { [view] = showPatterns },
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (-1, fill, 0x404080) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [fill] = ("Saved", []) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [72] = ((int)BuiltInCategory.OST_StructuralFraming, -1, 1, 1, 0, -3000010),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.25 / 304.8] }, []),
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
+        if (!showPatterns)
+        {
+            Assert.Null(content.FramingProfiles);
+            Assert.True(content.FurnitureLines is { Count: > 0 });
+            return;
+        }
+
+        var profile = Assert.Single(content.FramingProfiles!);
+        Assert.Equal(new PdfColor(128 / 255d, 64 / 255d, 64 / 255d), profile.Fill);
+        // Nothing hides behind a beam in a wireframe, and no floor above covers its fill.
+        Assert.Empty(content.FurnitureFillRings ?? []);
+        Assert.Null(content.FramingFloorCovers);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
+            clipRect: (-1000, -1000, 10000, 10000), planViewId: view);
+        Assert.Contains("0.502 0.251 0.251 rg", page.Content);
+        Assert.DoesNotContain("W* n", page.Content, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(3.0, 0.0, false, true)]
     [InlineData(4.0, 0.0, false, false)]
     [InlineData(3.0, 3.5, false, false)]

@@ -10,6 +10,8 @@ API between minor releases.
 
 - Print the saved solid surface patterns of structural columns and framing in Hidden Line elevations, as sections
   already did.
+- Fill the top of a framing member in a Fine wireframe plan that shows surface patterns with the solid pattern of its
+  material, as the Hidden Line plans already did, without hiding anything behind it.
 - Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the
   wall type's compound structure.
 - Draw reinforcement in a Coarse section as Revit does: a line on the axis of a bar along the view and a filled

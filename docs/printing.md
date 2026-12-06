@@ -2853,6 +2853,13 @@ residual is not missing geometry in most places:
   color inside its saved polygon. The model pen controls the outline, and framing without a solid
   surface pattern keeps its white backing.
   Higher opaque floor faces cover the underlying material fill and preserve any decoded openings.
+  A Fine wireframe plan that shows surface patterns takes the same path (S101 Level 1, whose steel beams print
+  dark red from the Steel material's solid surface foreground, 0x404080): the beam's top polygon is filled and
+  outlined at the 0.1 mm pen, no floor above covers the fill and nothing is masked behind the beam, because a
+  wireframe hides nothing. The timber joists, whose material has no solid pattern, keep the outline of the
+  generic path. S101 gray error 1.84 to 1.67 and the other 25 sheets of the five samples keep their drawing
+  streams. The native Level 1 also inks the two edges of each beam web (0.17 pt apart, inside the flange outline);
+  they are not drawn here.
 
 - A Coarse structural hidden-line plan prints the top outlines of closed, vertically sided
   foundations inside the saved view range. On the entry plan of rst_advanced S-1.0 this restores
