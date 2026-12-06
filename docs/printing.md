@@ -612,9 +612,11 @@ Cropped sections and elevations project supported linear dimensions onto the sav
 Continuous chains set to Equality Text repeat the style's saved label on each segment and keep
 the saved witness and tick geometry. Equality formulas and alternate numeric units remain unsupported.
 
-Wireframe and Consistent Colors sections print saved solid foreground patterns for structural framing
+Wireframe, Hidden Line and Consistent Colors sections and elevations (the saved section view kinds 0, 2 and 3,
+with an opaque, hidden-line-removed display) print saved solid foreground patterns for structural framing
 and columns. Projected faces follow the view's surface-pattern setting and use the material's surface
-pattern color. Closed cuts of single-material members use the separate cut pattern color. Per-view
+pattern color. The rst_basic S206 elevations are Hidden Line views of this kind: their columns print as solid
+dark-red faces, which dropped the sheet's gray error from 1.87 to 1.38. Closed cuts of single-material members use the separate cut pattern color. Per-view
 graphic overrides for these patterns still need decoding.
 
 A section saved with the Consistent Colors style (`m_surfaces` 7) differs from Wireframe in three more

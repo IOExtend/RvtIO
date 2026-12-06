@@ -636,6 +636,33 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData("section", true, true)]
+    [InlineData("south", true, true)]
+    [InlineData("south", false, false)]
+    public void DrawContent_PrintsTheSolidPatternOfAStructuralColumnInAnElevationLikeInASection(
+        string direction, bool listed, bool surfaceInk)
+    {
+        const int material = 50, pattern = 51;
+        var view = SectionView(900, [10, 0, 0]);
+        var column = QuadWall(901, [[7, 2, 0], [7, 4, 0], [7, 4, 3], [7, 2, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StructuralColumns);
+        column.Geometry!.Faces[0].PlaneSurface = true;
+        column.Geometry.Faces[0].RenderStyleId = material;
+        var document = Document(view, column);
+        if (listed) document.RawData.SectionMaterialPatternViews = new Dictionary<int, bool> { [view.Id] = true };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Solid", []) };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
+            { [material] = (pattern, pattern, 0x0000ff) };
+
+        var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        ElevationPrinter.DrawContent(page, content, 100, 10, 10);
+
+        Assert.Equal(surfaceInk, page.Content.Contains("1 0 0 rg"));
+    }
+
+    [Theory]
     [InlineData(true, true, 0, true)]
     [InlineData(false, true, 0, false)]
     [InlineData(true, false, 0, false)]

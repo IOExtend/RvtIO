@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Print the saved solid surface patterns of structural columns and framing in Hidden Line elevations, as sections
+  already did.
 - Print sections saved with the Consistent Colors style the way Revit does: each visible face is filled flat with its
   material's shading color, projected edges use the projection pen of their own category, and the joints between
   tessellated fillet facets are not inked.

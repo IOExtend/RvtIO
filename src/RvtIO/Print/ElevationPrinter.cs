@@ -414,7 +414,7 @@ public static partial class ElevationPrinter
         bool showSurfacePatterns = planeView != null
             && document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(planeView.Id) == true;
         bool sectionSurfacePatterns = false;
-        bool sectionMaterialPatterns = cut && planeOrigin.Length == 3 && planeView != null
+        bool sectionMaterialPatterns = planeOrigin.Length == 3 && planeView != null
             && document.RawData.SectionMaterialPatternViews?.TryGetValue(planeView.Id, out sectionSurfacePatterns) == true;
         bool consistentColors = sectionMaterialPatterns
             && document.RawData.ConsistentColorSectionViews?.Contains(planeView!.Id) == true;
