@@ -1501,7 +1501,8 @@ public static partial class SheetComposer
                 DrawTitleBlockText(page, wrapped, label.Ox * FeetToMillimetres - originX,
                     label.Oy * FeetToMillimetres - originY, sizeMm, height * wrapped.Count,
                     label.Flags, label.Bx, label.By, label.Hx, label.Hy,
-                    useArialLayout: useArialLayout, allowOtherArialSizes: true);
+                    useArialLayout: useArialLayout, allowOtherArialSizes: true,
+                    arialCenterInset: WindowsArialLayout.HalfPixelMillimetres);
 
                 double Measure(string text) => useArialLayout
                     && WindowsArialLayout.TryMeasureAtSize(text, sizeMm, out double measured, out _)
@@ -1521,7 +1522,7 @@ public static partial class SheetComposer
 
     internal static void DrawTitleBlockText(PdfPage page, IReadOnlyList<string> parts, double x, double y,
         double sizeMm, double height, int flags, double bx, double by, double ux, double uy, bool opaque = false,
-        bool useArialLayout = false, bool allowOtherArialSizes = false)
+        bool useArialLayout = false, bool allowOtherArialSizes = false, double arialCenterInset = 0)
     {
         if (parts.Count == 0 || !(sizeMm > 0 && double.IsFinite(sizeMm))
             || !double.IsFinite(x) || !double.IsFinite(y)
@@ -1544,7 +1545,7 @@ public static partial class SheetComposer
                 if (useArialLayout && WindowsArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth,
                     out double layoutAscent, allowOtherArialSizes))
                 {
-                    double left = TextLeft(lineX, layoutWidth);
+                    double left = TextLeft(lineX, layoutWidth, arialCenterInset);
                     lineY += ascent - layoutAscent;
                     if (opaque) page.DrawRectangle(left, lineY + layoutAscent - spacing, layoutWidth, spacing, 0, 1);
                     page.DrawText(parts[i], left, lineY, sizeMm);
@@ -1562,9 +1563,9 @@ public static partial class SheetComposer
             else page.DrawTextRotated(parts[i], lineX, lineY, sizeMm, angle, alignment);
         }
 
-        double TextLeft(double anchor, double width) => alignment switch
+        double TextLeft(double anchor, double width, double centerInset = 0) => alignment switch
         {
-            PdfTextAlignment.Center => anchor - width / 2,
+            PdfTextAlignment.Center => anchor - width / 2 - centerInset,
             PdfTextAlignment.Right => anchor - width,
             _ => anchor,
         };

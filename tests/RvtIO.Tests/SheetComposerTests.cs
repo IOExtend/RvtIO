@@ -1550,6 +1550,7 @@ public class SheetComposerTests
     [SkippableTheory]
     [InlineData(0x100, 1, true, false)]
     [InlineData(0x80, 0.5, true, false)]
+    [InlineData(0x80, 0.5, false, false)]
     [InlineData(0x100, 1, false, false)]
     [InlineData(0x100, 1, true, true)]
     [InlineData(0x100, 1, false, true)]
@@ -1584,6 +1585,7 @@ public class SheetComposerTests
         double width = regularArial ? layoutWidth : FontWidth(firstLine);
         double ascent = regularArial ? layoutAscent : font.Ascent * size / font.UnitsPerEm;
         double x = (FeetToMillimetres - width * widthFactor) * 72 / 25.4;
+        if (regularArial && alignment == 0x80) x -= 0.5 * 72 / 384;
         double y = (FeetToMillimetres - ascent) * 72 / 25.4;
         string content = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
         string glyphs = string.Concat(firstLine.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));

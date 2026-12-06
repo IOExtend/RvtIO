@@ -313,6 +313,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Align centered Arial title block labels with Revit's layout grid.
 - Use Windows Arial layout widths to center revision schedule headings on sheets.
 - Clip projected furniture profiles behind higher saved furniture masks in opaque plans.
 - Honor saved projection pen widths on visible furniture profiles in opaque plans.

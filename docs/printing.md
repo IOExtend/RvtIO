@@ -101,7 +101,8 @@ type supplies the symbols, their bounds fix the size on paper, and the placed vi
 the detail and sheet numbers.
 
 Horizontal title block labels with a saved regular Arial style use Windows Arial layout metrics
-at their saved size for alignment, wrapping and baselines. The PDF still embeds the vector font.
+at their saved size for alignment, wrapping and baselines. Centered labels use a half-pixel inset
+toward the left at the 384 dpi layout resolution. The PDF still embeds the vector font.
 
 ## Images
 
@@ -3109,6 +3110,8 @@ residual is not missing geometry in most places:
   print at 288 and 600 dpi within a 0.51 mm tolerance in the sampled areas. At 100 dpi, Revit's own High
   and Presentation PDFs scored 85.68/91.18% in the board area and 47.83/51.35% in the soil patch. The
   low-resolution comparison drops thin strokes at different positions depending on the export.
+  At three points on the East exterior wall, the encoded PDF tile and the Revit DXF place the
+  vertical drafting lines within 0.003 pt. Rasterization moves the apparent position of the same lines.
 - In Stair Section, the eight sampled diagonal railing strokes align with the 600 dpi Revit export
   within 0.02 paper points. The corresponding strokes in the 300 dpi Revit export shift by roughly
   0.19 points perpendicular to the rails while retaining a similar integrated width.

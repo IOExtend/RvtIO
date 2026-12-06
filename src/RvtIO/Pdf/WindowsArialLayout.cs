@@ -6,6 +6,7 @@ namespace RvtIO.Pdf;
 internal static class WindowsArialLayout
 {
     private const double MillimetresPerPixel = 25.4 / 384;
+    internal const double HalfPixelMillimetres = MillimetresPerPixel / 2;
 
     internal static bool TryMeasure(string text, double sizeMm, out double width, out double ascent,
         bool allowOtherSizes = false)
