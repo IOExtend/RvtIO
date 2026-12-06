@@ -333,7 +333,8 @@ namespace RvtIO.Model
             internal bool RegularArial { get; init; }
         }
 
-        internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned);
+        internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned,
+            bool RegularArial = false);
         internal sealed record DraftingNoteAnchor(bool Bottom, bool RightAligned, bool RegularArial, int PenNumber);
         /// <summary>CategoryElem id -> its name, for the category elements whose block decoded exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]

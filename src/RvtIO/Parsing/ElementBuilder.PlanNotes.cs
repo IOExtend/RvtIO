@@ -30,12 +30,12 @@ internal static partial class ElementBuilder
             RevitFileInfo.DraftingNoteAnchor? draftingAnchor = null;
             bool horizontal = (bx, by, ux, uy) == (1d, 0d, 0d, 1d);
             int fontId = style.Fields.GetValueOrDefault("625:m_fontId");
-            bool regularArial = horizontal
-                && style.Fields.GetValueOrDefault("625:m_bBold") == 0
+            bool regularArialFont = style.Fields.GetValueOrDefault("625:m_bBold") == 0
                 && style.Fields.GetValueOrDefault("625:m_bItalic") == 0
                 && fontId > 0 && state.NativeParams.TryGetValue((uint)fontId, out var font)
                 && string.Equals(font.StringFields.GetValueOrDefault("1923:m_name"), "Arial",
                     StringComparison.OrdinalIgnoreCase);
+            bool regularArial = horizontal && regularArialFont;
             (double Angle, bool Centered, bool Bottom)? draftingLayout = null;
             bool centered = false, bold = false;
             if (viewClass is "DBView3d" or "DBViewSection")
@@ -49,7 +49,7 @@ internal static partial class ElementBuilder
                     || StoredVector("m_orig") is not { } origin || StoredVector("m_baseVec") is not { } @base
                     || StoredVector("m_upVec") is not { } up)
                     continue;
-                spatialLayout = new(origin, @base, up, flags == 0x2302);
+                spatialLayout = new(origin, @base, up, flags == 0x2302, regularArialFont);
             }
             else if (flags != 0x2240 || !horizontal)
             {

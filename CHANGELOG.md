@@ -351,6 +351,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Set the lines of a right-aligned regular Arial text note in a section or 3D view by the width of the system layout and its first baseline by the system ascent, as Revit does, so that the text no longer sits about two points to the right of the saved position.
 - Paint the faces of a solid that are turned away from the view behind its faces that face the view in elevations and sections, so that an inclined steel column no longer shows its own back over its filled front.
 - Use the neutral base and visible projected shadows for upright mullions and unlayered wall ends behind Fine section cuts.
 - Account for the angle of projected stair risers when lighting cropped opaque details.

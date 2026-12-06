@@ -67,11 +67,23 @@ public static partial class PlanPrinter
                 ? WrapDraftingNoteText(note.Text, width, text => page.MeasureText(text, size))
                 : WrapPlanNoteText(page, note.Text, size, width, note.Wrap, breakLongWords: true);
             double baseline = size * font.Ascent / font.UnitsPerEm;
+            // Revit measures regular Arial with the system layout and sets a right-aligned line by that width, while
+            // the glyphs keep their unhinted advances, so the line ends short of the anchor by the difference.
+            double systemAscent = 0;
+            bool systemLayout = layout.RegularArial && WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out systemAscent);
+            if (systemLayout) baseline = systemAscent;
             double pitch = height / lines.Count;
             for (int i = 0; i < lines.Count; i++)
             {
                 var pos = Shift(anchor, 0, -baseline - pitch * i);
-                page.DrawTextRotated(lines[i], pos.X, pos.Y, size, angle, alignment);
+                if (systemLayout && layout.RightAligned
+                    && WindowsArialLayout.TryMeasureAtSize(lines[i], size, out double lineWidth, out _))
+                {
+                    pos = Shift(anchor, -lineWidth, -baseline - pitch * i);
+                    page.DrawTextRotated(lines[i], pos.X, pos.Y, size, angle, PdfTextAlignment.Left);
+                }
+                else
+                    page.DrawTextRotated(lines[i], pos.X, pos.Y, size, angle, alignment);
             }
 
             (double X, double Y) Shift((double X, double Y) p, double x, double y) =>

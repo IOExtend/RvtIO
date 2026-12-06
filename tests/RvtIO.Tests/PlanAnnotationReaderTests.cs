@@ -446,6 +446,28 @@ public class PlanAnnotationReaderTests
         Assert.Equal([1d, 2, 3], Assert.Single(note.Leaders).End);
     }
 
+    [Theory]
+    [InlineData("Arial", true)]
+    [InlineData("Times New Roman", false)]
+    public void Note_SpatialViewReadsRegularArialFromItsSavedStyle(string face, bool expected)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = "DBViewSection";
+        Int(state, Note, "3928:m_flags", 0x2302);
+        Real(state, Note, "3928:m_baseVec@2", 0);
+        Real(state, Note, "3928:m_upVec@1", 0);
+        Real(state, Note, "3928:m_upVec@2", 1);
+        Real(state, Note, "3928:m_orig@2", 3);
+        Int(state, NoteStyle, "625:m_fontId", (int)Font);
+        Text(state, Font, "1923:m_name", face);
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+
+        // The saved vectors are not horizontal in the view's own frame, so the plain flag stays off.
+        Assert.False(note.RegularArial);
+        Assert.Equal(expected, note.SpatialLayout!.RegularArial);
+    }
+
     [Fact]
     public void Note_SheetReadsCenteredBoldHeading()
     {

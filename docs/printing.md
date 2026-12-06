@@ -1575,6 +1575,10 @@ The tube profiles share the section cut, view crop and hidden-line pass used by 
 Plain text notes owned by a section use their saved 3D origins and text axes. Their frame and text
 stay at paper size while the leader points project at the view scale. Sheet viewports apply the
 annotation crop to these notes and preserve spaces inside wrapped lines.
+A note of regular Arial takes its first baseline from the system layout of the font at its saved size,
+and a right-aligned line ends short of the note's anchor by the amount the system layout is wider than
+the glyph advances, because Revit sets the line by the system width and draws the glyphs with their own
+advances.
 Section and elevation views print supported filled regions from the line loops stored inside their
 sketches. Drafting patterns use paper spacing and start at the saved view origin. The region type
 supplies its colors and whether it masks the model behind it. The viewport crop and detail break

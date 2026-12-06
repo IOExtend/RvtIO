@@ -534,6 +534,57 @@ public class SheetComposerTests
         Assert.EndsWith("Q\n", page.Content);
     }
 
+    [SkippableTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Render_SectionNoteOfRegularArialFollowsTheSystemLayout(bool rightAligned, bool regularArial)
+    {
+        const double fontPoints = 20;
+        const double millimetresPerPoint = 25.4 / 72;
+        double size = fontPoints * millimetresPerPoint;
+        if (PdfFonts.TryFind(out _) is not { } font
+            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            || !WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent))
+            throw new SkipException("Windows Arial metrics are required.");
+
+        var view = View(30, "Section", 0);
+        view.NativeRootClassName = "DBViewSection";
+        view.ViewHorizontalDirection = [1, 0, 0];
+        view.ViewVerticalDirection = [0, 0, 1];
+        var note = new RevitFileInfo.PlanNote("First line\nSecond", fontPoints, 0, 0, 1, 0.2, false, false, false, 0, 71,
+            false, [], 0, 0, 100)
+            { SpatialLayout = new([5 / FeetToMillimetres, 0, 5 / FeetToMillimetres], [1, 0, 0], [0, 0, 1], rightAligned, regularArial) };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            PlanNotes = new Dictionary<int, List<RevitFileInfo.PlanNote>> { [view.Id] = [note] },
+        });
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        PlanPrinter.DrawSectionNotes(page, document, view, 1, 0, 0, 0, 0);
+
+        string[] lines = note.Text.Split('\n');
+        double ascent = regularArial ? arialAscent : size * font.Ascent / font.UnitsPerEm;
+        double pitch = note.HeightFeet * FeetToMillimetres / lines.Length;
+        var placed = System.Text.RegularExpressions.Regex.Matches(page.Content, @" 1 0 -?0 1 (\S+) (\S+) Tm ")
+            .Select(match => (X: double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture),
+                Y: double.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture))).ToList();
+        Assert.Equal(lines.Length, placed.Count);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            // Revit sets a right-aligned line by its width in the system layout, not by the glyph advances.
+            double width = !rightAligned ? 0
+                : regularArial && WindowsArialLayout.TryMeasureAtSize(lines[i], size, out double systemWidth, out _)
+                    ? systemWidth : page.MeasureText(lines[i], size);
+            Assert.Equal((5 - width) / millimetresPerPoint, placed[i].X, 3);
+            Assert.Equal((5 - ascent - pitch * i) / millimetresPerPoint, placed[i].Y, 3);
+        }
+        if (rightAligned && regularArial)
+            Assert.True(WindowsArialLayout.TryMeasureAtSize(lines[0], size, out double layoutWidth, out _)
+                && Math.Abs(layoutWidth - page.MeasureText(lines[0], size)) > 0.01,
+                "The system layout is expected to differ from the glyph advances.");
+    }
+
     [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {
