@@ -122,6 +122,38 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(8, true, true)]
+    [InlineData(8, false, false)]
+    [InlineData(1, true, false)]
+    public void DrawContent_DrawsTheSwingOfADoorInAnEngineeringPlanFadedWithItsProjectionPen(int discipline,
+        bool hiddenLine, bool faded)
+    {
+        const int viewId = 30;
+        const int doors = (int)BuiltInCategory.OST_Doors;
+        var view = new Element { Id = viewId };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DISCIPLINE, "Discipline",
+            StorageType.Integer, discipline));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            UnshadedHiddenLineViews = hiddenLine ? new HashSet<int> { viewId } : null,
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [80] = (doors, -1, 1, 1, 0, -3000010) },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.72 / 864] }, []),
+        });
+        var content = new PlanPrinter.PlanContent([(1, 0, 0, 4000, 0, 200)], [], [], [], [], [(1, 1000, 1900)], [], [],
+            [], [], [], 0, 0, 4000, 3000);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+
+        Assert.Equal(faded, page.Content.Contains("0.72 w\n0 G\n0.6667 0.6667 0.6667 RG", StringComparison.Ordinal));
+        // Otherwise the generic leaf (0.18 mm) and its grey swing.
+        Assert.Equal(!faded, page.Content.Contains("0.5102 w\n0 G\n", StringComparison.Ordinal));
+        Assert.Equal(!faded, page.Content.Contains("0.4252 w\n0.4 G\n", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(40, false)]
     [InlineData(41, true)]
     public void DrawContent_UsesTheNativeMitreAndKeepsWallTypeBoundaries(int northWallType, bool visibleSeam)
@@ -4592,7 +4624,7 @@ public class PlanPrinterTests
     // A saved tag of the view's own, or none, over a wall with a door D1 and a window W1; counts the texts drawn. The door
     // is hidden through its category or through its own id.
     private static int OpeningTagTexts(bool savedDoorTag, bool doorsHidden, bool windowTagged = false,
-        bool doorHiddenById = false)
+        bool doorHiddenById = false, bool withView = true)
     {
         const int viewId = 30;
         var tags = new List<RevitFileInfo.PlanOpeningTag>();
@@ -4616,7 +4648,7 @@ public class PlanPrinterTests
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
         var pdf = new PdfDocument { Font = font };
         PlanPrinter.DrawContent(pdf.AddPage(PdfPageSize.A3), PlanPrinter.CollectLevel(document, 1, viewId)!, 100, 20, 20,
-            0.9, null, document, planViewId: viewId);
+            0.9, null, document, planViewId: withView ? viewId : null);
         return Count(Content(pdf), " Tj ET");
     }
 
@@ -4672,10 +4704,12 @@ public class PlanPrinterTests
     }
 
     [SkippableFact]
-    public void DrawContent_OpeningMarksUseTheViewsSavedTagsAndKeepGeneratedOnesForAViewWithoutAny()
+    public void DrawContent_OpeningMarksUseTheViewsSavedTagsAndGenerateOnesOnlyForALevelWithoutAView()
     {
-        // No saved tag: the generated marks of both openings.
-        Assert.Equal(2, OpeningTagTexts(savedDoorTag: false, doorsHidden: false));
+        // A view that saves no tag shows none: the reference prints no mark where the view has no tag.
+        Assert.Equal(0, OpeningTagTexts(savedDoorTag: false, doorsHidden: false));
+        // A level printed without a view gets the generated marks of both openings.
+        Assert.Equal(2, OpeningTagTexts(savedDoorTag: false, doorsHidden: false, withView: false));
         // A saved tag of the door stands for the view's own tags, so the untagged window gets no generated mark.
         Assert.Equal(1, OpeningTagTexts(savedDoorTag: true, doorsHidden: false));
         Assert.Equal(2, OpeningTagTexts(savedDoorTag: true, doorsHidden: false, windowTagged: true));

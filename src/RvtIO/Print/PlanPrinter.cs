@@ -2153,7 +2153,10 @@ public static partial class PlanPrinter
         if (page != null && document != null && planViewId is int lightingView)
             DrawPlanLightingTags(page, document, lightingView, ToX, ToY);
 
-        if (canvas.CanDrawText && !(page != null && DrawPlanOpeningTags(page, document, planViewId, ToX, ToY)))
+        // A PDF view shows the opening tags it has saved and no others: the generated marks are for a level printed
+        // without a view and for the SVG plan, which does not draw saved tags.
+        bool savedTags = canvas.CanDrawText && page != null && DrawPlanOpeningTags(page, document, planViewId, ToX, ToY);
+        if (canvas.CanDrawText && !savedTags && (planViewId == null || page == null))
         {
             foreach (var tag in content.Tags)
             {
@@ -2193,6 +2196,12 @@ public static partial class PlanPrinter
                         && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, true, scaleDenominator, out double pen)
                         ? pen : 0.18);
 
+        // A halftone plan of another discipline draws the leaf and swing of a door with the projection pen of
+        // Doors in the faded colour of the category, like the rest of the model it only underlays.
+        var doorInk = ContextInk((int)BuiltInCategory.OST_Doors, false);
+        double doorPen = doorInk != null && document != null
+            && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, false, scaleDenominator, out double projectedDoor)
+            ? projectedDoor : 0;
         foreach (var door in content.DoorGaps)
         {
             if (!wallById.TryGetValue(door.HostId, out var wall)) continue;
@@ -2211,11 +2220,18 @@ public static partial class PlanPrinter
             double ex0 = hx, ey0 = hy, ex1 = tipX, ey1 = tipY;
             if (clipRect is { } doorClip && !ElevationPrinter.ClipSegment(ex0, ey0, ex1, ey1,
                 doorClip.X0, doorClip.Y0, doorClip.X1, doorClip.Y1, out ex0, out ey0, out ex1, out ey1)) continue;
-            canvas.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), 0.18);
             double a0 = Math.Atan2(tipY - hy, tipX - hx) * 180 / Math.PI;
             double a1 = Math.Atan2(ey - hy, ex - hx) * 180 / Math.PI;
             while (a1 < a0) a1 += 360;
             if (a1 - a0 > 270) a1 -= 360;
+            if (doorInk is PdfColor ink && doorPen > 0)
+            {
+                canvas.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), doorPen, ink);
+                if (page != null) page.DrawArc(ToX(hx), ToY(hy), width / scale, a0, a1, doorPen, ink);
+                else canvas.DrawArc(ToX(hx), ToY(hy), width / scale, a0, a1, doorPen, (ink.R + ink.G + ink.B) / 3);
+                continue;
+            }
+            canvas.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), 0.18);
             canvas.DrawArc(ToX(hx), ToY(hy), width / scale, a0, a1, 0.15, 0.4);
         }
 

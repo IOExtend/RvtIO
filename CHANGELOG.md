@@ -18,6 +18,9 @@ API between minor releases.
   from the regular face and rounded to half a point, and the title sits 1.9 mm right of the band centre.
 - Set the level labels and "Column Locations" of a graphical column schedule off their rules by the ascent or
   descent of their font, as the reference does, instead of by fractions of the cap height.
+- Print no generated door or window marks in a PDF plan view that has saved none, as the reference does; draw the
+  leaf and swing of a door without a saved symbol in a Hidden Line mechanical or electrical plan with the faded
+  colour and the projection pen of Doors.
 - Draw framing under a floor in a Fine structural plan that shows hidden lines with the dashed Hidden Structural
   Framing Lines style, as Revit does.
 - Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the

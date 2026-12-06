@@ -160,7 +160,9 @@ outlines in the default Revit PDF halftone. Walls, floors, structural columns an
 panels and mullions keep their category pens and use the original stroke color blended with white.
 
 The same halftone applies to wall outlines, curtain profiles, stairs, railings and generic model
-strokes in Hidden Line mechanical and electrical plans. Lighting fixture and wiring glyphs retain
+strokes in Hidden Line mechanical and electrical plans. The leaf and swing of a door that has no saved
+symbol take the faded colour of the Doors category and its projection pen there (0.1 mm at 1:100 on the
+electrical sample: E201 1.09 to 1.07, E301 1.19 to 1.18). Lighting fixture and wiring glyphs retain
 their saved strokes. Medium-detail plans print the saved front cut pattern of a wall type with a single
 material layer when the wall section closes and cut patterns are visible. The model origin anchors the
 drafting grid. The wall profile and viewport crop bound the continuous and dashed strokes, which use the
@@ -1958,8 +1960,11 @@ saved in the file; a wall the view hides has no wall gaps and no approximated do
 viewport empty, because the plan takes its extent from them. A plan printed on its own does not read these hiding
 settings (see [Phases and design options](#phases-and-design-options)).
 A door or window that the view hides, by element or by category, prints no leaf, glass, frame outline, symbol or mark, but its
-opening stays in the wall. The saved opening marks of hidden hosts are not printed, and a view that has saved marks of
-its own gets no generated mark for the openings left untagged. Hidden stairs and railings, by element or category,
+opening stays in the wall. The saved opening marks of hidden hosts are not printed. A PDF plan prints the opening marks
+its view has saved and no others: a view without any gets none (the reference prints no door mark in the electrical
+and structural views of the samples, which the generated marks used to add; E201 1.11 to 1.09, E301 1.20 to 1.19,
+S205 1.01 to 0.98). Only a level printed without a view, and the SVG plan, still generate a mark beside each
+opening. Hidden stairs and railings, by element or category,
 draw no tread or top-rail outline, and a top rail is hidden with its railing.
 Projected roof-opening outlines follow the plan's hidden-element list and saved vertical range.
 The printer checks the height of the loop after applying the instance transform, so a skylight above
