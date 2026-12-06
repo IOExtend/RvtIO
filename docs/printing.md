@@ -2111,6 +2111,9 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
 - **Viewport titles**: supported horizontal families supply the marker curves, label anchors, font sizes and wrapping.
   The viewport type controls title and extension-line visibility, and the viewport supplies the line placement.
   A label saved anchored at its bottom or middle grows a wrapped name upward from (or about) its baseline.
+  A label of regular Arial is wrapped and aligned by its widths in the Windows Arial layout at 384 dpi, with the
+  half-pixel inset of a centred title block label, as a title block label is, so that a name that fits the saved
+  frame in Revit does not wrap here by a fraction of a point.
 - **Schedule evaluation**: the block of a schedule view stores its visible columns (the "How do I" schedule of the sample
   stores Level, Topic, What view, Reviewed?; the revision schedule No., Description, Date; the planting schedule
   Type Mark, Common Name, Count), its shown sections with the title height, the merged title bands and the body rows

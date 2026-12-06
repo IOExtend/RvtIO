@@ -43,16 +43,37 @@ public static partial class SheetComposer
             var position = PlanPrinter.AnnotationLabelLayout(font, label, fontPoints, x, y);
             string text = label.Prefix + value + label.Suffix;
             double lineWidth = label.Width * FeetToMillimetres;
-            var lines = text.Contains('\n') || (wrap && lineWidth > 0 && page.MeasureText(text, position.Size) > lineWidth)
-                ? PlanPrinter.WrapPlanNoteText(page, text, position.Size, lineWidth, wrap && lineWidth > 0)
-                : [text];
+            // Revit lays out a label of regular Arial by its widths in the system layout, as it does on a title block.
+            bool arial = OperatingSystem.IsWindows() && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+                && label.By == 0 && label.Bx > 0
+                && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true;
+            bool wrapped = wrap && lineWidth > 0 && Measure(text) > lineWidth;
+            var lines = !wrapped && !text.Contains('\n') ? [text]
+                : arial ? PlanPrinter.WrapDraftingNoteText(text, wrapped ? lineWidth : double.PositiveInfinity, Measure)
+                : PlanPrinter.WrapPlanNoteText(page, text, position.Size, lineWidth, wrap && lineWidth > 0);
             double lineHeight = label.Height * FeetToMillimetres;
             double first = position.Baseline;
             // A label anchored at its bottom edge ends on its baseline, so its lines grow upward from it.
             if ((label.Flags & 0x400) != 0) first += lineHeight * (lines.Count - 1) / 2;
             else if ((label.Flags & 0x800) != 0) first += lineHeight * (lines.Count - 1);
             for (int i = 0; i < lines.Count; i++)
-                page.DrawText(lines[i], position.X, first - i * lineHeight, position.Size, position.Alignment);
+            {
+                double baseline = first - i * lineHeight;
+                if (arial && WindowsArialLayout.TryMeasureAtSize(lines[i], position.Size, out double layoutWidth, out _))
+                {
+                    double left = position.Alignment switch
+                    {
+                        PdfTextAlignment.Center => position.X - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres,
+                        PdfTextAlignment.Right => position.X - layoutWidth,
+                        _ => position.X,
+                    };
+                    page.DrawText(lines[i], left, baseline, position.Size);
+                }
+                else page.DrawText(lines[i], position.X, baseline, position.Size, position.Alignment);
+            }
+
+            double Measure(string line) => arial && WindowsArialLayout.TryMeasureAtSize(line, position.Size, out double measured, out _)
+                ? measured : page.MeasureText(line, position.Size);
         }
         return true;
     }

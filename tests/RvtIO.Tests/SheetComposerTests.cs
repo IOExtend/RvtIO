@@ -1712,6 +1712,91 @@ public class SheetComposerTests
         Assert.Equal(single + riseInPitches * pitch, BaselineOf(wrapped, "Alpha"), 2);
     }
 
+    private static string RenderSavedTitle(string name, double frameFeet, int flags, bool regularArial)
+    {
+        const int attribute = 77;
+        var viewport = Viewport(200, 100, 300, 50, 60);
+        viewport.ViewportLabelOrigin = [0.25, 0.25, 0];
+        var view = View(300, name, 0);
+        view.Name = name;
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.03, frameFeet, attribute, flags,
+            (int)BuiltInParameter.VIEWPORT_VIEW_NAME, "", "");
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Sheet(100, "A101", "Plan"), viewport, view],
+            ViewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle> { [200] = new(400, true, false, null) },
+            ViewportTitleStyles = new Dictionary<int, RevitFileInfo.ViewportTitleStyle>
+                { [400] = new([(label, 24, true)], [], []) },
+            RegularArialSymbolLabelStyles = regularArial ? new HashSet<int> { attribute } : null,
+        });
+        var options = new SheetComposeOptions
+        {
+            DrawPageFrame = false,
+            ViewportImages = new Dictionary<int, SheetViewportImage>
+                { [200] = new(new PdfRasterImage(1, 1, [20, 40, 60]), 20, 30, 40, 50) },
+        };
+        return Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content;
+    }
+
+    [SkippableTheory]
+    [InlineData(0x80, true)]
+    [InlineData(0x100, true)]
+    [InlineData(0x80, false)]
+    [InlineData(0x100, false)]
+    public void Render_SavedTitleAlignsARegularArialNameByItsSystemLayoutWidth(int flags, bool regularArial)
+    {
+        const double millimetresPerPoint = 25.4 / 72;
+        const string name = "Alpha";
+        double size = 24 * millimetresPerPoint;
+        if (PdfFonts.TryFind(out _) is not { } font
+            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            || !WindowsArialLayout.TryMeasureAtSize(name, size, out double layoutWidth, out _))
+            throw new SkipException("Windows Arial metrics are required.");
+        double glyphWidth = name.Sum(c => font.AdvanceOf(font.GlyphOf(c))) / (double)font.UnitsPerEm * size;
+        Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.05, "The system layout is expected to differ from the glyph advances.");
+        string glyphs = string.Concat(name.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        double Left(int labelFlags)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(RenderSavedTitle(name, 0.5, labelFlags, regularArial),
+                @"BT /F2 24 Tf (\S+) \S+ Td <" + glyphs + "> Tj");
+            Assert.True(match.Success);
+            return double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) * millimetresPerPoint;
+        }
+
+        // The anchor is where a left-aligned name starts. Revit sets a regular Arial name by its width in the system
+        // layout, centred with a half-pixel inset; any other name by its glyph advances.
+        double anchor = Left(0);
+        double width = regularArial ? layoutWidth : glyphWidth;
+        double expected = anchor - (flags == 0x80
+            ? width / 2 + (regularArial ? WindowsArialLayout.HalfPixelMillimetres : 0) : width);
+        Assert.Equal(expected, Left(flags), 2);
+    }
+
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Render_SavedTitleWrapsARegularArialNameByItsSystemLayoutWidth(bool regularArial)
+    {
+        const double feet = 304.8;
+        const string name = "Graphical Column Schedule";
+        double size = 24 * 25.4 / 72;
+        if (PdfFonts.TryFind(out _) is not { } font
+            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            || !WindowsArialLayout.TryMeasureAtSize(name, size, out double layoutWidth, out _))
+            throw new SkipException("Windows Arial metrics are required.");
+        double glyphWidth = name.Sum(c => font.AdvanceOf(font.GlyphOf(c))) / (double)font.UnitsPerEm * size;
+        Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.05, "The system layout is expected to differ from the glyph advances.");
+        string Glyphs(string text) => "<" + string.Concat(text.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture))) + "> Tj";
+
+        // The frame lies between the two widths, so only one way of measuring finds the name too wide for it.
+        double frame = (layoutWidth + glyphWidth) / 2;
+        string content = RenderSavedTitle(name, frame / feet, 0, regularArial);
+
+        bool tooWide = (regularArial ? layoutWidth : glyphWidth) > frame;
+        Assert.Equal(!tooWide, content.Contains(Glyphs(name), StringComparison.Ordinal));
+        Assert.Equal(tooWide, content.Contains(Glyphs("Schedule"), StringComparison.Ordinal));
+    }
+
     [SkippableTheory]
     [InlineData(false, true)]
     [InlineData(true, false)]
