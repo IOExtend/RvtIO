@@ -12462,6 +12462,41 @@ public class ElevationPrinterTests
 
     [Theory]
     [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public void Collect_UsesTheNeutralBaseOnProjectedUprightMullionsInFineSections(
+        bool upright, bool crossesCut, bool neutral)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 5, 5, true);
+        double width = upright ? 1 : 2, height = upright ? 2 : 1;
+        var mullion = QuadWall(901, [[8, 0, 0], [8, width, 0], [8, width, height], [8, 0, height]], [1, 0, 0],
+            (int)BuiltInCategory.OST_CurtainWallMullions);
+        mullion.Transform = new InstanceTransform { BasisZ = upright ? [0, 0, 1] : [0, 1, 0] };
+        Assert.Single(mullion.Geometry!.Faces).PlaneSurface = true;
+        if (crossesCut)
+        {
+            var crossing = QuadWall(902, [[9, 20, 0], [11, 20, 0], [11, 20, 2], [9, 20, 2]], [0, -1, 0]);
+            var face = Assert.Single(crossing.Geometry!.Faces);
+            face.PlaneSurface = true;
+            mullion.Geometry.Faces.Add(face);
+        }
+        var blocker = QuadWall(903, [[8.05, -0.25, -2], [9.9, -0.25, -2], [9.9, -0.25, 4], [8.05, -0.25, 4]], [0, 1, 0],
+            (int)BuiltInCategory.OST_Floors);
+        Assert.Single(blocker.Geometry!.Faces).PlaneSurface = true;
+        var document = Document(view, mullion, blocker);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var receiver = Assert.Single(content.Faces, face => Math.Abs(face.Depth + 8 * FeetToMillimetres) < 1e-6);
+        Assert.Equal(neutral ? 253 / 255d : (double?)null, content.FaceFills?.GetValueOrDefault(receiver.Points));
+        Assert.Equal(!neutral, content.AmbientTones?.ContainsKey(receiver.Points) == true);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
     [InlineData(true, true, false)]
     [InlineData(false, false, false)]
     public void Collect_OrientsDirectLightOnProjectedRisersInOpaqueDetails(
@@ -12518,11 +12553,12 @@ public class ElevationPrinterTests
     [InlineData(true, false, true, false, false, true)]
     [InlineData(true, false, false, false, true, true)]
     [InlineData(true, false, true, true, true, true)]
-    [InlineData(false, false, true, false, true, true)]
+    [InlineData(false, false, true, false, true, false)]
+    [InlineData(false, false, true, false, false, true)]
     [InlineData(true, true, true, false, true, false)]
     [InlineData(true, true, true, false, false, true)]
     [InlineData(true, true, true, true, true, true)]
-    public void Collect_UsesVisibleAmbientBlockersForTheUnfinishedEndOfACalloutWall(
+    public void Collect_UsesVisibleAmbientBlockersForTheUnfinishedEndOfASectionWall(
         bool callout, bool savedDetail, bool end, bool hasLayerMaterial, bool edgeOn, bool castsShadow)
     {
         var view = SectionView(900, [10, 0, 0]);
@@ -12561,7 +12597,7 @@ public class ElevationPrinterTests
             cropWindow: savedDetail ? SheetComposer.CropContentRect(view.ViewCrop!) : null)!;
         var receiver = Assert.Single(content.Faces, projected => Math.Abs(projected.Depth + 8 * FeetToMillimetres) < 1e-6);
 
-        Assert.Equal(callout && end && !hasLayerMaterial ? 253 / 255d : (double?)null,
+        Assert.Equal(end && !hasLayerMaterial ? 253 / 255d : (double?)null,
             content.FaceFills?.GetValueOrDefault(receiver.Points));
         Assert.Equal(castsShadow, content.AmbientTones?.ContainsKey(receiver.Points) == true);
     }

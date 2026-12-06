@@ -313,6 +313,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Use the neutral base and visible projected shadows for upright mullions and unlayered wall ends behind Fine section cuts.
 - Account for the angle of projected stair risers when lighting cropped opaque details.
 - Use visible ambient casters on unfinished wall ends in saved section details.
 - Keep the full projection stroke of walls and stairs at the jogs in stepped section cuts.

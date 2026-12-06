@@ -1181,11 +1181,14 @@ public static partial class ElevationPrinter
                 && element.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.Value is > 0 and int slabMaterial
                 && document.GetElement(slabMaterial) is { HasShadingAppearance: true,
                     SerializedMaterialUsesRenderAppearance: false, SerializedMaterialTransparency: 0 };
-            bool projectedDetailBody = physicalOccluder
+            bool regularFineUprightMullion = regularFineSection && categoryId == (int)BuiltInCategory.OST_CurtainWallMullions
+                && element.Transform?.BasisZ is { Length: 3 } mullionAxis && Math.Abs(mullionAxis[2]) >= 1 - 1e-9;
+            bool projectedSectionBody = physicalOccluder
                 && (savedDetailCallout && categoryId == (int)BuiltInCategory.OST_Floors
                     || (savedDetailCallout || fullSectionCallout)
                         && categoryId is ((int)BuiltInCategory.OST_StairsRailing
-                            or (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions))
+                            or (int)BuiltInCategory.OST_StairsRailingBaluster or (int)BuiltInCategory.OST_CurtainWallMullions)
+                    || regularFineUprightMullion)
                 && geometry.Faces.All(face => face.OuterVertices is { Count: >= 3 } ring
                     && ring.All(point => Project(point, D) > viewPlaneDepth));
             var wallType = opaqueFineSection && (!detailPath || paintDetailCuts) && physicalOccluder
@@ -1576,7 +1579,7 @@ public static partial class ElevationPrinter
                 {
                     ambientNormal = AmbientVector(face.Normal, 1);
                     ambientOrigin = AmbientVector(corners[0], 1);
-                    if (paneCasters != null && savedDetailCallout && projectedDetailBody && facing > 1e-6)
+                    if (paneCasters != null && savedDetailCallout && projectedSectionBody && facing > 1e-6)
                         paneCasters.Add((corners.Select(point => (Project(point, H, 1), Project(point, V, 1))).ToList(),
                             corners.Average(point => Project(point, D, 1)), element.Id,
                             face.InnerVertices?.Select(ring => ring.Select(point => (Project(point, H), Project(point, V))).ToList()).ToList()));
@@ -1716,7 +1719,7 @@ public static partial class ElevationPrinter
                     && Project(face.Normal, D, 1) < -1 + 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
                 bool neutralCalloutSlab = detailCallout && !paintDetailCuts && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Floors;
-                bool projectedDetailSide = projectedDetailBody && alignedUprightSide;
+                bool projectedSectionSide = projectedSectionBody && alignedUprightSide;
                 // Use each rail face's depth. A saved top rail keeps edge-on shadow casters.
                 bool projectedCalloutRail = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
                     && IsRailingCategory(categoryId);
@@ -1726,15 +1729,15 @@ public static partial class ElevationPrinter
                     && face.RenderStyleId == inwardFinish;
                 bool projectedFurnitureSide = regularFineSection && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Furniture;
-                bool projectedCalloutWallEnd = (fullSectionCallout || savedDetailCallout)
+                bool projectedWallEnd = (fullSectionCallout || savedDetailCallout || regularFineSection)
                     && alignedUprightSide && minDepth > viewPlaneDepth
                     && wallType?.SerializedHostTypeLayers is { Length: > 1 } endWallLayers
                     && element.Location is { CurveType: "Line", Direction: { Length: 3 } calloutWallAxis }
                     && Math.Abs(Project(face.Normal, calloutWallAxis, 1)) >= 1 - 1e-9
                     && (face.RenderStyleId ?? face.NestedRenderStyleId) is > 0 and int calloutEndMaterial
                     && !endWallLayers.Any(layer => layer.RawMaterialId == calloutEndMaterial);
-                double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedCalloutRail || projectedFurnitureSide
-                    || projectedCalloutWallEnd || projectedFixtureSide ? 253 / 255d : null;
+                double? sideGray = neutralCalloutSlab || projectedSectionSide || projectedCalloutRail || projectedFurnitureSide
+                    || projectedWallEnd || projectedFixtureSide ? 253 / 255d : null;
                 // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
                 bool overviewGlass = overviewWindow && paneTransparency == 0 && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1e-9
@@ -2020,7 +2023,7 @@ public static partial class ElevationPrinter
                             && (categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase || projectedRiser),
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
-                        ignoreEdgeOnHits: belowWallBase || projectedDetailSide || projectedFurnitureSide || projectedCalloutWallEnd
+                        ignoreEdgeOnHits: belowWallBase || projectedSectionSide || projectedFurnitureSide || projectedWallEnd
                             || joinedWallEndFinish || Math.Abs(face.Normal[2]) <= 1e-6
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
@@ -2036,7 +2039,7 @@ public static partial class ElevationPrinter
                             ? document.RawData.ViewAmbientLight?.GetValueOrDefault(planeView!.Id) : null,
                         sampleToSectionPlane: projectedSlabSide || regularFineSection && projectedFixtureSide,
                         sampleTerrainToSectionPlane: belowWallBase || projectedFinishShadows || joinedWallEndFinish
-                            || interiorWallProjection || structuralWallProjection || projectedCalloutWallEnd || doorTerrain
+                            || interiorWallProjection || structuralWallProjection || projectedWallEnd || doorTerrain
                             || projectedFixtureSide || projectedCalloutRail || projectedCalloutInnerFinish,
                         extendToneAtBoundary: structuralWallProjection,
                         projectedFinishShadows: projectedFinishShadows,
@@ -2044,7 +2047,8 @@ public static partial class ElevationPrinter
                             || interiorWallProjection || structuralWallProjection || doorTerrain || projectedCalloutInnerFinish,
                         terrainLightingOnly: doorTerrain, sampleProjectedSectionLight: projectedCalloutRail,
                         keepToneBeforeSectionOpening: projectedCalloutInnerFinish,
-                        visibleProjectedCastersOnly: savedDetailCallout && projectedCalloutWallEnd);
+                        visibleProjectedCastersOnly: (savedDetailCallout || regularFineSection) && projectedWallEnd
+                            || regularFineUprightMullion && projectedSectionSide);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)

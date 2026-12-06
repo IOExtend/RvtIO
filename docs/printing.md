@@ -1020,9 +1020,13 @@ shading from blocker faces with nonzero area in the view projection. Native cont
 show a neutral exterior deck side when nearby walls are hidden. Its tone is independent of the graphics material colour.
 The same projection rule applies to aligned opaque railing, baluster and curtain mullion faces
 when the entire element lies behind the cut. An unlayered wall end behind the cut also uses the neutral
-base in saved detail callouts. It receives local ambient shading only from faces that are visible from
-the section plane. Overlapping mullions can hide the nearby caster even though its face intercepts
-rays from the wall. In the architectural sample, the end of the cast-iron
+base in Fine sections and their callouts. In a regular Fine section or a saved detail callout, it receives
+local ambient shading only from faces that are visible from the section plane. Overlapping mullions can hide the nearby caster even though its face intercepts
+rays from the wall. Regular Fine sections apply this neutral base to mullions whose saved longitudinal axis is vertical and
+whose geometry lies behind the cut. Only blockers that have projected area and are visible from the
+section plane contribute a local shadow. In Stair Section, the near upright keeps its native neutral tone
+even when its metal graphics colour is darkened.
+In the architectural sample, the end of the cast-iron
 balcony railing is nearly neutral in the native detail even when its material graphics colour is
 darkened. The projected mullions in Typical Floor Wall Connection likewise retain their light
 tone when their metal graphics material is changed. Nearby faces with area in the view projection
