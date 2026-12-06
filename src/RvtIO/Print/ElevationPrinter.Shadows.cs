@@ -155,17 +155,22 @@ public static partial class ElevationPrinter
         }
 
         internal static Dictionary<byte, List<List<(double X, double Y)>>>? VisiblePlantTones(
-            List<VisibleFacet> facets, Dictionary<VisibleFacet, byte> tones)
+            List<VisibleFacet> facets, Dictionary<VisibleFacet, (int Owner, byte Gray)> tones,
+            out Dictionary<int, Dictionary<byte, List<List<(double X, double Y)>>>> trees)
         {
+            trees = [];
             if (tones.Count == 0) return null;
             facets.Sort((left, right) => left.Bounds.X0.CompareTo(right.Bounds.X0));
             var result = new Dictionary<byte, List<List<(double X, double Y)>>>();
-            foreach (var (facet, gray) in tones)
+            foreach (var (facet, (owner, gray)) in tones)
             {
                 var visible = VisibleParts(facet, facets);
                 if (visible.Count == 0) continue;
                 if (!result.TryGetValue(gray, out var rings)) result.Add(gray, rings = []);
                 rings.AddRange(visible);
+                if (!trees.TryGetValue(owner, out var palette)) trees.Add(owner, palette = []);
+                if (!palette.TryGetValue(gray, out var panels)) palette.Add(gray, panels = []);
+                panels.AddRange(visible);
             }
             return result;
         }

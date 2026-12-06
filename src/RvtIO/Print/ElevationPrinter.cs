@@ -146,6 +146,7 @@ public static partial class ElevationPrinter
         IReadOnlyList<List<(double X, double Y)>>? SectionBillboards = null,
         IReadOnlyDictionary<byte, List<List<(double X, double Y)>>>? PlantTones = null,
         IReadOnlyDictionary<byte, AmbientPatch>? PlantTerrainTones = null,
+        IReadOnlyList<BillboardTone>? PlantPanelBlends = null,
         IReadOnlyDictionary<List<(double X, double Y)>, AmbientPatch>? ScreenTones = null,
         IReadOnlyList<SectionRebarPiece>? Reinforcement = null,
         bool EngineeringHiddenLine = false, ZoneSectionLines? ZoneBoundaries = null,
@@ -488,7 +489,7 @@ public static partial class ElevationPrinter
         double plantAmbientFraction = plantSun.HasValue
             ? document.RawData.ViewAmbientFractions?.GetValueOrDefault(planeView!.Id, 1) ?? 1 : 1;
         var plantFacets = new List<ElevationShadows.VisibleFacet>();
-        var plantTones = new Dictionary<ElevationShadows.VisibleFacet, byte>();
+        var plantTones = new Dictionary<ElevationShadows.VisibleFacet, (int Owner, byte Gray)>();
         var plantTerrain = plantAmbientFraction < 1 && lineScale == 100
             ? new List<(List<(double X, double Y)> Ring, List<List<(double X, double Y)>>? Holes)>() : null;
         var detailGlass = paintDetailCuts && ambient != null
@@ -820,7 +821,7 @@ public static partial class ElevationPrinter
                                 double incidence = Math.Abs(face.Normal[0] * sun.X + face.Normal[1] * sun.Y + face.Normal[2] * sun.Z);
                                 double linear = Math.Min(1, plantAmbientFraction + (1 - plantAmbientFraction) * incidence);
                                 double gray = linear <= 0.0031308 ? 12.92 * linear : 1.055 * Math.Pow(linear, 1 / 2.4) - 0.055;
-                                plantTones.Add(facet, (byte)Math.Round(255 * gray));
+                                plantTones.Add(facet, (element.Id, (byte)Math.Round(255 * gray)));
                             }
                         }
                         if (planting)
@@ -3518,7 +3519,14 @@ public static partial class ElevationPrinter
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
             : faces.OrderByDescending(face => face.Depth).ToList();
-        var visiblePlantTones = ElevationShadows.VisiblePlantTones(plantFacets, plantTones);
+        var visiblePlantTones = ElevationShadows.VisiblePlantTones(plantFacets, plantTones, out var plantPanels);
+        var plantTerrainTones = plantTerrain is { Count: > 0 } && visiblePlantTones is { Count: > 0 }
+            && sectionTerrainCrop is { } plantCrop
+            ? ScreenSpaceShadows.PlantTerrainTones(plantCrop, plantTerrain, visiblePlantTones) : null;
+        var plantPanelBlends = sectionTerrainCrop is { } panelCrop && plantPanels.Count != 0
+            ? plantPanels.Values.Select(panels =>
+                ScreenSpaceShadows.BlendPlantPanels(panelCrop, lineScale, panels, plantTerrainTones))
+                .OfType<BillboardTone>().ToList() : null;
         if (sectionSiteFills != null && sectionSiteOutlines.Count > 0)
             foreach (var ring in terrainSectionMasks)
             {
@@ -3545,9 +3553,8 @@ public static partial class ElevationPrinter
             KeepDoorDepths: keepDoorDepths,
             SectionBillboards: sectionBillboards.Count > 0 ? sectionBillboards : null,
             PlantTones: visiblePlantTones,
-            PlantTerrainTones: plantTerrain is { Count: > 0 } && visiblePlantTones is { Count: > 0 }
-                && sectionTerrainCrop is { } plantCrop
-                ? ScreenSpaceShadows.PlantTerrainTones(plantCrop, plantTerrain, visiblePlantTones) : null,
+            PlantTerrainTones: plantTerrainTones,
+            PlantPanelBlends: plantPanelBlends,
             ScreenTones: screenTones,
             Reinforcement: !hideModel && cut && planeView?.ViewCrop is { Active: true } barCrop
                 && SheetComposer.ViewBasisMatches(planeView, barCrop)
@@ -6420,6 +6427,17 @@ public static partial class ElevationPrinter
                         .Where(ring => ring.Count >= 3).Select(ToPage).ToList();
                     page.FillPolygonUnion(clipped, gray / 255.0);
                     if (content.PlantTerrainTones?.GetValueOrDefault(gray) is not { } shade) continue;
+                    page.BeginPolygonClip(clipped, evenOdd: false);
+                    page.DrawImage(shade.Image, ToX(shade.X0), ToY(shade.Y0),
+                        (shade.X1 - shade.X0) / scale, (shade.Y1 - shade.Y0) / scale);
+                    page.EndClip();
+                }
+            if (content.PlantPanelBlends is { } blends)
+                foreach (var (plantRings, shade) in blends)
+                {
+                    var clipped = plantRings.Select(ring => ClipToWindow(ring, clipX0, clipX1, clipY0, clipY1))
+                        .Where(ring => ring.Count >= 3).Select(ToPage).ToList();
+                    if (clipped.Count == 0) continue;
                     page.BeginPolygonClip(clipped, evenOdd: false);
                     page.DrawImage(shade.Image, ToX(shade.X0), ToY(shade.Y0),
                         (shade.X1 - shade.X0) / scale, (shade.Y1 - shade.Y0) / scale);

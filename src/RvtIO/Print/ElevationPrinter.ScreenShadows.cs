@@ -287,6 +287,94 @@ public static partial class ElevationPrinter
                 Math.Clamp((int)Math.Ceiling((value - origin) / step - 0.5), 0, limit);
         }
 
+        internal static BillboardTone? BlendPlantPanels(
+            (double X0, double Y0, double X1, double Y1) crop, int scale,
+            IReadOnlyDictionary<byte, List<List<Point>>> panels,
+            IReadOnlyDictionary<byte, AmbientPatch>? terrainTones)
+        {
+            if (panels.Count < 2) return null;
+            var rings = panels.Values.SelectMany(polygons => polygons).ToList();
+            double x0 = Math.Max(crop.X0, rings.Min(ring => ring.Min(p => p.X)));
+            double y0 = Math.Max(crop.Y0, rings.Min(ring => ring.Min(p => p.Y)));
+            double x1 = Math.Min(crop.X1, rings.Max(ring => ring.Max(p => p.X)));
+            double y1 = Math.Min(crop.Y1, rings.Max(ring => ring.Max(p => p.Y)));
+            if (!(x0 < x1 && y0 < y1)) return null;
+
+            // Revit filters the tone at the internal joint of the two panels in paper space.
+            // Keep the filter inside one depth-resolved tree and leave the vector silhouette in place.
+            double step = Math.Max(0.18 * scale, Math.Max(x1 - x0, y1 - y0) / MaxGridSide);
+            int radius = (int)Math.Round(0.64 * scale / step);
+            if (radius == 0) return null;
+            int width = (int)Math.Ceiling((x1 - x0) / step);
+            int height = (int)Math.Ceiling((y1 - y0) / step);
+            var tone = new ushort[width * height];
+            var crossing = new List<double>();
+            foreach (var (gray, polygons) in panels)
+            foreach (var ring in polygons)
+            {
+                int bottom = Index(ring.Min(p => p.Y), y0, height);
+                int top = Index(ring.Max(p => p.Y), y0, height);
+                for (int row = bottom; row < top; row++)
+                {
+                    crossing.Clear();
+                    AddCrossings(ring, y0 + (row + 0.5) * step, crossing);
+                    crossing.Sort();
+                    for (int k = 0; k + 1 < crossing.Count; k += 2)
+                    {
+                        int left = Index(crossing[k], x0, width);
+                        int right = Index(crossing[k + 1], x0, width);
+                        tone.AsSpan(row * width + left, right - left).Fill((ushort)(gray + 1));
+                    }
+                }
+            }
+
+            int stride = width + 1;
+            var sums = new int[(height + 1) * stride];
+            var counts = new int[sums.Length];
+            for (int row = 0; row < height; row++)
+            {
+                int sum = 0, count = 0;
+                for (int col = 0; col < width; col++)
+                {
+                    ushort value = tone[row * width + col];
+                    sum += Math.Max(0, value - 1);
+                    if (value != 0) count++;
+                    int previous = row * stride + col + 1;
+                    sums[previous + stride] = sums[previous] + sum;
+                    counts[previous + stride] = counts[previous] + count;
+                }
+            }
+
+            var pixels = new byte[3 * width * height];
+            Array.Fill(pixels, (byte)255);
+            bool changed = false;
+            for (int row = 0; row < height; row++)
+            for (int col = 0; col < width; col++)
+            {
+                int value = tone[row * width + col];
+                if (value == 0) continue;
+                byte gray = (byte)(value - 1);
+                int left = Math.Max(0, col - radius), right = Math.Min(width, col + radius + 1);
+                int bottom = Math.Max(0, row - radius) * stride, top = Math.Min(height, row + radius + 1) * stride;
+                int count = counts[top + right] - counts[top + left] - counts[bottom + right] + counts[bottom + left];
+                int sum = sums[top + right] - sums[top + left] - sums[bottom + right] + sums[bottom + left];
+                int delta = (sum + count / 2) / count - gray;
+                if (delta == 0) continue;
+                double shaded = terrainTones?.GetValueOrDefault(gray) is { } patch
+                    ? 255 * LocalGray(patch, x0 + (col + 0.5) * step, y0 + (row + 0.5) * step) : gray;
+                int pixel = ((height - 1 - row) * width + col) * 3;
+                pixels[pixel] = pixels[pixel + 1] = pixels[pixel + 2] = (byte)Math.Clamp((int)Math.Round(shaded) + delta, 0, 254);
+                changed = true;
+            }
+            return changed
+                ? new(rings, new(new PdfRasterImage(width, height, pixels) { TransparentWhite = true },
+                    x0, y0, x0 + width * step, y0 + height * step))
+                : null;
+
+            int Index(double value, double origin, int limit)
+                => Math.Clamp((int)Math.Ceiling((value - origin) / step - 0.5), 0, limit);
+        }
+
         private static void AddCrossings(List<Point> ring, double y, List<double> crossings)
         {
             for (int i = 0, j = ring.Count - 1; i < ring.Count; j = i++)

@@ -8682,6 +8682,28 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void BlendPlantPanels_SoftensTheJointWithinTheVisibleTree()
+    {
+        var panels = new Dictionary<byte, List<List<(double X, double Y)>>>
+        {
+            [200] = [[(0, 0), (360, 0), (360, 360), (0, 360)]],
+            [240] = [[(360, 0), (720, 0), (720, 360), (360, 360)]],
+        };
+        var blend = ElevationPrinter.ScreenSpaceShadows.BlendPlantPanels((0, 0, 720, 360), 100, panels, null);
+        Assert.NotNull(blend);
+        var image = blend.Tone.Image;
+        int row = image.Height / 2;
+        byte Pixel(int col) => image.Rgb[(row * image.Width + col) * 3];
+        Assert.Equal(255, Pixel(0));
+        Assert.Equal(255, Pixel(image.Width - 1));
+        Assert.InRange(Pixel(image.Width / 2 - 1), (byte)205, (byte)219);
+        Assert.InRange(Pixel(image.Width / 2), (byte)221, (byte)235);
+
+        panels[240] = [[(540, 0), (720, 0), (720, 360), (540, 360)]];
+        Assert.Null(ElevationPrinter.ScreenSpaceShadows.BlendPlantPanels((0, 0, 720, 360), 100, panels, null));
+    }
+
+    [Fact]
     public void PlantTerrainTones_ShadeNearbyPlantingThroughTheCropButRespectTerrainOpenings()
     {
         List<(double X, double Y)> terrain = [(-40000, -40000), (40000, -40000), (40000, 0), (-40000, 0)];

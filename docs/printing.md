@@ -1144,7 +1144,12 @@ At 1:100 the diffuse panel tone is further reduced where nearby projected terrai
 part of the circular screen-space sample around the panel. The filter uses the placed terrain geometry,
 including terrain outside the paper crop, and respects openings in the terrain. A local average softens
 the transition into terrain shade before the image is clipped to the depth-resolved panel fills.
-The original outlines remain vector strokes.
+The printer blends the tone across the internal joint of two visible panels owned by the same tree.
+The blend uses the depth-resolved panel footprints and samples the existing terrain tone before painting
+the transition. The original outlines remain vector strokes. In the Building Section control, both Revit
+export resolutions show this transition at the same panel joint. Hiding terrain lightens the sampled
+crown interior by about 9–13 gray levels, while hiding nearby trees lightens the left panel by up to
+five levels. Turning sunlight intensity to zero preserves the sampled interior tones.
 The terrain correction reaches its measured strength at the median coverage of the native
 Longitudinal Section control, where visible terrain lowers the isolated foliage by about 35 gray levels.
 As the projected terrain approaches this coverage, the diffuse shadow extends gradually into the upper
