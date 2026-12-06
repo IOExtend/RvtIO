@@ -3207,7 +3207,13 @@ public static partial class ElevationPrinter
             }
             else if (extent == null && datumExtents != null)
             {
-                defaultLevelHeads.Add((level.Y, level.Plane.TypeId, x0, x1, radius, head.SymbolId));
+                if (elevationDatumBounds is { } defaultBounds
+                    && level.Y >= defaultBounds.Y0 && level.Y <= defaultBounds.Y1
+                    && Math.Max(x0, defaultBounds.X0) < Math.Min(x1, defaultBounds.X1))
+                    nativeLevels.Add(level.Y, new NativeLevelLine(Math.Max(x0, defaultBounds.X0), Math.Min(x1, defaultBounds.X1),
+                        level.Y, Math.Min(x1, defaultBounds.X1), radius, null, head.SymbolId, head.LevelLineCategory));
+                else
+                    defaultLevelHeads.Add((level.Y, level.Plane.TypeId, x0, x1, radius, head.SymbolId));
             }
             // shortcut: support the authored right head until left and dual heads are decoded.
             else if (extent is { Overrides: 0 or 0x20 or 0x30, FreeEndLeader: null }
@@ -3225,7 +3231,7 @@ public static partial class ElevationPrinter
                     : datumOrigin + extent.BubbleEnd * FeetToMillimetres;
                 if (!(headX > left)) continue;
                 var line = new NativeLevelLine(left, headX, level.Y, headX, radius, null, head.SymbolId,
-                    elevationDatumBounds != null || overviewDatumCrop != null ? head.LevelLineCategory : 0);
+                    head.LevelLineCategory);
                 if (extent.BubbleLeader is { } leader)
                 {
                     double endX = Project(leader.End, H);

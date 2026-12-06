@@ -9634,6 +9634,75 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_DrawsLevelsWithoutAViewRecordWithTheirModelExtentInACroppedElevation(bool cropped)
+    {
+        // The level with a saved record in the view carries the level line style; the level beside it has no
+        // record, so its head stands at the end of its model extent, clipped to the crop with its margin.
+        var view = SectionView(900, [10, 0, 0]);
+        if (cropped)
+        {
+            view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -2, 5, 2, true);
+            view.ViewAnnotationCropActive = false;
+        }
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        Element MakeLevel(int id, double elevation, double half = 4)
+        {
+            var level = new Element
+            {
+                Id = id, Name = $"Level {id}", CategoryId = (int)BuiltInCategory.OST_Levels,
+                NativeRootClassName = "Level", TypeId = 100,
+                LevelPlane = new GridPlaneData([-half, -half, half, half], [0, 1, elevation], [1, 0, 0], [0, 1, 0]),
+            };
+            Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, elevation);
+            return level;
+        }
+        var recorded = MakeLevel(601, 0);
+        var plain = MakeLevel(602, 1);
+        var wide = MakeLevel(603, -1, 40);
+        var levelHead = new Element { Id = 110, FamilyName = "Project Level Head",
+            BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0] };
+        var document = Document(view, wall, recorded, plain, wide, levelHead);
+        document.RawData.CircularDatumHeadRadiiFeet = new Dictionary<int, double> { [110] = 0.01 };
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+        {
+            [100] = new(110, -1, LevelLineCategory: 200),
+        };
+        document.RawData.DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+        {
+            [view.Id] = new(view.Id, [-1, 0, 0],
+                new()
+                {
+                    [recorded.Id] = new(-3, 5, 0x30, new([10, 4, 0], [10, 5, -1], [10, 6, -1]), FreeEnd3d: -7),
+                }),
+        };
+
+        var content = ElevationPrinter.Collect(document, "west", planeView: view, viewportScale: 50)!;
+
+        // Both elevations ink the saved level with the style of the level line, the cropped one or not.
+        Assert.Equal(200, content.NativeLevels![0].LineCategory);
+        if (!cropped)
+        {
+            Assert.Single(content.NativeLevels!);
+            return;
+        }
+        var line = Assert.Contains(FeetToMillimetres, content.NativeLevels!);
+        Assert.Equal(-3 * FeetToMillimetres, line.Left, 6);
+        Assert.Equal(5 * FeetToMillimetres, line.HeadX, 6);
+        Assert.Equal(5 * FeetToMillimetres, line.LineEnd, 6);
+        Assert.Equal(FeetToMillimetres, line.HeadY, 6);
+        Assert.Equal(0.01 * FeetToMillimetres, line.Radius, 6);
+        Assert.Equal(200, line.LineCategory);
+        // A model extent wider than the crop ends at the crop and its margin on each side.
+        double margin = 50 * ElevationPrinter.ModelCropDatumMarginFeetOnPaper;
+        var clipped = Assert.Contains(-FeetToMillimetres, content.NativeLevels!);
+        Assert.Equal((-1 - margin) * FeetToMillimetres, clipped.Left, 6);
+        Assert.Equal((5 + margin) * FeetToMillimetres, clipped.HeadX, 6);
+        Assert.Equal(clipped.HeadX, clipped.LineEnd, 6);
+    }
+
+    [Theory]
     [InlineData(10, true)]
     [InlineData(9, false)]
     public void DrawNativeDatums_UsesSavedGridLeaderInAnOverviewSection(double leaderPlane, bool drawsLeader)
