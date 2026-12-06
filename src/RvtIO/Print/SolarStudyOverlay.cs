@@ -73,8 +73,7 @@ internal sealed class SolarStudyOverlay
         {
             var active = _start.AddDays(day).AddHours(index % samplesPerDay);
             _active = active;
-            var (declination, equation) = StudyEphemeris(active, active.TimeOfDay.TotalHours);
-            var sun = SunVector(declination, HourAngle(active.TimeOfDay.TotalMinutes, equation));
+            var sun = ApparentStudySun(active, active.TimeOfDay.TotalMinutes);
             _sun = sun;
             ModelSunDirection = ToModelDirection(sun, location);
             if (sun.Z > 0 && study.SunlightIntensity is int intensity)
@@ -159,9 +158,6 @@ internal sealed class SolarStudyOverlay
         ((minutes + equation - 60 * zone) / 4 - 180) * Radians + longitude;
 
     // Apparent solar longitude and obliquity from NOAA's Meeus-based solar calculator.
-    private (double Declination, double Equation) StudyEphemeris(DateTime date, double hour) =>
-        SolarEphemeris(date, hour - _zone);
-
     private static (double Declination, double Equation) SolarEphemeris(DateTime date, double utcHour)
     {
         double t = ((date.Date - new DateTime(2000, 1, 1, 12, 0, 0)).TotalDays + utcHour / 24) / 36525;
@@ -194,12 +190,21 @@ internal sealed class SolarStudyOverlay
         return SolarEphemeris(date, 6);
     }
 
+    private Vector3 ApparentStudySun(DateTime day, double minutes)
+    {
+        var (declination, equation) = GuideEphemeris(day);
+        double hour = Math.IEEERemainder(HourAngle(minutes, equation), Math.Tau);
+        double horizon = Horizon(declination, 0);
+        var sun = SunVector(declination, Math.Clamp(hour, -horizon, horizon));
+        return sun.Z >= -1e-7f ? ApparentSun(sun) : sun;
+    }
+
     private ((double Start, double End)[][] Hours, double Min, double Max) StudyHours()
     {
         var samples = new (double Declination, double Start, double End)[_studyDays + 1];
         for (int i = 0; i < samples.Length; ++i)
         {
-            var (declination, equation) = StudyEphemeris(_start.AddDays(i), 12);
+            var (declination, equation) = GuideEphemeris(_start.AddDays(i));
             samples[i] = (Math.Sin(declination), HourAngle(_start.TimeOfDay.TotalMinutes, equation),
                 HourAngle(_end.TimeOfDay.TotalMinutes, equation));
         }
@@ -451,8 +456,7 @@ internal sealed class SolarStudyOverlay
         {
             for (int day = 0; day <= _studyDays; day++)
             {
-                var (dec, equation) = StudyEphemeris(_start.AddDays(day), minutes / 60);
-                yield return SunVector(dec, HourAngle(minutes, equation));
+                yield return ApparentStudySun(_start.AddDays(day), minutes);
             }
         }
 
@@ -624,11 +628,9 @@ internal sealed class SolarStudyOverlay
 
         void BoundaryTime(double minutes, PdfTextAlignment alignment)
         {
-            var (dec, equation) = StudyEphemeris(timeDay, minutes / 60);
-            double horizon = Horizon(dec, 0);
-            if (!(horizon > 0)) return;
-            double hour = Math.IEEERemainder(HourAngle(minutes, equation), Math.Tau);
-            var point = ProjectSun(dec, Math.Clamp(hour, -horizon, horizon));
+            var sun = ApparentStudySun(timeDay, minutes);
+            if (!(sun.Z > 0)) return;
+            var point = Project(sun.X, sun.Y, sun.Z);
             TimeLabel((point.X, point.Y - Radius * 0.0276), minutes, TextSize(0.0312), ink, alignment);
         }
 

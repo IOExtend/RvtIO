@@ -313,6 +313,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Use the daily ephemeris and apparent sun position for fixed-hour solar studies.
 - Align centered Arial title block labels with Revit's layout grid.
 - Use Windows Arial layout widths to center revision schedule headings on sheets.
 - Clip projected furniture profiles behind higher saved furniture masks in opaque plans.

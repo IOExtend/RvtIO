@@ -37,6 +37,24 @@ public class SolarStudyOverlayTests
         Assert.InRange(degrees, expected - 0.01, expected + 0.01);
     }
 
+    [Theory]
+    [InlineData(12, -1.74824128, 0.00841152)]
+    [InlineData(464, -2.42524754, 0.83929242)]
+    [InlineData(467, -1.69830610, 0.32784892)]
+    public void ActiveSunMatchesTheNativeFixedHourStudy(int frame, double azimuth, double altitude)
+    {
+        var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1],
+            -80, -80, 80, 80, false);
+        var overlay = CreateLitStudy(camera, Packed(2013, 3, 1, 6, 31), Packed(2014, 3, 1, 17, 49),
+            frame, (0.7367558371443657, -1.2397684542153908, -5));
+        var sun = overlay.ModelSunDirection!.Value;
+
+        // These active-frame directions come from Revit's public fixed-hour study output.
+        const double tolerance = 0.00008;
+        Assert.InRange(Math.Atan2(sun.X, sun.Y), azimuth - tolerance, azimuth + tolerance);
+        Assert.InRange(Math.Asin(sun.Z), altitude - tolerance, altitude + tolerance);
+    }
+
     [Fact]
     public void DrawsTheSavedMultiDayStudyWithTheActiveFrameDate()
     {
@@ -319,7 +337,8 @@ public class SolarStudyOverlayTests
         Assert.Equal(2, Regex.Matches(page.Content, @"\(Mar 18\) Tj").Count);
     }
 
-    private static SolarStudyOverlay CreateLitStudy(ViewCropFrame camera, uint start, uint end, int frame)
+    private static SolarStudyOverlay CreateLitStudy(ViewCropFrame camera, uint start, uint end, int frame,
+        (double Latitude, double Longitude, double Zone) location = default)
     {
         var ground = new Element { Id = 30 };
         ground.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "LEVEL_ELEV", StorageType.Double, 0d));
@@ -334,9 +353,9 @@ public class SolarStudyOverlayTests
             Elements = [view, ground],
             SharedTransformIsActiveLocation = true,
             SharedTransform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-            SiteLatitudeRadians = 0,
-            SiteLongitudeRadians = 0,
-            SiteTimeZoneHours = 0,
+            SiteLatitudeRadians = location.Latitude,
+            SiteLongitudeRadians = location.Longitude,
+            SiteTimeZoneHours = location.Zone,
         });
         static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         return Assert.IsType<SolarStudyOverlay>(SolarStudyOverlay.Create(document, view, camera, 1,
