@@ -757,6 +757,46 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
+    public void TypeResolutionKeepsReadOnlyParametersArchivedUntilAnEditIsNeeded()
+    {
+        using var stream = new MemoryStream();
+        var scratch = new SceneMeshScratch(stream);
+        var type = new Element { Id = 101, CategoryId = -2000011 };
+        var lookup = new Element
+        {
+            Id = 102, CategoryId = type.CategoryId,
+            Parameters = [new() { Id = -1002050, StorageType = StorageType.ElementId, Value = type.Id }],
+        };
+        var repair = new Element
+        {
+            Id = 103, TypeId = type.Id, CategoryId = type.CategoryId,
+            Parameters = [new() { Id = -1002050, StorageType = StorageType.ElementId, Value = -1 }],
+        };
+        scratch.ArchiveParameters(lookup);
+        scratch.ArchiveParameters(repair);
+        var archived = lookup.ReadParameters;
+        var checkedElements = new HashSet<int>();
+        var state = new RvtIO.Internal.ParsingState
+        {
+            ArchiveSceneParameters = element =>
+            {
+                if (checkedElements.Add(element.Id))
+                {
+                    if (element == lookup) Assert.Same(archived, element.ReadParameters);
+                    if (element == repair) Assert.Equal(type.Id, Assert.Single(element.ReadParameters).Value);
+                }
+                scratch.ArchiveParameters(element);
+            },
+        };
+
+        ElementBuilder.PostProcess(new RevitFileInfo { Elements = [type, lookup, repair] }, state);
+
+        Assert.Contains(lookup.Id, checkedElements);
+        Assert.Contains(repair.Id, checkedElements);
+        Assert.Equal(type.Id, lookup.TypeId);
+    }
+
+    [Fact]
     public void FirstModelResolutionPassKeepsTypesAndElevationsOnParameterPages()
     {
         using var stream = new MemoryStream();

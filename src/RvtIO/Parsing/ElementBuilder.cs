@@ -6666,7 +6666,7 @@ internal static partial class ElementBuilder
             int? resolved = null;
             foreach (int paramId in typeParamIds)
             {
-                var p = FindParameterById(e.Parameters, paramId);
+                var p = FindParameterById(e.ReadParameters, paramId);
                 if (p?.Value is int v && v > 0 && elemByIdLookup.TryGetValue(v, out var paramTarget)
                     && (paramTarget.CategoryId == e.CategoryId || !e.CategoryId.HasValue))
                 { resolved = v; break; }
@@ -6694,7 +6694,7 @@ internal static partial class ElementBuilder
             e.TypeIdOnNoType = resolved.Value;
             foreach (int paramId in typeParamIds)
             {
-                var p = FindParameterById(e.Parameters, paramId);
+                var p = FindParameterById(e.ReadParameters, paramId);
                 if (p != null && !(p.Value is int v && v > 0 && elemByIdLookup.ContainsKey(v))) e.TypeGuessOnNoType = resolved.Value;
             }
         }
@@ -6705,10 +6705,10 @@ internal static partial class ElementBuilder
             if (e.TypeId <= 0 || !elemByIdLookup.ContainsKey(e.TypeId)) continue;
             foreach (int paramId in typeParamIds)
             {
-                var p = FindParameterById(e.Parameters, paramId);
+                var p = FindParameterById(e.ReadParameters, paramId);
                 if (p == null) continue;
                 if (p.Value is int v && v > 0 && elemByIdLookup.ContainsKey(v)) continue; // already valid
-                p.Value = e.TypeId;
+                FindParameterById(e.Parameters, paramId)!.Value = e.TypeId;
             }
         }
         // Capture source names before instances start inheriting names in element order.
@@ -8225,7 +8225,7 @@ internal static partial class ElementBuilder
         return type;
     }
 
-    private static Parameter? FindParameterById(List<Parameter> parameters, int id)
+    private static Parameter? FindParameterById(IReadOnlyList<Parameter> parameters, int id)
     {
         foreach (var parameter in parameters)
             if (parameter.Id == id) return parameter;
