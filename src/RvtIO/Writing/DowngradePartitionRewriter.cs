@@ -43,7 +43,8 @@ internal static class DowngradePartitionRewriter
         IReadOnlySet<ulong> knownDropped,
         IReadOnlyDictionary<int, uint> keptCounts,
         Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
-        ProjectEdits? projectEdits, bool releaseSourceBuffer)
+        ProjectEdits? projectEdits, bool releaseSourceBuffer,
+        DowngradePayloadCache? cache = null, List<DowngradePayloadCache.Entry>? reusable = null)
     {
         if (sourceWidth is not (4 or 8) || targetWidth is not (4 or 8))
             throw new ArgumentOutOfRangeException(nameof(targetWidth), "Element identifier byte width must be 4 or 8.");
@@ -60,6 +61,8 @@ internal static class DowngradePartitionRewriter
         var addedChannels = new HashSet<int>();
         var replacedRecords = new HashSet<(ulong, int)>();
         bool inProjectBlock = false;
+        long chainOffset = 0;
+        int nextCached = 0;
 
         var blocks = new PartitionFraming.BlockCallbacks(
             (index, key, expectedOwners) =>
@@ -71,9 +74,13 @@ internal static class DowngradePartitionRewriter
                 WriteHeader(key, count);
             },
             (channel, flags, opaque, data) =>
+            {
                 WriteConvertedChain(segments, new ChainSpan(channel, flags, opaque, data), sourceWidth,
                     targetWidth, transcoder, sourceTerminator, targetTerminator, knownDropped, tagFixer,
-                    inProjectBlock ? projectEdits : null, addedChannels, replacedRecords),
+                    inProjectBlock ? projectEdits : null, addedChannels, replacedRecords,
+                    cache, reusable, chainOffset, ref nextCached);
+                chainOffset += data.Length;
+            },
             () =>
             {
                 segments.Flush();
@@ -130,17 +137,22 @@ internal static class DowngradePartitionRewriter
         }
     }
 
-    internal sealed class InspectionResults(R22Transcoder.DropReferenceLog references, int limit)
+    internal sealed class InspectionResults(R22Transcoder.DropReferenceLog references, int limit, DowngradePayloadCache? cache = null)
     {
         private readonly record struct VerifiedRecord(long Offset, R22Transcoder.DropReferenceLog.Range References);
         private readonly List<VerifiedRecord> _verified = [];
+        private readonly List<(int VerifiedIndex, DowngradePayloadCache.Slice Payload)>? _cached = cache is null ? null : [];
         internal int Count => _verified.Count;
 
         internal byte[]? InspectPayload(PartitionFraming.Record record, R22Transcoder transcoder)
         {
             if (Count == limit) return transcoder.Payload(record.Body);
             var payload = transcoder.PayloadWithDropReferences(record.Body, references, out var range);
-            if (range is { } complete) _verified.Add(new(record.Offset, complete));
+            if (range is { } complete)
+            {
+                if (cache?.Append(payload!) is { } slice) _cached!.Add((_verified.Count, slice));
+                _verified.Add(new(record.Offset, complete));
+            }
             return payload;
         }
 
@@ -149,6 +161,19 @@ internal static class DowngradePartitionRewriter
             while (next < _verified.Count && _verified[next].Offset < offset) next++;
             return next < _verified.Count && _verified[next].Offset == offset
                 && references.UnaffectedBy(_verified[next].References, dropped);
+        }
+
+        internal List<DowngradePayloadCache.Entry>? KeepUnaffectedPayloads(IReadOnlySet<ulong> dropped)
+        {
+            if (_cached is not { Count: > 0 }) return null;
+            var results = new List<DowngradePayloadCache.Entry>(_cached.Count);
+            foreach (var (index, payload) in _cached)
+            {
+                var record = _verified[index];
+                if (references.UnaffectedBy(record.References, dropped))
+                    results.Add(new(record.Offset, payload));
+            }
+            return results.Count == 0 ? null : results;
         }
     }
 
@@ -227,7 +252,11 @@ internal static class DowngradePartitionRewriter
         Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
         ProjectEdits? projectEdits,
         HashSet<int> addedChannels,
-        HashSet<(ulong, int)> replacedRecords)
+        HashSet<(ulong, int)> replacedRecords,
+        DowngradePayloadCache? cache,
+        List<DowngradePayloadCache.Entry>? reusable,
+        long chainOffset,
+        ref int nextCached)
     {
         var adler = new Adler32();
         using var batch = new MemoryStream();
@@ -249,6 +278,7 @@ internal static class DowngradePartitionRewriter
         int at = 0;
         while (at < inf.Length)
         {
+            int recordStart = at;
             // The owner is written in the width of the whole stream, source and target alike.
             if (at + sourceWidth > inf.Length) throw new InvalidDataException("Partition record ends inside its owner.");
             ulong owner = sourceWidth == 8
@@ -310,7 +340,15 @@ internal static class DowngradePartitionRewriter
                 }
                 else
                 {
-                    converted = bodySize >= 2 ? transcoder.Payload(rawBody) : null;
+                    converted = null;
+                    if (reusable != null && cache is { Failed: false })
+                    {
+                        long offset = chainOffset + recordStart;
+                        while (nextCached < reusable.Count && reusable[nextCached].SourceOffset < offset) nextCached++;
+                        if (nextCached < reusable.Count && reusable[nextCached].SourceOffset == offset)
+                            converted = cache.Read(reusable[nextCached++].Payload);
+                    }
+                    if (converted is null && bodySize >= 2) converted = transcoder.Payload(rawBody);
                     if (converted is not null && tagFixer is not null && tagFixer(rawBody, converted) is { } fixedBody)
                         converted = fixedBody;
                 }

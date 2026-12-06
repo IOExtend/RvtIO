@@ -1,5 +1,6 @@
 using System.Text;
 using RvtIO.Parsing;
+using RvtIO.Writing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -77,6 +78,16 @@ public class R22TranscoderTests
         Assert.True(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 8 }));
         Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 7 }));
         Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 42 }));
+
+        using var cache = new DowngradePayloadCache(new MemoryStream(), record.Length);
+        var inspection = new DowngradePartitionRewriter.InspectionResults(log, 4, cache);
+        var framed = new PartitionFraming.Record(0, "", 102, 100, 0, record, record, 81);
+        Assert.Equal(record, inspection.InspectPayload(framed, transcoder));
+        Assert.Equal(record, inspection.InspectPayload(framed with { Offset = 120 }, transcoder));
+        var cached = Assert.Single(inspection.KeepUnaffectedPayloads(new HashSet<ulong> { 8 })!);
+        Assert.Equal(81, cached.SourceOffset);
+        Assert.Equal(record, cache.Read(cached.Payload));
+        Assert.Null(inspection.KeepUnaffectedPayloads(new HashSet<ulong> { 7 }));
 
         var limited = new R22Transcoder.DropReferenceLog(1);
         Assert.Equal(record, transcoder.PayloadWithDropReferences(record, limited, out var incomplete));

@@ -10,6 +10,9 @@ namespace RvtIO.Writing;
 /// </summary>
 internal static class DowngradeWriter
 {
+    internal static Func<DowngradePayloadCache?>? CreatePayloadCache { get; set; }
+    internal static Action<DowngradePayloadCache>? PayloadCacheCompleted { get; set; }
+
     internal sealed record DowngradeWriteResult(
         string OutputPath,
         int SourceRelease,
@@ -139,6 +142,7 @@ internal static class DowngradeWriter
         var entitySchemas = latestStored is null ? null : EntitySchemaReader.Read(latest ?? [], sourceDoc);
         var transcoder = new R22Transcoder(sourceDoc, profileDoc, sourceWidth, entitySchemas, downgradeRelease: planResult.TargetRelease);
         var tagFixer = TagCellRewriter.Create(sourceDoc, profileDoc, entitySchemas, sourceWidth);
+        using var payloadCache = CreatePayloadCache?.Invoke();
 
         // Clear references at the same transition as the omission, while their old owners are known.
         var knownOwners = new HashSet<ulong>();
@@ -149,7 +153,7 @@ internal static class DowngradeWriter
         const int inspectionLimit = 2_097_152;
         const int referenceLimit = 4_194_304;
         int remainingInspections = inspectionLimit;
-        R22Transcoder.DropReferenceLog? dropReferences = OperatingSystem.IsBrowser()
+        R22Transcoder.DropReferenceLog? dropReferences = OperatingSystem.IsBrowser() || payloadCache != null
             ? new(referenceLimit) : null;
         var inspections = new Dictionary<string, DowngradePartitionRewriter.InspectionResults>(StringComparer.OrdinalIgnoreCase);
         // The last copy in numeric partition order supplies the class for the omissions report.
@@ -159,7 +163,7 @@ internal static class DowngradeWriter
             using var partition = open();
             string name = path["Partitions/".Length..];
             var inspection = dropReferences != null && remainingInspections > 0
-                ? new DowngradePartitionRewriter.InspectionResults(dropReferences, remainingInspections) : null;
+                ? new DowngradePartitionRewriter.InspectionResults(dropReferences, remainingInspections, payloadCache) : null;
             knownDropped.UnionWith(DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
                 observe: record =>
                 {
@@ -230,6 +234,14 @@ internal static class DowngradeWriter
             transcoder.SetDroppedElementIds(knownDropped);
         }
 
+        Dictionary<string, List<DowngradePayloadCache.Entry>>? reusablePayloads = null;
+        if (payloadCache is { Failed: false })
+        {
+            reusablePayloads = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var (path, inspection) in inspections)
+                if (inspection.KeepUnaffectedPayloads(knownDropped) is { } reusable)
+                    reusablePayloads.Add(path, reusable);
+        }
         inspections.Clear();
         dropReferences = null;
 
@@ -554,6 +566,7 @@ internal static class DowngradeWriter
         ContainerRewriter.Rewrite(sourcePath, outputPath, replacements,
             temporary => Verify(temporary, planResult.TargetRelease, profileSchemaBytes),
             beforePublish is null ? null : () => beforePublish(result), generated);
+        if (payloadCache != null) PayloadCacheCompleted?.Invoke(payloadCache);
         return result;
 
         ContainerEntry RewritePartition(string path, Func<Stream> open, Stream destination,
@@ -574,7 +587,8 @@ internal static class DowngradeWriter
                 }
                 return DowngradePartitionRewriter.Rewrite(partition, destination, chainBuffer, sourceTags, sourceWidth,
                     targetTags, targetWidth, transcoder, knownDropped, keptCounts, tagFixer, edits,
-                    releaseSourceBuffer: --remainingPartitions == 0);
+                    releaseSourceBuffer: --remainingPartitions == 0, cache: payloadCache,
+                    reusable: reusablePayloads?.GetValueOrDefault(path));
             }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)
             {
