@@ -1963,8 +1963,7 @@ public partial class RvtFileReader
                 int length = record.Length - header - sizeof(uint);
                 if (record.Channel != 103 || record.Owner > long.MaxValue || length < sizeof(ushort))
                     continue;
-                var (prefix, at) = frame.ReadItem(record with { Length = header + sizeof(ushort) });
-                if (!sourceTypes.Contains(BitConverter.ToUInt16(prefix, at + header))) continue;
+                if (!sourceTypes.Contains(frame.ReadBodyClass(record))) continue;
                 eligible++;
                 var payload = record with { Offset = record.Offset + header, Length = length };
                 var (data, start, _) = frame.Bytes(payload, out var stored, boundUncachedRead: true);
@@ -2235,7 +2234,7 @@ public partial class RvtFileReader
             {
                 wallCollector?.Observe(r);
                 if (r.Block == 0 && r.Owner != (idWidth == 8 ? ulong.MaxValue : uint.MaxValue))
-                    items.Add(new(r.Channel, r.Owner, r.Offset, r.Item.Length));
+                    items.Add(new(r));
                 else if (familyKeys != null && r.Key.Length != 0 && r.Channel == 102)
                 {
                     familyKeys.Add(r.Key);

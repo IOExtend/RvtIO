@@ -36,7 +36,13 @@ internal static class PartitionFraming
 
     /// <summary>Where a record of the null-key map lies: its channel, owner, and the whole item (owner to closing size) at <see cref="Offset"/>
     /// for <see cref="Length"/> bytes in the stream's inflated output.</summary>
-    internal readonly record struct ProjectItem(int Channel, ulong Owner, long Offset, int Length);
+    internal readonly record struct ProjectItem(int Channel, ulong Owner, long Offset, int Length, ushort? BodyClass = null)
+    {
+        internal ProjectItem(Record record) : this(record.Channel, record.Owner, record.Offset, record.Item.Length,
+            record.Body.Length >= sizeof(ushort) ? BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span) : null)
+        {
+        }
+    }
 
     internal readonly record struct FamilyItem(string ContentKey, ProjectItem Item);
 
@@ -63,6 +69,15 @@ internal static class PartitionFraming
         {
             var (data, start, _) = Bytes(item, out _, boundUncachedRead: true);
             return (data, start);
+        }
+
+        /// <summary>The first two body bytes of a complete framed item.</summary>
+        internal ushort ReadBodyClass(ProjectItem item)
+        {
+            if (item.BodyClass is ushort tag) return tag;
+            int header = IdWidth + (item.Channel == 101 ? sizeof(uint) : 2 * sizeof(uint));
+            var (data, start) = ReadItem(item with { Length = header + sizeof(ushort) });
+            return BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(start + header));
         }
 
         // A synchronous consumer can lend storage for a crossing record. Only item.Length bytes belong to it.

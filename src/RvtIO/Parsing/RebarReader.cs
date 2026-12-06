@@ -169,10 +169,10 @@ internal static partial class RebarReader
         var areaSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
-        WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
+        bool ReadClass(int cls) => cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
+            || cls == shape || cls == joist || cls == joistType || cls == hookType || cls == container || cls == containerType;
+        WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
         {
-            if (cls != rebar && cls != system && cls != inSystem && cls != barType && cls != settings && cls != shape && cls != joist && cls != joistType && cls != hookType
-                && cls != container && cls != containerType) return;
             var walk = walker.Run(data, offset, size, cls, cls == shape ? (w, first) => ConstraintsValid(walker, w, first) : null);
             if (cls == system && walk.RootRead &&
                 walk.Captures.FirstOrDefault(capture => capture.AtRoot && capture.Key == "RebarSystemBase.m_sketchId").Integer is > 0 and <= int.MaxValue and long sketch)
@@ -240,9 +240,9 @@ internal static partial class RebarReader
         {
             const string curvesKey = WideBlockWalker.AllItemsKeyPrefix + "Sketch.m_absorbedCurves";
             var planes = new Dictionary<uint, AreaSketchPlane>();
-            WideElementRecords.BuildIndex(streams, schema, areaSketches.Values.ToHashSet(), (id, data, offset, size, cls) =>
+            WideElementRecords.VisitRoots(streams, schema, areaSketches.Values.ToHashSet(), cls => walker.IsA(cls, "Sketch"),
+                (id, data, offset, size, cls) =>
             {
-                if (!walker.IsA(cls, "Sketch")) return;
                 var walk = walker.Run(data, offset, size, cls);
                 // A sketch with a single direction line takes its reinforcement boundary from the host face.
                 if (!walk.RootRead || walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key == curvesKey + "#").Integer != 1
@@ -352,9 +352,9 @@ internal static partial class RebarReader
     {
         var frames = new Dictionary<uint, double[]>();
         if (hosts.Count == 0) return frames;
-        WideElementRecords.BuildIndex(streams, schema, hosts, (id, data, offset, size, cls) =>
+        WideElementRecords.VisitRoots(streams, schema, hosts, cls => walker.Class(cls)?.Name == "FamilyInstance",
+            (id, data, offset, size, cls) =>
         {
-            if (walker.Class(cls)?.Name != "FamilyInstance") return;
             var root = ByQueue(walker.Run(data, offset, size, cls)).GetValueOrDefault(-1);
             double[]? Vector(string key)
             {

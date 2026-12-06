@@ -32,6 +32,14 @@ public class PartitionCutTests
         Assert.All(framed.Items, i => Assert.Equal(1u, BitConverter.ToUInt32(inflated, (int)i.Offset)));
         // the item ends with the size of its body: owner, the checksum on channels 102 and 103, size and closing size around it
         Assert.All(framed.Items, i => Assert.Equal((uint)(i.Length - (i.Channel == 101 ? 12 : 16)), BitConverter.ToUInt32(inflated, (int)i.Offset + i.Length - 4)));
+        Assert.All(framed.Items, item =>
+        {
+            int header = item.Channel == 101 ? 8 : 12;
+            ushort? expected = item.Length >= header + 6
+                ? BitConverter.ToUInt16(inflated, (int)item.Offset + header)
+                : null;
+            Assert.Equal(expected, item.BodyClass);
+        });
     }
 
     [Fact]

@@ -588,6 +588,55 @@ public class WideElementRecordsTests
         Assert.True(allocated < chunks[2].Length, $"Indexing two project records allocated {allocated} bytes.");
     }
 
+    [Fact]
+    public void FramedRootVisitorReadsOnlySelectedBodiesWithAValidHeader()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        using var scratch = new CountingReadStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var items = new List<PartitionFraming.ProjectItem>();
+        long offset = 0;
+        var unselected = Block(11, ids.Wall, 1 << 20);
+        var orphan = Block(12, ids.Level);
+        var selected = Block(10, ids.Level);
+        selected[^5] = 0xA7;
+        Add(102, 11, ids.Wall, unselected);
+        Add(102, 12, ids.Level, orphan);
+        Add(102, 10, ids.Level, selected);
+        Add(101, 11, ids.Header, Record(ids, 11, [], -6));
+        Add(101, 10, ids.Header, Record(ids, 10, [], -5));
+        var frame = new PartitionFraming.Framed(chunks, items, 8);
+        var roots = new List<(uint Id, byte[] Payload)>();
+
+        WideElementRecords.VisitRoots([chunks], schema, new HashSet<uint> { 10, 11, 12 }, cls => cls == ids.Level,
+            (id, data, start, size, _) => roots.Add((id, data.AsSpan(start, size).ToArray())), [frame], ids: null);
+
+        var root = Assert.Single(roots);
+        Assert.Equal(10u, root.Id);
+        Assert.Equal(selected[16..^4], root.Payload);
+        Assert.Equal(selected.Length, scratch.BytesRead);
+
+        void Add(int channel, ulong owner, int cls, byte[] data)
+        {
+            chunks.Add(data);
+            items.Add(new(channel, owner, offset, data.Length, (ushort)cls));
+            offset += data.Length;
+        }
+    }
+
+    private sealed class CountingReadStream : MemoryStream
+    {
+        internal long BytesRead { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int count = base.Read(buffer);
+            BytesRead += count;
+            return count;
+        }
+    }
+
     private sealed record OutlineIds(int Header, int Outline, int Parents, int Level);
 
     /// <summary>A schema whose ElementHeader has the layout of the files: ids, m_viewRules, m_abFlags4Bytes, m_classDef and the pointers

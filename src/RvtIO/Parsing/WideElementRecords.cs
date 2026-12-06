@@ -110,16 +110,35 @@ internal static class WideElementRecords
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         Action<uint, byte[], int, int, int>? onRootBlock = null, IReadOnlyList<PartitionFraming.Framed?>? framed = null,
         ElementIdMap? ids = null)
-        => BuildIndexWithPartitions(streams, schema,
+        => ReadRoots(streams, schema, wanted, onRootBlock, framed, ids, collectMetadata: true);
+
+    /// <summary>Visits the selected root classes with the same per-partition element-header check as the index.</summary>
+    internal static void VisitRoots(
+        IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted, Predicate<int> readClass,
+        Action<uint, byte[], int, int, int> onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed, ElementIdMap? ids)
+        => ReadRoots(streams, schema, wanted, onRootBlock, framed, ids, collectMetadata: false, readClass);
+
+    private static Index? ReadRoots(
+        IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
+        Action<uint, byte[], int, int, int>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
+        ElementIdMap? ids, bool collectMetadata, Predicate<int>? readClass = null)
+        => Scan(streams, schema,
             id => ids == null ? id is >= 0 and <= uint.MaxValue && wanted.Contains((uint)id)
                 : ids.TryGetKey(id, out int key) && wanted.Contains((uint)key),
-            onRootBlock == null ? null : (id, buf, off, size, cls, _) => onRootBlock(ids == null ? (uint)id : (uint)ids.Key(id), buf, off, size, cls), framed);
+            onRootBlock == null ? null : (id, buf, off, size, cls, _) => onRootBlock(ids == null ? (uint)id : (uint)ids.Key(id), buf, off, size, cls),
+            framed, collectMetadata, readClass);
 
     /// <summary>Indexes serialized element IDs. Each root callback receives a payload offset in its supplied buffer
     /// and the framed partition number when available.</summary>
     internal static Index? BuildIndexWithPartitions(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
         Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed = null)
+        => Scan(streams, schema, wanted, onRootBlock, framed, collectMetadata: true, readClass: null);
+
+    private static Index? Scan(
+        IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
+        Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
+        bool collectMetadata, Predicate<int>? readClass)
     {
         if (framed != null && framed.Count != streams.Count) throw new ArgumentException("one framing entry per stream", nameof(framed));
         var header = schema.ByName("ElementHeader");
@@ -134,7 +153,7 @@ internal static class WideElementRecords
             return null;
 
         int categoryWidth = schema.FieldSize(header.Fields[1])!.Value;
-        var outlineTags = OutlineTags(schema, header, categoryWidth);
+        var outlineTags = collectMetadata ? OutlineTags(schema, header, categoryWidth) : null;
         int max = schema.Classes.Keys.Max();
         var isElement = new bool[max + 1];
         foreach (int id in schema.Classes.Keys) isElement[id] = schema.IsSubclassOf(id, element.Id);
@@ -149,19 +168,26 @@ internal static class WideElementRecords
         {
             var frame = framed?[s] is { } f && f.IdWidth == width ? f : null;
             var recordIds = new HashSet<long>();
-            var blockClasses = new Dictionary<long, int>();   // -1: the stream holds blocks of two classes for the id
-            void Header(byte[] buf, int p, int size, long id)
+            var blockClasses = collectMetadata ? new Dictionary<long, int>() : null; // -1: conflicting classes in this stream
+            bool Anchor(long id)
             {
                 index.Records++;
-                if (!wanted(id)) return;
+                if (!wanted(id)) return false;
                 recordIds.Add(id);
-                RecordCategory(buf, p + width - 8, size, categoryWidth, entry, id, index, conflictCategory, conflictDesignOption, outlineTags);
+                return collectMetadata;
+            }
+            void Header(byte[] buf, int p, int size, long id)
+            {
+                if (Anchor(id))
+                    RecordCategory(buf, p + width - 8, size, categoryWidth, entry, id, index, conflictCategory,
+                        conflictDesignOption, outlineTags);
             }
             bool RecordBlockClass(long id, int cls)
             {
                 index.Blocks++;
-                if (!isElement[cls] || !wanted(id)) return false;
-                blockClasses[id] = blockClasses.TryGetValue(id, out int prior) && prior != cls ? -1 : cls;
+                if (!isElement[cls] || readClass?.Invoke(cls) == false || !wanted(id)) return false;
+                if (blockClasses != null)
+                    blockClasses[id] = blockClasses.TryGetValue(id, out int prior) && prior != cls ? -1 : cls;
                 return true;
             }
             if (frame == null)
@@ -189,11 +215,10 @@ internal static class WideElementRecords
                     if (item.Channel != 101 || item.Length < width + 16 || item.Owner > long.MaxValue) continue;
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
-                    var (prefix, pos) = frame.ReadItem(item with { Length = width + 6 });
-                    if (BitConverter.ToUInt16(prefix, pos + width + 4) != header.Id) continue;
-                    if (!wanted(owner)) { index.Records++; continue; }
+                    if (frame.ReadBodyClass(item) != header.Id || !Anchor(owner)) continue;
                     var (data, start) = frame.ReadItem(item);
-                    Header(data, start, item.Length - width - 8, owner);
+                    RecordCategory(data, start + width - 8, item.Length - width - 8, categoryWidth, entry, owner,
+                        index, conflictCategory, conflictDesignOption, outlineTags);
                 }
 
                 // Headers are indexed first. A root body is only read for the callback, in saved order.
@@ -203,21 +228,21 @@ internal static class WideElementRecords
                     if (item.Channel != 102 || item.Length < width + 20 || item.Owner > long.MaxValue) continue;
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
-                    var (prefix, pos) = frame.ReadItem(item with { Length = width + 10 });
-                    int cls = BitConverter.ToUInt16(prefix, pos + width + 8);
+                    int cls = frame.ReadBodyClass(item);
                     if (cls >= known.Length || !known[cls] || !RecordBlockClass(owner, cls)
                         || onRootBlock == null || !recordIds.Contains(owner)) continue;
                     var (data, start) = frame.ReadItem(item);
                     onRootBlock(owner, data, start + width + 8, item.Length - width - 12, cls, frame.Partition);
                 }
             }
-            foreach (var (id, cls) in blockClasses)
-            {
-                if (!recordIds.Contains(id)) continue;
-                if (cls < 0) conflictClass.Add(id);
-                else if (index.RootClasses.TryGetValue(id, out int prior)) { if (prior != cls) conflictClass.Add(id); }
-                else index.RootClasses[id] = cls;
-            }
+            if (blockClasses != null)
+                foreach (var (id, cls) in blockClasses)
+                {
+                    if (!recordIds.Contains(id)) continue;
+                    if (cls < 0) conflictClass.Add(id);
+                    else if (index.RootClasses.TryGetValue(id, out int prior)) { if (prior != cls) conflictClass.Add(id); }
+                    else index.RootClasses[id] = cls;
+                }
         }
         foreach (long id in conflictCategory) index.HeaderCategories[id] = null;
         foreach (long id in conflictDesignOption) index.HeaderDesignOptions[id] = null;
