@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Light Shaded 3D views on sheets with the saved sun that follows the camera, and darken faces turned from it or in
+  cast shadow by the saved shadow intensity.
 - Print terrain shading beneath glazing marks on ground-level curtain panels in fine section details.
 - Shade inward wall finishes in fine section callouts with projected walls and terrain attenuation.
 - Blend the interior tone where visible panels of the same tree meet in overview sections.

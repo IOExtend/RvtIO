@@ -53,6 +53,13 @@ internal static class ShadedViewport
             ? new ViewportShadows(camera, sun, intensity, solar.GroundElevation) : null;
         (Vector3 Sun, int Intensity)? sceneLight = view.SolarStudy?.SunlightIntensity is int sunlight
             && solar?.ModelSunDirection is { Z: > 0 } terrainSun ? (terrainSun, sunlight) : null;
+        if (view.SolarStudy == null && ViewRelativeSun(camera, display) is { } viewSun)
+        {
+            var lighting = display!.Lighting!;
+            sceneLight = (viewSun, (int)lighting.Sunlight);
+            if (lighting.CastShadows == 1 && lighting.ShadowIntensity is > 0 and <= 100)
+                shadows = new ViewportShadows(camera, viewSun, (int)lighting.ShadowIntensity);
+        }
         Vector3 lightHalf = Vector3.Zero;
         if (sceneLight is { } shade)
         {
@@ -422,7 +429,7 @@ internal static class ShadedViewport
                 // A solar study measures exposure, so every surface blocks the sun there, glass included. In an
                 // ordinary shaded view the shortcut stays opaque casters, until the renderer can accumulate
                 // transmission through separate panes.
-                bool castsShadow = !material.TransmitsLight || shadows != null;
+                bool castsShadow = !material.TransmitsLight || view.SolarStudy != null;
                 if (casterNormal != null && castsShadow) shadows!.AddCaster(rings, casterNormal);
                 if (!visible) continue;
                 ViewportSurfacePattern? pattern = null;
@@ -460,16 +467,18 @@ internal static class ShadedViewport
                         edges = SourceEdges([ring], category);
                 }
                 int surfaceColor = material.Color;
+                bool filled = false;
                 if (showPatterns && display?.CategoryProjectionFills?.GetValueOrDefault(category) is { PatternId: > 0 } fill
                     && document.RawData.FillPatterns?.GetValueOrDefault(fill.PatternId) is { Grids.Count: 0 })
                 {
                     surfaceColor = fill.Color == 0xffffff ? 0xfefefe : fill.Color;
                     pattern = null;
+                    filled = true;
                 }
                 double transmission = transparency is > 0 and int percent ? percent / 100d : material.Transmission;
                 if (sceneLight is { } light)
                 {
-                    if (materialId <= 0) surfaceColor = 0x808080;
+                    if (materialId <= 0 && !filled) surfaceColor = 0x808080;
                     surfaceColor = ShadeColor(surfaceColor, SolarFaceLight(normal, light.Sun, lightHalf,
                         light.Intensity, material.Shininess, material.Smoothness));
                 }
@@ -523,7 +532,7 @@ internal static class ShadedViewport
         double clipTop = camera.Active ? Math.Min(page.Size.HeightMillimetres, anchorY + camera.Y1 * factor) : page.Size.HeightMillimetres;
         if (analytical.Count > 0)
         {
-            if (surfaces.Count == 0 && shadows == null && annotation == null)
+            if (surfaces.Count == 0 && (view.SolarStudy == null || shadows == null) && annotation == null)
             {
                 var frame = DrawAnalyticalStrokes(page, analytical, clipLeft, clipBottom, clipRight, clipTop);
                 if (frame.HasValue) DrawSavedNotes();
@@ -805,6 +814,25 @@ internal static class ShadedViewport
 
     private static double OutlineSupport(double[] bounds, double x, double y, double z) =>
         x * bounds[x < 0 ? 0 : 3] + y * bounds[y < 0 ? 1 : 4] + z * bounds[z < 0 ? 2 : 5];
+
+    /// <summary>The direction to the sun of a Shaded view whose lighting follows the camera, in model space. The saved
+    /// angles live in the camera's own frame: the azimuth turns from the viewing direction towards the right of the
+    /// screen, and the altitude rises from the plane of the view's horizontal axes towards its up axis. In an isometric
+    /// view that is higher than the horizon altitude of the same numbers. The lighting model is the calibrated one for
+    /// zero configured ambient light; other views have none.</summary>
+    private static Vector3? ViewRelativeSun(ViewCropFrame camera, ViewModelDisplay? display)
+    {
+        if (display is not { Surfaces: 4, Transparency: 0 }
+            || display.Lighting is not { Lighting: 1, Ambient: 0, Sunlight: >= 0 and <= 100, ViewRelativeSun: { } angles }) return null;
+        double cosAltitude = Math.Cos(angles.Altitude);
+        double ahead = Math.Cos(angles.Azimuth) * cosAltitude, aside = Math.Sin(angles.Azimuth) * cosAltitude;
+        double up = Math.Sin(angles.Altitude);
+        var sun = new Vector3(
+            (float)(ahead * camera.Look[0] + aside * camera.Right[0] + up * camera.Up[0]),
+            (float)(ahead * camera.Look[1] + aside * camera.Right[1] + up * camera.Up[1]),
+            (float)(ahead * camera.Look[2] + aside * camera.Right[2] + up * camera.Up[2]));
+        return sun.Z > 0 && float.IsFinite(sun.X) && float.IsFinite(sun.Y) ? sun : null;
+    }
 
     private static double SolarFaceLight(double[] normal, Vector3 sun, Vector3 half, int intensity,
         int? shininess, double smoothness)

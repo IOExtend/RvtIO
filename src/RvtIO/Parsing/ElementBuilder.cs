@@ -3394,6 +3394,16 @@ internal static partial class ElementBuilder
                 view.OrthographicModelBounds = box.ModelClipBox;
                 view.HasSavedOrthographicProjection = box.ModelClipBoxEnabled == false || box.ModelClipBox != null;
                 view.OrthographicDisplay = state.ThreeDimensionalDisplay.GetValueOrDefault((uint)view.Id);
+                // The sun of a lighting setting that follows the camera: its angles are relative to the view direction.
+                if (view.OrthographicDisplay is { Lighting: { SunAndShadowSettingsId: > 0 and <= int.MaxValue and long sunId } lighting } saved
+                    && state.NativeParams.TryGetValue((uint)sunId, out var sun)
+                    && sun.Fields.GetValueOrDefault("m_ownerDBViewId") == view.Id
+                    && sun.Fields.GetValueOrDefault("3878:m_type") == 3
+                    && sun.Fields.GetValueOrDefault("3878:m_bRelativeToView", -1) == 1
+                    && sun.DoubleFields.TryGetValue("3878:m_dAzimuth", out double azimuth)
+                    && sun.DoubleFields.TryGetValue("3878:m_dAltitude", out double altitude)
+                    && double.IsFinite(azimuth) && double.IsFinite(altitude))
+                    view.OrthographicDisplay = saved with { Lighting = lighting with { ViewRelativeSun = (azimuth, altitude) } };
             }
             if (view.OrthographicModelBounds != null
                 && state.NativeParams.TryGetValue((uint)view.Id, out var display)

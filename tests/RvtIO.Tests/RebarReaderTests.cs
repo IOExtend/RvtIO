@@ -285,6 +285,40 @@ public class RebarReaderTests
         else Assert.Null(display.CategoryProjectionFills);
     }
 
+    [Fact]
+    public void ReadLighting_BindsEachFieldOfTheManagersInlineSettings()
+    {
+        const int manager = 13, lighting = 14, shadows = 15, view = 16;
+        var schema = Schema();
+        // As in the file, the view points to its display manager, and the lighting and shadow settings are
+        // structures inline in the manager.
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_pViewDisplayMgr", 14, 2)], []),
+            new(manager, "ViewDisplayMgr", 0, 1,
+                [Field("m_lighting", 4), Field("m_lights", 14, 0, lighting), Field("m_shadows", 14, 0, shadows)], []),
+            new(lighting, "ViewDisplayLighting", 0, 1,
+                [Field("m_ambientLightIntensity", 4), Field("m_sunlightIntensity", 4), Field("m_shadowIntensity", 4),
+                 Field("m_sunAndShadowSettingsId", 4)], []),
+            new(shadows, "ViewDisplayShadows", 0, 1, [Field("m_castShadows", 4), Field("m_ambientShadows", 4)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, manager);
+        // Every value is different so that a swapped pair of fields shows.
+        foreach (int value in new[] { 1, 11, 75, 30, 700, 1, 2 }) w.Write(value);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+
+        Assert.True(walk.Exact, walk.Error);
+        int index = walk.RootPointers!["DBView.m_pViewDisplayMgr"];
+        Assert.Equal(new ViewLighting(1, 11, 75, 30, 700, 1, 2), RebarReader.ReadLighting(walk, index));
+        Assert.Equal(new ViewLighting(-1, -1, -1, -1, -1, -1, -1), RebarReader.ReadLighting(walk, index + 1));
+    }
+
     private static void Transform(BinaryWriter w, double x)
     {
         foreach (double v in new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, 1 }) w.Write(v);   // m_3x3 (identity)

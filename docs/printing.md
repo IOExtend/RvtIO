@@ -330,6 +330,20 @@ use the saved centre lines and projection pen. The centre lines are depth-tested
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position
 presentation and solid or unobscured reinforcement still need separate handling.
 
+A Shaded 3D view with a saved section box and a sun that follows the camera prints with its saved light. The file
+keeps the lighting of every 3D view in its graphic display (`ViewDisplayLighting`: ambient, sunlight and shadow
+intensities and the id of the sun setting; `ViewDisplayShadows`: cast shadows) and the sun itself in a
+`SunAndShadowSettings` element owned by the view. When that setting is relative to the view, its azimuth and
+altitude are in the camera's own frame: the azimuth turns from the viewing direction towards the right of the
+screen and the altitude rises from the plane of the view's horizontal axes towards its up axis. In an isometric view
+the same angles therefore give a sun higher above the horizon than the number suggests (35° becomes about 53°).
+The print lights each face with the model calibrated for the solar study, a floor of `0.2 + sunlight x sun.z²` plus the
+cosine to the sun, with the saved sunlight intensity, and darkens the faces turned from the sun by the saved shadow
+intensity; with cast shadows on, the shadow pass of the solar study runs as well. A face with a category fill keeps
+the fill colour under the light. A view with ambient light other than zero, a sun fixed in the model, another
+lighting scheme or a sun below the horizon keeps the flat tones. Against the native export the lit tones still run
+about 2% high (top faces 194 against 190, shadowed faces 78 against 75); the cause was not traced.
+
 Supported analytical beams, columns and braces use the saved colour, line weight and endpoints of their
 straight display segments when the view shows analytical model categories. They follow the view's element and
 category visibility, including the subcategory of each segment, plus the saved crop and section box. An
@@ -2033,6 +2047,44 @@ horizontals, almost all of them the dashed level rows and sheet/title rules, whi
 a partial layer. A rule accepted on that score alone is measuring an export artifact, not the reference print:
 the horizontal-edge, buried-work and railing-diagonal removals were reverted for exactly that reason. Judging
 those pages needs a raster-aware comparison (or a vector-only export of the reference).
+
+`tools/parity/vector_precision.py` reports the precision of our stroked paths both ways, against the reference's
+vector layer and against the whole page rendered at 200 dpi with its tiles (0.03 in tolerance). Measured on the
+same six pages for `b12e943` and `392a967b` (the first number is the precision against the vector layer, the
+second against the whole page, in percent):
+
+| Sheet | `b12e943` | `392a967b` |
+|---|---|---|
+| A001 | 97.19 / 97.19 | 97.25 / 97.25 |
+| A101 | 53.33 / 82.98 | 47.11 / 94.03 |
+| A102 | 90.73 / 90.73 | 98.23 / 98.23 |
+| A103 | 66.53 / 90.29 | 44.51 / 98.04 |
+| A104 | 57.88 / 80.84 | 50.90 / 98.37 |
+| A105 | 60.32 / 92.03 | 42.61 / 98.46 |
+
+The vector-layer precision falls on the four tiled pages because the branch prints more of the drawing as strokes
+(A103 from 62,160 to 98,464 samples, A104 from 77,575 to 114,959), and 98% of those strokes lie on reference ink.
+On A102 and A001, where the reference has no tiles, both numbers agree and rose or held. A fall in the vector-layer
+number on a tiled page is therefore not a regression; judge those pages by the whole-page number and the raster
+score below.
+
+**Other four sample models at `392a967b`.** Revit 2022 exported each printable sheet of rst_basic, rst_advanced,
+rme_advanced and the Technical_school sample to its own PDF (`PDFExportOptions`, DPI300, one Revit run, one document
+open at a time; rme_advanced E102 has no export). Pages are aligned at the bottom-left corner, the right 75 pt is
+ignored, and the score is the `tools/parity/score.py` metric (100 dpi, ink below 140, 5x5 window). Mean recall /
+precision over the 26 sheets with an export, `b12e943` against `392a967b`: 25.2 / 51.0 against 96.0 / 96.9.
+Per model: rst_basic (8 sheets) 7.3 / 33.8 against 95.0 / 96.8, rst_advanced (9) 31.1 / 63.9 against 97.0 / 97.5,
+rme_advanced (7) 38.8 / 56.0 against 96.4 / 96.8, school (2) 22.5 / 43.9 against 94.4 / 95.3. At 200 dpi the
+`392a967b` mean is 93.1 / 94.2. That is far above the 62.4 / 85.4 mean recorded earlier in this document with a
+scorer outside the repository; the cause of the gap was not traced.
+The largest remaining gray error sits in a sheet with a general 3D view: rst_basic S001 (mean absolute gray
+error 6.7 at 100 dpi, 15.6% of the summed error of the 26 sheets), where the steel framing prints light because
+Revit shows its dark material colour; the view is Realistic and its appearance-asset colours are not decoded.
+rme_advanced M601 had the same kind of error (4.32, 9.8%) because Revit shades the duct faces by orientation and
+draws cast shadows where the print drew one flat tone. With the saved light of the view (see 3D views) its error
+is 3.11 (7.2%), recall / precision at ink 140 go from 94.59 / 95.23 to 95.79 / 97.11, and the mean over the 26
+sheets from 96.0 / 96.9 to 96.1 / 97.0 (mean gray error 1.702 to 1.655). The other 25 pages are the same outside
+the print stamp.
 
 In A104, the soil hatch in West and Building Section uses the same six drafting grids as the Revit DXF.
 Revit's High and Presentation PDF exports rasterize these views at 300 and 600 dpi respectively. The same

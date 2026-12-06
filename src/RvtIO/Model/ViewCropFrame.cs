@@ -38,8 +38,18 @@ public sealed record ViewCropFrame(
 
 internal sealed record ViewModelBounds(double[] Origin, double[][] Axes, double[] Offsets, bool[] Active);
 
+/// <summary>The saved lighting of a 3D view's graphic display; a field the file does not carry reads -1.</summary>
+internal sealed record ViewLighting(long Lighting, long Ambient, long Sunlight, long ShadowIntensity,
+    long SunAndShadowSettingsId, long CastShadows, long AmbientShadows)
+{
+    /// <summary>The azimuth and altitude of the sun in radians when the view's sun setting follows the camera; null when
+    /// the sun is fixed in the model or its setting was not read.</summary>
+    internal (double Azimuth, double Altitude)? ViewRelativeSun { get; init; }
+}
+
 internal sealed record ViewModelDisplay(int Surfaces, bool ShowEdges, bool ShowSurfacePatterns, int Transparency)
 {
+    internal ViewLighting? Lighting { get; init; }
     internal HashSet<int>? HiddenCategories { get; init; }
     internal bool? AnalyticalModelsExcluded { get; init; }
     internal IReadOnlyDictionary<int, (int PatternId, int Color)>? CategoryProjectionFills { get; init; }

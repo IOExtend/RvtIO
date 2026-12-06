@@ -171,6 +171,42 @@ public class ViewCropTests
     }
 
     [Theory]
+    [InlineData(312, 3, 1, true)]
+    [InlineData(999, 3, 1, false)]
+    [InlineData(312, 2, 1, false)]
+    [InlineData(312, 3, 0, false)]
+    [InlineData(312, 3, null, false)]
+    public void ApplyViewCrops_ReadsTheSunOfALightingSettingThatFollowsTheCamera(
+        int ownerView, int type, int? relativeToView, bool followed)
+    {
+        var (state, view) = JoinedState();
+        view.NativeRootClassName = "DBView3d";
+        var viewer = new TfBlockDeserializer.NativeParams();
+        viewer.Fields["621:m_projMethodType"] = 1;
+        viewer.Fields["4122:m_modelClipBoxId"] = 314;
+        state.NativeParams[313] = viewer;
+        var box = new TfBlockDeserializer.NativeParams { ModelClipBoxEnabled = false };
+        box.Fields["2505:m_viewer3dId"] = 313;
+        state.NativeParams[314] = box;
+        var sun = new TfBlockDeserializer.NativeParams();
+        sun.Fields["m_ownerDBViewId"] = ownerView;
+        sun.Fields["3878:m_type"] = type;
+        if (relativeToView is int relative) sun.Fields["3878:m_bRelativeToView"] = relative;
+        sun.DoubleFields["3878:m_dAzimuth"] = 0.5;
+        sun.DoubleFields["3878:m_dAltitude"] = 0.75;
+        state.NativeParams[700] = sun;
+        var display = new ViewModelDisplay(4, false, false, 0) { Lighting = new(1, 0, 100, 40, 700, 1, 0) };
+        state.ThreeDimensionalDisplay[312] = display;
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view] }, state);
+
+        var saved = view.OrthographicDisplay!;
+        Assert.Equal(display.Lighting with { ViewRelativeSun = null }, saved.Lighting! with { ViewRelativeSun = null });
+        (double, double)? expected = followed ? (0.5, 0.75) : null;
+        Assert.Equal(expected, saved.Lighting!.ViewRelativeSun);
+    }
+
+    [Theory]
     // The stored mode: 0 none, 1 clip with a line, 2 clip without a line; -1 leaves it to the far side of the box.
     [InlineData("DBViewSection", -1, true, true, false)]
     [InlineData("DBViewSection", -1, false, false, false)]

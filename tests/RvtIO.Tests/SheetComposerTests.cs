@@ -2635,6 +2635,156 @@ public class SheetComposerTests
         Assert.Equal(new byte[] { expected, expected, expected }, image.Rgb[center..(center + 3)]);
     }
 
+    // A face of the Shaded 3D view below, looking from +Z and -Y: its right axis is X, its up axis tilts 37° off Z.
+    private static (double[] Normal, double[][] Vertices) SavedViewFace(string name) => name switch
+    {
+        "top" => ([0, 0, 1], [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]]),
+        "front" => ([0, -1, 0], [[-1, -1, 0], [1, -1, 0], [1, -1, 2], [-1, -1, 2]]),
+        "roof" => ([Math.Sqrt(0.5), 0, Math.Sqrt(0.5)], [[0, -1, 1], [1, -1, 0], [1, 1, 0], [0, 1, 1]]),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    private static ViewLighting SavedViewLighting(double azimuthDegrees, double altitudeDegrees, long sunlight = 100,
+        int shadowIntensity = 0, bool castShadows = false, long ambient = 0, long scheme = 1, bool followsCamera = true) =>
+        new(scheme, ambient, sunlight, shadowIntensity, 700, castShadows ? 1 : 0, 0)
+        {
+            ViewRelativeSun = followsCamera ? (azimuthDegrees * Math.PI / 180, altitudeDegrees * Math.PI / 180) : null,
+        };
+
+    private static (byte Red, byte Green, byte Blue) RenderSavedView(ViewLighting? lighting, string face,
+        (int Pattern, int Color)? projectionFill = null)
+    {
+        int category = (int)BuiltInCategory.OST_MechanicalEquipment;
+        var (normal, vertices) = SavedViewFace(face);
+        var view = View(300, "Shaded 3D", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 0.6, 0.8], [0, 0.8, -0.6], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]);
+        view.HasSavedOrthographicProjection = true;
+        view.OrthographicDisplay = new(4, false, projectionFill.HasValue, 0)
+        {
+            Lighting = lighting,
+            CategoryProjectionFills = projectionFill is { } fill
+                ? new Dictionary<int, (int, int)> { [category] = fill } : null,
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, new Element
+            {
+                Id = 400, CategoryId = category,
+                Geometry = new() { Faces = [new() { Normal = normal, OuterVertices = [.. vertices] }] },
+            }],
+            FillPatterns = new Dictionary<int, (string Name, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids)>
+            {
+                [501] = ("Pattern", []),
+            },
+        });
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        Assert.NotNull(ShadedViewport.Render(page, document, view, 100, 100, 100));
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        int pixel = 3 * ((image.Height / 2) * image.Width + image.Width / 2);
+        return (image.Rgb[pixel], image.Rgb[pixel + 1], image.Rgb[pixel + 2]);
+    }
+
+    [Theory]
+    // The sun is saved in the camera's frame: azimuth from the viewing direction towards the right, altitude towards the
+    // view's up axis. Each tone is 128 (the grey of a face without a material) times the saved light floor plus
+    // the face's cosine to the sun, worked out by hand for the view above.
+    [InlineData("top", 0, 100, 96)]
+    [InlineData("top", 0, 50, 86)]
+    [InlineData("front", 0, 100, 45)]
+    [InlineData("roof", 0, 100, 81)]
+    [InlineData("roof", 45, 100, 131)]
+    [InlineData("roof", -45, 100, 67)]
+    public void ShadedViewport_LightsASavedShadedViewFromTheSunThatFollowsTheCamera(
+        string face, double azimuth, long sunlight, byte expected)
+    {
+        var (red, green, blue) = RenderSavedView(SavedViewLighting(azimuth, 60, sunlight), face);
+
+        Assert.Equal((expected, expected, expected), (red, green, blue));
+    }
+
+    [Theory]
+    [InlineData(1, 20, 60, true)]
+    [InlineData(0, 0, 60, true)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(1, 0, 60, false)]
+    public void ShadedViewport_KeepsTheUnlitToneWhenTheSavedLightIsNotTheCalibratedOne(
+        long scheme, long ambient, double altitude, bool followsCamera)
+    {
+        var lighting = SavedViewLighting(0, altitude, ambient: ambient, scheme: scheme, followsCamera: followsCamera);
+
+        Assert.Equal(((byte)192, (byte)192, (byte)192), RenderSavedView(lighting, "top"));
+    }
+
+    [Theory]
+    [InlineData("front", true, 40, 27)]
+    [InlineData("front", false, 40, 45)]
+    [InlineData("front", true, 0, 45)]
+    [InlineData("top", true, 40, 96)]
+    public void ShadedViewport_DarkensTheFacesTurnedFromTheSavedSunByTheSavedShadowIntensity(
+        string face, bool castShadows, int intensity, byte expected)
+    {
+        var lighting = SavedViewLighting(0, 60, shadowIntensity: intensity, castShadows: castShadows);
+
+        Assert.Equal((expected, expected, expected), RenderSavedView(lighting, face));
+    }
+
+    [Theory]
+    [InlineData(false, 58)]
+    [InlineData(true, 96)]
+    public void ShadedViewport_CastsTheShadowOfAnOpaquePlateButNotOfGlassInASavedShadedView(bool glass, byte expected)
+    {
+        var view = View(300, "Shaded 3D", 0);
+        view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 0.6, 0.8], [0, 0.8, -0.6], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]);
+        view.HasSavedOrthographicProjection = true;
+        view.OrthographicDisplay = new(4, false, false, 0) { Lighting = SavedViewLighting(0, 60, shadowIntensity: 40, castShadows: true) };
+        var pane = new Element { Id = 501, SerializedMaterialTransparency = glass ? 0.5 : 0 };
+        Add(pane, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x808080);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            [
+                view,
+                new Element
+                {
+                    Id = 400, CategoryId = (int)BuiltInCategory.OST_Floors,
+                    Geometry = new() { Faces = [new() { Normal = [0, 0, 1], OuterVertices =
+                        [[-3, -5, 0], [3, -5, 0], [3, 3, 0], [-3, 3, 0]] }] },
+                },
+                new Element
+                {
+                    Id = 401, CategoryId = (int)BuiltInCategory.OST_Floors,
+                    Geometry = new() { Faces = [new() { Normal = [0, 0, 1], RenderStyleId = pane.Id, OuterVertices =
+                        [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]] }] },
+                },
+                pane,
+            ],
+        });
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        var frame = Assert.IsType<(double X, double Y, double Width, double Height)>(
+            ShadedViewport.Render(page, document, view, 100, 100, 100));
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+        // The sun is (0, 0.92, 0.39) in the model: the plate, one foot up, shadows the floor 2.34 feet towards -Y.
+        const double factor = 304.8 / 100, shadowY = -0.9196152422706633 / 0.3928203230275509;
+        double screenX = 100, screenY = 100 + factor * 0.6 * shadowY;
+        int column = (int)((screenX - frame.X) * image.Width / frame.Width);
+        int row = (int)((frame.Y + frame.Height - screenY) * image.Height / frame.Height);
+        int pixel = 3 * (row * image.Width + column);
+
+        Assert.Equal(new byte[] { expected, expected, expected }, image.Rgb[pixel..(pixel + 3)]);
+    }
+
+    [Fact]
+    public void ShadedViewport_LightsTheSolidProjectionFillOfASavedShadedView()
+    {
+        var (red, green, blue) = RenderSavedView(SavedViewLighting(0, 60), "top", (501, 0x00808040));
+
+        Assert.Equal(((byte)48, (byte)96, (byte)96), (red, green, blue));
+    }
+
     [Fact]
     public void ShadedViewport_StrokesTheTerrainBoxWithoutInkingCapSeams()
     {

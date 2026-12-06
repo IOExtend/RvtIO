@@ -67,6 +67,43 @@ public class AnalyticalGraphicsTests
         }
     }
 
+    [Fact]
+    public void ShadedViewWithASavedSunAndNoFacesStillDrawsTheAnalyticalStrokesAsVectors()
+    {
+        const int memberId = 40, viewId = 41, styleId = 72;
+        const int memberCategory = (int)BuiltInCategory.OST_BeamAnalytical;
+        const int styleCategory = (int)BuiltInCategory.OST_BeamStartSegment;
+        var view = new Element
+        {
+            Id = viewId, HasSavedOrthographicProjection = true,
+            OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]),
+            // Shaded, cast shadows on, sun behind the camera and 60° up: lit as a solid view would be.
+            OrthographicDisplay = new(4, false, false, 0)
+            {
+                AnalyticalModelsExcluded = false,
+                Lighting = new(1, 0, 100, 40, 700, 1, 0) { ViewRelativeSun = (Math.PI, Math.PI / 3) },
+            },
+            ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 2, 3, true),
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = { view, new Element { Id = memberId, CategoryId = memberCategory } },
+            AnalyticalMemberGraphics = new Dictionary<int, IReadOnlyList<StyledModelLine>>
+                { [memberId] = [new([1, 2, 0], [3, 2, 0], styleId)] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [styleId] = (styleCategory, -1, 1, 1, 200, -3000010) },
+            PenWidthTable = (new Dictionary<int, double[]> { [200] = [0.35 / 304.8] }, []),
+        };
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+
+        var rect = ShadedViewport.Render(page, RvtDocument.FromInfo(info), view, 100, 100, 200);
+
+        Assert.True(rect.HasValue);
+        Assert.Contains("0.7843 0 0 RG", page.Content);
+        Assert.DoesNotContain(" Do", page.Content);
+    }
+
     private static byte[] MemberBlock()
     {
         using var stream = new MemoryStream();

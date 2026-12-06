@@ -122,6 +122,8 @@ internal static partial class RebarReader
             "RebarSystemBase" => field.Name == "m_sketchId",
             "DBView" => field.Name == "m_pViewDisplayMgr",
             "ViewDisplayModel" => field.Name is "m_surfaces" or "m_bShowSurfacePatterns" or "m_edges" or "m_transparency",
+            "ViewDisplayMgr" => field.Name == "m_lighting",
+            "ViewDisplayLighting" or "ViewDisplayShadows" => true,
             "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane",
             "Matchline" => field.Name is "m_sketchId" or "m_bottomLevelId" or "m_topLevelId"
                 or "m_bottomOffset" or "m_topOffset",
@@ -150,6 +152,19 @@ internal static partial class RebarReader
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
             or "m_showSolidViewIds" or "m_detailViewIds"
             ? WideBlockWalker.AllItemsKeyPrefix + key : key;
+    }
+
+    /// <summary>The lighting of a 3D view's display manager, read from the fields the manager itself or its inline lighting
+    /// and shadow settings own; a field the walk did not capture reads -1.</summary>
+    internal static ViewLighting ReadLighting(WideBlockWalker.Walk view, int manager)
+    {
+        long Field(string key) => view.Captures
+            .Where(f => f.QueueIndex == manager && f.Key == key)
+            .Select(f => f.Integer).DefaultIfEmpty(-1).First();
+        return new(Field("ViewDisplayMgr.m_lighting"), Field("ViewDisplayLighting.m_ambientLightIntensity"),
+            Field("ViewDisplayLighting.m_sunlightIntensity"), Field("ViewDisplayLighting.m_shadowIntensity"),
+            Field("ViewDisplayLighting.m_sunAndShadowSettingsId"), Field("ViewDisplayShadows.m_castShadows"),
+            Field("ViewDisplayShadows.m_ambientShadows"));
     }
 
     /// <summary>True for the schema of Revit 2020 and 2021, whose RebarSystemLayer has no m_uncutCurves: the bars of a system are the held
@@ -297,6 +312,7 @@ internal static partial class RebarReader
                         var display = ViewTransparencyReader.Apply(walker, view,
                             new((int)surfaces, edges == 1, Field("ViewDisplayModel.m_bShowSurfacePatterns", 0) == 1,
                                 (int)transparency));
+                        display = display with { Lighting = ReadLighting(view, manager) };
                         if (cls == sectionView)
                         {
                             if (display.ElementTransparency is { Count: > 0 } || display.CategoryTransparency is { Count: > 0 })
