@@ -2172,6 +2172,12 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   clips to the model frame. A trace with no decoded points uses the available straight ray, and views without
   a section extent record leave no mark. The ink uses the Sections projection pen. Supported filled heads
   and tails use the section type's symbols and the placed viewport's detail and sheet numbers.
+  A section or elevation view that stands upright shows the filled mark of another straight section that is square
+  to it, in a view no coarser than that section allows: the section's trace must lie inside the line the view is cut
+  along (the crop width where the view saved no cut line), its depth range must cross the view plane, and its heights
+  must overlap the view's, unless the section is hidden in the view. The mark runs the crop height plus one inch of
+  paper past each edge, narrowed to the heights of the other section, with the head at the top looking the way that
+  section looks. A mark of one vertical leg in a plan keeps upright labels and a horizontal diameter through the head.
   Segmented section traces and view reference marks are outside the supported subset.
 
 ## Next steps

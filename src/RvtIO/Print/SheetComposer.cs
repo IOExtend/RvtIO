@@ -712,6 +712,8 @@ public static partial class SheetComposer
                             elevation.MinX, elevation.MinY, crop);
                         DetailAnnotations.DrawSectionKeynotes(page2, document, viewElement, crop, scale,
                             cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
+                        ElevationPrinter.DrawSectionViewMarks(page2, document, viewElement, crop, scale,
+                            cropOriginX, cropOriginY, elevation.MinX, elevation.MinY);
                     }
                     if (direction == "section" && viewElement != null)
                         DetailAnnotations.DrawCallouts(page2, document, viewElement, crop, scale,

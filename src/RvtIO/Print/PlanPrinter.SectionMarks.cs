@@ -10,10 +10,33 @@ public static partial class PlanPrinter
         IReadOnlyList<(double X, double Y)> line, (double X0, double Y0, double X1, double Y1)? frame, double pen)
     {
         // Filled head and tail with parallel terminal legs in an axis-aligned plan.
+        if (document.GetElement(planId)?.ViewCrop is not { Right: [1, 0, 0], Up: [0, 1, 0] }
+            || document.GetElement(sectionId) is not { ViewDirection: [var dx, var dy, 0] }
+            || ViewPhaseVisibility.Hides(document.RawData, planId, sectionId))
+            return false;
+
+        var start = line[0];
+        var end = line[^1];
+        double ax = line[1].X - start.X, ay = line[1].Y - start.Y;
+        double length = double.Hypot(ax, ay);
+        if (!(length > 0 && double.IsFinite(length))) return false;
+        double ux = ax / length, uy = ay / length;
+        double perpendicular = ux * dy - uy * dx;
+        if (!(Math.Abs(perpendicular) > 1 - 1e-8)) return false;
+        double vx = -uy * Math.Sign(perpendicular), vy = ux * Math.Sign(perpendicular);
+        bool Contains((double X, double Y) p) => frame is not { } f
+            || (p.X >= f.X0 && p.X <= f.X1 && p.Y >= f.Y0 && p.Y <= f.Y1);
+        if (!Contains(start) || !Contains(end)) return false;
+        return DrawFilledSectionMark(page, document, sectionId, line, ux, uy, vx, vy, pen);
+    }
+
+    /// <summary>Draws the filled section mark of a section along <paramref name="line"/>: the head at its start and
+    /// the tail at its end, where u is the way the line runs and v the side the section looks to.</summary>
+    internal static bool DrawFilledSectionMark(PdfPage page, RvtDocument document, int sectionId,
+        IReadOnlyList<(double X, double Y)> line, double ux, double uy, double vx, double vy, double pen)
+    {
         if (page.Owner.Font is not { } font
-            || document.GetElement(planId)?.ViewCrop is not { Right: [1, 0, 0], Up: [0, 1, 0] }
-            || document.GetElement(sectionId) is not { ViewDirection: [var dx, var dy, 0] } section
-            || ViewPhaseVisibility.Hides(document.RawData, planId, sectionId)
+            || document.GetElement(sectionId) is not { } section
             || document.GetElement(section.TypeId)?.LookupParameter(BuiltInParameter.SECTION_TAG)?.Value is not int tag
             || document.RawData.SectionMarkerSymbols?.GetValueOrDefault(tag) is not (var head, var tail)
             || document.GetElement(head) is not { FamilyName: "M_Section Head - Filled", BoundingBox: { Length: 6 } headBox }
@@ -27,13 +50,6 @@ public static partial class PlanPrinter
             return false;
         var start = line[0];
         var end = line[^1];
-        double ax = line[1].X - start.X, ay = line[1].Y - start.Y;
-        double length = double.Hypot(ax, ay);
-        if (!(length > 0 && double.IsFinite(length))) return false;
-        double ux = ax / length, uy = ay / length;
-        double perpendicular = ux * dy - uy * dx;
-        if (!(Math.Abs(perpendicular) > 1 - 1e-8)) return false;
-        double vx = -uy * Math.Sign(perpendicular), vy = ux * Math.Sign(perpendicular);
 
         double radius = -headBox[1] * FeetToMillimetres;
         double tip = headBox[4] * FeetToMillimetres;
@@ -46,9 +62,6 @@ public static partial class PlanPrinter
 
         (double X, double Y) At((double X, double Y) p, double x, double y) =>
             (p.X + x * ux + y * vx, p.Y + x * uy + y * vy);
-        bool Contains((double X, double Y) p) => frame is not { } f
-            || (p.X >= f.X0 && p.X <= f.X1 && p.Y >= f.Y0 && p.Y <= f.Y1);
-        if (!Contains(start) || !Contains(end)) return false;
 
         var viewport = document.Elements.FirstOrDefault(element => element.ViewportViewId == sectionId && element.OwnerViewId is > 0);
         string number = viewport?.OwnerViewId is int sheetId
@@ -57,8 +70,10 @@ public static partial class PlanPrinter
         var mid = At(start, center, 0);
         var left = At(mid, -tip, 0);
         var right = At(end, tailWidth, 0);
-        bool vertical = line.Count > 2 && Math.Abs(ux) < 1e-8;
-        if (line.Count == 2)
+        // A mark along the vertical keeps its labels upright and a horizontal diameter through the head,
+        // whether the trace is one leg or several.
+        bool vertical = Math.Abs(ux) < 1e-8;
+        if (line.Count == 2 && !vertical)
             page.DrawLine(left.X, left.Y, right.X, right.Y, pen);
         else
         {

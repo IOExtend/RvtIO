@@ -1,0 +1,188 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+using RvtIO.Print;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>The filled section mark where a vertical view shows another section (ElevationPrinter) and where a plan
+/// shows a section that runs straight across it (PlanPrinter).</summary>
+public class SectionViewMarkTests
+{
+    private const int PlanId = 29, ViewId = 30, SectionId = 31, TypeId = 32, TagId = 33, HeadId = 34, TailId = 35;
+    private const double Feet = 304.8;
+    private const double Scale = 50;
+    private const double OriginX = 100, OriginY = 200;
+
+    // The view looks along +y with its up axis vertical; its crop is 20 ft wide and 20 ft high above the origin.
+    private static ViewCropFrame ViewCrop() =>
+        new(0, 0, 0, [1, 0, 0], [0, 0, 1], [0, 1, 0], -10, 0, 10, 20, true) { FarClip = 50 };
+
+    [SkippableTheory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void DrawSectionViewMarks_StandsTheMarkOneInchOfPaperPastTheCropAndLooksTheWayTheSectionLooks(int side)
+    {
+        // The section crosses the view 5 ft to the right of its origin and covers more heights than the view does.
+        var (document, view) = Build([side, 0, 0], [[5, -5, 0], [5, 30, 0]], -30, 40);
+        var page = NewPage();
+
+        ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
+
+        double x = OriginX + 5 * Feet / Scale;
+        double top = OriginY + (20 * Feet + 25.4 * Scale) / Scale, bottom = OriginY - 25.4;
+        Assert.Contains(Segments(page), s => Near(s, x, top, x, bottom));
+        // The tail stands 9 mm to the side the section looks to, and the sheet number says the view is not placed.
+        Assert.Contains(Number(x + side * 9.144), page.Content);
+        Assert.DoesNotContain(Number(x - side * 9.144), page.Content);
+        Assert.True(HasText(page, "---"));
+    }
+
+    [SkippableFact]
+    public void DrawSectionViewMarks_NarrowsTheMarkToTheHeightsOfTheOtherSection()
+    {
+        var (document, view) = Build([1, 0, 0], [[5, -5, 0], [5, 30, 0]], 2, 12);
+        var page = NewPage();
+
+        ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
+
+        double x = OriginX + 5 * Feet / Scale;
+        Assert.Contains(Segments(page), s => Near(s, x, OriginY + 12 * Feet / Scale, x, OriginY + 2 * Feet / Scale));
+    }
+
+    [SkippableTheory]
+    [InlineData("inside", true)]
+    [InlineData("beside the crop", false)]
+    [InlineData("beside the cut line", false)]
+    [InlineData("behind the view", false)]
+    [InlineData("in front of the view", false)]
+    [InlineData("above the view", false)]
+    [InlineData("below the view", false)]
+    [InlineData("not square to the view", false)]
+    [InlineData("jogged", false)]
+    [InlineData("hidden in coarser views", false)]
+    public void DrawSectionViewMarks_MarksOnlyTheStraightSectionsThatMeetTheCutLineOfTheView(string where, bool drawn)
+    {
+        double[] direction = [1, 0, 0];
+        double[][] cut = [[5, -5, 0], [5, 30, 0]];
+        double bottom = -30, top = 40, coarser = 0;
+        switch (where)
+        {
+            case "beside the crop": cut = [[15, -5, 0], [15, 30, 0]]; break;
+            case "beside the cut line": cut = [[8, -5, 0], [8, 30, 0]]; break;
+            case "behind the view": cut = [[5, -30, 0], [5, -5, 0]]; break;
+            case "in front of the view": cut = [[5, 5, 0], [5, 30, 0]]; break;
+            case "above the view": bottom = 22; top = 40; break;
+            case "below the view": bottom = -30; top = -2; break;
+            case "not square to the view": direction = [0, 1, 0]; break;
+            case "jogged": cut = [[5, -5, 0], [5, 10, 0], [6, 10, 0], [6, 30, 0]]; break;
+            case "hidden in coarser views": coarser = 1 / 20.0; break;
+        }
+        var (document, view) = Build(direction, cut, bottom, top, coarser);
+        var page = NewPage();
+
+        ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
+
+        Assert.Equal(drawn, HasText(page, "---"));
+    }
+
+    [SkippableFact]
+    public void DrawContent_DrawsAVerticalMarkOfOneLegWithAnUprightLabelAndADiameter()
+    {
+        // A plan section that runs along the vertical of the sheet with a head at its top end: the labels stand
+        // upright and a horizontal diameter crosses the head, as for a mark of several legs.
+        var (document, _) = Build([1, 0, 0], [[5, -5, 0], [5, 30, 0]], -30, 40);
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 10000, 10000);
+        var page = NewPage();
+        var mark = new SectionMark([(3000, 9000), (3000, 1000)], true, "Section", SectionId);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, sectionMarks: [mark], document: document, planViewId: PlanId);
+
+        double radius = 0.02 * Feet, centerY = 20 + 9000.0 / 100 + radius;
+        Assert.Contains(Segments(page), s => Near(s, 50 - radius, centerY, 50 + radius, centerY));
+        Assert.True(HasText(page, "---"));
+        Assert.DoesNotContain(" Tm ", page.Content);
+    }
+
+    private static (RvtDocument Document, Element View) Build(double[] direction, double[][] cut,
+        double sectionBottom, double sectionTop, double coarser = 0)
+    {
+        double tip = 0.02 * Math.Sqrt(2);
+        // The view is cut along 12 ft of its width, 6 ft to either side of its origin.
+        var view = new Element
+        {
+            Id = ViewId, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewSection",
+            SectionViewerId = 801, ViewCrop = ViewCrop(),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                new Element { Id = PlanId, ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], -20, -20, 20, 20, true) },
+                view,
+                new Element
+                {
+                    Id = SectionId, TypeId = TypeId, CategoryId = (int)BuiltInCategory.OST_Views,
+                    NativeRootClassName = "DBViewSection", SectionViewerId = 800, ViewDirection = direction,
+                    ViewCrop = new(5, 10, 0, [0, -1, 0], [0, 0, 1], [1, 0, 0], -5, sectionBottom, 5, sectionTop, true),
+                },
+                new Element { Id = TypeId, Parameters = { Param(BuiltInParameter.SECTION_TAG, TagId) } },
+                new Element { Id = HeadId, FamilyName = "M_Section Head - Filled",
+                    BoundingBox = [-0.02 - tip, -0.02, 0, -0.02 + tip, tip, 0] },
+                new Element { Id = TailId, FamilyName = "M_Section Tail - Filled", BoundingBox = [-0.007, 0, 0, 0, 0.03, 0] },
+            },
+            SectionMarkerSymbols = new Dictionary<int, (int Head, int Tail)> { [TagId] = (HeadId, TailId) },
+            TitleBlockLabels = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>>
+            {
+                [HeadId] =
+                [
+                    new(-0.02, 0.009, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0x480,
+                        (int)BuiltInParameter.VIEWER_DETAIL_NUMBER, "", ""),
+                    new(-0.02, -0.009, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0x480,
+                        (int)BuiltInParameter.VIEWER_SHEET_NUMBER, "", ""),
+                ],
+            },
+        });
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [800] = (-1, coarser, cut),
+            [801] = (-1, 0, [[-6, 0, 0], [6, 0, 0]]),
+        };
+        return (document, view);
+    }
+
+    private static PdfPage NewPage()
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        return new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+    }
+
+    private static bool HasText(PdfPage page, string value) => page.Content.Contains(
+        $"<{string.Concat(value.Select(character => page.Owner.Font!.GlyphOf(character).ToString("X4")))}> Tj",
+        StringComparison.Ordinal);
+
+    private static string Number(double millimetres) =>
+        Math.Round(millimetres * 72 / 25.4, 4).ToString("0.####", CultureInfo.InvariantCulture);
+
+    private static List<(double X1, double Y1, double X2, double Y2)> Segments(PdfPage page)
+    {
+        const string number = @"(-?[\d.]+)";
+        return Regex.Matches(page.Content, $@"(?m)^{number} {number} m {number} {number} l S$")
+            .Select(match => (X1: Millimetres(match, 1), Y1: Millimetres(match, 2),
+                X2: Millimetres(match, 3), Y2: Millimetres(match, 4))).ToList();
+
+        static double Millimetres(Match match, int group) =>
+            double.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture) * 25.4 / 72;
+    }
+
+    private static bool Near((double X1, double Y1, double X2, double Y2) segment, double x1, double y1, double x2, double y2) =>
+        Math.Abs(segment.X1 - x1) < 0.01 && Math.Abs(segment.Y1 - y1) < 0.01
+        && Math.Abs(segment.X2 - x2) < 0.01 && Math.Abs(segment.Y2 - y2) < 0.01;
+
+    private static Parameter Param(BuiltInParameter id, object value) =>
+        new() { Id = (int)id, Definition = new() { Id = (int)id }, StorageType = StorageType.ElementId, Value = value };
+}
