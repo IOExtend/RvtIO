@@ -45,19 +45,16 @@ internal static class FamilyNested
         if (hidden.Count > 0) return No("unsupported-construct", "forms that a parameter hides");
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
-        if (model.Revolutions.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0)
-            return No("unsupported-construct", "revolutions, combinations or instances of its own");
+        if (model.Revolutions.Count > 0 || model.Sweeps.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0)
+            return No("unsupported-construct", "revolutions, sweeps, combinations or instances of its own");
         if (model.Extrusions.Any(extrusion => extrusion.VisibilityParameterId != null || extrusion.MaterialParameterId != null))
             return No("unsupported-construct", "forms with a visibility or a material parameter");
         if (!listed.Select(item => item.Element.Id).Order().SequenceEqual(model.Extrusions.Select(extrusion => extrusion.ElementId).Order()))
             return No("saved-state-mismatch", "the forms of its type");
 
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
-        var stored = new Dictionary<int, IReadOnlyList<GeoFace>>();
-        foreach (var (element, body) in listed)
-            if (ElementMeshes.WholeFaces(body) is { } whole) stored[element.Id] = whole;
         var (matched, mismatch) = FamilySavedState.Match(model, saved,
-            (extrusion, key) => extrusion.Materials.GetValueOrDefault(key), stored);
+            (extrusion, key) => extrusion.Materials.GetValueOrDefault(key), ElementMeshes.StoredFaces(info, listed, model));
         if (matched == null) return No(mismatch!.Code, mismatch.Detail);
         if (nested.Formulas.CheckStored() is { } wrong) return No("unsupported-construct", "formulas: " + wrong);
         return (new NestedShape { Link = nested.Link, Model = model, Formulas = nested.Formulas, TypeValues = saved }, null);

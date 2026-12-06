@@ -50,12 +50,25 @@ internal static class FamilyEmptyContent
             && DrawsNothing(loaded, depth + 1));
     }
 
-    /// <summary>The records without the dimensions that only concern content no type shows.</summary>
+    /// <summary>The records without the dimensions that only concern content no type shows, and without the forms no type
+    /// draws that no relation names.</summary>
     internal static FamilyRecords Prune(FamilyRecords records)
     {
         // Taken from all the dimensions: one of those left out can be what ties a plane to a pinned one.
         var standing = Standing(records);
-        return PruneForms(PruneInstances(records, standing), standing);
+        var placed = PruneInstances(records, standing);
+        if (records.UndrawnForms is not { Count: > 0 } forms) return placed;
+        // A form no type draws that a dimension names carries what that ties: it is computed with its sketches.
+        var named = placed.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References).Select(r => r.ElementId).ToHashSet();
+        var computed = placed.Extrusions.Select(form => form.Id).Concat((placed.Revolutions ?? []).Select(form => form.Id))
+            .Concat((placed.Sweeps ?? []).Select(form => form.Id)).Where(id => forms.Contains(id) && named.Contains(id)).ToHashSet();
+        bool Kept(int id) => !forms.Contains(id) || computed.Contains(id);
+        return PruneForms(placed with
+        {
+            Extrusions = [.. placed.Extrusions.Where(form => Kept(form.Id))],
+            Revolutions = placed.Revolutions?.Where(form => Kept(form.Id)).ToList(),
+            Sweeps = placed.Sweeps?.Where(form => Kept(form.Id)).ToList(),
+        }, forms.Where(id => !computed.Contains(id)), standing);
     }
 
     /// <summary>The planes that stand where they are whatever the parameters are: those that stay
@@ -79,9 +92,8 @@ internal static class FamilyEmptyContent
     /// <summary>The records without the dimensions of the sketches of a form no type draws, when nothing else reaches into
     /// them: each dimension in those sketches, or that names something in them, names nothing outside but planes that stand,
     /// and nothing else refers to anything in them.</summary>
-    private static FamilyRecords PruneForms(FamilyRecords records, HashSet<int> standing)
+    private static FamilyRecords PruneForms(FamilyRecords records, IEnumerable<int> forms, HashSet<int> standing)
     {
-        if (records.UndrawnForms is not { Count: > 0 } forms) return records;
         var users = records.Referrers.Where(r => r.Field == "SketchPlane.m_userId").ToLookup(r => r.RecordId, r => r.TargetId);
         var dropped = new HashSet<FamilyDimensionRecord>(ReferenceEqualityComparer.Instance);
         foreach (int form in forms)

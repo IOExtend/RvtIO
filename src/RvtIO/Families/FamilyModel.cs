@@ -53,9 +53,30 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
     long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
 
+/// <summary>The way a segment of the path of a sweep runs: along the axis <c>Axis</c>, with it (1) or against it (-1).</summary>
+internal readonly record struct FamilyStep(int Axis, int Way);
+
+/// <summary>Two corners of a profile that no join of its sketch makes one: a type where they part has no closed profile.</summary>
+internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Second);
+
 /// <summary>
-/// A combination of forms: the shape of the family is that of the extrusions and revolutions <c>Members</c> names, which are
-/// all solid and always shown, and which no other combination holds. Its faces are those of its members, whole: the union
+/// A sweep of closed loops of straight lines and arcs along a path of straight segments in the plane across the axis
+/// <c>Normal</c>, each along another of its axes than the one before, which meet at mitres. <c>Path</c> holds the corners of
+/// the path: segment i runs from corner i to the next one (the first again in a <c>Closed</c> path) the way <c>Steps[i]</c>
+/// says. The loops are drawn on the segment <c>On</c>, in the plane across it; the component along its axis is not used. A
+/// point of a profile keeps its distance from each segment to the side of it the profile plane has it on, and its coordinate
+/// along <c>Normal</c>. <c>Arcs</c> is as that of an extrusion.
+/// </summary>
+internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<FamilyVertex> Path, IReadOnlyList<FamilyStep> Steps,
+    bool Closed, int On, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, long? MaterialParameterId, long? VisibilityParameterId,
+    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
+{
+    public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
+}
+
+/// <summary>
+/// A combination of forms: the shape of the family is that of the extrusions, revolutions and sweeps <c>Members</c> names, which
+/// are all solid and always shown, and which no other combination holds. Its faces are those of its members, whole: the union
 /// is not trimmed where they overlap.
 /// </summary>
 internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members);
@@ -75,9 +96,19 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 {
     public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
 
+    public IReadOnlyList<FamilySweep> Sweeps { get; init; } = [];
+
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
 
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
+
+    /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables
+    /// take part in the relations, and nothing but the saved state looks at them.</summary>
+    public IReadOnlyList<FamilyExtrusion> UnseenExtrusions { get; init; } = [];
+
+    public IReadOnlyList<FamilyRevolution> UnseenRevolutions { get; init; } = [];
+
+    public IReadOnlyList<FamilySweep> UnseenSweeps { get; init; } = [];
 }
 
 /// <summary>The value of every variable for one type, or why there is none.</summary>

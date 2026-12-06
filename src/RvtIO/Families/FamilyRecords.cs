@@ -15,6 +15,16 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
     public bool OnlyShows => !IsAlignment && FamilyRules.IsKnownDimensionFlags(false, Flags)
         && (Flags & FamilyRules.EqualityDimensionFlag) == 0 && ParameterIds.All(parameter => parameter == -1)
         && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
+
+    // Revit 2022 writes 136 and 137 on some locked labelled lengths of one segment and drives them as any other length.
+    private bool IsLengthWithEqualityBit => !IsAlignment && Flags is 136 or 137
+        && SegmentFlags is [FamilyRules.LockedSegmentFlag] && ParameterIds is [not -1];
+
+    /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
+    public bool HasKnownFlags => IsLengthWithEqualityBit || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+
+    /// <summary>A dimension whose segments keep equal lengths.</summary>
+    public bool IsEquality => !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
 }
 
 /// <summary>The circle or arc a curve is: its centre, the unit axes of its plane, its radius, and the angles of its ends
@@ -53,9 +63,9 @@ internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, i
 internal sealed record FamilySketchConstraint(int SketchId, string ClassName);
 
 /// <summary>A reference plane, a level or a host element. A host has no plane of its own: <c>Origin</c> and <c>Normal</c>
-/// are empty.</summary>
+/// are empty, and <c>Faces</c> are the planar faces of its stored geometry.</summary>
 internal sealed record FamilyPlaneRecord(int ElementId, string ClassName, long ReferenceName, double[] Origin,
-    double[] Normal, bool Pinned = false, bool DefinesOrigin = false)
+    double[] Normal, bool Pinned = false, bool DefinesOrigin = false, IReadOnlyList<FamilyHostFace>? Faces = null)
 {
     /// <summary>A plane that stays where it is whatever the parameters are: a level, a pinned plane, a plane that defines the
     /// origin or one of the centre planes.</summary>
@@ -83,6 +93,18 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
 internal sealed record FamilyRevolutionRecord(int Id, int SketchId, double StartAngle, double EndAngle, double[] PlaneOrigin,
     double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId);
 
+/// <summary>The side face of a sweep that a profile curve makes along a curve of the path: the sketch lines of the two.</summary>
+internal readonly record struct FamilySideFace(int ProfileLine, int PathLine);
+
+/// <summary>A sweep of a sketched profile along a path of straight lines of a sketch: the sketch plane of the path (where it is,
+/// and what it follows), its curves in order, closed or not; the profile sketch plane and its closed loops of lines and arcs;
+/// <c>ProfileLine</c>, the path curve the profile stands on; <c>ProfilePlanes</c>, the planes the profile is drawn from, the one
+/// across the path first and the two along it after; and the side faces by their geometry tags.</summary>
+internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] PathOrigin, double[] PathNormal, FamilyReference? PathHost,
+    IReadOnlyList<FamilyProfileCurve> Path, bool Closed, int ProfileSketchId, double[] ProfileOrigin, double[] ProfileNormal,
+    IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int ProfileLine, IReadOnlyList<FamilyPlaneRecord> ProfilePlanes,
+    IReadOnlyDictionary<int, FamilySideFace> SideFaces);
+
 /// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
 internal readonly record struct FamilyFaceOrigin(int Member, int Tag);
 
@@ -97,6 +119,9 @@ internal sealed record FamilyReferrer(int RecordId, string ClassName, string Fie
 
 /// <summary>A property of an element that a family parameter drives.</summary>
 internal sealed record FamilyAssociation(int ElementId, long ElementPropertyId, long FamilyParameterId);
+
+/// <summary>A planar face of the stored geometry of a host: its tag, a point on it and its normal.</summary>
+internal sealed record FamilyHostFace(int Tag, double[] Origin, double[] Normal);
 
 /// <summary>A plane of a symbol in the frame of the symbol: a point on it and its unit normal.</summary>
 internal sealed record FamilyLocalPlane(double[] Origin, double[] Normal);
@@ -129,4 +154,4 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyRevolutionRecord>? Revolutions = null, IReadOnlyList<FamilyCombinationRecord>? Combinations = null,
     IReadOnlyList<FamilyInstanceRecord>? Instances = null, IReadOnlyList<FamilySymbolRecord>? Symbols = null,
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
-    IReadOnlySet<int>? Imports = null);
+    IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null);

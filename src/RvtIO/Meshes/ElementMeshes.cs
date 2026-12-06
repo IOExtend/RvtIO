@@ -277,15 +277,18 @@ public static class ElementMeshes
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
         foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
             .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
+            .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
             .Concat(model.Placements.Select(placement => placement.VisibilityParameterId)).OfType<long>())
             if (!values.ContainsKey(visibility)) return Refused("underdetermined", visibility);
         var shown = model with
         {
             Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion.VisibilityParameterId, values))],
             Revolutions = [.. model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values))],
+            Sweeps = [.. model.Sweeps.Where(sweep => IsShown(sweep.VisibilityParameterId, values))],
         };
         foreach (long finish in shown.Extrusions.Select(extrusion => extrusion.MaterialParameterId)
-            .Concat(shown.Revolutions.Select(revolution => revolution.MaterialParameterId)).OfType<long>())
+            .Concat(shown.Revolutions.Select(revolution => revolution.MaterialParameterId))
+            .Concat(shown.Sweeps.Select(sweep => sweep.MaterialParameterId)).OfType<long>())
             if (!values.ContainsKey(finish)) return Refused("underdetermined", finish);
         var solution = FamilySolver.Solve(shown, values);
         if (solution.Positions is not { } positions) return new(null, solution.Refusal);
@@ -294,7 +297,11 @@ public static class ElementMeshes
         var material = MaterialIn(values);
         var built = shown.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
         var turned = shown.Revolutions.ToDictionary(revolution => revolution.ElementId);
-        var joined = shown.Combinations.ToDictionary(combination => combination.ElementId);
+        var swept = shown.Sweeps.ToDictionary(sweep => sweep.ElementId);
+        bool IsBuilt(int id) => built.ContainsKey(id) || turned.ContainsKey(id) || swept.ContainsKey(id);
+        // The members of a combination are hidden only with it, so one hidden member is a hidden combination.
+        var joined = shown.Combinations.Where(combination => combination.Members.All(IsBuilt))
+            .ToDictionary(combination => combination.ElementId);
         var elements = new List<ElementMesh>();
         foreach (int id in prepared.Elements)
         {
@@ -349,15 +356,31 @@ public static class ElementMeshes
                 continue;
             }
             joined.TryGetValue(id, out var combination);
-            if (combination == null && !built.ContainsKey(id) && !turned.ContainsKey(id))
+            if (combination == null && !IsBuilt(id))
             {
                 elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                 continue;
             }
-            // A combination is drawn as the faces of its members, whole: they are always shown, and the model has them all.
+            // A combination is drawn as the faces of its members, whole.
             var faces = new List<GeoFace>();
             foreach (int part in combination?.Members ?? [id])
             {
+                if (swept.TryGetValue(part, out var sweep))
+                {
+                    // The faces of a sweep are all of one style: that of a stored face of it, with the material of the type.
+                    if (!prepared.Faces!.TryGetValue((part, FamilySweepBuilder.SideKey), out var style)) return Refused("degenerate-geometry", part);
+                    int finish = sweep.MaterialParameterId is long chosenBy ? values.TryGetValue(chosenBy, out double chosen) ? (int)chosen : 0
+                        : Math.Max(style.RenderStyleId ?? 0, 0);
+                    var sides = FamilySweepBuilder.Faces(sweep, positions, facetsPerTurn);
+                    foreach (var face in sides)
+                    {
+                        face.RenderStyleId = finish;
+                        face.GeometryStyle = style.GeometryStyle;
+                        face.NestedRenderStyleId = style.NestedRenderStyleId;
+                    }
+                    faces.AddRange(sides);
+                    continue;
+                }
                 var keys = new List<FamilyFaceKey>();
                 var own = built.TryGetValue(part, out var extrusion)
                     ? FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
@@ -447,21 +470,21 @@ public static class ElementMeshes
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
         // of a combination are not listed: the combination is.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
-        var joined = model.Combinations.SelectMany(combination => combination.Members).ToHashSet();
+        var joined = model.Combinations.SelectMany(combination => combination.Members.Select(member => (member, combination.ElementId)))
+            .ToDictionary(pair => pair.member, pair => pair.ElementId);
+        bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
         if (!listed.Select(item => item.Element.Id).Order()
                 .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId))
-                    .Where(id => !joined.Contains(id)).Concat(model.Combinations.Select(combination => combination.ElementId))
+                    .Concat(model.Sweeps.Select(s => s.ElementId))
+                    .Where(id => !joined.ContainsKey(id)).Concat(model.Combinations.Select(combination => combination.ElementId))
                     .Concat(model.Placements.Select(placement => placement.ElementId)).Order())
-            || model.Extrusions.Any(extrusion => IsShown(extrusion.VisibilityParameterId, saved) == hidden.Contains(extrusion.ElementId))
-            || model.Revolutions.Any(revolution => IsShown(revolution.VisibilityParameterId, saved) == hidden.Contains(revolution.ElementId))
-            || model.Placements.Any(placement => IsShown(placement.VisibilityParameterId, saved) == hidden.Contains(placement.ElementId)))
+            || model.Extrusions.Any(extrusion => Differs(extrusion.ElementId, extrusion.VisibilityParameterId))
+            || model.Revolutions.Any(revolution => Differs(revolution.ElementId, revolution.VisibilityParameterId))
+            || model.Sweeps.Any(sweep => Differs(sweep.ElementId, sweep.VisibilityParameterId))
+            || model.Placements.Any(placement => Differs(placement.ElementId, placement.VisibilityParameterId)))
             return No("saved-state-mismatch", "the forms of the saved type");
 
-        var storedFaces = new Dictionary<int, IReadOnlyList<GeoFace>>();
-        foreach (var (element, body) in listed.Concat(document.RawData.Elements
-                     .Where(element => !element.IsBlockOnly && joined.Contains(element.Id)).Select(Held)))
-            // Faces the file holds only in part cannot be compared.
-            if (WholeFaces(body) is { } whole) storedFaces[element.Id] = whole;
+        var storedFaces = StoredFaces(document.RawData, listed, model);
         var (matched, mismatch) = FamilySavedState.Match(model, saved, MaterialIn(saved), storedFaces);
         if (matched == null) return No(mismatch!.Code, mismatch.Detail);
         var preparation = new FamilyPreparation(model, matched, listed.Select(item => item.Element.Id).ToArray(), null);
@@ -535,6 +558,23 @@ public static class ElementMeshes
 
     private static (Element Element, GeometryData? Body) Held(Element element) =>
         (element, element.SerializedComputedSymbolGeometry ?? element.Geometry);
+
+    /// <summary>The faces the saved state of a model is compared with, by element: those of the listed elements, and those of
+    /// the members of its combinations and of its forms no type draws, which the saved type does not list. Faces the file holds
+    /// only in part cannot be compared.</summary>
+    internal static Dictionary<int, IReadOnlyList<GeoFace>> StoredFaces(RevitFileInfo info,
+        IEnumerable<(Element Element, GeometryData? Body)> listed, FamilyModel model)
+    {
+        var unlisted = model.Combinations.SelectMany(combination => combination.Members)
+            .Concat(model.UnseenExtrusions.Select(form => form.ElementId))
+            .Concat(model.UnseenRevolutions.Select(form => form.ElementId))
+            .Concat(model.UnseenSweeps.Select(form => form.ElementId)).ToHashSet();
+        var faces = new Dictionary<int, IReadOnlyList<GeoFace>>();
+        foreach (var (element, body) in listed.Concat(info.Elements
+                     .Where(element => !element.IsBlockOnly && unlisted.Contains(element.Id)).Select(Held)))
+            if (WholeFaces(body) is { } whole) faces[element.Id] = whole;
+        return faces;
+    }
 
     /// <summary>The numbers of a type by parameter: lengths and other measures, yes/no as 1 or 0, and element keys.</summary>
     internal static Dictionary<long, double> ValuesOf(RvtFamilyType type)

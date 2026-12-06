@@ -15,7 +15,7 @@ namespace RvtIO.Tests.Families;
 public class FamilyTypeProgramTests
 {
     private const double Scale = 0.3048, Tolerance = 1e-9;
-    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103, Finish = 200, Visible = 201;
+    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103, Depth = 105, Offset = 106, Finish = 200, Visible = 201;
 
     // The materials of the synthetic families, and the graphics style 5 that gives material 9.
     private static bool IsMaterial(int id) => id is 7 or 8 or 9;
@@ -39,7 +39,12 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model Nested Refusal")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
-    [InlineData(typeof(FamilyModel), "Combinations Equations Extrusions Placements Revolutions Variables")]
+    // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations.
+    [InlineData(typeof(FamilyModel),
+        "Combinations Equations Extrusions Placements Revolutions Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+    [InlineData(typeof(FamilySweep), "Arcs Closed ElementId Gaps Loops MaterialParameterId Normal On Path Steps VisibilityParameterId")]
+    [InlineData(typeof(FamilyStep), "Axis Way")]
+    [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MayBeEmpty ParameterId Sign SourceElementId Terms")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
@@ -74,6 +79,16 @@ public class FamilyTypeProgramTests
             [(Width, double.NaN), (Height, 2)]);
 
         Assert.Equal(["", "", "degenerate-geometry", "underdetermined", "inconsistent"], codes);
+    }
+
+    // The page needs nothing of a form no type draws but its relations.
+    [SkippableFact]
+    public void WhatAFormNoTypeDrawsTiesIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyUnseenFormTests.With(right: null))),
+            [(Width, 3), (Height, 2)], [(Width, 4), (Height, 5)], [(Width, 0), (Height, 2)], [(Width, 3)]);
+
+        Assert.Equal(["", "", "degenerate-geometry", "underdetermined"], codes);
     }
 
     [SkippableFact]
@@ -143,6 +158,44 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void SweepsAreComputedAsInCSharp()
+    {
+        var pi = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Pi())),
+            [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 2), (Height, 2), (Depth, 0.2)],
+            [(Width, 3), (Height, 4), (Depth, 1.6)], [(Width, 3), (Height, 0.2), (Depth, 0.3)], [(Width, 3), (Height, 4)]);
+        var frame = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Frame())),
+            [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 0.5), (Height, 4), (Depth, 0.3)]);
+        var rounded = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Rounded())),
+            [(Width, 2), (Height, 2), (Depth, 0.2)], [(Width, 3), (Height, 4), (Depth, 0.2)], [(Width, 2), (Height, 2), (Depth, 0.3)]);
+        var split = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Split(0))),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (Offset, 0)], [(Width, 2), (Height, 2), (Depth, 0.2), (Offset, 0.1)]);
+
+        var outside = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Outside())),
+            [(Width, 2), (Height, 2), (Depth, 0.1), (Offset, 0.5)], [(Width, 2), (Height, 2), (Depth, 0.1), (Offset, 2.05)]);
+
+        Assert.Equal(["", "degenerate-geometry"], outside);
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry", "underdetermined"], pi);
+        Assert.Equal(["", "degenerate-geometry"], frame);
+        Assert.Equal(["", "", "inconsistent"], rounded);
+        Assert.Equal(["", "degenerate-geometry"], split);
+    }
+
+    [SkippableFact]
+    public void AMaterialAndAVisibilityParameterOfASweepActAsInCSharp()
+    {
+        var model = SyntheticSweep.Built(SyntheticSweep.Rounded());
+        model = model with { Sweeps = [model.Sweeps[0] with { MaterialParameterId = Finish, VisibilityParameterId = Visible }] };
+
+        var codes = AssertSame(Prepared(model),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (Finish, 7), (Visible, 1)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (Finish, 1234), (Visible, 1)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (Visible, 0)], [(Width, 2), (Height, 2), (Depth, 0.2), (Finish, 7)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (Visible, 1)]);
+
+        Assert.Equal(["", "", "", "underdetermined", "underdetermined"], codes);
+    }
+
+    [SkippableFact]
     public void HolesAndCombinationsAreComputedAsInCSharp()
     {
         // A plate with a round hole and a ring, joined; and an element of the shape that the model holds nothing of.
@@ -177,6 +230,31 @@ public class FamilyTypeProgramTests
             new([new(variable, 1)], parameter, sign, 0, 70 + variable);
         static IReadOnlyList<FamilyArcSegment?> Circle(int centreU, int centreV, int radius) =>
             [new FamilyArcSegment(centreU, centreV, radius, 1, 0, 2, 12), new FamilyArcSegment(centreU, centreV, radius, 1, 2, 2, 12)];
+    }
+
+    // A parameter that shows both forms of a combination shows or hides the combination in the page as in C#.
+    [SkippableFact]
+    public void ACombinationThatAParameterHidesIsComputedAsInCSharp()
+    {
+        var model = new FamilyModel(
+            [new(0, true), new(1, true), new(0, true), new(1, true), new(0, true), new(1, true), new(2, true), new(3, true)],
+            [],
+            [
+                new(50, [[new(0, 2, 0), new(1, 2, 0), new(1, 3, 0), new(0, 3, 0)]], 2, 4, 5,
+                    new Dictionary<FamilyFaceKey, int>(), null, Visible),
+                new(51, [[new(6, 2, 0), new(7, 2, 0), new(7, 3, 0), new(6, 3, 0)]], 2, 4, 5,
+                    new Dictionary<FamilyFaceKey, int>(), null, Visible),
+            ])
+        {
+            Combinations = [new(60, [50, 51])],
+        };
+        var prepared = Prepared(model) with { Elements = [60] };
+
+        var codes = AssertSame(prepared, [(Visible, 1)], [(Visible, 0)]);
+
+        Assert.Equal(["", ""], codes);
+        Assert.Empty(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [Visible] = 0 },
+            MaterialOf, 0).Elements!).Meshes);
     }
 
     // The instance stands at the height of one parameter; the other is what it takes, and the file stores it for the value 1.
@@ -285,7 +363,7 @@ public class FamilyTypeProgramTests
     }
 
     /// <summary>The model with a stored face for each face it has at its stored positions, and its forms as the elements.</summary>
-    private static FamilyPreparation Prepared(FamilyModel model)
+    internal static FamilyPreparation Prepared(FamilyModel model)
     {
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var faces = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>();
@@ -309,8 +387,11 @@ public class FamilyTypeProgramTests
                 if (!faces.ContainsKey((revolution.ElementId, key))) faces[(revolution.ElementId, key)] = Stored();
                 return 0;
             });
+        // The faces of a sweep are all of one style, which the one stored face of it gives.
+        foreach (var sweep in model.Sweeps) faces[(sweep.ElementId, FamilySweepBuilder.SideKey)] = Stored();
         var elements = model.Extrusions.Select(extrusion => extrusion.ElementId)
-            .Concat(model.Revolutions.Select(revolution => revolution.ElementId)).ToArray();
+            .Concat(model.Revolutions.Select(revolution => revolution.ElementId))
+            .Concat(model.Sweeps.Select(sweep => sweep.ElementId)).ToArray();
         return new FamilyPreparation(model, faces, elements, null);
     }
 

@@ -947,7 +947,9 @@ API between minor releases.
   the hosts, reference planes and voids of the template. A form hidden by the family parameter that drives its visibility
   has no geometry. `MeshSet.FamilyGaps` and the `family-incomplete` scene diagnostic say when the shape is incomplete.
 - `RvtDocument.FamilyTypes` reads the types of a family file and their parameter values from its records, and
-  `RvtSceneResult.FamilyTypes` lists them with value texts. The scene still holds the saved type only.
+  `RvtSceneResult.FamilyTypes` lists them with value texts. The scene still holds the saved type only. Besides the width
+  and the height, the thickness, the rough width and the rough height of each type are read as lengths, so a type whose
+  dimensions or forms depend on them can be computed.
 - `ElementMeshes.ComputeFamilyType` computes the shape of a family file in another of its types from the relations of the
   family, and `RvtSceneResult.FamilyTypes` gives each computed type its instances. Families of extrusions whose sides are
   straight lines along the family axes, or arcs and circles whose centre and radius the dimensions fix, are computed, and only
@@ -955,6 +957,11 @@ API between minor releases.
   is given. A circle takes the faces the file stores for it: the caps of a loop of arcs alone, or of a circle with circular
   holes (a ring), face inward, as the file keeps them, and a circle the file tessellates otherwise than evenly is refused as `saved-state-mismatch`. The circle of a hole
   is read whichever way round the file draws its halves.
+- A dimension of a family from a face of its host (the wall of a door or a window) can place that face: where no alignment
+  does, a length of one segment from a place that is known says where it is saved, which is taken only when the host stores
+  the face referred to there as the first or the last of its faces across the axis. The host stays there in every type, and
+  so does a centre or origin plane that holds the same group of places, so a type that changes what is between them is
+  refused. A locked labelled length of one segment whose flags carry the bit of an equality (136 and 137) holds its length.
 - A revolution of a whole turn about a line of its sketch along an axis of the sketch plane, whose profile is closed loops of
   straight lines (a cylinder, a ring, a cone, a stepped body, a slanted side) is computed like an extrusion: the surface of each
   line is cut into 18 facets, a line on the axis makes no face, a loop inside an odd number of loops is a hole, and a profile that
@@ -967,13 +974,38 @@ API between minor releases.
   share a material (the one its parameter gives), because the file cuts round surfaces as it likes; the way a stored face faces
   is not compared, since the file stores half of the side of a cone facing into the solid. A corner inside the circle that is on
   no such side (to the tolerance of 1e-6 feet) is a `saved-state-mismatch`.
-- A combination of forms (`FamilyGeomCombination`, joined solid geometry) of extrusions and revolutions of the family is
+- A sweep of a sketched profile along a path of straight lines of its sketch, one open chain or a closed loop of right-angle
+  corners along the family axes, with a profile of straight lines along its axes and quarter arcs, and without offsets, an
+  angle, a flip or segmented arcs, is computed like an extrusion, mitred at its corners. A profile arc is read when its sketch
+  holds it: a half of a closed circle, or an arc with an end held at its angle whose other end is placed along both axes of the
+  profile by a join to a straight line or by a locked dimension. An unlocked dimension holds a place of the profile only from
+  the profile itself or from the planes it is drawn from, and a profile that is left with a place nothing else holds is
+  refused. For the saved type the flat faces of the sweep are one for one
+  the stored ones, every stored curved face lies on the cylinder of one arc along one segment of the path and these reach
+  their corners, and all of them share one style and material. The path may also be a 3D path of straight lines, each picked
+  from a straight line of one sketch that lies where the curve does (the file keeps a copy of the curves and, for each, the
+  line it was picked from): the picked lines are the path, so what moves them moves the sweep. A sweep of a profile family
+  or along edges, along a 3D path of an arc, of an edge of a form, of a slanted line or of lines of several sketches, along
+  an arc or a slanted line, or in a loaded family is refused, and a type in which the sweep would fold over itself is refused
+  as `degenerate-geometry`.
+- A combination of forms (`FamilyGeomCombination`, joined solid geometry) of extrusions, revolutions and sweeps of the family is
   computed: it is drawn as the faces of its members, whole, so where the members overlap the faces inside the union stay and the
   shell is not a trimmed one. The file stores the joined shape trimmed and tessellated again, so for the saved type each member is
   checked on its own stored faces and the joined shape only by its bounding box against that of the stored faces of its members.
-  A combination without members, a form that two combinations hold, a member that is no extrusion or revolution of the family or
-  that a family parameter shows or hides, and a parameter that drives the combination itself are refused. A side alignment of two
+  A combination without members, a form that two combinations hold and a member that is no extrusion, revolution or sweep of
+  the family are refused. A family parameter that shows or hides a combination and every form it joins alike is computed, the combination
+  shown or hidden whole; one that drives only some of them, or only the combination, is refused. A combination that the saved
+  type hides in that way, whatever its forms are, does not make the shape of the saved type incomplete. A side alignment of two
   joined lines of a sketch that run along one axis is read as the relation the join already gives.
+- A form that no type draws (a void, or a form that is not shown at the Fine detail level) and that a dimension or an alignment
+  names takes part in the relations of the family: it goes where they place it, so does what is tied to its faces, and it is not
+  drawn. A side of it that nothing ties and a profile of it that a type would fold do not refuse the type. For the saved type its
+  shape is compared with its stored faces, without their styles and with the faces of a void turned over, as the file keeps them.
+  Such a form that is not read does not make the shape incomplete: what names it is refused. One that nothing names is left out
+  as before. Such a sweep that is not read, and the planes its profile stands on, no longer refuse the family when the lines of
+  its profile sketch are in relations (a hidden second sweep of a channel bend aligns its profile to planes): those lines are
+  read like any other, and the sweep itself is left out, as an extrusion is. Not modelled: a plane such a profile is aligned to
+  is not dragged along when the path of the unread sweep moves.
 - An instance of a family loaded into the family (the flanges of a valve) is computed in every type from the document of the
   loaded family, which the file keeps in a block of its own: that family takes the values of the type of the host through the
   associations of the instance, its extrusions are solved like those of the host, and its faces are placed by the origin and

@@ -69,6 +69,38 @@ internal static class FamilySavedState
                 return Mismatch($"element {revolution.ElementId}");
             foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }
+        foreach (var sweep in model.Sweeps)
+        {
+            int? finish = null;
+            if (sweep.MaterialParameterId is long parameter)
+            {
+                if (!values.TryGetValue(parameter, out double chosen)) return Mismatch($"element {sweep.ElementId}");
+                finish = (int)chosen;
+            }
+            if (!stored.TryGetValue(sweep.ElementId, out var faces)
+                || FamilySweepBuilder.Match(sweep, positions, faces, finish) is not { } style)
+                return Mismatch($"element {sweep.ElementId}");
+            matched.Add((sweep.ElementId, FamilySweepBuilder.SideKey), style);
+        }
+        // Nothing of a form no type draws is looked at but its shape: the styles of its faces are not compared, and the file
+        // stores a void inside out.
+        foreach (var extrusion in model.UnseenExtrusions)
+        {
+            List<GeoFace> Built() => FamilyExtrusionBuilder.Faces(extrusion, positions, _ => 0);
+            if (!stored.TryGetValue(extrusion.ElementId, out var faces)
+                || !OneForOne(Built(), faces) && !OneForOne(Built().ConvertAll(TurnedOver), faces))
+                return Mismatch($"element {extrusion.ElementId}");
+        }
+        // The faces of a revolution are compared by their corners, whichever way they look.
+        foreach (var revolution in model.UnseenRevolutions)
+            if (!stored.TryGetValue(revolution.ElementId, out var faces)
+                || FamilyRevolutionBuilder.Match(revolution, positions, faces, shapeOnly: true) == null)
+                return Mismatch($"element {revolution.ElementId}");
+        foreach (var sweep in model.UnseenSweeps)
+            if (!stored.TryGetValue(sweep.ElementId, out var faces)
+                || FamilySweepBuilder.Match(sweep, positions, faces, null, shapeOnly: true) == null
+                && FamilySweepBuilder.Match(sweep, positions, faces, null, insideOut: true, shapeOnly: true) == null)
+                return Mismatch($"element {sweep.ElementId}");
         // Revit stores the joined shape trimmed where its members overlap, and cuts a curved face of it again into facets of its
         // own: its faces are not those of the members. What is compared is the box of the shape, with the box of the members.
         foreach (var combination in model.Combinations)
@@ -76,6 +108,28 @@ internal static class FamilySavedState
                 || !SameBox(joined, combination.Members.SelectMany(member => stored[member])))
                 return Mismatch($"element {combination.ElementId}");
         return (matched, null);
+    }
+
+    /// <summary>The face, built for a comparison, as the other side of it: its normal turned and its loops run the other
+    /// way.</summary>
+    internal static GeoFace TurnedOver(GeoFace face)
+    {
+        face.Normal = [.. face.Normal.Select(value => -value)];
+        face.OuterVertices?.Reverse();
+        foreach (var hole in face.InnerVertices ?? []) hole.Reverse();
+        return face;
+    }
+
+    private static bool OneForOne(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
+    {
+        var left = stored.ToList();
+        foreach (var face in built)
+        {
+            int found = left.FindIndex(candidate => SameShape(face, candidate));
+            if (found < 0) return false;
+            left.RemoveAt(found);
+        }
+        return left.Count == 0;
     }
 
     /// <summary>Whether two sets of faces have the same box, within the tolerance; no box is the same as any.</summary>

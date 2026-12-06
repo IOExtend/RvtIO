@@ -14,7 +14,7 @@ internal static class FamilyRecordReader
 {
     internal sealed record ElementRecord(string ClassName, bool IsForm, bool IsCombination, bool Exact, long? FamilyId,
         bool Cutting, long? VisibilityFlags, bool VisibilityDriven, long? GroupId, bool IsMember, bool MemberShownAlways,
-        bool CutByOwnStep, long[] Members);
+        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null);
 
     /// <summary>The facts of the elements of the family <paramref name="ownerId"/> (its id in the file).
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
@@ -258,6 +258,8 @@ internal static class FamilyRecordReader
             if (id < int.MinValue) throw ParameterWriter.Unverified($"A family type refers to the unknown parameter {id}.");
             string? builtIn = BipNames.Lookup.GetValueOrDefault((int)id);
             var storage = (BuiltInParameter)(int)id is BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM
+                    or BuiltInParameter.FAMILY_THICKNESS_PARAM or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM
+                    or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
                 ? StorageType.Double : StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None;
             return new((int)id, new Definition { Id = (int)id, Name = builtIn, BuiltInParameter = builtIn }, storage,
                 storage == StorageType.Double ? RvtFileReader.DisplayUnits(null, builtIn) : null);
@@ -333,21 +335,26 @@ internal static class FamilyRecordReader
     private const int MaxCombinationDepth = 64;
 
     /// <summary>A combination has no settings of its own: it shows the forms it combines. What Revit shows of it is
-    /// established only when every solid member is shown.</summary>
+    /// established when every solid member is shown, or the saved type hides them all, and no parameter can show one of them
+    /// without the combination: one that shows the combination shows every solid member, and only that one hides it.</summary>
     internal static (bool? Shown, bool? Hidden) Combined(int key, Dictionary<int, ElementRecord> own,
         ILookup<int, int> membersOf, Dictionary<int, Element> elements, HashSet<int> visited, int depth = 0)
     {
         // A family nests a few levels of combinations; a file with more is not established, rather than followed to the end.
         if (depth > MaxCombinationDepth || !visited.Add(key)) return (null, null);
+        long? parameter = own[key].VisibilityParameter;
+        bool? hidden = null;
         foreach (int member in membersOf[key])
         {
             if (!own.TryGetValue(member, out var record)) return (null, null);
             if (record.Cutting) continue;
             var settings = record.IsCombination ? Combined(member, own, membersOf, elements, visited, depth + 1)
                 : Settings(elements[member], record);
-            if (settings != (true, false)) return (null, null);
+            if (settings is not (true, bool off) || off != (hidden ?? off)
+                || (parameter == null ? off : record.VisibilityParameter != parameter)) return (null, null);
+            hidden = off;
         }
-        return (true, false);
+        return (true, hidden ?? false);
     }
 
     private static (bool? Shown, bool? Hidden) Settings(Element element, ElementRecord record)
@@ -421,7 +428,8 @@ internal static class FamilyRecordReader
                 Value("GeomCombinationMembership.m_alwaysVisible") is not (null or 0),
                 walk.Captures.Any(c => c.Key is "GeomStepList.m_bRepCutOutGList#" or "GeomStepList.m_bRepPostCutOutGList#"
                     && c.Integer > 0),
-                walk.Captures.Where(c => c.Key == "AddGeomToCombinationGStep.m_memberId").Select(c => c.Integer).ToArray()));
+                walk.Captures.Where(c => c.Key == "AddGeomToCombinationGStep.m_memberId").Select(c => c.Integer).ToArray(),
+                VisibilityParameter(walk.Captures)));
         }, new ParameterWriter.Pending());
 
         int? standIn = null;
@@ -430,6 +438,20 @@ internal static class FamilyRecordReader
             && FaceHost(walked.Captures, tag => walker.IsA(tag, "FamilyElemRef")) is long named)
             standIn = Key(ids, named);
         return (true, formsListed, standIn);
+    }
+
+    // The family parameter paired with the "Visible" property of the element, null when none is.
+    internal static long? VisibilityParameter(IReadOnlyList<WideBlockWalker.Capture> captures)
+    {
+        long? parameter = null;
+        foreach (var capture in captures)
+            if (capture.Key == "ParamIdPair.m_famParamId") parameter = capture.Integer;
+            else if (capture.Key == "ParamIdPair.m_elemPropId")
+            {
+                if (capture.Integer == (int)BuiltInParameter.IS_VISIBLE_PARAM) return parameter;
+                parameter = null;
+            }
+        return null;
     }
 
     // Family.m_refTypeIds of a family placed on a face, and of one placed on a work plane.
@@ -455,7 +477,7 @@ internal static class FamilyRecordReader
         ("Family", "m_refTypeIds" or "m_refs") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
         ("FamilyElemRef", "m_elemId") => declaring.Name + "." + field.Name,
         ("Element", "m_famId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
-        ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
+        ("ParamIdPair", "m_famParamId") or ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or
         ("GeomStepList", "m_bRepCutOutGList" or "m_bRepPostCutOutGList") => declaring.Name + "." + field.Name,
         _ => null,

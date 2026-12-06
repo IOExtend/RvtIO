@@ -263,9 +263,10 @@ internal static class FamilyRevolutionBuilder
     /// between two neighbouring corners that are on the circle, or between two corners of the regular polygon those define where
     /// the file leaves a corner out (see <see cref="Circles"/> and <see cref="OnChord"/>). The way a stored face faces is not
     /// compared: the file stores the caps of a circle facing inward and one half of the side of a cone facing into the solid, so
-    /// the way the solid goes is held by the loops (<see cref="Holds"/>).</summary>
+    /// the way the solid goes is held by the loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
+    /// not compared.</summary>
     internal static Dictionary<FamilyFaceKey, GeoFace>? Match(FamilyRevolution revolution, IReadOnlyList<double> positions,
-        IReadOnlyList<GeoFace> stored, int? material = null)
+        IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false)
     {
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
@@ -302,7 +303,7 @@ internal static class FamilyRevolutionBuilder
             // No material is stored as nothing or as an id that is not one.
             int own = Math.Max(face.RenderStyleId ?? 0, 0);
             if (material is int expected && own != Math.Max(expected, 0)) return null;
-            if (!matched.TryAdd(key, face) && Math.Max(matched[key].RenderStyleId ?? 0, 0) != own) return null;
+            if (!matched.TryAdd(key, face) && !shapeOnly && Math.Max(matched[key].RenderStyleId ?? 0, 0) != own) return null;
             reached[key].AddRange(polar.Select(point => (point.R, point.V)));
         }
         foreach (var surface in surfaces)
