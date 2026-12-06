@@ -32,20 +32,32 @@ internal static class DowngradeWriter
         string sourcePath, string profilePath, string outputPath, GuidRule rule, bool includeOmittedAnalytics = false,
         bool restoreLegacyAnalytics = false, bool allowLoss = false, Action<DowngradeWriteResult>? beforePublish = null)
     {
-        var planResult = DowngradePlanner.Plan(sourcePath, profilePath, rule);
+        using var chainBuffer = new MemoryStream();
+        return Write(sourcePath, profilePath, outputPath, DowngradePlanner.Plan(sourcePath, profilePath, rule, chainBuffer: chainBuffer),
+            includeOmittedAnalytics, restoreLegacyAnalytics, allowLoss, beforePublish, chainBuffer);
+    }
+
+    internal static DowngradeWriteResult Write(
+        string sourcePath, string profilePath, string outputPath, DowngradePlanner.Result planResult,
+        bool includeOmittedAnalytics = false, bool restoreLegacyAnalytics = false, bool allowLoss = false,
+        Action<DowngradeWriteResult>? beforePublish = null, MemoryStream? chainBuffer = null,
+        Action<DowngradePlanner.Result>? afterCensus = null)
+    {
         if (restoreLegacyAnalytics && (planResult.SourceRelease < 2023 || planResult.TargetRelease != 2022))
             throw new DowngradeRefusedException("unsupported-analytical-restore",
                 "Legacy analytical restoration requires a Revit 2023 or newer source and its historical Revit 2022 project as the target profile.");
         int sourceWidth = SchemaRelease.IdWidth(planResult.SourceRelease)!.Value;
         int targetWidth = SchemaRelease.IdWidth(planResult.TargetRelease)!.Value;
-        return Transcode(sourcePath, profilePath, outputPath, planResult, sourceWidth, targetWidth,
-            includeOmittedAnalytics, restoreLegacyAnalytics, allowLoss, beforePublish);
+        using var ownedChainBuffer = chainBuffer is null ? new MemoryStream() : null;
+        return Transcode(sourcePath, profilePath, outputPath, planResult, sourceWidth, targetWidth, chainBuffer ?? ownedChainBuffer!,
+            includeOmittedAnalytics, restoreLegacyAnalytics, allowLoss, beforePublish, afterCensus);
     }
 
     private static DowngradeWriteResult Transcode(
         string sourcePath, string profilePath, string outputPath, DowngradePlanner.Result planResult,
-        int sourceWidth, int targetWidth, bool includeOmittedAnalytics, bool restoreLegacyAnalytics, bool allowLoss,
-        Action<DowngradeWriteResult>? beforePublish)
+        int sourceWidth, int targetWidth, MemoryStream chainBuffer,
+        bool includeOmittedAnalytics, bool restoreLegacyAnalytics, bool allowLoss,
+        Action<DowngradeWriteResult>? beforePublish, Action<DowngradePlanner.Result>? afterCensus)
     {
         var plan = planResult.Plan;
         SchemaDocument sourceDoc, profileDoc;
@@ -53,13 +65,13 @@ internal static class DowngradeWriter
         byte[] sourceBfi;
         byte[]? sourceContents;
         bool isProject;
-        List<(string Path, byte[] Stored)> sourcePartitions = [];
+        List<(string Path, Func<Stream> Open)> sourcePartitions = [];
         List<(string Name, byte[] Stored)> sourceGlobalStreams = [];
         byte[]? sourceElemTableStored = null;
         byte[]? sourceHistoryStored = null;
         byte[] sourceBfiProfile;
         byte[]? profileContents, profileLatest = null;
-        using (var sourceRoot = RootStorage.OpenRead(sourcePath))
+        using var sourceRoot = RootStorage.OpenRead(sourcePath);
         {
             sourceSchemaBytes = PagedGzipStream.Read(sourceRoot, "Formats", "Latest")
                 ?? throw new RvtInputException("truncated-or-damaged", $"The class table (Formats/Latest) of the source file '{Path.GetFileName(sourcePath)}' is missing or cannot be read.");
@@ -74,10 +86,7 @@ internal static class DowngradeWriter
             {
                 if (entry.Type != EntryType.Stream) continue;
                 if (!int.TryParse(entry.Name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)) continue;
-                using var s = partStorage.OpenStream(entry.Name);
-                var raw = new byte[checked((int)s.Length)];
-                s.ReadExactly(raw);
-                sourcePartitions.Add(("Partitions/" + entry.Name, raw));
+                sourcePartitions.Add(("Partitions/" + entry.Name, () => partStorage.OpenStream(entry.Name)));
             }
             if (sourceRoot.TryOpenStorage("Global", out var globalStorage))
             {
@@ -134,12 +143,38 @@ internal static class DowngradeWriter
         // Clear references at the same transition as the omission, while their old owners are known.
         var knownOwners = new HashSet<ulong>();
         var knownDropped = new HashSet<ulong>();
-        foreach (var (_, raw) in sourcePartitions)
+        ElementCensus? projectElements = new(sourceDoc, sourceWidth);
+        // The browser reads the same immutable File on each pass. Keep bounded evidence
+        // from the first pass so the closure need only revisit records affected by omissions.
+        const int inspectionLimit = 2_097_152;
+        const int referenceLimit = 4_194_304;
+        int remainingInspections = inspectionLimit;
+        R22Transcoder.DropReferenceLog? dropReferences = OperatingSystem.IsBrowser()
+            ? new(referenceLimit) : null;
+        var inspections = new Dictionary<string, DowngradePartitionRewriter.InspectionResults>(StringComparer.OrdinalIgnoreCase);
+        // The last copy in numeric partition order supplies the class for the omissions report.
+        foreach (var (path, open) in sourcePartitions.OrderBy(p =>
+                     int.Parse(p.Path.AsSpan("Partitions/".Length), System.Globalization.CultureInfo.InvariantCulture)))
         {
-            var state = DowngradePartitionRewriter.Inspect(raw, sourceTags, sourceWidth, transcoder);
-            knownOwners.UnionWith(state.Owners);
-            knownDropped.UnionWith(state.Dropped);
+            using var partition = open();
+            string name = path["Partitions/".Length..];
+            var inspection = dropReferences != null && remainingInspections > 0
+                ? new DowngradePartitionRewriter.InspectionResults(dropReferences, remainingInspections) : null;
+            knownDropped.UnionWith(DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
+                observe: record =>
+                {
+                    knownOwners.Add(record.Owner);
+                    projectElements.Observe(record, name);
+                }, censusPartition: planResult.CountInWriter ? name : null, previousInspection: inspection));
+            if (inspection is { Count: > 0 })
+            {
+                inspections.Add(path, inspection);
+                remainingInspections -= inspection.Count;
+            }
+            if (planResult.CountInWriter) projectElements.CheckClassTags();
         }
+        if (planResult.CountInWriter && afterCensus is not null)
+            afterCensus(DowngradePlanner.WithElementCounts(planResult, sourceDoc, profileDoc, projectElements.CountByClass()));
         transcoder.SetDroppedElementIds(knownDropped);
         // Orphaned rows: an element whose owning element is left out cannot stay, or the
         // older release reports a missing owner and fails the open. Close over the source
@@ -163,15 +198,19 @@ internal static class DowngradeWriter
         // A payload that only fails once the universe is set (dangling-id rule) leaves
         // its owner out as well: close the dropped set before writing, or the rewrite
         // keeps an unknown 0xFFFE tag the older release refuses with verifyClass.
+        var survivingOwnersByPartition = new Dictionary<string, Dictionary<int, uint>>(StringComparer.OrdinalIgnoreCase);
+        bool dropsConverged = false;
         for (int iter = 0; iter < 10; iter++)
         {
             var added = new HashSet<ulong>();
-            foreach (var (_, raw) in sourcePartitions)
+            survivingOwnersByPartition.Clear();
+            foreach (var (path, open) in sourcePartitions)
             {
-                var restate = DowngradePartitionRewriter.Inspect(raw, sourceTags, sourceWidth, transcoder);
-                knownOwners.UnionWith(restate.Owners);
-                foreach (var id in restate.Dropped)
-                    if (!knownDropped.Contains(id)) added.Add(id);
+                using var partition = open();
+                var ownersByBlock = new Dictionary<int, uint>();
+                added.UnionWith(DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
+                    knownDropped, ownersByBlock, previousInspection: inspections.GetValueOrDefault(path)));
+                survivingOwnersByPartition.Add(path, ownersByBlock);
             }
             if (sourceElemRows is not null)
             {
@@ -182,10 +221,17 @@ internal static class DowngradeWriter
                     if (!knownDropped.Contains(uid) && knownDropped.Contains(uown)) added.Add(uid);
                 }
             }
-            if (added.Count == 0) break;
+            if (added.Count == 0)
+            {
+                dropsConverged = true;
+                break;
+            }
             knownDropped.UnionWith(added);
             transcoder.SetDroppedElementIds(knownDropped);
         }
+
+        inspections.Clear();
+        dropReferences = null;
 
         byte[] patchedBfi;
         try { patchedBfi = BasicFileInfoPatcher.Patch(sourceBfi, planResult.SourceRelease, planResult.TargetRelease, sourceBfiProfile); }
@@ -217,7 +263,8 @@ internal static class DowngradeWriter
             ["Formats/Latest"] = profileStored,
             ["BasicFileInfo"] = patchedBfi,
         };
-        if (ArchiveContents.ForTarget(sourceContents, profileContents) is { } contents && contents != sourceContents)
+        if (ArchiveContents.ForTarget(sourceContents, profileContents, sourceDoc, profileDoc, transcoder) is { } contents
+            && contents != sourceContents)
             replacements["Contents"] = contents;
         // Single-object Global streams: transcode the class object by class and field name.
         // A stream that does not open with a class of the source schema holds no class object
@@ -366,10 +413,11 @@ internal static class DowngradeWriter
                     "Legacy analytical restoration requires a project with one numbered partition and its element history.");
             try
             {
+                using var partition = sourcePartitions[0].Open();
                 restored = LegacyAnalyticalMembers.Restore(profilePath, sourceDoc, profileDoc,
                     PagedGzipStream.Decompress(sourceElemTableStored) ?? throw new InvalidDataException("Missing source element table."),
                     PagedGzipStream.Decompress(sourceHistoryStored) ?? throw new InvalidDataException("Missing source episode history."),
-                    latest, sourcePartitions[0].Stored, sourceWidth, droppedOwners, analysis, transcoder, replacements);
+                    latest, partition, sourceWidth, droppedOwners, analysis, transcoder, replacements);
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or OverflowException)
             {
@@ -419,8 +467,9 @@ internal static class DowngradeWriter
         {
             try
             {
+                using var partition = sourcePartitions[0].Open();
                 wireReferences = LegacyWireReferences.Prepare(sourceDoc, profileDoc, sourceTags, sourceWidth,
-                    sourcePartitions[0].Stored, transcoder, knownDropped);
+                    partition, transcoder, knownDropped);
             }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)
             {
@@ -428,17 +477,18 @@ internal static class DowngradeWriter
             }
         }
 
-        int plannedDrops = knownDropped.Count;
-        foreach (var (path, raw) in sourcePartitions)
+        int remainingPartitions = sourcePartitions.Count;
+        var generated = new Dictionary<string, Func<Stream, ContainerEntry>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, open) in sourcePartitions)
         {
-            byte[] rewritten;
+            DowngradePartitionRewriter.ProjectEdits? edits = restored?.Edits;
             try
             {
-                var edits = restored?.Edits;
                 if (isProject && planResult.TargetRelease == 2023 && sourcePartitions.Count == 1)
                 {
+                    using var partition = open();
                     var picks = LegacyAnalyticalMembers.RestoreOpeningEdgePicks(sourceDoc, profileDoc, sourceTags,
-                        sourceWidth, raw, entitySchemas, knownDropped, transcoder);
+                        sourceWidth, partition, entitySchemas, knownDropped, transcoder);
                     if (picks.Count != 0) edits = new([], picks);
                 }
                 var added = defaults?.PartitionPath == path ? defaults.Elements.AsEnumerable() : [];
@@ -457,8 +507,7 @@ internal static class DowngradeWriter
                     edits = new(edits?.Additions ?? [], bodies);
                 }
 
-                rewritten = DowngradePartitionRewriter.Rewrite(raw, sourceTags, sourceWidth, targetTags, targetWidth,
-                    transcoder, knownDropped, tagFixer, out _, edits);
+                generated.Add(path, destination => RewritePartition(path, open, destination, edits));
             }
             catch (DowngradeRefusedException) { throw; }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)
@@ -466,17 +515,13 @@ internal static class DowngradeWriter
                 throw new DowngradeRefusedException("partition-transcode-failed",
                     $"Partition stream '{path}' cannot be transcoded to release {planResult.TargetRelease}: {exception.Message}");
             }
-            replacements[path] = rewritten;
         }
-        if (knownDropped.Count != plannedDrops)
-            throw new DowngradeRefusedException("partition-transcode-failed",
-                "Additional omitted elements were detected after writing the element table.");
         Dictionary<string, int>? omittedProjectElements = null;
         if (droppedOwners.Count != 0 || planResult.TargetRelease <= 2022)
         {
-            using var sourceRoot = RootStorage.OpenRead(sourcePath);
-            omittedProjectElements = ElementCensus.CountByClass(sourceRoot, sourceDoc, out _, droppedOwners);
+            omittedProjectElements = projectElements.CountByClass(droppedOwners);
         }
+        projectElements = null;
         var omittedOwners = new HashSet<ulong>(droppedOwners);
         if (restored is not null)
         {
@@ -498,7 +543,8 @@ internal static class DowngradeWriter
                 $"The conversion omits records for {omittedOwners.Count} owners. Use --allow-loss with --report to write the file and review the omissions.");
 
         var result = new DowngradeWriteResult(outputPath, planResult.SourceRelease, planResult.TargetRelease, plan.Edits.Count,
-            replacements.Count, omittedProjectElements, omittedOwners.Order().ToArray(), includeOmittedAnalytics && analysis.Count != 0 ? analysis : null,
+            replacements.Count + generated.Count, omittedProjectElements, omittedOwners.Order().ToArray(),
+            includeOmittedAnalytics && analysis.Count != 0 ? analysis : null,
             restoreLegacyAnalytics ? restored?.Members ?? [] : null, restoreLegacyAnalytics ? restored?.PointSupports ?? [] : null,
             restoreLegacyAnalytics ? restored?.Panels ?? [] : null, restoreLegacyAnalytics ? restored?.Openings ?? [] : null,
             restoreLegacyAnalytics ? restored?.LineSupports ?? [] : null,
@@ -507,8 +553,35 @@ internal static class DowngradeWriter
 
         ContainerRewriter.Rewrite(sourcePath, outputPath, replacements,
             temporary => Verify(temporary, planResult.TargetRelease, profileSchemaBytes),
-            beforePublish is null ? null : () => beforePublish(result));
+            beforePublish is null ? null : () => beforePublish(result), generated);
         return result;
+
+        ContainerEntry RewritePartition(string path, Func<Stream> open, Stream destination,
+            DowngradePartitionRewriter.ProjectEdits? edits)
+        {
+            try
+            {
+                using var partition = open();
+                var keptCounts = survivingOwnersByPartition[path];
+                if (!dropsConverged)
+                {
+                    // The last planning pass used the drop set from before the last update.
+                    keptCounts.Clear();
+                    var added = DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
+                        knownDropped, keptCounts);
+                    if (added.Count != 0)
+                        throw new InvalidDataException("Additional omitted elements were detected after writing the element table.");
+                }
+                return DowngradePartitionRewriter.Rewrite(partition, destination, chainBuffer, sourceTags, sourceWidth,
+                    targetTags, targetWidth, transcoder, knownDropped, keptCounts, tagFixer, edits,
+                    releaseSourceBuffer: --remainingPartitions == 0);
+            }
+            catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)
+            {
+                throw new DowngradeRefusedException("partition-transcode-failed",
+                    $"Partition stream '{path}' cannot be transcoded to release {planResult.TargetRelease}: {exception.Message}");
+            }
+        }
 
         void Subtract(string name, int count)
         {

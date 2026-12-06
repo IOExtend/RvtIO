@@ -75,6 +75,17 @@ public class GzipMemberTests
         Assert.True(GzipMember.Write(data).Length < data.Length / 2);
     }
 
+    [Fact]
+    public void Write_OptimalCompressionKeepsTheFixedMemberFormat()
+    {
+        byte[] data = Compressible(131_072, 6);
+        byte[] member = GzipMember.Write(data, CompressionLevel.Optimal);
+
+        Assert.Equal(Header, member[..GzipMember.HeaderLength]);
+        Assert.Equal(Crc32(data), BinaryPrimitives.ReadUInt32LittleEndian(member.AsSpan(member.Length - 8)));
+        Assert.Equal(data, Inflate(member));
+    }
+
     [Theory]
     [MemberData(nameof(Inputs))]
     public void ReaderDecodesTheMemberInAPagedStream_WithAndWithoutThePrefixOfAGlobalStream(byte[] data)

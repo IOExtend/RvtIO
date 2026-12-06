@@ -9,7 +9,7 @@ internal static class EnergyAnalysisTracking
     private const string Latest = "Global/Latest";
 
     internal static void Restore(SchemaDocument source, SchemaDocument target, PartitionFraming.Tags tags, int width,
-        IReadOnlyList<(string Path, byte[] Stored)> partitions, IReadOnlyList<(long Id, long Owning)> rows,
+        IReadOnlyList<(string Path, Func<Stream> Open)> partitions, IReadOnlyList<(long Id, long Owning)> rows,
         IReadOnlySet<ulong> dropped, Dictionary<string, byte[]> replacements)
     {
         if (!replacements.TryGetValue(Latest, out var stored)
@@ -29,9 +29,10 @@ internal static class EnergyAnalysisTracking
         if (categories.Count == 0) return;
 
         var ids = new Dictionary<int, HashSet<int>>();
-        foreach (var (_, raw) in partitions)
+        foreach (var (_, open) in partitions)
         {
-            if (!PartitionFraming.Walk(raw, tags, width, record =>
+            using var partition = open();
+            if (!PartitionFraming.WalkStream(partition, tags, width, record =>
                 {
                     if (record.Block != 0 || record.Channel != 102 || !members.Contains(record.Owner)
                         || record.Body.Length < sizeof(ushort)

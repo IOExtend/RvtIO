@@ -380,7 +380,7 @@ public sealed class DowngradeWriterTests : IDisposable
     }
 
     [Fact]
-    public void BasicFileInfoPatcher_ReplacesEveryYearOccurrence_KeepingLength()
+    public void BasicFileInfoPatcher_RewritesReleaseFields_KeepingLength()
     {
         byte[] data = RvtWriterTests.BuildBasicFileInfoBytes(2026);
         byte[] patched = BasicFileInfoPatcher.Patch(data, 2026, 2025);
@@ -389,6 +389,22 @@ public sealed class DowngradeWriterTests : IDisposable
         var info = BasicFileInfoReader.Parse(patched);
         Assert.Equal("2025", info["RevitVersion"]);
         Assert.DoesNotContain(Encoding.Unicode.GetBytes("2026"), patched);
+    }
+
+    [Fact]
+    public void BasicFileInfoPatcher_PreservesModelPathsThatContainTheReleaseYear()
+    {
+        const string central = @"C:\Models\2026\Central.rvt";
+        const string local = @"D:\Copies\Hospital-2026.rvt";
+        byte[] data = RvtWriterTests.BuildBasicFileInfoBytes(2026, worksharing: "File-Based Central",
+            centralPath: central, lastSavePath: local);
+
+        byte[] patched = BasicFileInfoPatcher.Patch(data, 2026, 2024);
+
+        var info = BasicFileInfoReader.Parse(patched);
+        Assert.Equal("2024", info["RevitVersion"]);
+        Assert.Equal(central, info["Central Model Path"]);
+        Assert.Equal(local, info["LastSavePath"]);
     }
 
     [Fact]
@@ -584,6 +600,33 @@ public sealed class DowngradeWriterTests : IDisposable
     }
 
     [Fact]
+    public void Write_ReportsOmittedOwnersByTheirLastNumberedProjectRecord()
+    {
+        string source = Synthetic(2026, "omissions-source.rvt");
+        string profile = Synthetic(2025, "omissions-profile.rvt");
+        using (var root = RootStorage.Open(source, FileMode.Open))
+        {
+            var schema = TfSchemaReader.Read(root)!;
+            var tags = PartitionFraming.TagsOf(new FormatsSchema(schema))!.Value;
+            ushort item = (ushort)schema.Classes.Single(c => c.Name == "SyntheticItem").Id;
+            var parts = root.OpenStorage("Partitions");
+            var lastProject = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, [(202UL, item, new byte[4])]);
+            var family = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: true, [(202UL, 65002, new byte[4])]);
+            using (var tenth = parts.CreateStream("10"))
+                tenth.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, lastProject, family));
+            var earlier = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, [(202UL, 65001, new byte[4])]);
+            using var second = parts.CreateStream("2");
+            second.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, earlier));
+        }
+
+        var plan = DowngradePlanner.Plan(source, profile, GuidRule.Exact, countElements: false);
+        var result = DowngradeWriter.Write(source, profile, P("omissions-output.rvt"), plan, allowLoss: true);
+
+        Assert.Equal([202UL], result.OmittedRecordOwners);
+        Assert.Equal(new KeyValuePair<string, int>("SyntheticItem", 1), Assert.Single(result.OmittedProjectElements!));
+    }
+
+    [Fact]
     public void Write_DowngradedFile_StillOpens_InRvtIO()
     {
         string source = Synthetic(2026, "openable2026.rvt");
@@ -667,6 +710,55 @@ public sealed class DowngradeWriterTests : IDisposable
         Assert.Equal(2020, caps.EffectiveRelease);
         var doc = RvtDocument.Open(output);
         Assert.NotNull(doc.RawData);
+    }
+
+    [Fact]
+    public void Cli_WriteReusesTheCensusAndMatchesTheCheckReport()
+    {
+        string source = Synthetic(2026, "source.rvt");
+        string profile = Synthetic(2025, "profile.rvt");
+        string output = P("output.rvt");
+        string checkReport = P("check.json");
+        string writeReport = P("write.json");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(0, DowngradeCommand.Run([source, "--target-profile", profile, "--check", "--report", checkReport], stdout, stderr));
+        stdout.GetStringBuilder().Clear();
+        Assert.Equal(0, DowngradeCommand.Run([source, "--target-profile", profile, "--output", output, "--allow-loss", "--report", writeReport], stdout, stderr));
+        Assert.Contains("; elements in them:", stdout.ToString());
+        Assert.True(File.Exists(output));
+
+        using var check = JsonDocument.Parse(File.ReadAllText(checkReport));
+        using var write = JsonDocument.Parse(File.ReadAllText(writeReport));
+        foreach (string key in new[] { "classesOnlyInSource", "elementsInClassesOnlyInSource" })
+            Assert.Equal(check.RootElement.GetProperty(key).GetRawText(), write.RootElement.GetProperty(key).GetRawText());
+        Assert.Equal("202", Assert.Single(write.RootElement.GetProperty("omittedRecordOwners").EnumerateArray()).GetString());
+        Assert.False(write.RootElement.TryGetProperty("elementCountFailure", out _));
+    }
+
+    [Fact]
+    public void Cli_WriteReportsInvalidCensusFramingAsInputDamage()
+    {
+        string source = Synthetic(2026, "source.rvt");
+        string profile = Synthetic(2025, "profile.rvt");
+        string output = P("output.rvt");
+        string report = P("report.json");
+        using (var root = RootStorage.Open(source, FileMode.Open))
+        using (var partition = root.OpenStorage("Partitions").OpenStream("1"))
+        {
+            partition.SetLength(0);
+            partition.Write(new byte[8]);
+        }
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(2, DowngradeCommand.Run([source, "--target-profile", profile, "--output", output, "--report", report], stdout, stderr));
+        Assert.False(File.Exists(output));
+        Assert.Empty(stdout.ToString());
+        Assert.Contains("Partition stream 1 is damaged", stderr.ToString());
+        using var json = JsonDocument.Parse(File.ReadAllText(report));
+        Assert.Equal("truncated-or-damaged", json.RootElement.GetProperty("kind").GetString());
     }
 
     [Fact]

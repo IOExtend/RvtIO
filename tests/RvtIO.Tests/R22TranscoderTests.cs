@@ -71,6 +71,16 @@ public class R22TranscoderTests
         });
         var transcoder = new R22Transcoder(schema, schema, 4);
         Assert.Equal(record, transcoder.Payload(record, 0, record.Length));
+        var log = new R22Transcoder.DropReferenceLog(8);
+        Assert.Equal(record, transcoder.PayloadWithDropReferences(record, log, out var proof));
+        Assert.NotNull(proof);
+        Assert.True(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 8 }));
+        Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 7 }));
+        Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 42 }));
+
+        var limited = new R22Transcoder.DropReferenceLog(1);
+        Assert.Equal(record, transcoder.PayloadWithDropReferences(record, limited, out var incomplete));
+        Assert.Null(incomplete);
 
         var walker = new WideBlockWalker(schema, (owner, field) => WideBlockWalker.AllItemsKeyPrefix + owner.Name + "." + field.Name, []);
         var walk = walker.Run(record, 0, record.Length, 30);
@@ -119,6 +129,8 @@ public class R22TranscoderTests
         var transcoder = new R22Transcoder(Source(), Target(), 8);
         var result = transcoder.Payload(block, 0, block.Length);
         Assert.Equal(expected, result);
+        byte[] framed = [0xCC, 0xDD, .. block, 0xEE];
+        Assert.Equal(expected, transcoder.Payload(framed.AsMemory(2, block.Length)));
         var walk = new WideBlockWalker(Target(), (_, _) => null, []).Run(result!, 0, result!.Length, 11);
         Assert.True(walk.Exact, walk.Error);
     }
@@ -162,6 +174,16 @@ public class R22TranscoderTests
         var block = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
         var expected = Bytes(w => { w.Write((ushort)12); w.Write(77); w.Write(2); w.Write(1); });
         Assert.Equal(expected, new R22Transcoder(Source(), Target(), 8).Payload(block, 0, block.Length));
+    }
+
+    [Fact]
+    public void Payload_ReportsTheFieldThatWasCutOff()
+    {
+        var block = Bytes(w => { w.Write((ushort)6); w.Write(1); });
+        var transcoder = new R22Transcoder(Source(), Target(), 8);
+
+        Assert.Null(transcoder.Payload(block, 0, block.Length, out var failure));
+        Assert.EndsWith(" at Pair.m_second", failure);
     }
 
     [Fact]

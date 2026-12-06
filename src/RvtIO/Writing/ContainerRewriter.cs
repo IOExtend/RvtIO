@@ -66,12 +66,18 @@ internal static class ContainerRewriter
     /// another process (Windows only), or a file cannot be read or written.</exception>
     /// <exception cref="InvalidDataException">The source directory is damaged, or the written file differs from what was meant to be written.</exception>
     internal static ContainerRewriteResult Rewrite(string sourcePath, string outputPath, IReadOnlyDictionary<string, byte[]> replacements,
-        Action<string>? beforeCheck = null, Action? beforePublish = null)
+        Action<string>? beforeCheck = null, Action? beforePublish = null,
+        IReadOnlyDictionary<string, Func<Stream, ContainerEntry>>? generated = null)
     {
         var replacementByName = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, bytes) in replacements)
             if (!replacementByName.TryAdd(name, bytes))
                 throw new ArgumentException($"The replacement map names the stream '{name}' twice (names compare without regard to case).", nameof(replacements));
+        var generatedByName = new Dictionary<string, Func<Stream, ContainerEntry>>(StringComparer.OrdinalIgnoreCase);
+        if (generated is not null)
+            foreach (var (name, write) in generated)
+                if (replacementByName.ContainsKey(name) || !generatedByName.TryAdd(name, write))
+                    throw new ArgumentException($"The replacement map names the stream '{name}' twice (names compare without regard to case).", nameof(generated));
 
         string output = Path.GetFullPath(outputPath);
         if (File.Exists(output) || Directory.Exists(output))
@@ -79,7 +85,7 @@ internal static class ContainerRewriter
         string temporary = Path.Combine(Path.GetDirectoryName(output)!, $".{Path.GetFileName(output)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            var result = WriteTemporary(sourcePath, temporary, replacementByName);
+            var result = WriteTemporary(sourcePath, temporary, replacementByName, generatedByName);
             beforeCheck?.Invoke(temporary);
             CheckWritten(temporary, result.Entries, result.RootStorage);
             beforePublish?.Invoke();
@@ -98,7 +104,8 @@ internal static class ContainerRewriter
         }
     }
 
-    private static ContainerRewriteResult WriteTemporary(string sourcePath, string temporary, Dictionary<string, byte[]> replacements)
+    private static ContainerRewriteResult WriteTemporary(string sourcePath, string temporary, Dictionary<string, byte[]> replacements,
+        Dictionary<string, Func<Stream, ContainerEntry>> generated)
     {
         using var sourceFile = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var source = RootStorage.Open(sourceFile, StorageModeFlags.LeaveOpen);
@@ -111,13 +118,13 @@ internal static class ContainerRewriter
         {
             using (var destination = RootStorage.Create(temporaryFile, version, StorageModeFlags.LeaveOpen))
             {
-                Copy(source, destination, "", replacements, used, entries, new byte[BufferLength], 0);
+                Copy(source, destination, "", replacements, generated, used, entries, new byte[BufferLength], 0);
                 rootMetadata = CopyRootMetadata(source, destination);
             }
             temporaryFile.Flush(flushToDisk: true);
         }
 
-        foreach (string name in replacements.Keys)
+        foreach (string name in replacements.Keys.Concat(generated.Keys))
             if (!used.Contains(name))
                 throw new ArgumentException($"The replacement map names '{name}', which is not a stream of the source.", nameof(replacements));
         return new ContainerRewriteResult(entries, used.Count, rootMetadata);
@@ -136,7 +143,8 @@ internal static class ContainerRewriter
         };
     }
 
-    private static void Copy(Storage from, Storage to, string prefix, Dictionary<string, byte[]> replacements, HashSet<string> used,
+    private static void Copy(Storage from, Storage to, string prefix, Dictionary<string, byte[]> replacements,
+        Dictionary<string, Func<Stream, ContainerEntry>> generated, HashSet<string> used,
         Dictionary<string, ContainerEntry> entries, byte[] buffer, int depth)
     {
         if (depth > MaxDepth) throw new InvalidDataException($"The directory nests storages deeper than {MaxDepth} levels at '{prefix}'.");
@@ -150,8 +158,16 @@ internal static class ContainerRewriter
                 var destinationChild = to.CreateStorage(entry.Name);
                 var metadata = ReadStorageMetadata(sourceChild);
                 Add(entries, path, new ContainerEntry(false, 0, "", metadata));
-                Copy(sourceChild, destinationChild, path + "/", replacements, used, entries, buffer, depth + 1);
+                Copy(sourceChild, destinationChild, path + "/", replacements, generated, used, entries, buffer, depth + 1);
                 ApplyStorageMetadata(destinationChild, metadata);
+                continue;
+            }
+
+            if (generated.TryGetValue(path, out var write))
+            {
+                using var output = to.CreateStream(entry.Name);
+                Add(entries, path, write(output));
+                used.Add(path);
                 continue;
             }
 
