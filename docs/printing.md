@@ -369,6 +369,16 @@ fit over rst_basic S001 and S202 (gray error 6.7 to 5.1 and 4.2 to 3.8). The woo
 differ because their textures are not decoded: a material whose asset links an image (the Hardwood `hardwood_color`
 here) keeps its stored shading colour, which is much paler than the texture Revit draws.
 
+A round member (a pile or a round column) in a Consistent Colors view with edges on prints the outline Revit draws on
+a smooth surface: the two silhouettes and the rims, but not the joints between the facets of one cylinder. The file keeps the
+facets of such a member without a mesh marker; the source face of a facet (one per half of the cylinder) names its
+smooth surface in the mesh node, and two facets that face the same side stay unstroked. These strokes print on top of the
+image at the full pen width, over the transparent faces: stroked into the facet, a stroke lost its outer half and the
+tint of a transparent face dimmed the rest. In rst_basic S203 (Central Pile, Consistent Colors with a 66% transparent
+category) the piles gain their black outlines (gray error 1.29 to 1.17, S001 3.35 to 3.28). The outlines of the plane
+faces (the edge of the pile cap) still stroke inside their face at half width; drawing them on top as well made S001
+and S203 worse (3.51 and 1.23), so they stay as they were.
+
 Supported analytical beams, columns and braces use the saved colour, line weight and endpoints of their
 straight display segments when the view shows analytical model categories. They follow the view's element and
 category visibility, including the subcategory of each segment, plus the saved crop and section box. An

@@ -26,11 +26,17 @@ public static partial class ElevationPrinter
         return surfaces;
     }
 
+    /// <summary>The marker of the smooth surface a facet belongs to: the mesh marker of a placed facet, the source face of a
+    /// cylinder patch that the file keeps without a mesh marker.</summary>
+    private static uint SmoothMarker(GeoFace face) =>
+        face.MeshMarker == 0 && face is { CurvedSurface: true, PlaneSurface: false, AnalyticCylinderRadius: > 0 }
+            ? face.SourceFace : face.MeshMarker;
+
     internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry, double[] direction)
     {
         if (SmoothSurfaces(elementId, geometry) is not { Count: > 0 } surfaces) return null;
         var facets = geometry.Faces.Where(face => !face.PlaneSurface && face.OuterVertices is { Count: >= 3 }
-            && surfaces.TryGetValue((face.GeometryNode, face.MeshMarker), out var surface) && surface.Radius > 0).ToArray();
+            && surfaces.TryGetValue((face.GeometryNode, SmoothMarker(face)), out var surface) && surface.Radius > 0).ToArray();
         if (facets.Length == 0) return null;
         var flags = CylinderFacetEdges(facets, surfaces, direction);
         foreach (var face in facets)
@@ -68,9 +74,9 @@ public static partial class ElevationPrinter
         {
             if (uses is not [var first, var second] || first.Forward == second.Forward
                 || first.Face.PlaneSurface || second.Face.PlaneSurface
-                || !surfaces.TryGetValue((first.Face.GeometryNode, first.Face.MeshMarker), out var surface)
+                || !surfaces.TryGetValue((first.Face.GeometryNode, SmoothMarker(first.Face)), out var surface)
                 || surface.Radius <= 0
-                || !surfaces.TryGetValue((second.Face.GeometryNode, second.Face.MeshMarker), out var adjacent)
+                || !surfaces.TryGetValue((second.Face.GeometryNode, SmoothMarker(second.Face)), out var adjacent)
                 || surface != adjacent)
                 continue;
             double a = Facing(first.Face), b = Facing(second.Face);

@@ -182,6 +182,9 @@ internal static class ShadedViewport
         double left = double.PositiveInfinity, right = double.NegativeInfinity;
         double bottom = double.PositiveInfinity, top = double.NegativeInfinity;
         bool rebarPainted = false;
+        // Strokes that print over the shaded image at their full width: Revit draws the outline of a surface on top of the
+        // surface and of the panes in front of it, so the tint of a transparent pane does not dim it.
+        var inkLines = new List<(Point From, Point To, double Width, int Color)>();
         void AddSurface(Point[][] rings, double[] normal, double facing, int rgb, double transmission = 0,
             ViewportSurfacePattern? pattern = null, ViewportSurfaceEdges? edges = null, bool prelit = false,
             TerrainContourEdges? contours = null, ViewportSurfaceEdges? cutEdges = null)
@@ -404,7 +407,8 @@ internal static class ShadedViewport
             bool solarRoofWindow = showEdges && view.SolarStudy != null && category == (int)BuiltInCategory.OST_Windows
                 && element.SerializedHostId is > 0 and int roofId
                 && document.GetElement(roofId)?.CategoryId == (int)BuiltInCategory.OST_Roofs;
-            var cylinderEdges = solarRailing ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look) : null;
+            var cylinderEdges = solarRailing || showEdges && display is { Surfaces: 7 }
+                ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look) : null;
             foreach (var face in geometry.Faces)
             {
                 if (face.OuterVertices is not { Count: >= 3 } ring
@@ -459,7 +463,7 @@ internal static class ShadedViewport
                             foreach (var loop in projectionLoops) DrawProjectionEdges(loop, null, category);
                         else
                         {
-                            DrawProjectionEdges(ring, incoming, category);
+                            DrawProjectionEdges(ring, incoming, category, ink: !solarRailing && incoming != null);
                             if (solarRoofWindow && face.InnerVertices != null)
                                 foreach (var hole in face.InnerVertices) DrawProjectionEdges(hole, null, category);
                         }
@@ -571,13 +575,29 @@ internal static class ShadedViewport
             return new(lines, edgeWidth, color);
         }
 
-        void DrawProjectionEdges(List<double[]> ring, bool[]? incoming, int category)
+        void AddInkLine(Point from, Point to, double width, int color)
+        {
+            if (!(double.Hypot(to.X - from.X, to.Y - from.Y) > 1e-8)) return;
+            double half = width / 2;
+            left = Math.Min(left, Math.Min(from.X, to.X) - half);
+            right = Math.Max(right, Math.Max(from.X, to.X) + half);
+            bottom = Math.Min(bottom, Math.Min(from.Y, to.Y) - half);
+            top = Math.Max(top, Math.Max(from.Y, to.Y) + half);
+            inkLines.Add((from, to, width, color));
+        }
+
+        void DrawProjectionEdges(List<double[]> ring, bool[]? incoming, int category, bool ink = false)
         {
             var (width, color) = Pen(category);
             for (int i = 0; i < ring.Count; i++)
-                if (incoming?[i] != false && ProjectLine(ring[(i + ring.Count - 1) % ring.Count], ring[i]) is { } line)
-                    AddLineSurface(line.From, line.To, width, color);
+            {
+                if (incoming?[i] == false || ProjectLine(ring[(i + ring.Count - 1) % ring.Count], ring[i]) is not { } line)
+                    continue;
+                if (ink) AddInkLine(line.From, line.To, width, color);
+                else AddLineSurface(line.From, line.To, width, color);
+            }
         }
+
 
         if (shadows?.GroundShadowBounds is { } footprint)
         {
@@ -678,6 +698,7 @@ internal static class ShadedViewport
             shadedAt = shadows.Apply(rgbBytes, depth, shadowReceivers, columns, rows, left, top, stepX, stepY,
                 anchorX, anchorY, factor, solarShadows);
         CompositePanes();
+        PaintInk();
         annotation?.Paint(rgbBytes, columns, rows, left, top, stepX, stepY, depth, solarShadows,
             shadows?.ShadowMultiplier ?? 1, shadedAt);
         page.DrawImage(new PdfRasterImage(columns, rows, rgbBytes) { TransparentWhite = true }, left, bottom, width, height);
@@ -698,6 +719,37 @@ internal static class ShadedViewport
                     var p = Project(point);
                     return (p.X, p.Y);
                 });
+        }
+
+        void PaintInk()
+        {
+            foreach (var (from, to, strokeWidth, color) in inkLines)
+            {
+                double dx = to.X - from.X, dy = to.Y - from.Y, lengthSquared = dx * dx + dy * dy;
+                var stroke = new ViewportSurfaceEdges([((from.X, from.Y), (to.X, to.Y))], strokeWidth, color);
+                double margin = strokeWidth / 2 + Math.Max(stepX, stepY);
+                int firstColumn = AtColumn(Math.Min(from.X, to.X) - margin), lastColumn = AtColumn(Math.Max(from.X, to.X) + margin);
+                int firstRow = RasterIndex((top - Math.Max(from.Y, to.Y) - margin) / stepY, rows);
+                int lastRow = RasterIndex((top - Math.Min(from.Y, to.Y) + margin) / stepY, rows);
+                // The stroke lies on its own surface, which slopes away from the viewer beside the outline.
+                double bias = 2 * strokeWidth / factor;
+                for (int row = firstRow; row <= Math.Min(lastRow, rows - 1); row++)
+                for (int column = firstColumn; column <= Math.Min(lastColumn, columns - 1); column++)
+                {
+                    double x = left + (column + 0.5) * stepX, y = top - (row + 0.5) * stepY;
+                    double ink = stroke.Coverage(x, y, stepX, stepY);
+                    if (!(ink > 0)) continue;
+                    double along = Math.Clamp(((x - from.X) * dx + (y - from.Y) * dy) / lengthSquared, 0, 1);
+                    int pixel = row * columns + column;
+                    if (from.Depth + along * (to.Depth - from.Depth) > depth[pixel] + bias) continue;
+                    for (int channel = 0; channel < 3; channel++)
+                    {
+                        double shade = rgbBytes[3 * pixel + channel];
+                        rgbBytes[3 * pixel + channel] = (byte)Math.Round(
+                            shade + (((stroke.Color >> (channel * 8)) & 255) - shade) * Math.Min(ink, 1));
+                    }
+                }
+            }
         }
 
         void CompositePanes()

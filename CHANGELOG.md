@@ -12,6 +12,8 @@ API between minor releases.
   already did.
 - Fill the top of a framing member in a Fine wireframe plan that shows surface patterns with the solid pattern of its
   material, as the Hidden Line plans already did, without hiding anything behind it.
+- Print the outline of a round member (a pile or a round column) in a Consistent Colors 3D view with edges: the silhouettes and rims at
+  the full pen width over transparent faces, without the joints between facets of one cylinder.
 - Print the title of a graphical column schedule at the size and position the reference uses: named fonts are sized
   from the regular face and rounded to half a point, and the title sits 1.9 mm right of the band centre.
 - Draw framing under a floor in a Fine structural plan that shows hidden lines with the dashed Hidden Structural
