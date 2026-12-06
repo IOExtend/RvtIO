@@ -873,6 +873,41 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(11, true)]
+    [InlineData(9, true)]
+    [InlineData(9.8, false)]
+    public void Collect_CroppedDetailHatchesAClosedBeamCutWhoseCurvedPatchLiesOffThePlane(double patchX, bool hatched)
+    {
+        const int material = 102, pattern = 103;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 3, 3, true);
+        view.ViewCrop = crop;
+        var beam = new Element
+        {
+            Id = 901, TypeId = 105, CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            Geometry = ZoneBox(-1, 0, -2, 2), BoundingBox = [8, -2, -1, 12, 2, 0],
+        };
+        // A rounded corner patch 0.2 ft deep: wholly in front of or behind the plane, or straddling it.
+        beam.Geometry!.Faces.Add(new GeoFace
+        {
+            CurvedSurface = true, Normal = [1, 0, 0],
+            OuterVertices = [[patchX, 1, -1], [patchX + 0.2, 1, -1], [patchX + 0.2, 2, 0], [patchX, 2, 0]],
+        });
+        foreach (var face in beam.Geometry.Faces) face.NestedRenderStyleId = material;
+        var document = Document(view, beam, new Element { Id = 105 });
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Test", [new(0, 0, 0, 0, 0.01, [0.01, 0.02], Target: 0)]) };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (pattern, -1, null) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
+            cropWindow: SheetComposer.CropContentRect(crop), viewportScale: 10)!;
+
+        Assert.Equal(hatched, content.LayerHatches is { Count: 1 });
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Floors, true, 2, false)]
     [InlineData(BuiltInCategory.OST_EdgeSlab, true, 2, false)]
     [InlineData(BuiltInCategory.OST_StructuralFraming, true, 2, false)]

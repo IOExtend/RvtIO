@@ -2360,7 +2360,8 @@ public static partial class ElevationPrinter
                 if (materialId is > 0 and int id
                     && geometry.Faces.All(face => (face.RenderStyleId ?? face.NestedRenderStyleId) == id)
                     && DetailAnnotations.CutGrids(document, id) is { } detailGrids
-                    && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V) is { } detailRings)
+                    && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V, allowUncutCurvedPatches: true)
+                        is { } detailRings)
                 {
                     int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id) ?? 0;
                     if (rgb is < 0 or > 0xffffff) rgb = 0;

@@ -1585,7 +1585,9 @@ The symbol's boundaries, masks and drafting hatches are drawn at each placement.
 use the model pens for the view scale, and drafting grids share the view's paper origin.
 Cropped hidden-line details at Medium or Fine print the drafting pattern of closed single-material
 cuts through one-layer slabs, slab edges, beams and structural foundations. The slab layer or the
-swept faces identify the material. Slab hatches in engineering hidden-line sections use the same halftone as slab edges.
+swept faces identify the material. Curved patches that lie wholly in front of or behind the cut plane
+(the rounded edges of a beam or slab) leave the cut closed, so they keep the hatch.
+Slab hatches in engineering hidden-line sections use the same halftone as slab edges.
 The slab-edge and beam cut profiles mask the terrain hatch where they intersect.
 Fine opaque overview sections split layered floor cuts along saved openings before printing the
 material interfaces and hatches. Curved patches outside the cut plane leave the planar profiles valid.
