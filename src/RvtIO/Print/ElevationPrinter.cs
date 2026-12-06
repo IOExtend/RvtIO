@@ -3241,12 +3241,12 @@ public static partial class ElevationPrinter
         }
         var grids = new List<(double X, string Name)>();
         var nativeGrids = new Dictionary<double, NativeGridLine>();
-        bool mepDatumCrop = engineeringSection && fineSection && sectionCrop != null
+        bool modelCropDatums = fineSection && sectionCrop != null
             && planeView is { ViewAnnotationCropActive: false };
         foreach (var element in document.Elements)
         {
             if (element.CategoryId != (int)BuiltInCategory.OST_Grids || hiddenElements?.Contains(element.Id) == true) continue;
-            if (mepDatumCrop && hiddenCategories?.Contains((int)BuiltInCategory.OST_Grids) == true) continue;
+            if (modelCropDatums && hiddenCategories?.Contains((int)BuiltInCategory.OST_Grids) == true) continue;
             if (element.Location is not { CurveType: "Line" } line) continue;
             double dx = line.EndPoint[0] - line.StartPoint[0], dy = line.EndPoint[1] - line.StartPoint[1];
             double length = Math.Sqrt(dx * dx + dy * dy);
@@ -3264,7 +3264,7 @@ public static partial class ElevationPrinter
                     FreeEnd3d: not null, BubbleEnd3d: not null };
                 bool unboundedSection = fineSection && !detailPath && !stairsOnly && sectionCrop != null
                     && planeView.ViewAnnotationCropActive is false && extent == null;
-                bool croppedDefault = mepDatumCrop && extent == null;
+                bool croppedDefault = modelCropDatums && extent == null;
                 if (croppedDefault)
                 {
                     if (line.StartPoint.Length < 3 || line.EndPoint.Length < 3) continue;

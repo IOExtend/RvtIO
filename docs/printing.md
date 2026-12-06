@@ -153,7 +153,8 @@ the 300 dpi grid used by Revit PDF export.
 In a cropped section with annotation crop disabled, supported model levels use the intersection of the
 section plane and the saved level envelope. The model crop limits the vertical range. The expanded model crop
 limits the line horizontally, and the level type supplies the right-end bubble flag, line pen and dash pattern.
-Mechanical and electrical section grids use the same crop margin and retain their own top and bottom limits.
+Section grids of any discipline that store no per-view datum extent use the same crop margin and retain their own
+top and bottom limits, so the bubbles stand above the cropped section as they do in the reference.
 A cropped plan without per-view datum extents, or with annotation crop off, takes the same fixed paper margin for its
 grids; only a view that crops annotations reads the end segment length of the grid type, and it falls back to the model
 grid drawing when that length is not a plausible paper length.

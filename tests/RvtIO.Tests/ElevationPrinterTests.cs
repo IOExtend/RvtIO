@@ -9683,7 +9683,12 @@ public class ElevationPrinterTests
     [InlineData(4, false, 20, 0)]
     [InlineData(4, true, 20, 9.19921875)]
     [InlineData(8, true, 8, 8)]
-    public void Collect_MepSectionBoundsDefaultGridToTheModelCrop(int discipline, bool crossesSection,
+    // Any discipline: a fine section that crops the model but not its annotations bounds the default grid the same way.
+    [InlineData(1, false, 20, 0)]
+    [InlineData(1, true, 20, 9.19921875)]
+    [InlineData(2, true, 8, 8)]
+    [InlineData(32, true, 20, 9.19921875)]
+    public void Collect_FineCroppedSectionBoundsDefaultGridToTheModelCrop(int discipline, bool crossesSection,
         double envelopeTop, double expectedTop)
     {
         var view = SectionView(900, [10, 0, 0]);
