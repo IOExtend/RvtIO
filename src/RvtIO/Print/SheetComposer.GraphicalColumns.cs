@@ -89,9 +89,13 @@ public static partial class SheetComposer
                 if (title > 0)
                 {
                     Horizontal(y + top);
-                    // The reference sets the title 1.9 mm right of the band centre, whatever the band width.
-                    Write(schedule.Title, (originX + right) / 2 + titleShift,
-                        y + top + (title - schedule.TitleText.CapHeight * FeetToMillimetres) / 2,
+                    // The reference sets the title 1.9 mm right of the band centre, whatever the band width. It hangs
+                    // the title from the top rule of its band by the ascent of its font in the system layout, and
+                    // otherwise centres the caps in the band.
+                    double titleBaseline = TitleAscent(titleFont) is double hang
+                        ? y + top + title - hang
+                        : y + top + (title - schedule.TitleText.CapHeight * FeetToMillimetres) / 2;
+                    Write(schedule.Title, (originX + right) / 2 + titleShift, titleBaseline,
                         titleFont, PdfTextAlignment.Center);
                 }
                 for (int index = 0; index <= positions.Length; index++)
@@ -258,6 +262,11 @@ public static partial class SheetComposer
             return (sizing.CapHeight > 0 ? NamedFontSize(capMillimetres, sizing.UnitsPerEm, sizing.CapHeight)
                 : capMillimetres / 0.7, style.Bold, named);
         }
+
+        double? TitleAscent((double Size, bool Bold, PdfTrueTypeFont? Named) font) =>
+            font.Named != null && document.GetElement(schedule.TitleText.FontId)?.Name is { Length: > 0 } face
+            && WindowsArialLayout.TryMeasureAscent(face, schedule.TitleText.Bold, schedule.TitleText.Italic, font.Size,
+                out double ascent) ? ascent : null;
 
         // The reference sets a label in a box one inset off its rule: a label under the rule hangs from it by
         // the ascent of its font, a label above the rule stands off it by the descent.

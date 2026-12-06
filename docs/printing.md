@@ -340,7 +340,11 @@ each with half the line gap of the font. Arial Black names and elevations then l
 reference (it sets them 3.52 mm above and 6.20 mm below the level line, where fixed fractions of the cap height
 left them 0.2 mm and 0.5 mm off), and Arial "Column Locations" within 0.02 mm (5.61 mm below the footer rule).
 That lowers the gray error of the seven rst_advanced schedules by 0.08 to 0.20 each (S-2.2 0.94 to 0.75). A
-label in a font that is not available keeps the cap-height fractions.
+label in a font that is not available keeps the cap-height fractions. The reference hangs the title from the top
+rule of its band by the ascent of its font in the Windows layout at 384 dpi (55 px for Courier New Bold Italic at
+12 pt, which is 10.31 pt below the rule; every measured band is 13.0 pt high, so the reference does not show whether
+the title is centred or hung in a band of another height); where the system has no such font the title keeps its caps
+centred in the band. That puts the title baseline within 0.01 pt of the reference.
 Supported local type tags use their saved head and family label. A centred tag label of regular Arial is laid out
 along its text by its width in the Windows Arial layout, with the half-pixel inset of a title block label, so that
 a vertical tag starts within 0.1 pt of the reference along its text instead of about half a point behind it.

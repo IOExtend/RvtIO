@@ -366,6 +366,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Hang the title of a graphical column schedule from the top rule of its band by the ascent of its font in the system layout at 384 dpi when the system has that font, instead of centring its caps in the band, so that the title baseline matches the reference exactly rather than sitting 0.4 pt too high.
 - Grow a wrapped viewport title name upward from the baseline of its label when the label is saved anchored at its bottom, and about the baseline when it is anchored at its middle, so that the last line of a name of several lines ends on the baseline as in Revit, and the first line no longer starts there with the rest running below it.
 - Centre the text of a graphical column schedule tag whose label is saved in regular Arial by its width in the system layout, with the same half-pixel inset as a title block label, so that a tag no longer sits about half a point off its saved position along the text.
 - Centre a fixed text of a title block family whose RTF names only Arial and sets no bold or italic run by its width in the system layout, with the same half-pixel inset as a label, so that the centred text no longer sits about a point to the right of its saved position.

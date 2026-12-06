@@ -270,6 +270,42 @@ public class GraphicalColumnScheduleTests
         static Element Column(int id, int typeId) => new() { Id = id, TypeId = typeId, BoundingBox = [0, 0, 0, 0.5, 0.5, 1] };
     }
 
+    [SkippableFact]
+    public void TitleHangsFromTheTopRuleByTheAscentOfItsFontInTheSystemLayout()
+    {
+        const double millimetresPerPoint = 25.4 / 72, feet = 304.8, points = 12;
+        var font = PdfFonts.TryFindNamed("Courier New", true, true) ?? throw new SkipException("Courier New Bold Italic is required.");
+        if (!WindowsArialLayout.TryMeasureAscent("Courier New", true, true, points * millimetresPerPoint, out double ascent))
+            throw new SkipException("The system layout of Courier New is required.");
+
+        static Element Level(int id, string name, double elevation) => new()
+        {
+            Id = id, Name = name,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.LEVEL_ELEV, "Elevation"))
+                { StorageType = StorageType.Double, Value = elevation }],
+        };
+        var doc = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1),
+                new() { Id = 50, Name = "Courier New", NativeRootClassName = "FontElem" }],
+        });
+        // The caps of 2.4 mm print Courier New at 12 pt. The title band is 1.5 ft high at 1:100.
+        var plain = new GraphicalColumnSchedule.TextStyle(0.006, false);
+        var title = new GraphicalColumnSchedule.TextStyle(2.4 / feet, true, 50, true);
+        var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int>(),
+            [new(-1, -1, 0, 0, [20])], 1, 0.01, 0.1, 0.1, 0.05, 0.1, 0.05, 1.5, 1.5, false, "AB", plain, plain, title);
+        var page = new PdfDocument { Font = font }.AddPage(new(220, 270));
+        var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 1, 1, null, null);
+        Assert.NotNull(SheetComposer.DrawGraphicalColumnSchedule(page, doc, schedule, placement, 10, 170));
+
+        double bandTop = 170 + (1 * 0.01 + 0.05) * feet + 1.5 * 0.01 * feet;
+        var match = System.Text.RegularExpressions.Regex.Match(page.Content,
+            @"BT /F\d+ [\d.]+ Tf \S+ \S+ \S+ \S+ (\S+) (\S+) Tm <[0-9A-F]+> Tj ET");
+        Assert.True(match.Success, page.Content);
+        double drawn = double.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) * millimetresPerPoint;
+        Assert.Equal(bandTop - ascent, drawn, 2);
+    }
+
     [Fact]
     public void TitleIsCentredAboveTheGridWithTheReferenceShift()
     {

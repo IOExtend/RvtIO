@@ -64,6 +64,37 @@ internal static class WindowsArialLayout
         }
     }
 
+    /// <summary>The ascent of a face at a size in the system layout at 384 dpi, in millimetres. It fails when the
+    /// system has no such face, since it would then substitute another one.</summary>
+    internal static bool TryMeasureAscent(string face, bool bold, bool italic, double sizeMm, out double ascent)
+    {
+        ascent = 0;
+        double pixels = Math.Round(sizeMm / MillimetresPerPixel);
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(face) || !(pixels is > 0 and <= int.MaxValue)) return false;
+        nint dc = CreateCompatibleDC(0);
+        if (dc == 0) return false;
+        nint font = CreateFontW(-(int)pixels, 0, 0, 0, bold ? 700 : 400, italic ? 1u : 0u, 0, 0, 1, 0, 0, 0, 0, face);
+        nint previous = 0;
+        try
+        {
+            if (font == 0) return false;
+            previous = SelectObject(dc, font);
+            var selected = new StringBuilder(32);
+            if (previous == 0 || previous == -1 || GetTextFaceW(dc, selected.Capacity, selected) == 0
+                || !string.Equals(selected.ToString(), face, StringComparison.OrdinalIgnoreCase)
+                || !GetTextMetricsW(dc, out var metrics))
+                return false;
+            ascent = metrics.Ascent * MillimetresPerPixel;
+            return ascent > 0;
+        }
+        finally
+        {
+            if (previous != 0 && previous != -1) SelectObject(dc, previous);
+            if (font != 0) DeleteObject(font);
+            DeleteDC(dc);
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct TextSize
     {
