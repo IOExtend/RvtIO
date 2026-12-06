@@ -714,8 +714,9 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (int PatternId, int Color)? SerializedHostTypeCoarseFill { get; set; }
 
+        /// <summary>Index of the layer of variable thickness a roof or floor type names in its compound structure.</summary>
         [JsonIgnore]
-        internal int? SerializedRoofVariableLayerIndex { get; set; }
+        internal int? SerializedVariableLayerIndex { get; set; }
 
         /// <summary>Own thick CompoundCeilingType's original getter result, in internal feet.
         /// Only the validated null-vertical-structure branch; not a public parameter override.</summary>

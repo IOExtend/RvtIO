@@ -1396,7 +1396,7 @@ public static partial class ElevationPrinter
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 });
             bool splitRoofCut = roofCutRings is { Count: > 1 }
                 && geometry.Faces.Any(face => face.InnerVertices is { Count: > 0 });
-            bool cutFaceOpenings = splitRoofCut || roofCutRings != null && roofType?.SerializedRoofVariableLayerIndex != null
+            bool cutFaceOpenings = splitRoofCut || roofCutRings != null && roofType?.SerializedVariableLayerIndex != null
                 || hostOpeningRings != null || hasClosedWallCut;
             int firstChord = rawChords.Count;
             int firstFace = faces.Count;
@@ -2382,7 +2382,7 @@ public static partial class ElevationPrinter
             {
                 int prior = layerBoundaries.Count;
                 var roofHatches = !isDetail ? layerHatches : null;
-                if (roofType?.SerializedRoofVariableLayerIndex is not int variableLayer
+                if (roofType?.SerializedVariableLayerIndex is not int variableLayer
                     || !AddTaperedRoofLayers(layerBoundaries, roofCutRings, roofStack, variableLayer, H, V, roofCrop,
                         document, roofHatches, planeView?.ViewOrigin))
                     AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,

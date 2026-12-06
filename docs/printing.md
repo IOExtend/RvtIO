@@ -1120,7 +1120,8 @@ Fine overview sections retain small view-aligned planar faces of placed specialt
 decoded shells are closed. The normal visibility pass clips covered details. This prints the microwave
 controls and the raised marks on the appliance fronts in Building Section.
 At fine detail, these overview sections draw the layer boundaries and saved material cut patterns of supported
-closed floor sections. Rectangular compound cuts follow the layer thicknesses from the floor type.
+closed floor sections. Rectangular compound cuts follow the layer thicknesses from the floor type; a layer the type
+marks as variable (tapered insulation) takes the thickness the cut leaves after the fixed layers.
 Regular opaque sections with the saved Fine detail level also draw the layer boundaries of verified closed floor
 cuts. Their material bands and boundaries follow the section profile through the full floor thickness.
 View-aligned wall faces at the same depth with matching type and material mask projected edges through their

@@ -293,6 +293,51 @@ public sealed class DetailAnnotationsTests
         Assert.All(fills, fill => Assert.Equal((1524.0, 609.6), (fill.AnchorX, fill.AnchorY)));
     }
 
+    [Theory]
+    [InlineData(0, 2, 228.6)]
+    [InlineData(null, 0, 0)]
+    public void ClosedHostCutHatches_GiveAFloorsVariableLayerWhatTheFixedLayersLeave(int? variable, int expectedCount,
+        double boundaryY)
+    {
+        var host = new Element { Id = 1, TypeId = 2, CategoryId = (int)BuiltInCategory.OST_Floors };
+        var type = new Element
+        {
+            Id = 2,
+            SerializedVariableLayerIndex = variable,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.25), 1, -1, 10, -1, 0, 1),
+                new(BitConverter.DoubleToInt64Bits(0.75), 1, -1, 20, -1, 1, 1),
+            ],
+        };
+        var doc = RvtDocument.FromInfo(new RevitFileInfo { Elements = { host, type } });
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.004, 0.002], 0);
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
+            { [10] = (100, -1, null), [20] = (200, -1, null) };
+        doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [100] = ("Surface", [grid]), [200] = ("Core", [grid]) };
+        var fills = new List<DetailAnnotations.LayerHatch>();
+        var boundaries = new List<DetailAnnotations.LayerBoundary>();
+
+        // The cut is 100 mm thicker than the stored layers add up to, as a tapered insulation makes it.
+        DetailAnnotations.AddClosedHostCutHatches(fills, doc, host,
+            [(0, 0), (1000, 0), (1000, 404.8), (0, 404.8)], [1, 0, 0], [0, 0, 1], [5, 0, 2], boundaries);
+
+        Assert.Equal(expectedCount, fills.Count);
+        if (expectedCount == 0)
+        {
+            Assert.Empty(boundaries);
+            return;
+        }
+        var boundary = Assert.Single(boundaries);
+        Assert.Equal(boundaryY, boundary.Start.Y, 6);
+        Assert.Equal(boundaryY, boundary.End.Y, 6);
+        Assert.Equal(boundaryY, fills[0].Polygon.Min(p => p.Y), 6);
+        Assert.Equal(404.8, fills[0].Polygon.Max(p => p.Y), 6);
+        Assert.Equal(boundaryY, fills[1].Polygon.Max(p => p.Y), 6);
+        Assert.Equal(0, fills[1].Polygon.Min(p => p.Y), 6);
+    }
+
     [Fact]
     public void WallMaterialBandsUseTheClosedCutAtAnAngledJunction()
     {

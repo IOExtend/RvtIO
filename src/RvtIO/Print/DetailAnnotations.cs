@@ -76,6 +76,14 @@ internal static class DetailAnnotations
             .Select(c => (X: c.X1, Bottom: Math.Min(c.Y1, c.Y2), Top: Math.Max(c.Y1, c.Y2))).ToArray();
         if (sides.Length < 2) return;
         double left = sides.Min(c => c.X), rightmost = sides.Max(c => c.X);
+        // A floor's layer of variable thickness takes what the cut leaves after the fixed layers.
+        if (horizontalHost && document.GetElement(host.TypeId)?.SerializedVariableLayerIndex is int variable
+            && (uint)variable < (uint)widths.Length)
+        {
+            widths[variable] = 0;
+            widths[variable] = rightmost - left - widths.Sum();
+            if (widths[variable] < 0) return;
+        }
         if (Math.Abs(rightmost - left - widths.Sum()) > 0.1) return;
         double start = exteriorAtLow ? left : rightmost;
         double direction = exteriorAtLow ? 1 : -1;

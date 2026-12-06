@@ -2698,11 +2698,11 @@ public partial class RvtFileReader
             state.HostTypeCoarseFills[owner] = fill;
         else
             state.HostTypeCoarseFills.Remove(owner);
-        if (classId == 3452 && state.HostTypeCompoundStructures[owner].BlockCount == 1
+        if (classId is 3452 or 1915 && state.HostTypeCompoundStructures[owner].BlockCount == 1
             && variableLayerIndex is int index)
-            state.RoofVariableLayerIndices[owner] = index;
+            state.HostTypeVariableLayerIndices[owner] = index;
         else
-            state.RoofVariableLayerIndices.Remove(owner);
+            state.HostTypeVariableLayerIndices.Remove(owner);
         if (classId == 646 || state.CompoundCeilingTypeThicknessFeet.ContainsKey(owner))
             state.CompoundCeilingTypeThicknessFeet[owner] = classId == 646
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1

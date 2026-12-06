@@ -366,6 +366,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Draw the layer bands, cut patterns and layer boundary of a floor section whose type has a layer of variable thickness, such as tapered insulation, in a detail callout: the variable layer takes the thickness the cut leaves after the layers of fixed thickness, as the reference does, instead of leaving the whole slab unfilled because the stored layer thicknesses did not add up to the cut. The roof type already read this layer's index; the floor type does now as well.
 - Lay out the label of a room tag, a door, window, lighting or planting tag, a grid bubble, a level mark, a callout head and a section mark saved in regular Arial by its widths in the system layout with the half-pixel inset of a centred title block label, so that its text no longer sits about 0.2 pt to the right of its saved position.
 - Lay out a viewport title label saved in regular Arial by its widths in the system layout, as a title block label is, so that a long name wraps where Revit wraps it, and a centred or right-aligned name starts where Revit starts it, instead of breaking a word early or sitting a fraction of a point off.
 - Hang the title of a graphical column schedule from the top rule of its band by the ascent of its font in the system layout at 384 dpi when the system has that font, instead of centring its caps in the band, so that the title baseline matches the reference exactly rather than sitting 0.4 pt too high.

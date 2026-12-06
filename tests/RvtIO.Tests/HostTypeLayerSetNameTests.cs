@@ -154,11 +154,26 @@ public class HostTypeLayerSetNameTests
         Assert.Equal(expected, index);
         RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, Size(block), 3452, 500);
         Assert.Equal(1, ElementBuilder.ApplyHostTypeCompoundStructures([type], state));
-        Assert.Equal(expected, type.SerializedRoofVariableLayerIndex);
+        Assert.Equal(expected, type.SerializedVariableLayerIndex);
 
         RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, Size(block), 3452, 500);
         Assert.Equal(0, ElementBuilder.ApplyHostTypeCompoundStructures([type], state));
-        Assert.Null(type.SerializedRoofVariableLayerIndex);
+        Assert.Null(type.SerializedVariableLayerIndex);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(-1, null)]
+    public void FloorVariableLayerIndex_ComesFromTheOwnedStructure(int saved, int? expected)
+    {
+        var state = new ParsingState();
+        state.SystemTypeRoots[500] = (1, 1915, 0);
+        var type = Type(1915, -2000032);
+        byte[] block = Block(1915, variableLayerIndex: saved);
+
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, Size(block), 1915, 500);
+        Assert.Equal(1, ElementBuilder.ApplyHostTypeCompoundStructures([type], state));
+        Assert.Equal(expected, type.SerializedVariableLayerIndex);
     }
 
     [Theory]

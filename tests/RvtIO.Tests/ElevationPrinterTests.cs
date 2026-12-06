@@ -5165,7 +5165,7 @@ public class ElevationPrinterTests
         var type = new Element
         {
             Id = roof.TypeId,
-            SerializedRoofVariableLayerIndex = variableLayerIndex,
+            SerializedVariableLayerIndex = variableLayerIndex,
             SerializedHostTypeLayers = [Layer(0.25, 10, 0), Layer(0.5, 20, 1), Layer(0.75, 30, 2)],
         };
         var doc = Document(view, roof, type);

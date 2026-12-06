@@ -467,8 +467,8 @@ internal class ParsingState : JsonReadFacts
     /// Per layer: thickness (ft), material function, material element ID.</summary>
     public Dictionary<uint, List<CompoundLayer>> CompoundLayers { get; set; } = new();
 
-    // Named m_variableLayerIdx from the roof type's unambiguous compound structure.
-    public Dictionary<uint, int> RoofVariableLayerIndices { get; } = new();
+    // Named m_variableLayerIdx from the roof or floor type's unambiguous compound structure.
+    public Dictionary<uint, int> HostTypeVariableLayerIndices { get; } = new();
     public Dictionary<uint, (int Exterior, int Interior)> HostTypeShellLayers { get; } = new();
 
     // Named m_coarseScaleFillPatternElemId / m_coarseScaleFillColor of a wall type's compound structure.
