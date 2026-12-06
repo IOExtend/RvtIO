@@ -757,6 +757,42 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
+    public void ArchivedTypeReferencesPreserveTheFirstParameterWithoutReadingItsPage()
+    {
+        using var stream = new ReadCountingStream();
+        var scratch = new SceneMeshScratch(stream);
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = (int)BuiltInParameter.ELEM_TYPE_PARAM, StorageType = StorageType.String, Value = "unknown" },
+                new() { Id = (int)BuiltInParameter.ELEM_TYPE_PARAM, StorageType = StorageType.ElementId, Value = 91 },
+                new() { Id = (int)BuiltInParameter.SYMBOL_ID_PARAM, StorageType = StorageType.ElementId, Value = 92 },
+            ],
+        };
+        var type = element.ReadTypeParameterReference(BuiltInParameter.ELEM_TYPE_PARAM);
+        var symbol = element.ReadTypeParameterReference(BuiltInParameter.SYMBOL_ID_PARAM);
+        Assert.True(type.IsPresent);
+        Assert.Equal((0, 0), (type.Index, type.TargetId));
+        Assert.Equal((2, 92), (symbol.Index, symbol.TargetId));
+        scratch.ArchiveParameters(element);
+
+        int reads = stream.Reads;
+        Assert.Equal(type, element.ReadTypeParameterReference(BuiltInParameter.ELEM_TYPE_PARAM));
+        Assert.Equal(symbol, element.ReadTypeParameterReference(BuiltInParameter.SYMBOL_ID_PARAM));
+        Assert.False(element.ReadTypeParameterReference(BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM).IsPresent);
+        Assert.Equal(reads, stream.Reads);
+
+        element.Parameters.RemoveAt(0);
+        Assert.True(stream.Reads > reads);
+        scratch.ArchiveParameters(element);
+        reads = stream.Reads;
+        type = element.ReadTypeParameterReference(BuiltInParameter.ELEM_TYPE_PARAM);
+        Assert.Equal((0, 91), (type.Index, type.TargetId));
+        Assert.Equal(reads, stream.Reads);
+    }
+
+    [Fact]
     public void TypeResolutionKeepsReadOnlyParametersArchivedUntilAnEditIsNeeded()
     {
         using var stream = new MemoryStream();

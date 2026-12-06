@@ -1955,6 +1955,28 @@ namespace RvtIO.Model
             internal bool IsPresent => Index >= 0;
         }
 
+        internal readonly record struct TypeParameterReference(int IndexPlusOne, int TargetId)
+        {
+            internal bool IsPresent => IndexPlusOne > 0;
+            internal int Index => IndexPlusOne - 1;
+
+            internal static TypeParameterReference Read(Parameter parameter, int index) =>
+                new(index + 1, parameter.Value is int id ? id : 0);
+        }
+
+        internal TypeParameterReference ReadTypeParameterReference(BuiltIns.BuiltInParameter id)
+        {
+            if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                return archived.ReadTypeParameterReference(id);
+            int index = 0;
+            foreach (var parameter in ReadParameters)
+            {
+                if (parameter.Id == (int)id) return TypeParameterReference.Read(parameter, index);
+                index++;
+            }
+            return default;
+        }
+
         internal readonly record struct WorksetParameter(int Index, int? Value, bool HasStoredInteger)
         {
             internal static WorksetParameter Absent => new(-1, null, false);
@@ -1969,6 +1991,7 @@ namespace RvtIO.Model
             int FamilyTypeId { get; }
             int FamilyAndTypeReferenceId { get; }
             int? FirstBuiltInTypeParameterValue { get; }
+            TypeParameterReference ReadTypeParameterReference(BuiltIns.BuiltInParameter id);
             int FirstTypeVote { get; }
             Parameter.ZeroReferenceKinds ZeroReferences { get; }
             int FirstPositiveCreatedPhase { get; }

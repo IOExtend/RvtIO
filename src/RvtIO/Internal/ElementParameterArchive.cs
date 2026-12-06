@@ -27,6 +27,37 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     private enum DimensionValue : byte { Absent, Other, Double }
 
+    private struct TypeParameterReferences
+    {
+        private Element.TypeParameterReference type;
+        private Element.TypeParameterReference symbol;
+        private Element.TypeParameterReference familyAndType;
+
+        internal void Observe(Parameter parameter, int index)
+        {
+            switch ((BuiltInParameter)parameter.Id)
+            {
+                case BuiltInParameter.ELEM_TYPE_PARAM when !type.IsPresent:
+                    type = Element.TypeParameterReference.Read(parameter, index);
+                    break;
+                case BuiltInParameter.SYMBOL_ID_PARAM when !symbol.IsPresent:
+                    symbol = Element.TypeParameterReference.Read(parameter, index);
+                    break;
+                case BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM when !familyAndType.IsPresent:
+                    familyAndType = Element.TypeParameterReference.Read(parameter, index);
+                    break;
+            }
+        }
+
+        internal readonly Element.TypeParameterReference Find(BuiltInParameter id) => id switch
+        {
+            BuiltInParameter.ELEM_TYPE_PARAM => type,
+            BuiltInParameter.SYMBOL_ID_PARAM => symbol,
+            BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM => familyAndType,
+            _ => default,
+        };
+    }
+
     private readonly MemoryStream output = new(64 * 1024);
     private BinaryWriter? outputWriter;
     private readonly PartitionChunks.Backing backing = storage;
@@ -92,6 +123,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         bool seenSymbolParameter = false;
         bool seenDesignOption = false, hasDesignOptionName = false, isMainModel = false;
         int? firstBuiltInTypeParameterValue = null;
+        var typeParameters = new TypeParameterReferences();
         int firstTypeVote = -1;
         int? productPhase = null, exportToIfc = null, exportTypeToIfc = null;
         bool seenExportToIfc = false, seenExportTypeToIfc = false;
@@ -140,6 +172,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 case BuiltInParameter.ELEM_TYPE_PARAM:
                 case BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM:
                 case BuiltInParameter.SYMBOL_ID_PARAM:
+                    typeParameters.Observe(parameter, index);
                     if (firstTypeVote < 0 && parameter.Value is int candidate && candidate > 1000)
                         firstTypeVote = candidate;
                     if (parameter.Id == (int)BuiltInParameter.ELEM_TYPE_PARAM && !seenTypeParameter)
@@ -189,7 +222,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (NeedsOtherDimension(height, panelHeight) || NeedsOtherDimension(width, panelWidth))
             localRules |= Element.LocalParameterRules.PanelDimensions;
         archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, workset,
-            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue, firstTypeVote,
+            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue, typeParameters, firstTypeVote,
             new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily);
         ClearOutput();
         return archived;
@@ -337,11 +370,13 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         private int capacity;
         private bool needsMainModelName;
         private ElementBuilder.CategoryFamilyParameterState categoryFamily;
+        private TypeParameterReferences typeParameters;
         internal ElementParameterArchive Owner => store;
         public int Count { get; private set; }
         public int FamilyTypeId { get; private set; }
         public int FamilyAndTypeReferenceId { get; private set; }
         public int? FirstBuiltInTypeParameterValue { get; private set; }
+        public Element.TypeParameterReference ReadTypeParameterReference(BuiltInParameter id) => typeParameters.Find(id);
         public int FirstTypeVote { get; private set; }
         public Parameter.ZeroReferenceKinds ZeroReferences { get; private set; }
         public int FirstPositiveCreatedPhase { get; private set; }
@@ -396,6 +431,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     if (parameter.Id == (int)BuiltInParameter.DESIGN_OPTION_ID)
                         needsMainModelName = !categoryFamily.HasDesignOptionName;
                     categoryFamily.Observe(parameter);
+                    typeParameters.Observe(parameter, Count);
                     Count++;
                 }
             }
@@ -427,7 +463,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         internal void Save(ReadOnlySpan<byte> data, List<Parameter> parameters, Parameter.ZeroReferenceKinds zeroReferences,
             int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase,
             Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
-            Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue, int firstTypeVote,
+            Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
+            TypeParameterReferences typeParameters, int firstTypeVote,
             Element.ProductParameterValues productParameters, bool needsMainModelName,
             ElementBuilder.CategoryFamilyParameterState categoryFamily)
         {
@@ -441,6 +478,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             FamilyTypeId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: false);
             FamilyAndTypeReferenceId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: true);
             FirstBuiltInTypeParameterValue = firstBuiltInTypeParameterValue;
+            this.typeParameters = typeParameters;
             FirstTypeVote = firstTypeVote;
             ZeroReferences = zeroReferences;
             FirstPositiveCreatedPhase = firstPhase;

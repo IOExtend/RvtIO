@@ -6651,7 +6651,8 @@ internal static partial class ElementBuilder
         // Resolve TypeId independently: ElemTable contains no type element id. Resolution priority:
         // 1. ELEM_TYPE_PARAM value if it references a real element of the same category 2.
         // SYMBOL_ID_PARAM value (same check) 3.
-        ReadOnlySpan<int> typeParamIds = [-1002050, -1002000, -1002052];
+        ReadOnlySpan<BuiltIns.BuiltInParameter> typeParamIds =
+            [BuiltIns.BuiltInParameter.ELEM_TYPE_PARAM, BuiltIns.BuiltInParameter.SYMBOL_ID_PARAM, BuiltIns.BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM];
         foreach (var e in rvtInfo.Elements)
         {
             // The file stores no type for a graphic style or a category element: what its references would give is a guess about
@@ -6664,10 +6665,10 @@ internal static partial class ElementBuilder
             if (currentValid) continue;
 
             int? resolved = null;
-            foreach (int paramId in typeParamIds)
+            foreach (var paramId in typeParamIds)
             {
-                var p = FindParameterById(e.ReadParameters, paramId);
-                if (p?.Value is int v && v > 0 && elemByIdLookup.TryGetValue(v, out var paramTarget)
+                int v = e.ReadTypeParameterReference(paramId).TargetId;
+                if (v > 0 && elemByIdLookup.TryGetValue(v, out var paramTarget)
                     && (paramTarget.CategoryId == e.CategoryId || !e.CategoryId.HasValue))
                 { resolved = v; break; }
             }
@@ -6692,10 +6693,11 @@ internal static partial class ElementBuilder
             // A graphic style or a category element is no type: the element keeps no type id. The parameters that hold no element
             // would have taken it as their value below, which makes it a known type to the vote of the type parameters.
             e.TypeIdOnNoType = resolved.Value;
-            foreach (int paramId in typeParamIds)
+            foreach (var paramId in typeParamIds)
             {
-                var p = FindParameterById(e.ReadParameters, paramId);
-                if (p != null && !(p.Value is int v && v > 0 && elemByIdLookup.ContainsKey(v))) e.TypeGuessOnNoType = resolved.Value;
+                var reference = e.ReadTypeParameterReference(paramId);
+                if (reference.IsPresent && !(reference.TargetId > 0 && elemByIdLookup.ContainsKey(reference.TargetId)))
+                    e.TypeGuessOnNoType = resolved.Value;
             }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when
@@ -6703,12 +6705,12 @@ internal static partial class ElementBuilder
         foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, archiveParameters))
         {
             if (e.TypeId <= 0 || !elemByIdLookup.ContainsKey(e.TypeId)) continue;
-            foreach (int paramId in typeParamIds)
+            foreach (var paramId in typeParamIds)
             {
-                var p = FindParameterById(e.ReadParameters, paramId);
-                if (p == null) continue;
-                if (p.Value is int v && v > 0 && elemByIdLookup.ContainsKey(v)) continue; // already valid
-                FindParameterById(e.Parameters, paramId)!.Value = e.TypeId;
+                var reference = e.ReadTypeParameterReference(paramId);
+                if (!reference.IsPresent) continue;
+                if (reference.TargetId > 0 && elemByIdLookup.ContainsKey(reference.TargetId)) continue;
+                e.Parameters[reference.Index].Value = e.TypeId;
             }
         }
         // Capture source names before instances start inheriting names in element order.
@@ -8225,7 +8227,7 @@ internal static partial class ElementBuilder
         return type;
     }
 
-    private static Parameter? FindParameterById(IReadOnlyList<Parameter> parameters, int id)
+    private static Parameter? FindParameterById(List<Parameter> parameters, int id)
     {
         foreach (var parameter in parameters)
             if (parameter.Id == id) return parameter;
