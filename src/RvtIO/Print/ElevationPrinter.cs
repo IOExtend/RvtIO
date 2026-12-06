@@ -7159,7 +7159,7 @@ public static partial class ElevationPrinter
 
         // A Consistent Colors section inks a projected edge with its own category's projection pen.
         // A Coarse hidden-line section draws ducts and pipes as single lines inked with their category's projection pen.
-        double ProjectionPen(CollectedEdge edge) => (content.CategoryProjectionPens
+        double ProjectionPen(CollectedEdge edge) => (content.CategoryProjectionPens || isSection
                 || content.CoarseServiceLines && edge.CategoryId is (int)BuiltInCategory.OST_DuctCurves
                     or (int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_FlexDuctCurves
                     or (int)BuiltInCategory.OST_PipeCurves) && document != null

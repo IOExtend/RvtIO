@@ -846,9 +846,12 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, "0.26 w")]
-    [InlineData(false, "0.54 w")]
-    public void DrawContent_InksProjectedEdgesOfAConsistentColorsSectionWithTheirCategoryPen(bool categoryPens,
+    [InlineData(0.82, true, "0.26 w")]
+    // A section inks the projected edges of every category with that category's pen, in any visual style.
+    [InlineData(0.82, false, "0.26 w")]
+    // An elevation keeps the pen of the walls.
+    [InlineData(1.0, false, "0.54 w")]
+    public void DrawContent_InksProjectedEdgesOfASectionWithTheirCategoryPen(double faceFill, bool categoryPens,
         string width)
     {
         int walls = (int)BuiltInCategory.OST_Walls, framing = (int)BuiltInCategory.OST_StructuralFraming;
@@ -867,7 +870,7 @@ public class ElevationPrinterTests
         }, []);
         var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
 
-        ElevationPrinter.DrawContent(page, content, 100, 0, 0, 0.82, document: document, clipRect: (0, 0, 1000, 600));
+        ElevationPrinter.DrawContent(page, content, 100, 0, 0, faceFill, document: document, clipRect: (0, 0, 1000, 600));
 
         Assert.Contains(width, page.Content);
     }
@@ -9882,9 +9885,14 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void DrawContent_InksTheCoarseDuctAxisWithTheProjectionPenOfItsCategory(bool hiddenLine)
+    [InlineData(true, 0.82, true)]
+    // A section inks the projected edges of every category with that category's pen, hidden line or not.
+    [InlineData(false, 0.82, true)]
+    // Outside a section only the Coarse hidden-line service lines do.
+    [InlineData(true, 1.0, true)]
+    [InlineData(false, 1.0, false)]
+    public void DrawContent_InksTheCoarseDuctAxisWithTheProjectionPenOfItsCategory(bool hiddenLine, double faceFill,
+        bool categoryPen)
     {
         var view = CoarseDuctSection();
         var document = Document(view, CoarseDuct(8, null));
@@ -9897,9 +9905,9 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
         var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
-        ElevationPrinter.DrawContent(page, content, 50, 10, 10, 0.82, document, unshadedHiddenLine: hiddenLine);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, faceFill, document, unshadedHiddenLine: hiddenLine);
 
-        Assert.Equal(hiddenLine, page.Content.Contains("1.75 w\n", StringComparison.Ordinal));
+        Assert.Equal(categoryPen, page.Content.Contains("1.75 w\n", StringComparison.Ordinal));
     }
 
     [Theory]

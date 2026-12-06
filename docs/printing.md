@@ -677,7 +677,7 @@ ways, measured against the native rst_basic S201 Longitudinal Section. Each visi
 pattern is filled flat with the material's shading color (the saved material color, for materials that
 use no render appearance and no transparency); a solid surface pattern of structural framing or columns
 still wins. Projected edges use the projection pen of their own category (0.18 mm for Structural
-Framing at 1:50, against 0.25 mm for Walls), where the other styles keep the Walls pen. The joint
+Framing at 1:50, against 0.25 mm for Walls) in every section, whatever its style; an elevation keeps the Walls pen. The joint
 between a tessellated fillet facet and its neighbour is not inked: the file stores fillets as quads
 with their own normals, and Revit prints them as one smooth surface. The category pens are limited to
 these views because applying them to every section improved the electrical sheet M601 and worsened
@@ -1704,8 +1704,9 @@ converted to millimetres before the cut. On the sample, the Longitudinal Section
 walls and the stair cut at the section line. A view whose plane is not decoded falls back to the direction taken from its
 name (North, South, East, West, Section projected along the short axis of the building). The edges the cut itself
 creates ink with their own category's cut pen (a railing cuts thinner than a wall, falling back to the
-Walls cut pen where the category decodes none); every other projected edge of a section inks thin with the projection pen,
-as the reference draws cut boundaries heavy and projection linework light. Grids are datum elements: they ink with the
+Walls cut pen where the category decodes none); every other projected edge of a section inks thin with the projection pen
+of its own category (the Walls projection pen where the category decodes none), as the reference draws cut boundaries
+heavy and projection linework light. Grids are datum elements: they ink with the
 annotation pen table (pen 1 is 0.1 mm at every scale on the reference), not the scale-dependent model table.
 
 A detail section (1:10 to 1:50) is printed when its plane is decoded: the cut is drawn inside the view's
