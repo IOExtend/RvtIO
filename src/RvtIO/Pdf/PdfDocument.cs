@@ -310,6 +310,27 @@ public sealed class PdfPage
         if (roundCaps) _content.Append("Q\n");
     }
 
+    /// <summary>Strokes many separate segments of one width and colour in a single path.</summary>
+    internal void DrawSegments(IEnumerable<(double X1, double Y1, double X2, double Y2)> segments,
+        double widthMillimetres, PdfColor color)
+    {
+        bool any = false;
+        foreach (var (x1, y1, x2, y2) in segments)
+        {
+            if (!any)
+            {
+                _content.Append("q\n");
+                Stroke(widthMillimetres, 0);
+                _content.Append(Number(color.R)).Append(' ').Append(Number(color.G)).Append(' ')
+                    .Append(Number(color.B)).Append(" RG\n");
+                any = true;
+            }
+            _content.Append(Number(Points(x1))).Append(' ').Append(Number(Points(y1))).Append(" m ")
+                .Append(Number(Points(x2))).Append(' ').Append(Number(Points(y2))).Append(" l\n");
+        }
+        if (any) _content.Append("S\nQ\n");
+    }
+
     private void AppendLine(double x1, double y1, double x2, double y2)
     {
         _content.Append(Number(Points(x1))).Append(' ').Append(Number(Points(y1))).Append(" m ")

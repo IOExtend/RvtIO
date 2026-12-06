@@ -176,7 +176,7 @@ public static partial class ElevationPrinter
     internal sealed record RoundShaft(double CenterX, double Radius, double AnchorX);
 
     internal sealed record DashedSurfaceHatch(IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid> Grids,
-        RoundShaft? Shaft, double PenWidth);
+        RoundShaft? Shaft, double PenWidth, PdfColor? Color = null, double Compression = 1, double AnchorShift = 0);
 
     internal sealed record SurfaceHatchRegion(Parsing.TfBlockDeserializer.PatternGrid Grid,
         List<(double X, double Y)> Outer, List<List<(double X, double Y)>> Holes);
@@ -1678,17 +1678,39 @@ public static partial class ElevationPrinter
                     minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
                     minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
                 }
-                if ((roundShaft || drawTerrainCut && showSurfacePatterns && categoryId == (int)BuiltInCategory.OST_Walls)
+                if ((roundShaft || (drawTerrainCut || showDraftingPatterns) && showSurfacePatterns
+                        && categoryId == (int)BuiltInCategory.OST_Walls)
                     && face.PlaneSurface && Project(face.Normal, D, 1) < 0
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 }
                     && face.RenderStyleId is int surfaceMaterialId
                     && document.RawData.MaterialPatterns?.TryGetValue(surfaceMaterialId, out var surfaceMaterial) == true
-                    && surfaceMaterial.SurfacePatternColor == 0
+                    && surfaceMaterial.SurfacePatternColor is >= 0 and <= 0xffffff and var patternColor
+                    && (patternColor == 0 || !roundShaft)
                     && document.RawData.FillPatterns?.TryGetValue(surfaceMaterial.SurfacePatternId, out var surfacePattern) == true
                     && surfacePattern.Grids.Count > 0
                     && surfacePattern.Grids.All(grid => grid is { Target: 0, Orientation: 0, Segments.Length: > 0 }))
                 {
-                    dashedSurfacePatterns.Add(points, new(surfacePattern.Grids, shaft, shaft == null ? 0.1 : shaftPatternPen));
+                    // A drafting pattern lies in the plane of its face, so a vertical wall turned away from the view compresses
+                    // it along the view's horizontal by the cosine between the wall's own direction and that axis.
+                    // The lattice starts where the perpendicular from the view origin meets the face plane.
+                    double compression = 1, anchorShift = 0;
+                    if (shaft == null && Math.Abs(face.Normal[2]) < 1e-9)
+                    {
+                        double along = Math.Sqrt(face.Normal[0] * face.Normal[0] + face.Normal[1] * face.Normal[1]);
+                        double cosine = along > 1e-9 ? Project([-face.Normal[1] / along, face.Normal[0] / along, 0], H, 1) : 0;
+                        if (cosine is > 0.05 and < 1 - 1e-9)
+                        {
+                            compression = cosine;
+                            anchorShift = -(Project(planeOrigin, face.Normal, 1) - Project(corners[0], face.Normal, 1))
+                                * Project(face.Normal, H, 1);
+                        }
+                    }
+                    double hatchPen = shaft != null ? shaftPatternPen
+                        : showDraftingPatterns && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_WallsSurfacePattern,
+                            false, viewportScale ?? viewScale, out double wallPatternPen) ? wallPatternPen : 0.1;
+                    dashedSurfacePatterns.Add(points, new(surfacePattern.Grids, shaft, hatchPen,
+                        patternColor == 0 ? null : new PdfColor((patternColor & 255) / 255d,
+                            ((patternColor >> 8) & 255) / 255d, (patternColor >> 16) / 255d), compression, anchorShift));
                     if (overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Walls
                         && PlacedSiteElement(element) && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") != true
                         && document.GetElement(surfaceMaterialId)?.SerializedMaterialTransparency is not > 0)
@@ -6561,7 +6583,8 @@ public static partial class ElevationPrinter
         // the faces wholly outside it and clips the ones crossing it, so only the crop is drawn.
         // shortcut: use the saved opaque base in sections, until local ambient shadows are supported.
         double surfaceFill = unshadedHiddenLine || content.OpaqueSection ? 1 : faceFill;
-        var surfaceTiles = new Dictionary<IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid>, List<PdfLinePattern>?>();
+        var surfaceTiles = new Dictionary<(IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid> Grids, PdfColor? Color),
+            List<PdfLinePattern>?>();
         var surfaceHatches = content.Hatch;
         var cylinderFills = BatchFurnitureAmbient(content, scale, clipRect);
         foreach (var (points, _, _) in content.Faces)
@@ -6687,12 +6710,22 @@ public static partial class ElevationPrinter
                 if (dashedHatch.Shaft is { } shaft)
                     FillHatch.DrawOnCylinder(page, polygon, grids, ToX(shaft.CenterX), shaft.Radius / scale,
                         ToX(shaft.AnchorX), anchorY, dashedHatch.PenWidth);
+                else if (dashedHatch.Compression < 1)
+                {
+                    // Lay the pattern out in the plane of the face and compress it about its own origin.
+                    double anchorX = ToX(surfaceHatches.AnchorX + dashedHatch.AnchorShift), scaleX = dashedHatch.Compression;
+                    var flat = polygon.Select(point => (X: anchorX + (point.X - anchorX) / scaleX, point.Y)).ToList();
+                    page.DrawSegments(FillHatch.Strokes([flat], grids, anchorX, anchorY).Select(stroke =>
+                        (anchorX + (stroke.X1 - anchorX) * scaleX, stroke.Y1, anchorX + (stroke.X2 - anchorX) * scaleX, stroke.Y2)),
+                        dashedHatch.PenWidth, dashedHatch.Color ?? new PdfColor(0, 0, 0));
+                }
                 else
                 {
-                    if (!surfaceTiles.TryGetValue(grids, out var tiles))
+                    if (!surfaceTiles.TryGetValue((grids, dashedHatch.Color), out var tiles))
                     {
-                        tiles = FillHatch.DraftingTiles(grids, ToX(surfaceHatches.AnchorX), anchorY, dashedHatch.PenWidth);
-                        surfaceTiles.Add(grids, tiles);
+                        tiles = FillHatch.DraftingTiles(grids, ToX(surfaceHatches.AnchorX), anchorY, dashedHatch.PenWidth)
+                            ?.Select(tile => tile with { Color = dashedHatch.Color }).ToList();
+                        surfaceTiles.Add((grids, dashedHatch.Color), tiles);
                     }
                     foreach (var tile in tiles ?? []) page.FillWithLinePattern([polygon], tile);
                 }

@@ -990,6 +990,14 @@ faces that name their material. In a cropped model section, each continuous line
 view origin, and the face clips the combined vector fill. This keeps line positions independent of the PDF
 reader's repeated-cell placement. Dense patterns and detail windows use a reusable PDF tile. Regular fine
 sections use the saved widths for supported surface pattern pen categories at the view scale.
+Fine sections print the dashed drafting grids of a wall material (the structural sample's "Sand - Dense") on
+front-facing planar wall faces without openings, in the saved pattern colour and with the surface-pattern pen of
+Walls at the view scale. A face parallel to the view anchors the lattice at the view origin. A vertical face turned
+away from the view holds the pattern in its own plane, so the lattice is compressed along the view's horizontal by
+the cosine between the wall's direction and that axis, and starts at the foot of the perpendicular from the view
+origin on the face plane. Both rules reproduce the dash positions of the reference to within 0.05 pt in two sections
+of different scale. One reference section inks the same pattern a little lighter than its saved colour (a grey of
+0.55 instead of 0.47); no saved setting explains it, so the print keeps the saved colour.
 Overview sections also print continuous drafting grids on front-facing planar walls behind the section
 plane when the view shows surface patterns. Face openings trim the grid and nearer geometry covers it.
 The sample's Building Section, Stair Section and Main Stair Detail use the wood cladding's 3 mm vertical grid. On an otherwise unpatterned planar wall face, a saved paint region

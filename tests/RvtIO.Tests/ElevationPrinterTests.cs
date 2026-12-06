@@ -3198,7 +3198,8 @@ public class ElevationPrinterTests
         var crop = (-1500.0, -1000.0, 1500.0, 1500.0);
         var content = ElevationPrinter.Collect(document, "section", planeView: view,
             isDetail: detail, cropWindow: detail ? crop : null)!;
-        if (showPatterns && !detail) Assert.Equal(materialGrid, Assert.Single(Assert.Single(content.Hatch!.DashedFaces).Value.Grids));
+        // A Fine section window (a detail) prints the wall's dashed surface pattern like the overview does.
+        if (showPatterns) Assert.Equal(materialGrid, Assert.Single(Assert.Single(content.Hatch!.DashedFaces).Value.Grids));
         else Assert.Null(content.Hatch);
         var mask = Assert.Single(content.GroundHatch!.SectionMasks!);
         Assert.Equal(4, mask.Count);
@@ -3254,6 +3255,60 @@ public class ElevationPrinterTests
         Assert.Contains("W* n", drawing);
         Assert.Contains("/Pattern cs", drawing);
         Assert.Equal(showPatterns ? 3 : 1, pdf.LinePatterns.Count);
+    }
+
+    [Theory]
+    [InlineData(1.0, 0.0)]
+    [InlineData(0.8, 0.6)]
+    public void Collect_LaysTheWallSurfacePatternOutInThePlaneOfAFaceTurnedFromTheView(double normalX, double normalY)
+    {
+        // The view looks along -x from x = 10 with y to the right. The wall face stands at x = 7 and is turned about
+        // the vertical, so a drafting pattern in its plane meets the view compressed by the cosine normalX.
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        double[] start = [7, 0, 0], end = [7 - 4 * normalY, 4 * normalX, 0];
+        var wall = QuadWall(601, [start, end, [end[0], end[1], 3], [start[0], start[1], 3]], [normalX, normalY, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        wall.Geometry.Faces[0].RenderStyleId = 200;
+        var document = Document(view, wall);
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.007, [0.002, 0.003], Target: 0, Orientation: 0);
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [200] = (-1, 102, 0x787878) };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [102] = ("Sand", [grid]) };
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var hatches = Assert.IsType<ElevationPrinter.SurfaceHatches>(content.Hatch);
+        var hatch = Assert.Single(hatches.DashedFaces).Value;
+        Assert.Equal(normalX, hatch.Compression, 9);
+        // The lattice starts where the perpendicular from the view origin meets the plane of the face.
+        Assert.Equal(-(10 - 7) * normalX * normalY * FeetToMillimetres, hatch.AnchorShift, 6);
+        Assert.Equal(new PdfColor(0x78 / 255d, 0x78 / 255d, 0x78 / 255d), hatch.Color);
+        if (normalY == 0) return;
+
+        var pdf = new PdfDocument();
+        ElevationPrinter.DrawContent(pdf.AddPage(PdfPageSize.A1.Landscape), content, 100, 10, 10);
+        string drawing = PdfTestContent.Read(pdf);
+        double dashLength = 0.002 * FeetToMillimetres * normalX * 72 / 25.4;
+        double period = 0.005 * FeetToMillimetres * normalX;
+        double anchor = (hatches.AnchorX + hatch.AnchorShift - content.MinX) / 100 + 10;
+        var starts = new List<double>();
+        foreach (System.Text.RegularExpressions.Match segment in System.Text.RegularExpressions.Regex.Matches(drawing,
+            @"(-?[\d.]+) (-?[\d.]+) m (-?[\d.]+) (-?[\d.]+) l"))
+        {
+            double[] c = [.. segment.Groups.Cast<System.Text.RegularExpressions.Group>().Skip(1)
+                .Select(group => double.Parse(group.Value, System.Globalization.CultureInfo.InvariantCulture))];
+            if (Math.Abs(c[1] - c[3]) < 1e-3 && Math.Abs(Math.Abs(c[2] - c[0]) - dashLength) < 0.01)
+                starts.Add(Math.Min(c[0], c[2]) * 25.4 / 72);
+        }
+        Assert.True(starts.Count > 10, $"{starts.Count} whole dashes");
+        Assert.All(starts, x =>
+        {
+            double cells = (x - anchor) / period;
+            Assert.Equal(0, cells - Math.Round(cells), 2);
+        });
     }
 
     [Theory]

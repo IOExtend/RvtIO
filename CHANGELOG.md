@@ -21,6 +21,11 @@ API between minor releases.
 - Print no generated door or window marks in a PDF plan view that has saved none, as the reference does; draw the
   leaf and swing of a door without a saved symbol in a Hidden Line mechanical or electrical plan with the faded
   colour and the projection pen of Doors.
+- Print the dashed drafting surface pattern of a front-facing planar wall in a Fine section as well, in the pattern's
+  own colour with the saved surface-pattern pen of Walls at the view scale. A vertical wall turned away from the view
+  lays the pattern out in the plane of its face: it is compressed along the view's horizontal by the cosine of the
+  wall's direction and starts where the perpendicular from the view origin meets that plane, so the dashes fall where
+  the reference puts them.
 - Draw framing under a floor in a Fine structural plan that shows hidden lines with the dashed Hidden Structural
   Framing Lines style, as Revit does.
 - Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the
