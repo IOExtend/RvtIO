@@ -468,6 +468,86 @@ public sealed class DowngradeWriterTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordQueuePreservesChainsAndProjectEditsWithOrWithoutAValidReply(bool corruptReply)
+    {
+        using var source = RootStorage.OpenRead(Synthetic(2026, "queued-source.rvt"));
+        using var profile = RootStorage.OpenRead(Synthetic(2023, "queued-profile.rvt"));
+        byte[] sourceSchema = PagedGzipStream.Read(source, "Formats", "Latest")!;
+        byte[] targetSchema = PagedGzipStream.Read(profile, "Formats", "Latest")!;
+        var sourceDoc = TfSchemaReader.Parse(sourceSchema);
+        var targetDoc = TfSchemaReader.Parse(targetSchema);
+        var sourceTags = PartitionFraming.TagsOf(new FormatsSchema(sourceDoc))!.Value;
+        var targetTags = PartitionFraming.TagsOf(new FormatsSchema(targetDoc))!.Value;
+        ushort sourceTag = (ushort)sourceDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
+        ushort targetTag = (ushort)targetDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
+        var elements = Enumerable.Range(1, 6000)
+            .Select(i => ((ulong)i, sourceTag, BitConverter.GetBytes(i))).ToArray();
+        var project = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, elements);
+        project = project with
+        {
+            Chains = project.Chains.SelectMany(chain => chain.Records.Chunk(1200)
+                .Select((records, index) => chain with { Records = records, Opaque = (uint)index + 7 })).ToArray(),
+        };
+        var family = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: true, [elements[0]]);
+        byte[] stored = PartitionStreamEditorTests.BuildPartitionStream(8, sourceTags, project, family);
+        var replacement = PartitionStreamEditorTests.TaggedBody(targetTag, BitConverter.GetBytes(-123));
+        var edits = new DowngradePartitionRewriter.ProjectEdits([new(7001, [replacement, replacement, replacement])],
+            new Dictionary<(ulong, int), byte[]> { [(1, 102)] = replacement });
+        var queue = new TestRecordQueue(corruptReply);
+        Assert.True(queue.Configure(sourceSchema, targetSchema, [], [], 8, 2023));
+
+        Assert.Equal(Rewrite(null), Rewrite(queue));
+        Assert.True(queue.Submissions >= 2);
+        Assert.Equal(queue.Submissions, queue.Collections);
+
+        byte[] Rewrite(DowngradeRecordBatch.IQueue? workers)
+        {
+            using var input = new MemoryStream(stored);
+            using var output = new MemoryStream();
+            using var scratch = new MemoryStream();
+            var transcoder = new R22Transcoder(sourceDoc, targetDoc, 8, downgradeRelease: 2023);
+            DowngradePartitionRewriter.Rewrite(input, output, scratch, sourceTags, 8, targetTags, 4,
+                transcoder, new HashSet<ulong>(), new Dictionary<int, uint>(), tagFixer: null, edits,
+                releaseSourceBuffer: true, recordQueue: workers);
+            return output.ToArray();
+        }
+    }
+
+    private sealed class TestRecordQueue(bool corruptReply) : DowngradeRecordBatch.IQueue
+    {
+        private DowngradeRecordBatch.Converter? _converter;
+        private readonly Dictionary<int, byte[]> _replies = [];
+        public int Capacity => 2;
+        internal int Submissions { get; private set; }
+        internal int Collections { get; private set; }
+
+        public bool Configure(byte[] source, byte[] target, byte[] latest, ulong[] dropped, int sourceWidth, int release)
+        {
+            _converter = new(source, target, latest, dropped, sourceWidth, release);
+            return true;
+        }
+
+        public int Submit(ReadOnlySpan<byte> input)
+        {
+            Assert.True(_replies.Count < Capacity);
+            var reply = _converter!.Rewrite(input.ToArray());
+            if (corruptReply && Submissions == 0) reply[0] = 0xFF;
+            _replies.Add(Submissions, reply);
+            return Submissions++;
+        }
+
+        public int Collect(int ticket, Span<byte> output)
+        {
+            Assert.True(_replies.Remove(ticket, out var reply));
+            reply.AsSpan().CopyTo(output);
+            Collections++;
+            return reply.Length;
+        }
+    }
+
     [Fact]
     public void Write_MinimalRule_DoesNotAddProfileGuidsToSharedClasses()
     {

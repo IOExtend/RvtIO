@@ -113,10 +113,14 @@ internal static partial class PartitionFraming
         WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock, chainBuffer,
             streamRecords ?? UseStreamedRecords, omitBodiesForOwners);
 
+    internal static bool VerifyStreamRecords(Stream stored, Tags tags, int idWidth, out string? failure) =>
+        WalkCore(default, stored, tags, idWidth, static _ => { }, out failure, out _, null, null,
+            streamRecords: true, verifyChecksums: true);
+
     private static bool WalkCore(ReadOnlyMemory<byte> raw, Stream? stored, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, List<int>? segmentLengths, List<byte[]>? segmentBytes,
         BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null, bool streamRecords = false,
-        IReadOnlySet<ulong>? omitBodiesForOwners = null)
+        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool verifyChecksums = false)
     {
         failure = null;
         blocks = 0;
@@ -132,7 +136,7 @@ internal static partial class PartitionFraming
                 scratch.ExactBuffer = new byte[ExactBrowserGzip.BufferSize];
 #endif
             using var prefetch = segmentBytes == null || OperatingSystem.IsBrowser() ? null : new SegmentPrefetch(tags);
-            var recordSequence = streamRecords ? new RecordSequence(idWidth, onRecord, omitBodiesForOwners) : null;
+            var recordSequence = streamRecords ? new RecordSequence(idWidth, onRecord, omitBodiesForOwners, verifyChecksums) : null;
             long inflated = 0; // output of all finished chains
             // One buffer for every chain of the stream: a chain is read by onRecord while it lies there and is gone with the next.
             using var ownedBuffer = chainBuffer is null ? new MemoryStream() : null;

@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using ICSharpCode.SharpZipLib.Checksum;
 
 namespace RvtIO.Parsing;
 
@@ -6,12 +8,13 @@ internal static partial class PartitionFraming
 {
     // The common case borrows records from a verified member. Only a record crossing a member
     // boundary needs a copy, and the copy grows with the bytes read rather than the declared size.
-    private sealed class RecordSequence(int idWidth, Action<Record> onRecord, IReadOnlySet<ulong>? omitOwners)
+    private sealed class RecordSequence(int idWidth, Action<Record> onRecord, IReadOnlySet<ulong>? omitOwners, bool verifyChecksums)
     {
         private const int RetainedBytes = 8 * 1024 * 1024;
         private const int OmitThreshold = 1024 * 1024;
         private readonly byte[] _header = new byte[16];
         private readonly byte[] _footer = new byte[4];
+        private readonly Adler32? _checksum = verifyChecksums ? new() : null;
         private byte[] _carry = [];
         private int _block, _channel, _headerLength, _received, _itemLength;
         private long _start, _bytes, _count, _bodyBytes;
@@ -55,7 +58,9 @@ internal static partial class PartitionFraming
 
                     _itemLength = ItemLength(_header);
                     ulong owner = Owner(_header);
-                    _omit = _itemLength >= OmitThreshold && owner != Terminator && omitOwners?.Contains(owner) == true;
+                    _omit = _checksum != null ||
+                        _itemLength >= OmitThreshold && owner != Terminator && omitOwners?.Contains(owner) == true;
+                    _checksum?.Reset();
                     if (!_omit)
                     {
                         Reserve(_headerLength);
@@ -68,6 +73,9 @@ internal static partial class PartitionFraming
                 if (_omit)
                 {
                     int footerAt = _itemLength - 4;
+                    int bodyEnd = Math.Min(footerAt, end);
+                    if (_checksum != null && _channel != 101 && bodyEnd > _received)
+                        UpdateChecksum(_checksum, fragment[..(bodyEnd - _received)]);
                     int copyAt = Math.Max(footerAt, _received);
                     if (copyAt < end)
                         fragment.Span.Slice(copyAt - _received, end - copyAt).CopyTo(_footer.AsSpan(copyAt - footerAt));
@@ -119,11 +127,27 @@ internal static partial class PartitionFraming
             Require(BinaryPrimitives.ReadUInt32LittleEndian(footer) == bodySize, "record-footer");
             ulong owner = Owner(header);
             uint extra = _channel == 101 ? 0 : BinaryPrimitives.ReadUInt32LittleEndian(header[idWidth..]);
+            if (_checksum != null && _channel != 101 && (owner != Terminator || bodySize != 0))
+            {
+                if (_itemLength == 0)
+                {
+                    _checksum.Reset();
+                    UpdateChecksum(_checksum, body);
+                }
+                if ((uint)_checksum.Value != extra)
+                    throw new InvalidDataException($"Record has a mismatched Adler-32 checksum (block {_block}, channel {_channel}, owner {owner}).");
+            }
             if (owner != Terminator) _owners.Add(owner);
             onRecord(new Record(_block, _key, _channel, owner, extra, body, item, _start + _bytes));
             _count++;
             _bodyBytes += bodySize;
             _bytes += length;
+        }
+
+        private static void UpdateChecksum(Adler32 checksum, ReadOnlyMemory<byte> body)
+        {
+            if (MemoryMarshal.TryGetArray(body, out var slice)) checksum.Update(slice);
+            else checksum.Update(body.ToArray());
         }
 
         private void Reserve(int size)

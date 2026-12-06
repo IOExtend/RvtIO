@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using ICSharpCode.SharpZipLib.Checksum;
 using RvtIO.Parsing;
 
@@ -44,7 +45,8 @@ internal static class DowngradePartitionRewriter
         IReadOnlyDictionary<int, uint> keptCounts,
         Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
         ProjectEdits? projectEdits, bool releaseSourceBuffer,
-        DowngradePayloadCache? cache = null, List<DowngradePayloadCache.Entry>? reusable = null)
+        DowngradePayloadCache? cache = null, List<DowngradePayloadCache.Entry>? reusable = null,
+        DowngradeRecordBatch.IQueue? recordQueue = null)
     {
         if (sourceWidth is not (4 or 8) || targetWidth is not (4 or 8))
             throw new ArgumentOutOfRangeException(nameof(targetWidth), "Element identifier byte width must be 4 or 8.");
@@ -60,6 +62,7 @@ internal static class DowngradePartitionRewriter
         output.Write([9, 0, 0, 0, 0, 0, 0, 0]);
         using var writer = new RecordWriter(segments, targetWidth, transcoder, sourceTerminator, targetTerminator,
             knownDropped, tagFixer, projectEdits, cache, reusable);
+        var pending = recordQueue is null ? null : new PendingRecords(writer, recordQueue);
 
         var blocks = new PartitionFraming.BlockCallbacks(
             (index, key, expectedOwners) =>
@@ -70,10 +73,15 @@ internal static class DowngradePartitionRewriter
                     count = checked(count + (uint)projectEdits.Additions.Count);
                 WriteHeader(key, count);
             },
-            writer.BeginChain,
-            writer.FlushBatch,
+            pending is null ? writer.BeginChain : pending.BeginChain,
+            pending is null ? writer.FlushBatch : static () => { },
             () =>
             {
+                if (pending != null)
+                {
+                    pending.Drain();
+                    writer.FlushBatch();
+                }
                 segments.Flush();
                 Span<byte> empty = stackalloc byte[18];
                 empty.Clear();
@@ -84,9 +92,11 @@ internal static class DowngradePartitionRewriter
                 BinaryPrimitives.WriteUInt16LittleEndian(signature, targetTags.SignatureMarker);
                 output.Write(signature);
             });
-        if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, writer.Write, out var sourceFailure, out _,
+        Action<PartitionFraming.Record> write = pending is null ? writer.Write : pending.Write;
+        if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, write, out var sourceFailure, out _,
             blocks, chainBuffer, omitBodiesForOwners: knownDropped))
             throw new InvalidDataException($"Partition stream framing is invalid: {sourceFailure}.");
+        pending?.ReleaseBuffers();
         if (releaseSourceBuffer) chainBuffer.Capacity = 0;
 
         WriteHeader("", uint.MaxValue);
@@ -97,18 +107,8 @@ internal static class DowngradePartitionRewriter
         var pageVerify = PageCodec.VerifyStream(destination);
         if (pageVerify.Status != PageCheckStatus.Valid)
             throw new InvalidDataException($"Rewritten partition stream failed page parity ({pageVerify.Status} at page {pageVerify.Page}).");
-        var adler = new Adler32();
-        bool ok = PartitionFraming.WalkStream(destination, targetTags, targetWidth, record =>
-        {
-            if (record.Channel == 101 || record.Owner == targetTerminator && record.Body.IsEmpty) return;
-            adler.Reset();
-            if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray(record.Body, out var bytes))
-                adler.Update(bytes);
-            else adler.Update(record.Body.ToArray());
-            if ((uint)adler.Value != record.Extra)
-                throw new InvalidDataException($"Rewritten record (block {record.Block}, channel {record.Channel}, owner {record.Owner}) has a mismatched Adler-32 checksum.");
-        }, out string? failure, out _, chainBuffer: chainBuffer);
-        if (!ok) throw new InvalidDataException($"Rewritten partition stream failed framing verification: {failure}.");
+        if (!PartitionFraming.VerifyStreamRecords(destination, targetTags, targetWidth, out string? failure))
+            throw new InvalidDataException($"Rewritten partition stream failed record verification: {failure}.");
         return entry;
 
         void WriteHeader(string key, uint owners)
@@ -230,6 +230,130 @@ internal static class DowngradePartitionRewriter
         return dropped;
     }
 
+    private sealed class PendingRecords(RecordWriter writer, DowngradeRecordBatch.IQueue queue)
+    {
+        private readonly record struct Work(PartitionFraming.Record Record, int Offset, int Length, int Channel, uint Flags, uint Opaque);
+
+        private sealed class Batch
+        {
+            internal readonly byte[] Input = new byte[DowngradeRecordBatch.InputLimit];
+            internal readonly List<Work> Work = [];
+            internal int Length;
+            internal int Ticket;
+        }
+
+        private readonly Queue<Batch> _submitted = new();
+        private readonly Stack<Batch> _free = new();
+        private byte[] _output = new byte[DowngradeRecordBatch.OutputLimit];
+        private Batch? _building;
+        private bool _failed;
+
+        private Batch Current => _building ??= _free.TryPop(out var batch) ? batch : new Batch();
+
+        internal void BeginChain(int channel, uint flags, uint opaque)
+        {
+            if (_failed)
+            {
+                Drain();
+                writer.FlushBatch();
+                writer.BeginChain(channel, flags, opaque);
+                return;
+            }
+            if (Current.Work.Count == DowngradeRecordBatch.EventLimit) Dispatch();
+            Current.Work.Add(new(default, 0, -1, channel, flags, opaque));
+        }
+
+        internal void Write(PartitionFraming.Record record)
+        {
+            int length = record.Body.Length;
+            if (_failed || length > DowngradeRecordBatch.InputLimit - sizeof(int))
+            {
+                Drain();
+                writer.Write(record);
+                return;
+            }
+            if (Current.Work.Count == DowngradeRecordBatch.EventLimit ||
+                Current.Length + sizeof(int) + length > DowngradeRecordBatch.InputLimit)
+                Dispatch();
+            var batch = Current;
+            BinaryPrimitives.WriteInt32LittleEndian(batch.Input.AsSpan(batch.Length), length);
+            int offset = batch.Length + sizeof(int);
+            record.Body.Span.CopyTo(batch.Input.AsSpan(offset));
+            batch.Length = offset + length;
+            batch.Work.Add(new(record with { Body = default, Item = default }, offset, length, 0, 0, 0));
+        }
+
+        internal void Drain()
+        {
+            Dispatch();
+            while (_submitted.Count > 0) Emit();
+        }
+
+        internal void ReleaseBuffers()
+        {
+            _free.Clear();
+            _output = [];
+        }
+
+        private void Dispatch()
+        {
+            if (_building is not { Work.Count: > 0 } batch) return;
+            // Chain markers travel with the records so small chains can fill the same batch.
+            if (_submitted.Count == queue.Capacity) Emit();
+            batch.Ticket = batch.Length == 0 || _failed ? -1 : queue.Submit(batch.Input.AsSpan(0, batch.Length));
+            if (batch.Ticket < 0 && batch.Length != 0) _failed = true;
+            _submitted.Enqueue(batch);
+            _building = null;
+        }
+
+        private void Emit()
+        {
+            var batch = _submitted.Dequeue();
+            int bytes = batch.Ticket >= 0 ? queue.Collect(batch.Ticket, _output) : -1;
+            ReadOnlyMemory<byte> output = bytes > 0 && bytes <= _output.Length ? _output.AsMemory(0, bytes) : default;
+            // Validate the full reply before writing anything from the batch. Its source is still available.
+            if (batch.Length != 0 && !ValidOutput(batch.Work, output.Span))
+            {
+                output = default;
+                _failed = true;
+            }
+            int position = 0;
+            foreach (var work in batch.Work)
+            {
+                if (work.Length < 0)
+                {
+                    writer.FlushBatch();
+                    writer.BeginChain(work.Channel, work.Flags, work.Opaque);
+                    continue;
+                }
+                var source = work.Record with { Body = batch.Input.AsMemory(work.Offset, work.Length) };
+                if (output.IsEmpty) writer.Write(source);
+                else
+                {
+                    DowngradeRecordBatch.ReadLength(output.Span, ref position, out int length);
+                    writer.WriteConverted(source, output.Slice(position, length));
+                    position += length;
+                }
+            }
+            batch.Work.Clear();
+            batch.Length = 0;
+            _free.Push(batch);
+        }
+
+        private static bool ValidOutput(List<Work> work, ReadOnlySpan<byte> bytes)
+        {
+            int position = 0;
+            foreach (var item in work)
+            {
+                if (item.Length < 0) continue;
+                if (!DowngradeRecordBatch.ReadLength(bytes, ref position, out int length) || length < sizeof(ushort))
+                    return false;
+                position += length;
+            }
+            return position == bytes.Length;
+        }
+    }
+
     private sealed class RecordWriter(
         SegmentOutput output,
         int targetWidth,
@@ -272,7 +396,9 @@ internal static class DowngradePartitionRewriter
             _batchBodyBytes = 0;
         }
 
-        internal void Write(PartitionFraming.Record record)
+        internal void Write(PartitionFraming.Record record) => WriteConverted(record, default);
+
+        internal void WriteConverted(PartitionFraming.Record record, ReadOnlyMemory<byte> converted)
         {
             ulong owner = record.Owner;
             if (owner == sourceTerminator && record.Body.IsEmpty)
@@ -282,7 +408,7 @@ internal static class DowngradePartitionRewriter
                     foreach (var addition in projectEdits.Additions)
                         WriteRecord(addition.Owner, addition.Payloads[record.Channel - 101]);
                 }
-                WriteRecord(targetTerminator, [], checksum: 0);
+                WriteRecord(targetTerminator, default, checksum: 0);
                 return;
             }
             if (dropOwners.Contains(owner)) return;
@@ -291,36 +417,27 @@ internal static class DowngradePartitionRewriter
                     $"Element id {owner} does not fit in 32 bits and cannot be downgraded to a 4-byte release.");
 
             var rawBody = record.Body;
-            byte[]? converted;
             if (InProjectBlock && projectEdits?.Replacements.TryGetValue((owner, record.Channel), out var edit) == true)
             {
-                converted = edit;
+                WriteRecord(owner, edit);
                 _replacedRecords.Add((owner, record.Channel));
             }
+            else if (!converted.IsEmpty)
+                WriteRecord(owner, converted);
             else
             {
-                converted = null;
+                byte[]? cached = null;
                 if (reusable != null && cache is { Failed: false })
                 {
                     while (_nextCached < reusable.Count && reusable[_nextCached].SourceOffset < record.Offset) _nextCached++;
                     if (_nextCached < reusable.Count && reusable[_nextCached].SourceOffset == record.Offset)
-                        converted = cache.Read(reusable[_nextCached++].Payload);
+                        cached = cache.Read(reusable[_nextCached++].Payload);
                 }
-                if (converted is null && rawBody.Length >= 2) converted = transcoder.Payload(rawBody);
-                if (converted is not null && tagFixer is not null && tagFixer(rawBody, converted) is { } fixedBody)
-                    converted = fixedBody;
+                WriteRecord(owner, DowngradeRecordBatch.RewritePayload(rawBody, transcoder, tagFixer, cached));
             }
-            if (converted == null)
-            {
-                // Keep opaque bytes behind the unknown class tag when the object cannot be translated.
-                converted = new byte[Math.Max(2, rawBody.Length)];
-                if (rawBody.Length >= 2) rawBody.Span[2..].CopyTo(converted.AsSpan(2));
-                BinaryPrimitives.WriteUInt16LittleEndian(converted, R22Transcoder.UnknownTag);
-            }
-            WriteRecord(owner, converted);
         }
 
-        private void WriteRecord(ulong owner, byte[] body, uint? checksum = null)
+        private void WriteRecord(ulong owner, ReadOnlyMemory<byte> body, uint? checksum = null)
         {
             bool hasExtra = _channel != 101;
             Span<byte> header = stackalloc byte[targetWidth + (hasExtra ? 4 : 0) + 4];
@@ -329,7 +446,11 @@ internal static class DowngradePartitionRewriter
             if (hasExtra)
             {
                 _adler.Reset();
-                if (checksum is null) _adler.Update(body);
+                if (checksum is null)
+                {
+                    if (MemoryMarshal.TryGetArray(body, out var slice)) _adler.Update(slice);
+                    else _adler.Update(body.ToArray());
+                }
                 BinaryPrimitives.WriteUInt32LittleEndian(header[targetWidth..], checksum ?? (uint)_adler.Value);
             }
             BinaryPrimitives.WriteUInt32LittleEndian(header[^4..], (uint)body.Length);
@@ -337,7 +458,7 @@ internal static class DowngradePartitionRewriter
             if (body.Length > MaxSegmentBodyBytes)
             {
                 FlushBatch();
-                WriteSplitRecord(output, _channel, _flags, _opaque, header, body);
+                WriteSplitRecord(output, _channel, _flags, _opaque, header, body.Span);
                 return;
             }
             int itemLength = header.Length + body.Length + 4;
@@ -345,7 +466,7 @@ internal static class DowngradePartitionRewriter
             Span<byte> footer = stackalloc byte[4];
             BinaryPrimitives.WriteUInt32LittleEndian(footer, (uint)body.Length);
             _batch.Write(header);
-            _batch.Write(body);
+            _batch.Write(body.Span);
             _batch.Write(footer);
             _batchCount++;
             _batchBodyBytes += body.Length;

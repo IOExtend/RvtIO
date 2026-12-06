@@ -426,6 +426,23 @@ public sealed class PartitionStreamEditorTests
         Assert.Throws<InvalidDataException>(() => PartitionStreamEditor.Apply(badAdlerStream, SampleTags, 4, [new(0, 102, 5UL, validBody)]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamRecordVerificationChecksAdlerAcrossGzipMembers(bool splitRecord)
+    {
+        byte[] payload = Enumerable.Range(0, 260_000).Select(i => (byte)(i % 251)).ToArray();
+        var block = MakeStandardBlock(8, keyed: false, [(5UL, 42, payload)], multiSegmentChannel102: splitRecord);
+        using var correct = new MemoryStream(BuildPartitionStream(8, SampleTags, block));
+        Assert.True(PartitionFraming.VerifyStreamRecords(correct, SampleTags, 8, out var failure), failure);
+
+        var element = block.Chains[1].Records[0];
+        block.Chains[1].Records[0] = element with { CustomExtra = ComputeAdler(element.Body) ^ 1 };
+        using var damaged = new MemoryStream(BuildPartitionStream(8, SampleTags, block));
+        Assert.False(PartitionFraming.VerifyStreamRecords(damaged, SampleTags, 8, out failure));
+        Assert.Contains("mismatched Adler-32 checksum", failure);
+    }
+
     private static void InspectBlockMetadata(
         byte[] strippedBody,
         out (uint FirstUpperFlags, uint FirstOpaque, uint SignatureBytes, uint SignatureChars) block0,

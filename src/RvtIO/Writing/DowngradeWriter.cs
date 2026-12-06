@@ -12,6 +12,7 @@ internal static class DowngradeWriter
 {
     internal static Func<DowngradePayloadCache?>? CreatePayloadCache { get; set; }
     internal static Action<DowngradePayloadCache>? PayloadCacheCompleted { get; set; }
+    internal static DowngradeRecordBatch.IQueue? RecordQueue { get; set; }
 
     internal sealed record DowngradeWriteResult(
         string OutputPath,
@@ -244,6 +245,7 @@ internal static class DowngradeWriter
         }
         inspections.Clear();
         dropReferences = null;
+        var conversionProfile = profileSchemaBytes;
 
         byte[] patchedBfi;
         try { patchedBfi = BasicFileInfoPatcher.Patch(sourceBfi, planResult.SourceRelease, planResult.TargetRelease, sourceBfiProfile); }
@@ -490,6 +492,7 @@ internal static class DowngradeWriter
         }
 
         int remainingPartitions = sourcePartitions.Count;
+        DowngradeRecordBatch.IQueue? recordQueue = null;
         var generated = new Dictionary<string, Func<Stream, ContainerEntry>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, open) in sourcePartitions)
         {
@@ -563,6 +566,10 @@ internal static class DowngradeWriter
             restoreLegacyAnalytics ? restored?.AttachedNodes ?? [] : null, archivedEnergyAnalysisRecords,
             restoreLegacyAnalytics ? restored?.LineLoads ?? [] : null);
 
+        recordQueue = payloadCache is null ? RecordQueue : null;
+        if (recordQueue != null && !recordQueue.Configure(sourceSchemaBytes, conversionProfile, latest ?? [],
+                knownDropped.ToArray(), sourceWidth, planResult.TargetRelease))
+            recordQueue = null;
         ContainerRewriter.Rewrite(sourcePath, outputPath, replacements,
             temporary => Verify(temporary, planResult.TargetRelease, profileSchemaBytes),
             beforePublish is null ? null : () => beforePublish(result), generated);
@@ -588,7 +595,7 @@ internal static class DowngradeWriter
                 return DowngradePartitionRewriter.Rewrite(partition, destination, chainBuffer, sourceTags, sourceWidth,
                     targetTags, targetWidth, transcoder, knownDropped, keptCounts, tagFixer, edits,
                     releaseSourceBuffer: --remainingPartitions == 0, cache: payloadCache,
-                    reusable: reusablePayloads?.GetValueOrDefault(path));
+                    reusable: reusablePayloads?.GetValueOrDefault(path), recordQueue: recordQueue);
             }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)
             {
