@@ -23,6 +23,7 @@
     <InternalsVisibleTo Include="RvtIO.Tests" />
     <InternalsVisibleTo Include="RvtIO.Cli" />
     <InternalsVisibleTo Include="RvtIO.RootProbe" />
+    <InternalsVisibleTo Include="IOExtend.Operations" Condition="'$(IOExtendParallelDowngradeGzip)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>

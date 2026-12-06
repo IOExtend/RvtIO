@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using ICSharpCode.SharpZipLib.Checksum;
@@ -19,6 +20,16 @@ namespace RvtIO.Writing;
 internal static class DowngradePartitionRewriter
 {
     internal const int MaxSegmentBodyBytes = 131_072;
+    internal const int MaxGzipMemberBytes = 132 * 1024;
+
+    internal interface IGzipQueue
+    {
+        int Capacity { get; }
+        int Submit(ReadOnlySpan<byte> input);
+        int Collect(int ticket, Span<byte> output);
+    }
+
+    internal static Func<IGzipQueue?>? CreateGzipQueue { get; set; }
 
     internal sealed record Addition(ulong Owner, byte[][] Payloads);
     internal sealed record ProjectEdits(
@@ -44,6 +55,7 @@ internal static class DowngradePartitionRewriter
         ulong sourceTerminator = sourceWidth == 8 ? ulong.MaxValue : uint.MaxValue;
         ulong targetTerminator = targetWidth == 8 ? ulong.MaxValue : uint.MaxValue;
         using var output = new PageCodec.PagedOutput(destination);
+        using var segments = new SegmentOutput(output, targetTags, CreateGzipQueue?.Invoke());
         output.Write([9, 0, 0, 0, 0, 0, 0, 0]);
         var addedChannels = new HashSet<int>();
         var replacedRecords = new HashSet<(ulong, int)>();
@@ -59,11 +71,12 @@ internal static class DowngradePartitionRewriter
                 WriteHeader(key, count);
             },
             (channel, flags, opaque, data) =>
-                WriteConvertedChain(output, new ChainSpan(channel, flags, opaque, data), targetTags, sourceWidth,
+                WriteConvertedChain(segments, new ChainSpan(channel, flags, opaque, data), sourceWidth,
                     targetWidth, transcoder, sourceTerminator, targetTerminator, knownDropped, tagFixer,
                     inProjectBlock ? projectEdits : null, addedChannels, replacedRecords),
             () =>
             {
+                segments.Flush();
                 Span<byte> empty = stackalloc byte[18];
                 empty.Clear();
                 BinaryPrimitives.WriteUInt16LittleEndian(empty, targetTags.SegmentMarker);
@@ -203,9 +216,8 @@ internal static class DowngradePartitionRewriter
     private sealed record ChainSpan(int Channel, uint UpperFlags, uint Opaque, ReadOnlyMemory<byte> Inflated);
 
     private static void WriteConvertedChain(
-        PageCodec.PagedOutput output,
+        SegmentOutput output,
         ChainSpan chain,
-        PartitionFraming.Tags targetTags,
         int sourceWidth,
         int targetWidth,
         R22Transcoder transcoder,
@@ -225,7 +237,7 @@ internal static class DowngradePartitionRewriter
         void FlushBatch()
         {
             if (batchCount == 0) return;
-            WriteSegment(output, targetTags, chain.UpperFlags, batchCount, checked((uint)batchBodyBytes),
+            output.WriteSegment(chain.UpperFlags, batchCount, checked((uint)batchBodyBytes),
                 (uint)chain.Channel, chain.Opaque, batch.GetBuffer().AsSpan(0, (int)batch.Length));
             batch.SetLength(0);
             batch.Position = 0;
@@ -340,7 +352,7 @@ internal static class DowngradePartitionRewriter
             if (recordBody.Length > MaxSegmentBodyBytes)
             {
                 FlushBatch();
-                WriteSplitRecord(output, targetTags, chain, header, recordBody);
+                WriteSplitRecord(output, chain, header, recordBody);
             }
             else
             {
@@ -355,8 +367,7 @@ internal static class DowngradePartitionRewriter
     }
 
     private static void WriteSplitRecord(
-        PageCodec.PagedOutput output,
-        PartitionFraming.Tags tags,
+        SegmentOutput output,
         ChainSpan chain,
         ReadOnlySpan<byte> recordHeader,
         ReadOnlySpan<byte> recordBody)
@@ -364,13 +375,13 @@ internal static class DowngradePartitionRewriter
         byte[] firstSlice = new byte[recordHeader.Length + MaxSegmentBodyBytes];
         recordHeader.CopyTo(firstSlice);
         recordBody[..MaxSegmentBodyBytes].CopyTo(firstSlice.AsSpan(recordHeader.Length));
-        WriteSegment(output, tags, chain.UpperFlags | 2u, 1u, MaxSegmentBodyBytes, (uint)chain.Channel, chain.Opaque, firstSlice);
+        output.WriteSegment(chain.UpperFlags | 2u, 1u, MaxSegmentBodyBytes, (uint)chain.Channel, chain.Opaque, firstSlice);
 
         int offset = MaxSegmentBodyBytes;
         while (recordBody.Length - offset > MaxSegmentBodyBytes)
         {
             ReadOnlySpan<byte> middleSlice = recordBody.Slice(offset, MaxSegmentBodyBytes);
-            WriteSegment(output, tags, chain.UpperFlags | 3u, 0u, MaxSegmentBodyBytes, (uint)chain.Channel, chain.Opaque, middleSlice);
+            output.WriteSegment(chain.UpperFlags | 3u, 0u, MaxSegmentBodyBytes, (uint)chain.Channel, chain.Opaque, middleSlice);
             offset += MaxSegmentBodyBytes;
         }
 
@@ -378,36 +389,93 @@ internal static class DowngradePartitionRewriter
         byte[] lastSlice = new byte[remaining + 4];
         recordBody[offset..].CopyTo(lastSlice);
         BinaryPrimitives.WriteUInt32LittleEndian(lastSlice.AsSpan(remaining, 4), (uint)recordBody.Length);
-        WriteSegment(output, tags, chain.UpperFlags | 1u, 0u, (uint)remaining, (uint)chain.Channel, chain.Opaque, lastSlice);
+        output.WriteSegment(chain.UpperFlags | 1u, 0u, (uint)remaining, (uint)chain.Channel, chain.Opaque, lastSlice);
     }
 
-    private static void WriteSegment(
-        PageCodec.PagedOutput output,
-        PartitionFraming.Tags tags,
-        uint flags,
-        uint recordCount,
-        uint uncompressedBodyLength,
-        uint channel,
-        uint opaque,
-        ReadOnlySpan<byte> inflatedBytes)
+    private readonly record struct SegmentInfo(uint Flags, uint RecordCount, uint BodyLength, uint Channel, uint Opaque);
+    private readonly record struct PendingSegment(SegmentInfo Info, int Ticket, byte[] Input, int Length);
+
+    private sealed class SegmentOutput(PageCodec.PagedOutput output, PartitionFraming.Tags tags, IGzipQueue? gzip) : IDisposable
     {
-        byte[] gzPayload = GzipMember.Write(inflatedBytes, CompressionLevel.Optimal);
-        uint segmentSize = checked((uint)(gzPayload.Length + 8));
+        private readonly Queue<PendingSegment> pending = new();
+        private IGzipQueue? queue = gzip;
+        private byte[]? compressed;
 
-        Span<byte> header = stackalloc byte[26];
-        BinaryPrimitives.WriteUInt16LittleEndian(header[0..], tags.SegmentMarker);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[2..], flags);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[6..], recordCount);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[10..], segmentSize);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[14..], uncompressedBodyLength);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[18..], channel);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[22..], opaque);
-        output.Write(header);
-        output.Write(gzPayload);
+        internal void WriteSegment(uint flags, uint count, uint bodyLength, uint channel, uint opaque, ReadOnlySpan<byte> input)
+        {
+            var info = new SegmentInfo(flags, count, bodyLength, channel, opaque);
+            if (queue != null)
+            {
+                if (pending.Count == queue.Capacity) CollectFirst();
+                int ticket = queue?.Submit(input) ?? -1;
+                if (ticket >= 0)
+                {
+                    byte[] copy = ArrayPool<byte>.Shared.Rent(input.Length);
+                    input.CopyTo(copy);
+                    pending.Enqueue(new(info, ticket, copy, input.Length));
+                    return;
+                }
+                queue = null;
+                Flush();
+            }
+            WriteMember(info, GzipMember.Write(input, CompressionLevel.Optimal));
+        }
 
-        Span<byte> footer = stackalloc byte[6];
-        BinaryPrimitives.WriteUInt16LittleEndian(footer[0..], tags.SegmentCheckback);
-        BinaryPrimitives.WriteUInt32LittleEndian(footer[2..], segmentSize);
-        output.Write(footer);
+        internal void Flush()
+        {
+            while (pending.Count > 0) CollectFirst();
+        }
+
+        private void CollectFirst()
+        {
+            var item = pending.Dequeue();
+            try
+            {
+                if (queue != null)
+                {
+                    compressed ??= ArrayPool<byte>.Shared.Rent(MaxGzipMemberBytes);
+                    var buffer = compressed.AsSpan(0, MaxGzipMemberBytes);
+                    int bytes = queue.Collect(item.Ticket, buffer);
+                    if (bytes is >= 18 and <= MaxGzipMemberBytes)
+                    {
+                        WriteMember(item.Info, buffer[..bytes]);
+                        return;
+                    }
+                    queue = null;
+                }
+                // The pending inputs remain available if a browser worker stops.
+                WriteMember(item.Info, GzipMember.Write(item.Input.AsSpan(0, item.Length), CompressionLevel.Optimal));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(item.Input);
+            }
+        }
+
+        private void WriteMember(SegmentInfo info, ReadOnlySpan<byte> payload)
+        {
+            uint segmentSize = checked((uint)(payload.Length + 8));
+            Span<byte> header = stackalloc byte[26];
+            BinaryPrimitives.WriteUInt16LittleEndian(header[0..], tags.SegmentMarker);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[2..], info.Flags);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[6..], info.RecordCount);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[10..], segmentSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[14..], info.BodyLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[18..], info.Channel);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[22..], info.Opaque);
+            output.Write(header);
+            output.Write(payload);
+
+            Span<byte> footer = stackalloc byte[6];
+            BinaryPrimitives.WriteUInt16LittleEndian(footer[0..], tags.SegmentCheckback);
+            BinaryPrimitives.WriteUInt32LittleEndian(footer[2..], segmentSize);
+            output.Write(footer);
+        }
+
+        public void Dispose()
+        {
+            while (pending.TryDequeue(out var item)) ArrayPool<byte>.Shared.Return(item.Input);
+            if (compressed != null) ArrayPool<byte>.Shared.Return(compressed);
+        }
     }
 }
