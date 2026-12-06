@@ -228,6 +228,8 @@ internal static partial class ElementBuilder
     /// up its faces. False when the geometry the faces give is not faces alone: the block then keeps them.</summary>
     private static bool LeaveBlockToDemand(ParsingState state, ParsingState.UndrawnFaceSource chosen, uint owner, GRepData block, byte[] bytes, uint size)
     {
+        // the candidates of a Light Source are read from the block when its element is built: a block that holds some stays whole
+        if (block.LightSourceFaces is { Count: > 0 }) return false;
         var (material, style) = MostFrequentMaterialAndStyle(block);
         var summary = new GRepData.FaceSummary(block.Faces.Count, material, style, NamedByFaces(block.Faces).ToArray());
         // An owner that gets no element needs no geometry: only its block gives up its faces.

@@ -15,6 +15,12 @@ API between minor releases.
   directly written columns. The legacy profile is unchanged, and polygonal prisms without cylinder provenance stay faceted.
   Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3 export of it: 170 round columns went from
   7.8% under Revit's volume to matching it, and no other product changed. Two Revit 2025 reference models export byte-identical.
+- IFC export, current profile: the Light Source solid of a lighting family (faces kept out of the body only by the
+  `0x40000000` face flag and styled by the Light Source subcategory) is added to the body of the fixture, as Revit's
+  exporter does. Only closed shells made entirely of light-source faces are added. The legacy profile, the scene and glTF
+  meshes, the parsed faces and the element bounds are unchanged. Measured on the same public sample project: 41 light
+  fixtures went from 0.5 m3 to Revit's 12.9 m3 of body volume and all now match Revit's box. Two Revit 2025 reference
+  models export byte-identical.
 
 ## [0.7.0] - 2026-12-04
 

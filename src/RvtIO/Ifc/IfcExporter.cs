@@ -467,25 +467,30 @@ public partial class IfcExporter
         // geometry of its computed symbol (Element.SerializedComputedSymbolGeometry); the elements
         // get their own geometry back after the export.
         var computedSymbolGeometry = CurrentProfile ? UseComputedSymbolGeometryCurrent(info.Elements) : [];
-        // Revit's IFC export holds the main model and the primary option of each design option set: the elements of another option are left out
+        var lightSourceGeometry = CurrentProfile ? UseLightSourceGeometryCurrent(info.Elements) : [];
         var allElements = info.Elements;
-        var designOptions = DesignOptions.Of(allElements);
-        // ... and the elements that do not exist in the export phase (demolished before it, created after it)
-        var phaseFilter = BuildExportPhaseFilter(info);
-        info.Elements = allElements.Where(element => designOptions.InNonPrimaryOption(element) != true
-            && phaseFilter?.Excludes(element) != true).ToList();
-        // The elements these two filters leave out never reach the product loop: they are listed here.
-        if (SkipLog != null)
-            foreach (var element in allElements)
-                if (designOptions.InNonPrimaryOption(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "non-primary-design-option");
-                else if (phaseFilter?.Excludes(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "outside-export-phase");
-        if (CurrentProfile) info.Elements = RelinkRampTypes(info.Elements);
-        if (phaseFilter != null)
-            _diag?.WriteLine($"IFC export phase filter: {allElements.Count(phaseFilter.Excludes)} elements outside the export phase left out");
-        try { ExportDocument(info, output); }
+        try
+        {
+            // Revit's IFC export holds the main model and the primary option of each design option set: the elements of another option are left out
+            var designOptions = DesignOptions.Of(allElements);
+            // ... and the elements that do not exist in the export phase (demolished before it, created after it)
+            var phaseFilter = BuildExportPhaseFilter(info);
+            info.Elements = allElements.Where(element => designOptions.InNonPrimaryOption(element) != true
+                && phaseFilter?.Excludes(element) != true).ToList();
+            // The elements these two filters leave out never reach the product loop: they are listed here.
+            if (SkipLog != null)
+                foreach (var element in allElements)
+                    if (designOptions.InNonPrimaryOption(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "non-primary-design-option");
+                    else if (phaseFilter?.Excludes(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "outside-export-phase");
+            if (CurrentProfile) info.Elements = RelinkRampTypes(info.Elements);
+            if (phaseFilter != null)
+                _diag?.WriteLine($"IFC export phase filter: {allElements.Count(phaseFilter.Excludes)} elements outside the export phase left out");
+            ExportDocument(info, output);
+        }
         finally
         {
             info.Elements = allElements;
+            foreach (var (element, original) in lightSourceGeometry) element.Geometry = original;
             foreach (var (element, original) in computedSymbolGeometry) element.Geometry = original;
             _facetedPlans.Clear(); // plans nobody asked for must not outlive the export
             _userParameters = null;

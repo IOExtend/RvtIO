@@ -1242,6 +1242,13 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal GeometryData? SerializedComputedSymbolGeometry { get; set; }
 
+        /// <summary>The solids of the Light Source of the element, alone (Revit's exporter writes the Light Source subcategory of a
+        /// lighting fixture family as part of the body): closed shells made of faces whose graphics style has the category
+        /// OST_LightingFixtureSource. The current profile exports the element with them appended to a copy of its full
+        /// <see cref="Geometry"/> (see IfcExporter.UseLightSourceGeometryCurrent); null when the element has none.</summary>
+        [JsonIgnore]
+        internal GeometryData? LightSourceGeometry { get; set; }
+
         /// <summary>The panels of a curtain wall in the order its CurtainGrid stores them (m_panelIds, the grids of its
         /// drivers one after the other): the order they are exported in. Null for any other element and for a wall whose
         /// root did not decode exactly.</summary>
