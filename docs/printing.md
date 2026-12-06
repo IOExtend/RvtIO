@@ -3237,3 +3237,49 @@ residual is not missing geometry in most places:
 | A103 Elevations/Sections | South elevation and the Longitudinal Section cut at its stored plane, including the six saved level heads and their leaders on the section and the faded site; stacked wall layers hide on the silhouette, coincident modeling inks once, coplanar triangulation diagonals not inked, crop-filtered at generation; every visible edge inks, horizontals included — the wall top, the slab and roof outlines, the sills and the ground line all print, as the reference page shows (its drawing on this sheet travels as a raster image, so the vector layer alone lacks those horizontals and must not be used as the target); a section keeps both its cut profile (the roof slab at z=6898/7178) and the projected horizontals behind the plane, and carves the cross-section out of every solid the plane passes through (wall ends, slab edges, jambs); work below the lowest decoded level prints too (the foundation walls and their hatch down to z=-6302); level lines follow their datum envelopes near the crop with a label-margin cap for narrow viewports, and the grids dash coarsely ([36 9 9 9] pt from the grid type's line pattern), as the reference does | remaining footing and grade edges and detail-specific representations. Some projected interior edges and site shading still differ from the reference |
 | A104 Elev/Sec/Det | West and Building Section, four construction details at their stored viewport positions, level and grid heads, nested callout boundaries and sheet references, roof batt insulation with authored breaks and masks, drafting hatch in matching cut material layers | other annotation families, some cut and projected material graphics, and the remaining in-detail 2D geometry |
 | A105 Elev/Stair Sections | Stair Section including the surrounding building cut at its stored plane and crop with restored level lines, Main Stair Detail on the file's own crop frame with grid bubbles and the three in-crop level bands at the reference heights, Stair Section grid heads from their full saved envelope with annotation crop disabled, East elevation, hidden lines removed; a railing's continuous rails print as the long diagonals they project across the stair, as the reference page shows, and its balusters stay; the crop filter runs in the true slice (origin-relative rectangle offset by the view origin); cut edges ink with their own category's pen; treads and risers included (they are `OST_StairsTrisers` and their mass hides the stair-body projection edges the reference hides) | the fine stair-profile linework the reference draws as coarse-detail graphics (this page's drawing is raster, so the vector comparison cannot judge it) and the level-line ends at the reference's own markers (bubble positions not decoded) |
+
+### Six-sheet checkpoint at `b996a4a1`
+
+Both columns show recall / precision in percent against the same six-page Revit export.
+The raster scores use `tools/parity/score.py` at 100 dpi with grayscale ink below 140
+and a five-by-five-pixel matching window.
+For the last shading change, A001–A104 were pixel-identical after masking the print timestamp.
+Targeted 144 dpi comparisons found zero changed pixels in A103 Longitudinal Section, A104 West
+(including ground and hatch), A104 Building Section and A104 Typical Wall Section.
+
+| Sheet | `rvt_prt` at `b12e943` → checkpoint | Raster at `b12e943` → checkpoint |
+|---|---|---|
+| A001 | 99.40 / 99.96 → 100.00 / 100.00 | 20.61 / 36.13 → 98.65 / 99.10 |
+| A101 | 92.36 / 56.57 → 100.00 / 48.87 | 37.10 / 60.93 → 97.81 / 95.57 |
+| A102 | 84.14 / 92.19 → 100.00 / 99.90 | 51.43 / 73.02 → 97.04 / 99.08 |
+| A103 | 91.57 / 71.45 → 100.00 / 48.77 | 44.98 / 71.68 → 98.99 / 96.17 |
+| A104 | 79.08 / 64.12 → 100.00 / 56.06 | 36.30 / 56.07 → 98.07 / 95.27 |
+| A105 | 88.40 / 64.75 → 100.00 / 46.60 | 31.56 / 78.60 → 94.15 / 94.25 |
+
+On A105 Stair Section, the projected upright mullion's grayscale mean absolute error falls from
+8.63 to 3.84 at 288 dpi against the reference. The neighboring wall end falls from 27.91 to 22.87.
+The full suites passed on .NET 10 (15,082 passed) and .NET 8 (15,078 passed), with 541 fixture
+tests skipped on each target.
+
+### Remaining A105 stair glazing tone
+
+In the Revit 2022 Presentation PDF, sample the lower Stair Section pane in 2 × 2 pt windows
+centered at (500, 613), (525, 615), (552, 619), (514, 653), (540, 665), (501, 680), (510, 710)
+and (540, 725), in PDF page coordinates measured from the top left. Rasterize the windows at
+288 dpi and take the median grayscale in each. Hiding the main terrain lightens the pane by a
+median 34 gray levels. Hiding the terrain associated with the building pad adds about 10.
+Hiding both adds 46. Hiding the building pad itself has a median effect of zero.
+
+Moving the main terrain vertically also moves its associated terrain and pad. Raising that
+group by four feet darkens the pane by a median 16 gray levels, and lowering it lightens it
+by 17. Raising the building pad alone changes the associated terrain mesh and darkens the
+pane by 11. A direct move of the associated terrain left the exported mesh and tone unchanged.
+
+Using the existing screen-space occupancy kernel on the terrain triangles from Revit's
+view-specific geometry, including the faces generated at the section cut, gives median
+changes of −15.92, +14.37 and −10.36 respectively for those three moves. On the uncut model
+geometry, the same calculation gives −0.78, +2.04 and +11.25. The cut geometry also reproduces
+the effect of hiding pad-associated terrain (about +9), while hiding the main terrain yields
+only about +8 of the +34 observed. The viewport-specific cut terrain remains the lead for
+matching the pane's tone. Ordinary model-space rays gave the pad-associated terrain more
+influence than the main terrain, reversing the measured effect.
