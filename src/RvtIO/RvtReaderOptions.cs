@@ -45,8 +45,88 @@ public class RvtReaderOptions
     /// For very large models. Off by default.</summary>
     public bool RaiseLimits { get; set; }
 
-    /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream (see <see cref="ExportReport"/>). Null to collect nothing.</summary>
+    /// <summary>Release the decompressed partition streams before the element model is built instead of keeping them to the end of
+    /// the read, so that the model is built with less memory in use. For a caller that keeps only the result of the read, such as a
+    /// document opened with <see cref="RvtDocument.Open"/>; the model that is read is the same. It applies to a file read in the
+    /// layout the reader ships (a file of Revit 2022 or of an unknown release) and to a file that <see cref="R22Layout"/> rewrote
+    /// into that layout; of a rewritten file the streams of the file itself go earlier, once its element records are read, and
+    /// the rewritten ones before the model is built. A file that is read by its own class schema without the rewrite keeps its
+    /// streams as without the option, and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them.
+    /// With the option the reader also drops, for a file of any layout, the geometry blocks it decoded and its per-element
+    /// tables as soon as the elements hold what was read from them. Where <see cref="ProjectElementsOnly"/> leaves records
+    /// unbuilt, it drops what it holds for them as well. Off by default.</summary>
+    public bool ReleasePartitions { get; set; }
+
+    /// <summary>Build only the elements of the project: those of its element table that are no content of the document of a
+    /// loaded family, the definitions that exist as a geometry block alone, and of the rest only the ones a built element
+    /// refers to (its type, an id among its references or integer parameters, a symbol its geometry places, the material of a
+    /// face). The rest is the content of the documents of the loaded families and records that are no longer in the document.
+    /// A file of Revit 2022 holds it in two places: as records outside the element table, and as elements of the table whose
+    /// own record names their family (the family id). Without the option all of it is built, which on a large project is most
+    /// of the elements and of the memory of the read. A family lists the content of its document; that is what it owns and
+    /// does not count as a reference to it. The content of a family modelled in place is the body of its instance and is
+    /// built as before. With the option the geometry of what is not built is not decoded either, and an
+    /// element of the table that is not built stays in the model the way an id of the table without a record does: without
+    /// category or geometry. The other elements of the table keep their geometry and the values read from their own
+    /// records. A value that a rule derives from all the elements of the model (which element is a type,
+    /// the type given to an element whose own one was not decoded) is derived from the built elements only, as it is for a
+    /// file read by its own class schema, where the records outside the table are never built. For a consumer that draws or
+    /// lists the project, such as a scene. It applies when the element table of the file was read exactly; otherwise every
+    /// element is built. Off by default.</summary>
+    public bool ProjectElementsOnly { get; set; }
+
+    /// <summary>Measure doors, windows and structural columns at the detail levels the IFC export measures them at: the surface of
+    /// a door or a window at the Coarse level, the solids of a column at the Medium level. Only the IFC export reads these
+    /// measures, and a document read without them exports other areas and volumes for those elements (from the Fine geometry
+    /// or the dimensions): turn the option off only for a consumer that exports no IFC, such as a scene. The reader then skips
+    /// the pass, and with <see cref="ReleasePartitions"/> it drops the geometry blocks it decoded as soon as the elements are
+    /// built, before the finalization passes instead of after them. The elements, their parameters and their geometry are the
+    /// same. On by default.</summary>
+    public bool DetailLevelQuantities { get; set; } = true;
+
+    /// <summary>An element whose geometry is exactly its symbols placed (an instance of a family) carries the faces of those
+    /// symbols placed in the model. With the option they are not kept: <see cref="Model.GeometryData.Faces"/> of such an element
+    /// builds them again, the same faces, when it is first read. A consumer that draws the instance from the symbol and its
+    /// placement, as a scene does, never reads them, and on a model of many instances they are most of the faces in memory.
+    /// An element whose symbols were cut to its bounding box is drawn from the faces that are left and keeps them, unless
+    /// <see cref="UndrawnFacesOnDemand"/> is on and the element is never drawn. A consumer that reads the faces of every
+    /// element pays for building them twice. Off by default.</summary>
+    public bool PlacedFacesOnDemand { get; set; }
+
+    /// <summary>The faces a surface is tessellated into repeat the corners of their neighbours, and each face holds its corners
+    /// as arrays of its own. With the option the vertices of one geometry block that are equal bit for bit are one array, which
+    /// the faces share: the coordinates, the faces and their vertex lists are the same, and on a model of pipes many of the
+    /// vertex arrays are not kept twice. For a consumer that only reads the geometry, as a scene does: writing into a vertex
+    /// of one face in place then moves it in every face that shares it. Off by default.</summary>
+    public bool ShareEqualVertices { get; set; }
+
+    /// <summary>Some elements are never drawn by a mesh extraction: a group template and its members, an element outside an exact
+    /// element table (a record found outside it, a definition that is a geometry block alone) and, with
+    /// <see cref="ProjectElementsOnly"/>, the content of the document of a loaded family. Nothing on the way to a scene reads
+    /// the faces of such an element unless an element that may be drawn places it whole: a symbol that is placed as its box
+    /// only, or that nothing places, is read by no one. With the option such an element does not keep the faces of its own
+    /// geometry block, when the block is faces alone, holds fewer than 128 bytes for each of them, and the element is not a
+    /// wall, a floor, a curtain panel or a mullion (the read measures those from their faces). The element keeps a copy of the
+    /// bytes of the block instead, and <see cref="Model.GeometryData.Faces"/> decodes it again and builds the same faces when
+    /// it is first read. With <see cref="DetailLevelQuantities"/> off, a block of such an element that no placement reads
+    /// gives its faces up inside the read itself (when all blocks are decoded, and a large one as soon as it is decoded), so
+    /// the peak memory of the read is lower too, not only what the document holds. With <see cref="PlacedFacesOnDemand"/> on
+    /// as well, such an element whose geometry is its symbols placed gives up those faces also where the symbols were cut to
+    /// its bounding box, when they are at least as many as the faces of the blocks that build them again. On a model with
+    /// drawings imported into its families those are most of the faces in memory. A consumer that reads the faces of every
+    /// element pays for decoding those blocks twice. Off by default.</summary>
+    public bool UndrawnFacesOnDemand { get; set; }
+
+    /// <summary>Collects the streams read, how much of each decoded, and the limits that cut a stream. Null to collect nothing.</summary>
     public RvtReadDiagnostics? Diagnostics { get; set; }
+
+    /// <summary>Receives phase and work-count updates from <see cref="RvtFileReader.Read"/> in the order the phases run.
+    /// The reader calls <see cref="IProgress{T}.Report"/> synchronously on the thread that calls <c>Read</c>, one call at a time, and
+    /// does not catch an exception the observer throws: it ends the read. <see cref="Progress{T}"/> instead posts each update to the
+    /// <see cref="System.Threading.SynchronizationContext"/> it captured when it was created, or to the thread pool when there is none, so
+    /// its handler can run after <c>Read</c> has returned and, on the thread pool, out of order. Implement
+    /// <see cref="IProgress{T}"/> to see the updates in order on the reading thread.</summary>
+    public IProgress<RvtReadProgress>? Progress { get; set; }
 
     /// <summary>Write diagnostic/progress messages to this TextWriter. Null for silent operation.</summary>
     public TextWriter? DiagnosticOutput { get; set; }

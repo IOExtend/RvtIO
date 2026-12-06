@@ -1,3 +1,4 @@
+using RvtIO.Geometry;
 using RvtIO.Ifc;
 using RvtIO.Internal;
 using RvtIO.Model;
@@ -20,6 +21,20 @@ public class NonVisibleQuantityGeometryTests
         Assert.Same(quantities, block.CoarseQuantities);
         Assert.Same(quantities, block.CoarseQuantities);
         Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public void QuantityView_KeepsTheBytesOfItsBlockAndNothingElseOfTheParse()
+    {
+        var source = new byte[32];
+        var factory = GRepParserV2.CoarseQuantityFactory(source, 16, nativeWallBody: false);
+
+        // What the deferred decode holds lives as long as the block: the parse context or the partition must not be among it.
+        var held = factory.Target!.GetType().GetFields().Select(field => field.GetValue(factory.Target)).ToList();
+        Assert.Equal(3, held.Count);
+        Assert.Contains(held, value => ReferenceEquals(value, source));
+        Assert.Contains(held, value => value is uint and 16);
+        Assert.Contains(held, value => value is false);
     }
 
     private static GRepFace Quad(double z) => new()
@@ -76,8 +91,6 @@ public class NonVisibleQuantityGeometryTests
         Assert.Equal(3, door.CoarseSurfaceArea!.Value, 12);
         Assert.Same(body, door.Geometry);
         Assert.Single(door.Geometry!.Faces);
-        Assert.False(state.CoarseView);
-        Assert.False(state.IncludeNonVisibleQuantities);
     }
 
     [Fact]
@@ -94,6 +107,6 @@ public class NonVisibleQuantityGeometryTests
             ],
         };
 
-        Assert.Equal(6, IfcExporter.SurfaceAreaCurrent(geometry), 12);
+        Assert.Equal(6, BrepMeasures.SurfaceAreaCurrent(geometry), 12);
     }
 }

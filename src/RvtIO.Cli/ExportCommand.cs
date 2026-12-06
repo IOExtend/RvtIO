@@ -1,27 +1,46 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RvtIO.Internal;
 using RvtIO;
 using RvtIO.Compact;
 using RvtIO.BuiltIns;
 using RvtIO.Ifc;
+using RvtIO.Gltf;
 using RvtIO.Model;
 
 internal static partial class Program
 {
     /// <summary>The values of the command line that decide the export.</summary>
-    private sealed record ExportArguments(string[] Args, string RvtPath, string? IfcPath, string? CompactJsonPath, string? FullJsonPath, string? ScenePath,
+    private sealed record ExportArguments(string[] Args, string RvtPath, string? IfcPath, string? GlbPath, string? CompactJsonPath, string? FullJsonPath, string? ScenePath,
         string? ExternalDumpPath, string? ExternalDumpClassPrefix,
-        IfcProfile Profile, string? ExportPhaseOption, string? RoomPhaseOption, bool IncludeIfcRevitParameters, bool RevitParameterGroups, bool BaseQuantities,
-        string JsonClassPrefix, bool OpeningLegacyAxes, DateTimeOffset? IfcTimestamp, IfcUnitFamily? IfcLengthUnit);
+        IfcProfile Profile, string JsonClassPrefix,
+        IfcExportConfiguration MergedIfcConfiguration, string? SaveIfcConfigPath);
 
-    // The export: reads the file and writes the IFC, the compact JSON or the full JSON dump.
+    private sealed record ExportInput(RevitFileInfo Geometry, RevitFileInfo Json, JsonReadFacts GeometryNames,
+        JsonReadFacts JsonFacts, ParsingState? QuantityState, IReadOnlyCollection<uint> TableRows);
+
+    private static ExportInput ReadExportInput(string path, RvtReaderOptions options, bool compact, bool dumpSolids, bool debugNative)
+    {
+        var reader = new RvtFileReader(options) { ReleaseExportPartitions = compact && !debugNative && !dumpSolids };
+        var model = reader.Read(path);
+        var state = reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
+        var json = reader.WideModel ?? model;
+        var names = new JsonReadFacts(state, compact && reader.WideState == null, debugNative && reader.WideState == null);
+        // The quantity pass may still need raw geometry. All other consumers read the model and named maps only.
+        var quantities = compact && (json.GeometryUndecoded || dumpSolids) && (state.R22View || !model.GeometryUndecoded)
+            ? state : null;
+        return new(model, json, names, reader.WideState is { } wide ? new JsonReadFacts(wide, compact, debugNative) : names, quantities, state.ElemTable.Keys);
+    }
+
+    // The export: reads the file and writes the requested formats (IFC, GLB, scene JSON, compact JSON, full JSON).
     private static int Export(ExportArguments arguments)
     {
-        var (args, rvtPath, ifcPath, compactJsonPath, fullJsonPath, scenePath, externalDumpPath, externalDumpClassPrefix, profile, exportPhaseOption, roomPhaseOption, includeIfcRevitParameters, revitParameterGroups, baseQuantities, jsonClassPrefix, openingLegacyAxes, ifcTimestamp, ifcLengthUnit) = arguments;
+        var (args, rvtPath, ifcPath, glbPath, compactJsonPath, fullJsonPath, scenePath, externalDumpPath, externalDumpClassPrefix, profile, jsonClassPrefix, mergedIfcConfig, saveIfcConfigPath) = arguments;
         WarnIfRevitLocalization(args);
 
         var exportOutputs = new List<(string Option, string Path)>();
         if (ifcPath != null) exportOutputs.Add(("--ifc", ifcPath));
+        if (glbPath != null) exportOutputs.Add(("--glb", glbPath));
         if (compactJsonPath != null) exportOutputs.Add(("--compact-json", compactJsonPath));
         if (fullJsonPath != null) exportOutputs.Add(("--full-json", fullJsonPath));
         if (scenePath != null) exportOutputs.Add(("--scene", scenePath));
@@ -33,7 +52,7 @@ internal static partial class Program
                 Console.Error.WriteLine($"{opt} requires a non-empty path.");
                 return 1;
             }
-            if (ExportReport.SameFile(outPath, rvtPath))
+            if (FileIdentity.SameFile(outPath, rvtPath))
             {
                 Console.Error.WriteLine($"An export destination must not name the input file: '{outPath}'. Nothing was read or written.");
                 return 1;
@@ -44,7 +63,7 @@ internal static partial class Program
         {
             for (int j = i + 1; j < exportOutputs.Count; j++)
             {
-                if (ExportReport.SameFile(exportOutputs[i].Path, exportOutputs[j].Path))
+                if (FileIdentity.SameFile(exportOutputs[i].Path, exportOutputs[j].Path))
                 {
                     Console.Error.WriteLine($"Export destinations must not name the same file: '{exportOutputs[i].Path}'. Nothing was read or written.");
                     return 1;
@@ -52,7 +71,7 @@ internal static partial class Program
             }
         }
 
-        bool needIfcLayout = ifcPath != null || scenePath != null;
+        bool needIfcLayout = ifcPath != null || scenePath != null || glbPath != null;
         bool multiJson = compactJsonPath != null && fullJsonPath != null;
         bool needR22 = needIfcLayout || multiJson;
         bool hasJsonOutput = compactJsonPath != null || fullJsonPath != null;
@@ -88,10 +107,10 @@ internal static partial class Program
             Console.Error.WriteLine("--report requires one value: the path of the JSON report.");
             return 1;
         }
-        if (reportPath != null && (ExportReport.SameFile(reportPath, rvtPath)
-            || exportOutputs.Any(outPath => ExportReport.SameFile(reportPath, outPath.Path))
-            || (externalDumpPath != null && ExportReport.SameFile(reportPath, externalDumpPath))
-            || RvtIO.Cli.ReportPathOption.OutputPaths(args, rvtPath, exportOutputs.FirstOrDefault().Path, externalDumpPath).Any(path => ExportReport.SameFile(reportPath, path))))
+        if (reportPath != null && (FileIdentity.SameFile(reportPath, rvtPath)
+            || exportOutputs.Any(outPath => FileIdentity.SameFile(reportPath, outPath.Path))
+            || (externalDumpPath != null && FileIdentity.SameFile(reportPath, externalDumpPath))
+            || RvtIO.Cli.ReportPathOption.OutputPaths(args, rvtPath, exportOutputs.FirstOrDefault().Path, externalDumpPath).Any(path => FileIdentity.SameFile(reportPath, path))))
         {
             Console.Error.WriteLine("--report must not name the input file or an output of the run; nothing was read or written.");
             return 1;
@@ -102,10 +121,9 @@ internal static partial class Program
         string inputName = Path.GetFileName(rvtPath);
         long inputBytes = File.Exists(rvtPath) ? new FileInfo(rvtPath).Length : 0;
 
-        var reader = new RvtFileReader(options);
         var swRead = System.Diagnostics.Stopwatch.StartNew();
-        RevitFileInfo rvtInfo;
-        try { rvtInfo = reader.Read(rvtPath); }
+        ExportInput input;
+        try { input = ReadExportInput(rvtPath, options, compactJsonPath != null, args.SkipLast(1).Contains("--dev-solids"), args.Contains("--dev-native")); }
         catch (RvtInputException ex)
         {
             return EndRun(reportPath, ExportReport.Failed(inputName, inputBytes, ex.Kind, ex.Message, RvtExitCodes.InputError, readDiagnostics, raiseLimits, allowPartial, null, strict),
@@ -115,7 +133,7 @@ internal static partial class Program
         {
             readDiagnostics.LimitHits.Add(ex.Hit);
             return EndRun(reportPath, ExportReport.Failed(inputName, inputBytes, "limit-exceeded", ex.Message, RvtExitCodes.LimitExceeded, readDiagnostics, raiseLimits, allowPartial, null, strict),
-                $"error: {ex.Message}. The limit cannot be raised. Nothing was exported (exit code {RvtExitCodes.LimitExceeded}).");
+                $"error ({ex.Hit.Limit}): {ex.Message}. The limit cannot be raised. Nothing was exported (exit code {RvtExitCodes.LimitExceeded}).");
         }
         // The container is readable, so this is a decoder failure on damaged or unsupported content: one line on the console, the stack trace in the report.
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -126,7 +144,7 @@ internal static partial class Program
         }
         Console.Error.WriteLine($"Timing: read {swRead.Elapsed.TotalSeconds:F1}s");
         var report = ExportReport.ForRead(inputName, inputBytes, readDiagnostics, raiseLimits, allowPartial,
-            reader.LastParsingState?.ElemTable.Keys.ToList() ?? [], rvtInfo, strict);
+            input.TableRows, input.Geometry, strict);
         foreach (var hit in readDiagnostics.LimitHits)
             Console.Error.WriteLine($"warning: stream {hit.Stream} was cut by the reader limit {hit.Limit} ({hit.Value.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}): {hit.Detail}");
         if (report.ExitCode == RvtExitCodes.LimitExceeded)
@@ -143,45 +161,71 @@ internal static partial class Program
                 $"error: the read of '{inputName}' was partial ({reasons}). Nothing was exported (exit code {report.ExitCode}). Omit --strict to export what was read.");
         }
 
-        var jsonModel = reader.WideModel ?? rvtInfo;
-        var jsonState = reader.WideState ?? reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
-        var ifcModel = rvtInfo;
-        var ifcState = reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
+        var jsonModel = input.Json;
+        var jsonState = input.JsonFacts;
+        var ifcModel = input.Geometry;
+        GlbExportResult? glbResult = null;
 
-        if (scenePath != null)
+        if (scenePath != null || glbPath != null)
         {
-            var swScene = System.Diagnostics.Stopwatch.StartNew();
-            var doc = RvtDocument.FromInfo(ifcModel);
-            var sceneResult = RvtIO.Scene.RvtSceneReader.Read(doc, new RvtIO.Scene.RvtSceneOptions
+            var doc = RvtDocument.ForSceneExport(ifcModel);
+            var sharedMeshes = RvtIO.Meshes.ElementMeshes.Extract(doc);
+            if (scenePath != null)
             {
-                ModelKey = Path.GetFileName(rvtPath)
-            });
-            foreach (var diag in sceneResult.Diagnostics)
-                Console.Error.WriteLine($"{diag.Severity} {diag.Code}: {diag.Message}");
-            IOScene.SceneJson.Save(sceneResult.Document, scenePath);
-            Console.Error.WriteLine($"Timing: scene {swScene.Elapsed.TotalSeconds:F1}s");
-            Console.Error.WriteLine($"Scene written to {scenePath}");
+                var swScene = System.Diagnostics.Stopwatch.StartNew();
+                var sceneResult = RvtIO.Scene.RvtSceneReader.Read(doc, sharedMeshes, new RvtIO.Scene.RvtSceneOptions
+                {
+                    ModelKey = Path.GetFileName(rvtPath)
+                });
+                foreach (var diag in sceneResult.Diagnostics)
+                    Console.Error.WriteLine($"{diag.Severity} {diag.Code}: {diag.Message}");
+                IOScene.SceneJson.Save(sceneResult.Document, scenePath);
+                Console.Error.WriteLine($"Timing: scene {swScene.Elapsed.TotalSeconds:F1}s");
+                Console.Error.WriteLine($"Scene written to {scenePath}");
+            }
+            if (glbPath != null)
+            {
+                var swGlb = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    glbResult = GlbExporter.Export(doc, sharedMeshes, glbPath, new GlbExportOptions
+                    {
+                        DiagnosticOutput = Console.Error,
+                        CollectExportReport = reportPath != null,
+                    });
+                }
+                catch (GlbExporter.FamilyGeometryUnavailableException ex)
+                {
+                    report.Status = "failed";
+                    report.ExitCode = RvtExitCodes.DecodeError;
+                    report.Error = new ExportReport.ReportError { Kind = "glb-family-geometry-unavailable", Message = ex.Message };
+                    return EndRun(reportPath, report, $"error: {ex.Message}");
+                }
+                Console.Error.WriteLine($"Timing: glb {swGlb.Elapsed.TotalSeconds:F1}s");
+                Console.Error.WriteLine($"GLB written to {glbPath} ({glbResult.ElementCount} elements, {glbResult.MeshCount} meshes)");
+            }
         }
 
         if (ifcPath != null)
         {
             // Without the option the current profile exports the rooms of the last project phase that exists as a phase element (the
             // exporter resolves it); the legacy profile target exports every room. "all" keeps every room, "last" and an ID are explicit.
-            int? roomPhase = roomPhaseOption is "last" ? ifcModel.SerializedDefaultExportPhaseId
-                : roomPhaseOption is not (null or "all") ? int.Parse(roomPhaseOption, System.Globalization.CultureInfo.InvariantCulture) : null;
+            var phases = mergedIfcConfig.Phases;
+            bool lastRoomPhase = phases.RoomScope == IfcRoomPhaseScope.LastPhase;
+            int? roomPhase = lastRoomPhase ? ifcModel.SerializedDefaultExportPhaseId : phases.RoomPhaseId;
             if (ifcModel.SerializedProjectPhaseIds is { } authoredPhases)
                 Console.Error.WriteLine($"Project phases (authored order): {string.Join(",", authoredPhases)}");
-            bool roomPhaseValidated = roomPhase != null && ifcModel.SerializedProjectPhaseIds?.Contains(roomPhase.Value) == true;
-            if (roomPhaseOption is not (null or "all") && !roomPhaseValidated)
+            if ((lastRoomPhase || roomPhase.HasValue)
+                && (roomPhase is not int roomId || ifcModel.SerializedProjectPhaseIds?.Contains(roomId) != true))
             {
                 Console.Error.WriteLine("Room export phase cannot be resolved from the validated project phase order.");
                 return 1;
             }
-            if (!roomPhaseValidated) roomPhase = null;
-            // The phase of the whole export (elements and rooms). Without the option the current profile exports the last phase and the legacy profile all of them.
-            int? exportPhase = exportPhaseOption is "last" ? ifcModel.SerializedDefaultExportPhaseId
-                : exportPhaseOption is not (null or "all") ? int.Parse(exportPhaseOption, System.Globalization.CultureInfo.InvariantCulture) : null;
-            if (exportPhaseOption is not (null or "all") && (exportPhase == null || ifcModel.SerializedProjectPhaseIds?.Contains(exportPhase.Value) != true))
+
+            bool lastExportPhase = phases.Scope == IfcPhaseScope.LastPhase;
+            int? exportPhase = lastExportPhase ? ifcModel.SerializedDefaultExportPhaseId : phases.PhaseId;
+            if ((lastExportPhase || exportPhase.HasValue)
+                && (exportPhase is not int phaseId || ifcModel.SerializedProjectPhaseIds?.Contains(phaseId) != true))
             {
                 Console.Error.WriteLine("Export phase cannot be resolved from the validated project phase order.");
                 return 1;
@@ -190,21 +234,36 @@ internal static partial class Program
             if (roomPhase != null) Console.Error.WriteLine($"IFC room export phase: {roomPhase}");
             // A 64-bit-id file has no scanned fallback names: the exporter reads the validated ones, as the JSON dump does.
             if (ifcModel.GeometryUndecoded)
-                RvtIO.Parsing.ValidatedElementNames.Apply(ifcModel, ifcState);
+                RvtIO.Export.ValidatedElementNames.Apply(ifcModel, input.GeometryNames);
+
+            // Pin the validated phase for this export and keep "last" in the reusable setup.
+            var runtimeConfig = mergedIfcConfig with
+            {
+                Phases = phases with
+                {
+                    Scope = lastExportPhase ? IfcPhaseScope.SpecificPhase : phases.Scope,
+                    PhaseId = exportPhase,
+                    RoomScope = lastRoomPhase ? IfcRoomPhaseScope.SpecificPhase : phases.RoomScope,
+                    RoomPhaseId = roomPhase,
+                },
+            };
             var skipLog = new SkipLog();
-            var exporter = new IfcExporter(Console.Error, includeIfcRevitParameters) { SkipLog = skipLog, ExportPhaseId = exportPhase, ExportAllPhases = exportPhaseOption == "all", RoomExportPhaseId = roomPhase, ExportRoomsOfAllPhases = roomPhaseOption == "all", RevitParameterGroups = revitParameterGroups, Profile = profile, BaseQuantities = baseQuantities, OpeningQuantitiesSwapped = openingLegacyAxes, Timestamp = ifcTimestamp, LengthUnit = ifcLengthUnit };
+            var exporter = new IfcExporter(runtimeConfig, Console.Error) { SkipLog = skipLog };
             var swExport = System.Diagnostics.Stopwatch.StartNew();
             exporter.Export(ifcModel, ifcPath);
             Console.Error.WriteLine($"Timing: export {swExport.Elapsed.TotalSeconds:F1}s");
             Console.Error.WriteLine($"IFC written to {ifcPath}");
             report.SetExport("ifc", exporter.ExportedProducts, skipLog, exporter.ExportedElementQualities);
+            if (saveIfcConfigPath != null && !RvtIO.Cli.IfcConfigurationOptions.SaveConfiguration(saveIfcConfigPath, mergedIfcConfig))
+                return RvtExitCodes.Usage;
         }
 
         if (compactJsonPath != null)
         {
             // The compact export reads Element.Name only where it is validated (the IFC branch above keeps the fallback names).
-            RvtIO.Parsing.ValidatedElementNames.Apply(jsonModel, jsonState);
-            var compactIdentity = new CompactIdentity(CompactUniverse.Select(jsonModel));
+            var names = new CompactElementNames(jsonModel, jsonState);
+            names.ApplyValidatedNames(jsonModel, jsonState);
+            var compactIdentity = new CompactIdentity(CompactUniverse.Enumerate(jsonModel));
             // --dev-candidates <tsv>: measurement run without the value gate; writes (id, parameter, stored text, derived text, class) of every
             // listed parameter for the value gate. --dev-trace <tsv>: writes (id, class, parameter, reason) of every listed parameter
             // (reason empty: written) and of every element whose list is unknown (parameter 0). --dev-facts <tsv>: writes the facts that decide
@@ -225,9 +284,10 @@ internal static partial class Program
             // or from the in-memory R22 model when available.
             var compactGate = RvtIO.Compact.CompactValueGate.ForLayout(jsonModel.GeometryUndecoded);
             CompactSolidQuantities? compactQuantities = null;
-            if (ifcState.R22View || !ifcModel.GeometryUndecoded)
+            // Only wide-layout property rules and the explicit solids dump consume this index.
+            if ((jsonModel.GeometryUndecoded || solidsPath != null) && input.QuantityState is { } quantityState)
             {
-                compactQuantities = CompactSolidQuantities.From(ifcModel, ifcState, compactGate.HasSolidRules);
+                compactQuantities = CompactSolidQuantities.From(ifcModel, quantityState, compactGate.HasSolidRules);
             }
             else if (jsonModel.GeometryUndecoded)
             {
@@ -237,16 +297,15 @@ internal static partial class Program
             // --dev-solids-only stops after it
             if (solidsPath != null)
             {
-                var measured = compactQuantities ?? ((ifcState.R22View || !ifcModel.GeometryUndecoded)
-                    ? CompactSolidQuantities.From(ifcModel, ifcState, null)
-                    : CompactSolidQuantities.Read(rvtPath, options, null));
+                var measured = compactQuantities ?? CompactSolidQuantities.Read(rvtPath, options, null);
                 using var solidsWriter = new StreamWriter(solidsPath, false, new System.Text.UTF8Encoding(false));
                 RvtIO.Compact.CompactSolidFacts.Dump(measured, jsonModel.SerializedFormatSettings, solidsWriter);
                 if (args.Contains("--dev-solids-only")) return 0;
             }
             // A project (.rvt) is a document without an owner family; an .rfa is not decided.
             var compactSource = CompactPropertySources.Create(jsonModel, jsonState,
-                rvtPath.EndsWith(".rvt", StringComparison.OrdinalIgnoreCase) ? true : null, gated: candidatesPath == null, identity: compactIdentity, quantities: compactQuantities);
+                rvtPath.EndsWith(".rvt", StringComparison.OrdinalIgnoreCase) ? true : null,
+                gated: candidatesPath == null, identity: compactIdentity, quantities: compactQuantities, names: names);
             using var candidatesWriter = candidatesPath == null ? null : new StreamWriter(candidatesPath, false, new System.Text.UTF8Encoding(false));
             using var traceWriter = tracePath == null ? null : new StreamWriter(tracePath, false, new System.Text.UTF8Encoding(false));
             using var factsWriter = factsPath == null ? null : new StreamWriter(factsPath, false, new System.Text.UTF8Encoding(false));
@@ -297,7 +356,7 @@ internal static partial class Program
             CompactJsonExporter.Export(jsonModel, compactJsonPath, compactSource, Console.Error, compactIdentity,
                 new CompactJsonExportOptions { JsonClassNamePrefix = jsonClassPrefix });
             compactSource.Builtin.WriteReport(Console.Error);
-            if (ifcPath == null)
+            if (reportPath != null && ifcPath == null)
                 report.SetJsonExport(jsonModel, full: false);
         }
 
@@ -309,7 +368,7 @@ internal static partial class Program
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
                 NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
                 Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-                Converters = { new JsonStringEnumConverter(), new RvtIO.Model.ParameterListConverter() },
+                Converters = { new JsonStringEnumConverter() },
             };
         #if !NET9_0_OR_GREATER
             jsonOpts.Converters.Add(new RvtIO.Cli.ShortestDoubleConverter());
@@ -318,20 +377,23 @@ internal static partial class Program
             // "Name" is the Revit API element name: keep the validated names and omit the rest (null is not written).
             // Element.Name is a fallback value that scanned strings can fill with another element's name; the IFC branch above
             // keeps reading it, so only the JSON branch replaces it.
-            int validatedNames = RvtIO.Parsing.ValidatedElementNames.Apply(jsonModel, jsonState);
+            int validatedNames = RvtIO.Export.ValidatedElementNames.Apply(jsonModel, jsonState);
             Console.Error.WriteLine($"JSON names: {validatedNames} of {jsonModel.Elements.Count} elements have a validated name");
 
             // De-duplicate parameter definitions into a shared table so each element parameter only stores its value (keyed by id).
             jsonModel.BuildParameterDefinitionTable();
+            jsonOpts.Converters.Add(new ParameterListConverter(jsonModel.ParameterDefinitions!.Keys, jsonOpts.Encoder));
 
             // Stream directly to the file (avoids building one ~GB string in memory, which runs out of memory on large files).
             using (var fs = File.Create(fullJsonPath))
-                JsonSerializer.Serialize(fs, jsonModel, jsonOpts);
+                FullJsonOutput.Write(fs, jsonModel, jsonOpts);
             Console.Error.WriteLine($"JSON written to {fullJsonPath} ({jsonModel.Elements.Count} elements, " +
                 $"{jsonModel.ParameterDefinitions?.Count ?? 0} param defs)");
-            if (ifcPath == null && compactJsonPath == null)
+            if (reportPath != null && ifcPath == null && compactJsonPath == null)
                 report.SetJsonExport(jsonModel, full: true);
         }
+        if (glbResult != null && reportPath != null)
+            report.SetGlbExport(glbResult);
         return EndRun(reportPath, report, null);
     }
 

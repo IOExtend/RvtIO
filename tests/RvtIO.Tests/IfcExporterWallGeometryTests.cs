@@ -1,3 +1,4 @@
+using RvtIO.Geometry;
 using RvtIO.Ifc;
 using RvtIO.Internal;
 using RvtIO.Model;
@@ -2008,7 +2009,7 @@ public class IfcExporterWallGeometryTests
         var subdivided = Geometry(low, high);
 
         Assert.False(IfcExporter.IsExactVerticalExtrusionBoundary(subdivided));
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             subdivided.Faces, subdivided.BrepSolids![0].FaceIndices));
         Assert.True(IfcExporter.TryGetExactStraightWallVerticalExtrusionDefinition(
             subdivided, location, 1, bounds,
@@ -2031,7 +2032,7 @@ public class IfcExporterWallGeometryTests
         var singleSubdivision = Geometry(singleLow, singleHigh);
         Assert.False(IfcExporter.IsExactVerticalExtrusionBoundary(
             singleSubdivision));
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             singleSubdivision.Faces,
             singleSubdivision.BrepSolids![0].FaceIndices));
         Assert.True(IfcExporter.TryGetExactStraightWallVerticalExtrusionDefinition(
@@ -2083,7 +2084,7 @@ public class IfcExporterWallGeometryTests
         mismatchedSingleHigh[^1][2] = 0.1;
         var mismatchedSingleSubdivision =
             Geometry(singleLow, mismatchedSingleHigh);
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             mismatchedSingleSubdivision.Faces,
             mismatchedSingleSubdivision.BrepSolids![0].FaceIndices));
         Assert.False(IfcExporter.TryGetExactStraightWallVerticalExtrusionDefinition(
@@ -2107,7 +2108,7 @@ public class IfcExporterWallGeometryTests
             [2.25, 0.5, -0.15], [1.25, 0.5, -0.15],
         ];
         var horizontalSubdivision = Geometry(horizontalLow, horizontalHigh);
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             horizontalSubdivision.Faces,
             horizontalSubdivision.BrepSolids![0].FaceIndices));
         Assert.False(IfcExporter.TryGetExactStraightWallVerticalExtrusionDefinition(
@@ -10612,7 +10613,7 @@ public class IfcExporterWallGeometryTests
             ],
         };
         var standalone = new Dictionary<int, List<int>>();
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             rebuiltFaces, Enumerable.Range(0, 12).ToList()));
         bool TryValidation() => IfcExporter
             .TryGetVerifiedGrossWallBoundaryFromCompleteOpenFifteenFaceContainedRedundantOpenings(
@@ -10907,7 +10908,7 @@ public class IfcExporterWallGeometryTests
                 inverseHosts, emittedCutters, emittedOperands,
                 standalone, exactPairs, out _, out _);
 
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             rebuiltFaces, Enumerable.Range(0, 10).ToList()));
         Assert.True(IfcExporter
             .TryGetVerifiedGrossWallBoundaryFromCompleteOpenThirteenFaceDualAlternativeBottomCoincidentFamilyOpening(
@@ -11273,7 +11274,7 @@ public class IfcExporterWallGeometryTests
             BaseZFt: 0, HeightFt: WriterHeight,
             ExactDepth: true, IsFamilyCutLoop: true);
 
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             rebuiltFaces, Enumerable.Range(0, 10).ToList()));
         Assert.True(IfcExporter
             .TryGetExactGrossWallBoundaryFromCompleteOpenTwelveFaceDetachedAlternativeFullHeightGapSource(
@@ -18728,7 +18729,7 @@ public class IfcExporterWallGeometryTests
             .SelectMany(face => face.OuterVertices!)
             .Select(point => (point[0], point[1], point[2]))
             .Distinct().Count());
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             completed.Faces, completed.BrepSolids!.Single().FaceIndices));
         Assert.Contains(completed.Faces, face => face.OuterVertices!.Any(point =>
             point[0] == 0 && point[1] == NormalMinimum
@@ -23988,7 +23989,7 @@ public class IfcExporterWallGeometryTests
         Assert.True(Assert.Single(boundary.BrepSolids!).IsClosed);
         Assert.True(IfcExporter.TryOrientExactFacetedShell(boundary.Faces,
             Enumerable.Range(0, boundary.Faces.Count).ToArray(), out var oriented));
-        Assert.True(IfcExporter.IsExactFacetedShell(oriented,
+        Assert.True(FacetedShell.IsExactFacetedShell(oriented,
             Enumerable.Range(0, oriented.Count).ToArray()));
 
         static (double X, double Y, double Z) Newell(IReadOnlyList<double[]> ring)
@@ -24916,6 +24917,51 @@ public class IfcExporterWallGeometryTests
     }
 
     [Fact]
+    public void FacetedLatticeSegment_PreservesExactBoundsAndCollinearity()
+    {
+        var axis = new FacetedShell.LatticeSegment((long.MaxValue, 4, 5), (long.MinValue, 4, 5));
+        Assert.Equal(0, axis.DominantAxis);
+        Assert.True(axis.OnSegment((0, 4, 5)));
+        Assert.False(axis.OnSegment((0, 5, 5)));
+
+        var diagonal = new FacetedShell.LatticeSegment(
+            (long.MaxValue, long.MaxValue, long.MaxValue), (long.MinValue, long.MinValue, long.MinValue));
+        Assert.Equal(0, diagonal.DominantAxis);
+        Assert.True(diagonal.OnSegment((long.MinValue, long.MinValue, long.MinValue)));
+        Assert.True(diagonal.OnSegment((0, 0, 0)));
+        Assert.False(diagonal.OnSegment((0, 1, 0)));
+
+        var wide = new FacetedShell.LatticeSegment((0, 0, 0), (1L << 33, 1L << 33, 0));
+        Assert.False(wide.OnSegment((1L << 31, 1L << 32, 0)));
+
+        var bounded = new FacetedShell.LatticeSegment((-3, -6, 0), (3, 6, 0));
+        Assert.Equal(1, bounded.DominantAxis);
+        Assert.True(bounded.OnSegment((2, 4, 0)));
+        Assert.False(bounded.OnSegment((4, 8, 0)));
+    }
+
+    [Fact]
+    public void FacetedVertexAxisIndex_PreservesLexicographicTies()
+    {
+        (long X, long Y, long Z)[] vertices =
+        [
+            (1, 0, 1), (0, 1, 1), (1, 1, 0), (0, 0, 1), (1, 0, 0),
+            (long.MaxValue, 0, long.MinValue), (long.MinValue, long.MaxValue, 0),
+        ];
+        var original = vertices.ToArray();
+
+        var index = FacetedShell.BuildVertexAxisIndex(vertices);
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            var expected = original.OrderBy(point => axis == 0 ? point.X : axis == 1 ? point.Y : point.Z)
+                .ThenBy(point => point.X).ThenBy(point => point.Y).ThenBy(point => point.Z).ToArray();
+            Assert.Equal(expected, index[axis]);
+        }
+        Assert.Equal(original, vertices);
+    }
+
+    [Fact]
     public void ExactFacetedShell_AcceptsOppositelyDirectedSharedEdges()
     {
         double[] a = [0, 0, 0], b = [1, 0, 0], c = [0, 1, 0], d = [0, 0, 1];
@@ -24927,30 +24973,132 @@ public class IfcExporterWallGeometryTests
             Face([c, a, d]),
         };
 
-        Assert.True(IfcExporter.IsExactFacetedShell(faces, [0, 1, 2, 3]));
+        Assert.True(FacetedShell.IsExactFacetedShell(faces, [0, 1, 2, 3]));
         Assert.True(IfcExporter.TryOrientExactFacetedShell(
             faces, [0, 1, 2, 3], out var oriented));
-        Assert.True(IfcExporter.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
+        Assert.True(FacetedShell.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
     }
 
     [Fact]
-    public void ExactFacetedShell_OrientsLongEdgeAcrossExactTjunctions()
+    public void FacetedAtomicEdgeUses_RetainsOpenBoundariesButRejectsCollapsedEdges()
+    {
+        var face = Face([[0, 0, 0], [1, 0, 0], [0, 1, 0]]);
+        var malformed = Face([[0, 0, 0], [1, 0, 0], [0, 0, 1]]);
+        malformed.InnerVertices = [[[0, 0, 0], [1e-8, 0, 0], [1, 0, 0]]];
+        var faces = new Dictionary<int, GeoFace> { [4] = face, [5] = malformed };
+
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [4], out var boundary));
+        Assert.Equal(3, boundary.Count);
+        Assert.All(boundary.Values, uses =>
+        {
+            Assert.Equal(1, uses.Count);
+            Assert.Equal(4, uses.First.FaceIndex);
+        });
+
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [4, 5], out var rejected));
+        Assert.Empty(rejected);
+    }
+
+    [Fact]
+    public void FacetedAtomicEdgeUses_RetainsAllUsesOfNonmanifoldEdgeInOrder()
+    {
+        double[] a = [0, 0, 0], b = [1, 0, 0];
+        var faces = new Dictionary<int, GeoFace>
+        {
+            [2] = Face([a, b, [0, 1, 0]]),
+            [7] = Face([b, a, [0, -1, 0]]),
+            [9] = Face([a, b, [0, 0, 1]]),
+            [0] = Face([b, a, [0, 0, -1]]),
+        };
+
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [7, 2, 9, 0], out var edges));
+        var key = (FacetedShell.IfcPrecisionKeyFeet(a), FacetedShell.IfcPrecisionKeyFeet(b));
+        var uses = edges[key];
+        Assert.Equal(new[] { (7, -1), (2, 1), (9, 1), (0, -1) },
+            Enumerable.Range(0, uses.Count).Select(i => uses[i]));
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 3)]
+    [InlineData(true, 0)]
+    [InlineData(true, 3)]
+    public void FacetedAtomicEdgeUses_RecordsDiagonalSplitsInTraversalOrder(bool reverse, int initialCapacity)
+    {
+        double[] a = [3, 0, 0], b = [0, 6, 0], p = [2, 2, 0], q = [1, 4, 0], c = [0, 0, 0];
+        var faces = new Dictionary<int, GeoFace>
+        {
+            [4] = Face(reverse ? [b, a, c] : [a, b, c]),
+            [5] = Face([p, q, [1, 2, 0]]),
+        };
+        var ka = FacetedShell.IfcPrecisionKeyFeet(a);
+        var kb = FacetedShell.IfcPrecisionKeyFeet(b);
+        var kp = FacetedShell.IfcPrecisionKeyFeet(p);
+        var kq = FacetedShell.IfcPrecisionKeyFeet(q);
+        var expected = new[] { (kp, ka), (kq, kp), (kb, kq) };
+        if (reverse) Array.Reverse(expected);
+
+        var splitVertices = new HashSet<(long X, long Y, long Z)>
+        {
+            FacetedShell.IfcPrecisionKeyFeet([1.5, 3, 0]),
+        };
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(
+            faces, [4, 5], out var boundary, initialCapacity, splitVertices));
+        Assert.Equal(expected, boundary.Keys.Take(expected.Length));
+        Assert.All(expected, edge =>
+        {
+            var uses = boundary[edge];
+            var use = Assert.Single(Enumerable.Range(0, uses.Count).Select(i => uses[i]),
+                use => use.FaceIndex == 4);
+            Assert.Equal(reverse ? 1 : -1, use.Direction);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ExactFacetedShell_OrientsLongEdgeAcrossExactTjunctions(bool inward, bool triangulate)
     {
         var faces = new List<GeoFace>
         {
-            Face([[0, 0, 0], [0, 1, 0], [2, 1, 0], [2, 0, 0]]),
-            Face([[0, 0, 1], [2, 0, 1], [2, 1, 1], [0, 1, 1]]),
+            Face([[0, 0, 0], [0, 1, 0], [3, 1, 0], [3, 0, 0]]),
+            Face([[0, 0, 1], [3, 0, 1], [3, 1, 1], [0, 1, 1]]),
             Face([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]),
             Face([[1, 0, 0], [2, 0, 0], [2, 0, 1], [1, 0, 1]]),
-            Face([[0, 1, 0], [0, 1, 1], [2, 1, 1], [2, 1, 0]]),
+            Face([[2, 0, 0], [3, 0, 0], [3, 0, 1], [2, 0, 1]]),
+            Face([[0, 1, 0], [0, 1, 1], [3, 1, 1], [3, 1, 0]]),
             Face([[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]),
-            Face([[2, 0, 0], [2, 1, 0], [2, 1, 1], [2, 0, 1]]),
+            Face([[3, 0, 0], [3, 1, 0], [3, 1, 1], [3, 0, 1]]),
         };
+        if (inward)
+            foreach (var face in faces)
+                face.OuterVertices!.Reverse();
 
-        Assert.True(IfcExporter.TryOrientExactFacetedShell(
-            faces, Enumerable.Range(0, faces.Count).ToArray(), out var oriented));
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.TryOrientExactFacetedShell(
+            faces, Enumerable.Range(0, faces.Count).ToArray(), out var oriented, triangulate));
+        Assert.True(FacetedShell.IsExactFacetedShell(
             oriented, Enumerable.Range(0, oriented.Count).ToArray()));
+        AssertFrontEdge(oriented[0].OuterVertices!, [3, 2, 1, 0]);
+        AssertFrontEdge(oriented[1].OuterVertices!, [0, 1, 2, 3]);
+        var sourcePoints = faces.SelectMany(face => face.OuterVertices!).ToHashSet<double[]>(ReferenceEqualityComparer.Instance);
+        var orientedPoints = oriented.SelectMany(face => face.OuterVertices!).ToList();
+        Assert.DoesNotContain(orientedPoints, sourcePoints.Contains);
+        if (inward)
+            Assert.Equal(orientedPoints.Count, orientedPoints.Distinct<double[]>(ReferenceEqualityComparer.Instance).Count());
+
+        static void AssertFrontEdge(List<double[]> ring, double[] expected)
+        {
+            int start = ring.FindIndex(point => point[0] == expected[0] && point[1] == 0);
+            Assert.True(start >= 0);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                var point = ring[(start + i) % ring.Count];
+                Assert.Equal(expected[i], point[0]);
+                Assert.Equal(0, point[1]);
+            }
+        }
     }
 
     [Fact]
@@ -24984,7 +25132,7 @@ public class IfcExporterWallGeometryTests
 
         Assert.True(IfcExporter.TryOrientExactFacetedShell(
             faces, Enumerable.Range(0, faces.Count).ToArray(), out var oriented));
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             oriented, Enumerable.Range(0, oriented.Count).ToArray()));
 
         var coplanarFace = oriented.Single(face => face.InnerVertices is { Count: 1 });
@@ -25131,10 +25279,10 @@ public class IfcExporterWallGeometryTests
             Face([c, a, d]),
         };
 
-        Assert.True(IfcExporter.IsExactFacetedShell(faces, [0, 1, 2, 3]));
+        Assert.True(FacetedShell.IsExactFacetedShell(faces, [0, 1, 2, 3]));
         Assert.True(IfcExporter.TryOrientExactFacetedShell(
             faces, [0, 1, 2, 3], out var oriented));
-        Assert.True(IfcExporter.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
+        Assert.True(FacetedShell.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
     }
 
     [Fact]
@@ -25144,17 +25292,19 @@ public class IfcExporterWallGeometryTests
         double[] b = [1, 0, 0], c = [0, 1, 0], d = [0, 0, 1];
         var faces = new List<GeoFace>
         {
-            Face([a, nearA, c, b]),
+            Face([a, nearA, c, b, nearA]),
             Face([a, b, d]),
             Face([b, c, d]),
             Face([c, a, d]),
         };
 
-        Assert.False(IfcExporter.IsExactFacetedShell(faces, [0, 1, 2, 3]));
+        Assert.False(FacetedShell.IsExactFacetedShell(faces, [0, 1, 2, 3]));
         Assert.True(IfcExporter.TryOrientExactFacetedShell(
             faces, [0, 1, 2, 3], out var oriented));
-        Assert.True(IfcExporter.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
+        Assert.True(FacetedShell.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
         Assert.All(oriented, face => Assert.Equal(3, face.OuterVertices!.Count));
+        Assert.Equal(5, faces[0].OuterVertices!.Count);
+        Assert.Equal(a, oriented[0].OuterVertices![0]);
     }
 
     [Fact]
@@ -25180,7 +25330,7 @@ public class IfcExporterWallGeometryTests
         Assert.True(IfcExporter.TryOrientPrecisionContractedFacetedShell(
             faces, [0, 1, 2, 3], out var retained, out var oriented));
         Assert.Equal([0, 1, 2, 3], retained);
-        Assert.True(IfcExporter.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
+        Assert.True(FacetedShell.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
     }
 
     [Fact]
@@ -25229,7 +25379,7 @@ public class IfcExporterWallGeometryTests
             Face([c, a, d]),
         };
 
-        Assert.False(IfcExporter.IsExactFacetedShell(faces, [0, 1, 2, 3]));
+        Assert.False(FacetedShell.IsExactFacetedShell(faces, [0, 1, 2, 3]));
         Assert.False(IfcExporter.TryOrientPrecisionContractedFacetedShell(
             faces, [0, 1, 2, 3], out _, out _));
     }
@@ -25245,10 +25395,15 @@ public class IfcExporterWallGeometryTests
             Face([b, c, d]),
             Face([c, a, d]),
         };
+        var reversedInput = faces[1].OuterVertices!.ToArray();
+        faces[1].Normal = [0, 2, 0];
 
         Assert.True(IfcExporter.TryOrientExactFacetedShell(
             faces, [0, 1, 2, 3], out var oriented));
-        Assert.True(IfcExporter.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
+        Assert.True(FacetedShell.IsExactFacetedShell(oriented, [0, 1, 2, 3]));
+        Assert.True(reversedInput.SequenceEqual(faces[1].OuterVertices!));
+        Assert.Equal(2, faces[1].Normal[1]);
+        Assert.Equal(-2, oriented[1].Normal[1]);
 
         double volume = 0;
         foreach (var face in oriented)
@@ -25549,7 +25704,7 @@ public class IfcExporterWallGeometryTests
             FamilyCutGeometry = BoxGeometry(-1, -0.1, 0, 1, 0.5, 4),
         };
         type.FamilyCutGeometry.Faces[0].OuterVertices!.Reverse();
-        Assert.False(IfcExporter.IsExactFacetedShell(
+        Assert.False(FacetedShell.IsExactFacetedShell(
             type.FamilyCutGeometry.Faces,
             type.FamilyCutGeometry.BrepSolids!.Single().FaceIndices));
         var instance = new Element
@@ -25648,7 +25803,7 @@ public class IfcExporterWallGeometryTests
         Assert.NotNull(opening.Boundary);
         Assert.Equal(6, opening.Boundary!.Faces.Count);
         Assert.Equal([-1, -2.25, 0, 1, 2.25, 4], opening.Boundary.BoundingBox!);
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             opening.Boundary.Faces, opening.Boundary.BrepSolids!.Single().FaceIndices));
     }
 
@@ -26392,7 +26547,7 @@ public class IfcExporterWallGeometryTests
         var solid = Assert.Single(gross.BrepSolids!);
         Assert.True(solid.IsClosed);
         Assert.Equal(Enumerable.Range(0, 10), solid.FaceIndices);
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             gross.Faces, solid.FaceIndices));
         Assert.True(IfcExporter
             .TryGetExactStraightWallVerticalExtrusionDefinition(
@@ -26584,7 +26739,7 @@ public class IfcExporterWallGeometryTests
         var solid = Assert.Single(gross.BrepSolids!);
         Assert.True(solid.IsClosed);
         Assert.Equal(Enumerable.Range(0, 6), solid.FaceIndices);
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             gross.Faces, solid.FaceIndices));
         Assert.True(IfcExporter.CanExportStandardCaseWallAsSweptSolid(
             data.Wall, data.Wall.BoundingBox!, gross));
@@ -27202,7 +27357,7 @@ public class IfcExporterWallGeometryTests
         var grossSolid = Assert.Single(gross.BrepSolids!);
         Assert.True(grossSolid.IsClosed);
         Assert.Equal(Enumerable.Range(0, 6), grossSolid.FaceIndices);
-        Assert.True(IfcExporter.IsExactFacetedShell(
+        Assert.True(FacetedShell.IsExactFacetedShell(
             gross.Faces, grossSolid.FaceIndices));
         var grossTopology = ExactTopology(gross, grossSolid.FaceIndices);
         Assert.Equal((8, 12, 1), grossTopology.Summary);

@@ -17,7 +17,7 @@ public class RebarReaderTests
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null,
         List<SchemaField>? args = null) => new(name, type, mods, 0, fixedCount, reference, null, args);
 
-    private static SchemaDocument Schema() => new()
+    private static SchemaDocument Schema(bool freeForm = false) => new()
     {
         Classes =
         [
@@ -33,14 +33,291 @@ public class RebarReaderTests
                 [Field("m_noSelfIntersectingCenterlineCurves", 14, 81), Field("m_selfIntersectingCenterlineCurves", 14, 81)], []),
             new(InstBase, "RebarInstBase", 0, 1,
                 [Field("m_barPositionsRelativeToFirstBarArr", 14, 80, Trf), Field("m_oCacheData", 14, 1), Field("m_includedBars", 1, 80),
-                 Field("m_barTypeId", 14, 0, ElementId), Field("m_barLength", 7)], []),
-            new(Instance, "RebarInstance", InstBase, 1, [], []),
+                 Field("m_barTypeId", 14, 0, ElementId), Field("m_barLength", 7),
+                 .. (freeForm ? new[] { Field("m_numberOfBarPositions", 4) } : [])], []),
+            new(Instance, freeForm ? "RebarInstFreeForm" : "RebarInstance", InstBase, 1, [], []),
             new(Element, "Element", 0, 1, [Field("m_id", 14, 0, ElementId)], []),
             new(Rebar, "Rebar", Element, 1, [Field("m_oInstance", 14, 1)], []),
         ],
     };
 
     private static void Pointer(BinaryWriter w, int tag) { w.Write(1u); w.Write((ushort)tag); }
+
+    [Fact]
+    public void ReadViewVisibility_UsesTheBarsOwnCellList()
+    {
+        const int cellList = 13, visibilityCell = 14;
+        var schema = Schema();
+        int element = schema.Classes.FindIndex(c => c.Id == Element);
+        schema.Classes[element] = schema.Classes[element] with
+        {
+            Fields = [.. schema.Classes[element].Fields, Field("m_cellList", 14, 2)],
+        };
+        schema.Classes.Add(new(cellList, "CellList", 0, 1, [Field("m_cells", 14, 0x51)], []));
+        schema.Classes.Add(new(visibilityCell, "RebarVisibilityCell", 0, 1,
+            [Field("m_detailViewIds", 14, 0x50, ElementId), Field("m_showSolidViewIds", 14, 0x50, ElementId)], []));
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)Rebar);
+        w.Write(100L);
+        Pointer(w, cellList);
+        w.Write(0u);
+        w.Write(1u);
+        Pointer(w, visibilityCell);
+        w.Write(1u);
+        w.Write(401L);
+        w.Write(2u);
+        w.Write(402L);
+        w.Write(403L);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, Rebar);
+        Assert.True(walk.Exact, walk.Error);
+        var visibility = Assert.IsType<RebarViewVisibility>(RebarReader.ReadViewVisibility(walker, walk));
+        Assert.Equal([401], visibility.Unobscured);
+        Assert.Equal([402, 403], visibility.Solid.Order());
+    }
+
+    [Fact]
+    public void ReadViewTransparency_BindsElementSlotsAndTheCategoryMap()
+    {
+        const int view = 13, adHoc = 14, graphic = 15, pair = 16, setting = 17, overrides = 18, transparency = 19;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oAdHocOverrides", 14, 2), Field("m_oGraphicOverrides", 14, 2)], []),
+            new(adHoc, "AdHocOverrides", 0, 1,
+                [Field("m_elementMap", 14, 0x50, pair), Field("m_oaSettings", 14, 0x51)], []),
+            new(graphic, "GraphicOverrides", 0, 1,
+                [Field("m_surfacesTransparency", 14, 0x50, pair), Field("m_detailLevels", 14, 0x50, pair)], []),
+            new(pair, "std::pair< ElementId, int >", 0, 1, [Field("first", 14, 0, ElementId), Field("second", 4)], []),
+            new(setting, "AdHocGraphicSettings", 0, 1, [Field("m_pOverrideGraphicSettings", 14, 2)], []),
+            new(overrides, "OverrideGraphicSettings", 0, 1, [Field("m_oSurfacesTransparency", 14, 1)], []),
+            new(transparency, "GSurfacesTransparencyOverrider", 0, 1, [Field("m_transparency", 4)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, adHoc);
+        Pointer(w, graphic);
+        w.Write(2u);
+        w.Write(1200L);
+        w.Write(0);
+        w.Write(1201L);
+        w.Write(0);
+        w.Write(1u);
+        Pointer(w, setting);
+        w.Write(1u);
+        w.Write(-2009000L);
+        w.Write(80);
+        w.Write(1u);
+        w.Write(-2000120L);
+        w.Write(3);
+        Pointer(w, overrides);
+        Pointer(w, transparency);
+        w.Write(40);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        var display = ViewTransparencyReader.Apply(walker, walk, new(7, true, true, 0));
+        Assert.Equal(40, display.ElementTransparency![1200]);
+        Assert.Equal(40, display.ElementTransparency[1201]);
+        Assert.Equal(new KeyValuePair<int, int>(-2009000, 80), Assert.Single(display.CategoryTransparency!));
+    }
+
+    [Fact]
+    public void ReadProjectionOverrides_BindsEachPropertyToTheCategoryAndElementSlots()
+    {
+        const int view = 13, adHoc = 14, graphic = 15, pair = 16, setting = 17, overrides = 18;
+        const int stylePair = 19, style = 20, pen = 21, pattern = 22, color = 23;
+        const int category = (int)RvtIO.BuiltIns.BuiltInCategory.OST_StructuralColumns;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oAdHocOverrides", 14, 2), Field("m_oGraphicOverrides", 14, 2)], []),
+            new(adHoc, "AdHocOverrides", 0, 1,
+                [Field("m_elementMap", 14, 0x50, pair), Field("m_oaSettings", 14, 0x51)], []),
+            new(graphic, "GraphicOverrides", 0, 1,
+                [Field("m_gStylesProj", 14, 0x50, stylePair), Field("m_gStylesCut", 14, 0x50, stylePair)], []),
+            new(pair, "std::pair< ElementId, int >", 0, 1, [Field("first", 14, 0, ElementId), Field("second", 4)], []),
+            new(stylePair, "std::pair< ElementId, GStyle >", 0, 1,
+                [Field("first", 14, 0, ElementId), Field("second", 14, 0, style)], []),
+            new(style, "GStyle", 0, 1, [Field("m_penNumber", 4), Field("m_color", 5), Field("m_linePatternId", 14, 0, ElementId)], []),
+            new(setting, "AdHocGraphicSettings", 0, 1, [Field("m_pOverrideGraphicSettings", 14, 2)], []),
+            new(overrides, "OverrideGraphicSettings", 0, 1,
+                [Field("m_oProjPenNumber", 14, 1), Field("m_oProjLinePattern", 14, 1), Field("m_oProjPenColor", 14, 1)], []),
+            new(pen, "GPenNumberOverrider", 0, 1, [Field("m_penNumber", 4)], []),
+            new(pattern, "GLinePatternOverrider", 0, 1, [Field("m_linePatternId", 14, 0, ElementId)], []),
+            new(color, "GStyleColorOverrider", 0, 1, [Field("m_color", 5)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, adHoc);
+        Pointer(w, graphic);
+        w.Write(2u);
+        w.Write(1200L);
+        w.Write(0);
+        w.Write(1201L);
+        w.Write(1);
+        w.Write(2u);
+        Pointer(w, setting);
+        Pointer(w, setting);
+        w.Write(2u);
+        Style(-2001140, 9, 0, 78);
+        Style(category, -1, 0x8a1ab3, -1);
+        w.Write(1u);
+        Style(category, 8, 0xffffff, 79);
+        Pointer(w, overrides);
+        Pointer(w, overrides);
+        Pointer(w, pen);
+        Pointer(w, pattern);
+        w.Write(0u);
+        w.Write(0u);
+        w.Write(0u);
+        Pointer(w, color);
+        w.Write(6);
+        w.Write(-3000010L);
+        w.Write(0x2e9e20u);
+
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+        var block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        var categoryStyle = ViewProjectionStyleReader.Category(walker, walk, category);
+        Assert.Equal(new ProjectionLineStyle(null, 0x8a1ab3, null), categoryStyle);
+        var styles = ViewProjectionStyleReader.Elements(walker, walk)!;
+        Assert.Equal(new ProjectionLineStyle(6, null, -3000010), styles[1200]);
+        Assert.Equal(new ProjectionLineStyle(null, 0x2e9e20, null), styles[1201]);
+        var inherited = new ProjectionLineStyle(4, 0, 50).WithOverrides(categoryStyle);
+        Assert.Equal(new ProjectionLineStyle(6, 0x8a1ab3, -3000010), inherited.WithOverrides(styles[1200]));
+        Assert.Equal(new ProjectionLineStyle(4, 0x2e9e20, 50), inherited.WithOverrides(styles[1201]));
+
+        void Style(int id, int weight, uint rgb, int linePattern)
+        {
+            w.Write((long)id);
+            w.Write(weight);
+            w.Write(rgb);
+            w.Write((long)linePattern);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadViewCategoryFilter_ReadsTheOwnedCategorySetAndAnalyticalVisibility(bool excluded)
+    {
+        const int view = 13, exclusions = 14, other = 15;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oaDrawFilters", 14, 0x51)], []),
+            new(exclusions, "IckyExcludedCategoriesSetPtrWrapper", 0, 1,
+                [Field("m_analyticalModelsExcluded", 1, 0), Field("m_categoryIds", 14, 0x50, ElementId)], []),
+            new(other, "PartitionVisibilityDrawFilter", 0, 1, [Field("m_categoryIds", 14, 0x50, ElementId)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        w.Write(2u);
+        Pointer(w, other);
+        Pointer(w, exclusions);
+        w.Write(1u);
+        w.Write(-2008000L);
+        w.Write(excluded);
+        w.Write(2u);
+        w.Write(-2000011L);
+        w.Write(-2000032L);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        Assert.Equal(new[] { -2000032, -2000011 }, ViewCategoryFilterReader.Read(walker, walk, out bool? analytical)!.Order());
+        Assert.Equal(excluded, analytical);
+        Assert.Null(ViewCategoryFilterReader.Read(walker, walker.Run(block, 0, block.Length - 1, view), out analytical));
+        Assert.Null(analytical);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReadProjectionFill_BindsThePatternAndColorOfTheSameCategory(bool visible)
+    {
+        const int view = 13, graphic = 14, patternPair = 15, colorPair = 16;
+        var schema = Schema();
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_oGraphicOverrides", 14, 2)], []),
+            new(graphic, "GraphicOverrides", 0, 1,
+                [Field("m_fillPatternsProj", 14, 0x50, patternPair), Field("m_fillPatternsCut", 14, 0x50, patternPair),
+                 Field("m_fillColorsProj", 14, 0x50, colorPair), Field("m_fillColorsCut", 14, 0x50, colorPair),
+                 Field("m_fillHiddenProj", 14, 0x50, ElementId)], []),
+            new(patternPair, "std::pair< ElementId, ElementId >", 0, 1,
+                [Field("first", 14, 0, ElementId), Field("second", 14, 0, ElementId)], []),
+            new(colorPair, "std::pair< ElementId, unsigned long >", 0, 1,
+                [Field("first", 14, 0, ElementId), Field("second", 5)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, graphic);
+        w.Write(1u);
+        w.Write(-2001140L);
+        w.Write(51L);
+        w.Write(0u);
+        w.Write(1u);
+        w.Write(-2001140L);
+        w.Write(0x00808040);
+        w.Write(0u);
+        w.Write(visible ? 0u : 1u);
+        if (!visible) w.Write(-2001140L);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+        Assert.True(walk.Exact, walk.Error);
+        var display = ViewTransparencyReader.Apply(walker, walk, new(4, true, true, 0));
+        if (visible) Assert.Equal((51, 0x00808040), display.CategoryProjectionFills![-2001140]);
+        else Assert.Null(display.CategoryProjectionFills);
+    }
+
+    [Fact]
+    public void ReadLighting_BindsEachFieldOfTheManagersInlineSettings()
+    {
+        const int manager = 13, lighting = 14, shadows = 15, view = 16;
+        var schema = Schema();
+        // As in the file, the view points to its display manager, and the lighting and shadow settings are
+        // structures inline in the manager.
+        schema.Classes.AddRange(
+        [
+            new(view, "DBView", 0, 1, [Field("m_pViewDisplayMgr", 14, 2)], []),
+            new(manager, "ViewDisplayMgr", 0, 1,
+                [Field("m_lighting", 4), Field("m_lights", 14, 0, lighting), Field("m_shadows", 14, 0, shadows)], []),
+            new(lighting, "ViewDisplayLighting", 0, 1,
+                [Field("m_ambientLightIntensity", 4), Field("m_sunlightIntensity", 4), Field("m_shadowIntensity", 4),
+                 Field("m_sunAndShadowSettingsId", 4)], []),
+            new(shadows, "ViewDisplayShadows", 0, 1, [Field("m_castShadows", 4), Field("m_ambientShadows", 4)], []),
+        ]);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)view);
+        Pointer(w, manager);
+        // Every value is different so that a swapped pair of fields shows.
+        foreach (int value in new[] { 1, 11, 75, 30, 700, 1, 2 }) w.Write(value);
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+
+        byte[] block = stream.ToArray();
+        var walk = walker.Run(block, 0, block.Length, view);
+
+        Assert.True(walk.Exact, walk.Error);
+        int index = walk.RootPointers!["DBView.m_pViewDisplayMgr"];
+        Assert.Equal(new ViewLighting(1, 11, 75, 30, 700, 1, 2), RebarReader.ReadLighting(walk, index));
+        Assert.Equal(new ViewLighting(-1, -1, -1, -1, -1, -1, -1), RebarReader.ReadLighting(walk, index + 1));
+    }
 
     private static void Transform(BinaryWriter w, double x)
     {
@@ -118,6 +395,7 @@ public class RebarReaderTests
         Assert.Equal(0, bars.Bars[0][0].Origin[0]);
         // The current profile applies the position transform twice: the second position (offset 1) lies 2 feet from the first
         Assert.Equal(2, bars.Bars[1][0].Origin[0]);
+        Assert.Equal(1, bars.ModelPaths![1][0].Origin[0]);
         Assert.Equal(4, bars.Bars[1][1].Origin[0]);
         Assert.True(bars.Bars[0][1].IsArc);
         Assert.Equal(0.5, bars.Bars[0][1].Radius);
@@ -133,6 +411,47 @@ public class RebarReaderTests
         Assert.Single(RebarReader.ReadRebar(walker, walk)!.Bars);
     }
 
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadFreeFormRebarKeepsTheCachedPathOfEachIncludedPosition(bool secondIncluded)
+    {
+        var schema = Schema(freeForm: true);
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.Unicode);
+        writer.Write((ushort)Rebar);
+        writer.Write(55L);
+        Pointer(writer, Instance);
+        writer.Write(2u);
+        Transform(writer, 0);
+        Transform(writer, 100);
+        Pointer(writer, Cache);
+        writer.Write(2u);
+        writer.Write((byte)1);
+        writer.Write((byte)(secondIncluded ? 1 : 0));
+        writer.Write(9L);
+        writer.Write(3.5);
+        writer.Write(2);
+        writer.Write(2u);
+        Pointer(writer, OneBar);
+        Pointer(writer, OneBar);
+        writer.Write(0u);
+        writer.Write(1u);
+        Pointer(writer, GLine);
+        writer.Write(1u);
+        Pointer(writer, GLine);
+        foreach (double value in new[] { 0.0, 2, 1, 0, 0, 1, 0, 0, 0, 2, 7, 0, 0, 1, 0, 0 })
+            writer.Write(value);
+        var data = stream.ToArray();
+        var walker = new WideBlockWalker(schema, RebarReader.Key, []);
+        var walk = walker.Run(data, 0, data.Length, Rebar);
+        Assert.True(walk.Exact, walk.Error);
+        var bars = RebarReader.ReadRebar(walker, walk);
+        Assert.NotNull(bars);
+        Assert.True(bars.IsFreeForm);
+        Assert.Equal(secondIncluded ? new[] { 1.0, 7.0 } : new[] { 1.0 }, bars.Bars.Select(path => path[0].Origin[0]));
+    }
 
     private static string Export(params Element[] elements)
     {

@@ -30,6 +30,21 @@ public sealed class ElementMesh
     /// is given only when the element's geometry is exactly its symbols placed rigidly; any other element has its own triangles.</summary>
     public IReadOnlyList<SymbolPlacement> Placements { get; init; } = [];
 
+    /// <summary>Drawable component IDs that make up all the geometry of this container.</summary>
+    public IReadOnlyList<int> ComponentIds { get; init; } = [];
+
+    /// <summary>The endpoints of a straight model line in document coordinates (feet), if present.</summary>
+    public (MeshVector Start, MeshVector End)? Line { get; init; }
+
+    /// <summary>The points of a tessellated model arc in document coordinates (feet), if present.</summary>
+    public IReadOnlyList<MeshVector>? Arc { get; init; }
+
+    /// <summary>Independent line segments listed as consecutive endpoint pairs, in document feet.</summary>
+    public IReadOnlyList<MeshVector>? LinePairs { get; init; }
+
+    /// <summary>Whether the line pairs are datum references that are hidden by default.</summary>
+    public bool IsDatum { get; init; }
+
     /// <summary>How completely <see cref="Meshes"/> and <see cref="Placements"/> represent the element.</summary>
     public MeshCoverage Coverage { get; init; }
 

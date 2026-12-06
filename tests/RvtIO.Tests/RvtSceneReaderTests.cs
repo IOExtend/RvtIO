@@ -121,6 +121,9 @@ public class RvtSceneReaderTests
     public void ScenePassesValidation()
     {
         var result = Map();
+        Assert.Empty(result.Document.Grids);
+        Assert.Empty(result.Document.Levels);
+        Assert.All(result.Document.Elements, element => Assert.Null(element.LevelId));
         Assert.Empty(result.Document.Validate());
         Assert.Empty(SceneJson.Read(SceneJson.Write(result.Document)).Validate());
     }
@@ -135,6 +138,111 @@ public class RvtSceneReaderTests
         Assert.NotNull(model.Producer);
         Assert.StartsWith("RvtIO.Scene ", model.Producer);
         Assert.DoesNotContain('+', model.Producer);
+    }
+
+    [Fact]
+    public void SceneExportsDecodedStraightGridAxesWithoutMeshes()
+    {
+        int category = (int)BuiltInCategory.OST_Grids;
+        var b = Axis(22, "Б", [4, -2, 3], [4, 8, 3]);
+        var a = Axis(11, "A", [-5, 1, 2], [5, 1, 2]);
+        var arc = Axis(30, "Arc", [1, 0, 0], [0, 1, 0]);
+        arc.Location!.CurveType = "Arc";
+        var wall = Axis(40, "Wall", [0, 0, 0], [5, 0, 0]);
+        wall.CategoryId = (int)BuiltInCategory.OST_Walls;
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                b, a, arc, wall,
+                new Element { Id = 50, CategoryId = category },
+                Axis(60, "Invalid", [0, 0, 0], [double.NaN, 1, 2]),
+                Axis(70, "Short point", [0, 0], [4, 0, 0]),
+                Axis(80, "Collapsed", [2, 2, 2], [2, 2, 2]),
+            ],
+        };
+        var result = RvtSceneReader.Read(RvtDocument.FromInfo(info), new MeshSet(), new RvtSceneOptions { ModelKey = "model.rvt" });
+        var scene = SceneJson.Read(SceneJson.Write(result.Document));
+
+        Assert.Empty(scene.Validate());
+        Assert.Empty(scene.Elements);
+        var grid = Assert.Single(scene.Grids);
+        Assert.Equal(Assert.Single(scene.Models).Id, grid.ModelId);
+        Assert.Equal("Grids", grid.Name);
+        Assert.Collection(grid.Lines,
+            line => CheckAxis(line, "A", new(-5, 1, 2), new(5, 1, 2)),
+            line => CheckAxis(line, "Б", new(4, -2, 3), new(4, 8, 3)));
+
+        Element Axis(int id, string name, double[] start, double[] end) => new()
+        {
+            Id = id, Name = name, CategoryId = category,
+            Location = new LocationCurve { StartPoint = start, EndPoint = end },
+        };
+
+        static void CheckAxis(SceneGridLine line, string name, Vector3d start, Vector3d end)
+        {
+            Assert.Equal(name, line.Name);
+            AssertClose(start * Foot, line.Start);
+            AssertClose(end * Foot, line.End);
+            Assert.Equal(start.Z * Foot, line.Elevation, 9);
+        }
+    }
+
+    [Fact]
+    public void SceneExportsProjectStoreysAndAssignsElementsWithTheCurrentIfcRules()
+    {
+        var ground = Level(10, "Ground", 0);
+        var upper = Level(20, "Upper", 12);
+        var landing = Level(15, "Landing", 6, story: false);
+        var below = Level(5, "Below the building", -3, story: false);
+        var family = Level(30, "Family reference", 12);
+        family.SerializedFamilyId = 900;
+
+        var wall = Instance(Wall, (int)BuiltInCategory.OST_Walls, "OST_Walls",
+            Bip(BuiltInParameter.WALL_BASE_CONSTRAINT, upper.Id, StorageType.ElementId),
+            Bip(BuiltInParameter.LEVEL_PARAM, ground.Id, StorageType.ElementId));
+        var onLanding = Instance(Door, (int)BuiltInCategory.OST_Doors, "OST_Doors",
+            Bip(BuiltInParameter.LEVEL_PARAM, landing.Id, StorageType.ElementId));
+        var withoutLevel = Instance(Empty, (int)BuiltInCategory.OST_Doors, "OST_Doors");
+        withoutLevel.BoundingBox = [0, 0, 11.9, 2, 2, 18];
+        var onBelow = Instance(Broken, (int)BuiltInCategory.OST_Doors, "OST_Doors",
+            Bip(BuiltInParameter.LEVEL_PARAM, below.Id, StorageType.ElementId));
+
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [wall, onLanding, withoutLevel, onBelow, upper, family, below, ground, landing],
+        });
+        var catalog = document.GetBuildingStoreyCatalog();
+        Assert.Equal(new[] { ground.Id, upper.Id }, catalog.Storeys.Select(level => level.Id));
+        Assert.Null(catalog.GetStoreyId(999));
+
+        var result = RvtSceneReader.Read(document, Meshes(), new RvtSceneOptions { ModelKey = "model.rvt" });
+        var scene = SceneJson.Read(SceneJson.Write(result.Document));
+        Assert.Empty(scene.Validate());
+        int modelId = Assert.Single(scene.Models).Id;
+        Assert.Collection(scene.Levels,
+            level => CheckLevel(level, ground.Id, "Ground", 0, modelId),
+            level => CheckLevel(level, upper.Id, "Upper", 12 * Foot, modelId));
+        var elements = scene.Elements.ToDictionary(element => element.Id);
+        Assert.Equal(upper.Id, elements[Wall].LevelId);
+        Assert.Equal(ground.Id, elements[Door].LevelId);
+        Assert.Equal(upper.Id, elements[Empty].LevelId);
+        Assert.Null(elements[Broken].LevelId);
+
+        static Element Level(int id, string name, double elevation, bool story = true) => new()
+        {
+            Id = id, Name = name, CategoryId = (int)BuiltInCategory.OST_Levels,
+            IsNativeLevel = true, SerializedFamilyId = -1, SerializedUnplacedOwnerId = -1, SerializedOwnerDbViewId = -1,
+            Parameters = [Bip(BuiltInParameter.LEVEL_ELEV, elevation), Bip(BuiltInParameter.LEVEL_IS_BUILDING_STORY, story ? 1 : 0)],
+        };
+
+        static void CheckLevel(SceneLevel level, int id, string name, double elevation, int modelId)
+        {
+            Assert.Equal(id, level.Id);
+            Assert.Equal(modelId, level.ModelId);
+            Assert.Equal(name, level.Name);
+            Assert.Equal(elevation, level.Elevation!.Value, 9);
+        }
     }
 
     [Fact]
@@ -329,12 +437,19 @@ public class RvtSceneReaderTests
         Assert.Empty(document.Validate());
     }
 
-    [Fact]
-    public void IfcGuidIsTheExportIdOfTheUniqueId()
+    [Theory]
+    [InlineData(263584, "d45b1816-cbcc-4dc6-b0bb-007467f3c600-000405a0", "3KMnWMoynDnh2x07HdzyEW")]
+    [InlineData(4295967297L, "95db5b0a-a7bf-4747-af03-b1f5fe59fca1-1000f4241", "2LsriAfxz7Hwy3iVJ_LhxW")]
+    public void IfcGuidIsTheExportIdOfTheUniqueId(long id, string uniqueId, string expectedGuid)
     {
-        // The UniqueId and GlobalId of an element of a fixture file, as Revit 2022 exported it to IFC.
-        var element = MapOne(new Element { Id = 263584, UniqueId = "d45b1816-cbcc-4dc6-b0bb-007467f3c600-000405a0" }).Elements[0];
-        Assert.Equal("3KMnWMoynDnh2x07HdzyEW", element.IfcGuid);
+        var element = MapOne(new Element { Id = 1, NativeId = id, UniqueId = uniqueId }).Elements[0];
+        Assert.Equal(uniqueId, element.SourceId);
+        Assert.Equal(expectedGuid, element.IfcGuid);
+    }
+
+    [Fact]
+    public void MissingOrMalformedUniqueIdHasNoIfcGuid()
+    {
         Assert.Null(MapOne(new Element { Id = 1, UniqueId = "d45b1816-cbcc-4dc6-b0bb-007467f3c600-0405a0" }).Elements[0].IfcGuid);
         Assert.Null(MapOne(new Element { Id = 1 }).Elements[0].IfcGuid);
     }
@@ -461,15 +576,97 @@ public class RvtSceneReaderTests
     private static readonly string[] MemberCodes = ["failed-members", "recovered-members", "unverified-members"];
 
     /// <summary>The scene of a synthetic project file read from disk; <paramref name="extraPartition"/> is a second partition stream.</summary>
-    private static RvtSceneResult ReadSyntheticFile(byte[]? extraPartition = null)
+    private static RvtSceneResult ReadSyntheticFile(byte[]? extraPartition = null, RvtSceneOptions? options = null)
     {
         string path = Path.Combine(Path.GetTempPath(), "rvtio-scene-" + Guid.NewGuid().ToString("N") + ".rvt");
         try
         {
             CliExitCodeTests.WriteSyntheticRvt(path, extraPartition);
-            return RvtSceneReader.Read(path);
+            return RvtSceneReader.Read(path, options);
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void PathReaderForwardsProgressAndCountsWithoutChangingScene()
+    {
+        byte[] extraPartition = [1, 2, 3];
+        var progress = new ReadProgressLog();
+        var baseline = ReadSyntheticFile(extraPartition, new RvtSceneOptions { ModelKey = "model" });
+        var result = ReadSyntheticFile(extraPartition, new RvtSceneOptions { ModelKey = "model", ReadProgress = progress });
+
+        Assert.Equal("metadata", progress.Updates[0].Phase);
+        Assert.Equal(new RvtReadProgress("complete", 1, 1), progress.Updates[^1]);
+        Assert.Equal([0L, 1L, 2L], progress.Updates.Where(update => update.Phase == "partitions").Select(update => update.Completed));
+        Assert.All(progress.Updates.Where(update => update.Phase == "partitions"), update => Assert.Equal(2, update.Total));
+        var blocks = progress.Updates.Where(update => update.Phase == "element-blocks").ToArray();
+        Assert.Equal(Enumerable.Range(0, blocks.Length).Select(index => (long)index), blocks.Select(update => update.Completed));
+        Assert.Equal(blocks[^1].Total, blocks[^1].Completed);
+        ReadProgressTests.AssertWellFormed(progress.Updates, ReadProgressTests.ProjectPhases);
+        Assert.Equal(baseline.Diagnostics, result.Diagnostics);
+        // The synthetic file has no drawable element, so its scene is empty; ReadProgressTests compares the model and a real scene.
+        Assert.Equal(SceneJson.Write(baseline.Document), SceneJson.Write(result.Document));
+    }
+
+    [Fact]
+    public void StreamReadPreservesSceneDiagnosticsAndLeavesInputOpen()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "rvtio-stream-" + Guid.NewGuid().ToString("N") + ".rvt");
+        try
+        {
+            CliExitCodeTests.WriteSyntheticRvt(path, [1, 2, 3]);
+            var options = new RvtSceneOptions { ModelKey = "model" };
+            var fromPath = RvtSceneReader.Read(path, options);
+
+            using var stream = File.OpenRead(path);
+            stream.Position = stream.Length;
+            var fromStream = RvtSceneReader.ReadStream(stream, options);
+
+            Assert.Equal(SceneJson.Write(fromPath.Document), SceneJson.Write(fromStream.Document));
+            Assert.Equal(fromPath.Diagnostics, fromStream.Diagnostics);
+            stream.Position = 0;
+            Assert.Equal(0xD0, stream.ReadByte());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void StreamReadForwardsProgressInTheOrderOfAPathRead()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "rvtio-stream-progress-" + Guid.NewGuid().ToString("N") + ".rvt");
+        try
+        {
+            CliExitCodeTests.WriteSyntheticRvt(path, [1, 2, 3]);
+            var fromPath = new ReadProgressLog();
+            RvtSceneReader.Read(path, new RvtSceneOptions { ModelKey = "model", ReadProgress = fromPath });
+
+            var fromStream = new ReadProgressLog();
+            using var stream = File.OpenRead(path);
+            RvtSceneReader.ReadStream(stream, new RvtSceneOptions { ModelKey = "model", ReadProgress = fromStream });
+
+            Assert.Equal(fromPath.Updates, fromStream.Updates);
+            Assert.Equal("metadata", fromStream.Updates[0].Phase);
+            ReadProgressTests.AssertWellFormed(fromStream.Updates, ReadProgressTests.ProjectPhases);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void InvalidCompoundStreamKeepsItsTypedErrorAndRemainsOpen()
+    {
+        using var stream = new MemoryStream([1, 2, 3]);
+        var exception = Assert.Throws<RvtInputException>(() =>
+            RvtSceneReader.ReadStream(stream, new RvtSceneOptions { ModelKey = "model" }));
+
+        Assert.Equal("not-a-compound-file", exception.Kind);
+        stream.Position = 0;
+        Assert.Equal(1, stream.ReadByte());
+    }
+
+    private sealed class ReadProgressLog : IProgress<RvtReadProgress>
+    {
+        public List<RvtReadProgress> Updates { get; } = [];
+        public void Report(RvtReadProgress value) => Updates.Add(value);
     }
 
     [Fact]

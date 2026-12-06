@@ -1,4 +1,5 @@
 using System.Globalization;
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 
@@ -22,6 +23,8 @@ public partial class IfcExporter
     {
         IfcUnitFamily.Foot => 1,
         IfcUnitFamily.Metre => FeetToMetres,
+        IfcUnitFamily.Centimetre => FeetToMillimetres / 10,
+        IfcUnitFamily.Inch => 12,
         _ => FeetToMillimetres,
     };
 
@@ -31,11 +34,11 @@ public partial class IfcExporter
     /// <summary>Writes the product of a reinforcement element; false (nothing written) when its type has no usable name.</summary>
     private bool WriteRebarProduct(StepWriter w, Element elem, IReadOnlyDictionary<int, Element> elemById, int ownerHistId,
         int axisId, int parentPlacementId, int bodySubCtxId, Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
-        bool shapeInName, Dictionary<int, int> storeyIds, int defaultStoreyId, Dictionary<int, List<int>> storeyContents)
+        bool shapeInName, Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver, Dictionary<int, List<int>> storeyContents)
     {
         var data = elem.RebarBars!;
         if (data.Items != null)
-            return WriteRebarContainer(w, elem, data, elemById, ownerHistId, axisId, parentPlacementId, bodySubCtxId, propertySingleValueIds, storeyIds, defaultStoreyId, storeyContents);
+            return WriteRebarContainer(w, elem, data, elemById, ownerHistId, axisId, parentPlacementId, bodySubCtxId, propertySingleValueIds, storeyIds, storeyResolver, storeyContents);
         string? barTypeName = data.BarTypeName;
         if (data.Bars.Count == 0 || data.Bars.Any(bar => bar.Count == 0) || string.IsNullOrEmpty(barTypeName)) return false;
         // For shape driven bars of Revit 2026 files the shape follows the type
@@ -48,7 +51,7 @@ public partial class IfcExporter
         int entityId = WriteRebarBar(w, elem, data, ownerHistId, axisId, parentPlacementId, bodySubCtxId, elemName, objectType,
             system != null ? 0 : data.SystemId > 0 ? data.Bars.Count + 3 : 0, globalIdOf: system);
         ExportQuantityTakeOffPropertySet(w, elem, entityId, ownerHistId, barTypeName, propertySingleValueIds);
-        PlaceRebarInStorey(elem, data, elemById, entityId, storeyIds, defaultStoreyId, storeyContents);
+        PlaceRebarInStorey(elem, data, elemById, entityId, storeyIds, storeyResolver, storeyContents);
         // No group of their system is written for the bars of an assembly, nor for the one bar of a system, which carries its GlobalId
         if (data.SystemId > 0 && !data.InAssembly && system == null)
         {
@@ -69,7 +72,7 @@ public partial class IfcExporter
     /// group of the container is written with the groups of the reinforcement systems. False (nothing written) when no item can be written.</summary>
     private bool WriteRebarContainer(StepWriter w, Element elem, RebarBars data, IReadOnlyDictionary<int, Element> elemById, int ownerHistId, int axisId,
         int parentPlacementId, int bodySubCtxId, Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
-        Dictionary<int, int> storeyIds, int defaultStoreyId, Dictionary<int, List<int>> storeyContents)
+        Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver, Dictionary<int, List<int>> storeyContents)
     {
         string? typeName = data.BarTypeName;
         if (string.IsNullOrEmpty(typeName)) return false;
@@ -81,7 +84,7 @@ public partial class IfcExporter
             int entityId = WriteRebarBar(w, elem, item, ownerHistId, axisId, parentPlacementId, bodySubCtxId,
                 $"{label}:{elem.Id.ToString(CultureInfo.InvariantCulture)}: {item.ItemIndex.ToString(CultureInfo.InvariantCulture)}", label, item.ItemIndex + 4,
                 IfcGuid.FromName($"rebar-container-item:{elem.Id}:{item.ItemIndex}"));
-            PlaceRebarInStorey(elem, item, elemById, entityId, storeyIds, defaultStoreyId, storeyContents);
+            PlaceRebarInStorey(elem, item, elemById, entityId, storeyIds, storeyResolver, storeyContents);
             members.Add(entityId);
         }
         if (members.Count == 0) return false;
@@ -102,15 +105,27 @@ public partial class IfcExporter
     {
         var items = new List<string>();
         double firstBarLengthFt = 0;
+        double radiusMm = data.ModelDiameter / 2 * FeetToMillimetres;
         foreach (var bar in data.Bars)
         {
             double lengthFt;
-            items.Add(R(WriteSweptDisk(w, bar, data.ModelDiameter / 2 * FeetToMillimetres, out lengthFt)));
+            if (_resolvedConfig.EffectiveModelView == IfcModelView.ReferenceView12)
+                lengthFt = WriteIndexedSweptDisks(w, bar, radiusMm, items);
+            else
+                items.Add(R(WriteSweptDisk(w, bar, radiusMm, out lengthFt)));
             if (firstBarLengthFt == 0) firstBarLengthFt = lengthFt;
         }
-        int representationId = w.Add("IFCSHAPEREPRESENTATION",
-            $"{R(bodySubCtxId)},{S("Body")},{S("AdvancedSweptSolid")},{StepWriter.List(items)}");
-        int shapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE", $"{S("")},{S("")},{StepWriter.List(R(representationId))}");
+        string shape = "$";
+        if (items.Count > 0)
+        {
+            int representationId = w.Add("IFCSHAPEREPRESENTATION",
+                $"{R(bodySubCtxId)},{S("Body")},{S("AdvancedSweptSolid")},{StepWriter.List(items)}");
+            shape = R(w.Add("IFCPRODUCTDEFINITIONSHAPE", $"{S("")},{S("")},{StepWriter.List(R(representationId))}"));
+        }
+        else
+        {
+            _diag?.WriteLine($"IFC4 reinforcement {elem.Id}: no non-degenerate centre line to export.");
+        }
         int placementId = w.Add("IFCLOCALPLACEMENT", $"{R(parentPlacementId)},{R(axisId)}");
 
         // BarLength: the stored length of a shape driven bar, else the length of the first bar, rounded as the document says
@@ -123,7 +138,7 @@ public partial class IfcExporter
 
         string globalId = ResolveExactElementGlobalId(globalIdOf ?? elem, _usedExportIds, subElementIndex, CurrentProfile) ?? fallbackGlobalId ?? IfcGuid.FromElementId(elem.Id);
         return w.Add("IFCREINFORCINGBAR",
-            $"{S(globalId)},{R(ownerHistId)},{S(elemName)},{S("")},{S(objectType)},{R(placementId)},{R(shapeId)},{S(elem.Id.ToString(CultureInfo.InvariantCulture))},"
+            $"{S(globalId)},{R(ownerHistId)},{S(elemName)},{S("")},{S(objectType)},{R(placementId)},{shape},{S(elem.Id.ToString(CultureInfo.InvariantCulture))},"
             + $"{S("")},{D(nominalMm)},{D(area)},{D(barLengthMm)},.NOTDEFINED.,$");
     }
 
@@ -132,7 +147,7 @@ public partial class IfcExporter
     /// (parts assemblies) are not written, so nothing aggregates them. Aggregate them instead when those assemblies are written.
     /// The assembly goes to the highest storey at or below the bottom of the Part that hosts the bar, so its bars follow that rule.</summary>
     private void PlaceRebarInStorey(Element elem, RebarBars data, IReadOnlyDictionary<int, Element> elemById, int entityId,
-        Dictionary<int, int> storeyIds, int defaultStoreyId, Dictionary<int, List<int>> storeyContents)
+        Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver, Dictionary<int, List<int>> storeyContents)
     {
         int storeyId = 0;
         if (data.InAssembly && storeyIds.Count > 0 && HostPartBottom(elem, elemById) is double partBottomFt)
@@ -140,8 +155,7 @@ public partial class IfcExporter
         if (storeyId == 0)
         {
             double bottomFt = data.Bars.SelectMany(bar => bar).Min(piece => piece.MinZ()) - data.ModelDiameter / 2;
-            int byBottom = storeyIds.Count > 0 ? ResolveStoreyByBottomCurrent(bottomFt, storeyIds, elemById) : 0;
-            storeyId = byBottom != 0 ? byBottom : defaultStoreyId;
+            storeyId = storeyResolver.ResolveByBottom(bottomFt);
         }
         if (!storeyContents.TryGetValue(storeyId, out var contents)) storeyContents[storeyId] = contents = [];
         contents.Add(entityId);
@@ -183,7 +197,9 @@ public partial class IfcExporter
         string Direction(double[] v) => R(w.Add("IFCDIRECTION", StepWriter.List(D(v[0]), D(v[1]), D(v[2]))));
         var curves = new List<int>();
         lengthFt = 0;
-        // the end parameter of the directrix is the sum of the parameter extents of its pieces: millimetres of a line, degrees of an arc
+        // The end parameter is the sum of the line lengths in file units plus the sum of the arc extents in degrees. The millimetre, metre
+        // and foot output has always carried this value (RebarReaderTests pins the millimetre one). It is not the parameter span of the
+        // composite curve, but there is no centimetre or inch reference to justify a second convention, so those units keep it.
         double endParameter = 0;
         foreach (var piece in pieces)
         {
@@ -216,6 +232,90 @@ public partial class IfcExporter
             R(w.Add("IFCCOMPOSITECURVESEGMENT", $"{(i == curves.Count - 1 ? ".DISCONTINUOUS." : ".CONTINUOUS.")},.T.,{R(curve)}"))).ToList();
         int composite = w.Add("IFCCOMPOSITECURVE", $"{StepWriter.List(segments)},.F.");
         return w.Add("IFCSWEPTDISKSOLID", $"{R(composite)},{D(radiusMm)},$,0.,{D(endParameter)}");
+    }
+
+    // Reference View requires an indexed directrix. A gap starts a new solid because indexed segments must be consecutive.
+    private static double WriteIndexedSweptDisks(StepWriter w, IReadOnlyList<RebarSegment> pieces, double radiusMm, List<string> items)
+    {
+        var points = new List<(double X, double Y, double Z)>();
+        var segments = new List<string>();
+        int endIndex = 0;
+        double lengthFt = 0;
+
+        void FinishSweep()
+        {
+            if (segments.Count == 0) return;
+            int pointList = w.Add("IFCCARTESIANPOINTLIST3D",
+                StepWriter.List(points.Select(p => $"({D(p.X)},{D(p.Y)},{D(p.Z)})")));
+            int directrix = w.Add("IFCINDEXEDPOLYCURVE", $"{R(pointList)},{StepWriter.List(segments)},$");
+            items.Add(R(w.Add("IFCSWEPTDISKSOLID", $"{R(directrix)},{D(radiusMm)},$,$,$")));
+            points.Clear();
+            segments.Clear();
+        }
+
+        int AddEnd((double X, double Y, double Z) point)
+        {
+            if (Coincides(points[0], point)) return 1;
+            points.Add(point);
+            return points.Count;
+        }
+
+        foreach (var piece in pieces)
+        {
+            double span = Math.Abs(piece.End - piece.Start);
+            var start = PointAt(piece, piece.Start);
+            var end = PointAt(piece, piece.End);
+            if ((!piece.IsArc || span <= Math.PI) && Coincides(start, end)) continue;
+            if (points.Count == 0 || !Coincides(points[endIndex - 1], start))
+            {
+                FinishSweep();
+                points.Add(start);
+                endIndex = 1;
+            }
+
+            if (piece.IsArc)
+            {
+                // Splitting long arcs also represents a full circle with non-coincident arc endpoints.
+                int subdivisions = span > Math.PI ? 2 : 1;
+                double from = piece.Start;
+                for (int i = 1; i <= subdivisions; i++)
+                {
+                    double to = i == subdivisions ? piece.End : piece.Start + (piece.End - piece.Start) / subdivisions;
+                    int startIndex = endIndex;
+                    points.Add(PointAt(piece, from + (to - from) / 2));
+                    int midpointIndex = points.Count;
+                    endIndex = AddEnd(i == subdivisions ? end : PointAt(piece, to));
+                    segments.Add(FormattableString.Invariant($"IFCARCINDEX(({startIndex},{midpointIndex},{endIndex}))"));
+                    from = to;
+                }
+                lengthFt += span * piece.Radius;
+            }
+            else
+            {
+                int startIndex = endIndex;
+                endIndex = AddEnd(end);
+                segments.Add(FormattableString.Invariant($"IFCLINEINDEX(({startIndex},{endIndex}))"));
+                lengthFt += span;
+            }
+        }
+
+        FinishSweep();
+        return lengthFt;
+
+        static (double X, double Y, double Z) PointAt(RebarSegment piece, double parameter)
+        {
+            double x = piece.IsArc ? piece.Radius * Math.Cos(parameter) : parameter;
+            double y = piece.IsArc ? piece.Radius * Math.Sin(parameter) : 0;
+            return ((piece.Origin[0] + piece.Axis[0] * x + piece.Axis2[0] * y) * FeetToMetres,
+                (piece.Origin[1] + piece.Axis[1] * x + piece.Axis2[1] * y) * FeetToMetres,
+                (piece.Origin[2] + piece.Axis[2] * x + piece.Axis2[2] * y) * FeetToMetres);
+        }
+
+        static bool Coincides((double X, double Y, double Z) a, (double X, double Y, double Z) b)
+        {
+            double x = a.X - b.X, y = a.Y - b.Y, z = a.Z - b.Z;
+            return x * x + y * y + z * z <= IfcDeclaredPrecisionMetres * IfcDeclaredPrecisionMetres;
+        }
     }
 
     /// <summary>The IfcGroup of every RebarSystem and every RebarContainer that has bars, with the IfcRelAssignsToGroup that relates them.</summary>

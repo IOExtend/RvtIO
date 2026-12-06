@@ -52,6 +52,22 @@ dotnet test
 The library is in `src/RvtIO`, the CLI in `src/RvtIO.Cli`, and tests in
 `tests/RvtIO.Tests`.
 
+Keep file and geometry operations shared by the reader, writer and exporters
+in the library's format or geometry code. For example, polygon and bounds
+validation belong in `Geometry`, and path identity belongs in `Internal`.
+Read the project's stored length unit in `Parsing`. Choosing the unit
+declared in an IFC file belongs to the IFC exporter.
+`RvtIO.Scene` builds on the public RvtIO API and references IOScene separately.
+
+CI also compiles the native library and its scene adapter without the Compact
+JSON, IFC and PDF output code or export reporting. Reader diagnostics and exceptions
+belong in `Diagnostics`; the export report and CLI exit codes belong in `Export`.
+Use a separate artifact path for the compile check. The check produces no NuGet package.
+
+```sh
+dotnet build src/RvtIO.Scene/RvtIO.Scene.csproj -c Release -p:BuildNativeCoreOnly=true --artifacts-path ./artifacts/native-core-check
+```
+
 Tests that need real Revit files are skipped with a message when private
 fixtures are unavailable. Set `RVTIO_TEST_FILES` to the folder containing
 your private fixtures to run them. The repository ships no Revit models.
@@ -75,6 +91,19 @@ existing code and keep the results outside the repository. Export those
 files again after the change, using the same options. Compare the before
 and after IFC and JSON outputs, investigate differences, and explain
 intentional changes in the pull request.
+
+For a timed large-model comparison, build both Release CLIs for the same framework in
+separate directories. Run them sequentially on the same machine, with enough temporary
+disk space for one complete export (full JSON can be much larger than the input):
+
+```sh
+python tools/benchmark-export.py model.rvt before/RvtIO.Cli.dll after/RvtIO.Cli.dll --runs 3 --min-speedup 2
+```
+
+The script alternates build order, fixes the IFC timestamp and checks SHA-256 of IFC,
+both JSON formats, Scene and the report after each run. It prints wall time, peak
+working set on Windows and median batch speedup. `--compare-separate` also times four
+independent candidate exports; their speedup from batching is reported separately.
 
 ## Pull requests
 

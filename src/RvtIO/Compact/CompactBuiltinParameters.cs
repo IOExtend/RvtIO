@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -20,6 +21,8 @@ internal sealed class CompactBuiltinParameters
     /// <summary>The built-in entries of an element (ascending id) and the (group, label) pairs left without a validated value.</summary>
     internal readonly record struct CompactBuiltinResult(
         IReadOnlyList<(int Id, CompactProperty Property)> Entries, IReadOnlySet<(string Group, string Label)> Unvalidated);
+    private static readonly IReadOnlySet<(string Group, string Label)> EmptyUnvalidated =
+        FrozenSet<(string Group, string Label)>.Empty;
 
     /// <summary>ELEM_DESIGN_OPTION_ID ("Design Option"). Without design option sets no element is in an option, so the
     /// parameter is the null id and prints "None".</summary>
@@ -34,16 +37,19 @@ internal sealed class CompactBuiltinParameters
     }
 
     private readonly CompactElementNames _names;
+    private readonly Func<int, Element?> _findElement;
     private readonly CompactFormatSettings? _format;
     private readonly CompactListFileFacts _file;
     private readonly Func<Element, int?> _headerCategory;
+    private readonly bool _usesDefaultHeaderCategory;
     private readonly CompactValueGate? _gate;
-    private readonly ParsingState? _state;
+    private readonly JsonReadFacts? _state;
     private readonly CompactSolidQuantities? _quantities;
     private readonly double? _surveyOffsetFeet;
     private readonly string? _lookupNoneText;
     private readonly Dictionary<int, Parameter> _held = [];
     private readonly HashSet<int> _conflicting = [];
+    private readonly HashSet<(string Group, string Label)> _seen = [];
     private readonly Dictionary<string, int> _skipped = new(StringComparer.Ordinal);
 
     /// <param name="gate">Which value sources are trusted per parameter; null writes the derived value for every parameter and
@@ -53,7 +59,7 @@ internal sealed class CompactBuiltinParameters
     /// <param name="surveyOffsetFeet">Shared (survey) elevation minus internal elevation of the active project location, null when the
     /// location is not resolved exactly.</param>
     public CompactBuiltinParameters(CompactElementNames names, CompactFormatSettings? format, CompactListFileFacts file,
-        Func<Element, int?>? headerCategory = null, CompactValueGate? gate = null, ParsingState? state = null, double? surveyOffsetFeet = null,
+        Func<Element, int?>? headerCategory = null, CompactValueGate? gate = null, JsonReadFacts? state = null, double? surveyOffsetFeet = null,
         string? lookupNoneText = null, CompactSolidQuantities? quantities = null)
     {
         _quantities = quantities;
@@ -61,8 +67,10 @@ internal sealed class CompactBuiltinParameters
         _state = state;
         _surveyOffsetFeet = surveyOffsetFeet;
         _names = names;
+        _findElement = names.Find;
         _format = format;
         _file = file;
+        _usesDefaultHeaderCategory = headerCategory == null;
         _headerCategory = headerCategory ?? CompactHeaderCategory.Of;
         _gate = gate;
     }
@@ -93,6 +101,26 @@ internal sealed class CompactBuiltinParameters
 
     public int Elements { get; private set; }
 
+    internal bool CanFork => _usesDefaultHeaderCategory
+        && Trace == null && FactsTrace == null && Candidates == null && IdListOverride == null;
+
+    internal CompactBuiltinParameters Fork() =>
+        new(_names, _format, _file, gate: _gate, state: _state, surveyOffsetFeet: _surveyOffsetFeet,
+            lookupNoneText: _lookupNoneText, quantities: _quantities);
+
+    internal void CollectReport(CompactBuiltinParameters worker)
+    {
+        if (worker.Elements == 0) return;
+        Elements += worker.Elements;
+        Written += worker.Written;
+        ElementsWithList += worker.ElementsWithList;
+        LastIds = worker.LastIds;
+        foreach (var (reason, count) in worker._skipped)
+            _skipped[reason] = _skipped.GetValueOrDefault(reason) + count;
+        worker.Elements = worker.Written = worker.ElementsWithList = 0;
+        worker._skipped.Clear();
+    }
+
     /// <summary>The entries in ascending id order, and the (group, label) pairs that are listed but whose value is not written: a later
     /// parameter with the same pair must not be written either, because the writer keeps the first value of a repeated pair.
     /// Ids owned by another source (<paramref name="isOwned"/>) are not looked at.</summary>
@@ -101,7 +129,7 @@ internal sealed class CompactBuiltinParameters
         Elements++;
         int? header = _headerCategory(element);
         string recordClass = ElementListFacts.RecordClassName(element) ?? "";
-        var facts = new ElementListFacts(element, header, _file, id => _names.Find(id));
+        var facts = new ElementListFacts(element, header, _file, _findElement);
         FactsTrace?.Invoke(element, facts);
         var list = IdListOverride?.Invoke(element) is { } forced
             ? new CompactListResult(forced, null)
@@ -109,15 +137,16 @@ internal sealed class CompactBuiltinParameters
         LastIds = list.Ids;
         if (list.Ids is not { } ids)
         {
-            Skip("list: " + list.Unknown);
-            Trace?.Invoke(element, 0, "list: " + list.Unknown);
-            return new([], new HashSet<(string, string)>());
+            string reason = "list: " + list.Unknown;
+            Skip(reason);
+            Trace?.Invoke(element, 0, reason);
+            return new([], EmptyUnvalidated);
         }
         ElementsWithList++;
         Prepare(element);
         var result = new List<(int, CompactProperty)>(ids.Length);
-        var unvalidated = new HashSet<(string, string)>();
-        var seen = new HashSet<(string, string)>();
+        HashSet<(string Group, string Label)>? unvalidated = null;
+        _seen.Clear();
         foreach (int id in ids)
         {
             if (isOwned?.Invoke(id) == true) continue;
@@ -135,8 +164,8 @@ internal sealed class CompactBuiltinParameters
             }
             string? text = ValueText(element, id, header, out string? reason);
             // a repeated (group, label): the first id is the one kept, whatever the writer is given later
-            bool first = seen.Add((group, label));
-            if (!first && text != null && unvalidated.Contains((group, label)))
+            bool first = _seen.Add((group, label));
+            if (!first && text != null && unvalidated?.Contains((group, label)) == true)
             {
                 text = null;
                 reason = "label shared with an earlier parameter whose value is not written";
@@ -145,14 +174,14 @@ internal sealed class CompactBuiltinParameters
             {
                 Skip(reason!);
                 Trace?.Invoke(element, id, reason);
-                if (first) unvalidated.Add((group, label));
+                if (first) (unvalidated ??= new()).Add((group, label));
                 continue;
             }
             Trace?.Invoke(element, id, null);
             result.Add((id, new CompactProperty(group, label, text)));
             Written++;
         }
-        return new(result, unvalidated);
+        return new(result, unvalidated ?? EmptyUnvalidated);
     }
 
     private void Prepare(Element element)
@@ -347,7 +376,8 @@ internal sealed class CompactBuiltinParameters
     /// <summary>The first FamilyParams record of the element for the id (the reader keeps the first of a repeated id).</summary>
     private TfBlockDeserializer.NamedParamRecord? OwnRecord(Element element, int id)
     {
-        if (_state == null || !_state.NativeParams.TryGetValue((uint)element.Id, out var native)) return null;
+        if (_state == null) return null;
+        var native = _state.StoresOf((uint)element.Id);
         foreach (var record in native.NamedParams)
             if (record.ParamId == id) return record;
         return null;
@@ -391,13 +421,16 @@ internal sealed class CompactBuiltinParameters
         }
         // a number is printed from the value of the store itself: the reader's parameter of the same id can have been replaced by a
         // derived value (wall openings: Base Offset stored as 109,01, 0 in the reader's parameter)
-        if (storage == StorageType.Double && _state != null && _state.NativeParams.TryGetValue((uint)element.Id, out var native)
-            && native.Doubles.Any(item => item.ParamId == id))
+        if (storage == StorageType.Double && _state != null)
         {
-            if (spec.Length == 0 || _format == null) { reason = "double without a spec or format settings"; return null; }
-            string? formatted = CompactValueFormatter.Format(native.Doubles.First(item => item.ParamId == id).Value, spec, _format);
-            if (formatted == null) reason = "stored double not formatted (unit or spec unknown)";
-            return formatted;
+            foreach (var row in _state.StoresOf((uint)element.Id).Doubles)
+            {
+                if (row.ParamId != id) continue;
+                if (spec.Length == 0 || _format == null) { reason = "double without a spec or format settings"; return null; }
+                string? formatted = CompactValueFormatter.Format(row.Value, spec, _format);
+                if (formatted == null) reason = "stored double not formatted (unit or spec unknown)";
+                return formatted;
+            }
         }
         if (held == null) reason = "stored value not available as text";
         return held;

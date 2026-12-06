@@ -1,5 +1,7 @@
+using RvtIO.Geometry;
 using System.Globalization;
 using RvtIO.Model;
+using static RvtIO.Geometry.BrepMeasures;
 
 namespace RvtIO.Ifc;
 
@@ -18,10 +20,17 @@ public partial class IfcExporter
     private const int FoundationWidthParameterId = -1001568;
     private const int PipeInsulationCategoryId = -2008122, DuctInsulationCategoryId = -2008123, DuctLiningCategoryId = -2008124;
 
+    private bool? _baseQuantities;
+    private bool? _openingQuantitiesSwapped;
+
     /// <summary>Whether every product that the current profile gives a quantity set receives an IfcElementQuantity
-    /// "BaseQuantities". On by default for the current profile; products without a quantity description (pipes, fittings,
+    /// "BaseQuantities" (or <c>Qto_*BaseQuantities</c> in IFC4). On by default for the current profile; products without a quantity description (pipes, fittings,
     /// valves, equipment, cables) are unaffected. Set it to false (CLI: --ifc-no-base-quantities) to leave the sets out.</summary>
-    public bool BaseQuantities { get; init; } = true;
+    public bool BaseQuantities
+    {
+        get => _baseQuantities ?? _resolvedConfig.ExportBaseQuantities;
+        init => _baseQuantities = value;
+    }
 
     /// <summary>Write the legacy (swapped) Width and Height quantities of the opening of a door or window: Height the side of the cut
     /// loop along the wall and Width the vertical side, named by the frame they are measured in, so a door 0.8 wide and 2.1 high
@@ -30,12 +39,20 @@ public partial class IfcExporter
     /// Height) and Depth across the wall, whatever the direction of the wall in the model; an opening of a door or window that holds
     /// no dimension is measured as the extents of its solid in the frame of the wall. Unfilled straight-wall openings use the same
     /// geometric frame by default; true keeps their former model-frame quantities too (CLI: --ifc-opening-legacy-axes).</summary>
-    public bool OpeningQuantitiesSwapped { get; init; }
+    public bool OpeningQuantitiesSwapped
+    {
+        get => _openingQuantitiesSwapped ?? !_resolvedConfig.OpeningQuantitiesInHostAxes;
+        init => _openingQuantitiesSwapped = value;
+    }
 
     /// <summary>The opposite of <see cref="OpeningQuantitiesSwapped"/>, kept so that code written against the earlier opt-in keeps
     /// compiling. True by default; set it to false to get the legacy swapped quantities (CLI: --ifc-opening-host-axes is accepted
     /// and does nothing).</summary>
-    public bool OpeningQuantitiesInHostAxes { get => !OpeningQuantitiesSwapped; init => OpeningQuantitiesSwapped = !value; }
+    public bool OpeningQuantitiesInHostAxes
+    {
+        get => !OpeningQuantitiesSwapped;
+        init => _openingQuantitiesSwapped = !value;
+    }
 
     internal enum QuantityKind { Length, Area, Volume }
 
@@ -833,7 +850,7 @@ public partial class IfcExporter
     private List<QuantityValue> QuantitiesOfProductCurrent(QuantityContextCurrent context, int productId, string type, string args)
     {
         var none = new List<QuantityValue>();
-        if (type is not ("IFCOPENINGELEMENT" or "IFCDOOR" or "IFCWINDOW" or "IFCWALLSTANDARDCASE" or "IFCMEMBER" or "IFCPLATE"
+        if (type is not ("IFCOPENINGELEMENT" or "IFCDOOR" or "IFCWINDOW" or "IFCWALL" or "IFCWALLSTANDARDCASE" or "IFCMEMBER" or "IFCPLATE"
             or "IFCSLAB" or "IFCCOVERING" or "IFCCOLUMN" or "IFCBEAM" or "IFCSTAIRFLIGHT" or "IFCSPACE" or "IFCRAILING"))
             return none;
         string[] arguments = SplitStepArguments(args);
@@ -847,6 +864,8 @@ public partial class IfcExporter
                 return ReadBodyExtrusionCurrent(context.W, context.IndexById, arguments[6]) is { } opening
                     ? FillerOpeningQuantitiesCurrent(context, productId, OpeningQuantitiesCurrent(context, productId, arguments, opening))
                     : none;
+            case "IFCWALL":
+                return element == null ? none : FacetedWallQuantitiesCurrent(element, context.Elements);
             case "IFCWALLSTANDARDCASE":
                 return element != null && ReadBodyExtrusionCurrent(context.W, context.IndexById, arguments[6]) is { } wall
                     ? WallQuantitiesCurrent(wall, element, context) : none;
@@ -892,7 +911,7 @@ public partial class IfcExporter
             foreach (Element? owner in new[] { instance, type })
                 if (owner != null)
                     foreach (var parameter in owner.Parameters)
-                        if (parameter.Definition?.Name == name && !parameter.HasNoRevitValue && !parameter.IsApproximate
+                        if (parameter.DefinitionName == name && !parameter.HasNoRevitValue && !parameter.IsApproximate
                             && parameter.Value is double named && (!double.IsFinite(named) || Math.Abs(named) < 1e29) && named > 0
                             && owner.BoundingBoxDimensionParamIds?.Contains(parameter.Id) != true)
                             return named;
@@ -923,19 +942,6 @@ public partial class IfcExporter
     private static (double Volume, double Area)? SolidTotalsCurrent(IReadOnlyList<ShellInfo> shells) =>
         shells.Count == 0 ? null
             : (shells.Sum(shell => shell.Volume) * CubicFeetToCubicMetres, shells.Sum(shell => shell.Area) * SquareFeetToSquareMetres);
-
-    /// <summary>Volume (m3) and surface area (m2) of the solids the exporter takes: the sum of the surface integrals of the Geometry nodes it takes
-    /// (a cutting node, whose measure has a negative volume, is not taken). Null unless every node of the geometry has its integrals.</summary>
-    internal static (double Volume, double Area)? NodeSolidTotalsCurrent(GeometryData? geometry)
-    {
-        if (geometry?.NodeMeasures is not { Count: > 0 } measures || geometry.Faces.Count == 0) return null;
-        var byNode = new Dictionary<int, RvtIO.Parsing.MeshNodeMeasure>();
-        foreach (var measure in measures) byNode.TryAdd(measure.Node, measure);
-        if (geometry.Faces.Any(face => face.GeometryNode > 0 && !byNode.ContainsKey(face.GeometryNode))) return null;
-        var taken = byNode.Values.Where(measure => measure.Volume > 0).ToList();
-        if (taken.Count == 0) return null;
-        return (taken.Sum(measure => measure.Volume) * CubicFeetToCubicMetres, taken.Sum(measure => measure.Area) * SquareFeetToSquareMetres);
-    }
 
     /// <summary>Volume (m3) of a foundation of several solids, node by node: the measure of the node when it has surface integrals, else the
     /// volume of its closed shells, else the volume of its open straight prism (<see cref="StraightPrismVolumeCurrent"/>), else nothing.
@@ -1055,6 +1061,37 @@ public partial class IfcExporter
     private static void AddIfPositive(List<QuantityValue> list, QuantityKind kind, string name, double? value)
     {
         if (value is > 1e-12) list.Add(new(kind, name, value.Value));
+    }
+
+    private static List<QuantityValue> FacetedWallQuantitiesCurrent(Element wall, IReadOnlyDictionary<int, Element> elements)
+    {
+        var result = new List<QuantityValue>();
+        if (wall is not { CategoryId: -2000011, RootClassName: "SWall", SerializedSystemTypeId: > 0 and int typeId }
+            || !elements.TryGetValue(typeId, out var type) || type.SerializedSystemTypeClassId != 512) return result;
+        if (wall.CuttingElementIds is { Count: > 0 } cutters)
+        {
+            if (wall.CutOutSteps is not { Count: > 0 } steps
+                || steps.Any(step => step.Cutout && step.ClassId != 4137)
+                || !steps.Where(step => step.Cutout).Select(step => step.ElementId).ToHashSet().SetEquals(cutters)
+                || !TryGetSerializedWallWidthFeet(wall, out double cutWallWidth)
+                || MeasuredPlanarShell(wall.Geometry, out double geometricVolume) is not { } shell) return result;
+            // Through-cuts need not be perpendicular to the wall sides.
+            double area = LargestVerticalFaceAreaCurrent([shell]);
+            if (!(Math.Abs(area * cutWallWidth - shell.Volume) <= shell.Volume * 1e-6)
+                && (!(Math.Abs(geometricVolume - shell.Volume) <= shell.Volume * 1e-6)
+                    || !HasOpposedWallSidePlanes(shell, area, cutWallWidth))) return result;
+            AddIfPositive(result, QuantityKind.Area, "NetSideArea", area * SquareFeetToSquareMetres);
+            AddIfPositive(result, QuantityKind.Volume, "NetVolume", shell.Volume * CubicFeetToCubicMetres);
+            return result;
+        }
+        if (MeasuredPlanarPrism(wall.Geometry, wallSides: true) is not { } measured) return result;
+        // A closed body establishes volume. For the legacy layout, admit its side as the area
+        // only when the extrusion follows the stored thickness of the wall type.
+        if (wall.NativeRootClassName == null && TryGetSerializedWallWidthFeet(wall, out double width)
+            && Math.Abs(width - measured.Prism.Depth) <= 1e-6)
+            AddIfPositive(result, QuantityKind.Area, "NetSideArea", measured.Prism.ProfileArea * SquareFeetToSquareMetres);
+        AddIfPositive(result, QuantityKind.Volume, "NetVolume", measured.Volume * CubicFeetToCubicMetres);
+        return result;
     }
 
     /// <summary>Quantities for a wall written as an extrusion: Height is the extrusion depth,
@@ -1192,8 +1229,10 @@ public partial class IfcExporter
     {
         var result = new List<QuantityValue>();
         Element? type = TypeOfCurrent(element, context.Elements);
+        // A wall standing as a panel of a curtain wall is exported as one, but to its own doors and windows it is still a wall.
         bool inCurtainWall = element.SerializedHostId is { } hostId
-            && context.Products.TryGetValue(hostId, out var host) && host.ifcType == "IFCCURTAINWALL";
+            && context.Products.TryGetValue(hostId, out var host) && host.ifcType == "IFCCURTAINWALL"
+            && !(context.Elements.TryGetValue(hostId, out var hostElement) && IsCurtainPanelWall(hostElement, host.ifcType));
         double? height = ExactNamedParameterFeetCurrent(element, type, "Height", true, -1001300, -1010300) * FeetToMetres
             ?? (inCurtainWall ? InstanceFrameExtentMetresCurrent(element, 2) : null);
         // Without a parameter of its own (a panel of a curtain wall holds only a bounding-box estimate) the width is the extent of
@@ -1381,7 +1420,8 @@ public partial class IfcExporter
         double? topArea = surfaceArea > 1e-9 ? surfaceArea : ComputedHostAreaCurrent(element) ?? profileArea;
         // A foundation without a vertical extrusion (a pile) takes the area of its cap face, and its volume from all the geometry:
         // the measured nodes, the closed shells of the solids that have no measure, and the open straight prisms of the others.
-        double? netVolume = totals?.Volume;
+        // The sum over the polygons of an open shell depends on where the model origin is; the surface integrals of the nodes do not.
+        double? netVolume = (shells.Any(shell => !shell.Closed) ? NodeSolidTotalsCurrent(element.Geometry)?.Volume : null) ?? totals?.Volume;
         if (element.CategoryId == CurrentFoundationCategoryId && prism == null)
         {
             // the cap of a node below zero, or of a cutting node (a negative measure), is not part of the foundation
@@ -1439,23 +1479,170 @@ public partial class IfcExporter
 
     /// <summary>A ceiling or floor finish: GrossCeilingArea is the computed host area (HOST_AREA_COMPUTED), the area of the ceiling
     /// surface. The parser derives it from the sketch of the ceiling, which fails for a ceiling made of several loops or without
-    /// a sketch; then the area of the upper surface of the solids stands in. The insulation and the lining of a pipe or duct
+    /// a sketch; then the area of the upper surface of the solids stands in, and where that surface is in several pieces the
+    /// area of the piece Revit's export names (the first part of its first face, RE-486). The insulation and the lining of a pipe or duct
     /// (written as IfcCovering as well) hold no such parameter.</summary>
     private List<QuantityValue> CoveringQuantitiesCurrent(Element element)
     {
         var result = new List<QuantityValue>();
         if (element.CategoryId is PipeInsulationCategoryId or DuctInsulationCategoryId or DuctLiningCategoryId) return result;
+        var shells = ShellsOfCurrent(element.Geometry);
         double? area = ComputedHostAreaCurrent(element);
-        double surface = TopSurfaceAreaCurrent(ShellsOfCurrent(element.Geometry)) * SquareFeetToSquareMetres;
-        if (surface > 1e-9 && (area == null || Math.Abs(area.Value - surface) > 0.005 * surface)) area = surface;
+        if (area == null)
+        {
+            // No sketch area: a ceiling in pieces takes the piece Revit's export names (RE-486), not the whole surface.
+            double surface = TopSurfaceAreaCurrent(shells) * SquareFeetToSquareMetres;
+            double? piece = FirstTopPieceAreaCurrent(shells) * SquareFeetToSquareMetres;
+            area = piece ?? (surface > 1e-9 ? surface : null);
+        }
+        else
+        {
+            double surface = TopSurfaceAreaCurrent(shells) * SquareFeetToSquareMetres;
+            if (surface > 1e-9 && (Math.Abs(area.Value - surface) > 0.005 * surface)) area = surface;
+        }
         AddIfPositive(result, QuantityKind.Area, "GrossCeilingArea", area);
         return result;
     }
 
+    /// <summary>The area of the piece of the top surface that holds its first face (rvt-rs RE-486): Revit's export gives a
+    /// ceiling sketched in several pieces the area of the piece its body exporter creates last, which the saved mesh stores
+    /// first (the part of its top face holding the face's first triangle). Null unless the first top face itself is
+    /// horizontal at one height and the top surface is in more than one connected piece, and exactly one connected
+    /// underside piece at the same plan footprint has the same area (within 0.1%); a sloped first face, a stepped or
+    /// partial solid keeps the whole upper surface — a later horizontal part never stands in for it. Pieces are
+    /// connected components by shared vertices, not serialized face handles: one handle can cut into several regions.
+    /// In feet.</summary>
+    internal static double? FirstTopPieceAreaCurrent(IEnumerable<ShellInfo> shells)
+    {
+        var all = shells as IReadOnlyList<ShellInfo> ?? shells.ToList();
+        var arcs = VerticalCylinderChordsCurrent(all.SelectMany(shell => shell.Faces));
+        foreach (var shell in all)
+        {
+            if (MiddleHeightCurrent(shell.Faces) is not { } middle) continue;
+            // The rule replaces the area with the first top face's own piece, so it applies only when
+            // that face is horizontal: a sloped first face keeps the whole surface even where later
+            // horizontal parts with matching undersides follow.
+            var firstTop = shell.Faces.FirstOrDefault(face => !face.CurvedSurface
+                && face.OuterVertices is { Count: >= 3 }
+                && FaceUnitNormal(face) is { } n && Math.Abs(n[2]) > 1e-9
+                && MeanHeightCurrent(face) >= middle);
+            if (firstTop == null
+                || FaceUnitNormal(firstTop) is not { } firstNormal
+                || Math.Abs(firstNormal[2]) <= 1 - 1e-9) continue;
+            var top = HorizontalFaces(shell.Faces, middle, above: true);
+            if (top.Count == 0 || !ConstantHeight(top)) continue;
+            var bottom = HorizontalFaces(shell.Faces, middle, above: false);
+            if (bottom.Count == 0 || !ConstantHeight(bottom)) continue;
+            var topPieces = ConnectedPieces(top);
+            if (topPieces.Count < 2) continue;
+            var first = topPieces.First(piece => piece.Contains(top[0]));
+            double topPiece = PieceArea(first, arcs);
+            if (!(topPiece > 1e-9)) return null;
+            // The counterpart below: the same area where the first top piece stands, and only there.
+            var (tx0, ty0, tx1, ty1) = PlanBounds(first);
+            int matches = ConnectedPieces(bottom)
+                .Where(piece => Math.Abs(PieceArea(piece, arcs) - topPiece) <= 0.001 * topPiece)
+                .Count(piece => Overlaps(piece, tx0, ty0, tx1, ty1));
+            if (matches != 1) return null;
+            return topPiece;
+        }
+        return null;
+    }
+
+    /// <summary>Plan extent of faces, in feet.</summary>
+    private static (double X0, double Y0, double X1, double Y1) PlanBounds(IEnumerable<GeoFace> faces)
+    {
+        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+        foreach (var face in faces)
+        {
+            if (face.OuterVertices is not { } ring) continue;
+            foreach (var p in ring)
+            {
+                if (p is not { Length: >= 2 }) continue;
+                x0 = Math.Min(x0, p[0]); y0 = Math.Min(y0, p[1]);
+                x1 = Math.Max(x1, p[0]); y1 = Math.Max(y1, p[1]);
+            }
+        }
+        return (x0, y0, x1, y1);
+    }
+
+    /// <summary>True when the plan extent of a piece overlaps a box with positive area.</summary>
+    private static bool Overlaps(List<GeoFace> piece, double x0, double y0, double x1, double y1)
+    {
+        var (px0, py0, px1, py1) = PlanBounds(piece);
+        return px0 < x1 && x0 < px1 && py0 < y1 && y0 < py1;
+    }
+
+    /// <summary>Planar horizontal faces on one side of a height: at or above it (<paramref name="above"/>),
+    /// or strictly below it.</summary>
+    private static List<GeoFace> HorizontalFaces(IEnumerable<GeoFace> faces, double aboveOrAt, bool above) =>
+        faces.Where(face => !face.CurvedSurface
+            && face.OuterVertices is { Count: >= 3 }
+            && FaceUnitNormal(face) is { } n && Math.Abs(n[2]) > 1 - 1e-9
+            && (above ? MeanHeightCurrent(face) >= aboveOrAt : MeanHeightCurrent(face) < aboveOrAt))
+        .ToList();
+
+    /// <summary>True when every face lies at the same height (within a micrometre): one constant-height primitive.</summary>
+    private static bool ConstantHeight(IReadOnlyList<GeoFace> faces)
+    {
+        double height = MeanHeightCurrent(faces[0]);
+        return faces.All(face => Math.Abs(MeanHeightCurrent(face) - height) <= 1e-6);
+    }
+
+    /// <summary>Connected components of faces by shared vertices, in order of first appearance.</summary>
+    private static List<List<GeoFace>> ConnectedPieces(List<GeoFace> faces)
+    {
+        int count = faces.Count;
+        int[] parent = Enumerable.Range(0, count).ToArray();
+        int Find(int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+        static bool SharesVertex(GeoFace left, GeoFace right)
+        {
+            if (left.OuterVertices is not { } a || right.OuterVertices is not { } b) return false;
+            foreach (var p in a)
+            {
+                if (p is not { Length: >= 3 }) continue;
+                foreach (var q in b)
+                {
+                    if (q is { Length: >= 3 } && p[0] == q[0] && p[1] == q[1] && p[2] == q[2]) return true;
+                }
+            }
+            return false;
+        }
+        for (int i = 0; i < count; i++)
+            for (int j = i + 1; j < count; j++)
+                if (SharesVertex(faces[i], faces[j]))
+                {
+                    int a = Find(i), b = Find(j);
+                    if (a != b) parent[a] = b;
+                }
+        var groups = new Dictionary<int, List<GeoFace>>();
+        for (int i = 0; i < count; i++)
+        {
+            int root = Find(i);
+            if (!groups.TryGetValue(root, out var group)) groups[root] = group = new List<GeoFace>();
+            group.Add(faces[i]);
+        }
+        return groups.Values.OrderBy(group => faces.IndexOf(group[0])).ToList();
+    }
+
+    /// <summary>Net face areas of a piece, with the arc bulges of its outline, in feet.</summary>
+    private static double PieceArea(
+        IEnumerable<GeoFace> piece,
+        Dictionary<(long, long, long, long), (double Cx, double Cy, double R)> arcs) =>
+        piece.Sum(face => (NetFaceArea(face) ?? 0) + ArcSegmentCorrectionCurrent(face, arcs) / Math.Abs(FaceUnitNormal(face)![2]));
+
     /// <summary>Column quantities. A column written as a prism carries its extrusion data:
     /// Length, CrossSectionArea (the profile), OuterSurfaceArea (the length times the perimeter) and GrossVolume (the length times
     /// the area), where the length and the perimeter are numbers of the length unit of the file: a file in millimetres has the two
-    /// 1e6 and 1000 times too large (millimetres taken as square and cubic metres), a file in metres or feet has them right;
+    /// 1e6 and 1000 times too large (millimetres taken as square and cubic metres), a file in metres, centimetres, feet or inches has them right;
     /// otherwise the cross section is the computed host area. NetVolume is the computed host volume, else the volume of the solids. A round column whose exact end
     /// faces are listed beside a tessellated side (see <see cref="RoundPrismCurrent"/>) has the extrusion data of its circle; a round
     /// column that is a vertical cylinder (see <see cref="RoundCylinderCurrent"/>) takes the volume and surface of the node that carries
@@ -1463,11 +1650,15 @@ public partial class IfcExporter
     private List<QuantityValue> ColumnQuantitiesCurrent(Element element, ProfileExtrusion? body)
     {
         var result = new List<QuantityValue>();
-        var shells = ShellsOfCurrent(element.Geometry);
-        var totals = SolidTotalsCurrent(shells);
+        // Most written extrusions already carry their section and have a stored volume.
+        // Orienting and measuring the whole shell is only needed by the fallback.
+        List<ShellInfo>? shells = null;
+        List<ShellInfo> Shells() => shells ??= ShellsOfCurrent(element.Geometry);
+        (double Volume, double Area)? totals = null;
+        (double Volume, double Area)? Totals() => totals ??= SolidTotalsCurrent(Shells());
         // The measures of the node with the end faces stand for the solid of a round column (a vertical cylinder) only.
-        var capTotals = RoundCylinderCurrent(element.Geometry) != null ? CapNodeTotalsCurrent(element.Geometry) : null;
-        if ((ExtrusionDataCurrent(body, shells) ?? RoundExtrusionDataCurrent(element.Geometry)) is { } extrusion)
+        (double Volume, double Area)? CapTotals() => RoundCylinderCurrent(element.Geometry) != null ? CapNodeTotalsCurrent(element.Geometry) : null;
+        if ((ExtrusionDataCurrent(body, body == null ? Shells() : []) ?? RoundExtrusionDataCurrent(element.Geometry)) is { } extrusion)
         {
             double length = extrusion.Depth, area = extrusion.Area;
             // The outer surface counts the loops of the holes as well (outer + inner perimeter).
@@ -1484,14 +1675,15 @@ public partial class IfcExporter
             double? netVolume = element.MediumSolidTotals?.Volume
                 ?? (extrusion.NominalArea is { } nomArea && (element.HasMediumAlternatives || NodeSolidTotalsCurrent(element.Geometry) == null)
                     ? length * nomArea
-                    : (ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? capTotals?.Volume ?? totals?.Volume));
+                    : (ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? CapTotals()?.Volume ?? Totals()?.Volume));
             AddIfPositive(result, QuantityKind.Volume, "NetVolume", netVolume);
         }
         else
         {
-            AddIfPositive(result, QuantityKind.Area, "CrossSectionArea", ComputedHostAreaCurrent(element) ?? (capTotals?.Area ?? totals?.Area) / 2);
+            var capTotals = CapTotals();
+            AddIfPositive(result, QuantityKind.Area, "CrossSectionArea", ComputedHostAreaCurrent(element) ?? (capTotals?.Area ?? Totals()?.Area) / 2);
             AddIfPositive(result, QuantityKind.Volume, "NetVolume",
-                ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? capTotals?.Volume ?? totals?.Volume);
+                ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? capTotals?.Volume ?? Totals()?.Volume);
         }
         return result;
     }
@@ -1535,9 +1727,10 @@ public partial class IfcExporter
     /// the riser indices of the run (a sketched run without an end riser keeps all of it), and only where the risers agree with those stored
     /// for its stair. It is not the NumberOfTreads attribute of the flight, which counts the risers of such a run one less, as the file does:
     /// an assembled run whose attribute is set still takes no Length. Null without a run input or when the counts do not agree.</summary>
-    internal static int? RunLengthTreadsCurrent(Element run, IReadOnlyDictionary<int, Element> elementsById) =>
+    internal static int? RunLengthTreadsCurrent(Element run, IReadOnlyDictionary<int, Element> elementsById,
+        Dictionary<int, List<Element>>? stairRuns = null) =>
         run.SerializedStairRunInput is { Numbers: { } numbers } input && input.OwnerId == run.Id
-            && StairRunRisers(run, numbers) > 0 && StairRunCountsAgree(run, elementsById, numbers)
+            && StairRunRisers(run, numbers) > 0 && StairRunCountsAgree(run, elementsById, numbers, current: false, stairRuns)
             && StairRunTreads(run, numbers) is int treads && treads > 0 ? treads : null;
 
     /// <summary>The inputs of the Length surrogate of a run are the ones it was calibrated on: the family of the run before its type was

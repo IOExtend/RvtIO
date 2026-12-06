@@ -1,8 +1,8 @@
 # Scene adapter
 
 `RvtIO.Scene` turns a Revit project read by RvtIO into a scene of the `IOScene` package: a `SceneDocument` with one
-model, the drawable elements, their triangle meshes in metres, their names and their parameters. A viewer or another
-consumer of the scene reads it without knowing Revit. The scene itself is specified in the contract of the `IOScene`
+model, the drawable elements, their triangle meshes in metres, their names and parameters, the building storeys, and
+the decoded grid axes. A viewer or another consumer of the scene reads it without knowing Revit. The scene itself is specified in the contract of the `IOScene`
 repository (`docs/contract.md`), and the property keys it writes are registered there in `docs/keys.md`.
 
 The adapter is a preview. It is published as the package `RvtIO.Scene` on each RvtIO release tag, depends on exactly
@@ -26,9 +26,23 @@ needs `RvtSceneOptions.ModelKey`, because a document does not know its file name
 takes the meshes you extracted from that document yourself, for example with `ElementMeshes.Extract` and options of your
 own. Open a file of a release other than
 Revit 2022 with `R22Layout = true`, or its elements have no geometry and the result has the error `geometry-undecoded`.
-Only `Read(path)` reports the diagnostics of the read (`read-cut`, `failed-members`, `recovered-members`,
-`unverified-members`), as only it opens the file; if you open the document yourself, read them from the
-`RvtReaderOptions.Diagnostics` you opened it with.
+`Read(path)` and `ReadStream(stream, options)` report the diagnostics of the read (`read-cut`, `failed-members`,
+`recovered-members`, `unverified-members`), because they read the file themselves; if you open the document yourself, read
+them from the `RvtReaderOptions.Diagnostics` you opened it with.
+
+`ReadStream(stream, options)` reads from the beginning of a readable, seekable stream (whatever its position) with the same
+reader options as `Read(path)`. It needs `RvtSceneOptions.ModelKey`, because a stream has no file name. The stream is only
+read: the call never writes to it, shortens it or closes it, also when it is writable. A stream that is empty, is not a
+compound file, or is cut or damaged is an `RvtInputException`, as for a path read; a failure of the stream itself (an `IOException`, a cancellation) reaches
+you as the stream threw it, not as a damaged file. A null stream is an `ArgumentNullException`; an unreadable, non-seekable or
+closed one is an `ArgumentException`.
+
+Set `RvtSceneOptions.ReadProgress` to observe the reader phases and work counts during `Read(path)`; it is the
+`RvtReaderOptions.Progress` of that read (see [the public API](public-api.md)), including its guarantees on order and thread.
+Pass an `IProgress<RvtReadProgress>` of your own when order matters, as `Progress<T>` can deliver updates late and out of order.
+The final reader update, `complete`, marks the end of the file read. Mesh extraction and scene mapping follow it and report nothing.
+
+Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. The native RVT-to-NWC tool enables this option.
 
 `RvtSceneResult` holds the `Document`, the `Diagnostics` and counts: elements, elements with geometry, elements by
 coverage, geometries, instances and symbol placements.
@@ -51,11 +65,15 @@ rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene 
 
 | Scene | From |
 |---|---|
-| `SceneModel.Key` | `RvtSceneOptions.ModelKey`, else the file name without its directory (`project.rvt`). This derivation does not change. |
+| `SceneModel.Key` | `RvtSceneOptions.ModelKey`, else, for `Read(path)`, the file name without its directory (`project.rvt`). `ReadStream` and the document overloads need `ModelKey`: a stream or a document has no file name. This derivation does not change. |
 | `SceneModel` | `SourceFormat` `rvt`, `SourceLengthUnit` `ft`, `Producer` `RvtIO.Scene <version>`. |
+| `SceneGridSystem`, `SceneGridLine` | One grid system named `Grids` when the model has decoded axes. Standalone straight axes use the element name and endpoints of the location curve, converted from feet to metres in the document's internal coordinates. Elevation is the start point's Z. |
+| `SceneGridPath` | One path and datum label per standalone circular arc or complete multi-segment grid. Points follow the stored segment order at model Z=0, as in Revit's grid curves. Arcs are sampled with at most 1 mm of chord error. Viewers place the label only at the two outer endpoints. |
+| `SceneLevel` | Project levels marked as building storeys, ordered by elevation and Revit element ID. Names and resolved elevations, including elevations inferred by the reader, use the same level selection as IFC. Elevations are written in metres. |
+| `SceneElement.LevelId` | The building-storey assignment from `RvtDocument.GetBuildingStoreyCatalog()`, using the current IFC rules for stored level references and geometry fallback. Assignments to the building itself leave this field empty. The scene assigns a storey to each drawable element independently of IFC product aggregation. |
 | `SceneElement` | One per drawable element of `ElementMeshes.Extract` (the elements the IFC export would consider products, see the remarks of `ElementMeshes`). `Id` is the element id. |
 | `SourceId` | The Revit `UniqueId`. This derivation does not change; a golden test pins it on a fixture file. |
-| `IfcGuid` | The GlobalId Revit's IFC export gives the element: the value of its built-in IfcGUID parameter (`IFC_GUID`, matched by id as RvtIO's IFC export matches it) when it is a valid 22-character GlobalId; else the export id of the `UniqueId` (the episode GUID with its last 32 bits XORed with the element id the `UniqueId` ends with) in the IFC base-64 form. It depends on the element only, never on export order or options. This derivation does not change; the golden test pins it. |
+| `IfcGuid` | The GlobalId Revit's IFC export gives the element. A valid built-in IfcGUID parameter (`IFC_GUID`) takes precedence. Otherwise the episode GUID has its last 64 bits XORed with the original element ID from the `UniqueId` suffix, then is encoded as a 22-character IFC GlobalId. |
 | `Name`, `Category`, `TypeName` | `Element.Name`; the English name of the built-in category (else `Element.Category`); the name of the type element. |
 | `SceneGeometry`, `SceneInstance` | A symbol placed whole is one geometry per mesh in the frame of its family, and each placement is one instance per mesh with the placement's transform. A mirrored placement keeps its transform as it is: the winding of the triangles is not changed. A mesh of an element's own is a geometry used once, with vertices relative to the lowest corner of the element's meshes, which is the translation of its instances. All lengths are feet x 0.3048, in the internal coordinates of the document, Z up. |
 | `SceneMaterial` | One per material element that a mesh uses: its name and its colour (`MATERIAL_PARAM_COLOR`, alpha from `MATERIAL_PARAM_TRANSPARENCY`), else a neutral grey. |
@@ -81,10 +99,10 @@ The text a value is written with under a key is frozen with the key: changing it
 | Code | Severity | Meaning |
 |---|---|---|
 | `geometry-undecoded` | error | The geometry of the file was not decoded; open it with `R22Layout`. |
-| `read-cut` | error | A reader limit cut a stream while the file was read (`Read(path)` only); elements may be missing. |
-| `failed-members` | error | Gzip members of a stream failed to decode (`Read(path)` only); elements may be missing. One per stream. |
-| `recovered-members` | warning | Gzip members of a stream were rebuilt by structural recovery (`Read(path)` only); their elements may be incomplete or wrong. One per stream. |
-| `unverified-members` | warning | Gzip members of a stream decoded without a matching checksum, not counting the rebuilt ones (`Read(path)` only); their elements may be incomplete or wrong. One per stream. |
+| `read-cut` | error | A reader limit cut a stream while the file was read (`Read(path)` and `ReadStream` only); elements may be missing. |
+| `failed-members` | error | Gzip members of a stream failed to decode (`Read(path)` and `ReadStream` only); elements may be missing. One per stream. |
+| `recovered-members` | warning | Gzip members of a stream were rebuilt by structural recovery (`Read(path)` and `ReadStream` only); their elements may be incomplete or wrong. One per stream. |
+| `unverified-members` | warning | Gzip members of a stream decoded without a matching checksum, not counting the rebuilt ones (`Read(path)` and `ReadStream` only); their elements may be incomplete or wrong. One per stream. |
 | `undecoded` | warning | An element of such a file; it is in the scene without geometry. |
 | `no-geometry` | warning | An element whose geometry record has nothing that could be drawn; it is in the scene without geometry. |
 | `partial-geometry` | warning | Faces that could not be triangulated, or a placed symbol or Geometry node without a decoded polygon. |
@@ -97,8 +115,8 @@ The text a value is written with under a key is frozen with the key: changing it
   (numbers in SI units, booleans, element references) wait for public RvtIO API.
 - Shared, project and family parameters have no key yet. Their formats (for example `revit:shared:<guid>`) are
   registered in the IOScene key registry when the adapter first writes them; that is an addition.
-- No levels (`LevelId` and the `Levels` table stay empty): RvtIO has no public level of an element.
-- No tree: every element is a top-level element of the model. No links, grids or views.
+- Every element is a top-level element of its model. Linked models and views are omitted.
+- The grid path reader accepts vertical cylindrical grid surfaces and complete, connected chains of straight and circular segments. It omits unsupported surfaces, incomplete chains and paths requiring more than 65,536 vertices at the documented tolerance.
 - Materials have a name and a colour; no roughness, metalness or textures.
 - Element names are those of `RvtDocument`; the validated names the IFC export applies to files read by their own class
   schema are not public API.

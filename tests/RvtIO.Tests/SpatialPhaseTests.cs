@@ -241,8 +241,10 @@ public class SpatialPhaseTests
         Assert.True(phaseTwoFilter.Excludes(wallCreatedInZero));
     }
 
-    [Fact]
-    public void NativeR22Reader_AndDefaultCurrentIfcExport_RetainPhaseZeroAndExportPhaseZeroProducts()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NativeR22Reader_AndDefaultCurrentIfcExport_RetainPhaseZeroAndExportPhaseZeroProducts(bool releaseExportPartitions)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "rvtio_r22_phase0_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -264,7 +266,7 @@ public class SpatialPhaseTests
                     ElemTableReader.Read(root).Keys.Order().ToArray());
             }
 
-            var reader = new RvtFileReader();
+            var reader = new RvtFileReader { ReleaseExportPartitions = releaseExportPartitions };
             var info = reader.Read(rvtPath);
 
             Assert.Null(reader.LastParsingState!.WideSchema);
@@ -284,7 +286,9 @@ public class SpatialPhaseTests
             var floor20 = Assert.Single(info.Elements, e => e.Id == 20);
             Assert.Equal(-2000032, floor20.CategoryId);
             Assert.Equal(0, floor20.SerializedCreatedPhaseId);
-            Assert.Equal(0, floor20.Parameters.Single(p => p.Id == -1012100).Value);
+            var phaseParameter = floor20.Parameters.Single(p => p.Id == -1012100);
+            Assert.Equal(0, phaseParameter.Value);
+            Assert.True(phaseParameter.HasResolvedZeroElementId);
             Assert.NotNull(floor20.SerializedExportId);
             Assert.NotNull(floor20.Geometry);
 
@@ -331,9 +335,10 @@ public class SpatialPhaseTests
         Assert.Equal(0, nonListedElem.Parameters.Single(p => p.Id == -1012101).Value);
     }
 
-    private static void WriteSyntheticNativeR22ModelWithPhaseZero(string rvtPath)
+    internal static void WriteSyntheticNativeR22ModelWithPhaseZero(string rvtPath, byte[]? schema = null,
+        params (uint Id, byte[] Body)[] extraRecords)
     {
-        uint[] ids = [0u, 1u, 2u, 10u, 20u, 21u];
+        uint[] ids = [0u, 1u, 2u, 10u, 20u, 21u, .. extraRecords.Select(record => record.Id)];
 
         using var root = RootStorage.Create(rvtPath, OpenMcdf.Version.V3);
         using (var bfi = root.CreateStream("BasicFileInfo"))
@@ -341,7 +346,7 @@ public class SpatialPhaseTests
         using (var pi = root.CreateStream("ProjectInformation"))
             pi.Write([1, 2, 3, 4, 5, 6, 7, 8]);
 
-        byte[] schemaBytes = RvtWriterTests.BuildSchemaBytesForRelease(2022, includeFramingMarkers: true);
+        byte[] schemaBytes = schema ?? RvtWriterTests.BuildSchemaBytesForRelease(2022, includeFramingMarkers: true);
         var tags = PartitionFraming.TagsOf(new FormatsSchema(TfSchemaReader.Parse(schemaBytes)))!.Value;
         var formats = root.CreateStorage("Formats");
         using (var latest = formats.CreateStream("Latest"))
@@ -378,23 +383,25 @@ public class SpatialPhaseTests
                 PartitionStreamEditorTests.TaggedBody(1, [(byte)(id & 0xFF)])))
             .Append(new PartitionStreamEditorTests.SpecRecord(uint.MaxValue, []))
             .ToArray();
-        var ch102 = new PartitionStreamEditorTests.SpecRecord[]
-        {
+        PartitionStreamEditorTests.SpecRecord[] ch102 =
+        [
             new(0u, BuildR22RootBody(3065, elemId: 0, name: "New Construction")),
             new(1u, Block([2, 0])[12..^4]),
             new(2u, BuildR22RootBody(3065, elemId: 2, name: "Existing")),
             new(10u, BuildR22RootBody(2299, elemId: 10, name: "Level 1")),
             new(20u, BuildR22RootBody(1913, elemId: 20, assocLevelId: 10, createdPhaseId: 0, demolishedPhaseId: -1)),
             new(21u, BuildR22RootBody(1913, elemId: 21, assocLevelId: 10, createdPhaseId: 2, demolishedPhaseId: 2)),
+            .. extraRecords.Select(record => new PartitionStreamEditorTests.SpecRecord(record.Id, record.Body)),
             new(uint.MaxValue, []),
-        };
+        ];
         byte[] grepBody = Convert.FromBase64String(WallFaceLoopTests.Fixture)[12..^4];
-        var ch103 = new PartitionStreamEditorTests.SpecRecord[]
-        {
-            new(20u, grepBody),
-            new(21u, grepBody),
+        // The exact framing of a partition needs every owner in all three chains. With extra records the model has it.
+        PartitionStreamEditorTests.SpecRecord[] ch103 =
+        [
+            .. (extraRecords.Length == 0 ? [20u, 21u] : ids)
+                .Select(id => new PartitionStreamEditorTests.SpecRecord(id, id is 20u or 21u ? grepBody : [])),
             new(uint.MaxValue, []),
-        };
+        ];
 
         byte[] partitionBytes = PartitionStreamEditorTests.BuildPartitionStream(
             4,

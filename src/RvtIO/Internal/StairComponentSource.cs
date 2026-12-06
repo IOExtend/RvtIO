@@ -59,6 +59,27 @@ internal static class StairComponentSource
             ? new(walked.BlockCount + 1, null) : new(1, exactClass);
     }
 
+    internal static void RecordLegacyPlan(ParsingState state, byte[] data, int start, uint size, ushort cls, uint owner)
+    {
+        if (cls == 3111)
+            state.LegacyStairRoots[owner] = state.LegacyStairRoots.TryGetValue(owner, out var root)
+                ? (root.Count + 1, null) : (1, TfBlockDeserializer.ReadLegacyStairRoot(data, start, size));
+        else if (cls == 3122)
+            state.LegacyStairSymbols[owner] = state.LegacyStairSymbols.TryGetValue(owner, out var symbol)
+                ? (symbol.Count + 1, null) : (1, TfBlockDeserializer.ReadLegacyStairSymbol(data, start, size));
+    }
+
+    internal static Dictionary<int, RevitFileInfo.LegacyStairPlan>? LegacyPlans(ParsingState state)
+    {
+        Dictionary<int, RevitFileInfo.LegacyStairPlan>? plans = null;
+        foreach (var (owner, source) in state.LegacyStairRoots)
+            if (source is (1, { } root)
+                && state.LegacyStairSymbols.GetValueOrDefault((uint)root.SymbolId) is (1, { } symbol)
+                && symbol.StairId == owner)
+                (plans ??= new())[(int)owner] = new(root, symbol);
+        return plans;
+    }
+
     /// <summary>Whether <see cref="Record"/> counts a root of this class in <see cref="ParsingState.OwnedElementClassRoots"/>: every
     /// semantic class of table-backed ids, so a railing's non-owned duplicate cannot be hidden by scan order. Separate GElement frames
     /// never count.</summary>
@@ -66,7 +87,8 @@ internal static class StairComponentSource
         TfBlockDeserializer.IsSubclassOf(classId, 37)
         && (classId == 3681 || (state.ElemRecOwningElementIds?.ContainsKey(owner) ?? false));
 
-    internal static void Apply(IReadOnlyList<Element> elements, ParsingState state)
+    internal static void Apply(IReadOnlyList<Element> elements, ParsingState state,
+        IReadOnlyDictionary<int, Element>? unique = null)
     {
         foreach (var element in elements)
         {
@@ -79,7 +101,7 @@ internal static class StairComponentSource
             element.SerializedStairRunInput = null;
         }
         if (state.ElemRecOwningElementIds == null) return;
-        var unique = elements.GroupBy(element => element.Id)
+        unique ??= elements.GroupBy(element => element.Id)
             .Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
         foreach (var element in unique.Values)
         {

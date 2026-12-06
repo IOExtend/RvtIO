@@ -48,6 +48,47 @@ public class DeferredTailGraphicsFieldTests
         Assert.DoesNotContain(CellKey, result.Fields.Keys);
     }
 
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public void SectionView_ReadsTheCategoryFilterSeparatelyFromHiddenElements(int categoryCount, bool complete)
+    {
+        const int hiddenCategory = -2003400;
+        byte[] payload = Concat(
+            new byte[17 * sizeof(int) + 3], // Element fields.
+            new byte[5 * sizeof(int)], Words(1, 71), new byte[3 * sizeof(int)], // DBView through hidden elements.
+            Words(1, 44), Tag(2190), // m_oaDrawFilters.
+            new byte[13 * sizeof(int) + 13 * sizeof(double) + 15 * sizeof(int) + 4],
+            Words(0, 0), // DBViewSection fields.
+            new byte[5], Words(0, categoryCount, hiddenCategory));
+
+        var view = ReadBlock(1016, payload)!;
+
+        Assert.Equal(71, Assert.Single(view.ViewHiddenElements!));
+        if (complete) Assert.Equal(hiddenCategory, Assert.Single(view.ViewHiddenCategories!));
+        else Assert.Null(view.ViewHiddenCategories);
+    }
+
+    [Fact]
+    public void SectionView_ReadsTheDesignOptionsItShows()
+    {
+        byte[] payload = Concat(
+            new byte[17 * sizeof(int) + 3], // Element fields.
+            // m_pADoc, m_oAdHocOverrides, m_dependentViewIds, m_oDesignOptionViewSettings (queued), one more pointer.
+            Words(0, 0, 0, 43), Tag(1083), Words(0),
+            Words(1, 71), new byte[3 * sizeof(int)], // DBView through hidden elements.
+            Words(1, 44), Tag(2190), // m_oaDrawFilters.
+            new byte[13 * sizeof(int) + 13 * sizeof(double) + 15 * sizeof(int) + 4],
+            Words(0, 0), // DBViewSection fields.
+            Words(1, 50, 52), // m_mOverridingOptions2, queued before the draw filter.
+            new byte[5], Words(0, 1, -2003400));
+
+        var view = ReadBlock(1016, payload)!;
+
+        Assert.Equal((50, 52), Assert.Single(view.ViewDesignOptions!));
+        Assert.Equal(-2003400, Assert.Single(view.ViewHiddenCategories!));
+    }
+
     [Fact]
     public void AlternateHostGeomRefIsThirtyThreeInlineBytes()
     {
@@ -283,9 +324,9 @@ public class DeferredTailGraphicsFieldTests
     {
         var element = new Element { Id = 10, CategoryId = categoryId };
         element.Parameters.Add(new Parameter { Id = -1001552, StorageType = StorageType.Integer, Value = value });
-        element.NativeTableAddedParams = new() { (-1001552, new[] { "1794", "804" }, StorageType.Integer, value, false) };
-        if (previous is null) element.NativeTableCreatedParams = new() { -1001552 };
-        else element.NativeTablePrevious = new() { [-1001552] = (previous.Value.Item2, previous.Value.Item1, false) };
+        var original = previous is { } p
+            ? new NativeTableOriginal(false, p.Item1, p.Item2) : new NativeTableOriginal(Created: true);
+        element.NativeTableAddedParams = [new(-1001552, ["1794", "804"], StorageType.Integer, value, false, original)];
         return element;
     }
 

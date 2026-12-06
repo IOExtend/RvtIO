@@ -10,7 +10,7 @@ namespace RvtIO.Scene;
 
 /// <summary>
 /// Turns a Revit document into a scene (<see cref="SceneDocument"/>): one model, one element per drawable element of the document
-/// with its triangle meshes (<see cref="ElementMeshes"/>), its names and its parameters.
+/// with its triangle meshes (<see cref="ElementMeshes"/>), its names and its parameters, plus building storeys and decoded grid axes.
 /// </summary>
 /// <remarks>
 /// <para>Lengths are converted from feet to metres (x 0.3048) into the internal coordinates of the document, Z up. A symbol that
@@ -32,7 +32,7 @@ namespace RvtIO.Scene;
 /// factor converts Revit's internal unit, and is left out otherwise (no spec, as for every built-in double, whose unit the
 /// reader only guesses from the parameter name, or a unit the reader converts with a factor that is not Revit's); an integer of a shared, project or family
 /// parameter (a plain integer or a Yes/No, shown as 1 or 0) is the number in decimal; a built-in integer, which may be an
-/// enumeration, and an element id are left out. Levels and typed values are not written.</para>
+/// enumeration, and an element id are left out. Typed property values are not written.</para>
 /// </remarks>
 public static class RvtSceneReader
 {
@@ -41,9 +41,11 @@ public static class RvtSceneReader
 
     /// <summary>Reads the Revit file at <paramref name="path"/> with the options the RvtIO command line tool reads it with for an
     /// IFC export (the Revit 2022 layout, English system family names, faces with distinct openings kept apart) and turns it
-    /// into a scene. The diagnostics also report the read: a stream a reader limit cut (<c>read-cut</c>) and the members of a
-    /// stream that failed to decode, were rebuilt by structural recovery or decoded without a matching checksum
-    /// (<c>failed-members</c>, <c>recovered-members</c>, <c>unverified-members</c>).</summary>
+    /// into a scene. The read builds the elements of the project only (<see cref="RvtReaderOptions.ProjectElementsOnly"/>) and
+    /// releases the partition streams (<see cref="RvtReaderOptions.ReleasePartitions"/>). The diagnostics also report the read:
+    /// a stream a reader limit cut (<c>read-cut</c>) and the members of a stream that failed to decode, were rebuilt by
+    /// structural recovery or decoded without a matching checksum (<c>failed-members</c>, <c>recovered-members</c>,
+    /// <c>unverified-members</c>).</summary>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <see cref="RvtSceneOptions.ModelKey"/> is empty.</exception>
     public static RvtSceneResult Read(string path, RvtSceneOptions? options = null)
     {
@@ -51,15 +53,55 @@ public static class RvtSceneReader
         string key = options?.ModelKey ?? Path.GetFileName(path);
         if (key.Length == 0) throw new ArgumentException("The model key is empty.", nameof(options));
         var readDiagnostics = new RvtReadDiagnostics();
-        var document = RvtDocument.Open(path, new RvtReaderOptions
+        var document = RvtDocument.Open(path, ReaderOptions(readDiagnostics, options));
+        return Map(document, ElementMeshes.Extract(document, MeshOptions(options)), key, ReadDiagnostics(readDiagnostics));
+    }
+
+    /// <summary>Reads a scene and its diagnostics from a readable, seekable RVT stream with the same
+    /// reader options as <see cref="Read(string, RvtSceneOptions?)"/>. The stream is read from its beginning, whatever its position,
+    /// and only read: it is never written to, shortened or closed, also when it is writable.</summary>
+    /// <remarks>A failure of the stream itself, such as an <see cref="IOException"/> or a cancellation, is thrown as the stream threw
+    /// it; it is not reported as a file that is cut or damaged.</remarks>
+    /// <param name="stream">The RVT input stream, which the caller keeps.</param>
+    /// <param name="options">Scene options with a nonempty <see cref="RvtSceneOptions.ModelKey"/>: a stream has no file name to take it from.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> or <paramref name="options"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="stream"/> is not readable or not seekable, or is closed, or
+    /// <see cref="RvtSceneOptions.ModelKey"/> is null or empty.</exception>
+    /// <exception cref="RvtInputException">The stream is empty, is not a compound file, or is cut or damaged.</exception>
+    /// <exception cref="RvtLimitException">A stream is longer than one array can hold, or a file with no project
+    /// partitions contains a source element ID above the range of document-local keys.</exception>
+    public static RvtSceneResult ReadStream(Stream stream, RvtSceneOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        string key = RequiredKey(options);
+        var readDiagnostics = new RvtReadDiagnostics();
+        var document = RvtDocument.OpenStream(stream, ReaderOptions(readDiagnostics, options));
+        return Map(document, ElementMeshes.Extract(document, MeshOptions(options)), key, ReadDiagnostics(readDiagnostics));
+    }
+
+    internal static RvtReaderOptions ReaderOptions(RvtReadDiagnostics diagnostics, RvtSceneOptions? options)
+        => new()
         {
             R22Layout = true,
             SystemFamilyNameLocale = "ENU",
             SeparateFacesWithDistinctOpenings = true,
-            Diagnostics = readDiagnostics,
-        });
-        return Map(document, ElementMeshes.Extract(document), key, ReadDiagnostics(readDiagnostics));
-    }
+            // The scene is mapped from the document alone, so the raw partitions would only raise the peak memory of the read.
+            ReleasePartitions = true,
+            // A scene draws the project: the records outside its element table and the content of the documents of its loaded
+            // families are not built for it, unless an element refers to them.
+            ProjectElementsOnly = true,
+            // Only the IFC export reads the measures at the other detail levels.
+            DetailLevelQuantities = false,
+            // An instance is drawn from its symbol and its placement: the faces of the symbol placed in the model are not kept.
+            PlacedFacesOnDemand = true,
+            // A scene reads the vertices and writes none: the equal ones of a block need not be kept apart.
+            ShareEqualVertices = true,
+            // An element that is never drawn and that nothing places whole keeps no faces of its own, and none of the
+            // symbols it places.
+            UndrawnFacesOnDemand = true,
+            Diagnostics = diagnostics,
+            Progress = options?.ReadProgress,
+        };
 
     /// <summary>The scene diagnostics of a read: <c>read-cut</c> for each stream a reader limit cut, then for each stream read, in
     /// the order read, the members that failed to decode, were rebuilt by structural recovery or decoded without a matching
@@ -88,8 +130,8 @@ public static class RvtSceneReader
     }
 
     /// <summary>Turns an opened document into a scene.</summary>
-    /// <remarks>The diagnostics of the read are reported only by <see cref="Read(string, RvtSceneOptions?)"/>, which opens the
-    /// file; a caller who opens the document reads them from <see cref="RvtReaderOptions.Diagnostics"/>.</remarks>
+    /// <remarks>The path and stream reader methods report input diagnostics. A caller who opens the document reads them from
+    /// <see cref="RvtReaderOptions.Diagnostics"/>.</remarks>
     /// <param name="document">The document, opened by the caller; open a file of a release other than Revit 2022 with
     /// <see cref="RvtReaderOptions.R22Layout"/>, or its elements have no geometry.</param>
     /// <param name="options">The options; <see cref="RvtSceneOptions.ModelKey"/> is required, as a document has no file name.</param>
@@ -98,13 +140,14 @@ public static class RvtSceneReader
     public static RvtSceneResult Read(RvtDocument document, RvtSceneOptions? options)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return Map(document, ElementMeshes.Extract(document), RequiredKey(options));
+        return Map(document, ElementMeshes.Extract(document, MeshOptions(options)), RequiredKey(options));
     }
 
     /// <summary>Turns an opened document into a scene with meshes the caller extracted from it, for example with
     /// <see cref="ElementMeshes.Extract(RvtDocument, ElementMeshOptions?)"/> and options of its own.</summary>
-    /// <remarks>The diagnostics of the read are reported only by <see cref="Read(string, RvtSceneOptions?)"/>, which opens the
-    /// file; a caller who opens the document reads them from <see cref="RvtReaderOptions.Diagnostics"/>.</remarks>
+    /// <remarks>The diagnostics of the read are reported only by <see cref="Read(string, RvtSceneOptions?)"/> and
+    /// <see cref="ReadStream(Stream, RvtSceneOptions)"/>, which open the file; a caller who opens the document reads them from
+    /// <see cref="RvtReaderOptions.Diagnostics"/>.</remarks>
     /// <param name="document">The document the meshes come from; the element facts are read from it.</param>
     /// <param name="meshes">The meshes of the drawable elements of <paramref name="document"/>.</param>
     /// <param name="options">The options; <see cref="RvtSceneOptions.ModelKey"/> is required, as a document has no file name.</param>
@@ -117,6 +160,13 @@ public static class RvtSceneReader
         return Map(document, meshes, RequiredKey(options));
     }
 
+    private static ElementMeshOptions? MeshOptions(RvtSceneOptions? options) =>
+        options is null ? null : new()
+        {
+            IncludeModelLinesAndReinforcement = options.IncludeModelLinesAndReinforcement,
+            IncludeDatumGeometry = options.IncludeDatumGeometry,
+        };
+
     private static string RequiredKey(RvtSceneOptions? options) => options?.ModelKey is { Length: > 0 } key ? key
         : throw new ArgumentException("A document has no file name: give the model key in RvtSceneOptions.ModelKey.", nameof(options));
 
@@ -128,6 +178,16 @@ public static class RvtSceneReader
         {
             Id = ModelId, Key = modelKey, Name = modelKey, SourceFormat = "rvt", SourceLengthUnit = "ft", Producer = Producer,
         });
+        AddGrids(scene, document);
+        var storeys = document.GetBuildingStoreyCatalog();
+        foreach (var storey in storeys.Storeys)
+            scene.Levels.Add(new SceneLevel
+            {
+                Id = storey.Id,
+                ModelId = ModelId,
+                Name = storey.Name,
+                Elevation = double.IsFinite(storey.ElevationFeet) ? storey.ElevationFeet * MetresPerFoot : null,
+            });
         var report = new List<SceneDiagnostic>(diagnostics ?? []);
         if (meshes.GeometryUndecoded)
             report.Add(new(SceneSeverity.Error, "geometry-undecoded",
@@ -155,17 +215,18 @@ public static class RvtSceneReader
             {
                 Id = mesh.ElementId,
                 ModelId = ModelId,
+                LevelId = mesh.IsDatum ? null : storeys.GetStoreyId(mesh.ElementId),
                 SourceId = element?.UniqueId,
                 IfcGuid = element != null ? IfcGuidOf(element) : null,
                 Kind = SceneNodeKind.Element,
-                Name = element?.Name ?? string.Empty,
+                Name = (mesh.Line != null || mesh.Arc != null) && string.IsNullOrWhiteSpace(element?.Name) ? "Model Lines" : element?.Name ?? string.Empty,
                 Category = CategoryName(element),
                 TypeName = element != null ? document.GetTypeElement(element)?.Name ?? string.Empty : string.Empty,
             };
             if (sceneElement.SourceId == null) withoutUniqueId++;
             if (element != null)
             {
-                if (AddPropertySet(scene, "Instance", "revit:instance", element.Parameters) is int instanceSet)
+                if (AddPropertySet(scene, "Instance", "revit:instance", element.Parameters, element) is int instanceSet)
                     sceneElement.PropertySetIds.Add(instanceSet);
                 if (document.GetTypeElement(element) is { } type)
                 {
@@ -177,6 +238,46 @@ public static class RvtSceneReader
             scene.Elements.Add(sceneElement);
 
             int instancesBefore = scene.Instances.Count;
+            if (mesh.Line is { } line)
+            {
+                var start = Vector(line.Start) * MetresPerFoot;
+                var end = Vector(line.End) * MetresPerFoot;
+                int geometryId = scene.Geometries.Count + 1;
+                scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = geometryId, Topology = SceneTopology.Lines, Vertices = [Vector3d.Zero, end - start], Indices = [0, 1],
+                });
+                scene.Instances.Add(new SceneInstance { ElementId = mesh.ElementId, GeometryId = geometryId, Transform = Transform3d.Translate(start) });
+            }
+            if (mesh.Arc is { } arc)
+            {
+                var start = Vector(arc[0]) * MetresPerFoot;
+                var vertices = arc.Select(point => Vector(point) * MetresPerFoot - start).ToArray();
+                int[] indices = new int[2 * (vertices.Length - 1)];
+                for (int i = 0; i < vertices.Length - 1; i++)
+                {
+                    indices[2 * i] = i;
+                    indices[2 * i + 1] = i + 1;
+                }
+                int geometryId = scene.Geometries.Count + 1;
+                scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = geometryId, Topology = SceneTopology.Lines, Vertices = vertices, Indices = indices,
+                });
+                scene.Instances.Add(new SceneInstance { ElementId = mesh.ElementId, GeometryId = geometryId, Transform = Transform3d.Translate(start) });
+            }
+            if (mesh.LinePairs is { } pairs)
+            {
+                var origin = Vector(pairs[0]) * MetresPerFoot;
+                int geometryId = scene.Geometries.Count + 1;
+                scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = geometryId, Topology = SceneTopology.Lines,
+                    Vertices = pairs.Select(point => Vector(point) * MetresPerFoot - origin).ToArray(),
+                    Indices = Enumerable.Range(0, pairs.Count).ToArray(),
+                });
+                scene.Instances.Add(new SceneInstance { ElementId = mesh.ElementId, GeometryId = geometryId, Transform = Transform3d.Translate(origin) });
+            }
             foreach (var placement in mesh.Placements)
             {
                 placements++;
@@ -200,6 +301,15 @@ public static class RvtSceneReader
             coverage[mesh.Coverage] = coverage.GetValueOrDefault(mesh.Coverage) + 1;
             if (CoverageDiagnostic(mesh, sceneElement.SourceId) is { } diagnostic) report.Add(diagnostic);
         }
+        Dictionary<long, SceneElement>? sceneElements = null;
+        foreach (var mesh in meshes.Elements)
+        {
+            if (mesh.ComponentIds.Count == 0) continue;
+            sceneElements ??= scene.Elements.ToDictionary(element => element.Id);
+            foreach (int component in mesh.ComponentIds)
+                if (sceneElements.TryGetValue(component, out var element))
+                    element.ParentId = mesh.ElementId;
+        }
         if (withoutUniqueId > 0)
             report.Add(new(SceneSeverity.Warning, "no-source-id",
                 $"{withoutUniqueId} elements have no Revit UniqueId: their SourceId is empty and they cannot be identified outside this scene."));
@@ -210,11 +320,44 @@ public static class RvtSceneReader
             Diagnostics = report,
             ElementCount = scene.Elements.Count,
             ElementsWithGeometry = withGeometry,
+            HiddenDatumIds = meshes.Elements.Where(mesh => mesh.IsDatum).Select(mesh => (long)mesh.ElementId).ToArray(),
             Coverage = coverage,
             GeometryCount = scene.Geometries.Count,
             InstanceCount = scene.Instances.Count,
             PlacementCount = placements,
         };
+    }
+
+    private static void AddGrids(SceneDocument scene, RvtDocument document)
+    {
+        const double GridChordErrorMetres = 0.001;
+        var grid = new SceneGridSystem { ModelId = ModelId };
+        foreach (var axis in document.GetGridAxes())
+        {
+            if (axis.Segments is [{ CurveType: "Line" } line])
+            {
+                if (ReadPoint(line.StartPoint) is not { } start || ReadPoint(line.EndPoint) is not { } end || start == end)
+                    continue;
+                grid.Lines.Add(new SceneGridLine { Name = axis.Name, Start = start, End = end, Elevation = start.Z });
+                continue;
+            }
+
+            if (axis.Tessellate(GridChordErrorMetres / MetresPerFoot) is not { } samples) continue;
+            var points = new List<Vector3d>(samples.Count);
+            foreach (var sample in samples)
+            {
+                if (ReadPoint(sample) is not { } point) break;
+                points.Add(point);
+            }
+            if (points.Count == samples.Count)
+                (grid.Paths ??= []).Add(new SceneGridPath { Name = axis.Name, Points = points });
+        }
+
+        if (grid.Lines.Count > 0 || grid.Paths is { Count: > 0 }) scene.Grids.Add(grid);
+
+        static Vector3d? ReadPoint(double[] point) =>
+            point is [var x, var y, var z] && double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z)
+                ? new Vector3d(x, y, z) * MetresPerFoot : null;
     }
 
     /// <summary>"RvtIO.Scene" and the version of this assembly without the source revision.</summary>
@@ -240,9 +383,13 @@ public static class RvtSceneReader
         element?.CategoryId is int id && ((BuiltInCategory)id).TryGetCategoryName(out string? name) ? name : element?.Category ?? string.Empty;
 
     /// <summary>Adds the set of the parameters that have a value the file stores; null when none has.</summary>
-    private static int? AddPropertySet(SceneDocument scene, string name, string key, IReadOnlyList<Parameter> parameters)
+    private static int? AddPropertySet(SceneDocument scene, string name, string key, IReadOnlyList<Parameter> parameters,
+        Element? source = null)
     {
         var properties = new List<SceneProperty>();
+        AddSourceId("Revit Element ID", source?.SourceElementId);
+        AddSourceId("Revit Type ID", source?.SourceTypeId);
+        AddSourceId("Revit Host ID", source?.SourceHostId);
         foreach (var parameter in parameters)
         {
             // An approximate or unset parameter is a reader estimate or placeholder, not a value stored in Revit.
@@ -259,6 +406,12 @@ public static class RvtSceneReader
         int id = scene.PropertySets.Count + 1;
         scene.PropertySets.Add(new ScenePropertySet { Id = id, Name = name, Key = key, Properties = properties });
         return id;
+
+        void AddSourceId(string label, string? id)
+        {
+            if (id != null)
+                properties.Add(new SceneProperty { Name = label, Value = SceneValue.FromText(id) });
+        }
     }
 
     /// <summary>The display string of the value as <see cref="Parameter.AsValueString()"/> gives it, with the invariant culture;
@@ -275,6 +428,7 @@ public static class RvtSceneReader
         // A user parameter that stores an integer is an Integer or a Yes/No, both shown by AsValueString as the number. A
         // built-in one may be an enumeration, which the public API cannot tell from a number, so it is left out.
         StorageType.Integer when parameter.Id > 0 && parameter.Value is int value => value.ToString(CultureInfo.InvariantCulture),
+        StorageType.ElementId => parameter.SourceElementId,
         // An ElementId: the public API does not give the name Revit shows for the referenced element.
         _ => null,
     };
@@ -290,19 +444,20 @@ public static class RvtSceneReader
     private const string IfcGuidAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
 
     /// <summary>The IFC GlobalId Revit's IFC export gives the element: the value of its built-in IfcGUID parameter (IFC_GUID)
-    /// when it is a valid GlobalId, else the export id of its UniqueId (the episode GUID with its last 32 bits XORed with the
+    /// when it is a valid GlobalId, else the export id of its UniqueId (the episode GUID with its last 64 bits XORed with the
     /// element id the UniqueId ends with) in the IFC base-64 form; null without either.</summary>
     private static string? IfcGuidOf(Element element)
     {
         if (element.Parameters.Where(parameter => parameter.Id == (int)BuiltInParameter.IFC_GUID)
             .Select(parameter => parameter.Value as string).FirstOrDefault(IsIfcGuid) is { } stored) return stored;
 
-        // A UniqueId is the episode GUID, '-' and the original element id as eight hex digits.
-        if (element.UniqueId is not { Length: 45 } uniqueId || uniqueId[36] != '-'
+        // The original element id has a minimum width of eight hex digits.
+        if (element.UniqueId is not { Length: >= 45 and <= 53 } uniqueId || uniqueId[36] != '-'
             || !Guid.TryParseExact(uniqueId.AsSpan(0, 36), "D", out var episode)
-            || !uint.TryParse(uniqueId.AsSpan(37), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint originalId))
+            || !long.TryParse(uniqueId.AsSpan(37), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out long originalId)
+            || originalId < 0)
             return null;
-        UInt128 bits = BinaryPrimitives.ReadUInt128BigEndian(episode.ToByteArray(bigEndian: true)) ^ originalId;
+        UInt128 bits = BinaryPrimitives.ReadUInt128BigEndian(episode.ToByteArray(bigEndian: true)) ^ (ulong)originalId;
         var text = new char[22];
         for (int index = 21; index >= 0; index--, bits >>= 6) text[index] = IfcGuidAlphabet[(int)(bits & 63)];
         return new string(text);

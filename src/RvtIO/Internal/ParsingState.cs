@@ -1,9 +1,13 @@
+using RvtIO.Model;
 using RvtIO.Parsing;
 
 namespace RvtIO.Internal;
 
-internal class ParsingState
+internal class ParsingState : JsonReadFacts
 {
+    internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
+    internal double? PipeFittingAnnotationSize { get; set; }
+    internal double? DuctFittingAnnotationSize { get; set; }
     public Dictionary<uint, OwnPartitionParts.WallParts>? OwnPartitionWallParts { get; set; }
     public Dictionary<uint, int> OwnWallSide0Ids { get; } = new();
     /// <summary>Face-history table of the first BaseWallGStep of the current own wall root (see
@@ -16,10 +20,86 @@ internal class ParsingState
     /// <summary>The <see cref="RvtReaderOptions.SeparateFacesWithDistinctOpenings"/> of the read this state belongs to; a value of the read, so
     /// reads with different options, even at the same time, do not affect each other.</summary>
     internal bool SeparateFacesWithDistinctOpenings { get; init; }
+
+    /// <summary>The key layouts that the named fields of the stored records share (see <see cref="Parsing.NativeFieldMap{TValue}"/>).</summary>
+    internal Parsing.NativeFieldLayouts NativeFieldLayouts { get; } = new();
+
+    /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
+    internal bool ShareEqualVertices { get; init; }
+
+    /// <summary>Set with <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>: a decoded block remembers where its bytes lie until
+    /// <see cref="UndrawnFaces"/> is chosen.</summary>
+    internal bool KeepBlockSources { get; init; }
+
+    /// <summary>With <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>, once the blocks are decoded: the bytes of the blocks
+    /// whose owner gives up its faces when it is built (ElementBuilder.ChooseUndrawnFaces).</summary>
+    internal UndrawnFaceSource? UndrawnFaces { get; set; }
+
+    internal sealed class UndrawnFaceSource
+    {
+        internal readonly Dictionary<uint, (byte[] Bytes, uint Size, GRepData Block)> Blocks = new();
+        /// <summary>The owners that are never drawn (ElementBuilder.OwnersNeverDrawn), from the choice until the elements are
+        /// built: such an element gives up the faces of the symbols it places also where they were clipped to its box.</summary>
+        internal HashSet<uint>? NeverDrawn;
+        /// <summary>The reader takes no measures at the other detail levels: a block may give up its faces itself.</summary>
+        internal bool LeaveBlocks { get; init; }
+        /// <summary>The geometry of the owners whose block gave up its faces as soon as it was chosen: built from the faces
+        /// before they went, and left to demand itself. The build of the element takes it from here.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, (RvtIO.Model.GeometryData Geometry, GRepData Block)> Prebuilt = new();
+        /// <summary>The elements that gave up their faces, the faces they gave up, the times such faces were built again, the
+        /// blocks that gave up their faces and the times such a block was decoded again.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> Left = new(), Rebuilt = new(), BlocksLeft = new(), BlocksDecodedAgain = new();
+        internal readonly System.Runtime.CompilerServices.StrongBox<long> LeftFaces = new();
+
+        /// <summary>Set when the blocks of the owners that wait are about to be decoded: a large block of such an owner gives up
+        /// its faces in the thread that decoded it (ElementBuilder.LeaveBlockAtDecode), so that the largest blocks of a model
+        /// are not all held until the last one is decoded. The owners that wait are never drawn (the content of the documents
+        /// of loaded families and the records outside the element table, which is exact), and a block of theirs is decoded
+        /// only after the blocks that led to it are stored, so the placements that read it are mostly known.</summary>
+        internal DecodeLeave? AtDecode;
+
+        /// <param name="Collected">How many blocks the scan collected for each owner: a block that is the only one of its
+        /// owner is the block the owner keeps.</param>
+        /// <param name="MinFaces">A block of fewer faces waits for the choice made when all blocks are decoded.</param>
+        /// <param name="BytesPerFace">See ElementBuilder.UndrawnBlockBytesPerFace.</param>
+        internal sealed record DecodeLeave(Dictionary<uint, int> Collected, int MinFaces, int BytesPerFace);
+
+        /// <summary>The blocks that gave up their faces in the thread that decoded them.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> BlocksLeftAtDecode = new();
+    }
+
+    /// <summary>Set with <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: what the faces left to demand are built from again.</summary>
+    internal PlacedFaceSource? PlacedFaces
+    {
+        get => _placedFaces;
+        // The source reads from this state until the reader detaches it: faces read while the elements are built come from here.
+        init { _placedFaces = value; if (value != null) value.State = this; }
+    }
+    private readonly PlacedFaceSource? _placedFaces;
+
+    /// <summary>The geometry blocks of the elements whose placed faces are left to demand, and of the symbols they place, with the
+    /// state the placement reads them from: first the state of the read, after the elements are built a state that holds these
+    /// blocks alone, so that the rest of the read can be released.</summary>
+    internal sealed class PlacedFaceSource
+    {
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> Blocks = new();
+        internal volatile ParsingState State = null!;
+        /// <summary>The elements that gave up placed faces clipped to their box, and the times placed faces were built again.</summary>
+        internal readonly System.Runtime.CompilerServices.StrongBox<int> LeftClipped = new(), Rebuilt = new();
+
+        /// <summary>From here on the faces are built from a state that holds their blocks alone: <paramref name="read"/> is not held.</summary>
+        internal void Detach(ParsingState read) => State = new ParsingState
+        {
+            SeparateFacesWithDistinctOpenings = read.SeparateFacesWithDistinctOpenings,
+            GrepBlocks = new Dictionary<uint, GRepData>(Blocks),
+            FamilyInstanceTransforms = read.FamilyInstanceTransforms,
+        };
+    }
     public HashSet<uint> OwnCurrentWallRoots { get; } = new();
     public Dictionary<uint, IReadOnlyDictionary<uint, uint>> OwnCurrentWallFaceGroups { get; } = new();
     /// <summary>Element-table membership. Values are zero: ElemRec has no type/class column.</summary>
     public Dictionary<uint, uint> ElemTable { get; set; } = new();
+    internal ElementIdMap? ElementIds { get; set; }
 
     /// <summary>Per-element workset ids from ElemTable offset-20 (workshared files only).</summary>
     public Dictionary<uint, uint> ElemWorksets { get; set; } = new();
@@ -82,18 +162,12 @@ internal class ParsingState
         return null;
     }
 
-    /// <summary>Numeric length/thermal export plan, not emitted IFC units. Computed
-    /// so later duplicate roots or rejected display projections revoke acceptance.</summary>
-    public Ifc.IfcNumericUnitPlan? OwnDocumentIfcNumericUnitPlan
-        => Ifc.IfcNumericUnitPlan.Create(OwnDocumentUnitOptions?.Value, OwnDocumentUnitConversions, out _);
-
-    /// <summary>First block classId (low16) seen per element in the continuous walk. Used to
-    /// assign category from the empirical high-purity classIdx->category table, applied late.</summary>
-    public Dictionary<uint, ushort> ElemClassIdx { get; } = new();
-
     /// <summary>ElementHeader.m_categroryId of the element records the continuous walk accepted (see <see cref="ElementHeaderCategory"/>);
     /// a null value marks an id whose records disagree or whose header could not be read.</summary>
     public Dictionary<uint, int?> HeaderCategories { get; } = new();
+
+    // Categories proved by the current project's own framed header and a compatible root.
+    internal Dictionary<uint, int?> CurrentFramedCategories { get; } = new();
 
     /// <summary>ElementHeader.m_designOptionId per element id (files with 64-bit ids; null: the records of the id disagree).</summary>
     public Dictionary<uint, int?> HeaderDesignOptions { get; } = new();
@@ -102,11 +176,7 @@ internal class ParsingState
     /// a verdict when the records agree it is there or agree there is none, null when they disagree or no record was read.</summary>
     public Dictionary<uint, Parsing.ElementHeaderBox?> HeaderBoundingBoxes { get; } = new();
 
-    /// <summary>The file's own class schema when its element ids are 64-bit (Revit 2025 layout, see <see cref="Parsing.WideElementRecords"/>);
-    /// null for the 32-bit layouts, which keep the shipped Revit 2022 tables.</summary>
-    public Parsing.FileSchema? WideSchema { get; set; }
-
-    /// <summary>The partition chunks of this <see cref="WideSchema"/> file were rewritten into the Revit 2022 layout (<see cref="Parsing.R22Transcoder"/>),
+    /// <summary>The partition chunks of this <see cref="JsonReadFacts.WideSchema"/> file were rewritten into the Revit 2022 layout (<see cref="Parsing.R22Transcoder"/>),
     /// so the 2022 record, block and geometry readers apply to them.</summary>
     public bool R22View { get; set; }
 
@@ -127,22 +197,24 @@ internal class ParsingState
 
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
+    /// <summary>True when the streams of a file that was rewritten into the Revit 2022 layout were let go once its element
+    /// records were read, before the blocks were decoded (a read that releases its partitions).</summary>
+    internal bool FileStreamsReleasedBeforeBlocks { get; set; }
 
     /// <summary>True for a file in the Revit 2022 layout (without its own class schema, or in the <see cref="R22View"/>) whose every
     /// partition stream is read by its framing: the readers take the records of the project's own block (<see cref="FramedPartitions"/>)
     /// instead of scanning the partition chunks.</summary>
     internal bool ReadsFramedRecords => (WideSchema == null || R22View) && FramedPartitions is { Count: > 0 } framed && framed.All(f => f is { IdWidth: 4 });
 
-    /// <summary>The own name of an element of a <see cref="WideSchema"/> file, read from its root block by the schema-driven walk.</summary>
-    public Dictionary<uint, string> WideNames { get; } = new();
-
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
+    public IReadOnlyDictionary<uint, PlanWire>? PlanWires { get; set; }
+    public IReadOnlyDictionary<uint, IReadOnlyList<MatchlineSegment>>? Matchlines { get; set; }
 
     /// <summary>The beam systems (JoistSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.JoistSystemData> JoistSystems { get; } = new();
 
-    /// <summary>Schema name of the Element-derived root class per element id, filled only for <see cref="WideSchema"/> files.</summary>
+    /// <summary>Schema name of the Element-derived root class per element id, filled only for <see cref="JsonReadFacts.WideSchema"/> files.</summary>
     public Dictionary<uint, string> NativeRootClassNames { get; } = new();
 
     /// <summary>Local worksharing username from BasicFileInfo ("Username: ..."); null when not
@@ -151,25 +223,55 @@ internal class ParsingState
     public HashSet<uint> AllKnownIds { get; set; } = new();
     public Dictionary<uint, List<string>> ElemStrings { get; set; } = new();
     public Dictionary<uint, List<string>> ElemScanStrings { get; set; } = new();
-    public Dictionary<uint, List<double>> ElemDoubles { get; set; } = new();
+    // PrePropagateBipDoubles can share inherited maps. After that pass they are read-only.
     public Dictionary<uint, Dictionary<int, double>> ElemBipDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<uint, string>> ElemParamStrings { get; set; } = new();
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
     public Dictionary<uint, BaseElementFields> ElemBaseFields { get; set; } = new();
     public Dictionary<uint, GRepData> GrepBlocks { get; set; } = new();
+    /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the ids that nothing kept refers to so far, of the
+    /// records outside the element table and, once the walk has read the family ids, of <see cref="FamilyDocumentElements"/>.
+    /// Their geometry blocks are not decoded and no element is built for them. Null when every record is read.</summary>
+    public HashSet<uint>? RecordsNotReferredTo { get; set; }
+    /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the elements of the element table that belong to the
+    /// document of a loaded family, each with the id of that family: the family id of its own record (m_famId above zero).
+    /// They are no elements of the project: like a record outside the table, one is read only when something kept, other
+    /// than its family, refers to it. Null until the walk has read the family ids, and when every record is read.</summary>
+    public Dictionary<uint, int>? FamilyDocumentElements { get; set; }
+    /// <summary>The geometry blocks the block scan collected in its two passes, when <see cref="RecordsNotReferredTo"/> is set.
+    /// The scan decodes none of them: the walk decodes from here, in their order, the blocks of the owners that do not wait,
+    /// and then those of an owner that is referred to after all.</summary>
+    public List<Parsing.BlockParser.PendingGRep>[]? CollectedGReps { get; set; }
+    /// <summary>The records outside the element table that were built although their geometry had not been decoded: an
+    /// element refers to them only through a value that exists once elements are built.</summary>
+    public int BuiltWithoutDecodedGeometry { get; set; }
+    // Symbol-local faces are read-only to the placement pass. The cache is scoped to model building.
+    internal System.Collections.Concurrent.ConcurrentDictionary<GRepData, Lazy<Model.GeometryData?>>? SymbolPlacementGeometry { get; set; }
+    internal Dictionary<uint, Model.Parameter.DefinitionData>? ReaderParameterDefinitions { get; set; }
+    public Dictionary<uint, PlanFixtureGraphics> PlanFixtureGraphicsBySymbol { get; } = new();
+    public Dictionary<int, IReadOnlyList<StyledModelLine>> AnalyticalMemberGraphics { get; } = new();
+    public Dictionary<uint, DetailGraphics> DetailGraphicsByElement { get; } = new();
+    public Dictionary<int, IReadOnlyList<ImportedCadGraphic>> ImportedCadGraphics { get; } = new();
     internal Dictionary<uint, (int BlockCount, TfBlockDeserializer.OwnRailingQuantityInput? Input)> RailingQuantityInputs { get; } = new();
 
-    /// <summary>While set, the symbols placed from <see cref="GrepBlocks"/> are taken at the Coarse detail level.</summary>
-    public bool CoarseView { get; set; }
-    public bool IncludeNonVisibleQuantities { get; set; }
-
-    /// <summary>The detail level the geometry is placed at: 0 Fine, 1 Coarse, 2 Medium.</summary>
-    public int DetailView { get; set; }
     public Dictionary<uint, (int BlockCount, GRepData? Body, string? Failure)> OwnWallPlanarBodies { get; } = new();
 
     /// <summary>FamilySymbol.m_complexCutGeoms decoded as an exact family-local BRep.
     /// Kept separate from the symbol's visible GRep because it is a void operand.</summary>
     public Dictionary<uint, GRepData> FamilyCutGreps { get; } = new();
+
+    /// <summary>Drops the decoded geometry blocks once every element has its own geometry and the quantity pass has read
+    /// them. A caller that reads this state after the read (the Compact JSON export, the command line tool) must not ask for it.</summary>
+    internal void ReleaseDecodedGeometry()
+    {
+        // Emptied in place: a caller's loop variable may still point at a dictionary, and then a replaced one would stay alive.
+        GrepBlocks.Clear();
+        GrepBlocks.TrimExcess();
+        OwnWallPlanarBodies.Clear();
+        OwnWallPlanarBodies.TrimExcess();
+        FamilyCutGreps.Clear();
+        FamilyCutGreps.TrimExcess();
+    }
     /// <summary>FamilySymbol InsertableObj cut profiles decoded from m_pCutLoops,
     /// m_cutDirs and m_cutIndices. These are distinct from m_complexCutGeoms.</summary>
     public Dictionary<uint, List<Model.FamilyCutLoopData>> FamilyCutLoops { get; } = new();
@@ -244,17 +346,9 @@ internal class ParsingState
     /// <summary>Semantic Element kind/owner prefix, independent of display names
     /// and later subtype fields. Every Element root counts against target uniqueness.</summary>
     public Dictionary<uint, (int BlockCount, ushort? ClassId)> ComputedSymbolTargetClasses { get; } = new();
-    /// <summary>Own FamilySymbol SymbolInfo name; every Symbol subclass root counts.</summary>
-    public Dictionary<uint, (int BlockCount, string? Name)> FamilySymbolNames { get; } = new();
 
     /// <summary>Own roof/railing attribute links; all HostObject/BaseRailing roots count.</summary>
     public Dictionary<uint, (int BlockCount, ushort ClassId, int? TypeId)> RoofOrRailingTypeIds { get; } = new();
-    /// <summary>Own RoofAttributes/StairsRailingAttr names; all Symbol roots count.</summary>
-    public Dictionary<uint, (int BlockCount, ushort ClassId, string? Name)> RoofOrRailingTypeNames { get; } = new();
-
-    /// <summary>Own Symbol-subclass roots: every root counts; only a well-formed own root
-    /// records its class and family discriminator. Duplicates clear both.</summary>
-    public Dictionary<uint, (int BlockCount, ushort ClassId, int? Discriminator)> SystemTypeRoots { get; } = new();
 
     /// <summary>Own StairsRunType/StairsLandingType/StairsSupportType SymbolInfo names. SystemTypeRoots
     /// separately counts every Symbol root, including unsupported/conflicting classes.</summary>
@@ -281,7 +375,12 @@ internal class ParsingState
 
     /// <summary>Material element id -> the cut and surface fill pattern ids of its Material record (-1 when the
     /// material has no pattern of that kind), for the blocks that decoded exactly once.</summary>
-    public Dictionary<uint, (int BlockCount, int CutPatternId, int SurfacePatternId)> MaterialPatterns { get; } = new();
+    public Dictionary<uint, (int BlockCount, int CutPatternId, int SurfacePatternId, int? SurfacePatternColor, int? CutPatternColor)> MaterialPatterns { get; } = new();
+
+    public (double BaseFeet, int MaterialId)? SiteCutGraphics { get; set; }
+    public int SiteCutGraphicsCount { get; set; }
+    public (int Method, int Units)? PropertyBearingFormat { get; set; }
+    public int PropertyBearingFormatCount { get; set; }
 
     /// <summary>GStyleElem (class 2050) -> GStyle.m_materialElemId and the style's category; MaterialId is null when the
     /// block did not decode. A repeated block clears it.</summary>
@@ -342,7 +441,7 @@ internal class ParsingState
 
     /// <summary>Own wall-root (SWall/ArcWall) top-attachment source: every root counts;
     /// an unreadable root records null. Duplicates clear the value.</summary>
-    public Dictionary<uint, (int BlockCount, bool? JoinedToTop)> WallJoinedToTop { get; } = new();
+    public Dictionary<uint, (int BlockCount, bool? JoinedToTop, int[]? Targets)> WallJoinedToTop { get; } = new();
 
     /// <summary>Control joins of each wall's own driver
     /// (<see cref="Parsing.TfBlockDeserializer.ExtractWallEndJoins"/>); null when the block is
@@ -368,6 +467,13 @@ internal class ParsingState
     /// Per layer: thickness (ft), material function, material element ID.</summary>
     public Dictionary<uint, List<CompoundLayer>> CompoundLayers { get; set; } = new();
 
+    // Named m_variableLayerIdx from the roof type's unambiguous compound structure.
+    public Dictionary<uint, int> RoofVariableLayerIndices { get; } = new();
+    public Dictionary<uint, (int Exterior, int Interior)> HostTypeShellLayers { get; } = new();
+
+    // Named m_coarseScaleFillPatternElemId / m_coarseScaleFillColor of a wall type's compound structure.
+    public Dictionary<uint, (int PatternId, int Color)> HostTypeCoarseFills { get; } = new();
+
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a
     /// unique owner block instead of losing provenance in the aggregate ElemStrings bag.</summary>
@@ -389,12 +495,6 @@ internal class ParsingState
     /// retains its count but clears Layers, so later consumers can fail closed.</summary>
     public Dictionary<uint, (int BlockCount, RawCompoundStructureLayer[]? Layers)>
         CeilingCompoundStructureLayerSource { get; set; } = new();
-
-    /// <summary>Own HostObjAttr CompoundStructure fields and own SymbolInfo name.
-    /// Deferred objects after these records are not part of this metadata validation.
-    /// Every HostObjAttr root counts, including unsupported/malformed/duplicate roots.</summary>
-    public Dictionary<uint, (int BlockCount, ushort ClassId, RawCompoundStructureLayer[]? Layers, string? TypeName)>
-        HostTypeCompoundStructures { get; } = new();
 
     /// <summary>Own bounded class-646 CEILING_THICKNESS getter result in internal feet.
     /// HostTypeCompoundStructures and SystemTypeRoots retain all ambiguity counts.</summary>
@@ -428,6 +528,7 @@ internal class ParsingState
 
     /// <summary>GeoSite (class 2071) latitude and longitude in radians by element id; the last block wins.</summary>
     internal Dictionary<uint, (double Latitude, double Longitude)> GeoSites { get; } = new();
+    internal Dictionary<uint, double> GeoSiteTimeZones { get; } = new();
 
     /// <summary>GeoSite (class 2071) m_placeName by element id; the last block wins.</summary>
     internal Dictionary<uint, string> GeoSitePlaceNames { get; } = new();
@@ -447,10 +548,21 @@ internal class ParsingState
     /// the serialized datum text, free end, bubble end and cut vector. The element-level
     /// name remains authoritative for the grid mark because datum text may name its head type.</summary>
     public Dictionary<uint, GridDatumData> GridDatums { get; } = new();
+    public Dictionary<uint, Model.GridPlaneData> LevelPlanes { get; } = new();
+    public Dictionary<uint, AreaSketchPlane> AreaReinforcementPlanes { get; } = new();
+    public Dictionary<uint, bool> WireframePlans { get; } = new();
+    public Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay { get; } = new();
+    public IReadOnlyDictionary<uint, ViewModelDisplay>? SectionDisplays { get; set; }
+    public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
+    public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
+    public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }
 
     /// <summary>Datum plane of a Level block (class 2299): envelope, origin and X / Y vectors (feet).
     /// Null when the block did not decode; a repeated block clears it.</summary>
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.LevelDatum? Datum)> LevelDatums { get; } = new();
+
+    public Dictionary<int, (int BlockCount, Parsing.TfBlockDeserializer.ViewDatumExtents Extents)> DatumExtents { get; } = new();
+    public Dictionary<int, Parsing.TfBlockDeserializer.DatumHead?> DatumHeads { get; } = new();
 
     /// <summary>GridAttributes block (class 2109) -> the center-segment category id whose projection
     /// graphics style inks the grid's center line. Null when the block did not decode; a repeated
@@ -470,11 +582,8 @@ internal class ParsingState
 
     /// <summary>Curve line style + length from the full CurveElem schema walk (handles
     /// detail arcs the GInfoBlob pattern scan can't reach).</summary>
-    public Dictionary<uint, (int GStyle, double Length)> CurveGeometry { get; set; } = new();
+    public Dictionary<uint, (int GStyle, double Length, (double X, double Y, double Radius)? Circle, Model.LocationCurve? Arc)> CurveGeometry { get; set; } = new();
 
-    /// <summary>Native parameter stores per element, deserialized from the Element base
-    /// class m_pParamValueSet* containers (schema-driven).</summary>
-    public Dictionary<uint, TfBlockDeserializer.NativeParams> NativeParams { get; set; } = new();
     /// <summary>Elements whose NativeParams came from a block of their own ElemTable class (the element root).</summary>
     public HashSet<uint> NativeParamsFromRootClass { get; } = new();
 
@@ -524,6 +633,8 @@ internal class ParsingState
         && root.BlockCount == 1 && root.ClassId is ushort cls && TfBlockDeserializer.IsSubclassOf(cls, 2870);
     public Dictionary<uint, (int BlockCount, int? StairId)> RailingStairHostRoots { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairRunInput? Input)> StairRunInputRoots { get; } = new();
+    public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairRoot? Root)> LegacyStairRoots { get; } = new();
+    public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairSymbol? Symbol)> LegacyStairSymbols { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairNameParameters? Input)> StairNameParameterRoots { get; } = new();
     public Dictionary<uint, (int BlockCount, string? Name)> StairNamingDefinitionRoots { get; } = new();
 
@@ -535,6 +646,10 @@ internal class ParsingState
     /// <summary>Transparency and smoothness (integer percent) of the materials whose 0x09B6 block holds them but no
     /// shading entry (the colour of those comes from the holder vote). Key = material element ID.</summary>
     public Dictionary<uint, (int Transparency, int Smoothness)> MaterialFinishes { get; } = new();
+
+    /// <summary>The colour (Revit 0x00BBGGRR) of the appearance asset of a material, read from the main colour property of its
+    /// schema in the 0x09B6 block. Key = material element ID. A material whose asset colour is a texture has no entry.</summary>
+    public Dictionary<uint, int> MaterialAssetColors { get; } = new();
 
     /// <summary>HVAC space-type load parameters decoded from 0x085A blocks (HVACLoadSpaceType).
     /// Key = space-type element ID; Value = (BIP id -> value) for the ~14 heat-gain / load /
@@ -604,11 +719,6 @@ internal class ParsingState
     /// <summary>Element names extracted natively from 0xFFFF blocks (SymbolInfo.Name equivalent).</summary>
     public Dictionary<uint, string> NativeElementNames { get; set; } = new();
 
-    /// <summary>Authoritative element names from name-table entries.
-    /// Pattern: [01][holderEid][FF x28][01][targetId][len][UTF-16 name][catId][parentHolderId|GUID].
-    /// Maps NAMED element id (targetId) -> name.</summary>
-    public Dictionary<uint, string> ElementNameTable { get; set; } = new();
-
     /// <summary>Name-holder element -> named element. The holder is the small companion
     /// element that owns the name-table block (often targetId+1).</summary>
     public Dictionary<uint, uint> NameHolderTarget { get; set; } = new();
@@ -667,6 +777,7 @@ internal class ParsingState
 
     /// <summary>Block classIdx inventory: classIdx -> (count, totalBytes, sampleElemIds, sampleData).</summary>
     public Dictionary<uint, BlockClassStats> BlockClassInventory { get; set; } = new();
+    internal bool CollectBlockClassInventory { get; init; } = true;
 
     /// <summary>ForgeTypeId Spec Registry extracted from 0x0FBD blocks.
     /// Maps spec URN -> (symbolURN, unitURN, conversionFactor).</summary>

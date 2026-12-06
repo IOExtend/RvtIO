@@ -258,8 +258,8 @@ public class ApiTests : IClassFixture<TestFileFixture>
     public void Proxy289128_BoundingBox_Max()
     {
         var elem = _doc.GetElement(289128)!;
-        Assert.NotNull(elem.BoundingBox);
-        var bb = elem.BoundingBox!;
+        Assert.NotNull(elem.Geometry?.BoundingBox);
+        var bb = elem.Geometry!.BoundingBox!;
         // The decoded GRep tight box (the solid's own extent). The Revit API box (max 2.654414019,
         // -32.118067624, 12.385170604) is the root box m_bBox, asserted in RootBoundingBox_MatchesRevitApi.
         Assert.Equal(1.998246040, bb[3], 3);    // maxX
@@ -271,7 +271,7 @@ public class ApiTests : IClassFixture<TestFileFixture>
     public void Proxy289128_BoundingBox_Min()
     {
         var elem = _doc.GetElement(289128)!;
-        var bb = elem.BoundingBox!;
+        var bb = elem.Geometry!.BoundingBox!;
         // Tight box; the Revit API box (min -0.035874695, -34.452753211, 0) is the root box, see RootBoundingBox_MatchesRevitApi.
         Assert.Equal(0.620293, bb[0], 3);       // minX
         Assert.Equal(-34.452753211, bb[1], 3);  // minY
@@ -393,7 +393,7 @@ public class ApiTests : IClassFixture<TestFileFixture>
     public void Proxy289128_Centroid()
     {
         var elem = _doc.GetElement(289128)!;
-        var bb = elem.BoundingBox!;
+        var bb = elem.Geometry!.BoundingBox!;
         double cx = (bb[0] + bb[3]) / 2;
         double cy = (bb[1] + bb[4]) / 2;
         double cz = (bb[2] + bb[5]) / 2;
@@ -405,7 +405,8 @@ public class ApiTests : IClassFixture<TestFileFixture>
     }
 
     // Revit API BoundingBox of the walls and of the opening instance 289128: the root box m_bBox of the GRep
-    // (feet), which can be larger than the tight box returned by Element.BoundingBox.
+    // (feet). Element.BoundingBox, the outline of the element header, is the same box on these elements; the tight
+    // box on Element.Geometry.BoundingBox can be smaller.
     [SkippableTheory]
     [InlineData(263584, -36.086900, 8.183259, 0.0, 34.123074, 32.030766, 13.123360)]
     [InlineData(263597, -36.086900, -33.796585, 0.0, -35.102648, 31.353413, 13.123360)]
@@ -413,10 +414,16 @@ public class ApiTests : IClassFixture<TestFileFixture>
     [InlineData(289128, -0.035875, -34.452753, 0.0, 2.654414, -32.118068, 12.385171)]
     public void RootBoundingBox_MatchesRevitApi(int id, double minX, double minY, double minZ, double maxX, double maxY, double maxZ)
     {
-        var root = _doc.GetElement(id)!.Geometry!.RootBoundingBox;
+        var element = _doc.GetElement(id)!;
+        var root = element.Geometry!.RootBoundingBox;
         Assert.NotNull(root);
+        Assert.NotNull(element.BoundingBox);
         double[] expected = [minX, minY, minZ, maxX, maxY, maxZ];
-        for (int i = 0; i < 6; i++) Assert.Equal(expected[i], root![i], 3);
+        for (int i = 0; i < 6; i++)
+        {
+            Assert.Equal(expected[i], root![i], 3);
+            Assert.Equal(expected[i], element.BoundingBox![i], 3);
+        }
     }
 
     // Wall 263623 (two opening instances): the stored root box and the tight box coincide, but their Z range
@@ -648,11 +655,12 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     public void Level355_Name()
     {
         var elem = _doc.GetElement(355)!;
-        // The level's own name is LEVEL_NAME (Revit API Level.Name); Element.Name resolves to the name of its
-        // type, as for walls (the exported storey has the ObjectType "Уровень:Верхний брус 8 мм").
+        // A level keeps its own name, as Revit API Level.Name does (also LEVEL_NAME). The name of its type stays on
+        // the type element; the exported storey takes its ObjectType from it.
         Assert.Equal("Уровень 1", elem.LookupParameter("LEVEL_NAME")!.AsString());
         Assert.Equal("Уровень 1", elem.LookupParameter("DATUM_TEXT")!.AsString());
-        Assert.Equal("Верхний брус 8 мм", elem.Name);
+        Assert.Equal("Уровень 1", elem.Name);
+        Assert.Equal("Верхний брус 8 мм", _doc.GetTypeElement(elem)!.Name);
     }
 
     [SkippableFact]
@@ -667,7 +675,7 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
                 Assert.Null(element.SerializedExportId);
                 return;
             }
-            Assert.Equal(Parsing.ElementExportIds.ExportId(Guid.Parse(uniqueId[..36]), Convert.ToUInt32(uniqueId[37..], 16)),
+            Assert.Equal(Parsing.ElementExportIds.ExportId(Guid.Parse(uniqueId[..36]), Convert.ToUInt64(uniqueId[37..], 16)),
                 element.SerializedExportId);
         });
     }

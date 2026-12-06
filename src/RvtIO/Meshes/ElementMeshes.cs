@@ -1,4 +1,6 @@
+using RvtIO.BuiltIns;
 using RvtIO.Geometry.Meshing;
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 
@@ -20,7 +22,7 @@ namespace RvtIO.Meshes;
 /// elements are listed themselves; a placement of a drawable element is likewise left out of an element's placements. A
 /// drawable element is listed when it has a geometry record, or, in a document whose geometry was not decoded, a bounding box.
 /// Other product rules of the IFC export are not applied, so the meshes can include elements that the IFC leaves out: the
-/// "export to IFC" flag, topography, walls that are not visible, curtain panels that are walls, family instances whose level is
+/// "export to IFC" flag, IFC site assembly, walls that are not visible, curtain panels that are walls, family instances whose level is
 /// not a project level, curtain children without bounds, openings of hidden walls, and the rebar rules.</para>
 /// <para>Faces of Geometry nodes that Revit does not take (another detail level) are left out when the element has faces of
 /// nodes it takes and no ghost node (a node Revit exports that has no decoded polygon, which also makes the element
@@ -35,6 +37,7 @@ public static class ElementMeshes
     private const int RevealsCategoryId = -2000182;
     private const int WallsCategoryId = -2000011;
     private const double RigidTolerance = 1e-6;
+    private const double ArcChordErrorFeet = 0.001 / 0.3048;
 
     /// <summary>The meshes of the drawable elements of <paramref name="document"/>.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
@@ -43,7 +46,7 @@ public static class ElementMeshes
         ArgumentNullException.ThrowIfNull(document);
         options ??= new ElementMeshOptions();
         var info = document.RawData;
-        var drawable = DrawableElements(info);
+        var drawable = DrawableElements(info, options.IncludeModelLinesAndReinforcement);
         var drawableIds = drawable.Select(item => item.Element.Id).ToHashSet();
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
         var placedSymbols = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
@@ -82,7 +85,8 @@ public static class ElementMeshes
         {
             if (geometry.ExactMappedInstances is not { Count: > 0 } mapped || geometry.PlacedSymbolClipped || geometry.PlacedSymbolBox)
                 return null;
-            bool dropsUntaken = DropsUntakenNodes(geometry.Faces, geometry.GhostNodes is { Count: > 0 });
+            bool dropsUntaken = geometry.FacesOnDemand is { } left ? geometry.GhostNodes is not { Count: > 0 } && left.AnyTakenNode
+                : DropsUntakenNodes(geometry.Faces, geometry.GhostNodes is { Count: > 0 });
             var placements = new List<SymbolPlacement>(mapped.Count);
             int failed = 0;
             int untriangulatedInSymbols = 0;
@@ -107,9 +111,36 @@ public static class ElementMeshes
         var elements = new List<ElementMesh>();
         foreach (var (element, body) in drawable)
         {
+            if (options.IncludeModelLinesAndReinforcement && IsStairContainer(element, body, drawableIds))
+            {
+                elements.Add(new ElementMesh
+                {
+                    ElementId = element.Id,
+                    ComponentIds = body!.ExactMappedInstances!.Select(instance => instance.SymbolId).Distinct().ToArray(),
+                    Coverage = MeshCoverage.Complete,
+                });
+                continue;
+            }
             if (body == null)
             {
-                elements.Add(new ElementMesh { ElementId = element.Id, Coverage = MeshCoverage.Undecoded });
+                var curve = options.IncludeModelLinesAndReinforcement ? ModelCurve(element) : null;
+                var line = ModelLine(curve);
+                var arc = curve is { CurveType: "Arc" } && GridAxis.Tessellate([curve], ArcChordErrorFeet) is { } samples
+                    ? samples.Select(p => new MeshVector(p[0], p[1], p[2])).ToArray() : null;
+                var linePairs = options.IncludeModelLinesAndReinforcement && AreaReinforcementBounds(element) is { } bounds
+                    && element.SerializedHostId is int hostId && document.GetElement(hostId)?.Geometry is { } host
+                    ? AreaReinforcementOutline(element.AreaReinforcementPlane!, host, bounds) : null;
+                var rebar = options.IncludeModelLinesAndReinforcement && element.RebarBars is { } bars ? ReinforcementMeshes.Build(bars) : null;
+                elements.Add(new ElementMesh
+                {
+                    ElementId = element.Id,
+                    Line = line,
+                    Arc = arc,
+                    LinePairs = linePairs,
+                    Meshes = rebar == null ? [] : [rebar],
+                    Coverage = line != null || arc != null || linePairs != null || rebar != null ? MeshCoverage.Complete
+                        : info.WideLayoutNotRewritten ? MeshCoverage.Undecoded : MeshCoverage.NoGeometry,
+                });
                 continue;
             }
             if (options.UseSymbolPlacements && ReferenceEquals(body, element.Geometry) && PlacementsOf(body) is var (placements, failedInSymbols, untriangulatedInSymbols, symbolGhosts))
@@ -138,7 +169,55 @@ public static class ElementMeshes
                 UntriangulatedFaces = failed,
             });
         }
+        if (options.IncludeDatumGeometry)
+        {
+            var existing = elements.Select(element => element.ElementId).ToHashSet();
+            double lowestLevel = info.Elements.Where(element => BuildingStoreyResolver.IsProjectLevel(element) && element.LevelPlane != null)
+                .Select(element => element.LevelPlane!.Origin[2]).Where(double.IsFinite).DefaultIfEmpty(double.NaN).Min();
+            foreach (var element in info.Elements)
+                if (!existing.Contains(element.Id) && DatumLinePairs(element, lowestLevel) is { } linePairs)
+                {
+                    elements.Add(new ElementMesh
+                    {
+                        ElementId = element.Id, LinePairs = linePairs, IsDatum = true, Coverage = MeshCoverage.Complete,
+                    });
+                }
+        }
         return new MeshSet { Elements = elements, Symbols = placedSymbols, GeometryUndecoded = info.WideLayoutNotRewritten };
+    }
+
+    private static MeshVector[]? DatumLinePairs(Element element, double lowestLevel)
+    {
+        var plane = element.CategoryId switch
+        {
+            (int)BuiltInCategory.OST_Levels when BuildingStoreyResolver.IsProjectLevel(element) => element.LevelPlane,
+            (int)BuiltInCategory.OST_Grids => element.GridPlane,
+            _ => null,
+        };
+        if (plane?.Envelope is not [var u0, var v0, var u1, var v1]
+            || plane.Origin.Length != 3 || plane.XVector.Length != 3 || plane.YVector.Length != 3
+            || !plane.Envelope.Concat(plane.Origin).Concat(plane.XVector).Concat(plane.YVector).All(double.IsFinite)
+            || !(u1 > u0 && v1 > v0)) return null;
+
+        MeshVector Point(double u, double v) => new(
+            plane.Origin[0] + u * plane.XVector[0] + v * plane.YVector[0],
+            plane.Origin[1] + u * plane.XVector[1] + v * plane.YVector[1],
+            plane.Origin[2] + u * plane.XVector[2] + v * plane.YVector[2]);
+
+        if (element.CategoryId == (int)BuiltInCategory.OST_Grids)
+        {
+            double bottom = plane.YVector[2] >= 0 ? v0 : v1;
+            if (double.IsFinite(lowestLevel) && plane.YVector[2] != 0)
+                bottom = Math.Clamp((lowestLevel - plane.Origin[2]) / plane.YVector[2], v0, v1);
+            return [Point(u0, bottom), Point(u1, bottom)];
+        }
+        // Level outlines follow the west and north bounds in project coordinates.
+        MeshVector[] corners = [Point(u0, v0), Point(u0, v1), Point(u1, v0), Point(u1, v1)];
+        double west = corners.Min(point => point.X);
+        double north = corners.Max(point => point.Y);
+        double z = plane.Origin[2];
+        MeshVector corner = new(west, north, z);
+        return [new(west, corners.Min(point => point.Y), z), corner, corner, new(corners.Max(point => point.X), north, z)];
     }
 
     // A ghost node is a Geometry node Revit exports that has no polygon here (display surfaces, or a duplicate of another node).
@@ -159,7 +238,7 @@ public static class ElementMeshes
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
     /// geometry was not decoded).</summary>
-    internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info)
+    internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info, bool includeModelLinesAndReinforcement = false)
     {
         var designOptions = DesignOptions.Of(info.Elements);
         var phaseFilter = ProductRules.BuildExportPhaseFilter(info, exportPhaseId: null, lastPhaseByDefault: true);
@@ -169,25 +248,125 @@ public static class ElementMeshes
         var drawable = new List<(Element, GeometryData?)>();
         foreach (var element in info.Elements)
         {
+            var curve = includeModelLinesAndReinforcement ? ModelCurve(element) : null;
+            bool modelLine = curve?.CurveType == "Arc" || ModelLine(curve) != null;
+            bool areaReinforcement = includeModelLinesAndReinforcement && AreaReinforcementBounds(element) != null;
+            bool rebar = includeModelLinesAndReinforcement && element.RebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
             if (element.IsBlockOnly || element.IsGroupTemplate
                 || designOptions.InNonPrimaryOption(element) == true || phaseFilter?.Excludes(element) == true
                 || element.CategoryId == RevealsCategoryId || ProductRules.IsWallRectangularOpening(element)
                 || ProductRules.IsValidatedStackedWallContainer(element, elementsById)
+                || ProductRules.IsGroupDefinitionTopography(element, elementsById)
                 || info.ElemTableIsExact && element.IsDiscovered
                 || element.SerializedFamilyId is > 0
-                || ProductRules.IsNonPhysicalCategory(element.Category))
+                || (!modelLine && !areaReinforcement && ProductRules.IsNonPhysicalCategory(element.Category)))
                 continue;
             bool namesPhase = ProductRules.HasProjectPhaseReference(element) || ProductRules.IsTransformOnlyFamily(element);
-            if (!namesPhase && (typeElementIds.Contains(element.Id) || element.CategoryId != WallsCategoryId)) continue;
+            if (!namesPhase && !modelLine && !rebar && !areaReinforcement
+                && (typeElementIds.Contains(element.Id) || element.CategoryId != WallsCategoryId)) continue;
             GeometryData? body = element.Geometry;
             if (element.SerializedComputedSymbolGeometry is { } computed) body = computed;
             else if (ProductRules.HasOnlyUnfilledFaces(element)) continue;
-            if (body != null || info.WideLayoutNotRewritten && element.BoundingBox != null) drawable.Add((element, body));
+            if (body != null || modelLine || rebar || areaReinforcement || info.WideLayoutNotRewritten && element.BoundingBox != null)
+                drawable.Add((element, body));
         }
         // A stair places its runs and landings, a model group its members: those are drawn as elements of their own.
         var ids = drawable.Select(item => item.Item1.Id).ToHashSet();
         return drawable.Where(item => item.Item2?.ExactMappedInstances is not { Count: > 0 } mapped
-            || !mapped.All(instance => ids.Contains(instance.SymbolId))).ToList();
+            || !mapped.All(instance => ids.Contains(instance.SymbolId))
+            || includeModelLinesAndReinforcement && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
+    }
+
+    private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds) =>
+        element.CategoryId == (int)BuiltInCategory.OST_Stairs && element.RootClassIs("StairsElement")
+        && body?.ExactMappedInstances is { Count: > 0 } mapped
+        && mapped.All(instance => instance.SymbolId != element.Id && drawableIds.Contains(instance.SymbolId));
+
+    private static LocationCurve? ModelCurve(Element element)
+    {
+        if (element.CategoryId is not ((int)BuiltInCategory.OST_Lines or (int)BuiltInCategory.OST_RoomSeparationLines
+            or (int)BuiltInCategory.OST_MEPSpaceSeparationLines) || element.OwnerViewId != null
+            || !element.RootClassIs("CurveElem")
+            || !element.Parameters.Any(p => p.Id == (int)BuiltInParameter.CURVE_IS_DETAIL && p.Value is 0))
+            return null;
+        return element.NativeModelArc ?? (element.Location is { CurveType: "Line" } line ? line : null);
+    }
+
+    private static double[]? AreaReinforcementBounds(Element element) =>
+        element.CategoryId == (int)BuiltInCategory.OST_AreaRein && element.RootClassIs("RebarSystem")
+        && element.AreaReinforcementPlane != null && element.SerializedHostId is > 0
+        && element.BoundingBox is [var x0, var y0, var z0, var x1, var y1, var z1] bounds
+        && bounds.All(double.IsFinite) && x0 < x1 && y0 < y1 && z0 < z1
+        ? bounds : null;
+
+    private static MeshVector[]? AreaReinforcementOutline(AreaSketchPlane plane, GeometryData host, double[] bounds)
+    {
+        const double tolerance = 1e-5; // Feet. The source envelope and face coordinates can round independently.
+        var direction = Pt3.Cross(Pt3.From(plane.XAxis), Pt3.From(plane.YAxis));
+        double length = direction.Norm;
+        if (!(length > 0 && double.IsFinite(length))) return null;
+        var normal = direction / length;
+        var origin = Pt3.From(plane.Origin);
+        var faces = host.Faces.Where(face => face.OuterVertices is { Count: >= 3 } loop &&
+            loop.All(point => point.Length == 3 && Math.Abs(normal.Dot(Pt3.From(point) - origin)) <= tolerance))
+            .Take(2).ToArray();
+        if (faces.Length != 1) return null;
+
+        // The host face supplies the outline. The area's own bounds locate its two parallel copies.
+        var points = faces[0].OuterVertices!.Select(Pt3.From).ToArray();
+        double[] axis = normal.ToArray();
+        int dominant = Math.Abs(axis[0]) >= Math.Abs(axis[1]) ? 0 : 1;
+        if (Math.Abs(axis[2]) > Math.Abs(axis[dominant])) dominant = 2;
+        var profileBounds = Bounds(points);
+        double first = (bounds[dominant] - profileBounds[dominant]) / axis[dominant];
+        double second = (bounds[dominant + 3] - profileBounds[dominant + 3]) / axis[dominant];
+        if (!double.IsFinite(first) || !double.IsFinite(second) || Math.Abs(first - second) <= tolerance) return null;
+        var front = points.Select(point => point + normal * first).ToArray();
+        var back = points.Select(point => point + normal * second).ToArray();
+        if (Bounds(front.Concat(back)).Zip(bounds).Any(pair => Math.Abs(pair.First - pair.Second) > tolerance))
+            return null;
+        var pairs = new List<MeshVector>(4 * points.Length);
+        AddOutline(front);
+        AddOutline(back);
+        return pairs.ToArray();
+
+        void AddOutline(Pt3[] loop)
+        {
+            for (int i = 0; i < loop.Length; i++)
+            {
+                var a = loop[i];
+                var b = loop[(i + 1) % loop.Length];
+                pairs.Add(new(a.X, a.Y, a.Z));
+                pairs.Add(new(b.X, b.Y, b.Z));
+            }
+        }
+
+        static double[] Bounds(IEnumerable<Pt3> source)
+        {
+            var bounds = new double[] { double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity,
+                double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity };
+            foreach (var point in source)
+            {
+                bounds[0] = Math.Min(bounds[0], point.X);
+                bounds[1] = Math.Min(bounds[1], point.Y);
+                bounds[2] = Math.Min(bounds[2], point.Z);
+                bounds[3] = Math.Max(bounds[3], point.X);
+                bounds[4] = Math.Max(bounds[4], point.Y);
+                bounds[5] = Math.Max(bounds[5], point.Z);
+            }
+            return bounds;
+        }
+    }
+
+    private static (MeshVector Start, MeshVector End)? ModelLine(LocationCurve? curve)
+    {
+        if (curve is not { CurveType: "Line" } line
+            || line.StartPoint is not [var x0, var y0, var z0] || line.EndPoint is not [var x1, var y1, var z1])
+            return null;
+        var start = new Pt3(x0, y0, z0);
+        var end = new Pt3(x1, y1, z1);
+        return start.IsFinite && end.IsFinite && (end - start).Norm is > 0 and < double.PositiveInfinity
+            ? (new(x0, y0, z0), new(x1, y1, z1)) : null;
     }
 
     /// <summary>The triangles of <paramref name="faces"/>, one mesh per material in the order the materials first appear, and the
@@ -263,7 +442,7 @@ public static class ElementMeshes
         var points = new List<(double X, double Y)>();
         var loops = new List<int[]>(rings.Count);
         var outerFlags = new bool[rings.Count];
-        double expectedArea = 0;
+        double expectedArea = 0, outerArea = 0;
         for (int ringIndex = 0; ringIndex < rings.Count; ringIndex++)
         {
             var ring = rings[ringIndex];
@@ -280,8 +459,9 @@ public static class ElementMeshes
             outerFlags[ringIndex] = ringIndex == 0;
             double ringArea = Math.Abs(GeTess.SignedArea(projected));
             expectedArea += ringIndex == 0 ? ringArea : -ringArea;
+            // the points of the first loop are the projected points of the first ring
+            if (ringIndex == 0) outerArea = ringArea;
         }
-        double outerArea = Math.Abs(GeTess.SignedArea(loops[0].Select(index => points[index]).ToList()));
 
         var triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
         double coveredArea = 0;

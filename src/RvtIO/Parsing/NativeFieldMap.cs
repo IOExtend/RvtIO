@@ -1,0 +1,248 @@
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+
+namespace RvtIO.Parsing;
+
+/// <summary>The named fields of one parsed record. While the record is read it is a dictionary. Once the record is stored
+/// (<see cref="Compact"/>) it holds an array of values and a layout - the keys, in the order the dictionary enumerated them -
+/// that every record with the same sequence of keys shares: on a large model a dictionary of its own for each record is the
+/// largest single consumer of the heap from the parse of the records to the end of the build of the elements. In either form
+/// it answers as the dictionary would, its order of enumeration included: a key added or removed after it was made compact
+/// turns it back into that dictionary first. Like a dictionary, it may be read from many threads while none writes.
+/// <see cref="Keys"/> and <see cref="Values"/> are for reading: of a compact map they are the arrays themselves.</summary>
+internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValue>
+{
+    private Dictionary<string, TValue>? _dictionary = new();
+    private NativeFieldLayout? _layout;
+    private TValue[]? _values;
+    // The slots that removals freed and no later key has taken. A dictionary gives such a slot to the next key it is given,
+    // which a list of keys that only grows would put last: while there is one, the map stays a dictionary.
+    private int _freed;
+
+    public int Count => _dictionary?.Count ?? _layout!.Keys.Length;
+
+    /// <summary>Whether the map holds a shared layout and an array of values instead of a dictionary.</summary>
+    internal bool IsCompact => _dictionary == null;
+
+    public TValue this[string key]
+    {
+        get
+        {
+            if (_dictionary is { } dictionary) return dictionary[key];
+            return _layout!.Slots.TryGetValue(key, out int slot) ? _values![slot]
+                : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+        }
+        set
+        {
+            if (_dictionary == null)
+            {
+                if (_layout!.Slots.TryGetValue(key, out int slot))
+                {
+                    _values![slot] = value;
+                    return;
+                }
+                Expand();
+            }
+            int before = _dictionary!.Count;
+            _dictionary[key] = value;
+            if (_freed > 0 && _dictionary.Count != before) _freed--;
+        }
+    }
+
+    public bool TryGetValue(string key, [MaybeNullWhen(false)] out TValue value)
+    {
+        if (_dictionary is { } dictionary) return dictionary.TryGetValue(key, out value);
+        if (_layout!.Slots.TryGetValue(key, out int slot))
+        {
+            value = _values![slot];
+            return true;
+        }
+        value = default;
+        return false;
+    }
+
+    public TValue? GetValueOrDefault(string key) => TryGetValue(key, out var value) ? value : default;
+
+    public TValue GetValueOrDefault(string key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
+
+    public bool ContainsKey(string key) => _dictionary?.ContainsKey(key) ?? _layout!.Slots.ContainsKey(key);
+
+    public void Add(string key, TValue value)
+    {
+        if (_dictionary == null)
+        {
+            if (_layout!.Slots.ContainsKey(key)) throw new ArgumentException($"An item with the same key has already been added. Key: {key}");
+            Expand();
+        }
+        _dictionary!.Add(key, value);
+        if (_freed > 0) _freed--;
+    }
+
+    public bool Remove(string key) => Remove(key, out _);
+
+    public bool Remove(string key, [MaybeNullWhen(false)] out TValue value)
+    {
+        if (_dictionary == null)
+        {
+            if (!_layout!.Slots.ContainsKey(key))
+            {
+                value = default;
+                return false;
+            }
+            Expand();
+        }
+        if (!_dictionary!.Remove(key, out value)) return false;
+        _freed++;
+        return true;
+    }
+
+    public void Clear()
+    {
+        if (_dictionary == null) Expand();
+        // An emptied dictionary fills its slots from the first again.
+        _dictionary!.Clear();
+        _freed = 0;
+    }
+
+    public void EnsureCapacity(int capacity) => _dictionary?.EnsureCapacity(capacity);
+
+    public IEnumerable<string> Keys => _dictionary != null ? _dictionary.Keys : _layout!.Keys;
+
+    public IEnumerable<TValue> Values => _dictionary != null ? _dictionary.Values : _values!;
+
+    /// <summary>The record is stored: the map gives up its dictionary for a layout shared with the records of the same keys.
+    /// Not while a removal has left a slot free (see <see cref="_freed"/>), and not above <see cref="NativeFieldLayouts.MaxKeys"/>.</summary>
+    internal void Compact(NativeFieldLayouts layouts)
+    {
+        if (_dictionary is not { } dictionary || _freed > 0 || dictionary.Count > NativeFieldLayouts.MaxKeys) return;
+        var (layout, values) = layouts.Of(dictionary);
+        _values = values;
+        _layout = layout;
+        _dictionary = null;
+    }
+
+    // A dictionary filled in the order of the layout has no free slot: it enumerates in that order and puts the next key last,
+    // as the dictionary that was made compact did.
+    private void Expand()
+    {
+        var keys = _layout!.Keys;
+        var dictionary = new Dictionary<string, TValue>(keys.Length + 1);
+        for (int index = 0; index < keys.Length; index++) dictionary.Add(keys[index], _values![index]);
+        _dictionary = dictionary;
+        _layout = null;
+        _values = null;
+    }
+
+    public Enumerator GetEnumerator() => new(this);
+    IEnumerator<KeyValuePair<string, TValue>> IEnumerable<KeyValuePair<string, TValue>>.GetEnumerator() => GetEnumerator();
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public struct Enumerator : IEnumerator<KeyValuePair<string, TValue>>
+    {
+        private Dictionary<string, TValue>.Enumerator _dictionary;
+        private readonly string[]? _keys;
+        private readonly TValue[]? _values;
+        private int _index;
+
+        internal Enumerator(NativeFieldMap<TValue> map)
+        {
+            if (map._dictionary is { } dictionary) _dictionary = dictionary.GetEnumerator();
+            else
+            {
+                _keys = map._layout!.Keys;
+                _values = map._values;
+            }
+            _index = -1;
+        }
+
+        public bool MoveNext() => _keys == null ? _dictionary.MoveNext() : ++_index < _keys.Length;
+        public KeyValuePair<string, TValue> Current => _keys == null ? _dictionary.Current : new(_keys[_index], _values![_index]);
+        object IEnumerator.Current => Current;
+        public void Reset() => throw new NotSupportedException();
+        public readonly void Dispose() { }
+    }
+}
+
+/// <summary>The keys of the records that share them, in the order the dictionary of each enumerated them, and the slot of
+/// each key in the array of values of a record. Filled when it is made and only read afterwards.</summary>
+internal sealed class NativeFieldLayout
+{
+    internal static readonly NativeFieldLayout Empty = new([]);
+
+    internal readonly string[] Keys;
+    internal readonly Dictionary<string, int> Slots;
+
+    internal NativeFieldLayout(string[] keys)
+    {
+        Keys = keys;
+        Slots = new Dictionary<string, int>(keys.Length);
+        for (int index = 0; index < keys.Length; index++) Slots.Add(keys[index], index);
+    }
+}
+
+/// <summary>The layouts of the records of one read: one for each sequence of keys. The records are parsed side by side, so
+/// a layout is looked up and added from many threads.</summary>
+internal sealed class NativeFieldLayouts
+{
+    /// <summary>A record of more keys keeps its dictionary. Such a record holds a list of items, each under keys that carry
+    /// the number of the item: its sequence of keys is rarely that of another record, and a layout of its own takes more
+    /// than the dictionary it would replace.</summary>
+    internal const int MaxKeys = 256;
+
+    private readonly ConcurrentDictionary<KeySequence, NativeFieldLayout> _layouts = new();
+    [ThreadStatic] private static string[]? t_keys;
+
+    /// <summary>The number of layouts made so far.</summary>
+    internal int Count => _layouts.Count;
+
+    /// <summary>The layout of the keys of <paramref name="fields"/> in its order of enumeration, and its values in that order.</summary>
+    internal (NativeFieldLayout Layout, TValue[] Values) Of<TValue>(Dictionary<string, TValue> fields)
+    {
+        int count = fields.Count;
+        if (count == 0) return (NativeFieldLayout.Empty, []);
+        // The keys are compared in a buffer of the thread: an array of their own is made only for a sequence that is new.
+        var keys = t_keys ??= new string[MaxKeys];
+        if (keys.Length < count) keys = new string[count];
+        var values = new TValue[count];
+        int index = 0;
+        foreach (var (key, value) in fields)
+        {
+            keys[index] = key;
+            values[index++] = value;
+        }
+        if (!_layouts.TryGetValue(new KeySequence(keys, count), out var layout))
+        {
+            var own = keys.AsSpan(0, count).ToArray();
+            layout = _layouts.GetOrAdd(new KeySequence(own, count), static (_, own) => new NativeFieldLayout(own), own);
+        }
+        return (layout, values);
+    }
+
+    private readonly struct KeySequence : IEquatable<KeySequence>
+    {
+        private readonly string[] _keys;
+        private readonly int _count;
+        private readonly int _hash;
+
+        internal KeySequence(string[] keys, int count)
+        {
+            _keys = keys;
+            _count = count;
+            var hash = new HashCode();
+            for (int index = 0; index < count; index++) hash.Add(keys[index]);
+            _hash = hash.ToHashCode();
+        }
+
+        public bool Equals(KeySequence other)
+        {
+            if (_count != other._count || _hash != other._hash) return false;
+            for (int index = 0; index < _count; index++)
+                if (!string.Equals(_keys[index], other._keys[index])) return false;
+            return true;
+        }
+
+        public override bool Equals(object? other) => other is KeySequence sequence && Equals(sequence);
+        public override int GetHashCode() => _hash;
+    }
+}
