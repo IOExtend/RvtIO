@@ -1023,6 +1023,13 @@ Core materials and category defaults use the usual wall base.
 In a fine section callout, the saved parent view identifies the detail. Its panes composite the
 material tint over the opaque view base, with surface marks and model edges drawn above them. Model
 glazing marks take their width from the saved Fill Patterns projection pen at the viewport scale.
+In a cropped fine detail, an unoverridden curtain pane receives terrain shading where the terrain
+projects into its bounds. The shade is applied to the pane's opaque Hidden Line tone underneath the
+glazing marks. In the lower pane of Typ. Wall Section, Revit's 600 dpi export lightens by 12.03 gray
+levels when both topographies are hidden. The separate controls lighten it by 3.91 and 7.34 levels.
+Hiding the pane or overriding it to 100% transparency exposes the darker retaining wall behind it.
+The same two surfaces now darken the RvtIO pane by 13.20 levels. The 144 dpi mean absolute
+gray error against the supplied PDF falls from 9.23 to 3.79 in the lower pane's measured interior.
 In opaque overview sections, the nearer opaque frame of a window hides the projected sash edges it
 covers. The frame's decoded openings leave the sash edges inside them visible.
 In overview elevations and sections with a saved view plane, a nearer transverse face of the host

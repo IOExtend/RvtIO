@@ -504,6 +504,9 @@ public static partial class ElevationPrinter
             ? new Dictionary<List<(double X, double Y)>, double>() : null;
         var paneCasters = paneReceivers != null
             ? new List<(List<(double X, double Y)> Points, double Depth, int Owner, List<List<(double X, double Y)>>? Holes)>() : null;
+        var terrainPaneReceivers = paintDetailCuts && paneReceivers == null && viewDetail == 3
+            ? new Dictionary<List<(double X, double Y)>, (System.Numerics.Vector3 Origin, System.Numerics.Vector3 Normal, double Gray)>()
+            : null;
         var roofSectionCrop = opaqueFineSection || paintDetailCuts ? sectionCrop : null;
         if (roofSectionCrop == null && opaqueSection && viewDetail == 3 && window == null
             && planeView?.ViewCrop is { Active: true } roofViewCrop && SheetComposer.ViewBasisMatches(planeView, roofViewCrop))
@@ -1164,7 +1167,7 @@ public static partial class ElevationPrinter
             bool overviewWindow = overviewTerrainAmbient != null && categoryId == (int)BuiltInCategory.OST_Windows
                 && hiddenCategories?.Contains((int)BuiltInCategory.OST_WindowsGlassProjection) != true
                 && PlacedSiteElement(element);
-            if ((overviewWindow || regularCurtainPane || (savedDetailCallout || fullCalloutPanes)
+            if ((overviewWindow || regularCurtainPane || (savedDetailCallout || fullCalloutPanes || terrainPaneReceivers != null)
                     && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels)
                 && planeView?.SectionDisplay is { } display && PlacedSiteElement(element))
                 paneTransparency = display.ElementTransparency?.GetValueOrDefault(element.Id) is > 0 and int percent
@@ -1755,14 +1758,26 @@ public static partial class ElevationPrinter
                     sideGray = (0.2126 * (wallColour & 255) + 0.7152 * ((wallColour >> 8) & 255)
                         + 0.0722 * ((wallColour >> 16) & 255)) / 255;
                 if (sideGray.HasValue) faceFills.Add(points, sideGray);
+                double? terrainPaneGray = null;
                 if (paneStyle is { } pane)
                 {
                     double viewTransmission = pane.Transmission;
                     // Small transparency overrides blend in a regular section but cover the backing in a detail.
                     if (overridePane)
                         viewTransmission = revealsBacking || paneTransparency >= 22 ? paneTransparency / 100d : 0;
-                    double opacity = Project(face.Normal, D, 1) < 0 ? 1 - viewTransmission : 0;
-                    (detailGlass ??= []).Add(points, (overridePane ? 253 / 255d : pane.Gray, opacity));
+                    bool front = Project(face.Normal, D, 1) < 0;
+                    bool terrainPane = terrainPaneReceivers != null && !overridePane
+                        && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels;
+                    double paneGray = overridePane ? 253 / 255d : pane.Gray;
+                    double opacity = front ? 1 - viewTransmission : 0;
+                    if (terrainPane && front)
+                    {
+                        // Hidden Line gives the pane its own tone in the absence of a view transparency override.
+                        paneGray = (1 - pane.Transmission) * pane.Gray + pane.Transmission;
+                        opacity = 1;
+                        terrainPaneGray = paneGray;
+                    }
+                    (detailGlass ??= []).Add(points, (paneGray, opacity));
                     if (paneReceivers != null && !overridePane && categoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                         && Project(face.Normal, D, 1) < -1 + 1e-9)
                         paneReceivers.Add(points, depth);
@@ -1927,6 +1942,8 @@ public static partial class ElevationPrinter
                     if (openings.Count > 0) paintOpenings.Add(points, openings);
                 }
                 var faceOpenings = paintOpenings.GetValueOrDefault(points);
+                if (terrainPaneGray is double receiverGray)
+                    terrainPaneReceivers!.Add(points, (AmbientVector(corners[0], 1), AmbientVector(face.Normal, 1), receiverGray));
                 if (overviewGlass)
                 {
                     overviewGlassPanes!.Add(points);
@@ -3392,8 +3409,24 @@ public static partial class ElevationPrinter
                 && !inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2)));
         }
         var foundationClips = belowBaseWallFaces is { Count: > 0 } ? FindFoundationClips(belowBaseWallFaces) : null;
+        HashSet<List<(double X, double Y)>>? terrainShadedPanes = null;
+        if (terrainPaneReceivers is { Count: > 0 })
+        {
+            var terrain = context.Where(face => face.Terrain).Select(face => face.Points).ToArray();
+            foreach (var (pane, receiver) in terrainPaneReceivers)
+            {
+                double left = pane.Min(point => point.X), right = pane.Max(point => point.X);
+                double bottom = pane.Min(point => point.Y), top = pane.Max(point => point.Y);
+                // This ground contribution is visible where the terrain projects into the height of the pane.
+                if (!terrain.Any(ring => Math.Abs(PlanPrinter.SignedArea(ClipToWindow(ring, left, right, bottom, top))) > 1e-6))
+                    continue;
+                (terrainShadedPanes ??= []).Add(pane);
+                ambient!.AddReceiver(pane, paintOpenings.GetValueOrDefault(pane), receiver.Origin, receiver.Normal,
+                    receiver.Gray, sampleTerrainToSectionPlane: true, terrainLightingOnly: true);
+            }
+        }
         var ambientTones = ambient?.Calculate(paintDetailCuts || regularFineSection ? cutFaces : null,
-            viewPlaneDepth, receiverClips: foundationClips)
+            viewPlaneDepth, windowGlass: terrainShadedPanes, receiverClips: foundationClips)
             ?? overviewTerrainAmbient?.Calculate(cutDepth: viewPlaneDepth, windowGlass: overviewGlassPanes);
         var screenCasters = screenPaneOwners ?? overviewWallCasters;
         var screenTones = screenCasters is { Count: > 0 } && screenWallReceivers is { Count: > 0 }
@@ -6549,7 +6582,7 @@ public static partial class ElevationPrinter
                 page.FillPolygonUnion(rings, fill);
             var glazing = content.Glazing;
             bool paintPane = glazing?.IsPane(points) == true && !opaquePane;
-            if (!paintPane && modelHatch == null && content.AmbientTones?.GetValueOrDefault(points) is { } shade)
+            if (!paintPane && (modelHatch == null || opaquePane) && content.AmbientTones?.GetValueOrDefault(points) is { } shade)
             {
                 page.BeginPolygonClip(rings ?? [polygon]);
                 if (shade.VisibleRegions is { } visible) page.BeginPolygonClip(visible.Select(ToPage));

@@ -8954,6 +8954,29 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DrawContent_PaintsOpaquePaneAmbientShadeUnderItsModelPattern(bool opaque)
+    {
+        List<(double X, double Y)> pane = [(0, 0), (200, 0), (200, 300), (0, 300)];
+        var shade = new PdfRasterImage(1, 1, [225, 225, 225]);
+        var panes = new Dictionary<List<(double X, double Y)>, (double Gray, double Opacity)>
+            { [pane] = (240 / 255d, opaque ? 1 : 0.1) };
+        var tones = new Dictionary<List<(double X, double Y)>, ElevationPrinter.AmbientPatch>
+            { [pane] = new(shade, 0, 0, 200, 300) };
+        var hatches = new Dictionary<List<(double X, double Y)>, ElevationPrinter.ModelHatch>
+            { [pane] = new([], []) };
+        var content = new ElevationPrinter.ElevationContent(
+            [(pane, 10, false)], [], [], [], [], 0, 0, 200, 300,
+            DetailGlass: panes, AmbientTones: tones, ModelHatches: hatches);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        ElevationPrinter.DrawContent(page, content, 20, 10, 10);
+
+        Assert.Equal(opaque, page.Images.Any(image => ReferenceEquals(image, shade)));
+    }
+
+    [Theory]
     [InlineData(0, 50, 0.5)]
     [InlineData(21, 50, 1.0)]
     [InlineData(22, 0, 0.78)]
