@@ -100,7 +100,7 @@ public partial class IfcExporter
 
     internal readonly record struct CircularExtrusion(
         double[] StartCentreFt, double[] Axis, double[] ProfileX,
-        double RadiusFt, double LengthFt);
+        double RadiusFt, double LengthFt, double InnerRadiusFt = 0);
 
     /// <summary>What the geometry writer actually materialized for one Body.</summary>
     internal readonly record struct BodyRepresentationWriteOutcome(
@@ -4648,11 +4648,14 @@ public partial class IfcExporter
                 {
                     // The container of a monolithic ramp sits at the lowest vertex of its body.
                 }
-                else if (CurrentProfile && ifcType == "IFCCOLUMN"
+                else if (CurrentProfile && CircularExtrusionBodyApplies(ifcType, elem)
                     && TryGetExactCircularExtrusion(geoForBrep, out var columnCircle))
                 {
-                    // A round column whose own body is an analytic cylinder is a circle profile extruded over its height.
-                    int columnRepresentationId = CreateCircularExtrusionRepresentation(w, columnCircle, bodySubCtxId);
+                    // A round column, a straight round pipe, conduit or duct, or a round pile whose own body is an analytic
+                    // cylinder is a circle profile extruded over its length.
+                    int columnRepresentationId = CreateCircularExtrusionRepresentation(w, columnCircle, bodySubCtxId,
+                        OthersCurrentProfileName(ResolveProductFamilyAndTypeName(
+                            elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile)));
                     shapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE", $"$,$,{StepWriter.List(R(columnRepresentationId))}");
                     bodyWriteOutcome = new BodyRepresentationWriteOutcome(
                         HasSurfaceModel: false,
@@ -8458,7 +8461,8 @@ public partial class IfcExporter
                         symbol.Geometry, out var circularExtrusion, allowTessellated: CurrentProfile))
                     symbolWrite = new FacetedShapeWriteResult(
                         [CreateCircularExtrusionRepresentation(
-                            w, circularExtrusion, subCtxId)],
+                            w, circularExtrusion, subCtxId,
+                            CurrentProfile && profileName != null ? profileName() : null)],
                         new BodyRepresentationWriteOutcome(
                             HasSurfaceModel: false,
                             HasClosedBrepOrSweptSolidBody: true,
@@ -8524,7 +8528,8 @@ public partial class IfcExporter
     internal static bool TryGetExactCircularExtrusion(
         GeometryData geometry, out CircularExtrusion extrusion, bool allowTessellated = true) =>
         TryGetQuadCircularExtrusion(geometry, out extrusion)
-        || (allowTessellated && TryGetTessellatedCircularExtrusion(geometry, out extrusion));
+        || (allowTessellated && TryGetTessellatedCircularExtrusion(geometry, out extrusion))
+        || (allowTessellated && TryGetTessellatedHollowCircularExtrusion(geometry, out extrusion));
 
     private static bool TryGetQuadCircularExtrusion(
         GeometryData geometry, out CircularExtrusion extrusion)
@@ -8736,13 +8741,29 @@ public partial class IfcExporter
             first.CompareTo(second) <= 0 ? (first, second) : (second, first);
     }
 
+    /// <summary>
+    /// The current profile writes a circle extrusion for the products Revit exports that way: a round column, a straight
+    /// pipe, conduit or round duct segment (never a flex duct or flex pipe, whose body bends), and a structural foundation exported as
+    /// a slab (a steel pipe pile).
+    /// </summary>
+    private static bool CircularExtrusionBodyApplies(string ifcType, Element element) =>
+        ifcType == "IFCCOLUMN"
+        || ifcType == "IFCFLOWSEGMENT" && element.CategoryId is not (-2008020 or -2008050)
+        || ifcType == "IFCSLAB" && element.CategoryId == -2001300;
+
     private static int CreateCircularExtrusionRepresentation(
-        StepWriter w, CircularExtrusion extrusion, int subCtxId)
+        StepWriter w, CircularExtrusion extrusion, int subCtxId, string? profileName = null)
     {
         int profileOriginId = w.Add("IFCCARTESIANPOINT", StepWriter.List("0.", "0."));
         int profilePlacementId = w.Add("IFCAXIS2PLACEMENT2D", $"{R(profileOriginId)},$");
-        int profileId = w.Add("IFCCIRCLEPROFILEDEF",
-            $".AREA.,$,{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)}");
+        string name = string.IsNullOrEmpty(profileName) ? "$" : S(profileName);
+        // A tube is the hollow circle profile: outer radius and wall thickness.
+        int profileId = extrusion.InnerRadiusFt > 0
+            ? w.Add("IFCCIRCLEHOLLOWPROFILEDEF",
+                $".AREA.,{name},{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)},"
+                + D((extrusion.RadiusFt - extrusion.InnerRadiusFt) * FeetToMetres))
+            : w.Add("IFCCIRCLEPROFILEDEF",
+                $".AREA.,{name},{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)}");
 
         int positionPointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(
             D(extrusion.StartCentreFt[0] * FeetToMetres),

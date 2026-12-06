@@ -5,6 +5,13 @@ namespace RvtIO.Ifc;
 public partial class IfcExporter
 {
     /// <summary>
+    /// How far, as a share of the radius, the end of a seam sliver may sit inside the cylinder: the flat strip that the decode
+    /// leaves between the two halves of a split cylinder ends a little inside the circle (a share of a percent on a steel pipe
+    /// pile), while every other side vertex stays on it.
+    /// </summary>
+    private const double SeamRadialSlack = 0.01;
+
+    /// <summary>
     /// Recovers an analytic circular extrusion from a closed solid whose cylinder faces are split or triangulated: every
     /// side face carries the same complete analytic cylinder provenance, every side vertex lies on that cylinder, and the
     /// remaining faces are planar caps at the two extreme axis positions that tile the whole end polygon. Side faces may be
@@ -89,7 +96,10 @@ public partial class IfcExporter
             double along = Dot(offset, axis);
             return Norm([offset[0] - along * axis[0], offset[1] - along * axis[1], offset[2] - along * axis[2]]);
         }
-        if (sides.Any(face => face.OuterVertices!.Any(point => Math.Abs(Radial(point) - radiusFt) > toleranceFt)))
+        // A vertex off the cylinder is tolerated only at a seam sliver (checked below), and then only slightly.
+        var offCylinder = sides.SelectMany(face => face.OuterVertices!)
+            .Where(point => Math.Abs(Radial(point) - radiusFt) > toleranceFt).ToList();
+        if (offCylinder.Any(point => Math.Abs(Radial(point) - radiusFt) > SeamRadialSlack * radiusFt))
             return false;
         var allPositions = geometry.Faces.SelectMany(face => face.OuterVertices!).Select(Axial).ToList();
         double low = allPositions.Min(), high = allPositions.Max();
@@ -160,8 +170,38 @@ public partial class IfcExporter
             double capArea = caps.Where((_, index) => capEnd[index] == end).Sum(face => PolygonArea(face.OuterVertices!));
             if (ringArea <= 0 || Math.Abs(capArea - ringArea) > 1e-6 * ringArea + 1e-12) return false;
         }
-        double lateral = Perimeter(rings[0]) * lengthFt;
+        // A ring edge that no side face spans is a seam sliver the decode left out (a cylinder split in two halves leaves a
+        // narrow strip at each seam). Such a strip is accepted only when it is much narrower than the faces that are there:
+        // the strip is part of the same cylinder, so the circle still describes the body.
+        var ringChords = Enumerable.Range(0, rings[0].Count)
+            .Select(index => (From: rings[0][index], To: rings[0][(index + 1) % rings[0].Count])).ToList();
+        bool Spans((double[] From, double[] To) chord) => sides.Any(face =>
+            face.OuterVertices!.Any(point => Norm(Sub(Head(point), chord.From)) <= toleranceFt
+                && Math.Abs(Axial(point) - Axial(chord.From)) <= toleranceFt)
+            && face.OuterVertices!.Any(point => Norm(Sub(Head(point), chord.To)) <= toleranceFt
+                && Math.Abs(Axial(point) - Axial(chord.To)) <= toleranceFt));
+        double ChordLength((double[] From, double[] To) chord) => Norm(Sub(chord.From, chord.To));
         double sideArea = sides.Sum(face => PolygonArea(face.OuterVertices!));
+        bool tilesWholeSurface = Math.Abs(sideArea - Perimeter(rings[0]) * lengthFt)
+            <= 1e-6 * Perimeter(rings[0]) * lengthFt + 1e-12;
+        var missingChords = tilesWholeSurface ? [] : ringChords.Where(chord => !Spans(chord)).ToList();
+        var missingLengths = missingChords.Select(ChordLength).ToList();
+        if (missingChords.Count > 0)
+        {
+            var presentLengths = ringChords.Where(Spans).Select(ChordLength).Order().ToList();
+            if (presentLengths.Count < 3 || missingLengths.Any(length => length > presentLengths[presentLengths.Count / 2] / 4))
+                return false;
+        }
+        var seamEnds = missingChords.SelectMany(chord => new[] { chord.From, chord.To }).ToList();
+        double[] Across(double[] point)
+        {
+            double[] offset = Sub(Head(point), origin);
+            double along = Dot(offset, axis);
+            return [offset[0] - along * axis[0], offset[1] - along * axis[1], offset[2] - along * axis[2]];
+        }
+        if (offCylinder.Any(point => !seamEnds.Any(end => Norm(Sub(Across(point), Across(end))) <= toleranceFt)))
+            return false;
+        double lateral = (Perimeter(rings[0]) - missingLengths.Sum()) * lengthFt;
         if (Math.Abs(Perimeter(rings[0]) - Perimeter(rings[1])) > 1e-6 * Perimeter(rings[0])
             || Math.Abs(sideArea - lateral) > 1e-6 * lateral + 1e-12)
             return false;

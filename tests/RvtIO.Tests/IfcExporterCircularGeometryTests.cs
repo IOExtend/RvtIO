@@ -96,8 +96,54 @@ public class IfcExporterCircularGeometryTests
         Assert.Contains("=IFCCOLUMN(", ifc);
         Assert.Single(Regex.Matches(ifc, "=IFCEXTRUDEDAREASOLID\\("));
         Assert.DoesNotContain("=IFCFACETEDBREP(", ifc);
-        // the new writer leaves the profile unnamed; the swept-solid writer of the family-instance export names it
-        Assert.Single(Regex.Matches(ifc, "=IFCCIRCLEPROFILEDEF\\(\\.AREA\\.,\\$,"));
+        // the profile is named after the type, as Revit names the profile of a round column
+        Assert.Single(Regex.Matches(ifc, "=IFCCIRCLEPROFILEDEF\\(\\.AREA\\.,'[^']+',"));
+        Assert.DoesNotContain("=IFCCIRCLEPROFILEDEF(.AREA.,$,", ifc);
+    }
+
+    [Fact]
+    public void MappedQuadCylinderProxy_InTheLegacyProfile_KeepsAnUnnamedCircleProfile()
+    {
+        string legacy = ExportMappedQuadCylinder(IfcProfile.Legacy);
+
+        Assert.Contains("=IFCBUILDINGELEMENTPROXY(", legacy);
+        Assert.Single(Regex.Matches(legacy, "=IFCCIRCLEPROFILEDEF\\(\\.AREA\\.,\\$,"));
+        // and the current profile names it, as Revit names the profile of a mapped round symbol
+        string current = ExportMappedQuadCylinder(IfcProfile.Current);
+        Assert.Single(Regex.Matches(current, "=IFCCIRCLEPROFILEDEF\\(\\.AREA\\.,'[^']+',"));
+    }
+
+    private static string ExportMappedQuadCylinder(IfcProfile profile)
+    {
+        const int symbolId = 201;
+        GeometryData instanceGeometry = CircularPrism(includeAnalyticProvenance: true);
+        instanceGeometry.ExactMappedInstances =
+            [new GeoInstance { SymbolId = symbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] }];
+        var info = new RevitFileInfo();
+        info.Elements.Add(new Element { Id = symbolId, IsBlockOnly = true, Geometry = CircularPrism(includeAnalyticProvenance: true) });
+        info.Elements.Add(new Element
+        {
+            Id = 202,
+            TypeId = symbolId,
+            IsDiscovered = true,
+            CategoryId = -2000340,
+            Category = "OST_GenericModel",
+            Name = "Mapped analytic cylinder",
+            References = [3],
+            Parameters = [new Parameter { Id = -1012100, StorageType = StorageType.ElementId, Value = 3 }],
+            BoundingBox = instanceGeometry.BoundingBox,
+            Geometry = instanceGeometry,
+        });
+        string path = Path.Combine(Path.GetTempPath(), $"revitreader-mapped-quad-{Guid.NewGuid():N}.ifc");
+        try
+        {
+            new IfcExporter { Profile = profile }.Export(info, path);
+            return File.ReadAllText(path);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
     }
 
     [Fact]

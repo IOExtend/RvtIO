@@ -33,6 +33,19 @@ API between minor releases.
   `approximated` because the faces its own instance holds were cut to the box of its representation (the instance's
   `PlacedSymbolClipped` flag); what is written is the symbol, so the symbols' own flags alone decide. 410 light fixtures of a
   public sample project grade `exact`. The glTF, scene, CSV and JSON output and the reader options are unchanged.
+- IFC export, current profile: a straight round pipe, conduit or round duct segment whose body is a cylinder (its faces carry the
+  cylinder they lie on) is written as a circle profile extruded over its length instead of a faceted Brep, as Revit writes it; so
+  is a steel pipe pile exported as a slab (a structural foundation). A round tube (two coaxial cylinders and annular end caps) is
+  written as a hollow circle profile with its wall thickness, in a mapped symbol as well as directly. A cylinder whose two halves
+  leave a narrow strip undecoded at each seam is still recovered, and a vertex off the circle that is not an end of such a strip
+  rejects it. Flex ducts and pipes, bent bodies and bodies without cylinder provenance stay Breps. The circle profile is named
+  after the type of the product in the current profile, round columns (which the entry above left unnamed) and mapped symbols
+  included: in Revit 2021's exports of the three public sample projects every round column, flow segment, flow fitting, proxy,
+  furnishing and foundation-slab circle profile carries the type name, and only the profiles of openings and of two slabs do
+  not. The legacy profile is unchanged, circle profiles included (unnamed). Measured on the public Revit 2021 sample projects
+  against Revit 2021's own IFC2X3 exports: the flow segments of the mechanical project within 5% of Revit's volume went from 69%
+  to 100%, the steel pipe piles of the structural project from 67% to 100% of the slabs, and its beams from 93% to 99%; no other
+  class changed.
 
 ## [0.7.0] - 2026-12-04
 
