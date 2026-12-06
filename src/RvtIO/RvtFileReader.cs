@@ -1938,9 +1938,11 @@ public partial class RvtFileReader
             : ids.TryGetKey(source, out int key) ? key
             : throw new InvalidOperationException("A decoded geometry record referred to an unregistered element ID.");
         int eligible = 0, built = 0;
-        var dispatch = state.FineCircularEdges || state.KeepSurfaces ? null : BrowserSourceGeometry.WorkerFactory?.Invoke(schema, includeDetailLevels);
-        using var batches = dispatch == null ? null : new BrowserSourceGeometry.Batch(dispatch, ids, Apply,
-            archiveGeometry: state.PartitionScratch != null);
+        bool useWorkers = !state.FineCircularEdges && !state.KeepSurfaces;
+        using var pipeline = useWorkers ? BrowserSourceGeometry.QueueFactory?.Invoke(schema, includeDetailLevels) : null;
+        var dispatch = useWorkers && pipeline == null ? BrowserSourceGeometry.WorkerFactory?.Invoke(schema, includeDetailLevels) : null;
+        using var batches = dispatch == null && pipeline == null ? null : new BrowserSourceGeometry.Batch(dispatch, ids, Apply,
+            archiveGeometry: state.PartitionScratch != null, pipeline: pipeline);
         foreach (var frame in partitions)
         {
             if (frame == null) continue;
@@ -1962,14 +1964,17 @@ public partial class RvtFileReader
         }
         batches?.Flush();
         if (batches != null)
+        {
             Console.WriteLine($"IOExtend source geometry workers: {batches.Accepted} of {eligible} records applied, {batches.Deferred} deferred");
+            if (pipeline != null)
+                Console.WriteLine($"IOExtend geometry queue: {batches.MaxQueued} queued, {batches.LocalWithPendingPackets} local records with packets pending");
+        }
         diag?.WriteLine($"Source scene geometry: {built} of {eligible} GRep records produced geometry");
 
         void Apply(BrowserSourceGeometry.Job job, BrowserSourceGeometry.Result? result)
         {
             int owner = RuntimeId(job.Owner);
-            var geometry = result is { } decoded ? decoded.Geometry
-                : reader.ReadSceneGeometry(job.Data, job.Start, job.Length, owner, RuntimeId);
+            var geometry = result is { } decoded ? decoded.Geometry : ReadLocally();
             if (geometry == null) return;
             built++;
             var stored = job.Stored;
@@ -1978,6 +1983,12 @@ public partial class RvtFileReader
             BlockParser.ApplyGRepBlock(state.GrepBlocks, (uint)owner, geometry, stored, (uint)job.Length,
                 source: new(reader, replayId, owner), encoded: result?.Encoding ?? default,
                 deferredSceneRank: result?.DeferredSceneRank);
+
+            GRepData? ReadLocally()
+            {
+                var (data, start) = job.OpenInput();
+                return reader.ReadSceneGeometry(data, start, job.Length, owner, RuntimeId);
+            }
         }
     }
 

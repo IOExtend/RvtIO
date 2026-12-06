@@ -25,6 +25,7 @@
     <InternalsVisibleTo Include="RvtIO.Cli" />
     <InternalsVisibleTo Include="RvtIO.RootProbe" />
     <InternalsVisibleTo Include="IOExtend.Web" />
+    <InternalsVisibleTo Include="IOExtend.Operations" />
   </ItemGroup>
 
   <ItemGroup>

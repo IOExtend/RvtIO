@@ -267,6 +267,64 @@ public class NativeGRepReaderTests
         Assert.Equal(21, decoded.Geometry?.Medium?.SymbolElemId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QueuedSourceGeometryKeepsCommitOrderAcrossOversizeAndFailedReplies(bool failFirstPacket)
+    {
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        using var worker = new RecordingGeometryQueue(failFirstPacket);
+        byte[] first = [10, 11, 12, 13];
+        var stored = new PartitionChunks.Block(first, 1, 2, backing);
+        byte[] large = new byte[BrowserPendingGeometry.MaxPacketBytes];
+        byte[] last = [40, 41, 42, 43];
+        var committed = new List<long>();
+        using var batch = new BrowserSourceGeometry.Batch(null, null, (job, result) =>
+        {
+            committed.Add(job.Owner);
+            Assert.Equal(2, worker.Submitted);
+            Assert.Equal(job.Owner == 202 || job.Owner == 101 && failFirstPacket, !result.HasValue);
+            var (bytes, start) = job.OpenInput();
+            if (job.Owner == 101) Assert.Equal(new byte[] { 11, 12 }, bytes.AsSpan(start, job.Length).ToArray());
+            if (job.Owner == 202) Assert.Same(large, bytes);
+            if (job.Owner == 303) Assert.Equal(new byte[] { 41, 42 }, bytes.AsSpan(start, job.Length).ToArray());
+        }, pipeline: worker);
+
+        batch.Add(new(101, first, 1, 2, stored));
+        batch.Add(new(202, large, 0, large.Length, null));
+        batch.Add(new(303, last, 1, 2, null));
+        Assert.Empty(committed);
+        batch.Flush();
+
+        Assert.Equal(new long[] { 101, 202, 303 }, committed);
+        Assert.Equal(1, batch.LocalWithPendingPackets);
+        Assert.Equal(3, batch.MaxQueued);
+    }
+
+    private sealed class RecordingGeometryQueue(bool failFirstPacket) : BrowserSourceGeometry.IQueue
+    {
+        private readonly List<byte[]> replies = [];
+        public int Capacity => 3;
+        public int Submitted => replies.Count;
+
+        public int Submit(byte[] packet)
+        {
+            int ticket = replies.Count;
+            replies.Add(failFirstPacket && ticket == 0 ? [] : SourceWorkerReply(
+                BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, _) =>
+                {
+                    output.Write(1);
+                    output.Write(0);
+                    return true;
+                })));
+            return ticket;
+        }
+
+        public byte[] Collect(int ticket) => replies[ticket];
+        public void Dispose() { }
+    }
+
     private static byte[] SourceWorkerReply(byte[] body)
     {
         using var response = new MemoryStream();

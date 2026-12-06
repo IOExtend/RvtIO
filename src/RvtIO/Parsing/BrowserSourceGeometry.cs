@@ -7,8 +7,20 @@ namespace RvtIO.Parsing;
 internal static class BrowserSourceGeometry
 {
     internal static Func<SchemaDocument, bool, Func<byte[], byte[]>?>? WorkerFactory { get; set; }
+    internal static Func<SchemaDocument, bool, IQueue?>? QueueFactory { get; set; }
 
-    internal readonly record struct Job(long Owner, byte[] Data, int Start, int Length, PartitionChunks.Block? Stored);
+    internal interface IQueue : IDisposable
+    {
+        int Capacity { get; }
+        int Submit(byte[] packet);
+        byte[] Collect(int ticket);
+    }
+
+    internal readonly record struct Job(long Owner, byte[] Data, int Start, int Length, PartitionChunks.Block? Stored)
+    {
+        internal (byte[] Data, int Start) OpenInput() => Data.Length == 0 && Stored is { } stored
+            ? stored.Read() : (Data, Start);
+    }
     internal readonly record struct Result(GRepData? Geometry, ReadOnlyMemory<byte> Encoding,
         GRepBlockStore.Rank? DeferredSceneRank = null);
 
@@ -21,24 +33,38 @@ internal static class BrowserSourceGeometry
         return codec.TryWrite(geometry);
     }
 
-    internal sealed class Batch(Func<byte[], byte[]> dispatch, ElementIdMap? ids,
-        Action<Job, Result?> apply, bool archiveGeometry = false) : IDisposable
+    internal sealed class Batch(Func<byte[], byte[]>? dispatch, ElementIdMap? ids,
+        Action<Job, Result?> apply, bool archiveGeometry = false, IQueue? pipeline = null) : IDisposable
     {
         private const int HeaderBytes = BrowserPendingGeometry.FrameHeaderSize + BrowserPendingGeometry.BlockHeaderSize;
+        private const int MaxQueuedLocalBytes = 8 * 1024 * 1024;
         private readonly MemoryStream packet = new();
-        private readonly List<Job> pending = [];
+        private List<Job> pending = [];
+        private readonly Queue<Work> queued = new();
+        private readonly record struct Work(int Ticket, List<Job>? Jobs, Job Local);
         internal int Accepted { get; private set; }
         internal int Deferred { get; private set; }
+        internal int LocalWithPendingPackets { get; private set; }
+        internal int MaxQueued { get; private set; }
 
         internal void Add(Job job)
         {
             if (job.Length > BrowserPendingGeometry.MaxPacketBytes - HeaderBytes)
             {
-                Flush();
-                apply(job, null);
+                SubmitPending();
+                if (pipeline == null || (job.Stored == null && job.Data.Length > MaxQueuedLocalBytes))
+                {
+                    Flush();
+                    apply(job, null);
+                }
+                else
+                {
+                    MakeRoom();
+                    Enqueue(new(-1, null, job.Stored != null ? job with { Data = [] } : job));
+                }
                 return;
             }
-            if (packet.Length + HeaderBytes + job.Length > BrowserPendingGeometry.MaxPacketBytes) Flush();
+            if (packet.Length + HeaderBytes + job.Length > BrowserPendingGeometry.MaxPacketBytes) SubmitPending();
 
             Span<byte> header = stackalloc byte[HeaderBytes];
             header.Clear();
@@ -46,27 +72,72 @@ internal static class BrowserSourceGeometry
             BinaryPrimitives.WriteInt32LittleEndian(header[4..], job.Length);
             BinaryPrimitives.WriteInt64LittleEndian(header[8..], job.Owner);
             packet.Write(header);
+            int inputStart = (int)packet.Length;
             packet.Write(job.Data.AsSpan(job.Start, job.Length));
-            pending.Add(job);
+            pending.Add(pipeline == null ? job : job with { Data = [], Start = inputStart });
         }
 
         internal void Flush()
         {
+            SubmitPending();
+            while (queued.Count != 0) ApplyOldest();
+        }
+
+        private void SubmitPending()
+        {
             if (pending.Count == 0) return;
 
-            byte[] reply = dispatch(packet.ToArray());
-            var ranges = BrowserPendingGeometry.ReadReply(reply, pending.Count);
-            var wire = ranges == null ? null : new BrowserGRepWire(reply);
+            var input = packet.ToArray();
+            packet.SetLength(0);
+            if (pipeline == null)
+            {
+                ApplyResults(dispatch!(input), pending);
+                pending.Clear();
+                return;
+            }
+
+            MakeRoom();
             for (int i = 0; i < pending.Count; i++)
+                if (pending[i].Stored == null)
+                    pending[i] = pending[i] with { Data = input };
+            Enqueue(new(pipeline.Submit(input), pending, default));
+            pending = [];
+        }
+
+        private void MakeRoom()
+        {
+            if (queued.Count >= pipeline!.Capacity) ApplyOldest();
+        }
+
+        private void Enqueue(Work work)
+        {
+            queued.Enqueue(work);
+            MaxQueued = Math.Max(MaxQueued, queued.Count);
+        }
+
+        private void ApplyOldest()
+        {
+            var work = queued.Dequeue();
+            if (work.Jobs == null)
+            {
+                if (queued.Any(item => item.Ticket >= 0)) LocalWithPendingPackets++;
+                apply(work.Local, null);
+            }
+            else ApplyResults(work.Ticket < 0 ? [] : pipeline!.Collect(work.Ticket), work.Jobs);
+        }
+
+        private void ApplyResults(byte[] reply, List<Job> jobs)
+        {
+            var ranges = BrowserPendingGeometry.ReadReply(reply, jobs.Count);
+            var wire = ranges == null ? null : new BrowserGRepWire(reply);
+            for (int i = 0; i < jobs.Count; i++)
             {
                 var (offset, length) = ranges?[i] ?? (0, 0);
                 var result = ReadResult(reply, wire, offset, length);
                 if (result.HasValue) Accepted++;
                 if (result?.DeferredSceneRank != null) Deferred++;
-                apply(pending[i], result);
+                apply(jobs[i], result);
             }
-            pending.Clear();
-            packet.SetLength(0);
         }
 
         private Result? ReadResult(byte[] reply, BrowserGRepWire? wire, int offset, int length)
