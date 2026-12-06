@@ -736,7 +736,7 @@ internal sealed class R22Transcoder
             {
                 if (_validationWalker is null)
                 {
-                    _validationWalker = new WideBlockWalker(_targetDocument, (_, _) => null, []);
+                    _validationWalker = new WideBlockWalker(_targetDocument, (_, _) => null, []) { ValidateLargeNumericArrays = true };
                     if (_entityTargetSchemas is not null) _validationWalker.UseEntitySchemas(_entityTargetSchemas, passUnknown: true);
                 }
                 var walk = _validationWalker.Run(assembled, 0, assembled.Length, BitConverter.ToUInt16(assembled, 0),
@@ -1159,7 +1159,7 @@ internal sealed class R22Transcoder
                 && projection.SubField is { } subField && k >= 0)
                 ReadProjectedField(c, plan.Source[i].Field, subField, depth);
             else
-                ReadField(c, plan.Source[i].Declaring.Name, plan.Source[i].Field, depth);
+                ReadField(c, declaring.Name, field, depth, plan.Target[k].Field);
             c.Narrow = false;
             if (depth == 0 && plan.Source[i].Declaring.Name == "ParamDef" && plan.Source[i].Field.Name == "m_groupTypeId" && c.LastForgeText is { } group)
                 c.GroupElementId = ParameterGroupElementIds.GetValueOrDefault(group, -1);
@@ -1193,7 +1193,8 @@ internal sealed class R22Transcoder
         {
             if (bySource[j] < 0) { composed.Write(MissingField(j)); continue; }
             var (start, end, from, to) = spans[bySource[j]];
-            composed.Write(ApplyEdits(c.D, start, end, CollectionsMarshal.AsSpan(c.Edits).Slice(from, to - from)));
+            if (from == to) composed.Write(c.D.AsSpan(start, end - start));
+            else composed.Write(ApplyEdits(c.D, start, end, CollectionsMarshal.AsSpan(c.Edits).Slice(from, to - from)));
         }
         c.Edits.RemoveRange(regionEdits, c.Edits.Count - regionEdits);
         c.Edits.Add(new(regionStart, c.Pos, composed.ToArray(), c.Slot));
@@ -1299,7 +1300,7 @@ internal sealed class R22Transcoder
 
     private static uint U32(Context c) => BitConverter.ToUInt32(c.D, Take(c, 4));
 
-    private void ReadField(Context c, string? declaring, SchemaField f, int depth)
+    private void ReadField(Context c, string? declaring, SchemaField f, int depth, SchemaField? targetField = null)
     {
         c.FieldDeclaring = declaring;
         c.FieldName = f.Name;
@@ -1318,7 +1319,15 @@ internal sealed class R22Transcoder
             int countAt = Take(c, 4);
             uint n = BitConverter.ToUInt32(c.D, countAt);
             if (n == 0xFFFFFFFF) n = 0;
-            if (n > 5_000_000) throw new Fail("count");
+            if (n > FixedNumericArrayLayout.IteratedItemLimit)
+            {
+                int width = targetField is null ? 0 : FixedNumericArrayLayout.CompatibleItemWidth(_source, f, _target, targetField);
+                if (width == 0) throw new Fail("count");
+                long bytes = (long)n * width;
+                if (bytes > c.End - c.Pos) throw new Fail("end of payload");
+                Take(c, (int)bytes);
+                return;
+            }
             if (f.Type is 1 or 2 && (f.Mods & 15) == 0) { Take(c, (int)n); return; }
             uint kept = n;
             if (_uniqueElementSlots is int slots && !c.Cutting && IsUniqueElementSlot(declaring, f)

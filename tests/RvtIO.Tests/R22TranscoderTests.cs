@@ -1,4 +1,5 @@
 using System.Text;
+using System.Buffers.Binary;
 using RvtIO.Parsing;
 using RvtIO.Writing;
 using Xunit;
@@ -49,6 +50,60 @@ public class R22TranscoderTests
     }
 
     private static void Owned(BinaryWriter w, int tag) { w.Write(0xFFFFFFFFu); w.Write((ushort)tag); }
+
+    [Fact]
+    public void PayloadPreservesLargeCompatibleInlineNumericArrays()
+    {
+        const int count = (int)FixedNumericArrayLayout.IteratedItemLimit + 1;
+        const int arrayBytes = count * (2 * sizeof(short));
+        var input = new byte[sizeof(ushort) + sizeof(uint) + arrayBytes + sizeof(int)];
+        BinaryPrimitives.WriteUInt16LittleEndian(input, 3);
+        BinaryPrimitives.WriteInt32LittleEndian(input.AsSpan(2), count);
+        input[6] = 0x8A;
+        input[^5] = 0x73;
+        BinaryPrimitives.WriteInt32LittleEndian(input.AsSpan(input.Length - 4), 827);
+
+        var converter = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true), 8);
+        var output = converter.Payload(input, 0, input.Length, out var failure);
+        Assert.NotNull(output);
+        Assert.Null(failure);
+        Assert.Equal(input.Length, output.Length);
+        Assert.Equal(13, BinaryPrimitives.ReadUInt16LittleEndian(output));
+        Assert.Equal(827, BinaryPrimitives.ReadInt32LittleEndian(output.AsSpan(2)));
+        Assert.Equal(count, BinaryPrimitives.ReadInt32LittleEndian(output.AsSpan(6)));
+        Assert.True(input.AsSpan(6, arrayBytes).SequenceEqual(output.AsSpan(10, arrayBytes)));
+    }
+
+    [Fact]
+    public void PayloadRejectsTruncatedOrIncompatibleLargeInlineArrays()
+    {
+        byte[] header = Bytes(w => { w.Write((ushort)3); w.Write(FixedNumericArrayLayout.IteratedItemLimit + 1); });
+        var converter = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true), 8);
+        Assert.Null(converter.Payload(header, 0, header.Length, out var failure));
+        Assert.Contains("end of payload", failure);
+
+        var incompatible = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true, reversePair: true), 8);
+        Assert.Null(incompatible.Payload(header, 0, header.Length, out failure));
+        Assert.Contains("count", failure);
+    }
+
+    private static SchemaDocument NumericArraySchema(bool target, bool reversePair = false)
+    {
+        int first = target ? 11 : 1;
+        var array = Field("points", 14, 0x50, first + 1);
+        var suffix = Field("suffix", 4);
+        var left = Field("left", 14, 0, first);
+        var right = Field("right", 14, 0, first);
+        return new SchemaDocument
+        {
+            Classes =
+            [
+                new(first, "Point", 0, 1, [Field("coordinate", 3)], []),
+                new(first + 1, "PointPair", 0, 1, reversePair ? [right, left] : [left, right], []),
+                new(first + 2, "Image", 0, 1, target ? [suffix, array] : [array, suffix], []),
+            ],
+        };
+    }
 
     [Fact]
     public void Payload_PrunesExplicitlyDroppedIdsFromSameWidthRecords()

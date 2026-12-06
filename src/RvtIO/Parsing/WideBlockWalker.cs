@@ -107,6 +107,7 @@ internal sealed partial class WideBlockWalker
     /// <summary>The most objects and scalars one walk reads (the error is "step budget" beyond it), so that a misaligned walk does not
     /// loop over millions of items without bytes.</summary>
     internal long StepBudget { get; set; } = long.MaxValue;
+    internal bool ValidateLargeNumericArrays { get; init; }
 
     /// <param name="keyOf">The capture key of a scalar field (null: not captured); a fixed array adds "@index".</param>
     /// <param name="recordClassNames">Classes whose objects are returned as <see cref="Walk.Records"/>.</param>
@@ -407,7 +408,16 @@ internal sealed partial class WideBlockWalker
             int countAt = c.Pos;
             uint n = U32(c);
             if (n == 0xFFFFFFFF) n = 0;
-            if (n > 5_000_000) throw new Fail("count " + n + " at " + declaring.Name + "." + f.Name);
+            if (n > FixedNumericArrayLayout.IteratedItemLimit)
+            {
+                int width = ValidateLargeNumericArrays && key is null && record is null
+                    ? FixedNumericArrayLayout.CompatibleItemWidth(_classes, f, _classes, f) : 0;
+                if (width == 0) throw new Fail("count " + n + " at " + declaring.Name + "." + f.Name);
+                long bytes = (long)n * width;
+                if (bytes > c.End - c.Pos) throw new Fail("end of payload");
+                Take(c, (int)bytes);
+                return;
+            }
             if (record is EntityFields countedValues) { ReadEntityArray(c, declaring, f, depth, countedValues, (int)n); return; }
             if (key != null) c.Walk.Captures.Add(new(key + "#", CaptureKind.Integer, n, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, countAt));
             // The host type of an empty array is zero (the Revit 2022 walk keeps that zero as the first entry)
