@@ -9,6 +9,76 @@ namespace RvtIO.Tests;
 
 public class ReaderScanTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BrowserNamePacketPreservesTheScannerOrderAndRejectsTruncation(bool namesAndCaptionsOnly)
+    {
+        const uint id = 70001;
+        byte[] chunk = new byte[160];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), id);
+        WriteName(16, "First name");
+        WriteName(64, "&Ширина");
+        WriteName(100, "Last name");
+        HashSet<uint> ids = [id];
+        var expected = new Dictionary<uint, List<string>>();
+        StringScanner.ScanChunk(chunk, ids, expected, namesAndCaptionsOnly);
+
+        var worker = new BrowserNameScan.Worker(ids, namesAndCaptionsOnly);
+        byte[] packet = worker.Scan(chunk);
+
+        Assert.True(BrowserNameScan.TryRead(packet, out var result));
+        Assert.Equal(expected.Keys, result!.Keys);
+        Assert.Equal(expected[id], result[id]);
+        Assert.False(BrowserNameScan.TryRead(packet[..^1], out _));
+        Assert.True(BrowserNameScan.TryRead(worker.Scan([]), out var empty));
+        Assert.Null(empty);
+
+        void WriteName(int offset, string name)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(offset), name.Length);
+            System.Text.Encoding.Unicode.GetBytes(name).CopyTo(chunk, offset + sizeof(int));
+        }
+    }
+
+    [Fact]
+    public void BrowserNameScanKeepsOversizeChunksOnTheCoordinator()
+    {
+        var chunks = new PartitionChunks();
+        chunks.Add([21]);
+        chunks.Add(new byte[BrowserNameScan.InputLimit + 1]);
+        chunks.Add([23]);
+        var results = new Dictionary<uint, List<string>>?[chunks.Count];
+        using var queue = new EmptyNameQueue();
+
+        Assert.True(BrowserNameScan.TryScan(chunks, 0, chunks.Count, queue, results, (index, bytes) =>
+        {
+            Assert.Equal(1, index);
+            Assert.Equal(BrowserNameScan.InputLimit + 1, bytes.Length);
+            results[index] = new() { [42] = ["Local name"] };
+        }));
+
+        Assert.Equal(new byte[] { 21, 23 }, queue.Submitted);
+        Assert.Null(results[0]);
+        Assert.Equal("Local name", Assert.Single(results[1]![42]));
+        Assert.Null(results[2]);
+    }
+
+    private sealed class EmptyNameQueue : BrowserNameScan.IQueue
+    {
+        public int Capacity => 2;
+        internal List<byte> Submitted { get; } = [];
+
+        public int Submit(ReadOnlySpan<byte> chunk)
+        {
+            Submitted.Add(chunk[0]);
+            return Submitted.Count - 1;
+        }
+
+        public byte[] Collect(int ticket) => [0, 0, 0, 0];
+        public void Dispose() { }
+    }
+
     [Fact]
     public void ReadOnlyChunkScanVisitsOnlyTheRequestedBytesFromStorageAndMemory()
     {

@@ -433,17 +433,28 @@ public partial class RvtFileReader
             int batchSize = state.PartitionScratch == null ? chunks.Count : Math.Min(16, chunks.Count);
             var partialResults = new Dictionary<uint, List<string>>?[batchSize];
             var seen = new Dictionary<uint, HashSet<string>>();
+            using var browserQueue = chunks.Store != null && state.PartitionScratch != null
+                ? BrowserNameScan.QueueFactory?.Invoke(state.AllKnownIds, namesAndCaptionsOnly)
+                : null;
+            var activeQueue = browserQueue;
             var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
             progress?.Report(new("element-properties", 0, chunks.Count));
             for (int first = 0; first < chunks.Count;)
             {
                 int count = Math.Min(batchSize, chunks.Count - first);
-                PartitionChunks.ScanReadOnly(chunks, first, first + count, (index, chunk) =>
+                void ScanLocally(int index, ReadOnlySpan<byte> chunk)
                 {
                     var localStrings = new Dictionary<uint, List<string>>();
                     StringScanner.ScanChunkWithIndex(chunk, scanIndex, localStrings, namesAndCaptionsOnly);
-                    if (localStrings.Count > 0) partialResults[index - first] = localStrings;
-                });
+                    partialResults[index - first] = localStrings.Count > 0 ? localStrings : null;
+                }
+                if (activeQueue == null || !BrowserNameScan.TryScan(chunks, first, count,
+                        activeQueue, partialResults, ScanLocally))
+                {
+                    activeQueue?.Dispose();
+                    activeQueue = null;
+                    PartitionChunks.ScanReadOnly(chunks, first, first + count, ScanLocally);
+                }
                 MergeElemScanStringsInChunkOrder(partialResults, state.ElemScanStrings, namesAndCaptionsOnly, seen);
                 Array.Clear(partialResults);
                 first += count;
