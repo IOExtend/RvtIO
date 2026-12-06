@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Added
 
+- Print sections saved with the Consistent Colors style the way Revit does: each visible face is filled flat with its
+  material's shading color, projected edges use the projection pen of their own category, and the joints between
+  tessellated fillet facets are not inked.
 - Light Shaded 3D views on sheets with the saved sun that follows the camera, and darken faces turned from it or in
   cast shadow by the saved shadow intensity.
 - Draw Realistic 3D views on sheets with the colour of the material's appearance asset (read from the material's own

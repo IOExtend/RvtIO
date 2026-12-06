@@ -158,7 +158,8 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<List<(double X, double Y)>, SmoothSurface>? FurnitureAmbientSurfaces = null,
         IReadOnlyList<BillboardTone>? BillboardTones = null,
         SectionSiteProjection? SectionSite = null,
-        List<CastShadow>? SiteSolidShadows = null);
+        List<CastShadow>? SiteSolidShadows = null,
+        bool CategoryProjectionPens = false);
 
     internal sealed record BillboardTone(List<List<(double X, double Y)>> Rings, AmbientPatch Tone);
     internal sealed record SectionSiteProjection(List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges);
@@ -415,6 +416,8 @@ public static partial class ElevationPrinter
         bool sectionSurfacePatterns = false;
         bool sectionMaterialPatterns = cut && planeOrigin.Length == 3 && planeView != null
             && document.RawData.SectionMaterialPatternViews?.TryGetValue(planeView.Id, out sectionSurfacePatterns) == true;
+        bool consistentColors = sectionMaterialPatterns
+            && document.RawData.ConsistentColorSectionViews?.Contains(planeView!.Id) == true;
         // shortcut: surface hatching in fine sections, until the view's coarse surface overrides are decoded.
         bool showDraftingPatterns = fineSection && showSurfacePatterns;
         var datumCrop = isDetail ? cropWindow : null;
@@ -1709,6 +1712,10 @@ public static partial class ElevationPrinter
                 PdfColor? solidInk = structuralPatterns && sectionSurfacePatterns && face.PlaneSurface
                     && Project(face.Normal, D, 1) < 0 && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)
                     ? FillHatch.SolidMaterialPattern(document, face.RenderStyleId ?? face.NestedRenderStyleId, cut: false) : null;
+                // A solid surface pattern wins over the flat shading colour of the Consistent Colors style.
+                if (solidInk == null && consistentColors && (!face.PlaneSurface || Project(face.Normal, D, 1) < 0)
+                    && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0))
+                    solidInk = FillHatch.ShadingColor(document, face.RenderStyleId ?? face.NestedRenderStyleId);
                 if (solidInk is { } ink)
                     solidSurfaces.Add(points, ink);
                 bool projectedSlabSide = shadeStructuralSlab && face.PlaneSurface && facing > 0.5
@@ -2223,6 +2230,7 @@ public static partial class ElevationPrinter
                     {
                         Surface = surface,
                         FineFixtureCylinder = fineFixtureCylinder,
+                        Curved = !face.PlaneSurface,
                         RuledFurniture = ruledFurniture,
                         WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
@@ -2531,7 +2539,7 @@ public static partial class ElevationPrinter
             keepCurtainCategories: keepCurtainCategories,
             fineSection: fineSection, keepStairDepths: keepStairDepths, railSeams: railSeams,
             keepDoorDepths: keepDoorDepths, keepDetailProfileDepths: paintDetailCuts,
-            sharedWindowHost: !cut && keepWindowJambs ? SharesWindowHost : null);
+            sharedWindowHost: !cut && keepWindowJambs ? SharesWindowHost : null, smoothJoints: consistentColors);
         if (jogEdges != null) deduped.AddRange(jogEdges);
 
         bool SharesWindowHost(int first, int second)
@@ -3637,7 +3645,7 @@ public static partial class ElevationPrinter
             FurnitureAmbientSurfaces: furnitureAmbientSurfaces is { Count: > 0 } ? furnitureAmbientSurfaces : null,
             BillboardTones: billboardFills?.Project(ambientTones),
             SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets),
-            SiteSolidShadows: siteSolidShadows);
+            SiteSolidShadows: siteSolidShadows, CategoryProjectionPens: consistentColors);
 
         Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>> FindFoundationClips(
             Dictionary<List<(double X, double Y)>, List<(double X, double Y)>> foundations)
@@ -3938,6 +3946,8 @@ public static partial class ElevationPrinter
         /// <summary>The curved surface this flat face is a facet of; null for a face of the model.</summary>
         internal SmoothSurface? Surface { get; init; }
         internal bool FineFixtureCylinder { get; init; }
+        /// <summary>A facet of a curved face, such as the round of a bent plate.</summary>
+        internal bool Curved { get; init; }
         internal bool RuledFurniture { get; init; }
         /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
         internal bool? WindowFrame { get; init; }
@@ -3950,7 +3960,7 @@ public static partial class ElevationPrinter
         IReadOnlySet<int>? roofInsertFaces = null, bool fineSection = false, bool keepStairDepths = false,
         HashSet<(long Ax, long Ay, long Bx, long By)>? railSeams = null, bool keepDoorDepths = false,
         bool keepDetailProfileDepths = false, Func<int, int, bool>? sharedWindowHost = null,
-        bool keepCurtainCategories = false)
+        bool keepCurtainCategories = false, bool smoothJoints = false)
     {
         var byEdge = new Dictionary<((long Ax, long Ay, long Bx, long By) Edge, long Start, long End, int Category),
             List<(int Face, int Vertex)>>();
@@ -3991,6 +4001,7 @@ public static partial class ElevationPrinter
                 var key = EdgeKey(points, ring, PreserveDepth(face, i), i, face.CategoryId);
                 if (key.Edge.Ax == key.Edge.Bx && key.Edge.Ay == key.Edge.By) continue;
                 var members = byEdge[key];
+                if (smoothJoints && IsSmoothJoint(members)) continue;
                 if (!standing.TryGetValue(key, out var copy)) standing[key] = copy = NearestCopy(members);
                 if (copy != (f, i) || hasRing && IsFacetJoint(copy, members)) continue;
                 if (railSeams != null && IsRailingCategory(categoryId) && members.Count > 2 && IsProjectedRailSeam(members, a, b))
@@ -4176,6 +4187,19 @@ public static partial class ElevationPrinter
         }
 
         double Facing(ProjectionFace face) => face.Nx * viewDir[0] + face.Ny * viewDir[1] + face.Nz * viewDir[2];
+
+        // A curved face meets its neighbour in no drawn edge when both turn toward the same side and their normals
+        // differ by less than one facet step (about 31 degrees): the join is smooth, not a crease or a silhouette.
+        bool IsSmoothJoint(List<(int Face, int Vertex)> members)
+        {
+            if (members.Count != 2) return false;
+            var first = edgeFaces[members[0].Face];
+            var second = edgeFaces[members[1].Face];
+            if (!first.Curved && !second.Curved) return false;
+            double facingFirst = Facing(first), facingSecond = Facing(second);
+            if (Math.Abs(facingFirst) <= 1 || Math.Abs(facingSecond) <= 1 || facingFirst * facingSecond < 0) return false;
+            return (first.Nx * second.Nx + first.Ny * second.Ny + first.Nz * second.Nz) / 1e6 >= 0.85;
+        }
 
         bool PreserveDepth(ProjectionFace face, int index) => roofInsertFaces?.Contains(face.FaceIndex) == true
             || face.RuledFurniture
@@ -6958,7 +6982,7 @@ public static partial class ElevationPrinter
                 && !doorProjections.Add(ProjectedEdgeKey(x1, y1, x2, y2))) continue;
             // A cut edge inks with its own category's cut pen (falling back to the Walls cut pen when the
             // category decodes none); anything else inks with the projection pen.
-            double width = edge.IsCut ? CutPen(edge) : projLine;
+            double width = edge.IsCut ? CutPen(edge) : ProjectionPen(edge);
             if (edge.CategoryId == (int)BuiltInCategory.OST_RoofsInteriorEdges && document != null
                 && PenWidths.TryGetStyle(document, edge.CategoryId, false, out int ridgePen, out int ridgeColor)
                 && document.RawData.PenWidthTable is { } ridgePens
@@ -7058,6 +7082,10 @@ public static partial class ElevationPrinter
 
         double CutPen(CollectedEdge edge) => document != null
             && PenWidths.TryGetWidth(document, edge.CategoryId, true, penScale, out double width) ? width : faceLine;
+
+        // A Consistent Colors section inks a projected edge with its own category's projection pen.
+        double ProjectionPen(CollectedEdge edge) => content.CategoryProjectionPens && document != null
+            && PenWidths.TryGetWidth(document, edge.CategoryId, false, penScale, out double width) ? width : projLine;
 
         IEnumerable<CollectedEdge> Unmasked(List<CollectedEdge> edges) =>
             masks == null ? edges : VisibleTerrainEdges(edges, masks, []);

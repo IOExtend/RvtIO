@@ -6599,12 +6599,17 @@ internal static partial class ElementBuilder
             rvtInfo.DetailSectionViews = sectionViews
                 .Where(entry => entry.Value.Fields[sectionViewType] == detailSection)
                 .Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.SectionMaterialPatternViews = sectionViews.Where(entry =>
+            var materialPatternSections = sectionViews.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4107:m_hlr", -1) == 1
                     && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces", -1) is 1 or 7
                     && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) is 0 or 1)
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) is 0 or 1).ToArray();
+            rvtInfo.SectionMaterialPatternViews = materialPatternSections
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_bShowSurfacePatterns"] == 1);
+            // The display style 7 of those views is Consistent Colors.
+            rvtInfo.ConsistentColorSectionViews = materialPatternSections
+                .Where(entry => entry.Value.Fields["4108:m_surfaces"] == 7)
+                .Select(entry => (int)entry.Key).ToHashSet();
             rvtInfo.UnshadedHiddenLineViews = opaqueViews.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
                     && entry.Value.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)

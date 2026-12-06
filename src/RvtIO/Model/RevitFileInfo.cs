@@ -311,6 +311,9 @@ namespace RvtIO.Model
         /// <summary>Section-based detail views identified by the saved section view kind.</summary>
         internal IReadOnlySet<int>? DetailSectionViews { get; set; }
         internal IReadOnlyDictionary<int, bool>? SectionMaterialPatternViews { get; set; }
+        /// <summary>The sections among <see cref="SectionMaterialPatternViews"/> saved with the Consistent Colors style,
+        /// which fills each visible face with its material's shading colour.</summary>
+        internal IReadOnlySet<int>? ConsistentColorSectionViews { get; set; }
         internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
         // Saved Shading with Edges views, keyed by view id with their native DBViewSection kind.
         internal IReadOnlyDictionary<int, int>? ShadedVerticalViewKinds { get; set; }

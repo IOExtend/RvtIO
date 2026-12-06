@@ -617,6 +617,19 @@ and columns. Projected faces follow the view's surface-pattern setting and use t
 pattern color. Closed cuts of single-material members use the separate cut pattern color. Per-view
 graphic overrides for these patterns still need decoding.
 
+A section saved with the Consistent Colors style (`m_surfaces` 7) differs from Wireframe in three more
+ways, measured against the native rst_basic S201 Longitudinal Section. Each visible face without a solid
+pattern is filled flat with the material's shading color (the saved material color, for materials that
+use no render appearance and no transparency); a solid surface pattern of structural framing or columns
+still wins. Projected edges use the projection pen of their own category (0.18 mm for Structural
+Framing at 1:50, against 0.25 mm for Walls), where the other styles keep the Walls pen. The joint
+between a tessellated fillet facet and its neighbour is not inked: the file stores fillets as quads
+with their own normals, and Revit prints them as one smooth surface. The category pens are limited to
+these views because applying them to every section improved the electrical sheet M601 and worsened
+E301; which categories explain that is still open. Remaining differences on S201 are the fill order
+at the column tops, hairline seams between brace facets, and the circular hollow section cut, which is
+drawn as a 10-sided grey fill where Revit prints a ring with a white bore.
+
 Bounded Coarse electrical elevations and Fine electrical sections with the saved Shading with Edges
 display clip their model faces at the view plane and far bound. Architectural context uses white fills
 and halftone strokes and retains its occlusion. Model edges use the weights and colors of their Object

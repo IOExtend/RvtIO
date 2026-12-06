@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Pdf;
@@ -20,6 +21,17 @@ internal static class FillHatch
         int? rgb = cut ? document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id, -1) : pattern.SurfacePatternColor;
         return rgb is >= 0 and <= 0xffffff and int color
             ? new PdfColor((color & 255) / 255d, ((color >> 8) & 255) / 255d, (color >> 16) / 255d) : null;
+    }
+
+    /// <summary>The shading colour a Consistent Colors view paints a face of the material with; null for a material that
+    /// is transparent or takes its colour from a render appearance.</summary>
+    internal static PdfColor? ShadingColor(RvtDocument document, int? materialId)
+    {
+        if (materialId is not (> 0 and int id) || document.GetElement(id) is not { SerializedMaterialUsesRenderAppearance: not true,
+                SerializedMaterialTransparency: not > 0 } material
+            || material.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value is not int rgb
+            || rgb is < 0 or > 0xffffff) return null;
+        return new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
     }
 
     internal sealed record ModelGrid(double X, double Y, double Angle, double Spacing,

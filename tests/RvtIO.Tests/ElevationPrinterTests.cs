@@ -636,6 +636,85 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, true, 0, true)]
+    [InlineData(false, true, 0, false)]
+    [InlineData(true, false, 0, false)]
+    [InlineData(true, true, 0.5, false)]
+    public void DrawContent_FillsAProjectedFaceOfAConsistentColorsSectionWithTheMaterialColor(
+        bool consistentColors, bool towardViewer, double transparency, bool materialInk)
+    {
+        const int materialId = 50;
+        var view = SectionView(900, [10, 0, 0]);
+        var wall = QuadWall(901, [[7, 2, 0], [7, 4, 0], [7, 4, 3], [7, 2, 3]], [towardViewer ? 1 : -1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        wall.Geometry.Faces[0].RenderStyleId = materialId;
+        var material = new Element { Id = materialId, SerializedMaterialTransparency = transparency };
+        Add(material, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x0000ff);
+        var document = Document(view, wall, material);
+        document.RawData.SectionMaterialPatternViews = new Dictionary<int, bool> { [view.Id] = false };
+        if (consistentColors) document.RawData.ConsistentColorSectionViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        ElevationPrinter.DrawContent(page, content, 100, 10, 10);
+
+        Assert.Equal(materialInk, page.Content.Contains("1 0 0 rg"));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Collect_DropsTheJoinOfACurvedFacetOnlyInAConsistentColorsSection(bool consistentColors, bool jointInked)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        // A flat face and the first facet of a round that turns 15 degrees away from it, both toward the viewer.
+        var plate = QuadWall(901, [[7, 0, 0], [7, 2, 0], [7, 2, 3], [7, 0, 3]], [1, 0, 0]);
+        plate.Geometry!.Faces[0].PlaneSurface = true;
+        double step = Math.Tan(15 * Math.PI / 180);
+        var round = QuadWall(902, [[7, 2, 0], [7 - step, 3, 0], [7 - step, 3, 3], [7, 2, 3]],
+            [Math.Cos(15 * Math.PI / 180), Math.Sin(15 * Math.PI / 180), 0]);
+        var document = Document(view, plate, round);
+        document.RawData.SectionMaterialPatternViews = new Dictionary<int, bool> { [view.Id] = false };
+        if (consistentColors) document.RawData.ConsistentColorSectionViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(jointInked, content.Edges.Any(edge => !edge.IsCut
+            && Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - 2 * FeetToMillimetres) < 1e-6));
+        // The outer sides of both faces stay inked.
+        Assert.Contains(content.Edges, edge => Math.Abs(edge.X1) < 1e-6 && Math.Abs(edge.X2) < 1e-6);
+        Assert.Contains(content.Edges, edge => Math.Abs(edge.X1 - 3 * FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.X2 - 3 * FeetToMillimetres) < 1e-6);
+    }
+
+    [Theory]
+    [InlineData(true, "0.26 w")]
+    [InlineData(false, "0.54 w")]
+    public void DrawContent_InksProjectedEdgesOfAConsistentColorsSectionWithTheirCategoryPen(bool categoryPens,
+        string width)
+    {
+        int walls = (int)BuiltInCategory.OST_Walls, framing = (int)BuiltInCategory.OST_StructuralFraming;
+        var edge = new ElevationPrinter.CollectedEdge(0, 300, 1000, 300, 100, 100, 0, -1, 0, 0, 0, 0, CategoryId: framing);
+        var content = new ElevationPrinter.ElevationContent([], [], [], [], [edge], 0, 0, 1000, 600)
+            with { CategoryProjectionPens = categoryPens };
+        var document = Document();
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [1] = (walls, -1, 1, 1, 0, 0),
+            [2] = (framing, -1, 1, 3, 0, 0),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]>
+        {
+            [100] = [0.54 / 864, 1.0 / 864, 0.26 / 864],
+        }, []);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        ElevationPrinter.DrawContent(page, content, 100, 0, 0, 0.82, document: document, clipRect: (0, 0, 1000, 600));
+
+        Assert.Contains(width, page.Content);
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_Floors, true, 2, false)]
     [InlineData(BuiltInCategory.OST_EdgeSlab, true, 2, false)]
     [InlineData(BuiltInCategory.OST_StructuralFraming, true, 2, false)]
