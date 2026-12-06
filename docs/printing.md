@@ -3102,6 +3102,10 @@ residual is not missing geometry in most places:
 - In Stair Section, the eight sampled diagonal railing strokes align with the 600 dpi Revit export
   within 0.02 paper points. The corresponding strokes in the 300 dpi Revit export shift by roughly
   0.19 points perpendicular to the rails while retaining a similar integrated width.
+- A native graphics override isolates the Sand surface pattern on the curved concrete foundation in
+  Stair Section. In the lower part of the isolated patch, matching the RvtIO hatch to the 600 dpi
+  Revit export gives a peak at zero translation. The same comparison with the supplied 300 dpi
+  export gives an apparent vertical shift of 0.33 paper points.
 - The board background still differs in the Main Stair Detail. Three open samples on two timber-clad walls
   read gray 249 in the supplied PDF and in both Revit raster exports, versus 239–243 in RvtIO. Hiding the
   adjacent floor, return wall or curtain mullion in Revit preserved those tones. Changing the graphics
@@ -3136,6 +3140,11 @@ residual is not missing geometry in most places:
   13.2 gray levels in Revit and 11.5 in RvtIO.
   Counting each ray occluded by the terrain brings the 144 dpi grayscale error in the sampled
   finish from 14.51 to 3.75 without moving its edges.
+- A paired control on the left interior finish of wall 849032 in Main Stair Detail measures the wall
+  with and without topography in Revit and RvtIO. Across 20 samples, topography darkens the wall by
+  9–18 gray levels in Revit and 7–17 in RvtIO. With topography hidden, RvtIO is up to 5 gray levels
+  brighter at the left of the strip and up to 8 darker at the right. The residual across the strip
+  persists in the model shading with terrain excluded.
 - Use the neutral gray 253 base recorded in the isolated Revit walls for these finishes. The projected
   floor shadow uses the same base colour as the underlying fill. In the lower-left strip of Main Stair
   Detail, hiding the return wall preserved the native background, while local RvtIO rays attributed
