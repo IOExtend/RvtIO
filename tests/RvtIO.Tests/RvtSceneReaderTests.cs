@@ -545,11 +545,13 @@ public class RvtSceneReaderTests
         Assert.Equal(source[16_384], stored[16_384]);
     }
 
-    [Fact]
-    public void ScratchScenePreservesGeometryPropertiesPlacementsAndDiagnostics()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchScenePreservesGeometryPropertiesPlacementsAndDiagnostics(bool reuseSceneArrays)
     {
         using var stream = new MemoryStream();
-        var scratch = new SceneMeshScratch(stream);
+        var scratch = new SceneMeshScratch(stream, reuseSceneArrays);
         var meshes = Meshes();
         var stored = new MeshSet
         {
@@ -564,12 +566,46 @@ public class RvtSceneReaderTests
             }).ToArray(),
         };
 
+        foreach (var pair in meshes.Elements.Zip(stored.Elements))
+            foreach (var (original, replay) in pair.First.Meshes.Zip(pair.Second.Meshes))
+                Assert.Equal(original.Normals, replay.Normals);
+
+        long before = stream.Length;
         var expected = Map();
         var actual = RvtSceneReader.Map(Document(), stored, "model.rvt", scratch: scratch);
 
         Assert.True(stream.Length > 0);
         Assert.Equal(SceneJson.Write(expected.Document), SceneJson.Write(actual.Document));
         Assert.Equal(expected.Diagnostics, actual.Diagnostics);
+        var triangles = meshes.Elements.SelectMany(element => element.Meshes).Concat(meshes.Symbols.Values.SelectMany(group => group));
+        long positionBytes = triangles.Sum(mesh => (long)mesh.Positions.Length * sizeof(double));
+        long otherBytes = triangles.Sum(mesh => (long)mesh.Normals.Length * sizeof(double) + (long)mesh.Indices.Length * sizeof(int));
+        Assert.Equal(positionBytes + (reuseSceneArrays ? 0 : otherBytes), stream.Length - before);
+    }
+
+    [Fact]
+    public void ReusedNormalsAndIndicesPreserveValuesAcrossScratchPages()
+    {
+        const int count = 17_004;
+        using var stream = new MemoryStream();
+        var scratch = new SceneMeshScratch(stream, reuseSceneArrays: true);
+        var mesh = new TriangleMesh
+        {
+            Positions = new double[count * 3],
+            Normals = Enumerable.Range(0, count * 3).Select(i => (i % 71) * 0.125).ToArray(),
+            Indices = Enumerable.Range(0, count).ToArray(),
+        };
+        var stored = scratch.Store(new[] { mesh });
+        Assert.Equal(mesh.Normals, stored[0].Normals);
+        var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = Wall, Meshes = stored }] };
+
+        var mapped = RvtSceneReader.Map(Document(), meshes, "model.rvt", scratch: scratch);
+        var geometry = Assert.Single(mapped.Document.Geometries);
+        Assert.Equal(mesh.Indices, geometry.Indices);
+        Assert.Equal(count, geometry.Normals!.Count);
+        for (int index = 0; index < count; index++)
+            Assert.Equal(new Vector3d(mesh.Normals[index * 3], mesh.Normals[index * 3 + 1], mesh.Normals[index * 3 + 2]),
+                geometry.Normals[index]);
     }
 
     [Fact]

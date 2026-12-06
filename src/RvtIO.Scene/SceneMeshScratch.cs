@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using IOScene;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -15,13 +16,15 @@ internal sealed class SceneMeshScratch
     private readonly GeometryFaceStore faces;
     private readonly ElementParameterArchive parameters;
     private readonly Func<int[], IReadOnlyList<int>> storeReferences;
+    private readonly bool reuseSceneArrays;
 
-    internal SceneMeshScratch(Stream stream)
+    internal SceneMeshScratch(Stream stream, bool reuseSceneArrays = false)
     {
         storage = new(stream);
         faces = new(storage);
         parameters = new(storage);
         storeReferences = Store<int>;
+        this.reuseSceneArrays = reuseSceneArrays;
     }
 
     internal void ArchiveGeometry(Element element)
@@ -39,13 +42,18 @@ internal sealed class SceneMeshScratch
 
     internal IReadOnlyList<TriangleMesh> Store(IReadOnlyList<TriangleMesh> meshes)
     {
+        MeshVector? origin = reuseSceneArrays && meshes.All(mesh => mesh.Normals.Length % 3 == 0)
+            ? RvtSceneReader.LowestCorner(meshes) : null;
         var stored = new StoredMesh[meshes.Count];
         for (int i = 0; i < meshes.Count; i++)
         {
             var mesh = meshes[i];
-            stored[i] = new(mesh.MaterialId, Store(mesh.Positions), Store(mesh.Normals), Store(mesh.Indices));
+            stored[i] = new(mesh.MaterialId, Store(mesh.Positions),
+                origin == null ? Store(mesh.Normals) : null,
+                origin != null ? Store(RvtSceneReader.SceneNormals(mesh.Normals)) : null,
+                Store(mesh.Indices));
         }
-        return new MeshList(stored);
+        return new MeshList(stored, origin);
     }
 
     internal StoredArray<T> Store<T>(T[] values) where T : unmanaged
@@ -97,20 +105,36 @@ internal sealed class SceneMeshScratch
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private readonly record struct StoredMesh(int Material, StoredArray<double> Positions, StoredArray<double> Normals,
-        StoredArray<int> Indices)
+    internal readonly record struct StoredMesh(int Material, StoredArray<double> Positions, StoredArray<double>? Normals,
+        StoredArray<Vector3d>? SceneNormals, StoredArray<int> Indices)
     {
         internal TriangleMesh Read() => new()
         {
             MaterialId = Material,
             Positions = Positions.ReadAll(),
-            Normals = Normals.ReadAll(),
+            Normals = Normals?.ReadAll() ?? ReadSceneNormals(),
             Indices = Indices.ReadAll(),
         };
+
+        private double[] ReadSceneNormals()
+        {
+            var vectors = SceneNormals!;
+            var result = new double[vectors.Count * 3];
+            int index = 0;
+            foreach (var vector in vectors)
+            {
+                result[index++] = vector.X;
+                result[index++] = vector.Y;
+                result[index++] = vector.Z;
+            }
+            return result;
+        }
     }
 
-    private sealed class MeshList(StoredMesh[] meshes) : IReadOnlyList<TriangleMesh>
+    internal sealed class MeshList(StoredMesh[] meshes, MeshVector? origin) : IReadOnlyList<TriangleMesh>
     {
+        internal MeshVector? Origin => origin;
+        internal IReadOnlyList<StoredMesh> StoredMeshes => meshes;
         public int Count => meshes.Length;
         public TriangleMesh this[int index] => meshes[index].Read();
         public IEnumerator<TriangleMesh> GetEnumerator() => meshes.Select(mesh => mesh.Read()).GetEnumerator();

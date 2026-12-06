@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using IOScene;
@@ -105,7 +106,8 @@ public static class RvtSceneReader
                     throw new ArgumentException("Partition scratch must be separate from triangle scratch.", nameof(options));
                 return partitionScratch;
             };
-        var scratch = triangleScratch == null ? null : new SceneMeshScratch(triangleScratch);
+        var scratch = triangleScratch == null ? null : new SceneMeshScratch(triangleScratch,
+            Environment.GetEnvironmentVariable("RVTIO_REUSE_STORED_SCENE_ARRAYS") == "1");
         if (scratch != null)
         {
             readerOptions.ArchiveSceneGeometry = scratch.ArchiveGeometry;
@@ -113,9 +115,17 @@ public static class RvtSceneReader
         }
         var document = RvtDocument.OpenStream(stream, readerOptions);
         var meshes = ExtractSceneMeshes(document, options, scratch);
-        if (OperatingSystem.IsBrowser() && scratch != null)
-            Console.WriteLine($"IOExtend parameter scratch reused {scratch.ReusedParameterCapacity} bytes of capacity, shared texts saved {scratch.SavedParameterTextBytes} encoded bytes");
-        return Map(document, meshes, key, options, ReadDiagnostics(readDiagnostics), scratch);
+        bool traceScratch = OperatingSystem.IsBrowser() && scratch != null;
+        if (traceScratch)
+            Console.WriteLine($"IOExtend parameter scratch reused {scratch!.ReusedParameterCapacity} bytes of capacity, shared texts saved {scratch.SavedParameterTextBytes} encoded bytes");
+        long mapStart = traceScratch ? Stopwatch.GetTimestamp() : 0;
+        long mapAllocated = traceScratch ? GC.GetAllocatedBytesForCurrentThread() : 0;
+        long mapOffset = traceScratch ? triangleScratch!.Length : 0;
+        var scene = Map(document, meshes, key, options, ReadDiagnostics(readDiagnostics), scratch);
+        if (traceScratch)
+            Console.WriteLine($"IOExtend scene mapping: {(long)Stopwatch.GetElapsedTime(mapStart).TotalMilliseconds} ms, "
+                + $"{GC.GetAllocatedBytesForCurrentThread() - mapAllocated} allocated bytes, {triangleScratch!.Length - mapOffset} appended bytes");
+        return scene;
     }
 
     internal static RvtReaderOptions ReaderOptions(RvtReadDiagnostics diagnostics, RvtSceneOptions? options)
@@ -255,7 +265,8 @@ public static class RvtSceneReader
 
         var symbols = new Dictionary<int, List<(int GeometryId, int? MaterialId)>>();
         foreach (var (symbolId, symbolMeshes) in meshes.Symbols.OrderBy(symbol => symbol.Key))
-            symbols[symbolId] = symbolMeshes.Select(mesh => (AddGeometry(scene, mesh, default, scratch), MaterialOf(mesh.MaterialId))).ToList();
+            symbols[symbolId] = AddGeometries(scene, symbolMeshes, default, scratch)
+                .Select(mesh => (mesh.GeometryId, MaterialOf(mesh.MaterialId))).ToList();
 
         var typeSets = new Dictionary<int, int?>();
         var coverage = new Dictionary<MeshCoverage, int>();
@@ -342,12 +353,12 @@ public static class RvtSceneReader
             }
             if (mesh.Meshes.Count > 0)
             {
-                var origin = LowestCorner(mesh.Meshes);
+                var origin = (mesh.Meshes as SceneMeshScratch.MeshList)?.Origin ?? LowestCorner(mesh.Meshes);
                 var transform = Transform3d.Translate(Vector(origin) * MetresPerFoot);
-                foreach (var own in mesh.Meshes)
+                foreach (var own in AddGeometries(scene, mesh.Meshes, origin, scratch))
                     scene.Instances.Add(new SceneInstance
                     {
-                        ElementId = mesh.ElementId, GeometryId = AddGeometry(scene, own, origin, scratch), Transform = transform, MaterialId = MaterialOf(own.MaterialId),
+                        ElementId = mesh.ElementId, GeometryId = own.GeometryId, Transform = transform, MaterialId = MaterialOf(own.MaterialId),
                     });
             }
             if (scene.Instances.Count > instancesBefore) withGeometry++;
@@ -686,25 +697,38 @@ public static class RvtSceneReader
         return new SceneMaterial { Id = id, Name = element?.Name ?? $"Material {id}", Color = color };
     }
 
-    /// <summary>Adds the mesh as a geometry in metres, its vertices relative to <paramref name="origin"/> (feet).</summary>
-    private static int AddGeometry(SceneDocument scene, TriangleMesh mesh, MeshVector origin, SceneMeshScratch? scratch)
+    /// <summary>Adds meshes in metres, their vertices relative to <paramref name="origin"/> (feet).</summary>
+    private static IEnumerable<(int GeometryId, int MaterialId)> AddGeometries(SceneDocument scene,
+        IReadOnlyList<TriangleMesh> meshes, MeshVector origin, SceneMeshScratch? scratch)
     {
-        var geometry = Geometry(scene.Geometries.Count + 1, mesh, origin, scratch);
-        scene.Geometries.Add(geometry);
-        return geometry.Id;
+        if (scratch != null && meshes is SceneMeshScratch.MeshList { Origin: not null } stored)
+        {
+            foreach (var mesh in stored.StoredMeshes)
+            {
+                int id = scene.Geometries.Count + 1;
+                scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = id, Topology = SceneTopology.Triangles,
+                    Vertices = scratch.Store(RelativeVertices(mesh.Positions.ReadAll(), origin)),
+                    Indices = mesh.Indices,
+                    Normals = mesh.SceneNormals!,
+                });
+                yield return (id, mesh.Material);
+            }
+        }
+        else
+            foreach (var mesh in meshes)
+            {
+                var geometry = Geometry(scene.Geometries.Count + 1, mesh, origin, scratch);
+                scene.Geometries.Add(geometry);
+                yield return (geometry.Id, mesh.MaterialId);
+            }
     }
 
     private static SceneGeometry Geometry(int id, TriangleMesh mesh, MeshVector origin, SceneMeshScratch? scratch = null)
     {
-        var vertices = new Vector3d[mesh.Positions.Length / 3];
-        for (int vertex = 0; vertex < vertices.Length; vertex++)
-            vertices[vertex] = new Vector3d(
-                (mesh.Positions[3 * vertex] - origin.X) * MetresPerFoot,
-                (mesh.Positions[3 * vertex + 1] - origin.Y) * MetresPerFoot,
-                (mesh.Positions[3 * vertex + 2] - origin.Z) * MetresPerFoot);
-        var normals = new Vector3d[mesh.Normals.Length / 3];
-        for (int vertex = 0; vertex < normals.Length; vertex++)
-            normals[vertex] = new Vector3d(mesh.Normals[3 * vertex], mesh.Normals[3 * vertex + 1], mesh.Normals[3 * vertex + 2]);
+        var vertices = RelativeVertices(mesh.Positions, origin);
+        var normals = SceneNormals(mesh.Normals);
         return new SceneGeometry
         {
             Id = id, Topology = SceneTopology.Triangles,
@@ -714,8 +738,27 @@ public static class RvtSceneReader
         };
     }
 
+    private static Vector3d[] RelativeVertices(double[] positions, MeshVector origin)
+    {
+        var vertices = new Vector3d[positions.Length / 3];
+        for (int vertex = 0; vertex < vertices.Length; vertex++)
+            vertices[vertex] = new Vector3d(
+                (positions[3 * vertex] - origin.X) * MetresPerFoot,
+                (positions[3 * vertex + 1] - origin.Y) * MetresPerFoot,
+                (positions[3 * vertex + 2] - origin.Z) * MetresPerFoot);
+        return vertices;
+    }
+
+    internal static Vector3d[] SceneNormals(double[] values)
+    {
+        var normals = new Vector3d[values.Length / 3];
+        for (int vertex = 0; vertex < normals.Length; vertex++)
+            normals[vertex] = new Vector3d(values[3 * vertex], values[3 * vertex + 1], values[3 * vertex + 2]);
+        return normals;
+    }
+
     /// <summary>The lowest x, y and z of the vertices of <paramref name="meshes"/>, in feet.</summary>
-    private static MeshVector LowestCorner(IReadOnlyList<TriangleMesh> meshes)
+    internal static MeshVector LowestCorner(IReadOnlyList<TriangleMesh> meshes)
     {
         double x = double.PositiveInfinity, y = double.PositiveInfinity, z = double.PositiveInfinity;
         foreach (var mesh in meshes)
