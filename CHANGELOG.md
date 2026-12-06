@@ -313,6 +313,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Keep the full projection stroke of walls and stairs at the jogs in stepped section cuts.
 - Shade the active sun marker through the near and far sides of the solar band.
 - Respect the saved edge setting when drawing the active sun marker.
 - Use the daily ephemeris and apparent sun position for fixed-hour solar studies.

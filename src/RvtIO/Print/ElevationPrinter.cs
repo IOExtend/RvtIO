@@ -163,7 +163,7 @@ public static partial class ElevationPrinter
     internal sealed record BillboardTone(List<List<(double X, double Y)>> Rings, AmbientPatch Tone);
     internal sealed record SectionSiteProjection(List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges);
 
-    internal sealed record SectionBand(double Left, double Right, ElevationContent Content);
+    internal sealed record SectionBand(double Left, double Right, double Depth, ElevationContent Content);
 
     internal sealed record SurfaceHatches(double AnchorX, double AnchorY,
         IReadOnlyDictionary<List<(double X, double Y)>, (Parsing.TfBlockDeserializer.PatternGrid Grid, double Width)> Faces,
@@ -257,7 +257,7 @@ public static partial class ElevationPrinter
             if (bandContent == null) continue;
             if (atOriginal) original ??= bandContent;
             else bandContent = bandContent with { Edges = TrimProjectedEdgesAtCuts(bandContent.Edges).ToList() };
-            bands.Add(new(left, right, bandContent));
+            bands.Add(new(left, right, depth, bandContent));
         }
         if (bands.Count == 0) return null;
         var frame = original ?? At(origin) ?? bands[0].Content;
@@ -6314,7 +6314,8 @@ public static partial class ElevationPrinter
         if (content.SectionBands is { } bands)
         {
             var crop = clipRect ?? (content.MinX, content.MinY, content.MaxX, content.MaxY);
-            foreach (var band in bands)
+            // The nearer band owns the wall or stair edge on a jog. Its pen straddles the band boundary.
+            foreach (var band in bands.OrderByDescending(band => band.Depth))
             {
                 double left = Math.Max(crop.Item1, band.Left), right = Math.Min(crop.Item3, band.Right);
                 if (right <= left) continue;

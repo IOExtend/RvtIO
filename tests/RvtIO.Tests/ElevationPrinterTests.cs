@@ -1443,6 +1443,30 @@ public class ElevationPrinterTests
         Assert.Null(detail.SectionBands);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DrawContent_PaintsTheNearJogEdgeAfterTheDeeperFill(bool nearOnRight)
+    {
+        const double jog = 500, width = 1000;
+        var edge = new ElevationPrinter.CollectedEdge(jog, 100, jog, 400, 200, 200, -1, -1, 0, 0, 0, 0);
+        var near = new ElevationPrinter.ElevationContent([], [], [], [], [edge], 0, 0, width, 500);
+        var far = near with
+        {
+            Faces = [([(0, 0), (width, 0), (width, 500), (0, 500)], 600, false)],
+            Edges = [],
+        };
+        var left = new ElevationPrinter.SectionBand(0, jog, nearOnRight ? 500 : 0, nearOnRight ? far : near);
+        var right = new ElevationPrinter.SectionBand(jog, width, nearOnRight ? 0 : 500, nearOnRight ? near : far);
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        ElevationPrinter.DrawContent(page, near with { SectionBands = [left, right] }, 100, 0, 0, 0.82);
+
+        int fill = page.Content.IndexOf(" h f", StringComparison.Ordinal);
+        int stroke = page.Content.IndexOf(" l S", StringComparison.Ordinal);
+        Assert.True(fill >= 0 && stroke > fill, page.Content);
+    }
+
     [SkippableFact]
     public void SampleFile_UsesTheNativeCutDepthInBuildingSection()
     {

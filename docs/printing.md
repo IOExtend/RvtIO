@@ -716,9 +716,9 @@ far side of the crop box, and a set flag clips without a line), and the far side
 the view direction from the view origin, whether or not the crop region is on. Elements wholly past the plane are left
 out, and faces that cross it are cut there, with their openings; without a line the cut stays open. A round column that
 the plane cuts in front of its axis prints the width of that chord. A jogged section measures the distance
-from the view origin for all of its spans. The outlines of planting and other meshes, billboard silhouettes,
-entourage wires and the single lines of thin rails are not cut, so an element that crosses the plane can still print
-them past it. 3D and plan views are not clipped this way, and printing an elevation on its own reads none of it. Which
+from the view origin for all of its spans. It paints the deeper spans first so the full stroke of a visible wall
+or stair edge remains visible at the jog. Planting and other mesh outlines, billboard silhouettes, entourage
+wires and the single lines of thin rails can still print past the plane when an element crosses it. 3D and plan views are not clipped this way, and printing an elevation on its own reads none of it. Which
 shadows Revit casts from geometry past the plane was not checked: an element wholly past it casts none here.
 
 A triangular entourage proxy that crosses the near plane of a section uses the whole placed mesh for linework.
