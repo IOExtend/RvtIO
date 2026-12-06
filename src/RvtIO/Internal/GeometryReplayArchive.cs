@@ -10,7 +10,7 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
     private readonly ArchiveBuffer buffer = new();
     private BrowserGRepWire? codec;
     private long bytes, records, reads, deferredRoots;
-    private long sizeLimited, unsupported, sourceReplays;
+    private long sizeLimited, unsupported, sourceReplays, topologyPlacements;
 
     internal readonly record struct Record(PartitionChunks.Chunk Chunk, Dictionary<int, Func<double, double[]>>? Profiles,
         Dictionary<int, ExactSurface>? Surfaces);
@@ -74,11 +74,16 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
 
     internal void RecordSourceReplay() => Interlocked.Increment(ref sourceReplays);
 
+    internal void RecordTopologyPlacement() => Interlocked.Increment(ref topologyPlacements);
+
     internal void Report()
     {
         Console.WriteLine($"IOExtend geometry replay archive: {records} records, {bytes} bytes, {reads} restored, {deferredRoots} deferred quantity roots");
         if (largeSourceRecords)
+        {
             Console.WriteLine($"IOExtend geometry replay archive: {sizeLimited} records above storage limit, {unsupported} unsupported, {sourceReplays} reread from RVT");
+            Console.WriteLine($"IOExtend geometry replay archive: {topologyPlacements} placements from stored instance links");
+        }
     }
 
     private sealed class RecordLimitExceeded : Exception;

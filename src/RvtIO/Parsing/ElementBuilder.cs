@@ -322,9 +322,20 @@ internal static partial class ElementBuilder
         if (symbolId <= 0 || transform.Length < 12 || !path.Add(symbolId)) return null;
         try
         {
-            if (!state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)) return null;
-            symbol = SelectDetailGeometry(symbol, detail)!;
-            if (symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform))
+            GRepData? symbol;
+            IReadOnlyList<GRepInstance> instances;
+            if (detail == GeometryDetail.Fine && scaledComponentFaceBudget >= 0)
+            {
+                if (!state.GrepBlocks.TryGetFinePlacement((uint)symbolId, out symbol, out instances)) return null;
+            }
+            else
+            {
+                if (!state.GrepBlocks.TryGetValue((uint)symbolId, out symbol)) return null;
+                symbol = SelectDetailGeometry(symbol, detail)!;
+                instances = symbol.Instances;
+            }
+
+            if (symbol != null && symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform))
             {
                 var (material, style) = MostFrequentMaterialAndStyle(symbol);
                 if (placedBox != null) placedBox.Value = true;
@@ -335,7 +346,7 @@ internal static partial class ElementBuilder
 
             var cache = state.SymbolPlacementGeometry;
             GeometryData? own;
-            if (symbol.FaceCount == 0) own = null;
+            if (symbol is not { FaceCount: > 0 }) own = null;
             else if (state.ScratchSymbolPlacementGeometry is { } scratchCache) own = scratchCache(symbol);
             else if (cache == null) own = BuildGeometryData(symbol, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
             else
@@ -351,7 +362,7 @@ internal static partial class ElementBuilder
                 if (placedOwn != null) AppendPlacedGeometry(result, placedOwn, ref lastNode);
             }
 
-            foreach (var child in symbol.Instances)
+            foreach (var child in instances)
             {
                 var childTransform = ComposeTransforms(transform, child.Transform);
                 var placedChild = BuildPlacedSymbolGeometry(

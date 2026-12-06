@@ -179,6 +179,26 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         return value != null;
     }
 
+    internal bool TryGetFinePlacement(uint id, out GRepData? local, out IReadOnlyList<GRepInstance> instances)
+    {
+        local = null;
+        instances = [];
+        if (!entries.TryGetValue(id, out var entry)) return false;
+
+        if (entry.Stored is { FaceCount: 0 } stored)
+        {
+            instances = stored.Instances;
+            archive?.RecordTopologyPlacement();
+        }
+        else
+        {
+            local = entry.Read();
+            instances = local.Instances;
+        }
+
+        return true;
+    }
+
     internal bool TryGetRank(uint id, out Rank rank)
     {
         bool found = entries.TryGetValue(id, out var entry);

@@ -506,6 +506,29 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void ScratchPlacementOfFaceFreeSymbolUsesRetainedLinksAndStillReadsOtherDetail()
+    {
+        using var scratch = new PlacementReadStream();
+        var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch));
+        var blocks = new GRepBlockStore(archive);
+        var state = new ParsingState { GrepBlocks = blocks };
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        double[] translated = [1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0, 0];
+        blocks.Set(1, new GRepData { Coarse = TriangleAt(20) }, new PartitionChunks.Block([], 0, 0, null));
+        blocks[2] = TriangleAt(4);
+        blocks.MergeInstances(1, [new GRepInstance { SymbolElemId = 2, Transform = translated }]);
+
+        var fine = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+        Assert.Equal(7, Assert.Single(fine.Faces).OuterVertices![0][0]);
+        Assert.Equal(0, scratch.BytesRead);
+
+        var coarse = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(
+            1, identity, state, [], detail: ElementBuilder.GeometryDetail.Coarse));
+        Assert.Equal(20, Assert.Single(coarse.Faces).OuterVertices![0][0]);
+        Assert.True(scratch.BytesRead > 0);
+    }
+
+    [Fact]
     public void PlacedSymbol_OffsetsNestedNodesByTheLargestAbsoluteNodeAlreadyPlaced()
     {
         double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
@@ -539,4 +562,16 @@ public class ElementBuilderGeometryTests
             RenderStyleId = 42,
         }],
     };
+
+    private sealed class PlacementReadStream : MemoryStream
+    {
+        internal int BytesRead { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int read = base.Read(buffer);
+            BytesRead += read;
+            return read;
+        }
+    }
 }
