@@ -390,8 +390,9 @@ in the Solar Analysis view preserve about 51% of the blue channel with one pass 
 When both sides overlap, the band compounds their transmission and averages the two tint orders.
 The active sun marker is a sphere split at the model-north meridian. The saved view edge setting
 controls the outline and meridian stroke. The sphere remains visible in both styles, and the visible
-solar band tints the portions behind it. Native DXF controls at two frames give the same sphere radius,
-five percent of the solar band radius.
+solar band tints the portions behind it. The far side uses the ambient tint. Where both sides are in
+front of the sphere, their blended colour averages the two layer orders. Native DXF controls at two
+frames give the same sphere radius, five percent of the solar band radius.
 When the view enables lighting and cast shadows, opaque geometry casts shadows on model faces, terrain and the
 saved ground plane at the active hour using the saved shadow intensity. The section box clips the model geometry.
 Ground-plane shadows can extend beyond the section box up to the view crop. The solar annotation can be hidden independently.

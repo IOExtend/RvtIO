@@ -306,6 +306,30 @@ public class SolarStudyOverlayTests
         Assert.InRange(lightPaper[2] - darkPaper[2], 11, 13);
     }
 
+    [Fact]
+    public void DrawsBothSidesOfTheBandInFrontOfTheSunMarker()
+    {
+        double[] right = [0.42640802, 0.90453094, 0];
+        double[] up = [-0.74518096, 0.35128832, 0.56683490];
+        double[] look = [-0.51271975, 0.24170296, -0.82383140];
+        var camera = new ViewCropFrame(0, 0, 10, right, up, look, -80, -80, 80, 80, false);
+        var overlay = CreateLitStudy(camera, Packed(2013, 3, 1, 6, 31), Packed(2014, 3, 1, 17, 49),
+            467, (0.7367558371443657, -1.2397684542153908, -5));
+        var sun = overlay.ModelSunDirection!.Value;
+        double x = overlay.X + overlay.Radius * (sun.X * right[0] + sun.Y * right[1] + sun.Z * right[2]);
+        double y = overlay.Y + overlay.Radius * (sun.X * up[0] + sun.Y * up[1] + sun.Z * up[2]);
+        byte[] twoSides = [255, 255, 255], nearOnly = [255, 255, 255];
+
+        overlay.Paint(twoSides, 1, 1, x - 0.0167 * overlay.Radius - 0.025,
+            y + 0.0015 * overlay.Radius + 0.025, 0.05, 0.05);
+        overlay.Paint(nearOnly, 1, 1, x - 0.025, y + 0.0015 * overlay.Radius + 0.025, 0.05, 0.05);
+
+        Assert.InRange(twoSides[0], 155, 175);
+        Assert.InRange(twoSides[1], 115, 135);
+        Assert.InRange(twoSides[2], 4, 8);
+        Assert.InRange(nearOnly[0], 245, 254);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

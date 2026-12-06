@@ -427,23 +427,20 @@ internal sealed class SolarStudyOverlay
                 if (_domeLightFloor is double floor && u * u + v * v < 1)
                 {
                     double depth = Math.Sqrt(1 - u * u - v * v);
-                    if (depth < markerDepth)
-                        TintThroughBand(depth);
-                    if (-depth < markerDepth)
-                        TintThroughBand(-depth);
-
-                    void TintThroughBand(double layerDepth)
-                    {
-                        int layers = BandLayers(u, v, layerDepth, sinLat, cosLat, out var direction);
-                        if (layers == 0) return;
-                        double incidence = Math.Max(0, Vector3.Dot(sun, direction));
-                        double highlight = incidence > 0 ? Math.Max(0, Vector3.Dot(_domeHalfVector, direction)) : 0;
-                        double light = floor + incidence + 0.5 * Math.Pow(highlight, 64);
-                        double opacity = BandOpacity(layers);
-                        red += (Math.Min(254, 255 * light) - red) * opacity;
-                        green += (Math.Min(254, 160 * light) - green) * opacity;
-                        blue *= 1 - opacity;
-                    }
+                    double farOpacity = depth < markerDepth ? BandOpacity(BandLayers(u, v, depth, sinLat, cosLat, out _)) : 0;
+                    Vector3 frontDirection = default;
+                    double nearOpacity = -depth < markerDepth
+                        ? BandOpacity(BandLayers(u, v, -depth, sinLat, cosLat, out frontDirection)) : 0;
+                    // The far side uses ambient light. Where both sides cover the marker, average their layer orders.
+                    double incidence = Math.Max(0, Vector3.Dot(sun, frontDirection));
+                    double highlight = incidence > 0 ? Math.Max(0, Vector3.Dot(_domeHalfVector, frontDirection)) : 0;
+                    double nearLight = floor + incidence + 0.5 * Math.Pow(highlight, 64);
+                    double nearWeight = nearOpacity * (1 - farOpacity / 2);
+                    double farWeight = farOpacity * (1 - nearOpacity / 2);
+                    double transmission = (1 - nearOpacity) * (1 - farOpacity);
+                    red = red * transmission + Math.Min(254, 255 * nearLight) * nearWeight + 255 * floor * farWeight;
+                    green = green * transmission + Math.Min(254, 160 * nearLight) * nearWeight + 160 * floor * farWeight;
+                    blue *= transmission;
                 }
                 Blend(index * 3, (int)Math.Round(red), (int)Math.Round(green), (int)Math.Round(blue), coverage);
             }
