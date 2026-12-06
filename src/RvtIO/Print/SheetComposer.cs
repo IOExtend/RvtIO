@@ -170,11 +170,13 @@ public static partial class SheetComposer
         PdfPage page2;
         if (!groupSheet && IsRevitMetricPaper(layout))
         {
-            // Revit quantizes the PDF media to its 600 dpi device grid and centers the fitted sheet.
+            // Revit quantizes the PDF media to its 600 dpi device grid and centers the fitted sheet. The reference media
+            // of the 840 x 594, 594 x 840 and 1188 x 840 mm sheets is the sheet size in device units less a half unit,
+            // rounded down.
             const double deviceUnitsPerPoint = 600d / 72;
             var (width, height) = layout.InPoints;
-            double mediaWidth = Math.Floor(width * deviceUnitsPerPoint) / deviceUnitsPerPoint;
-            double mediaHeight = Math.Floor(height * deviceUnitsPerPoint) / deviceUnitsPerPoint;
+            double mediaWidth = Math.Floor(width * deviceUnitsPerPoint - 0.5) / deviceUnitsPerPoint;
+            double mediaHeight = Math.Floor(height * deviceUnitsPerPoint - 0.5) / deviceUnitsPerPoint;
             double scale = Math.Min(mediaWidth / width, mediaHeight / height);
             page2 = pdf.AddPage(new(mediaWidth * 25.4 / 72, mediaHeight * 25.4 / 72));
             page2.PaperFit = (scale, (mediaWidth - scale * width) / 2, (mediaHeight - scale * height) / 2);

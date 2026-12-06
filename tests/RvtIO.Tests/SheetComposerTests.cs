@@ -824,11 +824,11 @@ public class SheetComposerTests
     }
 
     [Theory]
-    [InlineData(840, 594, 2381.04, 1683.72, "0.0109090909 0")]
-    [InlineData(594, 840, 1683.72, 2381.04, "0 0.0109090909")]
-    [InlineData(1188, 840, 3367.44, 2381.04, "0 0.0109090909")]
+    [InlineData(840, 594, 2381.04, 1683.6, "0.9998933782", "0.0957575758 0")]
+    [InlineData(594, 840, 1683.6, 2381.04, "0.9998933782", "0 0.0957575758")]
+    [InlineData(1188, 840, 3367.44, 2381.04, "0.9999646465", "0 0.0109090909")]
     public void Render_FitsTheAuthoredMetricSheetToRevitPdfMedia(
-        double width, double height, double mediaWidth, double mediaHeight, string translation)
+        double width, double height, double mediaWidth, double mediaHeight, string scale, string translation)
     {
         var type = TitleBlockType(300);
         type.BoundingBox = [0, 0, 0, width / FeetToMillimetres, height / FeetToMillimetres, 0];
@@ -843,7 +843,7 @@ public class SheetComposerTests
         using var stream = new MemoryStream();
         pdf.Save(stream);
 
-        Assert.Contains($"0.9999646465 0 0 0.9999646465 {translation} cm", PdfTestContent.Read(stream.ToArray()));
+        Assert.Contains($"{scale} 0 0 {scale} {translation} cm", PdfTestContent.Read(stream.ToArray()));
     }
 
     [Fact]
