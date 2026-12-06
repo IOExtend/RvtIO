@@ -1598,6 +1598,93 @@ public class SheetComposerTests
         Assert.DoesNotContain(Glyphs(" 1 : 100"), pageContent);
     }
 
+    /// <summary>The page of a sheet whose title block prints the sheet scale, with a plan at each of
+    /// <paramref name="planScales"/> and a 3D view at each of <paramref name="threeDScales"/>.</summary>
+    private static (string Content, PdfTrueTypeFont Font) SheetWithScaleLabel(int[] planScales, int[] threeDScales,
+        string? undrawnViewClass = null)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("An embedded PDF font is required.");
+        const int symbolId = 300, styleId = 9;
+        var sheet = Sheet(100, "A101", "Plans");
+        List<Element> elements = [sheet, TitleBlockType(symbolId), TitleBlock(301, sheet.Id, symbolId), Level(500, "Level 1"),
+            Wall(600, 500, 0, 0, 5000, 0)];
+        void Place(Element view, double x, double y, int scale)
+        {
+            view.Parameters.RemoveAll(p => p.Id == (int)BuiltInParameter.VIEW_SCALE);
+            Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+            elements.Add(view);
+            elements.Add(Viewport(view.Id + 300, sheet.Id, view.Id, x, y));
+        }
+        for (int i = 0; i < planScales.Length; i++)
+        {
+            var plan = View(400 + i, "Level " + (i + 1), 500);
+            plan.Name = "Level " + (i + 1);
+            Place(plan, 300 + 150 * i, 300, planScales[i]);
+        }
+        for (int i = 0; i < threeDScales.Length; i++)
+        {
+            var threeD = View(450 + i, "3D " + i, 0);
+            threeD.Name = "3D " + i;
+            threeD.NativeRootClassName = "DBView3d";
+            threeD.HasSavedOrthographicProjection = true;
+            threeD.OrthographicDisplay = new(7, true, false, 0);
+            threeD.ViewCrop = new(1, 2, 10, [0, -1, 0], [1, 0, 0], [0, 0, -1], -100, -100, 100, 100, false);
+            Place(threeD, 100 + 150 * i, 120, threeDScales[i]);
+        }
+        if (undrawnViewClass != null)
+        {
+            // A view that prints nothing: its stored scale names the sheet when no other view does.
+            var undrawn = View(480, "Undrawn", 0);
+            undrawn.Name = "Undrawn";
+            undrawn.NativeRootClassName = undrawnViewClass;
+            Place(undrawn, 100, 400, 1);
+        }
+        elements.Add(new Element
+        {
+            Id = 40, CategoryId = (int)BuiltInCategory.OST_StructuralFoundation,
+            Geometry = new() { Faces = [new() { PlaneSurface = true, Normal = [0, 0, 1],
+                OuterVertices = [[2, 0, 0], [4, 0, 0], [2, 1, 0]] }] },
+        });
+        var label = new TfBlockDeserializer.TitleBlockLabel(1, 1, 0, 0, 1, 1, 0, 0.03, 0.5, styleId, 0x100, -1007402, "", "");
+        var document = Document([.. elements]);
+        document.RawData.TitleBlockLines = new Dictionary<int, IReadOnlyList<(double, double, double, double, int)>>
+            { [symbolId] = [(0, 0, 1, 0, 0)] };
+        document.RawData.TitleBlockLabels = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>>
+            { [symbolId] = [label] };
+        return (Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content, font);
+    }
+
+    private static string ScaleGlyphs(PdfTrueTypeFont font, params int[] scales) =>
+        "<" + string.Concat(SheetComposer.TitleBlockScale(scales, CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru")
+            .Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture))) + ">";
+
+    // The title block names the scale of the viewports the sheet draws; a 3D view takes no part in it.
+    [SkippableTheory]
+    [InlineData(new[] { 100 }, new[] { 50 }, new[] { 100 })]
+    [InlineData(new[] { 50 }, new[] { 100, 25 }, new[] { 50 })]
+    [InlineData(new[] { 100, 50 }, new[] { 25 }, new[] { 100, 50 })]
+    [InlineData(new[] { 100, 100 }, new int[0], new[] { 100 })]
+    public void Render_TitleBlockScaleFollowsThePlansAndNotThe3DViews(int[] planScales, int[] threeDScales, int[] shown)
+    {
+        var (content, font) = SheetWithScaleLabel(planScales, threeDScales);
+
+        Assert.Contains(ScaleGlyphs(font, shown), content);
+        foreach (int scale in planScales.Concat(threeDScales).Distinct().Where(scale => !shown.Contains(scale)))
+            Assert.DoesNotContain(ScaleGlyphs(font, scale), content);
+    }
+
+    // A schedule has no scale, though the file stores 1 for it: a sheet of schedules leaves the field empty. Any other
+    // view that draws nothing still names its stored scale.
+    [SkippableTheory]
+    [InlineData("DBViewSchedule", false)]
+    [InlineData("DBViewLegend", true)]
+    public void Render_TitleBlockScaleIgnoresTheStoredScaleOfASchedule(string viewClass, bool scaleShown)
+    {
+        var (content, font) = SheetWithScaleLabel([], [], viewClass);
+
+        Assert.Equal(scaleShown, content.Contains(ScaleGlyphs(font, 1)));
+    }
+
     [SkippableTheory]
     [InlineData(0x100, 1, true, false)]
     [InlineData(0x80, 0.5, true, false)]

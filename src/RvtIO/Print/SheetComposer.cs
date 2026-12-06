@@ -819,8 +819,8 @@ public static partial class SheetComposer
                     }
                 }
             }
-            // The analysis viewport has its own scale label and does not determine the sheet scale.
-            if (placed && frameWidth > 0 && !(view?.RootClassName == "DBView3d" && IsAnalysisView(view)))
+            // The scale of the sheet follows its drawn viewports; a 3D view does not take part in it.
+            if (placed && frameWidth > 0 && view?.RootClassName != "DBView3d")
             {
                 effectiveScales[effectiveScale] = effectiveScales.TryGetValue(effectiveScale, out int counted)
                     ? counted + 1 : 1;
@@ -910,6 +910,8 @@ public static partial class SheetComposer
                     if (element.OwnerViewId != sheet.Id) continue;
                     if (element.CategoryId != (int)BuiltInCategory.OST_Viewports) continue;
                     if (element.ViewportViewId is not int viewId) continue;
+                    // A schedule has no scale: the file stores 1 for it and the reference leaves the field empty.
+                    if (document.GetElement(viewId)?.RootClassName == "DBViewSchedule") continue;
                     int scale = document.GetElement(viewId)?.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value
                         is int value && value > 0 ? value : 0;
                     if (scale == 0) continue;

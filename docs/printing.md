@@ -1857,7 +1857,9 @@ them), plus: a logo area, the project area, a revision table
 
 Title-block notes use their RTF font size and stored alignment. Labels use the linked font's cap height, their
 stored alignment and rotation, and the saved text width when wrapping is enabled. The scale field uses the
-sheet's override when present or reports the printed scale. Sheets with multiple scales show "As indicated".
+sheet's override when present or reports the printed scale. Sheets with multiple scales show "As indicated". 3D views
+do not take part in it: the scale is that of the sheet's other drawn views. A schedule has no scale, so a sheet
+that holds only schedules leaves the field empty.
 
 ## Printing a sheet
 
