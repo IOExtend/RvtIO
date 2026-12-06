@@ -1108,6 +1108,9 @@ with the ray's distance to the blocker.
 When the wall's saved top-attachment steps identify a roof, its faces are excluded from ambient
 shading on that exposed finish.
 Ambient rays from stair surfaces enter closed convex stair solids through their verified outward-facing boundaries.
+In cropped opaque details, the saved direct-light share on a projected riser decreases with its angle to the
+view. The Typical Wall Section control with a solid surface override identifies the risers behind the cut
+and confirms that they share the native stair's surface shading.
 Where the section plane intersects a stair, ambient shadow samples on its upright risers use blockers
 with a projected face, including for risers oblique to the view. A native export with the stair hidden
 confirmed that the light surface below the lower treads in the sample's Main Stair Detail belongs to

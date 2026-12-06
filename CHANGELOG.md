@@ -313,6 +313,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Account for the angle of projected stair risers when lighting cropped opaque details.
 - Use visible ambient casters on unfinished wall ends in saved section details.
 - Keep the full projection stroke of walls and stairs at the jogs in stepped section cuts.
 - Shade the active sun marker through the near and far sides of the solar band.

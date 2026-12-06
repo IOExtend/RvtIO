@@ -2013,8 +2013,11 @@ public static partial class ElevationPrinter
                     }
                     bool interiorWallProjection = regularFineSection && wallType?.SerializedBasicWallTypeFunction == 0
                         && Math.Abs(facing - 1) < 1e-9 && Math.Abs(face.Normal[2]) <= 1e-6;
+                    bool projectedRiser = shadeStair && !stairIntersectsCut && Math.Abs(face.Normal[2]) <= 1e-6
+                        && minDepth > viewPlaneDepth;
                     ambient!.AddReceiver(points, faceOpenings, ambientOrigin, ambientNormal, authoredDoorGray ?? sideGray ?? 1,
-                        orientDirectLight: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase,
+                        orientDirectLight: paintDetailCuts
+                            && (categoryId == (int)BuiltInCategory.OST_Walls && !belowWallBase || projectedRiser),
                         ignoreStairExitHits: IsStairBodyCategory(categoryId),
                         // An edge-on blocker has no surface in the projected view.
                         ignoreEdgeOnHits: belowWallBase || projectedDetailSide || projectedFurnitureSide || projectedCalloutWallEnd

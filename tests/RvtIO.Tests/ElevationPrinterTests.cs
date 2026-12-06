@@ -12461,6 +12461,39 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public void Collect_OrientsDirectLightOnProjectedRisersInOpaqueDetails(
+        bool detail, bool stairCrossesCut, bool shadesRiser)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 5, 5, true);
+        var stair = QuadWall(901, [[8, 0, 0], [7.25, 1, 0], [7.25, 1, 2], [8, 0, 2]], [0.8, 0.6, 0],
+            (int)BuiltInCategory.OST_Stairs);
+        Assert.Single(stair.Geometry!.Faces).PlaneSurface = true;
+        if (stairCrossesCut)
+        {
+            var crossing = QuadWall(902, [[9, 20, 0], [11, 20, 0], [11, 20, 2], [9, 20, 2]], [0, -1, 0]);
+            var face = Assert.Single(crossing.Geometry!.Faces);
+            face.PlaneSurface = true;
+            stair.Geometry.Faces.Add(face);
+        }
+        var document = Document(view, stair);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.ViewAmbientFractions = new Dictionary<int, double> { [view.Id] = 0.5 };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: detail ? SheetComposer.CropContentRect(view.ViewCrop!) : null)!;
+
+        var riser = Assert.Single(content.Faces, face => face.Points.Min(p => p.X) == 0);
+        var tone = content.AmbientTones?.GetValueOrDefault(riser.Points);
+        Assert.Equal(shadesRiser, tone != null);
+        if (tone != null) Assert.All(tone.Image.Rgb, value => Assert.Equal((byte)243, value));
+    }
+
+    [Theory]
     [InlineData(false, true, true)]
     [InlineData(true, false, true)]
     [InlineData(true, true, false)]
