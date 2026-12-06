@@ -28,9 +28,11 @@ public static partial class ElevationPrinter
         var v = Pt3.From(vertical);
         var d = Pt3.From(look);
         double curveTolerance = 0.01 * Math.Max(scale, 1);
+        double reach = 0;
         foreach (var element in document.Elements)
         {
             if (!Visible(element)) continue;
+            reach = 0;
 
             if (element is { CategoryId: flexDucts, FlexDuctAxisNodes: { } nodes })
             {
@@ -70,8 +72,16 @@ public static partial class ElevationPrinter
             var start = OnView(axis.Start);
             var end = OnView(axis.End);
             if (start.Depth > end.Depth) (start, end) = (end, start);
+            // A run parallel to the view plane that the cutting plane passes through keeps its single line: the axis
+            // lies in front of the plane, within the body's own depth.
+            if (end.Depth - start.Depth <= tolerance && element.BoundingBox is { Length: 6 } body)
+            {
+                var depths = new[] { 0, 3 }.SelectMany(x => new[] { 1, 4 }.SelectMany(y => new[] { 2, 5 }
+                    .Select(z => Project([body[x], body[y], body[z]], look)))).ToList();
+                reach = (depths.Max() - depths.Min()) / 2;
+            }
             if (!double.IsFinite(start.Depth) || !double.IsFinite(end.Depth)
-                || start.Depth > far || end.Depth < near)
+                || start.Depth > far || end.Depth + reach < near)
                 continue;
 
             double width = Math.Abs(end.X - start.X), height = Math.Abs(end.Y - start.Y);
@@ -190,6 +200,7 @@ public static partial class ElevationPrinter
             int style = 0)
         {
             if (a.Depth > b.Depth) (a, b) = (b, a);
+            if (b.Depth < near - tolerance && b.Depth + reach >= near) a.Depth = b.Depth = near;
             if (a.Depth > far + tolerance || b.Depth < near - tolerance) return;
             double from = Math.Max(a.Depth, near), to = Math.Min(b.Depth, far);
             double span = b.Depth - a.Depth;

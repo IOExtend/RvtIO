@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Added
 
+- Draw the ducts, duct fittings, flex ducts and pipes of a Coarse Hidden Line engineering section as single lines in
+  the projection pen of their category, as the reference does, instead of the outlines of their bodies; a run that the
+  cutting plane passes through keeps its line.
 - Leave out of a view the elements that one of its filters hides, as the reference does: a filter that the view switches
   on and does not show selects an element by its categories and its text rules (begins with, contains, ends with,
   equals, their inverse, "and" and "or"), compared without regard to case, for example on the system classification of

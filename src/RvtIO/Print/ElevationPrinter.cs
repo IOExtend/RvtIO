@@ -160,7 +160,8 @@ public static partial class ElevationPrinter
         SectionSiteProjection? SectionSite = null,
         List<CastShadow>? SiteSolidShadows = null,
         bool CategoryProjectionPens = false,
-        bool CoarseReinforcement = false);
+        bool CoarseReinforcement = false,
+        bool CoarseServiceLines = false);
 
     internal sealed record BillboardTone(List<List<(double X, double Y)>> Rings, AmbientPatch Tone);
     internal sealed record SectionSiteProjection(List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges);
@@ -644,11 +645,14 @@ public static partial class ElevationPrinter
                 .Where(styles => styles.All(style => style.Material == -1))
                 .Select(styles => styles.Key).ToHashSet()
             : null;
-        var electricalPipes = shadedElectricalView && viewDetail == 1 && farClipDepth is double pipeFar
+        bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
+        bool engineeringHiddenLine = engineeringSection && planeView != null
+            && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
+        var electricalPipes = (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
-        var electricalDucts = shadedElectricalView && viewDetail == 1 && farClipDepth is double ductFar
+        var electricalDucts = (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double ductFar
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
@@ -656,9 +660,6 @@ public static partial class ElevationPrinter
         bool keepCurtainCategories = overviewSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
         ILookup<int, Element>? cutCurtainMullions = null;
-        bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
-        bool engineeringHiddenLine = engineeringSection && planeView != null
-            && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
         foreach (var element in document.Elements)
         {
             if (hideModel && element.OwnerViewId != planeView!.Id || hiddenElements?.Contains(element.Id) == true
@@ -3677,7 +3678,8 @@ public static partial class ElevationPrinter
             BillboardTones: billboardFills?.Project(ambientTones),
             SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets),
             SiteSolidShadows: siteSolidShadows, CategoryProjectionPens: consistentColors,
-            CoarseReinforcement: viewDetail == 1);
+            CoarseReinforcement: viewDetail == 1,
+            CoarseServiceLines: engineeringHiddenLine && viewDetail == 1);
 
         Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>> FindFoundationClips(
             Dictionary<List<(double X, double Y)>, List<(double X, double Y)>> foundations)
@@ -7151,7 +7153,11 @@ public static partial class ElevationPrinter
             && PenWidths.TryGetWidth(document, edge.CategoryId, true, penScale, out double width) ? width : faceLine;
 
         // A Consistent Colors section inks a projected edge with its own category's projection pen.
-        double ProjectionPen(CollectedEdge edge) => content.CategoryProjectionPens && document != null
+        // A Coarse hidden-line section draws ducts and pipes as single lines inked with their category's projection pen.
+        double ProjectionPen(CollectedEdge edge) => (content.CategoryProjectionPens
+                || content.CoarseServiceLines && edge.CategoryId is (int)BuiltInCategory.OST_DuctCurves
+                    or (int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_FlexDuctCurves
+                    or (int)BuiltInCategory.OST_PipeCurves) && document != null
             && PenWidths.TryGetWidth(document, edge.CategoryId, false, penScale, out double width) ? width : projLine;
 
         IEnumerable<CollectedEdge> Unmasked(List<CollectedEdge> edges) =>

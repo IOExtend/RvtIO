@@ -9815,6 +9815,88 @@ public class ElevationPrinterTests
         Assert.Equal(axis.Y1, axis.Y2);
     }
 
+    private static Element CoarseDuctSection(int discipline = 8, int detail = 1)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        return view;
+    }
+
+    private static Element CoarseDuct(double x, double[]? body)
+    {
+        var duct = QuadWall(601, [[x, -3, 1], [x, 3, 1], [x, 3, 3], [x, -3, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.MechanicalPlanStrokes = [new([x, -2, 2], [x, 2, 2], -1)];
+        duct.BoundingBox = body;
+        return duct;
+    }
+
+    private static bool HasDuctAxis(ElevationPrinter.ElevationContent? content) =>
+        content?.Edges?.Any(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctCurves
+            && Math.Abs(edge.Y1 - 2 * FeetToMillimetres) < 1e-7 && edge.Y1 == edge.Y2
+            && Math.Abs(Math.Abs(edge.X2 - edge.X1) - 4 * FeetToMillimetres) < 1e-7) == true;
+
+    [Theory]
+    [InlineData(8, 1, true, true)]
+    [InlineData(4, 1, true, true)]
+    [InlineData(8, 1, false, false)]
+    [InlineData(8, 2, true, false)]
+    [InlineData(1, 1, true, false)]
+    public void Collect_DrawsTheDuctAxisAsOneLineInACoarseEngineeringHiddenLineSection(
+        int discipline, int detail, bool hiddenLine, bool singleLine)
+    {
+        var view = CoarseDuctSection(discipline, detail);
+        var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
+        var document = Document(view, wall, CoarseDuct(8, null));
+        if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(singleLine, content.CoarseServiceLines);
+        Assert.Equal(singleLine, HasDuctAxis(content));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void Collect_KeepsTheAxisOfADuctRunThatTheCuttingPlanePassesThrough(bool savedBody, bool kept)
+    {
+        // The run lies half in front of the plane: its axis is nearer than the plane, within the depth of its body.
+        var view = CoarseDuctSection();
+        var duct = CoarseDuct(10.5, savedBody ? [9.5, -3, 1, 11.5, 3, 3] : null);
+        var document = Document(view, duct);
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view);
+
+        Assert.Equal(kept, HasDuctAxis(content));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DrawContent_InksTheCoarseDuctAxisWithTheProjectionPenOfItsCategory(bool hiddenLine)
+    {
+        var view = CoarseDuctSection();
+        var document = Document(view, CoarseDuct(8, null));
+        if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = ((int)BuiltInCategory.OST_DuctCurves, -1, 1, 3, 255, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [0.5 / 864d, 1d / 864, 1.75 / 864] }, []);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, 0.82, document, unshadedHiddenLine: hiddenLine);
+
+        Assert.Equal(hiddenLine, page.Content.Contains("1.75 w\n", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

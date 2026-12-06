@@ -238,6 +238,11 @@ zones whose rectangular section covers the full crop width. The section intersec
 body. A bounding floor supplies its mid-plane, and a free boundary follows the authored space limit.
 Zone visibility and phase apply before drawing with the saved Boundary subcategory pen.
 
+A Hidden Line engineering section at Coarse detail draws each duct, duct fitting, flex duct and pipe as the single
+line saved for the plan, inked with the projection pen of its category (the Object Styles pen at the section scale),
+as the reference does. The line of a run that the cutting plane passes through is kept: its axis lies in front of
+the plane, within the depth of the run's saved body. Fine and Medium sections keep the outlines of the body.
+
 ## Clipped shaded views and itemized equipment schedules
 
 A shaded orthographic viewport with an active section box uses the saved camera, viewport scale and box.
