@@ -1184,6 +1184,19 @@ projected coverage and depth improved the held-out oak and Building Section tree
 best trials, while increasing error on the held-out poplar. These controls give separate targets
 for the ambient base and the contributions of terrain, structure, and neighboring trees.
 
+
+The isolated oak rotation control uses four rotations at 1:100 in both Longitudinal and Building
+Section, each exported with and without terrain. When an apparent panel normal is reproduced by
+the other panel with the opposite saved normal, the isolated tone can change from 242 to 253.
+For example, this occurs between the saved orientation and the 90-degree rotation in Longitudinal
+Section. An isolated-tone fit with a signed depth component transfers between the two views with
+mean absolute errors of 1.77 and 0.48 gray levels. Terrain shade also varies with the signed panel
+orientation. A projected-coverage trial matched the isolated terrain response within 5.38 and 3.37
+levels when holding out each view. Adding separate structure and tree visibility terms to predict the
+complete scene raised the error from 6.39 to 11.24 in Longitudinal Section and from 3.60 to 9.03 in
+Building Section on the sampled foliage. The isolated controls constrain the panel response. The
+interactions between terrain, structure and planting still need a complete-scene model.
+
 Discovered light-source construction faces are omitted from elevations and sections.
 Fine Hidden Line sections and full-section callouts shade view-aligned, opaque lighting fixture faces over
 the neutral base of an isolated fixture. They sample nearby geometry and the terrain in front of the fixture
@@ -2100,6 +2113,15 @@ residual is not missing geometry in most places:
   0.09 pt apart at 1:100. Widening the single analytic stroke to cover both tangents lowered A104 raster
   precision from 95.40% to 92.84% while recall rose from 96.90% to 97.30%. In the full West crop it also raised
   the error against both the supplied PDF and the 600 dpi export, so the wider stroke was reverted.
+
+
+- In Building Section the native DXF places the eight upper balcony cables of the same railing at
+  intervals of 2.835 pt on paper, with tangent pairs 0.090 pt apart and cut back to the same support.
+  At the right-hand end, the RvtIO PDF's eight 0.283 pt strokes lie within 0.06 pt of the paired
+  tangents. The supplied raster and a fresh 600 dpi native export differ in apparent width and
+  center. Widening the strokes symmetrically in a PDF crop lowers both errors slightly. Moving the
+  widened stroke 0.045 pt in either direction improves one export and increases the error in the
+  other. The native tangent positions give the geometric target in this region.
 
 - [Retracted attribution: the 346-389 x 1058-1102 pt block is the solar-panel array of the Longitudinal Section
   (view 247014), not a slab edge or a hatch. The material-pattern measurements that were tied to it below are
