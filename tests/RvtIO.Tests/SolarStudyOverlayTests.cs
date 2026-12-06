@@ -306,12 +306,15 @@ public class SolarStudyOverlayTests
         Assert.InRange(lightPaper[2] - darkPaper[2], 11, 13);
     }
 
-    [Fact]
-    public void DrawsTheSharedMeridianOfTheActiveSunHemispheres()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheSunMarkerDrawsTheMeridianWhenTheViewShowsEdges(bool showEdges)
     {
         var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1],
             -80, -80, 80, 80, false);
-        var overlay = CreateLitStudy(camera, Packed(2024, 3, 18, 7, 0), Packed(2024, 4, 20, 17, 0), frame: 3);
+        var overlay = CreateLitStudy(camera, Packed(2024, 3, 18, 7, 0), Packed(2024, 4, 20, 17, 0),
+            frame: 3, showEdges: showEdges);
         var sun = overlay.ModelSunDirection!.Value;
         double x = overlay.X + overlay.Radius * sun.X;
         double y = overlay.Y + overlay.Radius * sun.Y;
@@ -320,8 +323,15 @@ public class SolarStudyOverlayTests
         overlay.Paint(seam, 1, 1, x - 0.025, y + 0.025, 0.05, 0.05);
         overlay.Paint(hemisphere, 1, 1, x - 0.025, y + overlay.Radius * 0.02 + 0.025, 0.05, 0.05);
 
-        Assert.True(hemisphere[1] - seam[1] > 40);
-        Assert.True(hemisphere[2] - seam[2] > 30);
+        if (showEdges)
+        {
+            Assert.True(hemisphere[1] - seam[1] > 40);
+            Assert.True(hemisphere[2] - seam[2] > 30);
+        }
+        else
+        {
+            Assert.Equal(hemisphere, seam);
+        }
     }
 
     [Fact]
@@ -338,7 +348,7 @@ public class SolarStudyOverlayTests
     }
 
     private static SolarStudyOverlay CreateLitStudy(ViewCropFrame camera, uint start, uint end, int frame,
-        (double Latitude, double Longitude, double Zone) location = default)
+        (double Latitude, double Longitude, double Zone) location = default, bool showEdges = false)
     {
         var ground = new Element { Id = 30 };
         ground.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "LEVEL_ELEV", StorageType.Double, 0d));
@@ -346,7 +356,7 @@ public class SolarStudyOverlayTests
         {
             Id = 10,
             SolarStudy = new([-20, -20, 0, 20, 20, 15], 150, ground.Id, 20, start, end, 3, frame,
-                SunlightIntensity: 30),
+                ShowEdges: showEdges, SunlightIntensity: 30),
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {

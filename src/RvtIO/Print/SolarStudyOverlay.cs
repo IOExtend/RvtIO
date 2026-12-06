@@ -25,6 +25,7 @@ internal sealed class SolarStudyOverlay
     private readonly double _minDeclination, _maxDeclination;
     private readonly DateTime _start, _end;
     private readonly DateTime? _active;
+    private readonly bool _showMarkerEdges;
     private readonly Vector3? _sun;
     private readonly double? _domeLightFloor;
     private readonly Vector3 _domeHalfVector;
@@ -52,6 +53,7 @@ internal sealed class SolarStudyOverlay
         _up = up;
         _look = look;
         _markerNorth = markerNorth;
+        _showMarkerEdges = study.ShowEdges;
         AnnotationVisible = annotationVisible;
         if (raw.SiteLatitudeRadians is not double latitude || raw.SiteLongitudeRadians is not double longitude
             || raw.SiteTimeZoneHours is not double zone
@@ -406,15 +408,20 @@ internal sealed class SolarStudyOverlay
                 if (modelDepth != null && _centerDepth + _modelRadius * markerDepth > modelDepth[index] + 1e-5)
                     continue;
 
-                // Both native hemispheres meet at the plane normal to model north.
-                double meridian = a * _markerNorth.X + b * _markerNorth.Y - towardEye * _markerNorth.Z;
-                double gradientX = _markerNorth.X + _markerNorth.Z * a / Math.Max(0.01, towardEye);
-                double gradientY = _markerNorth.Y + _markerNorth.Z * b / Math.Max(0.01, towardEye);
-                double gradient = Math.Sqrt(gradientX * gradientX + gradientY * gradientY);
-                double seamDistance = gradient > 1e-6 ? sunRadius * Math.Abs(meridian) / gradient : double.PositiveInfinity;
-                double seam = Math.Clamp(0.5 + (strokeWidth / 2 - seamDistance) / footprint, 0, 1);
-                double limb = Math.Clamp(0.5 + (strokeWidth - inset) / footprint, 0, 1);
-                double stroke = Math.Max(seam, limb);
+                double stroke = 0;
+                if (_showMarkerEdges)
+                {
+                    // Both native hemispheres meet at the plane normal to model north.
+                    double meridian = a * _markerNorth.X + b * _markerNorth.Y - towardEye * _markerNorth.Z;
+                    double gradientX = _markerNorth.X + _markerNorth.Z * a / Math.Max(0.01, towardEye);
+                    double gradientY = _markerNorth.Y + _markerNorth.Z * b / Math.Max(0.01, towardEye);
+                    double gradient = Math.Sqrt(gradientX * gradientX + gradientY * gradientY);
+                    double seamDistance = gradient > 1e-6
+                        ? sunRadius * Math.Abs(meridian) / gradient : double.PositiveInfinity;
+                    double seam = Math.Clamp(0.5 + (strokeWidth / 2 - seamDistance) / footprint, 0, 1);
+                    double limb = Math.Clamp(0.5 + (strokeWidth - inset) / footprint, 0, 1);
+                    stroke = Math.Max(seam, limb);
+                }
                 double red = 255, green = 255 - 51 * stroke, blue = 93 - 42 * stroke;
                 double u = (x - X) / Radius, v = (y - Y) / Radius;
                 if (_domeLightFloor is double floor && u * u + v * v < 1)
