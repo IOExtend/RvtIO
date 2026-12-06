@@ -210,6 +210,32 @@ internal static class RtfText
         return (plain, fontSize);
     }
 
+    /// <summary>True when every font of the RTF font table is Arial and no run of the text is bold or italic: the
+    /// text is laid out with the regular Arial of the system, as Revit lays out a title block text.</summary>
+    /// <param name="data">The bytes that hold the RTF.</param>
+    /// <param name="start">The offset of the opening brace.</param>
+    /// <param name="end">The offset one past the last byte to read.</param>
+    internal static bool IsRegularArial(byte[] data, int start, int end)
+    {
+        if (start < 0 || end > data.Length || start + 6 > end
+            || data[start] != (byte)'{' || data[start + 1] != (byte)'\\') return false;
+        string rtf = Encoding.Latin1.GetString(data, start, end - start);
+        int table = rtf.IndexOf("\\fonttbl", StringComparison.Ordinal);
+        if (table < 0) return false;
+        int depth = 0, tableEnd = -1;
+        for (int i = table; i < rtf.Length; i++)
+        {
+            if (rtf[i] == '{') depth++;
+            else if (rtf[i] == '}' && --depth < 0) { tableEnd = i; break; }
+        }
+        if (tableEnd < 0) return false;
+        var fonts = System.Text.RegularExpressions.Regex.Matches(rtf[table..tableEnd], @"\{(?:\\[A-Za-z]+-?\d*)+ ([^;{}\\]+);\}");
+        if (fonts.Count == 0 || fonts.Any(font => !font.Groups[1].Value.Trim().Equals("Arial", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        // \b and \i switch a style on; \b0 and \i0 switch it off.
+        return !System.Text.RegularExpressions.Regex.IsMatch(rtf[tableEnd..], @"\\[bi](?:[1-9]\d*)?(?![A-Za-z0-9])");
+    }
+
     /// <summary>Decodes the bytes of one code page run: strict UTF-8 first (Revit writes UTF-8 text inside the RTF of many
     /// files), else the declared code page.</summary>
     private static string DecodeBytes(byte[] bytes, int codePage)

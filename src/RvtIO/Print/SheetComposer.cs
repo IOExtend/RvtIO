@@ -1477,6 +1477,8 @@ public static partial class SheetComposer
             page.DrawLine(line.X0 * FeetToMillimetres - originX, line.Y0 * FeetToMillimetres - originY,
                 line.X1 * FeetToMillimetres - originX, line.Y1 * FeetToMillimetres - originY, widthMillimetres);
         }
+        bool canMeasureArial = OperatingSystem.IsWindows() && page.Owner.Font is { } arialFont
+            && string.Equals(arialFont.Name, "Arial", StringComparison.OrdinalIgnoreCase);
         if (texts != null)
         {
             foreach (var text in texts)
@@ -1485,15 +1487,18 @@ public static partial class SheetComposer
                 if (parsed?.Text is not { Length: > 0 } plain) continue;
                 double sizeMm = parsed.Value.FontSizePoints is double points && points > 0
                     ? points * 25.4 / 72.0 : 2.5;
+                // Revit places a text of regular Arial by its width in the system layout, as it does a label.
+                bool useArialLayout = canMeasureArial && text.By == 0 && text.Bx > 0
+                    && Parsing.RtfText.IsRegularArial(text.Rtf, 0, text.Rtf.Length);
                 DrawTitleBlockText(page, plain.Split('\n'), text.Ox * FeetToMillimetres - originX,
                     text.Oy * FeetToMillimetres - originY, sizeMm, text.Height * FeetToMillimetres,
-                    text.Flags, text.Bx, text.By, text.Hx, text.Hy);
+                    text.Flags, text.Bx, text.By, text.Hx, text.Hy,
+                    useArialLayout: useArialLayout, allowOtherArialSizes: true,
+                    arialCenterInset: WindowsArialLayout.HalfPixelMillimetres);
             }
         }
         if (labels != null && page.Owner.Font is { } font)
         {
-            bool canMeasureArial = OperatingSystem.IsWindows()
-                && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase);
             foreach (var label in labels)
             {
                 string value = TitleBlockLabelValue(document, sheet, scaleText, label.ParamId);

@@ -585,6 +585,43 @@ public class SheetComposerTests
                 "The system layout is expected to differ from the glyph advances.");
     }
 
+    [SkippableTheory]
+    [InlineData(@"\pard\qc\cf1\fs24 www.autodesk.com/revit\par", true)]
+    [InlineData(@"\pard\qc\cf1\fs24\b0 www.autodesk.com/revit\par", true)]
+    [InlineData(@"\pard\qc\cf1\b\fs24 www.autodesk.com/revit\par", false)]
+    [InlineData(@"\pard\qc\cf1\i\fs24 www.autodesk.com/revit\par", false)]
+    public void Render_CentresATitleBlockTextOfRegularArialByItsSystemLayoutWidth(string paragraph, bool regularArial)
+    {
+        const double millimetresPerPoint = 25.4 / 72;
+        const double size = 12 * millimetresPerPoint;
+        const string text = "www.autodesk.com/revit";
+        if (PdfFonts.TryFind(out _) is not { } font
+            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            || !WindowsArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
+            throw new SkipException("Windows Arial metrics are required.");
+
+        var sheet = Sheet(100, "A101", "Plans");
+        var document = Document(sheet, TitleBlockType(300), TitleBlock(301, sheet.Id, 300));
+        document.RawData.TitleBlockLines = new Dictionary<int, IReadOnlyList<(double, double, double, double, int)>>
+            { [300] = [(0, 0, 1, 0, 0)] };
+        byte[] rtf = System.Text.Encoding.Latin1.GetBytes(
+            @"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}{\colortbl ;\red0\green0\blue0;}" + paragraph + "}");
+        document.RawData.TitleBlockTexts = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockText>>
+            { [300] = [new(100 / FeetToMillimetres, 50 / FeetToMillimetres, 0, 0, 1, 1, 0, 0.05, 0.3, 1, 0x2281, rtf)] };
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+
+        // Revit centres the text by its width in the system layout, not by the glyph advances.
+        double glyphWidth = page.MeasureText(text, size);
+        Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.5, "The system layout is expected to differ from the glyph advances.");
+        double left = regularArial
+            ? 100 - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres
+            : 100 - glyphWidth / 2;
+        var match = Assert.Single(System.Text.RegularExpressions.Regex.Matches(page.Content, @"BT /F\d+ [\d.]+ Tf (\S+) (\S+) Td <"));
+        Assert.InRange(Math.Abs(left / millimetresPerPoint - double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)),
+            0, 0.001);
+    }
+
     [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {

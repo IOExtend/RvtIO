@@ -13,6 +13,24 @@ public class RtfTextTests
 
     private static (string Text, double? FontSizePoints)? Parse(byte[] bytes) => RtfText.Parse(bytes, 0, bytes.Length);
 
+    [Theory]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\qc\fs24 Text\par}", true)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\pard\fs24 Text\par}", true)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\b0\i0\fs24 Text\par}", true)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\b\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\b1\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\i\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}{\f1\fnil Times New Roman;}}\pard\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Segoe UI;}}\pard\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0\pard\fs24 Text\par}", false)]
+    [InlineData("plain text", false)]
+    public void IsRegularArial_NeedsAnArialFontTableAndNoBoldOrItalicRun(string rtf, bool expected)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(rtf);
+
+        Assert.Equal(expected, RtfText.IsRegularArial(bytes, 0, bytes.Length));
+    }
+
     [Fact]
     public void Parse_DecodesEscapedCyrillicWithTheDeclaredCodePage()
     {
