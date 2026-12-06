@@ -6987,12 +6987,26 @@ internal static partial class ElementBuilder
         var paramDefNames = state.SceneParameterNames ?? CollectParameterDefinitionNames(state);
         state.SceneParameterNames = null;
         if (releaseExportData) state.ElemStrings = [];
+        const int BIP_LEVEL_ELEV = -1007102;
+        const int BIP_ELEM_CATEGORY = -1012107;
+        const int OST_LEVELS = -2000240;
+        var levelElemIdSet = new HashSet<int>();
+        var levelSamples = new List<(IReadOnlyList<int> References, double Elevation)>();
         foreach (var e in rvtInfo.Elements)
         {
             int index = -1;
+            bool sawLevelElevation = false;
             foreach (var p in e.ReadParameters)
             {
                 index++;
+                if (p.Id == BIP_ELEM_CATEGORY && p.Value is OST_LEVELS)
+                    levelElemIdSet.Add(e.Id);
+                if (p.Id == BIP_LEVEL_ELEV && !sawLevelElevation)
+                {
+                    sawLevelElevation = true;
+                    if (p.Value is double elevation && e.ReadReferences is { Count: > 0 } references)
+                        levelSamples.Add((references, elevation));
+                }
                 if (p.Id > 0 && string.IsNullOrEmpty(p.DefinitionName)
                     && paramDefNames.TryGetValue(p.Id, out var paramName))
                 {
@@ -7022,29 +7036,16 @@ internal static partial class ElementBuilder
         // Infer Level element elevations (LEVEL_ELEV = -1007102) via cross-reference: Elements on a
         // level store their level's elevation as LEVEL_ELEV in 0xFFFF BIP blocks.
         {
-            const int BIP_LEVEL_ELEV = -1007102;
-            const int BIP_ELEM_CATEGORY = -1012107;
-            const int OST_LEVELS = -2000240;
-
-            var levelElemIdSet = new HashSet<int>(rvtInfo.Elements
-                .Where(e => e.ReadParameters.Any(p => p.Id == BIP_ELEM_CATEGORY && p.Value is int c && c == OST_LEVELS))
-                .Select(e => e.Id));
-
             if (levelElemIdSet.Count > 0)
             {
                 var inferredLevelElevs = new Dictionary<int, double>(); // levelId -> elevation in feet
-
-                foreach (var e in rvtInfo.Elements)
+                foreach (var (references, elevation) in levelSamples)
                 {
-                    var le = e.ReadParameters.FirstOrDefault(p => p.Id == BIP_LEVEL_ELEV);
-                    if (le?.Value is not double elev) continue;
-                    if (e.ReadReferences == null) continue;
-
-                    foreach (var refId in e.ReadReferences)
+                    foreach (var refId in references)
                     {
                         if (!levelElemIdSet.Contains(refId)) continue;
-                        // Wins (all samples for the same level should agree)
-                        inferredLevelElevs.TryAdd(refId, elev);
+                        // First sample in element order wins.
+                        inferredLevelElevs.TryAdd(refId, elevation);
                         break;
                     }
                 }
@@ -7074,18 +7075,17 @@ internal static partial class ElementBuilder
         // have LEVEL_ELEV (= their associated level's elevation) and a BoundingBox. Formula:
         // INSTANCE_ELEVATION_PARAM = BBox.MinZ - LEVEL_ELEV
         {
-            const int BIP_LEVEL_ELEV2 = -1007102;
             const int BIP_INST_ELEV = -1001360;
             BipNames.Lookup.TryGetValue(BIP_INST_ELEV, out string? instElevName);
 
             foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, archiveParameters))
             {
+                if (GeometryBox(e) is not { Length: >= 6 } bb) continue;
                 var existing = e.ReadParameters.FirstOrDefault(p => p.Id == BIP_INST_ELEV);
                 if (existing?.Value is double) continue; // already a real double value
 
-                var le = e.ReadParameters.FirstOrDefault(p => p.Id == BIP_LEVEL_ELEV2);
+                var le = e.ReadParameters.FirstOrDefault(p => p.Id == BIP_LEVEL_ELEV);
                 if (le?.Value is not double levelElev) continue;
-                if (GeometryBox(e) is not double[] bb || bb.Length < 6) continue;
 
                 double instElev = bb[2] - levelElev; // MinZ - level elevation
 

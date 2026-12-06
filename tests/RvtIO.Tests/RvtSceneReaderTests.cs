@@ -865,6 +865,56 @@ public class RvtSceneReaderTests
         Assert.True(passes > 0);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InitialLevelElevationsKeepTheFirstParameterAndReferenceInModelOrder(bool archive)
+    {
+        const int levelElevation = -1007102, categoryParameter = -1012107, levelCategory = -2000240;
+        using var stream = new MemoryStream();
+        var scratch = new SceneMeshScratch(stream);
+        var level = new Element { Id = 6011, Parameters = [Param(categoryParameter, levelCategory)] };
+        var second = new Element { Id = 6012, Parameters = [Param(categoryParameter, levelCategory)] };
+        var stored = new Element
+        {
+            Id = 6013, Parameters = [Param(categoryParameter, levelCategory), Param(levelElevation, null)],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                Sample(6021, [level.Id], Param(levelElevation, null), Param(levelElevation, 99.0)),
+                Sample(6022, [7777, level.Id, second.Id], Param(levelElevation, 10.0)),
+                Sample(6023, [second.Id, level.Id], Param(levelElevation, 20.0)),
+                Sample(6024, [level.Id], Param(levelElevation, 30.0)),
+                Sample(6025, [stored.Id], Param(levelElevation, 40.0)),
+                level, second, stored,
+            ],
+        };
+        if (archive)
+            foreach (var element in info.Elements)
+                scratch.ArchiveParameters(element);
+
+        bool inspected = false;
+        var state = new RvtIO.Internal.ParsingState
+        {
+            ArchiveSceneParameters = archive ? scratch.ArchiveParameters : null,
+        };
+        ElementBuilder.PostProcess(info, state, passCompleted: () =>
+        {
+            if (inspected) return;
+            inspected = true;
+            Assert.Equal(10.0, level.ReadParameters.Single(p => p.Id == levelElevation).Value);
+            Assert.Equal(20.0, second.ReadParameters.Single(p => p.Id == levelElevation).Value);
+            Assert.Null(stored.ReadParameters.Single(p => p.Id == levelElevation).Value);
+        });
+        Assert.True(inspected);
+
+        static Element Sample(int id, List<int> refs, params Parameter[] parameters) =>
+            new() { Id = id, References = refs, Parameters = [.. parameters] };
+        static Parameter Param(int id, object? value) => new() { Id = id, Value = value };
+    }
+
     [Fact]
     public void WorksharingOwnersUseTheEmittedCategoryWithoutRetainingParameterLists()
     {
