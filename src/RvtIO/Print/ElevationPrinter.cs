@@ -159,9 +159,7 @@ public static partial class ElevationPrinter
         IReadOnlyList<BillboardTone>? BillboardTones = null,
         SectionSiteProjection? SectionSite = null,
         List<CastShadow>? SiteSolidShadows = null,
-        bool CategoryProjectionPens = false,
-        bool CoarseReinforcement = false,
-        bool CoarseServiceLines = false);
+        bool CoarseReinforcement = false);
 
     internal sealed record BillboardTone(List<List<(double X, double Y)>> Rings, AmbientPatch Tone);
     internal sealed record SectionSiteProjection(List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges);
@@ -376,6 +374,17 @@ public static partial class ElevationPrinter
             ? projectedPenWidth : cut ? DefaultProjectionPen : DefaultOutlinePen;
         // The width of a projected line in model millimetres.
         double strokeWidth = lineScale * projectedPen;
+        // An elevation inks each projected edge with the pen of its own category, so two lines print as one stroke
+        // only when they lie closer than those pens say.
+        var categoryStrokes = new Dictionary<int, double>();
+        Func<CollectedEdge, double>? strokeOf = cut || isometricStandIn ? null : edge =>
+        {
+            if (edge.IsCut) return strokeWidth;
+            if (!categoryStrokes.TryGetValue(edge.CategoryId, out double stroke))
+                categoryStrokes[edge.CategoryId] = stroke = PenWidths.TryGetWidth(document, edge.CategoryId, false,
+                    lineScale, out double width) ? lineScale * width : strokeWidth;
+            return stroke;
+        };
         var surfacePatterns = new Dictionary<List<(double X, double Y)>,
             (Parsing.TfBlockDeserializer.PatternGrid Grid, double Width)>();
         var modelHatches = new Dictionary<List<(double X, double Y)>, ModelHatch>();
@@ -2829,7 +2838,8 @@ public static partial class ElevationPrinter
         // (a railing family drawing the same board four times) inks once.
         if (window == null && !isDetail)
             edges = ConsolidateCoincident(edges, keepFineSectionProfiles: fineSection, strokeWidth: strokeWidth,
-                cutWidth: CutWidth, isometricStandIn: isometricStandIn, keepCurtainCategories: keepCurtainCategories);
+                cutWidth: CutWidth, isometricStandIn: isometricStandIn, keepCurtainCategories: keepCurtainCategories,
+                strokeOf: strokeOf);
         if (roundElevationEdges is { Count: > 0 })
         {
             // Both sides of a round shaft are distinct even when they are closer than the merge tolerance.
@@ -2849,7 +2859,7 @@ public static partial class ElevationPrinter
             edges.RemoveAll(edge => roofInsertFaces.Contains(edge.FaceA));
             edges.AddRange(window == null && !isDetail
                 ? ConsolidateCoincident(visibleRoofEdges, strokeWidth: strokeWidth,
-                    isometricStandIn: isometricStandIn)
+                    isometricStandIn: isometricStandIn, strokeOf: strokeOf)
                 : visibleRoofEdges);
         }
         if (topRailEdges.Count > 0)
@@ -2875,7 +2885,7 @@ public static partial class ElevationPrinter
             var restored = MergeOverlaps(behindRailings.SelectMany(ClipAtStairs).SelectMany(ClipAtRailings).ToList());
             // Fine railing profiles can have two visible edges just millimetres apart.
             var jambs = ConsolidateCoincident(restored.FindAll(edge => !IsRailingCategory(edge.CategoryId)),
-                strokeWidth: strokeWidth, isometricStandIn: isometricStandIn);
+                strokeWidth: strokeWidth, isometricStandIn: isometricStandIn, strokeOf: strokeOf);
             foreach (var edge in jambs.Concat(restored.Where(edge => IsRailingCategory(edge.CategoryId))))
                 if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
         }
@@ -3412,7 +3422,7 @@ public static partial class ElevationPrinter
                 .SelectMany(group => VisibleTerrainEdges(group,
                     plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), [])).ToList();
             foreach (var edge in ConsolidateCoincident(exposed, strokeWidth: strokeWidth,
-                isometricStandIn: isometricStandIn))
+                isometricStandIn: isometricStandIn, strokeOf: strokeOf))
                 if (inked.Add(ProjectedEdgeKey(edge.X1, edge.Y1, edge.X2, edge.Y2))) edges.Add(edge);
         }
         if (sectionBillboards.Count > 0)
@@ -3682,9 +3692,8 @@ public static partial class ElevationPrinter
             FurnitureAmbientSurfaces: furnitureAmbientSurfaces is { Count: > 0 } ? furnitureAmbientSurfaces : null,
             BillboardTones: billboardFills?.Project(ambientTones),
             SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets),
-            SiteSolidShadows: siteSolidShadows, CategoryProjectionPens: consistentColors,
-            CoarseReinforcement: viewDetail == 1,
-            CoarseServiceLines: engineeringHiddenLine && viewDetail == 1);
+            SiteSolidShadows: siteSolidShadows,
+            CoarseReinforcement: viewDetail == 1);
 
         Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>> FindFoundationClips(
             Dictionary<List<(double X, double Y)>, List<(double X, double Y)>> foundations)
@@ -4923,7 +4932,7 @@ public static partial class ElevationPrinter
     /// for both when their depths differ.</summary>
     internal static List<CollectedEdge> ConsolidateCoincident(List<CollectedEdge> edges,
         bool keepFineSectionProfiles = false, double strokeWidth = 0, Func<CollectedEdge, double>? cutWidth = null,
-        bool isometricStandIn = false, bool keepCurtainCategories = false)
+        bool isometricStandIn = false, bool keepCurtainCategories = false, Func<CollectedEdge, double>? strokeOf = null)
     {
         const double ToleranceMillimetres = 50.0, DuplicateMillimetres = 1.0;
         var survivors = new List<CollectedEdge>(edges.Count);
@@ -4961,7 +4970,8 @@ public static partial class ElevationPrinter
                 if (Math.Abs(edge.MidDepth - kept.MidDepth) > ToleranceMillimetres) continue;
                 // Lines that print apart both stay. The isometric stand-in for a 3D view, which applies none of that
                 // view's crop or visibility, keeps the older rule: the nearer line still stands for both across depths.
-                if (sep > Math.Max(DuplicateMillimetres, strokeWidth)
+                double stroke = strokeOf != null ? (strokeOf(edge) + strokeOf(kept)) / 2 : strokeWidth;
+                if (sep > Math.Max(DuplicateMillimetres, stroke)
                     && (!isometricStandIn || Math.Abs(edge.MidDepth - kept.MidDepth) <= DuplicateMillimetres)) continue;
                 double klo = horizontal ? Math.Min(kept.X1, kept.X2) : Math.Min(kept.Y1, kept.Y2);
                 double khi = horizontal ? Math.Max(kept.X1, kept.X2) : Math.Max(kept.Y1, kept.Y2);
@@ -7198,10 +7208,7 @@ public static partial class ElevationPrinter
 
         // A Consistent Colors section inks a projected edge with its own category's projection pen.
         // A Coarse hidden-line section draws ducts and pipes as single lines inked with their category's projection pen.
-        double ProjectionPen(CollectedEdge edge) => (content.CategoryProjectionPens || isSection
-                || content.CoarseServiceLines && edge.CategoryId is (int)BuiltInCategory.OST_DuctCurves
-                    or (int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_FlexDuctCurves
-                    or (int)BuiltInCategory.OST_PipeCurves) && document != null
+        double ProjectionPen(CollectedEdge edge) => document != null
             && PenWidths.TryGetWidth(document, edge.CategoryId, false, penScale, out double width) ? width : projLine;
 
         IEnumerable<CollectedEdge> Unmasked(List<CollectedEdge> edges) =>

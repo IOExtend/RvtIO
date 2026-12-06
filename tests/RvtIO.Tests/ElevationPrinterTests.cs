@@ -846,18 +846,18 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(0.82, true, "0.26 w")]
     // A section inks the projected edges of every category with that category's pen, in any visual style.
-    [InlineData(0.82, false, "0.26 w")]
-    // An elevation keeps the pen of the walls.
-    [InlineData(1.0, false, "0.54 w")]
-    public void DrawContent_InksProjectedEdgesOfASectionWithTheirCategoryPen(double faceFill, bool categoryPens,
-        string width)
+    [InlineData(0.82, "0.26 w")]
+    // An elevation inks them the same way, as the reference does for a structural elevation.
+    [InlineData(1.0, "0.26 w")]
+    // A category with no style of its own inks with the pen of the walls.
+    [InlineData(1.0, "0.54 w", (int)BuiltInCategory.OST_Furniture)]
+    public void DrawContent_InksProjectedEdgesWithTheirCategoryPen(double faceFill,
+        string width, int category = (int)BuiltInCategory.OST_StructuralFraming)
     {
         int walls = (int)BuiltInCategory.OST_Walls, framing = (int)BuiltInCategory.OST_StructuralFraming;
-        var edge = new ElevationPrinter.CollectedEdge(0, 300, 1000, 300, 100, 100, 0, -1, 0, 0, 0, 0, CategoryId: framing);
-        var content = new ElevationPrinter.ElevationContent([], [], [], [], [edge], 0, 0, 1000, 600)
-            with { CategoryProjectionPens = categoryPens };
+        var edge = new ElevationPrinter.CollectedEdge(0, 300, 1000, 300, 100, 100, 0, -1, 0, 0, 0, 0, CategoryId: category);
+        var content = new ElevationPrinter.ElevationContent([], [], [], [], [edge], 0, 0, 1000, 600);
         var document = Document();
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
@@ -9864,7 +9864,6 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
-        Assert.Equal(singleLine, content.CoarseServiceLines);
         Assert.Equal(singleLine, HasDuctAxis(content));
     }
 
@@ -9885,14 +9884,12 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, 0.82, true)]
-    // A section inks the projected edges of every category with that category's pen, hidden line or not.
-    [InlineData(false, 0.82, true)]
-    // Outside a section only the Coarse hidden-line service lines do.
-    [InlineData(true, 1.0, true)]
-    [InlineData(false, 1.0, false)]
-    public void DrawContent_InksTheCoarseDuctAxisWithTheProjectionPenOfItsCategory(bool hiddenLine, double faceFill,
-        bool categoryPen)
+    // A section and an elevation ink the projected edges of every category with that category's pen, hidden line or not.
+    [InlineData(true, 0.82)]
+    [InlineData(false, 0.82)]
+    [InlineData(true, 1.0)]
+    [InlineData(false, 1.0)]
+    public void DrawContent_InksTheCoarseDuctAxisWithTheProjectionPenOfItsCategory(bool hiddenLine, double faceFill)
     {
         var view = CoarseDuctSection();
         var document = Document(view, CoarseDuct(8, null));
@@ -9907,7 +9904,7 @@ public class ElevationPrinterTests
         var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
         ElevationPrinter.DrawContent(page, content, 50, 10, 10, faceFill, document, unshadedHiddenLine: hiddenLine);
 
-        Assert.Equal(categoryPen, page.Content.Contains("1.75 w\n", StringComparison.Ordinal));
+        Assert.Contains("1.75 w\n", page.Content, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -13396,6 +13393,26 @@ public class ElevationPrinterTests
             ElevationPrinter.ConsolidateCoincident([second, first], strokeWidth: strokeWidth).Count);
     }
 
+    [Theory]
+    // A 12.7 mm gap prints as two strokes under two 10 mm pens, but as one under 18 mm pens or the mean of 10 and 18.
+    [InlineData(12.7, 10, 10, 2)]
+    [InlineData(12.7, 18, 18, 1)]
+    [InlineData(12.7, 10, 18, 1)]
+    [InlineData(15, 10, 18, 2)]
+    public void ConsolidateCoincident_JudgesTwoLinesByThePensOfTheirOwnCategories(
+        double separation, double firstPen, double secondPen, int printed)
+    {
+        var first = H(0, 3000, 0, -1000) with { CategoryId = 1 };
+        var second = H(0, 3000, separation, -1000) with { CategoryId = 2 };
+        Func<ElevationPrinter.CollectedEdge, double> penOf = edge => edge.CategoryId == 1 ? firstPen : secondPen;
+
+        // The pen of the whole view, 18 mm here, is ignored once each category has its own.
+        Assert.Equal(printed,
+            ElevationPrinter.ConsolidateCoincident([first, second], strokeWidth: 18, strokeOf: penOf).Count);
+        Assert.Equal(printed,
+            ElevationPrinter.ConsolidateCoincident([second, first], strokeWidth: 18, strokeOf: penOf).Count);
+    }
+
     [Fact]
     public void ConsolidateCoincident_KeepsTheNearerOfLinesThatPrintAsOne()
     {
@@ -13432,6 +13449,34 @@ public class ElevationPrinterTests
             .Select(edge => Math.Round(edge.X1)).Order().ToList();
 
         Assert.Equal(printed == 2 ? new[] { 0.0, 40.0 } : new[] { 0.0 }, jambs);
+    }
+
+    [Theory]
+    // The jambs of two framing members stand 12.7 mm apart: the 0.1 mm pen of framing prints them apart at 1:100, the
+    // 0.18 mm pen of walls would print them as one stroke.
+    [InlineData(12.7, 2)]
+    [InlineData(8, 1)]
+    public void Collect_JudgesWhetherTwoLinesPrintApartByThePenOfTheirOwnCategory(double gap, int printed)
+    {
+        Element Panel(int id, double x0, double x1) => QuadWall(id,
+            [[x0 / FeetToMillimetres, 0, 0], [x1 / FeetToMillimetres, 0, 0],
+                [x1 / FeetToMillimetres, 0, 10], [x0 / FeetToMillimetres, 0, 10]],
+            [0, -1, 0], (int)BuiltInCategory.OST_StructuralFraming);
+        var document = Document(Panel(601, -304.8, 0), Panel(602, gap, gap + 304.8));
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [1] = ((int)BuiltInCategory.OST_Walls, -1, 1, 2, 0, 0),
+            [2] = ((int)BuiltInCategory.OST_StructuralFraming, -1, 1, 1, 0, 0),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]>
+        {
+            [100] = [0.1 / FeetToMillimetres, 0.18 / FeetToMillimetres],
+        }, []);
+
+        var jambs = ElevationPrinter.Collect(document, "south")!.Edges
+            .Where(edge => Math.Abs(edge.X1 - edge.X2) < 0.01 && edge.X1 > -5 && edge.X1 < gap + 5).ToList();
+
+        Assert.Equal(printed, jambs.Count);
     }
 
     [Theory]

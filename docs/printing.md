@@ -736,8 +736,9 @@ Flex Ducts projection pen. The spline follows the near and far planes of the vie
 projected strokes remain visible through the halftone architectural context.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
-print as one stroke when they are closer than the Walls projection pen at the view scale (10 mm at 1:100 in the
-sample) or within a millimetre, and never farther apart than 50 mm. A short edge on a long one stays, lines farther
+print as one stroke when they are closer than their pens (in an elevation the mean of the projection pens of their
+own categories at the view scale, in a section the Walls projection pen, 10 mm at 1:100 in the sample) or within a
+millimetre, and never farther apart than 50 mm. A short edge on a long one stays, lines farther
 apart in depth stay, and staggered layers stay. The isometric massing that stands in for a 3D view applies none of
 that view's crop or visibility; there two edges more than a millimetre apart in depth still collapse within 50 mm
 even when they would print apart. Where two elements are cut along one line at one depth, the heavier cut pen
@@ -1704,8 +1705,8 @@ converted to millimetres before the cut. On the sample, the Longitudinal Section
 walls and the stair cut at the section line. A view whose plane is not decoded falls back to the direction taken from its
 name (North, South, East, West, Section projected along the short axis of the building). The edges the cut itself
 creates ink with their own category's cut pen (a railing cuts thinner than a wall, falling back to the
-Walls cut pen where the category decodes none); every other projected edge of a section inks thin with the projection pen
-of its own category (the Walls projection pen where the category decodes none), as the reference draws cut boundaries
+Walls cut pen where the category decodes none); every other projected edge of a section or an elevation inks thin with the
+projection pen of its own category (the Walls projection pen where the category decodes none), as the reference draws cut boundaries
 heavy and projection linework light. Grids are datum elements: they ink with the
 annotation pen table (pen 1 is 0.1 mm at every scale on the reference), not the scale-dependent model table.
 
