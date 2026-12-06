@@ -6342,6 +6342,18 @@ public static partial class ElevationPrinter
                 if (planExtents?.GetValueOrDefault(viewerId) is { } extent && extent.SegmentCount == points.Count - 1
                     && document.RawData.SectionTraceOrigins?.TryGetValue(viewerId, out var traceOrigin) == true)
                     usesPlanExtent = ApplyPlanSectionExtent(points, ux, uy, traceOrigin, extent);
+                // A cropped plan with no extent of its own draws a straight section that meets its crop over the
+                // width of the section's own crop.
+                if (!usesPlanExtent && viewportViewId is int croppedPlanId
+                    && document.GetElement(croppedPlanId) is { ViewCrop: { Active: true, Right: [1, 0, 0], Up: [0, 1, 0] } planCrop }
+                    && view.ViewCrop is { Active: true } sectionCrop
+                    && points.Count == 2 && ClipSegment(points[0].X, points[0].Y, points[1].X, points[1].Y,
+                        Math.Min(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
+                        Math.Min(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
+                        Math.Max(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
+                        Math.Max(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
+                        out _, out _, out _, out _))
+                    usesPlanExtent = ApplyCropWidth(points, sectionCrop);
                 bounded = true;
             }
             else if (section.FrontCut != null)
@@ -6398,6 +6410,33 @@ public static partial class ElevationPrinter
         {
             double delta = distance - Along(p);
             return (p.X + delta * ux, p.Y + delta * uy);
+        }
+    }
+
+    /// <summary>Stretches a straight trace in millimetres to the width of the crop of its section, keeping each end on
+    /// the side of the crop it already is on, so the head stays at the same end. False when the trace is not
+    /// straight along the crop or the crop does not stand upright.</summary>
+    private static bool ApplyCropWidth(List<(double X, double Y)> points, ViewCropFrame crop)
+    {
+        if (points.Count != 2 || !IsVertical(crop)) return false;
+        double rx = crop.Right[0], ry = crop.Right[1];
+        double low = Math.Min(crop.X0, crop.X1), high = Math.Max(crop.X0, crop.X1);
+        double first = Along(points[0]), last = Along(points[1]);
+        if (Math.Abs(Across(points[0]) - Across(points[1])) > 1e-6 || Math.Abs(first - last) < 1e-6) return false;
+
+        var (head, tail) = first > last ? (high, low) : (low, high);
+        points[0] = At(points[0], head);
+        points[1] = At(points[1], tail);
+        return true;
+
+        double Along((double X, double Y) p) =>
+            (p.X / FeetToMillimetres - crop.OriginX) * rx + (p.Y / FeetToMillimetres - crop.OriginY) * ry;
+        double Across((double X, double Y) p) =>
+            (p.X / FeetToMillimetres - crop.OriginX) * -ry + (p.Y / FeetToMillimetres - crop.OriginY) * rx;
+        (double X, double Y) At((double X, double Y) p, double along)
+        {
+            double delta = (along - Along(p)) * FeetToMillimetres;
+            return (p.X + delta * rx, p.Y + delta * ry);
         }
     }
 

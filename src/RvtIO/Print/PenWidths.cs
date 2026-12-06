@@ -89,4 +89,13 @@ internal static class PenWidths
         widthMillimetres = pt * MmPerPt;
         return true;
     }
+
+    /// <summary>Width in millimetres an annotation category, such as the section line of a section mark, prints at:
+    /// the draft pen of its projection style in the Object Styles, at any view scale. False when it has no style or
+    /// the table did not decode.</summary>
+    internal static bool TryGetAnnotationWidth(RvtDocument document, int categoryId, out double widthMillimetres)
+    {
+        widthMillimetres = 0;
+        return TryGetPenNumber(document, categoryId, false, out int pen) && TryAnnotationWidth(document, pen, out widthMillimetres);
+    }
 }

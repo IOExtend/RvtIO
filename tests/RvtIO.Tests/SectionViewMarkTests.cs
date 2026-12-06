@@ -108,6 +108,66 @@ public class SectionViewMarkTests
         Assert.DoesNotContain(" Tm ", page.Content);
     }
 
+    [SkippableFact]
+    public void DrawSectionViewMarks_InksTheLineWithTheAnnotationPenNotThePenOfTheViewScale()
+    {
+        var (document, view) = Build([1, 0, 0], [[5, -5, 0], [5, 30, 0]], -30, 40);
+        var page = NewPage();
+
+        ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
+
+        // The model pen of the Sections category is 0.18 mm at 1:50, its draft pen 0.1 mm at every scale.
+        Assert.Contains($"{Number(0.1)} w", page.Content);
+        Assert.DoesNotContain($"{Number(0.18)} w", page.Content);
+    }
+
+    [SkippableTheory]
+    [InlineData(-30, true, true, 15)]
+    // A plan whose crop is off does not cut the trace, so the saved cut stays.
+    [InlineData(-30, false, false, 6)]
+    // A trace that stands outside the crop of the plan is not drawn there at all, so it is not stretched either.
+    [InlineData(20, true, false, 6)]
+    public void SectionMarks_StretchesAStraightSectionToItsCropWidthOnlyWhereTheCroppedPlanMeetsIt(
+        double planLeftFeet, bool cropped, bool stretched, double headFeet)
+    {
+        const int plan = 200, viewer = 300;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                new Element
+                {
+                    Id = plan, ViewAnnotationCropActive = true,
+                    ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], planLeftFeet, -30, planLeftFeet + 60, 30, cropped),
+                },
+                new Element
+                {
+                    Id = 100, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewSection",
+                    Name = "Section", ViewOrigin = [10, 0, 6], ViewDirection = [-1, 0, 0],
+                    ViewVerticalDirection = [0, 0, 1], ViewHorizontalDirection = [0, 1, 0], SectionViewerId = viewer,
+                    // The crop runs 6 ft below the origin and 15 ft above it along the trace; the saved cut only 6 ft either way.
+                    ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -6, 0, 15, 10, true),
+                },
+            },
+            SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            {
+                [viewer] = (-1, 0.01, [[10, 6, 0], [10, -6, 0]]),
+            },
+        });
+
+        var mark = Assert.Single(ElevationPrinter.SectionMarks(document, plan, 100));
+
+        Assert.Equal(stretched, mark.UsesPlanExtent);
+        // The head stays at the end it was at.
+        Assert.Equal(2, mark.Points.Count);
+        double[] expectedY = [headFeet * Feet, -6 * Feet];
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Equal(10 * Feet, mark.Points[i].X, 6);
+            Assert.Equal(expectedY[i], mark.Points[i].Y, 6);
+        }
+    }
+
     private static (RvtDocument Document, Element View) Build(double[] direction, double[][] cut,
         double sectionBottom, double sectionTop, double coarser = 0)
     {
@@ -135,6 +195,9 @@ public class SectionViewMarkTests
                     BoundingBox = [-0.02 - tip, -0.02, 0, -0.02 + tip, tip, 0] },
                 new Element { Id = TailId, FamilyName = "M_Section Tail - Filled", BoundingBox = [-0.007, 0, 0, 0, 0.03, 0] },
             },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [900] = ((int)BuiltInCategory.OST_Sections, -1, 1, 1, 0, 0) },
+            PenWidthTable = (new Dictionary<int, double[]> { [50] = [0.18 / Feet] }, [0.1 / Feet]),
             SectionMarkerSymbols = new Dictionary<int, (int Head, int Tail)> { [TagId] = (HeadId, TailId) },
             TitleBlockLabels = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>>
             {

@@ -21,8 +21,8 @@ public static partial class ElevationPrinter
             || !IsVertical(crop)) return;
 
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
-        double pen = PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Sections, false, (int)Math.Round(scale),
-            out double width) ? width : 0.1;
+        double pen = PenWidths.TryGetAnnotationWidth(document, (int)BuiltInCategory.OST_Sections, out double width)
+            ? width : 0.1;
         double viewBottom = crop.OriginZ + Math.Min(crop.Y0, crop.Y1), viewTop = crop.OriginZ + Math.Max(crop.Y0, crop.Y1);
         double overshoot = SectionViewMarkOvershootMillimetres * scale / FeetToMillimetres;
         // The other section marks where its plane meets the line this view is cut along: across the width of

@@ -2396,7 +2396,7 @@ public static partial class PlanPrinter
     {
         if (marks.Count == 0) return;
         double sectionLine = document != null
-            && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Sections, false, (int)Math.Round(scale), out double width)
+            && PenWidths.TryGetAnnotationWidth(document, (int)BuiltInCategory.OST_Sections, out double width)
             ? width : 0.1;
         double ToX(double x) => (x - content.MinX) / scale + originX;
         double ToY(double y) => (y - content.MinY) / scale + originY;

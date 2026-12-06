@@ -2170,8 +2170,10 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   distances from the section's saved trace origin. The endpoints move along the first and last legs, and the
   trace can extend past the model crop. A trace without supported plan extents uses the stored front cut and
   clips to the model frame. A trace with no decoded points uses the available straight ray, and views without
-  a section extent record leave no mark. The ink uses the Sections projection pen. Supported filled heads
-  and tails use the section type's symbols and the placed viewport's detail and sheet numbers.
+  a section extent record leave no mark. A cropped plan with no extent of its own, whose crop meets the saved
+  trace of a straight section, draws that section over the width of the section's own crop, keeping the head at the
+  end it was at. The ink of the line is the draft pen of the Sections category (0.1 mm at every scale). Supported
+  filled heads and tails use the section type's symbols and the placed viewport's detail and sheet numbers.
   A section or elevation view that stands upright shows the filled mark of another straight section that is square
   to it, in a view no coarser than that section allows: the section's trace must lie inside the line the view is cut
   along (the crop width where the view saved no cut line), its depth range must cross the view plane, and its heights
