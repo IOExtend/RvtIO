@@ -71,6 +71,23 @@ public class IfcExporterCurrentTypePropertySetTests
         Assert.Single(Regex.Matches(beamIfc, @"=IFCBEAMTYPE\("));
     }
 
+    [Theory]
+    [InlineData("2020", IfcProfile.Current, "=IFCBEAM(")]
+    [InlineData("2021", IfcProfile.Current, "=IFCBEAM(")]
+    [InlineData("2022", IfcProfile.Current, "=IFCMEMBER(")]
+    [InlineData("2021", IfcProfile.Legacy, "=IFCMEMBER(")]
+    [InlineData(null, IfcProfile.Current, "=IFCMEMBER(")]
+    public void Brace_IsABeamInTheCurrentProfileOfA2021OrEarlierFile_AMemberOtherwise(string? release, IfcProfile profile, string expected)
+    {
+        var brace = Product(100, -2001320, 500, 500);
+        brace.NativeStructuralType = 2;
+        var braceType = Type(500, "HSS 114", "Brace family");
+        braceType.CategoryId = -2001320;
+        string ifc = Export(profile, release, braceType, brace);
+        Assert.Contains(expected, ifc);
+        Assert.DoesNotContain(expected == "=IFCBEAM(" ? "=IFCMEMBER(" : "=IFCBEAM(", ifc);
+    }
+
     [Fact]
     public void NonStructuralFramingType_IsAProxyTypeWithTheProxyCommonSet_OnlyInTheCurrentProfile()
     {
@@ -273,9 +290,13 @@ public class IfcExporterCurrentTypePropertySetTests
         };
     }
 
-    private static string Export(IfcProfile version, params Element[] elements)
+    private static string Export(IfcProfile version, params Element[] elements) => Export(version, null, elements);
+
+    private static string Export(IfcProfile version, string? revitRelease, params Element[] elements)
     {
         var info = new RevitFileInfo();
+        if (revitRelease != null)
+            info.Metadata = new FileMetadata { RevitVersion = revitRelease };
         info.Elements.AddRange(elements);
         string path = Path.Combine(Path.GetTempPath(), $"revitreader-currentProfile-types-{Guid.NewGuid():N}.ifc");
         try

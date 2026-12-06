@@ -17,6 +17,11 @@ API between minor releases.
   instance mapped to an unclipped symbol keeps its approximated grade in the legacy profile (the exact grade is the current
   profile's). The legacy profile's IFC, GLB and compact JSON are byte-identical on the four sample files.
 - Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
+- IFC export, current profile: a structural framing element whose structural type is Brace, in a file saved by Revit 2021
+  or earlier, is an `IfcBeam` again, as Revit 2021's own exporter writes it; a brace of a Revit 2022 or later file, of a file
+  whose release is unknown, and every brace in the legacy profile stay `IfcMember`. Measured on a public Revit 2021 sample
+  project against Revit 2021's own IFC2X3 export of it: its 22 braces now match Revit's class, and all 925 matched products
+  have Revit's class. Files of Revit 2020 and earlier are not measured.
 - IFC export, current profile: a family solid whose stored faces are a tessellated cylinder with analytic-cylinder provenance
   (triangulated or stacked sides, caps with an alternative ring order) is written as an `IfcExtrudedAreaSolid` over an
   `IfcCircleProfileDef`, as Revit writes it, instead of a faceted brep. It applies to mapped symbols of any class and to
