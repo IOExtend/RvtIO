@@ -11,6 +11,11 @@
     <NoWarn>$(NoWarn);CS1573</NoWarn>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(RvtIOExactZlibHeaders)' != ''">
+    <DefineConstants>$(DefineConstants);RVTIO_EXACT_ZLIB</DefineConstants>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(BuildNativeCoreOnly)' == 'true'">
     <IsPackable>false</IsPackable>
   </PropertyGroup>

@@ -116,6 +116,10 @@ internal static class PartitionFraming
             Require(input.U32() == 9 && input.U32() == 0, "format");
             var keys = new HashSet<string>();
             var scratch = new InflateScratch();
+#if RVTIO_EXACT_ZLIB
+            if (stored is not null && ExactBrowserGzip.Enabled)
+                scratch.ExactBuffer = new byte[ExactBrowserGzip.BufferSize];
+#endif
             using var prefetch = segmentBytes == null || OperatingSystem.IsBrowser() ? null : new SegmentPrefetch(tags);
             long inflated = 0; // output of all finished chains
             // One buffer for every chain of the stream: a chain is read by onRecord while it lies there and is gone with the next.
@@ -327,6 +331,9 @@ internal static class PartitionFraming
 
     private sealed class InflateScratch
     {
+#if RVTIO_EXACT_ZLIB
+        internal byte[]? ExactBuffer;
+#endif
         internal readonly Inflater Inflater = new(noHeader: true);
         internal readonly Crc32 Crc = new();
         internal readonly byte[] Buffer = new byte[32768];
@@ -339,6 +346,16 @@ internal static class PartitionFraming
         Require(payload.Length >= 18 && payload[..10].SequenceEqual(GzipHeader), "gzip-header");
         uint expectedCrc = BinaryPrimitives.ReadUInt32LittleEndian(payload[^8..]);
         uint expectedLength = BinaryPrimitives.ReadUInt32LittleEndian(payload[^4..]);
+#if RVTIO_EXACT_ZLIB
+        if (scratch.ExactBuffer is { } exact && ExactBrowserGzip.TryInflate(payload, exact, expectedLength))
+        {
+            Require(chain.Length + expectedLength <= int.MaxValue, "gzip-length");
+            // Preserve the managed decoder's chain growth. A member's trailer does not size the chain.
+            for (int offset = 0; offset < (int)expectedLength; offset += scratch.Buffer.Length)
+                chain.Write(exact, offset, Math.Min(scratch.Buffer.Length, (int)expectedLength - offset));
+            return;
+        }
+#endif
         // shortcut: independently compressed members only; dictionary-dependent members reject
         // admission until their shared-window contract is implemented and tested.
         var inflater = scratch.Inflater;
