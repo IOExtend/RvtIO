@@ -16,6 +16,25 @@ API between minor releases.
   as one `IfcConnectedFaceSet` per group of faces that share vertices, in the one `IfcFaceBasedSurfaceModel`; and a clipped
   instance mapped to an unclipped symbol keeps its approximated grade in the legacy profile (the exact grade is the current
   profile's). The legacy profile's IFC, GLB and compact JSON are byte-identical on the four sample files.
+- IFC export, current profile: reinforcement bars as Revit 2021's own exporter writes them. In a file of Revit 2021 or earlier a
+  `Rebar` of several bar positions is one `IfcReinforcingBar` per bar: the name takes the suffix `: index` counted from 1, the
+  GlobalId is the sub-element index of the bar's position number plus 4 of the Rebar's export id, each bar has its own
+  `Pset_QuantityTakeOff`, and an `IfcGroup` named by the bar type and carrying the Rebar's GlobalId relates the bars (a Rebar of
+  one bar, and a Rebar that is a member of an assembly, have no group). The number is that of the position, so an excluded first
+  position leaves a gap in the numbers rather than shifting the others, and the whole set stands in one storey, the one of its
+  lowest point. This per-bar form is limited to files of Revit 2021 or earlier because it follows Revit 2021's exporter; the Revit
+  2023, 2024 and 2026 reference exports were matched with one `IfcReinforcingBar` per `Rebar`, and a file of unknown or later
+  release keeps that. Every release: a set whose layout rule is minimum clear spacing (4) is read with its bars evenly spread over
+  the set length; a quarter turn hook whose bar type sets a hook length only is placed (the leg is the hook length less the outer
+  radius of the bend); an instance hook orientation of 1 is read where the shape orients that end to the left (the hooked bars of
+  the sample store it so), and one that contradicts the shape, or two hooks of one bar with orientations 1 and -1, are not read;
+  and the end parameter of the directrix of every swept disk is now the number of polylines plus the degrees of its arcs with the
+  last segment `CONTINUOUS`, in every length unit (it was the length in file units plus the degrees, with the last segment
+  `DISCONTINUOUS`), so every file with bars changes this value. Stirrups with a 135 degree hook whose bar type sets a hook length
+  and an offset are still not written. Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3 export of
+  it: 566 of its 619 bars match Revit's GlobalId (7 before), the polyline points and arc centres of the 566 deviate by at most
+  1e-9 mm from Revit's and the end parameters by at most 1e-12; the two other Revit 2021 sample projects, the legacy profile,
+  the GLB and the compact JSON are unchanged.
 - Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
 - IFC export, current profile: a structural framing element whose structural type is Brace, in a file saved by Revit 2021
   or earlier, is an `IfcBeam` again, as Revit 2021's own exporter writes it; a brace of a Revit 2022 or later file, of a file

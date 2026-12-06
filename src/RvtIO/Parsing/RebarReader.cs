@@ -47,11 +47,13 @@ internal sealed record RebarSegment(bool IsArc, double[] Origin, double[] Axis, 
 /// A RebarContainer holds no bars of its own: <see cref="Items"/> are its items (one bar each, <see cref="ItemIndex"/> is the index of the item
 /// in the container) and <see cref="BarTypeName"/> is the name of the container type.
 /// <see cref="OnlyBarOfSystem"/> is true for a RebarInSystem that is the one RebarInSystem of its system.
-/// <see cref="ModelPaths"/> gives the bar paths with Revit model placement when it differs from the IFC exporter convention.</summary>
+/// <see cref="ModelPaths"/> gives the bar paths with Revit model placement when it differs from the IFC exporter convention.
+/// <see cref="PositionIndexes"/> is the 0-based bar position of each entry of <see cref="Bars"/> among the <see cref="PositionCount"/> positions of the
+/// set (positions the set excludes have no bar); <see cref="Stepped"/> is true when the bars of a set written one by one stand at ModelPaths (one move), not at Bars (two moves, as the stored positions give).</summary>
 internal sealed record RebarBars(int BarTypeId, int SystemId, double? BarLength, IReadOnlyList<IReadOnlyList<RebarSegment>> Bars,
     double NominalDiameter = 0, double ModelDiameter = 0, string? BarTypeName = null, double LengthRoundingMillimetres = 0, string? ShapeName = null,
     bool InAssembly = false, IReadOnlyList<RebarBars>? Items = null, int ItemIndex = -1, bool OnlyBarOfSystem = false, int ShapeId = 0, bool IsFreeForm = false,
-    IReadOnlyList<IReadOnlyList<RebarSegment>>? ModelPaths = null);
+    IReadOnlyList<IReadOnlyList<RebarSegment>>? ModelPaths = null, IReadOnlyList<int>? PositionIndexes = null, int PositionCount = 0, bool Stepped = false);
 
 /// <summary>A beam system (JoistSystem): its type (JoistSystemAttr, <see cref="TypeName"/> from SymbolInfo.m_name) and the beams it holds
 /// (HeldBeam.m_existingBeamId, in stored order, deleted ones left out).</summary>
@@ -574,6 +576,8 @@ internal static partial class RebarReader
         if (oneBar < 0) return null;
         var flags = IncludedFlags(caps);
         var bars = new List<IReadOnlyList<RebarSegment>>();
+        var positionIndexes = new List<int>();
+        int positionCount = 0;
         List<IReadOnlyList<RebarSegment>>? modelPaths = null;
         if (freeForm)
         {
@@ -592,6 +596,7 @@ internal static partial class RebarReader
         {
             if (ReadPath(oneBar) is not { } first) return null;
             if (!Transforms(caps).TryGetValue(Positions, out var positions) || positions.Count == 0) return null;
+            positionCount = positions.Count;
             modelPaths = new();
             for (int i = 0; i < positions.Count; i++)
             {
@@ -600,6 +605,7 @@ internal static partial class RebarReader
                 modelPaths.Add(placed);
                 // The IFC compatibility path applies the position transform twice.
                 bars.Add(placed.Select(s => s.Moved(positions[i])).ToList());
+                positionIndexes.Add(i);
             }
         }
         double? length = caps.FirstOrDefault(c => c.Key == "RebarInstBase.m_barLength" && c.Kind == WideBlockWalker.CaptureKind.Real) is { } l ? l.Real : null;
@@ -607,7 +613,8 @@ internal static partial class RebarReader
         long shape = Integer(caps, "RebarInstBase.m_shapeId") ?? 0;
         return new RebarBars((int)(Integer(caps, "RebarInstBase.m_barTypeId") ?? -1), 0, length, bars,
             ShapeName: shape.ToString(CultureInfo.InvariantCulture), InAssembly: InAssembly(walker, walk, byQueue),
-            ShapeId: shape is > 0 and <= int.MaxValue ? (int)shape : 0, IsFreeForm: freeForm, ModelPaths: modelPaths);
+            ShapeId: shape is > 0 and <= int.MaxValue ? (int)shape : 0, IsFreeForm: freeForm, ModelPaths: modelPaths,
+            PositionIndexes: freeForm ? null : positionIndexes, PositionCount: positionCount);
 
         IReadOnlyList<RebarSegment>? ReadPath(int bar)
         {

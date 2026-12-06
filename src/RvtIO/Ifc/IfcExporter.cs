@@ -1857,6 +1857,9 @@ public partial class IfcExporter
         // A 64-bit-id file read without the R22 layout decodes no geometry at all, and then a wall without a body is the rule, not a
         // finding: the bodies of the file count as decoded when any element holds one.
         bool bodiesDecoded = info.GeometryUndecoded && AnyElementHoldsABody(info.Elements);
+        // Revit 2021's exporter writes a Rebar of several bars as one IfcReinforcingBar per bar (Revit 2023 and later references: one per Rebar), so the
+        // per-bar form is limited to files of that release or earlier; a file of unknown release keeps one product per Rebar
+        bool splitRebarSets = int.TryParse(info.Metadata?.RevitVersion, out int rebarFileRelease) && rebarFileRelease <= 2021;
         var exportClock = System.Diagnostics.Stopwatch.StartNew();
         _diag?.WriteLine("Timing: product loop starts");
         foreach (var elem in productLoopElements)
@@ -1877,7 +1880,7 @@ public partial class IfcExporter
             if (CurrentProfile && elem.RebarBars is { IsFreeForm: false })
             {
                 if (!WriteRebarProduct(w, elem, elemById, ownerHistId, axisId, bldgLocalPlacementId, bodySubCtxId, propertySingleValueIds,
-                        int.TryParse(info.Metadata?.RevitVersion, out int revitRelease) && revitRelease >= 2026, storeyIds, storeyResolver, storeyContents))
+                        int.TryParse(info.Metadata?.RevitVersion, out int revitRelease) && revitRelease >= 2026, splitRebarSets, storeyIds, storeyResolver, storeyContents))
                     Skip(elem, "rebar-product-not-written");
                 else
                 {
@@ -63538,7 +63541,7 @@ public partial class IfcExporter
     private int? ExportQuantityTakeOffPropertySet(
         StepWriter w, Element elem, int elemEntityId, int ownerHistId,
         string? referenceValue, Dictionary<(string PropertyName, string ValueExpr), int> valuePool,
-        int additionalEntityId = 0)
+        int additionalEntityId = 0, int subIndex = -1)
     {
         if (referenceValue == null)
         {
@@ -63547,12 +63550,14 @@ public partial class IfcExporter
         }
         int valueId = GetOrAddPropertySingleValue(
             w, valuePool, "Reference", $"IFCIDENTIFIER({S(referenceValue)})");
+        // subIndex: one of several bars of one element, each with a set of its own
+        string suffix = subIndex < 0 ? "" : $":{subIndex.ToString(CultureInfo.InvariantCulture)}";
         int psetId = w.Add("IFCPROPERTYSET",
-            $"{S(IfcGuid.FromName($"qto-pset:{elem.Id}"))},{R(ownerHistId)},{S("Pset_QuantityTakeOff")},$,{StepWriter.List(R(valueId))}");
+            $"{S(IfcGuid.FromName($"qto-pset:{elem.Id}{suffix}"))},{R(ownerHistId)},{S("Pset_QuantityTakeOff")},$,{StepWriter.List(R(valueId))}");
         // The slab of a roof shares the set of the roof (the current profile: one
         // IfcRelDefinesByProperties for both).
         w.Add("IFCRELDEFINESBYPROPERTIES",
-            $"{S(IfcGuid.FromName($"qto-rel:{elem.Id}"))},{R(ownerHistId)},$,$,"
+            $"{S(IfcGuid.FromName($"qto-rel:{elem.Id}{suffix}"))},{R(ownerHistId)},$,$,"
             + $"{(additionalEntityId > 0 ? StepWriter.List(R(elemEntityId), R(additionalEntityId)) : StepWriter.List(R(elemEntityId)))},{R(psetId)}");
         return valueId;
     }

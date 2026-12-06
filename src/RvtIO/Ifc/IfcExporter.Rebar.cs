@@ -17,24 +17,13 @@ public partial class IfcExporter
 
     private const double FeetToMillimetres = 304.8;
 
-    /// <summary>The parameter of a line in the unit of the file: the end parameter of a directrix adds it to the degrees
-    /// of its arcs, so it is not a length the final conversion could reach.</summary>
-    private double LengthUnitsPerFoot => _unitFamily switch
-    {
-        IfcUnitFamily.Foot => 1,
-        IfcUnitFamily.Metre => FeetToMetres,
-        IfcUnitFamily.Centimetre => FeetToMillimetres / 10,
-        IfcUnitFamily.Inch => 12,
-        _ => FeetToMillimetres,
-    };
-
     /// <summary>The bar products of each RebarSystem by system element id, in element order.</summary>
     private readonly Dictionary<int, List<int>> _rebarSystemMembers = new();
 
-    /// <summary>Writes the product of a reinforcement element; false (nothing written) when its type has no usable name.</summary>
+    /// <summary>Writes the product of a reinforcement element; false (nothing written) when its type has no usable name. <paramref name="splitSets"/> (a file of Revit 2021 or earlier, whose exporter writes one bar per position) writes a Rebar of several positions bar by bar.</summary>
     private bool WriteRebarProduct(StepWriter w, Element elem, IReadOnlyDictionary<int, Element> elemById, int ownerHistId,
         int axisId, int parentPlacementId, int bodySubCtxId, Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
-        bool shapeInName, Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver, Dictionary<int, List<int>> storeyContents)
+        bool shapeInName, bool splitSets, Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver, Dictionary<int, List<int>> storeyContents)
     {
         var data = elem.RebarBars!;
         if (data.Items != null)
@@ -47,6 +36,31 @@ public partial class IfcExporter
         string objectType = data.SystemId > 0 ? barTypeName : $"{RebarFamilyLabel}:{barTypeName}";
         // RebarInSystem: the sub-element index is the number of bars plus 3; a Rebar has none. The one RebarInSystem of a system has the
         // GlobalId of the system.
+        // Revit 2021 and earlier: a Rebar of several bar positions is one IfcReinforcingBar per bar (name suffixed ": index" from 1, GlobalId of the
+        // sub-element index of its 1-based position + 4 of the Rebar, a Pset_QuantityTakeOff each) and an IfcGroup of its type that carries the GlobalId
+        // of the Rebar, written with the other groups. The index is that of the position, so a position the set excludes leaves a gap in the numbers.
+        int positionCount = data.PositionCount > 0 ? data.PositionCount : data.Bars.Count;
+        if (splitSets && data.SystemId == 0 && positionCount > 1)
+        {
+            var barEntities = new List<int>();
+            // a layout the file stores no positions for places each bar once (ModelPaths), the stored positions move the first bar twice (Bars)
+            var paths = data.Stepped && data.ModelPaths is { } modelPaths && modelPaths.Count == data.Bars.Count ? modelPaths : data.Bars;
+            var wholeSet = data with { Bars = paths, ModelPaths = null };
+            for (int i = 0; i < paths.Count; i++)
+            {
+                int position = data.PositionIndexes is { } indexes && indexes.Count == paths.Count ? indexes[i] : i;
+                var one = data with { Bars = [paths[i]], ModelPaths = null };
+                int barId = WriteRebarBar(w, elem, one, ownerHistId, axisId, parentPlacementId, bodySubCtxId,
+                    $"{elemName}: {(position + 1).ToString(CultureInfo.InvariantCulture)}", objectType, position + 5, IfcGuid.FromName($"rebar-set-bar:{elem.Id}:{position}"));
+                ExportQuantityTakeOffPropertySet(w, elem, barId, ownerHistId, barTypeName, propertySingleValueIds, subIndex: position);
+                // the whole set stands in one storey, the one of its lowest point
+                PlaceRebarInStorey(elem, wholeSet, elemById, barId, storeyIds, storeyResolver, storeyContents);
+                barEntities.Add(barId);
+            }
+            // no group for the bars of an assembly (as for those of a system)
+            if (!data.InAssembly) _rebarContainerMembers[elem.Id] = (objectType, barEntities);
+            return true;
+        }
         Element? system = data.OnlyBarOfSystem ? elemById.GetValueOrDefault(data.SystemId) : null;
         int entityId = WriteRebarBar(w, elem, data, ownerHistId, axisId, parentPlacementId, bodySubCtxId, elemName, objectType,
             system != null ? 0 : data.SystemId > 0 ? data.Bars.Count + 3 : 0, globalIdOf: system);
@@ -61,7 +75,7 @@ public partial class IfcExporter
         return true;
     }
 
-    /// <summary>The bars of each RebarContainer by container element id: the label of its group and its items, in the order of the container.</summary>
+    /// <summary>The bars of each RebarContainer, and of each Rebar of several bars, by element id: the label of its group and its bars, in order.</summary>
     private readonly Dictionary<int, (string Label, List<int> Members)> _rebarContainerMembers = new();
 
     /// <summary>RebarContainerType's family label, the first part of the name of every item of a container.</summary>
@@ -190,16 +204,15 @@ public partial class IfcExporter
     }
 
     /// <summary>One IfcSweptDiskSolid along the pieces of a bar. Lengths of the directrix are written in metres and shifted to
-    /// the file unit with the rest of the geometry; the disk (radius) is written in millimetres and converted with it, its end parameter in the file unit.</summary>
+    /// the file unit with the rest of the geometry; the disk (radius) is written in millimetres and converted with it.</summary>
     private int WriteSweptDisk(StepWriter w, IReadOnlyList<RebarSegment> pieces, double radiusMm, out double lengthFt)
     {
         string Point(double[] p) => R(w.Add("IFCCARTESIANPOINT", StepWriter.List(D(p[0] * FeetToMetres), D(p[1] * FeetToMetres), D(p[2] * FeetToMetres))));
         string Direction(double[] v) => R(w.Add("IFCDIRECTION", StepWriter.List(D(v[0]), D(v[1]), D(v[2]))));
         var curves = new List<int>();
         lengthFt = 0;
-        // The end parameter is the sum of the line lengths in file units plus the sum of the arc extents in degrees. The millimetre, metre
-        // and foot output has always carried this value (RebarReaderTests pins the millimetre one). It is not the parameter span of the
-        // composite curve, but there is no centimetre or inch reference to justify a second convention, so those units keep it.
+        // The end parameter is the number of polylines plus the sum of the arc extents in degrees, in every unit: the parameter span of the
+        // composite curve as Revit writes it (a polyline is one parameter unit, a trimmed circle runs in degrees).
         double endParameter = 0;
         foreach (var piece in pieces)
         {
@@ -209,7 +222,7 @@ public partial class IfcExporter
                 double[] At(double t) => [piece.Origin[0] + piece.Axis[0] * t, piece.Origin[1] + piece.Axis[1] * t, piece.Origin[2] + piece.Axis[2] * t];
                 curve = w.Add("IFCPOLYLINE", StepWriter.List(Point(At(piece.Start)), Point(At(piece.End))));
                 lengthFt += Math.Abs(piece.End - piece.Start);
-                endParameter += Math.Abs(piece.End - piece.Start) * LengthUnitsPerFoot;
+                endParameter += 1;
             }
             else
             {
@@ -228,8 +241,8 @@ public partial class IfcExporter
             }
             curves.Add(curve);
         }
-        var segments = curves.Select((curve, i) =>
-            R(w.Add("IFCCOMPOSITECURVESEGMENT", $"{(i == curves.Count - 1 ? ".DISCONTINUOUS." : ".CONTINUOUS.")},.T.,{R(curve)}"))).ToList();
+        var segments = curves.Select(curve =>
+            R(w.Add("IFCCOMPOSITECURVESEGMENT", $".CONTINUOUS.,.T.,{R(curve)}"))).ToList();
         int composite = w.Add("IFCCOMPOSITECURVE", $"{StepWriter.List(segments)},.F.");
         return w.Add("IFCSWEPTDISKSOLID", $"{R(composite)},{D(radiusMm)},$,0.,{D(endParameter)}");
     }
@@ -318,7 +331,7 @@ public partial class IfcExporter
         }
     }
 
-    /// <summary>The IfcGroup of every RebarSystem and every RebarContainer that has bars, with the IfcRelAssignsToGroup that relates them.</summary>
+    /// <summary>The IfcGroup of every RebarSystem, every RebarContainer and every Rebar of several bars that has bars, with the IfcRelAssignsToGroup that relates them.</summary>
     private void WriteRebarSystemGroups(StepWriter w, int ownerHistId, IReadOnlyDictionary<int, Element> elemById)
     {
         foreach (var (systemId, members) in _rebarSystemMembers.OrderBy(pair => pair.Key))
