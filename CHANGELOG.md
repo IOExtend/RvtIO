@@ -366,6 +366,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Lay out the label of a room tag, a door, window, lighting or planting tag, a grid bubble, a level mark, a callout head and a section mark saved in regular Arial by its widths in the system layout with the half-pixel inset of a centred title block label, so that its text no longer sits about 0.2 pt to the right of its saved position.
 - Lay out a viewport title label saved in regular Arial by its widths in the system layout, as a title block label is, so that a long name wraps where Revit wraps it, and a centred or right-aligned name starts where Revit starts it, instead of breaking a word early or sitting a fraction of a point off.
 - Hang the title of a graphical column schedule from the top rule of its band by the ascent of its font in the system layout at 384 dpi when the system has that font, instead of centring its caps in the band, so that the title baseline matches the reference exactly rather than sitting 0.4 pt too high.
 - Grow a wrapped viewport title name upward from the baseline of its label when the label is saved anchored at its bottom, and about the baseline when it is anchored at its middle, so that the last line of a name of several lines ends on the baseline as in Revit, and the first line no longer starts there with the rest running below it.

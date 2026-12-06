@@ -77,7 +77,7 @@ public static partial class SitePrinter
             double start = hx + edge * FeetToMillimetres;
             page.DrawLine(start, hy, ex, ey, pen);
             page.DrawLine(ex, ey, tx, ty, pen);
-            PlanPrinter.DrawTagSymbol(page, style, mark, hx, hy, pen);
+            PlanPrinter.DrawTagSymbol(page, document, style, mark, hx, hy, pen);
         }
 
         (double X, double Y) PagePoint((double X, double Y) point) =>

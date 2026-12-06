@@ -27,7 +27,7 @@ public static partial class PlanPrinter
                     is not string { Length: > 0 } mark)
                 continue;
 
-            DrawTagSymbol(page, style, mark, toX(tag.X * FeetToMillimetres), toY(tag.Y * FeetToMillimetres), pen);
+            DrawTagSymbol(page, document, style, mark, toX(tag.X * FeetToMillimetres), toY(tag.Y * FeetToMillimetres), pen);
         }
     }
 }

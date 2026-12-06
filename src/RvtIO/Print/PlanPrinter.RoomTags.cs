@@ -51,11 +51,29 @@ public static partial class PlanPrinter
                     double attachment = endY > labelBottom ? baseline + size * font.Ascent / font.UnitsPerEm : labelBottom;
                     page.DrawLine(toX(end.X * FeetToMillimetres), endY, x, attachment, pen);
                 }
-                page.DrawText(label.Prefix + value + label.Suffix, labelX, baseline, size, alignment);
+                DrawAnnotationLabel(page, document, label, label.Prefix + value + label.Suffix, x, y, labelX, baseline,
+                    size, alignment);
                 drawn = true;
             }
         }
         return drawn;
+    }
+
+    /// <summary>
+    /// Draws the text of a saved tag label. Revit sets a label of regular Arial by its widths in the system layout,
+    /// as it does on a title block, and any other label by the glyph advances.
+    /// </summary>
+    private static void DrawAnnotationLabel(PdfPage page, RvtDocument? document, TfBlockDeserializer.TitleBlockLabel label,
+        string text, double x, double y, double labelX, double baseline, double size, PdfTextAlignment alignment)
+    {
+        if (OperatingSystem.IsWindows() && document != null && page.Owner.Font is { } font
+            && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            && label.By == 0 && label.Bx > 0
+            && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true)
+            SheetComposer.DrawTitleBlockText(page, [text], x + label.Ox * FeetToMillimetres,
+                y + label.Oy * FeetToMillimetres, size, label.Height * FeetToMillimetres, label.Flags,
+                label.Bx, label.By, label.Hx, label.Hy, useArialLayout: true, allowOtherArialSizes: true);
+        else page.DrawText(text, labelX, baseline, size, alignment);
     }
 
     internal static (double X, double Bottom, double Baseline, double Size, PdfTextAlignment Alignment)

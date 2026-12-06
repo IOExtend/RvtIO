@@ -103,7 +103,9 @@ the detail and sheet numbers.
 Horizontal title block labels with a saved regular Arial style use Windows Arial layout metrics
 at their saved size for alignment, wrapping and baselines. Centered labels use a half-pixel inset
 toward the left at the 384 dpi layout resolution. A horizontal fixed text of the title block family
-whose RTF font table names only Arial and sets no bold or italic run is laid out the same way. The PDF still embeds
+whose RTF font table names only Arial and sets no bold or italic run is laid out the same way. So are the labels of
+the saved symbols that share the title block's label drawing (room, door, window, lighting and planting tags, grid and
+level heads, callout heads and section marks) when their style is regular Arial. The PDF still embeds
 the vector font.
 
 ## Images

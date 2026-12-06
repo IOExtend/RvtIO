@@ -4703,6 +4703,39 @@ public class PlanPrinterTests
         }
     }
 
+    // Revit sets a tag label of regular Arial by its widths in the system layout, as it does a title block label: centred,
+    // it sits half a pixel left of its centre. A label of another style keeps the glyph advances.
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DrawTagSymbol_CentresALabelOfRegularArialByItsSystemLayoutWidth(bool regularArial)
+    {
+        const int attribute = 7;
+        const double centreX = 50, centreY = 40, size = 12 * 25.4 / 72;
+        const string text = "101A";
+        var font = PdfFonts.TryFind(out _);
+        if (!string.Equals(font?.Name, "Arial", StringComparison.OrdinalIgnoreCase) || font == null
+            || !WindowsArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
+            throw new SkipException("Windows Arial layout and the embedded Arial font are required.");
+
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+            { RegularArialSymbolLabelStyles = regularArial ? new HashSet<int> { attribute } : null });
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.08, attribute, 0x80,
+            (int)BuiltInParameter.ALL_MODEL_MARK, "", "");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawTagSymbol(page, document, new RevitFileInfo.PlanOpeningTagStyle(label, 12, [], []), text,
+            centreX, centreY, 0.1);
+
+        double glyphWidth = text.Sum(c => font.AdvanceOf(font.GlyphOf(c))) * size / font.UnitsPerEm;
+        double left = regularArial
+            ? centreX - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres : centreX - glyphWidth / 2;
+        var match = System.Text.RegularExpressions.Regex.Match(page.Content,
+            @"BT /F\d+ 12 Tf (?<x>-?[\d.]+) (?<y>-?[\d.]+) Td");
+        Assert.True(match.Success, page.Content);
+        Assert.Equal(left * 72 / 25.4, double.Parse(match.Groups["x"].Value, CultureInfo.InvariantCulture), 3);
+    }
+
     [SkippableFact]
     public void DrawContent_OpeningMarksUseTheViewsSavedTagsAndGenerateOnesOnlyForALevelWithoutAView()
     {

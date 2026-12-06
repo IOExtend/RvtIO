@@ -1493,8 +1493,7 @@ public static partial class SheetComposer
                 DrawTitleBlockText(page, plain.Split('\n'), text.Ox * FeetToMillimetres - originX,
                     text.Oy * FeetToMillimetres - originY, sizeMm, text.Height * FeetToMillimetres,
                     text.Flags, text.Bx, text.By, text.Hx, text.Hy,
-                    useArialLayout: useArialLayout, allowOtherArialSizes: true,
-                    arialCenterInset: WindowsArialLayout.HalfPixelMillimetres);
+                    useArialLayout: useArialLayout, allowOtherArialSizes: true);
             }
         }
         if (labels != null && page.Owner.Font is { } font)
@@ -1517,8 +1516,7 @@ public static partial class SheetComposer
                 DrawTitleBlockText(page, wrapped, label.Ox * FeetToMillimetres - originX,
                     label.Oy * FeetToMillimetres - originY, sizeMm, height * wrapped.Count,
                     label.Flags, label.Bx, label.By, label.Hx, label.Hy,
-                    useArialLayout: useArialLayout, allowOtherArialSizes: true,
-                    arialCenterInset: WindowsArialLayout.HalfPixelMillimetres);
+                    useArialLayout: useArialLayout, allowOtherArialSizes: true);
 
                 double Measure(string text) => useArialLayout
                     && WindowsArialLayout.TryMeasureAtSize(text, sizeMm, out double measured, out _)
@@ -1538,7 +1536,7 @@ public static partial class SheetComposer
 
     internal static void DrawTitleBlockText(PdfPage page, IReadOnlyList<string> parts, double x, double y,
         double sizeMm, double height, int flags, double bx, double by, double ux, double uy, bool opaque = false,
-        bool useArialLayout = false, bool allowOtherArialSizes = false, double arialCenterInset = 0)
+        bool useArialLayout = false, bool allowOtherArialSizes = false)
     {
         if (parts.Count == 0 || !(sizeMm > 0 && double.IsFinite(sizeMm))
             || !double.IsFinite(x) || !double.IsFinite(y)
@@ -1561,7 +1559,8 @@ public static partial class SheetComposer
                 if (useArialLayout && WindowsArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth,
                     out double layoutAscent, allowOtherArialSizes))
                 {
-                    double left = TextLeft(lineX, layoutWidth, arialCenterInset);
+                    // The system layout sets a centred text half a pixel to the left of its centre.
+                    double left = TextLeft(lineX, layoutWidth, WindowsArialLayout.HalfPixelMillimetres);
                     lineY += ascent - layoutAscent;
                     if (opaque) page.DrawRectangle(left, lineY + layoutAscent - spacing, layoutWidth, spacing, 0, 1);
                     page.DrawText(parts[i], left, lineY, sizeMm);

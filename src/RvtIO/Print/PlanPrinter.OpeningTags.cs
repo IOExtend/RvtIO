@@ -38,14 +38,14 @@ public static partial class PlanPrinter
             double pen = PlanAnnotationWidth(document,
                 element.CategoryId == (int)BuiltInCategory.OST_Windows
                     ? (int)BuiltInCategory.OST_WindowTags : (int)BuiltInCategory.OST_DoorTags, 0.1);
-            DrawTagSymbol(page, style, value, x, y, pen);
+            DrawTagSymbol(page, document, style, value, x, y, pen);
             ownTags = true;
         }
         return ownTags;
     }
 
-    internal static void DrawTagSymbol(PdfPage page, Model.RevitFileInfo.PlanOpeningTagStyle style, string value,
-        double x, double y, double pen)
+    internal static void DrawTagSymbol(PdfPage page, RvtDocument? document, Model.RevitFileInfo.PlanOpeningTagStyle style,
+        string value, double x, double y, double pen)
     {
         if (page.Owner.Font is not { } font) return;
         var label = style.Label;
@@ -56,6 +56,7 @@ public static partial class PlanPrinter
         foreach (var arc in style.Arcs)
             page.DrawArc(x + arc.X * FeetToMillimetres, y + arc.Y * FeetToMillimetres,
                 arc.Radius * FeetToMillimetres, arc.Start, arc.End, pen);
-        page.DrawText(label.Prefix + value + label.Suffix, labelX, baseline, size, alignment);
+        DrawAnnotationLabel(page, document, label, label.Prefix + value + label.Suffix, x, y, labelX, baseline, size,
+            alignment);
     }
 }
