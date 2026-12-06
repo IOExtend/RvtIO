@@ -1726,12 +1726,13 @@ public static partial class ElevationPrinter
                     && face.RenderStyleId == inwardFinish;
                 bool projectedFurnitureSide = regularFineSection && alignedUprightSide
                     && categoryId == (int)BuiltInCategory.OST_Furniture;
-                bool projectedCalloutWallEnd = fullSectionCallout && alignedUprightSide && minDepth > viewPlaneDepth
-                    && wallFaceLayers is { Length: > 1 }
+                bool projectedCalloutWallEnd = (fullSectionCallout || savedDetailCallout)
+                    && alignedUprightSide && minDepth > viewPlaneDepth
+                    && wallType?.SerializedHostTypeLayers is { Length: > 1 } endWallLayers
                     && element.Location is { CurveType: "Line", Direction: { Length: 3 } calloutWallAxis }
                     && Math.Abs(Project(face.Normal, calloutWallAxis, 1)) >= 1 - 1e-9
                     && (face.RenderStyleId ?? face.NestedRenderStyleId) is > 0 and int calloutEndMaterial
-                    && !wallFaceLayers.Any(layer => layer.RawMaterialId == calloutEndMaterial);
+                    && !endWallLayers.Any(layer => layer.RawMaterialId == calloutEndMaterial);
                 double? sideGray = neutralCalloutSlab || projectedDetailSide || projectedCalloutRail || projectedFurnitureSide
                     || projectedCalloutWallEnd || projectedFixtureSide ? 253 / 255d : null;
                 // Use the isolated Hidden Line glass tone as the base for the saved window subcategory.
@@ -2039,7 +2040,8 @@ public static partial class ElevationPrinter
                         binaryTerrainVisibility: belowWallBase && alignedUprightSide
                             || interiorWallProjection || structuralWallProjection || doorTerrain || projectedCalloutInnerFinish,
                         terrainLightingOnly: doorTerrain, sampleProjectedSectionLight: projectedCalloutRail,
-                        keepToneBeforeSectionOpening: projectedCalloutInnerFinish);
+                        keepToneBeforeSectionOpening: projectedCalloutInnerFinish,
+                        visibleProjectedCastersOnly: savedDetailCallout && projectedCalloutWallEnd);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)

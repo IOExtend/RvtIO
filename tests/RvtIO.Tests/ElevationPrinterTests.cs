@@ -12461,13 +12461,36 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true, false, true, false)]
-    [InlineData(true, true, false, false, true)]
-    [InlineData(true, false, false, true, true)]
-    [InlineData(true, true, true, true, true)]
-    [InlineData(false, true, false, true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void AmbientOcclusion_ScreensHiddenCastersOnProjectedWallEnds(bool visibleOnly, bool covered, bool shaded)
+    {
+        var ambient = new ElevationPrinter.AmbientOcclusion(0.5, (0, 0, 100, 100));
+        List<(double X, double Y)> wall = [(0, 0), (100, 0), (100, 100), (0, 100)];
+        ambient.AddReceiver(wall, null, new(0, 0, 3000), -System.Numerics.Vector3.UnitZ,
+            ignoreEdgeOnHits: true, visibleProjectedCastersOnly: visibleOnly);
+        AddUpright(2920);
+        if (covered) AddUpright(100);
+
+        Assert.Equal(shaded, ambient.Calculate(cutDepth: 0)?.ContainsKey(wall) == true);
+
+        void AddUpright(float depth) => ambient.AddOccluder(
+            [new(-120, -300, depth), new(-20, -300, depth), new(-20, 400, depth), new(-120, 400, depth)],
+            -System.Numerics.Vector3.UnitZ);
+    }
+
+    [Theory]
+    [InlineData(true, false, true, false, true, false)]
+    [InlineData(true, false, true, false, false, true)]
+    [InlineData(true, false, false, false, true, true)]
+    [InlineData(true, false, true, true, true, true)]
+    [InlineData(false, false, true, false, true, true)]
+    [InlineData(true, true, true, false, true, false)]
+    [InlineData(true, true, true, false, false, true)]
+    [InlineData(true, true, true, true, true, true)]
     public void Collect_UsesVisibleAmbientBlockersForTheUnfinishedEndOfACalloutWall(
-        bool callout, bool end, bool hasLayerMaterial, bool edgeOn, bool castsShadow)
+        bool callout, bool savedDetail, bool end, bool hasLayerMaterial, bool edgeOn, bool castsShadow)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
@@ -12499,7 +12522,10 @@ public class ElevationPrinterTests
         if (callout) document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
             { [904] = (909, 20, null) };
 
-        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        if (savedDetail) document.RawData.DetailSectionViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: savedDetail,
+            cropWindow: savedDetail ? SheetComposer.CropContentRect(view.ViewCrop!) : null)!;
         var receiver = Assert.Single(content.Faces, projected => Math.Abs(projected.Depth + 8 * FeetToMillimetres) < 1e-6);
 
         Assert.Equal(callout && end && !hasLayerMaterial ? 253 / 255d : (double?)null,

@@ -313,6 +313,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Use visible ambient casters on unfinished wall ends in saved section details.
 - Keep the full projection stroke of walls and stairs at the jogs in stepped section cuts.
 - Shade the active sun marker through the near and far sides of the solar band.
 - Respect the saved edge setting when drawing the active sun marker.

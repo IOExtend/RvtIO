@@ -1019,7 +1019,10 @@ In callouts saved as detail views, an upright slab side wholly behind the sectio
 shading from blocker faces with nonzero area in the view projection. Native controls on Typical Floor Wall Connection
 show a neutral exterior deck side when nearby walls are hidden. Its tone is independent of the graphics material colour.
 The same projection rule applies to aligned opaque railing, baluster and curtain mullion faces
-when the entire element lies behind the cut. In the architectural sample, the end of the cast-iron
+when the entire element lies behind the cut. An unlayered wall end behind the cut also uses the neutral
+base in saved detail callouts. It receives local ambient shading only from faces that are visible from
+the section plane. Overlapping mullions can hide the nearby caster even though its face intercepts
+rays from the wall. In the architectural sample, the end of the cast-iron
 balcony railing is nearly neutral in the native detail even when its material graphics colour is
 darkened. The projected mullions in Typical Floor Wall Connection likewise retain their light
 tone when their metal graphics material is changed. Nearby faces with area in the view projection
