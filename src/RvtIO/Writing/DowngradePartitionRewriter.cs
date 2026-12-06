@@ -136,16 +136,16 @@ internal static class DowngradePartitionRewriter
         private readonly List<(int VerifiedIndex, DowngradePayloadCache.Slice Payload)>? _cached = cache is null ? null : [];
         internal int Count => _verified.Count;
 
-        internal byte[]? InspectPayload(PartitionFraming.Record record, R22Transcoder transcoder)
+        internal bool CanRewriteRecord(PartitionFraming.Record record, R22Transcoder transcoder)
         {
-            if (Count == limit) return transcoder.Payload(record.Body);
-            var payload = transcoder.PayloadWithDropReferences(record.Body, references, out var range);
+            if (Count == limit) return transcoder.CanRewritePayload(record.Body);
+            var payload = transcoder.PayloadWithDropReferences(record.Body, references, out var range, materialize: cache != null);
             if (range is { } complete)
             {
                 if (cache?.Append(payload!) is { } slice) _cached!.Add((_verified.Count, slice));
                 _verified.Add(new(record.Offset, complete));
             }
-            return payload;
+            return payload != null;
         }
 
         internal bool RemainsWritable(long offset, IReadOnlySet<ulong> dropped, ref int next)
@@ -208,11 +208,11 @@ internal static class DowngradePartitionRewriter
                 if (!shouldDrop)
                 {
                     if (previousInspection == null)
-                        shouldDrop = transcoder.Payload(record.Body) is null;
+                        shouldDrop = !transcoder.CanRewritePayload(record.Body);
                     else if (knownDropped == null)
-                        shouldDrop = previousInspection.InspectPayload(record, transcoder) is null;
+                        shouldDrop = !previousInspection.CanRewriteRecord(record, transcoder);
                     else if (!previousInspection.RemainsWritable(record.Offset, knownDropped, ref nextPrev))
-                        shouldDrop = transcoder.Payload(record.Body) is null;
+                        shouldDrop = !transcoder.CanRewritePayload(record.Body);
                 }
             }
             if (shouldDrop)

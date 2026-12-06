@@ -64,6 +64,7 @@ public class R22TranscoderTests
         BinaryPrimitives.WriteInt32LittleEndian(input.AsSpan(input.Length - 4), 827);
 
         var converter = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true), 8);
+        Assert.True(converter.CanRewritePayload(input));
         var output = converter.Payload(input, 0, input.Length, out var failure);
         Assert.NotNull(output);
         Assert.Null(failure);
@@ -79,6 +80,7 @@ public class R22TranscoderTests
     {
         byte[] header = Bytes(w => { w.Write((ushort)3); w.Write(FixedNumericArrayLayout.IteratedItemLimit + 1); });
         var converter = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true), 8);
+        Assert.False(converter.CanRewritePayload(header));
         Assert.Null(converter.Payload(header, 0, header.Length, out var failure));
         Assert.Contains("end of payload", failure);
 
@@ -137,8 +139,8 @@ public class R22TranscoderTests
         using var cache = new DowngradePayloadCache(new MemoryStream(), record.Length);
         var inspection = new DowngradePartitionRewriter.InspectionResults(log, 4, cache);
         var framed = new PartitionFraming.Record(0, "", 102, 100, 0, record, record, 81);
-        Assert.Equal(record, inspection.InspectPayload(framed, transcoder));
-        Assert.Equal(record, inspection.InspectPayload(framed with { Offset = 120 }, transcoder));
+        Assert.True(inspection.CanRewriteRecord(framed, transcoder));
+        Assert.True(inspection.CanRewriteRecord(framed with { Offset = 120 }, transcoder));
         var cached = Assert.Single(inspection.KeepUnaffectedPayloads(new HashSet<ulong> { 8 })!);
         Assert.Equal(81, cached.SourceOffset);
         Assert.Equal(record, cache.Read(cached.Payload));
@@ -197,6 +199,14 @@ public class R22TranscoderTests
         Assert.Equal(expected, result);
         byte[] framed = [0xCC, 0xDD, .. block, 0xEE];
         Assert.Equal(expected, transcoder.Payload(framed.AsMemory(2, block.Length)));
+        var inspection = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(8), 1);
+        var record = new PartitionFraming.Record(0, "", 102, 100, 0, block, block, 81);
+        Assert.False(inspection.CanRewriteRecord(record with { Body = block.AsMemory(0, block.Length - 1) }, transcoder));
+        Assert.Equal(0, inspection.Count);
+        Assert.True(inspection.CanRewriteRecord(record, transcoder));
+        Assert.Equal(1, inspection.Count);
+        Assert.False(inspection.CanRewriteRecord(record with { Body = framed.AsMemory(2) }, transcoder));
+        Assert.Equal(expected, transcoder.Payload(block));
         var walk = new WideBlockWalker(Target(), (_, _) => null, []).Run(result!, 0, result!.Length, 11);
         Assert.True(walk.Exact, walk.Error);
     }

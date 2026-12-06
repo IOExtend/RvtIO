@@ -59,6 +59,8 @@ internal sealed class R22Transcoder
     private readonly Dictionary<int, Plan> _plans = new();
     private WideBlockWalker? _validationWalker;
     private readonly WideBlockWalker? _energyScheduleWalker;
+    private Context? _scratch;
+    private static readonly bool ReusePayloadScratch = Environment.GetEnvironmentVariable("RVTIO_REUSE_PAYLOAD_SCRATCH") != "0";
 
     /// <summary>Source fields in serialization order, the target class of the same name and the target field positions by (declaring class, field).</summary>
     private sealed record Plan((SchemaClass Declaring, SchemaField Field)[] Source, (SchemaClass Declaring, SchemaField Field)[] Target,
@@ -564,11 +566,10 @@ internal sealed class R22Transcoder
         }
     }
 
-    private sealed class Context(byte[] data, int pos, int end)
+    private sealed class Context
     {
-        public readonly byte[] D = data;
-        public int Pos = pos;
-        public readonly int End = end;
+        public byte[] D = [];
+        public int Pos, End;
         public readonly List<(int Tag, bool Dropped)> Queue = [];
         public readonly List<Edit> Edits = [];
         /// <summary>The source offset at which each queued object starts, in queue (storage) order.</summary>
@@ -576,9 +577,9 @@ internal sealed class R22Transcoder
         /// <summary>Per object slot (root = -1, queued object i = i) the queue ranges its pointer fields created, by target field index.</summary>
         public readonly Dictionary<int, List<(int Key, int Start, int End, int Seq)>> Groups = [];
         /// <summary>The object whose fields are being read: -1 at the root.</summary>
-        public int Slot = -1;
+        public int Slot;
         /// <summary>The target index of the top-level field being read, inherited by inline structures.</summary>
-        public int FieldKey = int.MaxValue;
+        public int FieldKey;
         public int GroupSeq;
         /// <summary>The payload reorders pointer fields or class fields, so its structure is checked against the target schema.</summary>
         public bool NeedsValidation;
@@ -613,6 +614,40 @@ internal sealed class R22Transcoder
         public bool Droppable;
         /// <summary>Inside a fixed-size array (its items keep their places; a dangling id becomes invalid).</summary>
         public bool InFixedArray;
+
+        internal void Begin(byte[] data, int pos, int end, bool legacyHostedLoad, DropReferenceLog? references)
+        {
+            D = data;
+            Pos = pos;
+            End = end;
+            LegacyHostedLoad = legacyHostedLoad;
+            DropReferences = references;
+            Slot = -1;
+            FieldKey = int.MaxValue;
+            GroupSeq = ArrayItemIndex = Dropped = DiagMinusOne = DiagDropItem = 0;
+            NeedsValidation = Cutting = InArray = DeepInArray = Narrow = DropItem = Droppable = InFixedArray = false;
+            FieldName = FieldDeclaring = LastForgeText = null;
+            GroupElementId = null;
+            RebarSystemVolume = null;
+            LastByRange = 0;
+        }
+
+        internal bool Release()
+        {
+            D = [];
+            DropReferences = null;
+            DailySchedules = null;
+            RebarSystemVolume = null;
+            // A large record should not determine the working set for the rest of the partition.
+            const int retainedEntries = 8192;
+            if (Queue.Capacity > retainedEntries || Edits.Capacity > retainedEntries || Groups.Count > retainedEntries)
+                return false;
+            Queue.Clear();
+            Edits.Clear();
+            ObjectStarts.Clear();
+            Groups.Clear();
+            return true;
+        }
     }
 
     /// <summary>The payload (class tag first) in the 2022 layout, or null when it cannot be rewritten.</summary>
@@ -623,13 +658,19 @@ internal sealed class R22Transcoder
             ? Payload(segment.Array!, segment.Offset, segment.Count)
             : Payload(data.ToArray(), 0, data.Length);
 
+    internal bool CanRewritePayload(ReadOnlyMemory<byte> data) =>
+        InspectPayload(data, null, !ReusePayloadScratch) != null;
+
+    private byte[]? InspectPayload(ReadOnlyMemory<byte> data, DropReferenceLog? log, bool materialize) =>
+        MemoryMarshal.TryGetArray(data, out var segment)
+            ? Payload(segment.Array!, segment.Offset, segment.Count, out _, log, materialize, describeFailure: !ReusePayloadScratch)
+            : Payload(data.ToArray(), 0, data.Length, out _, log, materialize, describeFailure: !ReusePayloadScratch);
+
     internal byte[]? PayloadWithDropReferences(ReadOnlyMemory<byte> data, DropReferenceLog log,
-        out DropReferenceLog.Range? references)
+        out DropReferenceLog.Range? references, bool materialize = true)
     {
         log.Begin();
-        byte[]? result = MemoryMarshal.TryGetArray(data, out var segment)
-            ? Payload(segment.Array!, segment.Offset, segment.Count, out _, log)
-            : Payload(data.ToArray(), 0, data.Length, out _, log);
+        var result = InspectPayload(data, log, materialize || !ReusePayloadScratch);
         references = log.End(result is not null);
         return result;
     }
@@ -651,22 +692,24 @@ internal sealed class R22Transcoder
     internal byte[]? Payload(byte[] data, int offset, int size, out string? failure) =>
         Payload(data, offset, size, out failure, null);
 
-    private byte[]? Payload(byte[] data, int offset, int size, out string? failure, DropReferenceLog? dropReferences)
+    private byte[]? Payload(byte[] data, int offset, int size, out string? failure, DropReferenceLog? dropReferences,
+        bool materialize = true, bool describeFailure = true)
     {
         byte[]? rewritten = PayloadObject(data, offset, size, out int objectEnd, out failure,
-            dropReferences: dropReferences);
+            dropReferences: dropReferences, materialize: materialize, describeFailure: describeFailure);
         if (rewritten is null) return null;
         if (objectEnd != offset + size)
         {
-            failure = (_source.TryGetValue(BitConverter.ToUInt16(data, offset), out var root) ? root.Name : "class")
-                + ": bytes after the end of the object";
+            if (describeFailure)
+                failure = (_source.TryGetValue(BitConverter.ToUInt16(data, offset), out var root) ? root.Name : "class")
+                    + ": bytes after the end of the object";
             return null;
         }
         return rewritten;
     }
 
     private byte[]? PayloadObject(byte[] data, int offset, int size, out int objectEnd, out string? failure,
-        bool validateTarget = false, DropReferenceLog? dropReferences = null)
+        bool validateTarget = false, DropReferenceLog? dropReferences = null, bool materialize = true, bool describeFailure = true)
     {
         failure = null;
         objectEnd = offset;
@@ -674,16 +717,32 @@ internal sealed class R22Transcoder
         int rootClass = BitConverter.ToUInt16(data, offset);
         if (!_tagMap.ContainsKey(rootClass))
         {
-            failure = (_source.TryGetValue(rootClass, out var unknown) ? unknown.Name : "tag " + rootClass) + ": root class without a 2022 counterpart";
+            if (describeFailure)
+                failure = (_source.TryGetValue(rootClass, out var unknown) ? unknown.Name : "tag " + rootClass) +
+                    ": root class without a 2022 counterpart";
             return null;
         }
-        var c = new Context(data, offset + 2, offset + size)
+        var c = _scratch ?? new Context();
+        _scratch = null;
+        c.Begin(data, offset + 2, offset + size, _legacyHostedLoads.Contains(rootClass), dropReferences);
+        try
         {
-            LegacyHostedLoad = _legacyHostedLoads.Contains(rootClass),
-            DropReferences = dropReferences,
-        };
+            return Translate(c, rootClass, offset, validateTarget, materialize, describeFailure, out objectEnd, out failure);
+        }
+        finally
+        {
+            if (ReusePayloadScratch && c.Release()) _scratch = c;
+        }
+    }
+
+    private byte[]? Translate(Context c, int rootClass, int offset, bool validateTarget, bool materialize, bool describeFailure,
+        out int objectEnd, out string? failure)
+    {
+        failure = null;
+        objectEnd = offset;
+        byte[] data = c.D;
         if (_energyScheduleWalker is not null && _source[rootClass].Name == "EnergyAnalysisDetailModel")
-            c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, data, offset, size, rootClass);
+            c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, data, offset, c.End - offset, rootClass);
         try
         {
             c.Edits.Add(new(offset, offset + 2, Tag(_tagMap[rootClass])));
@@ -715,24 +774,26 @@ internal sealed class R22Transcoder
         }
         catch (Fail fail)
         {
-            failure = _source[rootClass].Name + ": " + fail.Message + c.FieldLocation;
+            if (describeFailure) failure = _source[rootClass].Name + ": " + fail.Message + c.FieldLocation;
             return null;
         }
         try
         {
             // The reader uses the shipped schema, which lacks template arguments needed for archive validation.
-            if (_forReader) return Apply(data, offset, c.Pos, c.Edits);
+            if (_forReader) return ApplyEdits(data, offset, c.Pos, CollectionsMarshal.AsSpan(c.Edits), materialize);
 
-            byte[] assembled = Assemble(c, offset, c.Pos);
-            if (_inlineContourSiteSurface != 0 && IsKindOf(_source, rootClass, _inlineContourSiteSurface))
+            bool inlineContours = _inlineContourSiteSurface != 0 && IsKindOf(_source, rootClass, _inlineContourSiteSurface);
+            bool rekey = _rekeyRebarSystems && _source[rootClass].Name == "RebarSystem";
+            // Reordering and format-specific rewrites still need real bytes for the target walker.
+            bool validate = validateTarget || c.NeedsValidation || inlineContours || rekey;
+            byte[] assembled = Assemble(c, offset, c.Pos, materialize || validate);
+            if (inlineContours)
             {
                 assembled = InlineSurfaceContours(data, offset, rootClass, c.Pos, assembled);
-                c.NeedsValidation = true;
             }
             DiagDropItem += c.DiagDropItem;
             DiagMinusOne += c.DiagMinusOne;
-            bool rekey = _rekeyRebarSystems && _source[rootClass].Name == "RebarSystem";
-            if (validateTarget || c.NeedsValidation || rekey)
+            if (validate)
             {
                 if (_validationWalker is null)
                 {
@@ -743,18 +804,19 @@ internal sealed class R22Transcoder
                     captureArchiveKeys: rekey);
                 if (!walk.Exact || walk.Error != null)
                 {
-                    failure = _source[rootClass].Name + ": the rewritten object does not read to its end"
-                        + (walk.Error is null ? "" : " (" + walk.Error + ")")
-                        + (walk.StopField is null ? "" : " at " + walk.StopField);
+                    if (describeFailure)
+                        failure = _source[rootClass].Name + ": the rewritten object does not read to its end"
+                            + (walk.Error is null ? "" : " (" + walk.Error + ")")
+                            + (walk.StopField is null ? "" : " at " + walk.StopField);
                     return null;
                 }
                 if (walk.ArchiveKeys is { } keys) RekeyArchive(assembled, keys);
             }
-            return assembled;
+            return materialize ? assembled : [];
         }
         catch (Fail fail)
         {
-            failure = _source[rootClass].Name + ": " + fail.Message + c.FieldLocation;
+            if (describeFailure) failure = _source[rootClass].Name + ": " + fail.Message + c.FieldLocation;
             return null;
         }
     }
@@ -819,10 +881,10 @@ internal sealed class R22Transcoder
     /// pointer fields (breadth-first over the recorded field groups), with the objects of dropped
     /// classes left out. Each object's bytes are its own source range with its own edits.
     /// </summary>
-    private static byte[] Assemble(Context c, int offset, int objectEnd)
+    private static byte[] Assemble(Context c, int offset, int objectEnd, bool materialize)
     {
         int n = c.ObjectStarts.Count;
-        if (n == 0) return Apply(c.D, offset, objectEnd, c.Edits);
+        if (n == 0) return ApplyEdits(c.D, offset, objectEnd, CollectionsMarshal.AsSpan(c.Edits), materialize);
         int rootEnd = c.ObjectStarts[0];
         var bySlot = new List<Edit>?[n + 1];
         foreach (var edit in c.Edits)
@@ -868,13 +930,14 @@ internal sealed class R22Transcoder
             int end = q + 1 < n ? c.ObjectStarts[q + 1] : objectEnd;
             length = checked(length + EditedLength(end - c.ObjectStarts[q], CollectionsMarshal.AsSpan(bySlot[q + 1])));
         }
-        var output = new byte[length];
-        int written = ApplyTo(c.D, offset, rootEnd, CollectionsMarshal.AsSpan(bySlot[0]), output);
+        var output = PayloadBuffer(length, materialize);
+        int written = ApplyTo(c.D, offset, rootEnd, CollectionsMarshal.AsSpan(bySlot[0]), output, materialize);
         foreach (int q in order)
         {
             int start = c.ObjectStarts[q];
             int end = q + 1 < n ? c.ObjectStarts[q + 1] : objectEnd;
-            written += ApplyTo(c.D, start, end, CollectionsMarshal.AsSpan(bySlot[q + 1]), output.AsSpan(written));
+            written += ApplyTo(c.D, start, end, CollectionsMarshal.AsSpan(bySlot[q + 1]),
+                materialize ? output.AsSpan(written) : default, materialize);
         }
         return output;
     }
@@ -890,14 +953,20 @@ internal sealed class R22Transcoder
     private static byte[] Apply(byte[] data, int start, int end, List<Edit> edits) =>
         ApplyEdits(data, start, end, CollectionsMarshal.AsSpan(edits));
 
-    private static byte[] ApplyEdits(byte[] data, int start, int end, Span<Edit> edits)
+    private static byte[] PayloadBuffer(int length, bool materialize)
     {
-        var output = new byte[EditedLength(end - start, edits)];
-        ApplyTo(data, start, end, edits, output);
+        if (length < 0 || length > Array.MaxLength) throw new Fail("rewritten payload size");
+        return materialize ? new byte[length] : [];
+    }
+
+    private static byte[] ApplyEdits(byte[] data, int start, int end, Span<Edit> edits, bool materialize = true)
+    {
+        var output = PayloadBuffer(EditedLength(end - start, edits), materialize);
+        ApplyTo(data, start, end, edits, output, materialize);
         return output;
     }
 
-    private static int ApplyTo(byte[] data, int start, int end, Span<Edit> edits, Span<byte> output)
+    private static int ApplyTo(byte[] data, int start, int end, Span<Edit> edits, Span<byte> output, bool materialize)
     {
         // The edits are added as the bytes are read, so they come nearly in order: an insertion sort moves few of them, and
         // it keeps the order of equal ones as the ordering by two keys did. A loop also stays in compiled code in the
@@ -914,14 +983,14 @@ internal sealed class R22Transcoder
         foreach (var e in edits)
         {
             int gap = e.Start - source;
-            if (gap < 0 || e.End > end) throw new Fail("overlapping edits");
-            data.AsSpan(source, gap).CopyTo(output[at..]);
+            if (gap < 0 || e.End < e.Start || e.End > end) throw new Fail("overlapping edits");
+            if (materialize) data.AsSpan(source, gap).CopyTo(output[at..]);
             at += gap;
-            e.Replacement.AsSpan().CopyTo(output[at..]);
+            if (materialize) e.Replacement.AsSpan().CopyTo(output[at..]);
             at += e.Replacement.Length;
             source = e.End;
         }
-        data.AsSpan(source, end - source).CopyTo(output[at..]);
+        if (materialize) data.AsSpan(source, end - source).CopyTo(output[at..]);
         return at + (end - source);
 
         // an edit that starts later, or a replacement against an insertion at the same place
