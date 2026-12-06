@@ -287,6 +287,10 @@ namespace RvtIO.Model
             string? DownText, double CapHeight, double TextX, double TextY, bool OpaqueText);
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenCategories { get; set; }
+        /// <summary>The filters each view lists, in the stored order, with whether the view shows what they select.</summary>
+        internal IReadOnlyDictionary<int, IReadOnlyList<ViewFilterSetting>>? ViewFilters { get; set; }
+        /// <summary>The view filters of the file (ParameterFilterElement) by element id, those whose stored rules were read completely.</summary>
+        internal IReadOnlyDictionary<int, ParameterFilter>? ParameterFilters { get; set; }
         /// <summary>A view's own design option choices (DesignOptionViewSettings.m_mOverridingOptions2), as stored id pairs.</summary>
         internal IReadOnlyDictionary<int, IReadOnlyList<(int, int)>>? ViewDesignOptionOverrides { get; set; }
         /// <summary>What each view leaves out for its phase and design options, computed once (<see cref="ViewPhaseVisibility"/>).</summary>

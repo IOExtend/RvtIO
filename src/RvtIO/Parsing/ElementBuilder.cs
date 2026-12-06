@@ -6504,6 +6504,10 @@ internal static partial class ElementBuilder
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
             rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
+            rvtInfo.ViewFilters = state.NativeParams.Where(entry => entry.Value.ViewFilters is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<ViewFilterSetting>)entry.Value.ViewFilters!);
+            rvtInfo.ParameterFilters = state.NativeParams.Where(entry => entry.Value.ParameterFilter != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ParameterFilter!);
             rvtInfo.PipeFittingAnnotationSize = state.PipeFittingAnnotationSize;
             rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
             rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>

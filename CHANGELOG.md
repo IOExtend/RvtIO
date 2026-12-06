@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Added
 
+- Leave out of a view the elements that one of its filters hides, as the reference does: a filter that the view switches
+  on and does not show selects an element by its categories and its text rules (begins with, contains, ends with,
+  equals, their inverse, "and" and "or"), compared without regard to case, for example on the system classification of
+  a pipe. A rule of another kind or a parameter the element does not carry decides nothing, so the element stays; the
+  graphic overrides of a filter are not applied.
 - Stop an electrical wire at the symbol of the device it follows, as the reference does: an end whose saved
   dynamic-update flag is set is cut where the saved curve leaves the square given by the end's saved offset, and the
   arc is redrawn between the two cut points around the same middle vertex.

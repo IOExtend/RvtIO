@@ -119,6 +119,8 @@ internal static partial class TfBlockDeserializer
         internal List<PlanNoteLeader>? PlanNoteLeaders { get; set; }
         internal HashSet<int>? ViewHiddenElements { get; set; }
         internal HashSet<int>? ViewHiddenCategories { get; set; }
+        internal List<ViewFilterSetting>? ViewFilters { get; set; }
+        internal ParameterFilter? ParameterFilter { get; set; }
         internal List<(int, int)>? ViewDesignOptions { get; set; }
         internal int[]? PhaseStatusPresentation { get; set; }
         internal ViewModelBounds? ModelClipBox { get; set; }
@@ -812,6 +814,9 @@ internal static partial class TfBlockDeserializer
         int propertyCurve = -1, dimensionLine = -1, linearFormat = -1, alternateLinearFormat = -1;
         int noteRtf = -1, noteLeaderStart = -1, noteLeaderEnd = -1;
         int viewHiddenElements = -1, viewHiddenCategories = -1, viewDisplay = -1, planRange = -1, viewDesignOptions = -1;
+        int viewFilterOverrides = -1;
+        HashSet<int>? viewFilterSettings = null;
+        var parameterFilter = classId == 2892 ? new ParameterFilterReader() : null;
         int contourLabels = -1;
         if (CaptureAllFields)
         {
@@ -865,6 +870,8 @@ internal static partial class TfBlockDeserializer
                             viewHiddenElements = next;
                         if (f is { Declaring: 108, Name: "m_oDesignOptionViewSettings" } && queue[next].Cls == 1083)
                             viewDesignOptions = next;
+                        if (f is { Declaring: 108, Name: "m_oFilterOverrides" } && queue[next].Cls == 1886)
+                            viewFilterOverrides = next;
                         if (f is { Declaring: 108, Name: "m_pViewDisplayMgr" } && queue[next].Cls == 4107)
                             viewDisplay = next;
                         if (f is { Declaring: 1005, Name: "m_pPlanViewRange2", Type: 14, Mods: 2 }
@@ -1015,6 +1022,24 @@ internal static partial class TfBlockDeserializer
                                 else
                                     ReadField(cur, field, queue, 1, null);
                             }
+                            continue;
+                        }
+                        if (qi == viewFilterOverrides)
+                        {
+                            int firstSetting = queue.Count;
+                            foreach (var field in qf) ReadField(cur, field, queue, 1, null);
+                            for (int i = firstSetting; i < queue.Count; i++)
+                                if (queue[i].Cls == 1877) (viewFilterSettings ??= []).Add(i);
+                            continue;
+                        }
+                        if (viewFilterSettings?.Contains(qi) == true)
+                        {
+                            if (ReadViewFilterSetting(cur, qf, queue) is { } setting) (res.ViewFilters ??= []).Add(setting);
+                            continue;
+                        }
+                        if (parameterFilter != null)
+                        {
+                            parameterFilter.Read(cur, qf, queue, qi);
                             continue;
                         }
                         if (qi == noteRtf)
@@ -1176,6 +1201,7 @@ internal static partial class TfBlockDeserializer
                 }
                 if (walked != null) tail.StringFields["walk:"] = walked.ToString() + " queue=" + queue.Count + " rest=" + (cur.End - cur.Pos);
                 res.TailWalkComplete = tailDone;
+                if (parameterFilter != null && tailDone) res.ParameterFilter = parameterFilter.Build(queue);
                 MergeKeyed(tail, res);
                 res.SiteContours = tail.SiteContours;
                 if (res.NamedParams.Count == 0) res.NamedParams = tail.NamedParams;

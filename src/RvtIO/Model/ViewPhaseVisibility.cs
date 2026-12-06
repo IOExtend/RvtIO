@@ -3,15 +3,17 @@ using RvtIO.BuiltIns;
 namespace RvtIO.Model;
 
 /// <summary>
-/// What a view does not draw because of its phase, its phase filter and its design options.
+/// What a view does not draw because of its phase, its phase filter, its design options and its filters.
 /// Phase: an element's status in the view's phase (Revit's ElementOnPhaseStatus) picks a slot of the filter's stored table
 /// (PhaseFilterElem.m_phaseStatusPresentation), where 0 is "Not Displayed". No filter draws an element built after the
 /// view's phase or demolished before it. Rooms and spaces are drawn only in their own phase. A part of a stair or railing
 /// stores no phase and takes its owner's.
 /// Design options: an option's element is drawn only in the option the view shows for the set - the one the view picks,
 /// else the set's primary.
-/// Without the evidence (no stored view phase, no filter or "None", an undecoded table, an unresolved option) nothing is
-/// left out.
+/// Filters: an element that a filter of the view selects (its category is one of the filter's and its rules hold) is not drawn
+/// when the view switches the filter on and does not show what it selects. The graphic overrides of a filter are not applied.
+/// Without the evidence (no stored view phase, no filter or "None", an undecoded table, an unresolved option, a filter rule
+/// that does not decide) nothing is left out.
 /// </summary>
 // shortcut: the "overridden" presentation prints as by category, until the print applies graphic overrides.
 internal static class ViewPhaseVisibility
@@ -50,6 +52,25 @@ internal static class ViewPhaseVisibility
     }
 
     private static HashSet<int> Of(RevitFileInfo info, int viewId)
+    {
+        var leftOut = OfPhaseAndOptions(info, viewId);
+        leftOut.UnionWith(FilteredOut(info, viewId));
+        return leftOut;
+    }
+
+    /// <summary>The elements a filter of the view hides: those a filter that is switched on and set not to show selects.
+    /// A filter whose rules cannot decide an element (<see cref="ParameterFilter.Matches"/>) hides nothing of it.</summary>
+    private static IEnumerable<int> FilteredOut(RevitFileInfo info, int viewId)
+    {
+        var hiding = new List<ParameterFilter>();
+        foreach (var setting in info.ViewFilters?.GetValueOrDefault(viewId) ?? [])
+            if (setting is { Visible: false, Enabled: true } && info.ParameterFilters?.GetValueOrDefault(setting.FilterId) is { } filter)
+                hiding.Add(filter);
+        if (hiding.Count == 0) return [];
+        return info.Elements.Where(element => hiding.Any(filter => filter.Matches(element) == true)).Select(element => element.Id);
+    }
+
+    private static HashSet<int> OfPhaseAndOptions(RevitFileInfo info, int viewId)
     {
         var groups = info.PhaseGroups ??= ElementGroups.Of(info);
         var options = groups.Options;
@@ -166,3 +187,4 @@ internal static class ViewPhaseVisibility
             ? view.Parameters.FirstOrDefault(p => p.Id == (int)parameter)?.Value as int?
             : null;
 }
+

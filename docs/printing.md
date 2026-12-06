@@ -1903,17 +1903,25 @@ tag go with the element they tag.
 - **Stairs and railings.** A part that stores no phase takes the phase of the stair or railing that owns it.
 - **Design options.** An element of a design option is drawn when the view shows that option: the one the view picks for
   the set, else the primary option.
+- **Filters.** An element that a filter of the view selects is left out when the view switches the filter on and does
+  not show what it selects. A filter selects an element when its category is one of the filter's and its text rules hold
+  (begins with, contains, ends with, equals, the inverse of a rule, and "and" / "or" of rules), compared without regard to
+  case, for example on the system classification of a pipe. A rule of another kind, a parameter the element does not
+  carry and a parameter of the element's type decide nothing: the element stays.
 - **Without a view** (`--level`), the print draws what exists in the last phase of the project, in the primary options.
-  Rooms are not filtered by phase there.
+  Rooms are not filtered by phase there, and no filter applies.
 - A view whose phase or options leave nothing to project prints a page with its name, so the other views of a set still
   print.
 
-A view printed on its own takes only its phase and design options this way. It still does not read its view range, its
-crop, or its hidden elements and categories.
+A view printed on its own takes only its phase, design options and filters this way. It still does not read its view
+range, its crop, or its hidden elements and categories.
 
 Limits:
 
 - The "Overridden" presentation of a phase filter prints as "By Category": phase graphic overrides are not applied.
+- The graphic overrides of a view filter (colour, line weight, pattern) are not applied; only the filters that hide are
+  read. A rule that compares a number, an element id or a whole number is not read; an element is left out only when
+  the rules that are read settle it.
 - A model whose phase order is not decoded is not filtered by phase; the design options still apply.
 - In files saved by Revit 2024 or later, the design option a view picks is not read, so the view shows the primary one.
 - A legacy stair whose phase is not decoded is not filtered.
