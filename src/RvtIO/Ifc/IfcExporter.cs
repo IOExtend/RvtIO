@@ -500,14 +500,17 @@ public partial class IfcExporter
     private static bool AnyElementHoldsABody(IEnumerable<Element> elements) =>
         elements.Any(e => e.Geometry is { } geometry && (geometry.BrepSolids is { Count: > 0 } || geometry.Faces is { Count: > 0 }));
 
+    /// <summary>The quality of the geometry an element is written from. <paramref name="bodyFromMappedSymbols"/>: the body written
+    /// is the full geometry of the symbols the element maps, so the cut of the instance's own placed faces (a flag of the faces
+    /// the instance holds, which are not written) does not make it approximated; the symbols' own flags still count.</summary>
     private static GeometryQualityClass ClassifyDecodedGeometryQuality(
-        Element elem, IReadOnlyDictionary<int, Element> elemById)
+        Element elem, IReadOnlyDictionary<int, Element> elemById, bool bodyFromMappedSymbols = false)
     {
         if (elem.Geometry is not { } geo)
             return GeometryQualityClass.Approximated;
         if (geo.PlacedSymbolBox)
             return GeometryQualityClass.BoxOnly;
-        bool approximated = geo.PlacedSymbolClipped || geo.UnresolvedSymbol || geo.GhostNodes is { Count: > 0 }
+        bool approximated = geo.PlacedSymbolClipped && !bodyFromMappedSymbols || geo.UnresolvedSymbol || geo.GhostNodes is { Count: > 0 }
             || geo.UntriangulatedFaces > 0;
         if (geo.ExactMappedInstances is { Count: > 0 } mapped)
         {
@@ -2089,6 +2092,7 @@ public partial class IfcExporter
                 ? outline : elem.DecodedBox ?? elem.Geometry?.BoundingBox;
             int shapeId = 0;
             GeometryQualityClass? explicitQuality = null;
+            bool bodyFromMappedSymbols = false;
             List<(int ShapeId, bool IsLanding)>? rampPartBodies = null;
             var rampLayout = RampLayout.Single;
             int rampAxisId = 0;
@@ -4585,6 +4589,7 @@ public partial class IfcExporter
                         elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile))))
             {
                 elemPlacementId = w.Add("IFCLOCALPLACEMENT", $"{R(elemStoreyPlacementId)},{R(axisId)}");
+                bodyFromMappedSymbols = true;
                 withFaces++;
             }
             else if (richFaces > 0)
@@ -5188,7 +5193,7 @@ public partial class IfcExporter
 
             GeometryQualityClass emittedQuality = shapeId <= 0 && rampPartBodies == null
                 ? GeometryQualityClass.None
-                : explicitQuality ?? ClassifyDecodedGeometryQuality(elem, elemById);
+                : explicitQuality ?? ClassifyDecodedGeometryQuality(elem, elemById, bodyFromMappedSymbols);
             _exportedElementQualities.Add(new ElementGeometryQuality(elem.Id, RvtIO.SkipLog.ClassOf(elem), emittedQuality));
             exportedCount++;
         }
@@ -9302,6 +9307,7 @@ public partial class IfcExporter
             var openShellIds = new List<int>();
             var surfaceFaces = new HashSet<int>();
             var surfaceNodes = new HashSet<int>();
+            int looseSetId = 0;
             // ExportBodyAsBRep: a body whose volume cannot be computed (an open shell) is one
             // IfcFaceBasedSurfaceModel of connected face sets, not an IfcShellBasedSurfaceModel of
             // open shells; beside solid items the shell stays an open shell
@@ -9322,6 +9328,17 @@ public partial class IfcExporter
                     emittedOpenShellFaceCount += component.Count;
                     foreach (int faceIndex in component) { surfaceFaces.Add(faceIndex); surfaceNodes.Add(geo.Faces[faceIndex].GeometryNode); }
                 }
+                if (CurrentProfile && LooseMeshFaces(geo, faceEntityByIndex.Keys.Where(index => !assignedFaces.Contains(index) && !surfaceFaces.Contains(index))) is { Count: > 0 } looseFaces)
+                {
+                    // Revit's exporter writes the open mesh of a family (faces that belong to no Geometry node and to no solid) as a
+                    // surface of its own beside the solids (an IfcFaceBasedSurfaceModel of one connected face set, as Revit writes a
+                    // body it cannot close); the explicit topology does not hold these faces
+                    looseSetId = w.Add("IFCCONNECTEDFACESET", StepWriter.List(looseFaces.Select(index => R(faceEntityByIndex[index]))));
+                    emittedOpenShellCount++;
+                    emittedOpenShellFaceCount += looseFaces.Count;
+                    foreach (int faceIndex in looseFaces) surfaceFaces.Add(faceIndex);
+                    surfaceNodes.Add(0);
+                }
             }
             // Once a serialized BRep topology exists, only its components are authoritative.
             var ungroupedFaceIds = hasExplicitTopology
@@ -9339,15 +9356,22 @@ public partial class IfcExporter
                     surfaceNodes.Add(geo.Faces[faceIndex].GeometryNode);
             }
 
-            if (openShellIds.Count > 0)
+            if (openShellIds.Count > 0 || looseSetId > 0)
             {
                 hasSurfaceModel = true;
-                int surfaceId = w.Add(faceBasedSurface ? "IFCFACEBASEDSURFACEMODEL" : "IFCSHELLBASEDSURFACEMODEL",
-                    StepWriter.List(openShellIds.Select(R)));
-                if (CurrentProfile && brepIds.Count == 0 && surfaceNodes.Count == 1 && surfaceNodes.Single() is > 0 and int surfaceNode)
-                    _bodyItemOrigins[surfaceId] = (geo, surfaceNode);
+                var surfaceItems = new List<int>();
+                if (openShellIds.Count > 0)
+                {
+                    int surfaceId = w.Add(faceBasedSurface ? "IFCFACEBASEDSURFACEMODEL" : "IFCSHELLBASEDSURFACEMODEL",
+                        StepWriter.List(openShellIds.Select(R)));
+                    if (CurrentProfile && brepIds.Count == 0 && surfaceNodes.Count == 1 && surfaceNodes.Single() is > 0 and int surfaceNode)
+                        _bodyItemOrigins[surfaceId] = (geo, surfaceNode);
+                    surfaceItems.Add(surfaceId);
+                }
+                if (looseSetId > 0)
+                    surfaceItems.Add(w.Add("IFCFACEBASEDSURFACEMODEL", StepWriter.List(R(looseSetId))));
                 representationIds.Add(w.Add("IFCSHAPEREPRESENTATION",
-                    $"{R(subCtxId)},{S("Body")},{S("SurfaceModel")},{StepWriter.List(R(surfaceId))}"));
+                    $"{R(subCtxId)},{S("Body")},{S("SurfaceModel")},{StepWriter.List(surfaceItems.Select(R))}"));
             }
         }
 
@@ -9358,6 +9382,20 @@ public partial class IfcExporter
                 HasClosedBrepOrSweptSolidBody: brepIds.Count > 0,
                 OpenShellCount: emittedOpenShellCount,
                 OpenShellFaceCount: emittedOpenShellFaceCount));
+    }
+
+    /// <summary>The faces among <paramref name="candidates"/> (indices into the faces of <paramref name="geo"/>) that the explicit
+    /// topology of the geometry leaves out: they have no Geometry node, are in no solid and are not hidden (the triangles of an
+    /// open mesh). Without any Geometry node in the geometry a face of no node says nothing, so none is taken; a face whose
+    /// GInfo flags carry a visibility bit (0x1E0, as <c>ResolveGeometryNodes</c> reads them) is not drawn.</summary>
+    internal static List<int> LooseMeshFaces(GeometryData geo, IEnumerable<int> candidates)
+    {
+        const uint visibilityBits = 0x1E0;
+        if (!geo.Faces.Any(face => face.GeometryNode != 0)) return [];
+        var inSolid = new HashSet<int>((geo.BrepSolids ?? []).SelectMany(solid => solid.FaceIndices));
+        return candidates.Where(index => geo.Faces[index].GeometryNode == 0 && !inSolid.Contains(index)
+                && ((geo.Faces[index].GInfoFlags ?? 0) & visibilityBits) == 0)
+            .OrderBy(index => index).ToList();
     }
 
     /// <summary>

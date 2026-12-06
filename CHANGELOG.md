@@ -21,6 +21,18 @@ API between minor releases.
   meshes, the parsed faces and the element bounds are unchanged. Measured on the same public sample project: 41 light
   fixtures went from 0.5 m3 to Revit's 12.9 m3 of body volume and all now match Revit's box. Two Revit 2025 reference
   models export byte-identical.
+- IFC export, current profile: the open mesh of a family (the faces that belong to no Geometry node, to no solid and to no hidden
+  face, such as the lamp and housing of a lighting fixture) is written as an `IfcFaceBasedSurfaceModel` of one connected face set
+  beside the solids of the body (the surface model is the item type Revit writes for such bodies; the solids stay their own
+  `Brep` representation). It was left out whenever the body had solids, so fixtures were exported with the box of their solids
+  alone. Faces whose flags carry a visibility bit (`0x1E0`) are left out, and a geometry without any Geometry node writes none. The
+  legacy profile is unchanged. Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3 export of it: the
+  bodies of 736 air terminals and light fixtures went from 44% to 100% with a box overlap of 0.9 or more, and no other class
+  changed. On the other two Revit 2021 sample projects the figures against their references are the same or better.
+- IFC export report: an element whose body is written from the full geometry of the symbols it maps is no longer graded
+  `approximated` because the faces its own instance holds were cut to the box of its representation (the instance's
+  `PlacedSymbolClipped` flag); what is written is the symbol, so the symbols' own flags alone decide. 410 light fixtures of a
+  public sample project grade `exact`. The glTF, scene, CSV and JSON output and the reader options are unchanged.
 
 ## [0.7.0] - 2026-12-04
 
