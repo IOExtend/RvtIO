@@ -60,8 +60,10 @@ public class SolidQuantitiesTests
         Assert.Same(archived, box.ReadFaces);
     }
 
-    [Fact]
-    public void ScratchFacePageKeepsDeferredAxesAndPointLengths()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchFacePageKeepsDeferredAxesAndPointLengths(bool compact)
     {
         var deferred = new GeoFace([0, 0, 0], [0, 0, 1])
         {
@@ -76,7 +78,7 @@ public class SolidQuantitiesTests
         var geometry = Geometry(deferred, explicitAxes);
         using var scratch = new MemoryStream();
 
-        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = geometry });
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact).Archive(new Element { Geometry = geometry });
 
         Assert.Same(GeoFace.DeferredAxis, deferred.StoredXVector);
         var restored = geometry.ReadFaces[0];
@@ -98,6 +100,64 @@ public class SolidQuantitiesTests
         Assert.NotSame(restored.XVector, restored.YVector);
         restored.XVector[0] = 10;
         Assert.Equal(0, restored.YVector[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompactScratchFacePagesKeepAbsentFieldsAndSourceLoops(bool export)
+    {
+        List<double[]> firstLoop = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+        List<List<double[]>> sourceLoops = [firstLoop];
+        var faces = new List<GeoFace>();
+        for (int index = 0; index < 1_000; index++)
+        {
+            faces.Add(new GeoFace
+            {
+                GeometryNode = index,
+                OuterVertices = firstLoop,
+                Envelope = [],
+                EdgeIndices = [],
+                FirstSourceLoop = firstLoop,
+                SourceLoops = sourceLoops,
+            });
+        }
+
+        using var legacyStream = new MemoryStream();
+        using var compactStream = new MemoryStream();
+        Archive(legacyStream, compact: false);
+        var compact = Archive(compactStream, compact: true);
+
+        Assert.True(compactStream.Length < legacyStream.Length);
+        Assert.Equal(faces.Count, compact.ReadFaces.Count);
+        foreach (int index in new[] { faces.Count - 1, 0, faces.Count / 2 })
+        {
+            var face = compact.ReadFaces[index];
+            Assert.Equal(index, face.GeometryNode);
+            Assert.Empty(face.Envelope!);
+            Assert.Empty(face.EdgeIndices!);
+            Assert.Null(face.InnerLoops);
+            Assert.Null(face.InnerVertices);
+            Assert.Null(face.MeshArcs);
+            Assert.Equal<double[]>(firstLoop, face.OuterVertices!);
+            Assert.Equal<double[]>(firstLoop, face.FirstSourceLoop!);
+            Assert.Single(face.SourceLoops!);
+            if (export)
+            {
+                Assert.Same(firstLoop, face.FirstSourceLoop);
+                Assert.Same(sourceLoops, face.SourceLoops);
+            }
+        }
+
+        GeometryData Archive(Stream stream, bool compact)
+        {
+            var geometry = new GeometryData { Faces = new(faces) };
+            var store = new GeometryFaceStore(new PartitionChunks.Backing(stream), compact);
+            var element = new Element { Geometry = geometry };
+            if (export) store.ArchiveForExport(element);
+            else store.Archive(element);
+            return geometry;
+        }
     }
 
     [Fact]

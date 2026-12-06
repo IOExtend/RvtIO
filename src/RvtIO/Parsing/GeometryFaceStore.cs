@@ -6,10 +6,12 @@ using RvtIO.Model;
 namespace RvtIO.Parsing;
 
 /// <summary>Stores the expanded face lists of a scene read in the caller's geometry scratch stream.</summary>
-internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
+internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? compact = null)
 {
     private const int PageBytes = 64 * 1024;
     private const int DeferredAxisMarker = -2;
+    private readonly bool compactFields = compact
+        ?? Environment.GetEnvironmentVariable("RVTIO_COMPACT_FACE_ARCHIVE") == "1";
     private readonly MemoryStream output = new(PageBytes);
     private readonly object pageLock = new();
     private Page? cachedPage;
@@ -125,77 +127,124 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static void WriteFace(BinaryWriter writer, GeoFace face, bool retainSourceLoops)
+    [Flags]
+    private enum FaceFields : ushort
     {
+        Envelope = 1 << 0,
+        InnerLoops = 1 << 1,
+        OuterVertices = 1 << 2,
+        InnerVertices = 1 << 3,
+        AlternativeVertices = 1 << 4,
+        CylinderOrigin = 1 << 5,
+        CylinderAxis = 1 << 6,
+        CylinderReferenceDirection = 1 << 7,
+        MeshEdgeBounds = 1 << 8,
+        MeshPlaneCorners = 1 << 9,
+        MeshArcs = 1 << 10,
+        PlaneXAxis = 1 << 11,
+        PlaneYAxis = 1 << 12,
+        FirstSourceLoop = 1 << 13,
+        SourceLoops = 1 << 14,
+        EdgeIndices = 1 << 15,
+        All = ushort.MaxValue,
+    }
+
+    private void WriteFace(BinaryWriter writer, GeoFace face, bool retainSourceLoops)
+    {
+        var firstSourceLoop = retainSourceLoops ? null : face.FirstSourceLoop;
+        var sourceLoops = retainSourceLoops ? null : face.SourceLoops;
+        var fields = FaceFields.All;
+        if (compactFields)
+        {
+            fields =
+                (face.Envelope != null ? FaceFields.Envelope : 0)
+                | (face.InnerLoops != null ? FaceFields.InnerLoops : 0)
+                | (face.OuterVertices != null ? FaceFields.OuterVertices : 0)
+                | (face.InnerVertices != null ? FaceFields.InnerVertices : 0)
+                | (face.AlternativeOuterVertices != null ? FaceFields.AlternativeVertices : 0)
+                | (face.AnalyticCylinderOrigin != null ? FaceFields.CylinderOrigin : 0)
+                | (face.AnalyticCylinderAxis != null ? FaceFields.CylinderAxis : 0)
+                | (face.AnalyticCylinderReferenceDirection != null ? FaceFields.CylinderReferenceDirection : 0)
+                | (face.MeshEdgeBounds != null ? FaceFields.MeshEdgeBounds : 0)
+                | (face.MeshPlaneEnvelopeCorners != null ? FaceFields.MeshPlaneCorners : 0)
+                | (face.MeshArcs != null ? FaceFields.MeshArcs : 0)
+                | (face.PlaneXAxis != null ? FaceFields.PlaneXAxis : 0)
+                | (face.PlaneYAxis != null ? FaceFields.PlaneYAxis : 0)
+                | (firstSourceLoop != null ? FaceFields.FirstSourceLoop : 0)
+                | (sourceLoops != null ? FaceFields.SourceLoops : 0)
+                | (face.EdgeIndices != null ? FaceFields.EdgeIndices : 0);
+            writer.Write((ushort)fields);
+        }
         WriteOptional(writer, face.RenderStyleId, static (output, value) => output.Write(value));
         WriteArray(writer, face.Origin);
         WriteAxis(writer, face.StoredXVector);
         WriteAxis(writer, face.StoredYVector);
         WriteArray(writer, face.Normal);
-        WriteArray(writer, face.Envelope);
+        if ((fields & FaceFields.Envelope) != 0) WriteArray(writer, face.Envelope);
         WriteOptional(writer, face.Area, static (output, value) => output.Write(value));
-        WriteRing(writer, face.InnerLoops);
-        WriteRing(writer, face.OuterVertices);
-        WriteRings(writer, face.InnerVertices);
-        WriteRing(writer, face.AlternativeOuterVertices);
-        WriteArray(writer, face.AnalyticCylinderOrigin);
-        WriteArray(writer, face.AnalyticCylinderAxis);
-        WriteArray(writer, face.AnalyticCylinderReferenceDirection);
+        if ((fields & FaceFields.InnerLoops) != 0) WriteRing(writer, face.InnerLoops);
+        if ((fields & FaceFields.OuterVertices) != 0) WriteRing(writer, face.OuterVertices);
+        if ((fields & FaceFields.InnerVertices) != 0) WriteRings(writer, face.InnerVertices);
+        if ((fields & FaceFields.AlternativeVertices) != 0) WriteRing(writer, face.AlternativeOuterVertices);
+        if ((fields & FaceFields.CylinderOrigin) != 0) WriteArray(writer, face.AnalyticCylinderOrigin);
+        if ((fields & FaceFields.CylinderAxis) != 0) WriteArray(writer, face.AnalyticCylinderAxis);
+        if ((fields & FaceFields.CylinderReferenceDirection) != 0) WriteArray(writer, face.AnalyticCylinderReferenceDirection);
         writer.Write(face.AnalyticCylinderRadius);
-        WriteArray(writer, face.MeshEdgeBounds);
-        WriteArray(writer, face.MeshPlaneEnvelopeCorners);
-        WriteArcs(writer, face.MeshArcs);
+        if ((fields & FaceFields.MeshEdgeBounds) != 0) WriteArray(writer, face.MeshEdgeBounds);
+        if ((fields & FaceFields.MeshPlaneCorners) != 0) WriteArray(writer, face.MeshPlaneEnvelopeCorners);
+        if ((fields & FaceFields.MeshArcs) != 0) WriteArcs(writer, face.MeshArcs);
         WriteOptional(writer, face.QuadratureArea, static (output, value) => output.Write(value));
         writer.Write(face.CurvedSurface);
         writer.Write(face.PlaneSurface);
-        WriteArray(writer, face.PlaneXAxis);
-        WriteArray(writer, face.PlaneYAxis);
+        if ((fields & FaceFields.PlaneXAxis) != 0) WriteArray(writer, face.PlaneXAxis);
+        if ((fields & FaceFields.PlaneYAxis) != 0) WriteArray(writer, face.PlaneYAxis);
         writer.Write(face.SourceFace);
         writer.Write(face.MeshMarker);
-        WriteRing(writer, retainSourceLoops ? null : face.FirstSourceLoop);
-        WriteRings(writer, retainSourceLoops ? null : face.SourceLoops);
+        if ((fields & FaceFields.FirstSourceLoop) != 0) WriteRing(writer, firstSourceLoop);
+        if ((fields & FaceFields.SourceLoops) != 0) WriteRings(writer, sourceLoops);
         writer.Write(face.GeometryNode);
         writer.Write(face.NodeOrder);
         writer.Write(face.GeometryStyle);
         WriteOptional(writer, face.GInfoFlags, static (output, value) => output.Write(value));
         WriteOptional(writer, face.NestedRenderStyleId, static (output, value) => output.Write(value));
-        WriteArray(writer, face.EdgeIndices);
+        if ((fields & FaceFields.EdgeIndices) != 0) WriteArray(writer, face.EdgeIndices);
     }
 
-    private static GeoFace ReadFace(BinaryReader reader)
+    private GeoFace ReadFace(BinaryReader reader)
     {
+        var fields = compactFields ? (FaceFields)reader.ReadUInt16() : FaceFields.All;
         int? renderStyleId = ReadOptional(reader, static input => input.ReadInt32());
         return new(ReadArray<double>(reader)!, ReadAxis(reader), ReadAxis(reader), ReadArray<double>(reader)!)
         {
             RenderStyleId = renderStyleId,
-            Envelope = ReadArray<double>(reader),
+            Envelope = (fields & FaceFields.Envelope) != 0 ? ReadArray<double>(reader) : null,
             Area = ReadOptional(reader, static input => input.ReadDouble()),
-            InnerLoops = ReadRing(reader),
-            OuterVertices = ReadRing(reader),
-            InnerVertices = ReadRings(reader),
-            AlternativeOuterVertices = ReadRing(reader),
-            AnalyticCylinderOrigin = ReadArray<double>(reader),
-            AnalyticCylinderAxis = ReadArray<double>(reader),
-            AnalyticCylinderReferenceDirection = ReadArray<double>(reader),
+            InnerLoops = (fields & FaceFields.InnerLoops) != 0 ? ReadRing(reader) : null,
+            OuterVertices = (fields & FaceFields.OuterVertices) != 0 ? ReadRing(reader) : null,
+            InnerVertices = (fields & FaceFields.InnerVertices) != 0 ? ReadRings(reader) : null,
+            AlternativeOuterVertices = (fields & FaceFields.AlternativeVertices) != 0 ? ReadRing(reader) : null,
+            AnalyticCylinderOrigin = (fields & FaceFields.CylinderOrigin) != 0 ? ReadArray<double>(reader) : null,
+            AnalyticCylinderAxis = (fields & FaceFields.CylinderAxis) != 0 ? ReadArray<double>(reader) : null,
+            AnalyticCylinderReferenceDirection = (fields & FaceFields.CylinderReferenceDirection) != 0 ? ReadArray<double>(reader) : null,
             AnalyticCylinderRadius = reader.ReadDouble(),
-            MeshEdgeBounds = ReadArray<double>(reader),
-            MeshPlaneEnvelopeCorners = ReadArray<double>(reader),
-            MeshArcs = ReadArcs(reader),
+            MeshEdgeBounds = (fields & FaceFields.MeshEdgeBounds) != 0 ? ReadArray<double>(reader) : null,
+            MeshPlaneEnvelopeCorners = (fields & FaceFields.MeshPlaneCorners) != 0 ? ReadArray<double>(reader) : null,
+            MeshArcs = (fields & FaceFields.MeshArcs) != 0 ? ReadArcs(reader) : null,
             QuadratureArea = ReadOptional(reader, static input => input.ReadDouble()),
             CurvedSurface = reader.ReadBoolean(),
             PlaneSurface = reader.ReadBoolean(),
-            PlaneXAxis = ReadArray<double>(reader),
-            PlaneYAxis = ReadArray<double>(reader),
+            PlaneXAxis = (fields & FaceFields.PlaneXAxis) != 0 ? ReadArray<double>(reader) : null,
+            PlaneYAxis = (fields & FaceFields.PlaneYAxis) != 0 ? ReadArray<double>(reader) : null,
             SourceFace = reader.ReadUInt32(),
             MeshMarker = reader.ReadUInt32(),
-            FirstSourceLoop = ReadRing(reader),
-            SourceLoops = ReadRings(reader),
+            FirstSourceLoop = (fields & FaceFields.FirstSourceLoop) != 0 ? ReadRing(reader) : null,
+            SourceLoops = (fields & FaceFields.SourceLoops) != 0 ? ReadRings(reader) : null,
             GeometryNode = reader.ReadInt32(),
             NodeOrder = reader.ReadInt64(),
             GeometryStyle = reader.ReadInt32(),
             GInfoFlags = ReadOptional(reader, static input => input.ReadUInt32()),
             NestedRenderStyleId = ReadOptional(reader, static input => input.ReadInt32()),
-            EdgeIndices = ReadArray<int>(reader)?.ToList(),
+            EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(reader)?.ToList() : null,
         };
     }
 
