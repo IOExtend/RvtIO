@@ -136,6 +136,14 @@ public static partial class ElevationPrinter
                     double original = local == null ? baseGray : LocalGray(local, X(i), Y(j));
                     double originalLinear = ToLinear(original);
                     double available = Math.Max(0, ambientFraction - (1 - originalLinear));
+                    if (local?.BeforeSectionOpening is { } beforeOpening)
+                    {
+                        // The section opening attenuates the shaded result after local geometry blocks ambient light.
+                        double modelLinear = ToLinear(LocalGray(local, X(i), Y(j), beforeOpening));
+                        if (modelLinear > 0)
+                            available = Math.Max(0, modelLinear - ToLinear(baseGray) * (1 - ambientFraction))
+                                * originalLinear / modelLinear;
+                    }
                     double screenLoss = 1 - ToLinear(1 - Math.Min(DisplayGain / 255 * added / totalHeight, 1));
                     byte gray = AmbientOcclusion.ToTone(originalLinear - screenLoss * available / ambientFraction);
                     if (gray >= Math.Round(original * 255)) continue;
@@ -392,10 +400,10 @@ public static partial class ElevationPrinter
         private static double ToLinear(double gray)
             => gray <= 0.04045 ? gray / 12.92 : Math.Pow((gray + 0.055) / 1.055, 2.4);
 
-        private static double LocalGray(AmbientPatch? tone, double x, double y)
+        private static double LocalGray(AmbientPatch? tone, double x, double y, PdfRasterImage? image = null)
         {
             if (tone == null) return 1;
-            var image = tone.Image;
+            image ??= tone.Image;
             double u = Math.Clamp((x - tone.X0) / (tone.X1 - tone.X0) * image.Width - 0.5, 0, image.Width - 1);
             double v = Math.Clamp((tone.Y1 - y) / (tone.Y1 - tone.Y0) * image.Height - 0.5, 0, image.Height - 1);
             int i = (int)u, j = (int)v;

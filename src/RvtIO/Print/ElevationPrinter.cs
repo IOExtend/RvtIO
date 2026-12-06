@@ -480,6 +480,9 @@ public static partial class ElevationPrinter
         var screenPaneOwners = screenShadows ? new HashSet<int>() : null;
         var screenFloorOwners = screenShadows ? new HashSet<int>() : null;
         var patternedWallReceivers = screenShadows ? new Dictionary<List<(double X, double Y)>, double>() : null;
+        var projectedFinishReceivers = fullSectionCallout && ambient != null
+            ? new Dictionary<List<(double X, double Y)>, double>() : null;
+        var projectedFinishWallOwners = projectedFinishReceivers != null ? new HashSet<int>() : null;
         var overviewWallCasters = overviewTerrainAmbient != null ? new HashSet<int>() : null;
         var obliqueWallReceivers = overviewTerrainAmbient != null
             ? new Dictionary<List<(double X, double Y)>, double>() : null;
@@ -1149,6 +1152,8 @@ public static partial class ElevationPrinter
                 : null;
             bool screenFloor = screenFloorOwners != null && physicalOccluder && categoryId == (int)BuiltInCategory.OST_Floors;
             if (screenFloor) screenFloorOwners!.Add(element.Id);
+            if (projectedFinishWallOwners != null && physicalOccluder && categoryId == (int)BuiltInCategory.OST_Walls)
+                projectedFinishWallOwners.Add(element.Id);
             if (overviewWallCasters != null && categoryId == (int)BuiltInCategory.OST_Walls && PlacedSiteElement(element)
                 && document.GetElement(element.TypeId)?.RootClassIs("NewCurtainWallType") != true
                 && !geometry.Faces.Any(face => document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
@@ -1950,6 +1955,7 @@ public static partial class ElevationPrinter
                     if (screenWallReceivers != null && categoryId == (int)BuiltInCategory.OST_Walls
                         && sideGray == null && Project(face.Normal, D, 1) < -1 + 1e-9)
                         screenWallReceivers.Add(points, depth);
+                    if (projectedCalloutInnerFinish) projectedFinishReceivers?.Add(points, depth);
                     bool exposedFinish = exposedWallFinish is int finishMaterial
                         && face.RenderStyleId == finishMaterial && Math.Abs(facing - 1) < 1e-9;
                     bool patternedExteriorFinish = wallFaceLayers is { Length: > 1 }
@@ -1998,7 +2004,8 @@ public static partial class ElevationPrinter
                             && (stairIntersectsCut || Math.Abs(facing - 1) < 1e-9
                                 && (interiorFinish is int inside && face.RenderStyleId == inside
                                     || exteriorFinish is int outside && face.RenderStyleId == outside)),
-                        distanceFalloff: exposedFinish, visibleEdgeOccludersOnly: patternedExteriorFinish || exposedCalloutCore,
+                        distanceFalloff: exposedFinish,
+                        visibleEdgeOccludersOnly: patternedExteriorFinish || exposedCalloutCore || projectedCalloutInnerFinish,
                         attachedRoofIds: exposedFinish ? element.SerializedWallTopAttachmentTargets : null,
                         excludeSamplesBehindCut: paintDetailCuts && categoryId == (int)BuiltInCategory.OST_Floors
                             && Math.Abs(face.Normal[2]) <= 1e-6,
@@ -2014,7 +2021,8 @@ public static partial class ElevationPrinter
                         projectedFinishShadows: projectedFinishShadows,
                         binaryTerrainVisibility: belowWallBase && alignedUprightSide
                             || interiorWallProjection || structuralWallProjection || doorTerrain || projectedCalloutInnerFinish,
-                        terrainLightingOnly: doorTerrain, sampleProjectedSectionLight: projectedCalloutRail);
+                        terrainLightingOnly: doorTerrain, sampleProjectedSectionLight: projectedCalloutRail,
+                        keepToneBeforeSectionOpening: projectedCalloutInnerFinish);
                 }
                 else if (regularFineSection && face.PlaneSurface && ambient != null
                     && glazing?.AmbientBackgroundGray(points) is double glazedBackground)
@@ -3454,6 +3462,23 @@ public static partial class ElevationPrinter
                 else merged.Remove(wall);
             }
             screenTones = merged;
+        }
+        if (projectedFinishReceivers is { Count: > 0 } && projectedFinishWallOwners is { Count: > 0 }
+            && sectionCrop is { } finishScreenCrop)
+        {
+            // A visible wall can shade an inward finish beyond the reach of the local contact rays.
+            var owners = faceOccluders.Select(face => face.ElementId).ToArray();
+            for (int i = 0; i < faces.Count; i++)
+                if (projectedFinishReceivers.ContainsKey(faces[i].Points)) projectedFinishWallOwners.Remove(owners[i]);
+            var finishTones = new ScreenSpaceShadows(finishScreenCrop, viewportScale ?? viewScale, ambientFraction)
+                .Calculate(faces, owners, paintOpenings, projectedFinishWallOwners, projectedFinishReceivers, ambientTones,
+                    baseFills: faceFills, faceDepths: faceOccluders.Select(face => face.DepthPlane).ToArray());
+            if (finishTones != null)
+            {
+                var merged = screenTones?.ToDictionary() ?? [];
+                foreach (var (finish, tone) in finishTones) merged[finish] = tone;
+                screenTones = merged;
+            }
         }
         if (fullCalloutPanes && paneReceivers is { Count: > 0 })
         {

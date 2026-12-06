@@ -3145,6 +3145,14 @@ residual is not missing geometry in most places:
   9–18 gray levels in Revit and 7–17 in RvtIO. With topography hidden, RvtIO is up to 5 gray levels
   brighter at the left of the strip and up to 8 darker at the right. The residual across the strip
   persists in the model shading with terrain excluded.
+- Hiding the adjacent cavity wall 977133 lightens the RvtIO strip by 19.13 gray levels. The same
+  control in Revit changes it by 0.02. Hiding the timber-clad wall 845266, about 2.8 m nearer the
+  section plane, lightens it by 13.67 levels in the 600 dpi Revit export. The local contact rays
+  missed that wall. The printer now uses the section visibility check for edge-on contacts and
+  computes wall shadows from the projected opaque faces. It applies the section opening attenuation
+  after the model shadow so terrain does not consume the model's ambient light budget.
+  In the same crop, the mean absolute error against the 600 dpi reference falls from 4.25 to 1.58
+  gray levels at 144 dpi. Hiding the projecting wall in RvtIO lightens the strip by 11.30 levels.
 - Use the neutral gray 253 base recorded in the isolated Revit walls for these finishes. The projected
   floor shadow uses the same base colour as the underlying fill. In the lower-left strip of Main Stair
   Detail, hiding the return wall preserved the native background, while local RvtIO rays attributed

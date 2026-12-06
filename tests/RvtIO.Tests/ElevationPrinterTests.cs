@@ -8772,6 +8772,27 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void ScreenShadows_AppliesModelShadowsBeforeSectionOpeningAttenuation()
+    {
+        List<(double X, double Y)> wall = [(1200, 0), (3300, 0), (3300, 1600), (1200, 1600)];
+        List<(double X, double Y)> caster = [(100, 0), (1050, 0), (1050, 1500), (100, 1500)];
+        List<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces =
+            [(wall, 6500, true), (caster, 3500, true)];
+        var openings = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
+        var receivers = new Dictionary<List<(double X, double Y)>, double> { [wall] = 6500 };
+        var baseFills = new Dictionary<List<(double X, double Y)>, double?> { [wall] = 249 / 255d };
+        var tone = new ElevationPrinter.AmbientPatch(new PdfRasterImage(1, 1, [218, 218, 218]), 1200, 0, 3300, 1600);
+        var local = new Dictionary<List<(double X, double Y)>, ElevationPrinter.AmbientPatch> { [wall] = tone };
+        var shadows = new ElevationPrinter.ScreenSpaceShadows((0, 0, 3300, 1600), 20, 0.5);
+        var limitedByOpening = shadows.Calculate(faces, [1, 2], openings, [2], receivers, local, baseFills: baseFills)![wall];
+        local[wall] = tone with { BeforeSectionOpening = new PdfRasterImage(1, 1, [237, 237, 237]) };
+        var combined = shadows.Calculate(faces, [1, 2], openings, [2], receivers, local, baseFills: baseFills)![wall];
+
+        Assert.True(combined.Image.Rgb.Min() < limitedByOpening.Image.Rgb.Min());
+        Assert.Null(shadows.Calculate([faces[0]], [1], openings, [2], receivers, local, baseFills: baseFills));
+    }
+
+    [Fact]
     public void ScreenShadows_UsesLocalDepthForObliqueReceiversAndCasters()
     {
         List<(double X, double Y)> wall = [(1200, 0), (3300, 0), (3300, 1600), (1200, 1600)];

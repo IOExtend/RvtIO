@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Shade inward wall finishes in fine section callouts with projected walls and terrain attenuation.
 - Blend the interior tone where visible panels of the same tree meet in overview sections.
 - Project cast shadows from opaque curtain wall mullions and door frames in patterned overview elevations.
 - Print rounded furniture outlines alongside sharp planar edges in opaque overview sections.

@@ -8,7 +8,7 @@ public static partial class ElevationPrinter
 {
     internal sealed record AmbientPatch(PdfRasterImage Image, double X0, double Y0, double X1, double Y1,
         PdfRasterImage? ThroughGlass = null, IReadOnlyList<AmbientGlass>? Glass = null,
-        IReadOnlyList<List<Point>>? VisibleRegions = null);
+        IReadOnlyList<List<Point>>? VisibleRegions = null, PdfRasterImage? BeforeSectionOpening = null);
 
     internal sealed record AmbientGlass(List<Point> Polygon, List<List<Point>>? Holes, double FarDepth);
 
@@ -26,7 +26,7 @@ public static partial class ElevationPrinter
             (double Elevation, float Depth)? ExteriorWall, bool SampleToSectionPlane,
             bool SampleTerrainToSectionPlane, bool VisibleEdgeOccludersOnly, bool ExtendToneAtBoundary,
             bool ProjectedFinishShadows, bool BinaryTerrainVisibility, double? StructuralWallLight,
-            bool TerrainLightingOnly, bool SampleProjectedSectionLight)> _receivers = [];
+            bool TerrainLightingOnly, bool SampleProjectedSectionLight, bool KeepToneBeforeSectionOpening)> _receivers = [];
         private readonly List<AmbientGlass> _glass = [];
         private readonly List<ProjectedSiteCylinder> _siteCylinders = [];
 
@@ -64,14 +64,14 @@ public static partial class ElevationPrinter
             (double Elevation, float Depth)? exteriorWall = null, bool sampleToSectionPlane = false,
             bool sampleTerrainToSectionPlane = false, bool visibleEdgeOccludersOnly = false, bool extendToneAtBoundary = false,
             bool projectedFinishShadows = false, bool binaryTerrainVisibility = false, double? structuralWallLight = null,
-            bool terrainLightingOnly = false, bool sampleProjectedSectionLight = false)
+            bool terrainLightingOnly = false, bool sampleProjectedSectionLight = false, bool keepToneBeforeSectionOpening = false)
         {
             if (normal.Z < -1e-5f)
                 _receivers.Add((polygon, holes, origin, Vector3.Normalize(normal), gray, orientDirectLight,
                     ignoreStairExitHits, ignoreEdgeOnHits, excludeSamplesBehindCut, distanceFalloff, attachedRoofIds,
                     exteriorWall, sampleToSectionPlane, sampleTerrainToSectionPlane, visibleEdgeOccludersOnly,
                     extendToneAtBoundary, projectedFinishShadows, binaryTerrainVisibility, structuralWallLight,
-                    terrainLightingOnly, sampleProjectedSectionLight));
+                    terrainLightingOnly, sampleProjectedSectionLight, keepToneBeforeSectionOpening));
         }
 
         internal void AddGlazing(List<Point> polygon, List<List<Point>>? holes, double farDepth) =>
@@ -96,7 +96,8 @@ public static partial class ElevationPrinter
             foreach (var (polygon, holes, planeOrigin, normal, gray, orientDirectLight, ignoreStairExitHits, ignoreEdgeOnHits,
                 excludeSamplesBehindCut, distanceFalloff, attachedRoofIds, exteriorWall, sampleToSectionPlane,
                 sampleTerrainToSectionPlane, visibleEdgeOccludersOnly, extendToneAtBoundary, projectedFinishShadows,
-                binaryTerrainVisibility, structuralWallLight, terrainLightingOnly, sampleProjectedSectionLight) in _receivers)
+                binaryTerrainVisibility, structuralWallLight, terrainLightingOnly, sampleProjectedSectionLight,
+                keepToneBeforeSectionOpening) in _receivers)
             {
                 bool sampleTerrain = hasTerrain && sampleTerrainToSectionPlane;
                 bool terrainOnly = terrainProjectionOnly || terrainLightingOnly;
@@ -167,6 +168,8 @@ public static partial class ElevationPrinter
                 if (throughGlass != null) Array.Fill(throughGlass, unshaded);
                 byte unoccluded = directLightLoss > 0 ? ToTone(baseLinear * (1 - directLightLoss)) : unshaded;
                 Array.Fill(rgb, unoccluded);
+                byte[]? beforeOpening = keepToneBeforeSectionOpening ? new byte[rgb.Length] : null;
+                if (beforeOpening != null) Array.Fill(beforeOpening, unoccluded);
                 bool hasShadow = unoccluded < unshaded;
                 byte? terrainWallTone = structuralWallLight is > 0 and < 1
                     ? (byte)Math.Round(structuralWallLight.Value * unshaded) : null;
@@ -270,6 +273,8 @@ public static partial class ElevationPrinter
                         tone = (byte)(unshaded - 2 * Math.Round((unshaded - tone) * 0.63 / 2));
                     int pixel = i * 3;
                     rgb[pixel] = rgb[pixel + 1] = rgb[pixel + 2] = tone;
+                    if (beforeOpening != null)
+                        beforeOpening[pixel] = beforeOpening[pixel + 1] = beforeOpening[pixel + 2] = ToTone(localLight);
                     if (throughGlass != null)
                         throughGlass[pixel] = throughGlass[pixel + 1] = throughGlass[pixel + 2] =
                             ToTone(baseLinear * (1 - ambientLoss));
@@ -295,11 +300,14 @@ public static partial class ElevationPrinter
                         }
                         if (nearest < 0) continue;
                         Array.Copy(rgb, nearest * 3, rgb, i * 3, 3);
+                        if (beforeOpening != null)
+                            Array.Copy(beforeOpening, nearest * 3, beforeOpening, i * 3, 3);
                         if (throughGlass != null)
                             Array.Copy(throughGlass, nearest * 3, throughGlass, i * 3, 3);
                     }
                     result.Add(polygon, new(Raster(rgb), left, bottom, right, top,
-                        throughGlass != null ? Raster(throughGlass) : null, glass, visible));
+                        throughGlass != null ? Raster(throughGlass) : null, glass, visible,
+                        beforeOpening != null ? Raster(beforeOpening) : null));
                 }
 
                 static PdfRasterImage Raster(byte[] samples) => new(gridSize, gridSize, samples) { Interpolate = true };
