@@ -100,12 +100,42 @@ public class IfcExporterOpenMeshTests
         Assert.Equal(6, closed.Groups[1].Value.Split(',').Length);
         // the surface model holds the two loose faces: not the face of the other node, not the hidden one
         Assert.Matches(@"=IFCSHAPEREPRESENTATION\(#\d+,'Body','SurfaceModel',\(#\d+\)\);", ifc);
-        var faceSet = Regex.Match(ifc, @"=IFCCONNECTEDFACESET\(\(([^)]*)\)\)");
-        Assert.True(faceSet.Success);
-        Assert.Equal(2, faceSet.Groups[1].Value.Split(',').Length);
+        // (they share no vertex, so each is a connected face set of its own)
+        var faceSets = Regex.Matches(ifc, @"=IFCCONNECTEDFACESET\(\(([^)]*)\)\)");
+        Assert.Equal(2, faceSets.Count);
         Assert.Single(Regex.Matches(ifc, @"=IFCFACEBASEDSURFACEMODEL\("));
         Assert.DoesNotContain("IFCSHELLBASEDSURFACEMODEL(", ifc);
         Assert.DoesNotContain("IFCOPENSHELL(", ifc);
+    }
+
+    [Fact]
+    public void Current_WritesOneConnectedFaceSetPerGroupOfFacesThatShareVertices_InOneSurfaceModel()
+    {
+        // the two loose triangles share no vertex: two face sets
+        string apart = Export(IfcProfile.Current, MeshedProduct());
+        var sets = Regex.Matches(apart, @"=IFCCONNECTEDFACESET\(\(([^)]*)\)\)");
+        Assert.Equal(2, sets.Count);
+        Assert.All(sets, set => Assert.Single(set.Groups[1].Value.Split(',')));
+        var model = Regex.Match(apart, @"=IFCFACEBASEDSURFACEMODEL\(\(([^)]*)\)\)");
+        Assert.Equal(2, model.Groups[1].Value.Split(',').Length);
+        Assert.Single(Regex.Matches(apart, @"=IFCFACEBASEDSURFACEMODEL\("));
+
+        // moved to share a corner they are one connected set
+        var touching = MeshedProduct();
+        touching.Geometry!.Faces[7].OuterVertices = [[0.25, 0, 5], [0.5, 0, 5], [0.25, 0, 5.5]];
+        string joined = Export(IfcProfile.Current, touching);
+        var one = Assert.Single(Regex.Matches(joined, @"=IFCCONNECTEDFACESET\(\(([^)]*)\)\)"));
+        Assert.Equal(2, one.Groups[1].Value.Split(',').Length);
+    }
+
+    [Fact]
+    public void ConnectedFaceGroups_ChainFacesThroughSharedVertices()
+    {
+        var geometry = MeshedProduct().Geometry!;
+        geometry.Faces[8].OuterVertices = [[0.25, 0, 5], [0.4, 0, 5], [0.25, 0, 5.5]];   // touches 6 at one corner
+        geometry.Faces[9].OuterVertices = [[0.4, 0, 5], [0.45, 0, 5], [0.4, 0, 5.5]];    // touches 8 only: chained to 6
+
+        Assert.Equal([[6, 8, 9], [7]], IfcExporter.ConnectedFaceGroups(geometry, [9, 6, 7, 8]));
     }
 
     [Fact]

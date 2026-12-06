@@ -203,6 +203,17 @@ public class IfcExporterCircularSegmentTests
     }
 
     [Fact]
+    public void MappedInstance_WhoseOwnPlacedSymbolsWereClipped_KeepsItsLegacyGrade()
+    {
+        // the legacy profile never wrote the body from the mapped symbols' full geometry: the cut of the instance still counts
+        ExportMapped(Tube(0.25, 0, provenance: true), PipeCategory, IfcProfile.Legacy, symbolClipped: false, out var plain, instanceClipped: true);
+        ExportMapped(Tube(0.25, 0, provenance: true), PipeCategory, IfcProfile.Legacy, symbolClipped: false, out var unclipped, instanceClipped: false);
+
+        Assert.Equal(GeometryQualityClass.Approximated, Assert.Single(plain).Quality);
+        Assert.Equal(GeometryQualityClass.Exact, Assert.Single(unclipped).Quality);
+    }
+
+    [Fact]
     public void DirectInstance_WhoseBodyWasClipped_StillGradesApproximated()
     {
         GeometryData clipped = Tube(0.25, 0, provenance: true);

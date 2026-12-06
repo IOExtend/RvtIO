@@ -4589,7 +4589,7 @@ public partial class IfcExporter
                         elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile))))
             {
                 elemPlacementId = w.Add("IFCLOCALPLACEMENT", $"{R(elemStoreyPlacementId)},{R(axisId)}");
-                bodyFromMappedSymbols = true;
+                bodyFromMappedSymbols = CurrentProfile;
                 withFaces++;
             }
             else if (richFaces > 0)
@@ -8497,8 +8497,25 @@ public partial class IfcExporter
         if (mappedItems.Count == 0) return false;
         int mappedRepresentationId = w.Add("IFCSHAPEREPRESENTATION",
             $"{R(subCtxId)},{S("Body")},{S("MappedRepresentation")},{StepWriter.List(mappedItems.Select(R))}");
+        var representationIds = new List<int> { mappedRepresentationId };
+        // The Light Source solids the instance owns (UseLightSourceGeometryCurrent appended them to its geometry, which the maps do
+        // not write) go beside the mapped body, as a Body representation of their own. A symbol that has a Light Source of its own
+        // holds it in its map already, and the placed copy the instance carries of it is not written a second time.
+        if (CurrentProfile && element.SerializedComputedSymbolGeometry == null
+            && element.LightSourceGeometry is { Faces.Count: > 0 } light
+            && !instances.Any(instance => elementsById.TryGetValue(instance.SymbolId, out var owner)
+                && owner.LightSourceGeometry is { Faces.Count: > 0 }))
+        {
+            var lightWrite = CreateFacetedShapeRepresentations(w, light, subCtxId);
+            representationIds.AddRange(lightWrite.RepresentationIds);
+            outcome = new BodyRepresentationWriteOutcome(
+                outcome.HasSurfaceModel || lightWrite.Outcome.HasSurfaceModel,
+                outcome.HasClosedBrepOrSweptSolidBody || lightWrite.Outcome.HasClosedBrepOrSweptSolidBody,
+                outcome.OpenShellCount + lightWrite.Outcome.OpenShellCount,
+                outcome.OpenShellFaceCount + lightWrite.Outcome.OpenShellFaceCount);
+        }
         productShapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE",
-            $"$,$,{StepWriter.List(R(mappedRepresentationId))}");
+            $"$,$,{StepWriter.List(representationIds.Select(R))}");
         return true;
     }
 
@@ -9328,7 +9345,7 @@ public partial class IfcExporter
             var openShellIds = new List<int>();
             var surfaceFaces = new HashSet<int>();
             var surfaceNodes = new HashSet<int>();
-            int looseSetId = 0;
+            var looseSetIds = new List<int>();
             // ExportBodyAsBRep: a body whose volume cannot be computed (an open shell) is one
             // IfcFaceBasedSurfaceModel of connected face sets, not an IfcShellBasedSurfaceModel of
             // open shells; beside solid items the shell stays an open shell
@@ -9352,9 +9369,11 @@ public partial class IfcExporter
                 if (CurrentProfile && LooseMeshFaces(geo, faceEntityByIndex.Keys.Where(index => !assignedFaces.Contains(index) && !surfaceFaces.Contains(index))) is { Count: > 0 } looseFaces)
                 {
                     // Revit's exporter writes the open mesh of a family (faces that belong to no Geometry node and to no solid) as a
-                    // surface of its own beside the solids (an IfcFaceBasedSurfaceModel of one connected face set, as Revit writes a
-                    // body it cannot close); the explicit topology does not hold these faces
-                    looseSetId = w.Add("IFCCONNECTEDFACESET", StepWriter.List(looseFaces.Select(index => R(faceEntityByIndex[index]))));
+                    // surface of its own beside the solids (an IfcFaceBasedSurfaceModel of connected face sets, as Revit writes a
+                    // body it cannot close); the explicit topology does not hold these faces. A face set holds faces that are
+                    // connected, so each group of faces that share vertices is a set of its own
+                    foreach (var component in ConnectedFaceGroups(geo, looseFaces))
+                        looseSetIds.Add(w.Add("IFCCONNECTEDFACESET", StepWriter.List(component.Select(index => R(faceEntityByIndex[index])))));
                     emittedOpenShellCount++;
                     emittedOpenShellFaceCount += looseFaces.Count;
                     foreach (int faceIndex in looseFaces) surfaceFaces.Add(faceIndex);
@@ -9377,7 +9396,7 @@ public partial class IfcExporter
                     surfaceNodes.Add(geo.Faces[faceIndex].GeometryNode);
             }
 
-            if (openShellIds.Count > 0 || looseSetId > 0)
+            if (openShellIds.Count > 0 || looseSetIds.Count > 0)
             {
                 hasSurfaceModel = true;
                 var surfaceItems = new List<int>();
@@ -9389,8 +9408,8 @@ public partial class IfcExporter
                         _bodyItemOrigins[surfaceId] = (geo, surfaceNode);
                     surfaceItems.Add(surfaceId);
                 }
-                if (looseSetId > 0)
-                    surfaceItems.Add(w.Add("IFCFACEBASEDSURFACEMODEL", StepWriter.List(R(looseSetId))));
+                if (looseSetIds.Count > 0)
+                    surfaceItems.Add(w.Add("IFCFACEBASEDSURFACEMODEL", StepWriter.List(looseSetIds.Select(R))));
                 representationIds.Add(w.Add("IFCSHAPEREPRESENTATION",
                     $"{R(subCtxId)},{S("Body")},{S("SurfaceModel")},{StepWriter.List(surfaceItems.Select(R))}"));
             }
@@ -9403,6 +9422,36 @@ public partial class IfcExporter
                 HasClosedBrepOrSweptSolidBody: brepIds.Count > 0,
                 OpenShellCount: emittedOpenShellCount,
                 OpenShellFaceCount: emittedOpenShellFaceCount));
+    }
+
+    /// <summary>The faces of <paramref name="faces"/> (indices into the faces of <paramref name="geo"/>) grouped by connectivity: two
+    /// faces are in one group when a chain of faces joins them, each sharing a vertex (at the precision the points are written
+    /// with) with the next. Groups are ordered by their lowest face index, faces within a group by index.</summary>
+    internal static List<List<int>> ConnectedFaceGroups(GeometryData geo, IReadOnlyList<int> faces)
+    {
+        var parent = faces.ToDictionary(index => index, index => index);
+        int Find(int index)
+        {
+            while (parent[index] != index) { parent[index] = parent[parent[index]]; index = parent[index]; }
+            return index;
+        }
+        var owner = new Dictionary<(long X, long Y, long Z), int>();
+        foreach (int index in faces)
+        {
+            var face = geo.Faces[index];
+            foreach (var vertex in (face.OuterVertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(loop => loop)))
+            {
+                if (vertex.Length < 3) continue;
+                var key = IfcPrecisionKeyFeet(vertex);
+                if (owner.TryGetValue(key, out int other))
+                {
+                    int a = Find(index), b = Find(other);
+                    if (a != b) parent[Math.Max(a, b)] = Math.Min(a, b);
+                }
+                else owner[key] = index;
+            }
+        }
+        return faces.OrderBy(index => index).GroupBy(Find).OrderBy(group => group.Min()).Select(group => group.ToList()).ToList();
     }
 
     /// <summary>The faces among <paramref name="candidates"/> (indices into the faces of <paramref name="geo"/>) that the explicit

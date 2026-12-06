@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export, current profile (review fixes): the Light Source solid an instance owns is written beside the mapped body of a
+  fixture (a `Body` representation of its own; a Light Source of the symbol stays in the map and is not written twice); the Light
+  Source candidates of a block whose body comes from a mesh or placed symbols are kept; the loose open mesh of a family is written
+  as one `IfcConnectedFaceSet` per group of faces that share vertices, in the one `IfcFaceBasedSurfaceModel`; and a clipped
+  instance mapped to an unclipped symbol keeps its approximated grade in the legacy profile (the exact grade is the current
+  profile's). The legacy profile's IFC, GLB and compact JSON are byte-identical on the four sample files.
 - Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
 - IFC export, current profile: a family solid whose stored faces are a tessellated cylinder with analytic-cylinder provenance
   (triangulated or stacked sides, caps with an alternative ring order) is written as an `IfcExtrudedAreaSolid` over an

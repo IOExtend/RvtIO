@@ -159,6 +159,28 @@ public class LightSourceGeometryTests
     }
 
     [Fact]
+    public void ABlockWhoseBodyComesFromAMeshOrSymbols_KeepsTheLightSourceCandidatesOfItsWalk()
+    {
+        var candidates = Tetrahedron(10, 2, 77);
+        var shells = new List<GRepSolid> { new() { FaceIndices = [0, 1, 2, 3], IsClosed = true } };
+        // the block the mesh (or the instance) fallback returns has no face of the walk: it carries the candidates and shells
+        var mesh = new GRepData { Faces = [], BoundingBox = [0, 0, 0, 1, 1, 1] };
+        var kept = GRepParserV2.WithLightSourceCandidates(mesh, candidates, _ => shells);
+
+        Assert.Same(mesh, kept);
+        Assert.Same(candidates, kept!.LightSourceFaces);
+        Assert.Same(shells, kept.LightSourceSolids);
+        var light = ElementBuilder.BuildLightSourceGeometry(kept, StateWith(77, Light));
+        Assert.Equal(4, light!.Faces.Count);
+        Assert.Empty(kept.Faces);
+        // nothing to keep, or no block: unchanged
+        Assert.Null(GRepParserV2.WithLightSourceCandidates(null, candidates, _ => shells));
+        var bare = new GRepData();
+        Assert.Null(GRepParserV2.WithLightSourceCandidates(bare, null, _ => shells)!.LightSourceFaces);
+        Assert.Null(GRepParserV2.WithLightSourceCandidates(bare, [], _ => shells)!.LightSourceSolids);
+    }
+
+    [Fact]
     public void TheLightSolids_ComeAfterTheFullGeometryOfTheElement_WithItsNestedPartsAndFlags()
     {
         var light = ElementBuilder.BuildLightSourceGeometry(Block(lightStyle: 77), StateWith(77, Light))!;

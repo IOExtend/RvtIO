@@ -3593,9 +3593,17 @@ internal static partial class GRepParserV2
             gd.SourceCapAreas = MeasureHorizontalCaps(c, bodyFaceHandles, handleToSurf, loopsByFace);
         }
 
+        // The closed shells of the Light Source candidates (their faces are in no body, so gd.Faces does not hold them)
+        List<GRepSolid> LightSourceShells(List<GRepFace> faces) => BuildTopologicalSolids(faces, lightSourceHandles,
+            c.Edges.Where(edge => (lightSourceCandidates.Contains(edge.FaceA) || lightSourceCandidates.Contains(edge.FaceB))
+                    && !deadFaces.Contains(edge.FaceA) && !deadFaces.Contains(edge.FaceB))
+                .Select(edge => (edge.FaceA, edge.FaceB)));
+
         if (gd.Faces.Count == 0 && gd.LightingBodyMeasures == null && gd.SourceBodyMeasures == null
             && !(requireCompleteWalk && bodyFaceHandles.Count == 0))
-            return PolyMeshGeometry(c) ?? (c.Instances.Count > 0 ? InstanceGeometry(c) : null);
+            // the body comes from a mesh or from the symbols placed in it: the Light Source of the block goes with it
+            return WithLightSourceCandidates(PolyMeshGeometry(c) ?? (c.Instances.Count > 0 ? InstanceGeometry(c) : null),
+                gd.LightSourceFaces, LightSourceShells);
 
         if (c.ExactPlanarSpaceBoundary)
         {
@@ -3690,10 +3698,7 @@ internal static partial class GRepParserV2
                         && !chainFaces.Contains(edge.FaceA) && !chainFaces.Contains(edge.FaceB))
                 .Select(edge => (edge.FaceA, edge.FaceB))));
         if (gd.LightSourceFaces is { Count: > 0 } lightSourceFaces)
-            gd.LightSourceSolids = BuildTopologicalSolids(lightSourceFaces, lightSourceHandles,
-                c.Edges.Where(edge => (lightSourceCandidates.Contains(edge.FaceA) || lightSourceCandidates.Contains(edge.FaceB))
-                        && !deadFaces.Contains(edge.FaceA) && !deadFaces.Contains(edge.FaceB))
-                    .Select(edge => (edge.FaceA, edge.FaceB)));
+            gd.LightSourceSolids = LightSourceShells(lightSourceFaces);
         if (measureSourceNodes && gd.Solids.Count > 1)
         {
             // The saved framing cut keeps the trimmed body's faces and the detached pieces in separate shells.
@@ -3779,6 +3784,18 @@ internal static partial class GRepParserV2
             }
         }
         return edges.Count == 0;
+    }
+
+    /// <summary><paramref name="block"/> (null: none), a block whose body comes from a mesh or from placed symbols and which has no
+    /// face of its own, with the Light Source candidates of the walk that returned it and their closed shells
+    /// (<paramref name="shellsOf"/>), which <c>ElementBuilder.BuildLightSourceGeometry</c> reads.</summary>
+    internal static GRepData? WithLightSourceCandidates(GRepData? block, List<GRepFace>? candidates,
+        Func<List<GRepFace>, List<GRepSolid>> shellsOf)
+    {
+        if (block == null || candidates is not { Count: > 0 }) return block;
+        block.LightSourceFaces = candidates;
+        block.LightSourceSolids = shellsOf(candidates);
+        return block;
     }
 
     internal static List<GRepSolid> BuildTopologicalSolids(
