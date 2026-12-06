@@ -51,6 +51,147 @@ public class PlanWireTests
     }
 
     [Theory]
+    [InlineData(1, 0, 0.984, 0, 0.984, true, 0.984)]
+    [InlineData(1, 1, -0.45, 0.984, 0.984, true, 0.984)]
+    [InlineData(0, 1, 0.984, 0.984, 0.984, true, 0)]
+    [InlineData(1, 1, 0.1617, 0, 0.375, true, 0)]
+    [InlineData(1, 1, 0, 0, 0, false, 0)]
+    public void ReadWireEndsStopAtTheDeviceSymbolOnlyWhenTheyFollowTheDevice(int startFlag, int endFlag, double startX,
+        double startY, double endExtent, bool offsets, double expectedStart)
+    {
+        var walk = new Walk { Exact = true };
+        void Add(string field, CaptureKind kind, long integer, double real) => walk.Captures.Add(new(
+            $"RbsWireCurve.{field}", kind, integer, real, null, true, -1, "RbsWireCurve", field));
+        Add("m_eType", CaptureKind.Integer, 0, 0);
+        Add("m_bDrawCircularArc", CaptureKind.Integer, 1, 0);
+        Add("m_bDynamicUpdateEnds@0", CaptureKind.Integer, startFlag, 0);
+        Add("m_bDynamicUpdateEnds@1", CaptureKind.Integer, endFlag, 0);
+        if (offsets)
+        {
+            Add("m_startOffsetVector@0", CaptureKind.Real, 0, startX);
+            Add("m_startOffsetVector@1", CaptureKind.Real, 0, startY);
+            Add("m_startOffsetVector@2", CaptureKind.Real, 0, 21.005);
+            Add("m_endOffsetVector@0", CaptureKind.Real, 0, 0.1);
+            Add("m_endOffsetVector@1", CaptureKind.Real, 0, -endExtent);
+            Add("m_endOffsetVector@2", CaptureKind.Real, 0, 21.005);
+        }
+        const string key = "all:RbsFigureCurve.m_rgPoints";
+        walk.Captures.Add(new(key + "#", CaptureKind.Integer, 3, 0, null, true, -1, "RbsFigureCurve", "m_rgPoints"));
+        for (int i = 0; i < 3; i++)
+            for (int axis = 0; axis < 3; axis++)
+                walk.Captures.Add(new($"{key}@{i}/{axis}", CaptureKind.Real, 0, i + axis, null, true, -1,
+                    "RbsFigureCurve", "m_rgPoints"));
+
+        var wire = PlanWireReader.Read(walk)!;
+
+        Assert.Equal(expectedStart, wire.StartClearance);
+        Assert.Equal(endFlag == 1 && offsets && endExtent >= 0.25 ? endExtent : 0, wire.EndClearance);
+    }
+
+    [Fact]
+    public void WireStopsWhereTheSavedParabolaLeavesTheSymbolAndBulgesBetweenTheCutPoints()
+    {
+        var plain = PlanPrinter.WireSpline((0, 0), (2.5, 2.5), (5, 0), false);
+        var cut = PlanPrinter.WireSpline((0, 0), (2.5, 2.5), (5, 0), false, startClearance: 1);
+
+        // x(t) = 5t and y(t) = 5t(1 - t): the curve leaves the unit square on its right side at t = 0.2.
+        Assert.Equal(1, cut[0].X, 9);
+        Assert.Equal(0.8, cut[0].Y, 9);
+        Assert.Equal((5d, 0d), cut[^1]);
+        // The arc between (1, 0.8) and (5, 0) keeps the control vertex, so it rises above the saved curve.
+        Assert.InRange(cut.Max(p => p.Y), 1.47, 1.4882);
+        Assert.InRange(plain.Max(p => p.Y), 1.24, 1.2501);
+    }
+
+    [Fact]
+    public void CircularWireIsCutOnTheSavedArcAtTheSymbolBoundary()
+    {
+        var cut = PlanPrinter.WireSpline((0, 0), (2.5, 2.5), (5, 0), true, 1, 1);
+
+        // The saved arc is the circle of radius 5 / sqrt(2) around (2.5, -2.5).
+        double radius = 5 / Math.Sqrt(2);
+        foreach (var end in new[] { cut[0], cut[^1] })
+        {
+            Assert.Equal(1, Math.Max(Math.Abs(end.X - (end.X < 2.5 ? 0 : 5)), Math.Abs(end.Y)), 6);
+            Assert.Equal(radius, Math.Sqrt((end.X - 2.5) * (end.X - 2.5) + (end.Y + 2.5) * (end.Y + 2.5)), 6);
+        }
+        Assert.Equal(cut[0].Y, cut[^1].Y, 9);
+        Assert.Equal(5 - cut[^1].X, cut[0].X, 9);
+    }
+
+    [Fact]
+    public void RedrawnArcTakesItsWeightFromTheNewChord()
+    {
+        var cut = PlanPrinter.WireSpline((0, 0), (2.5, 2.5), (5, 0), true, 1, 1);
+
+        // The cut points are (1, 0.70156) and (4, 0.70156). The control vertex (2.5, 2.5) sees that chord at the angle whose
+        // cosine, 0.64051, weights the arc; its apex is then 1.40373. The saved weight, cos 45 degrees, would give 1.44650.
+        Assert.InRange(cut.Max(p => p.Y), 1.4035, 1.4040);
+    }
+
+    [Fact]
+    public void WireWhoseSymbolsCoverMoreThanHalfOfItIsLeftWhole()
+    {
+        var plain = PlanPrinter.WireSpline((0, 0), (2.5, 2.5), (5, 0), false);
+
+        // The saved parabola leaves a square of half size 3 only after its middle, so the two cuts would cross.
+        Assert.Equal(plain, PlanPrinter.WireSpline((0, 0), (2.5, 2.5), (5, 0), false, 3, 3));
+        Assert.Equal(plain, PlanPrinter.WireSpline((0, 0), (2.5, 2.5), (5, 0), false, 3, 0));
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(0, 1)]
+    [InlineData(0, 0)]
+    public void DrawnWireStartsAtTheSymbolEdgeInPaperUnits(double startFeet, double endFeet)
+    {
+        string StartOf(double start, double end)
+        {
+            var data = new RevitFileInfo
+            {
+                Elements = [new Element
+                {
+                    Id = 1, SerializedOwnerDbViewId = 10, CategoryId = (int)BuiltInCategory.OST_Wire,
+                    PlanWire = new PlanWire([(0, 0), (5, 5), (10, 0)], false, start, end),
+                }],
+            };
+            var page = new PdfDocument().AddPage(new(100, 100));
+            PlanPrinter.DrawWires(page, RvtDocument.FromInfo(data), 10, EmptyContent(), 100, 5, 5);
+            return page.Content;
+        }
+
+        (double X, double Y) FirstPoint(string content, bool last)
+        {
+            var matches = System.Text.RegularExpressions.Regex.Matches(content, @"(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?) [ml]\b");
+            var match = last ? matches[^1] : matches[0];
+            return (double.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        string whole = StartOf(0, 0);
+        string trimmed = StartOf(startFeet, endFeet);
+        var wholeStart = FirstPoint(whole, false);
+        var trimmedStart = FirstPoint(trimmed, false);
+        var wholeEnd = FirstPoint(whole, true);
+        var trimmedEnd = FirstPoint(trimmed, true);
+
+        // One foot at 1:100 is 3.048 mm on paper. The saved parabola leaves that square on its side after a tenth of the
+        // curve: 3.048 mm across and 3.048 * 0.9 mm along the vertical.
+        const double pointsPerMillimetre = 72 / 25.4;
+        if (startFeet > 0)
+        {
+            Assert.Equal(3.048 * pointsPerMillimetre, Math.Abs(trimmedStart.X - wholeStart.X), 2);
+            Assert.Equal(3.048 * 0.9 * pointsPerMillimetre, Math.Abs(trimmedStart.Y - wholeStart.Y), 2);
+        }
+        else
+            Assert.Equal(wholeStart, trimmedStart);
+        if (endFeet > 0)
+            Assert.Equal(3.048 * pointsPerMillimetre, Math.Abs(trimmedEnd.X - wholeEnd.X), 2);
+        else
+            Assert.Equal(wholeEnd, trimmedEnd);
+    }
+
+    [Theory]
     [InlineData(10, false, true)]
     [InlineData(11, false, false)]
     [InlineData(10, true, false)]

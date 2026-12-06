@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Added
 
+- Stop an electrical wire at the symbol of the device it follows, as the reference does: an end whose saved
+  dynamic-update flag is set is cut where the saved curve leaves the square given by the end's saved offset, and the
+  arc is redrawn between the two cut points around the same middle vertex.
 - Print the saved solid surface patterns of structural columns and framing in Hidden Line elevations, as sections
   already did.
 - Fill the top of a framing member in a Fine wireframe plan that shows surface patterns with the solid pattern of its

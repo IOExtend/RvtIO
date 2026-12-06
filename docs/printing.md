@@ -275,6 +275,12 @@ row count must agree with the saved table. A stored initial spacer separates the
 Sheet plans print two- and three-vertex arc wires in their owning view. The middle vertex controls a
 quadratic spline. The stored circular flag sets its rational weight using the projected starting
 tangent and chord. Only the portions of the spline inside the saved model crop are written to the PDF.
+A wire end that follows its device, which is an end whose saved dynamic-update flag is set, stops at the
+device symbol. The larger planar component of the end's saved offset vector is the half extent of the symbol in
+feet, read when it is at least a quarter of a foot. The wire is cut where its saved curve leaves the square of that
+half size around the end, and the arc is drawn again between the two cut points around the same middle vertex
+with the weight recomputed from the new chord, so it bulges more than the part of the saved curve it replaces.
+An end without the flag runs to its saved point.
 The electrical discipline suppresses generated room fills, tags and legends.
 Decoded room schemes, authored tags and placed legends remain available. Medium-detail electrical plans
 print the saved plan linework of lighting fixtures whose placed body bounds intersect the primary
@@ -293,7 +299,8 @@ Vertical tee branches use the pipe rise or drop subcategory.
 
 Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
-the saved annotation crop before fitting the dashes. Connected wire-end adjustments, home-run
+the saved annotation crop before fitting the dashes. Wire ends attached by an offset shorter than a quarter of a
+foot, the opaque symbol that hides a wire end running to a device centre, home-run
 decorations, circuit tags, type-dependent tag outlines, lighting fixture display in the view depth
 below the primary range, and families without a decoded symbol still need display support.
 
