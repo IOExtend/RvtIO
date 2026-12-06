@@ -21,11 +21,17 @@ internal static class ShadedViewport
     private readonly record struct PaneSpan(Pane Pane, int Start, int End);
     private readonly record struct PaneHit(Pane Pane, double Depth, double PatternInk, double EdgeInk, double CutInk, double ShadowFactor);
 
-    // Flat Colors and Realistic use the stored material colors. Appearance textures are not decoded here.
+    // Flat Colors uses the stored shading color of the material; Realistic uses the color of its appearance asset when that is
+    // a plain color. Appearance textures are not decoded here.
     internal static bool SupportsSavedModelView(Element view) => view is
         { HasSavedOrthographicProjection: true, OrthographicDisplay: { Surfaces: 7 or 8, Transparency: 0 } }
         or { HasSavedOrthographicProjection: true, OrthographicModelBounds: not null, SolarStudy: null,
             OrthographicDisplay: { Surfaces: 4, Transparency: 0 } };
+
+    // A Realistic view lights a face with a constant ambient part and a diffuse part of the sun. Fitted to the samples' Realistic
+    // views, which carry Sunlight 30 and 73: the same weights fit both, so the Sunlight slider does not scale them.
+    private const double RealisticAmbient = 0.75;
+    private const double RealisticSun = 0.7;
 
     internal static (double X, double Y, double Width, double Height)? Render(PdfPage page, RvtDocument document,
         Element view, double anchorX, double anchorY, int scale)
@@ -134,6 +140,8 @@ internal static class ShadedViewport
             var element = document.GetElement(id);
             int rgb = element?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value
                 is int value and >= 0 and <= 0xffffff ? value : 0xc0c0c0;
+            // A Realistic view draws the colour of the appearance asset; the stored shading colour is the one of the other styles.
+            if (display?.Surfaces == 8 && element?.SerializedMaterialAssetColor is int assetColor) rgb = assetColor;
             // Reserve pure white for the image's transparent background.
             if (rgb == 0xffffff) rgb = 0xfefefe;
             double transparency = element?.SerializedMaterialTransparency is > 0 and <= 1 and double exact
@@ -479,7 +487,9 @@ internal static class ShadedViewport
                 if (sceneLight is { } light)
                 {
                     if (materialId <= 0 && !filled) surfaceColor = 0x808080;
-                    surfaceColor = ShadeColor(surfaceColor, SolarFaceLight(normal, light.Sun, lightHalf,
+                    surfaceColor = ShadeColor(surfaceColor, display?.Surfaces == 8
+                        ? RealisticAmbient + RealisticSun * Math.Max(0, Dot(light.Sun.X, light.Sun.Y, light.Sun.Z, normal))
+                        : SolarFaceLight(normal, light.Sun, lightHalf,
                         light.Intensity, material.Shininess, material.Smoothness));
                 }
                 AddSurface(rings.Select(loop => loop.Select(Project).ToArray()).ToArray(), normal, facing,
@@ -815,14 +825,14 @@ internal static class ShadedViewport
     private static double OutlineSupport(double[] bounds, double x, double y, double z) =>
         x * bounds[x < 0 ? 0 : 3] + y * bounds[y < 0 ? 1 : 4] + z * bounds[z < 0 ? 2 : 5];
 
-    /// <summary>The direction to the sun of a Shaded view whose lighting follows the camera, in model space. The saved
+    /// <summary>The direction to the sun of a Shaded or Realistic view whose lighting follows the camera, in model space. The saved
     /// angles live in the camera's own frame: the azimuth turns from the viewing direction towards the right of the
     /// screen, and the altitude rises from the plane of the view's horizontal axes towards its up axis. In an isometric
     /// view that is higher than the horizon altitude of the same numbers. The lighting model is the calibrated one for
     /// zero configured ambient light; other views have none.</summary>
     private static Vector3? ViewRelativeSun(ViewCropFrame camera, ViewModelDisplay? display)
     {
-        if (display is not { Surfaces: 4, Transparency: 0 }
+        if (display is not { Surfaces: 4 or 8, Transparency: 0 }
             || display.Lighting is not { Lighting: 1, Ambient: 0, Sunlight: >= 0 and <= 100, ViewRelativeSun: { } angles }) return null;
         double cosAltitude = Math.Cos(angles.Altitude);
         double ahead = Math.Cos(angles.Azimuth) * cosAltitude, aside = Math.Sin(angles.Azimuth) * cosAltitude;

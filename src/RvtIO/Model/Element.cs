@@ -688,6 +688,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool? SerializedMaterialUsesRenderAppearance { get; set; }
 
+        /// <summary>The colour (Revit 0x00BBGGRR) of the material's appearance asset, the one a Realistic view draws; null when the
+        /// asset holds no plain colour (a texture, or an asset the file does not store).</summary>
+        [JsonIgnore]
+        internal int? SerializedMaterialAssetColor { get; set; }
+
         /// <summary>The lowest and highest elevation (feet) at which a Grid is shown in plan views
         /// (the V envelope of its DatumPlane surface).</summary>
         [JsonIgnore]

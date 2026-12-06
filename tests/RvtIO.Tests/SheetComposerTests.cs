@@ -2652,7 +2652,7 @@ public class SheetComposerTests
         };
 
     private static (byte Red, byte Green, byte Blue) RenderSavedView(ViewLighting? lighting, string face,
-        (int Pattern, int Color)? projectionFill = null)
+        (int Pattern, int Color)? projectionFill = null, int surfaces = 4, (int Shading, int? Asset)? material = null)
     {
         int category = (int)BuiltInCategory.OST_MechanicalEquipment;
         var (normal, vertices) = SavedViewFace(face);
@@ -2661,19 +2661,24 @@ public class SheetComposerTests
         view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]);
         view.HasSavedOrthographicProjection = true;
-        view.OrthographicDisplay = new(4, false, projectionFill.HasValue, 0)
+        view.OrthographicDisplay = new(surfaces, false, projectionFill.HasValue, 0)
         {
             Lighting = lighting,
             CategoryProjectionFills = projectionFill is { } fill
                 ? new Dictionary<int, (int, int)> { [category] = fill } : null,
         };
+        var surfaceMaterial = new Element { Id = 501, SerializedMaterialAssetColor = material?.Asset };
+        if (material is { } stored) Add(surfaceMaterial, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, stored.Shading);
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
             Elements = [view, new Element
             {
                 Id = 400, CategoryId = category,
-                Geometry = new() { Faces = [new() { Normal = normal, OuterVertices = [.. vertices] }] },
-            }],
+                Geometry = new() { Faces = [new()
+                {
+                    Normal = normal, OuterVertices = [.. vertices], RenderStyleId = material.HasValue ? surfaceMaterial.Id : null,
+                }] },
+            }, .. material.HasValue ? new[] { surfaceMaterial } : Array.Empty<Element>()],
             FillPatterns = new Dictionary<int, (string Name, IReadOnlyList<TfBlockDeserializer.PatternGrid> Grids)>
             {
                 [501] = ("Pattern", []),
@@ -2783,6 +2788,34 @@ public class SheetComposerTests
         var (red, green, blue) = RenderSavedView(SavedViewLighting(0, 60), "top", (501, 0x00808040));
 
         Assert.Equal(((byte)48, (byte)96, (byte)96), (red, green, blue));
+    }
+
+    [Theory]
+    // Realistic draws the colour of the appearance asset; Flat Colors, and a Realistic material without an asset colour, keep the
+    // stored shading colour. The colours are Revit's 0x00BBGGRR: 0x00808040 is red 64, green 128, blue 128.
+    [InlineData(8, 0x00808040, 0x00404080, 128, 64, 64)]
+    [InlineData(7, 0x00808040, 0x00404080, 64, 128, 128)]
+    [InlineData(8, 0x00808040, null, 64, 128, 128)]
+    public void ShadedViewport_DrawsTheAppearanceAssetColourOfAMaterialInARealisticView(
+        int surfaces, int shading, int? asset, byte red, byte green, byte blue)
+    {
+        Assert.Equal((red, green, blue),
+            RenderSavedView(null, "top", surfaces: surfaces, material: (shading, asset)));
+    }
+
+    [Theory]
+    // A Realistic face is the asset colour times a constant ambient 0.75 plus 0.7 of the diffuse sun, whatever the Sunlight slider
+    // says: the samples' views at Sunlight 30 and 73 fit the same weights. The top face of the view below has a cosine of 0.3928
+    // to the sun; the front face turns from it.
+    [InlineData("top", 30, 66, 131, 131)]
+    [InlineData("top", 73, 66, 131, 131)]
+    [InlineData("front", 30, 48, 96, 96)]
+    [InlineData("front", 73, 48, 96, 96)]
+    public void ShadedViewport_LightsARealisticViewFromTheSunThatFollowsTheCamera(
+        string face, long sunlight, byte red, byte green, byte blue)
+    {
+        Assert.Equal((red, green, blue), RenderSavedView(SavedViewLighting(0, 60, sunlight), face,
+            surfaces: 8, material: (0x00ff00ff, 0x00808040)));
     }
 
     [Fact]

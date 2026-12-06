@@ -322,7 +322,8 @@ gap between the header and the body grid.
 ## 3D views
 
 On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthographic camera, viewport position
-and scale. The projection uses the RVT material colours, the saved switches for edges and surface patterns,
+and scale. The projection uses the RVT material colours (Flat Colors the stored shading colour, Realistic the colour
+of the material's appearance asset, see below), the saved switches for edges and surface patterns,
 and the view's element and category visibility, including the visibility of an element's owner. It follows the
 crop and the section box when enabled. For surface transparency, the element override takes precedence over
 the category override and material. Standalone shape-driven bars in their ordinary non-solid, obscured mode
@@ -343,6 +344,22 @@ intensity; with cast shadows on, the shadow pass of the solar study runs as well
 the fill colour under the light. A view with ambient light other than zero, a sun fixed in the model, another
 lighting scheme or a sun below the horizon keeps the flat tones. Against the native export the lit tones still run
 about 2% high (top faces 194 against 190, shadowed faces 78 against 75); the cause was not traced.
+
+A Realistic view draws the colour of each material's appearance asset instead of the stored shading colour. The file
+keeps the whole asset in the material's own block, after the string `assetlibrary_base.fbx`, as named properties:
+a property is its name, eight zero bytes and a value, and a colour is four doubles (red, green, blue, alpha), each a
+byte over 255. The colour property depends on the schema of the asset: `generic_diffuse` (Generic), `metal_color`,
+`plasticvinyl_color`, `concrete_color`, `wallpaint_color`, `ceramic_color` and `metallicpaint_base_color`. A colour
+with an image linked to it (the property then carries `[0][1][FFFFFFFF][0x0157]` in place of the zero bytes), a
+tint of a texture (Hardwood, Stone, Masonry) and a glass or water transmittance are not read: Revit draws the image
+there, which the file does not hold, so those materials keep the stored shading colour. A Realistic view with a
+saved camera-relative sun is lit like a Shaded one, with its own weights: each face is the asset colour times
+`0.75 + 0.7 x max(0, cosine to the sun)`. The Realistic views the samples print carry Sunlight 30 (S202) and
+Sunlight 73 (S001) and fit the same weights, so the Sunlight slider does not scale them; scaling the sun term with it
+(`0.7 x Sunlight / 30`) brightened S001 past its reference (gray error 5.33 against 5.06). The weights come from a grid
+fit over rst_basic S001 and S202 (gray error 6.7 to 5.1 and 4.2 to 3.8). The wood and the steel plate of S001 still
+differ because their textures are not decoded: a material whose asset links an image (the Hardwood `hardwood_color`
+here) keeps its stored shading colour, which is much paler than the texture Revit draws.
 
 Supported analytical beams, columns and braces use the saved colour, line weight and endpoints of their
 straight display segments when the view shows analytical model categories. They follow the view's element and
@@ -2078,8 +2095,13 @@ rme_advanced (7) 38.8 / 56.0 against 96.4 / 96.8, school (2) 22.5 / 43.9 against
 `392a967b` mean is 93.1 / 94.2. That is far above the 62.4 / 85.4 mean recorded earlier in this document with a
 scorer outside the repository; the cause of the gap was not traced.
 The largest remaining gray error sits in a sheet with a general 3D view: rst_basic S001 (mean absolute gray
-error 6.7 at 100 dpi, 15.6% of the summed error of the 26 sheets), where the steel framing prints light because
-Revit shows its dark material colour; the view is Realistic and its appearance-asset colours are not decoded.
+error 6.7 at 100 dpi, 15.6% of the summed error of the 26 sheets), where the steel framing printed light because
+Revit shows its dark material colour; the view is Realistic. With the appearance-asset colours and the Realistic light
+(see 3D views) S001 is 5.1 (12.4%), S202 4.2 to 3.8, and the mean gray error of the 26 sheets 1.655 to 1.573; no
+other page changes outside the print stamp. The ink score does not follow: at ink 140 the mean over the 26 sheets is
+96.0 / 96.9 against 96.1 / 97.0, S001 88.64 / 92.92 becomes 88.49 / 90.67 and S202 recall 94.75 becomes 93.38. The lit
+Realistic tones lift faces that Revit draws dark above the ink threshold. What is left on S001 is the wood: the deck
+at the upper right is dark brown in Revit and pale yellow here, because the Hardwood texture is not in the file.
 rme_advanced M601 had the same kind of error (4.32, 9.8%) because Revit shades the duct faces by orientation and
 draws cast shadows where the print drew one flat tone. With the saved light of the view (see 3D views) its error
 is 3.11 (7.2%), recall / precision at ink 140 go from 94.59 / 95.23 to 95.79 / 97.11, and the mean over the 26

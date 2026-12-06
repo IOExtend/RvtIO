@@ -644,6 +644,10 @@ internal class ParsingState : JsonReadFacts
     /// shading entry (the colour of those comes from the holder vote). Key = material element ID.</summary>
     public Dictionary<uint, (int Transparency, int Smoothness)> MaterialFinishes { get; } = new();
 
+    /// <summary>The colour (Revit 0x00BBGGRR) of the appearance asset of a material, read from the main colour property of its
+    /// schema in the 0x09B6 block. Key = material element ID. A material whose asset colour is a texture has no entry.</summary>
+    public Dictionary<uint, int> MaterialAssetColors { get; } = new();
+
     /// <summary>HVAC space-type load parameters decoded from 0x085A blocks (HVACLoadSpaceType).
     /// Key = space-type element ID; Value = (BIP id -> value) for the ~14 heat-gain / load /
     /// air / set-point doubles stored at fixed offsets.</summary>

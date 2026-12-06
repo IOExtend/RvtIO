@@ -10,6 +10,9 @@ API between minor releases.
 
 - Light Shaded 3D views on sheets with the saved sun that follows the camera, and darken faces turned from it or in
   cast shadow by the saved shadow intensity.
+- Draw Realistic 3D views on sheets with the colour of the material's appearance asset (read from the material's own
+  block for the Generic, Metal, Plastic/Vinyl, Concrete, Wall Paint, Ceramic and Metallic Paint schemas; materials whose
+  colour is an image keep the stored shading colour) and light them with the saved camera-relative sun.
 - Print terrain shading beneath glazing marks on ground-level curtain panels in fine section details.
 - Shade inward wall finishes in fine section callouts with projected walls and terrain attenuation.
 - Blend the interior tone where visible panels of the same tree meet in overview sections.

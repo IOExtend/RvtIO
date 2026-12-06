@@ -247,4 +247,112 @@ public class BlockParserMaterialTests
         Assert.False(BlockParser.TryDecodeMaterialFinish(
             data, 0, data.Length, out _, out _));
     }
+
+    // The appearance asset of a material block: the header string, then properties as a name, eight zero bytes and a value.
+    private static byte[] AssetBlock(string beforeTheHeader, string property, double[] colour, bool linkedImage = false,
+        bool header = true)
+    {
+        var bytes = new List<byte>(new byte[0x26]);
+        void Text(string value)
+        {
+            bytes.AddRange(BitConverter.GetBytes(value.Length));
+            bytes.AddRange(System.Text.Encoding.Unicode.GetBytes(value));
+        }
+        if (beforeTheHeader.Length > 0)
+        {
+            Text(beforeTheHeader);
+            bytes.AddRange(new byte[8]);
+            foreach (double channel in colour) bytes.AddRange(BitConverter.GetBytes(channel));
+        }
+        if (header) Text("assetlibrary_base.fbx");
+        bytes.AddRange(new byte[8]);
+        Text("generic_glossiness");
+        bytes.AddRange(new byte[8]);
+        bytes.AddRange(BitConverter.GetBytes(0.5));
+        Text(property);
+        if (linkedImage) bytes.AddRange([0, 0, 0, 0, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x57, 0x01]);
+        else bytes.AddRange(new byte[8]);
+        foreach (double channel in colour) bytes.AddRange(BitConverter.GetBytes(channel));
+        bytes.AddRange(new byte[16]);
+        return bytes.ToArray();
+    }
+
+    [Theory]
+    [InlineData("metal_color")]
+    [InlineData("generic_diffuse")]
+    [InlineData("wallpaint_color")]
+    public void MaterialAssetColor_ReadsTheColourPropertyOfTheAsset(string property)
+    {
+        // 128/255, 64/255, 64/255: the file stores a byte over 255; Revit's colour is 0x00BBGGRR
+        double[] colour = [128 / 255d, 64 / 255d, 64 / 255d, 1];
+        byte[] block = AssetBlock("", property, colour);
+
+        Assert.True(BlockParser.TryReadMaterialAssetColor(block, 0, block.Length, out int rgb));
+        Assert.Equal(0x00404080, rgb);
+    }
+
+    [Fact]
+    public void MaterialAssetColor_LeavesAColourWhoseImageIsLinkedToTheShadingColour()
+    {
+        byte[] block = AssetBlock("", "generic_diffuse", [0.6, 0.6, 0.6, 1], linkedImage: true);
+
+        Assert.False(BlockParser.TryReadMaterialAssetColor(block, 0, block.Length, out _));
+    }
+
+    [Theory]
+    [InlineData("hardwood_tint_color")]
+    [InlineData("generic_diffuse_image_fade")]
+    [InlineData("common_Tint_color")]
+    public void MaterialAssetColor_IgnoresPropertiesThatAreNotTheColourOfASchema(string property)
+    {
+        byte[] block = AssetBlock("", property, [0.6, 0.6, 0.6, 1]);
+
+        Assert.False(BlockParser.TryReadMaterialAssetColor(block, 0, block.Length, out _));
+    }
+
+    [Fact]
+    public void MaterialAssetColor_IgnoresAMaterialWithoutAnAssetAndAColourBeforeTheAssetHeader()
+    {
+        double[] colour = [0.5, 0.5, 0.5, 1];
+
+        byte[] noHeader = AssetBlock("", "metal_color", colour, header: false);
+        Assert.False(BlockParser.TryReadMaterialAssetColor(noHeader, 0, noHeader.Length, out _));
+
+        // a property of the name before the header is not the asset's
+        byte[] before = AssetBlock("metal_color", "generic_glossiness_x", colour);
+        Assert.False(BlockParser.TryReadMaterialAssetColor(before, 0, before.Length, out _));
+    }
+
+    [Theory]
+    [InlineData(0.5, 0.5, 0.5, 0.5)]
+    [InlineData(1.5, 0.5, 0.5, 1)]
+    [InlineData(0.5, -0.1, 0.5, 1)]
+    [InlineData(0.5, 0.5, double.NaN, 1)]
+    public void MaterialAssetColor_RejectsValuesThatAreNotAColour(double red, double green, double blue, double alpha)
+    {
+        byte[] block = AssetBlock("", "metal_color", [red, green, blue, alpha]);
+
+        Assert.False(BlockParser.TryReadMaterialAssetColor(block, 0, block.Length, out _));
+    }
+
+    [Fact]
+    public void MaterialAssetColor_ReachesTheMaterialWhetherOrNotItHasAShadingEntry()
+    {
+        var info = new RvtIO.Model.RevitFileInfo();
+        var withEntry = new RvtIO.Model.Element { Id = 700, CategoryId = -2000700 };
+        var withoutEntry = new RvtIO.Model.Element { Id = 701, CategoryId = -2000700 };
+        var withoutAsset = new RvtIO.Model.Element { Id = 703, CategoryId = -2000700 };
+        info.Elements.AddRange([withEntry, withoutEntry, withoutAsset]);
+        var state = new RvtIO.Internal.ParsingState();
+        state.MaterialAppearances[700] = new RvtIO.Internal.MaterialAppearance("Steel", 0xFF0000, 64, 0, 50);
+        state.MaterialAssetColors[700] = 0x00404080;
+        state.MaterialAssetColors[701] = 0x00123456;
+        state.MaterialAssetColors[702] = 0x00654321;   // no element of that id
+
+        ElementBuilder.ApplyMaterialAppearance(info, state);
+
+        Assert.Equal(0x00404080, withEntry.SerializedMaterialAssetColor);
+        Assert.Equal(0x00123456, withoutEntry.SerializedMaterialAssetColor);
+        Assert.Null(withoutAsset.SerializedMaterialAssetColor);
+    }
 }

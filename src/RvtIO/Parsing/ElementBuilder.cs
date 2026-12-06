@@ -2921,6 +2921,9 @@ internal static partial class ElementBuilder
             }
         }
 
+        foreach (var (assetId, assetColor) in state.MaterialAssetColors)
+            if (byId.TryGetValue((int)assetId, out var assetMaterial)) assetMaterial.SerializedMaterialAssetColor = assetColor;
+
         // A material whose own block holds a transparency but no shading entry (the colour of those
         // comes from the native record or the holder vote below) keeps that transparency.
         foreach (var (finishId, finish) in state.MaterialFinishes)

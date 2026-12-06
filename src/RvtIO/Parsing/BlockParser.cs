@@ -387,6 +387,9 @@ internal static class BlockParser
             // (name + simple-graphics color, shininess, transparency, smoothness).
             if ((classIdx & 0xFFFF) == 0x09B6 && !state.MaterialAppearances.ContainsKey(eid))
                 ExtractMaterialAppearance(chunk, dataStart, dataEnd, eid, state.MaterialAppearances, state.MaterialFinishes);
+            if ((classIdx & 0xFFFF) == 0x09B6 && !state.MaterialAssetColors.ContainsKey(eid)
+                && TryReadMaterialAssetColor(chunk, dataStart, dataEnd, out int assetColor))
+                state.MaterialAssetColors[eid] = assetColor;
 
             // HVAC load energy defaults (heat gains, lighting/power loads, air changes, set
             // points) at fixed offsets. 0x085A = HVACLoadSpaceType, 0x0857 = HVACLoadBuildingType
@@ -1985,6 +1988,51 @@ internal static class BlockParser
 
     /// <summary>The first string of the appearance asset of a material; the text fields end before it.</summary>
     private const string MaterialAssetHeader = "assetlibrary_base.fbx";
+
+    /// <summary>The property that holds the colour of an appearance asset, one per schema of the asset (Generic, Metal, Plastic/Vinyl,
+    /// Concrete, Wall Paint, Ceramic, Metallic Paint). The schemas whose colour is a tint of a texture (Hardwood, Stone, Masonry) or a
+    /// transmittance (glass, water) are not listed: what Revit draws there is not this colour.</summary>
+    private static readonly string[] MaterialAssetColorProperties =
+    [
+        "generic_diffuse", "metal_color", "plasticvinyl_color", "concrete_color", "wallpaint_color", "ceramic_color",
+        "metallicpaint_base_color",
+    ];
+
+    /// <summary>The colour of the appearance asset in the 0x09B6 block of a material (Revit 0x00BBGGRR), the colour a Realistic view
+    /// draws. A property is stored as its name (a length-prefixed UTF-16 string), eight zero bytes and the value; a colour is four
+    /// doubles, red, green, blue and alpha, each a byte over 255. A colour with an image linked to it has [0][1][FFFFFFFF][0x0157]
+    /// in place of the zero bytes, and is not the colour Revit draws (the image is), so it is not read.</summary>
+    internal static bool TryReadMaterialAssetColor(byte[] d, int start, int end, out int color)
+    {
+        color = 0;
+        int header = IndexOfText(d, start, end, MaterialAssetHeader);
+        if (header < 0) return false;
+        foreach (string property in MaterialAssetColorProperties)
+        {
+            int at = IndexOfText(d, header, end, property);
+            if (at < 0) continue;
+            int value = at + 4 + 2 * property.Length;
+            if (value + 8 + 32 > end || d.AsSpan(value, 8).IndexOfAnyExcept((byte)0) >= 0) continue;
+            double red = BitConverter.ToDouble(d, value + 8), green = BitConverter.ToDouble(d, value + 16),
+                blue = BitConverter.ToDouble(d, value + 24), alpha = BitConverter.ToDouble(d, value + 32);
+            if (!(red is >= 0 and <= 1 && green is >= 0 and <= 1 && blue is >= 0 and <= 1 && alpha == 1)) continue;
+            color = Channel(red) | Channel(green) << 8 | Channel(blue) << 16;
+            return true;
+        }
+        return false;
+
+        static int Channel(double fraction) => (int)Math.Round(fraction * 255);
+    }
+
+    /// <summary>The offset of the first length-prefixed UTF-16 string equal to <paramref name="text"/> in [start, end), or -1.</summary>
+    private static int IndexOfText(byte[] d, int start, int end, string text)
+    {
+        byte[] pattern = new byte[4 + 2 * text.Length];
+        BitConverter.GetBytes(text.Length).CopyTo(pattern, 0);
+        System.Text.Encoding.Unicode.GetBytes(text, 0, text.Length, pattern, 4);
+        int at = d.AsSpan(start, end - start).IndexOf(pattern);
+        return at < 0 ? -1 : start + at;
+    }
 
     private static bool IsTextRun(byte[] d, int offset, int length)
     {
