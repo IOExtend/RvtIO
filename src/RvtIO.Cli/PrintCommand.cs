@@ -9,7 +9,7 @@ namespace RvtIO.Cli;
 
 /// <summary>
 /// <c>rvtio print &lt;file.rvt&gt; &lt;out.pdf|out.svg&gt; [--level &lt;id|name&gt;] [--view &lt;id|name&gt;] [--sheet &lt;id|number&gt;] [--where FILTER] [--scale &lt;n&gt;]
-/// [--paper A4|A3|A2|A1|A0]</c>: renders the plan of one level to PDF or SVG (<c>.svg</c>), or one or more plan views or sheets at their own scales to PDF
+/// [--paper A4|A3|A2|A1|A0] [--export-dpi &lt;n&gt;]</c>: renders the plan of one level to PDF or SVG (<c>.svg</c>), or one or more plan views or sheets at their own scales to PDF
 /// (see <see cref="PlanPrinter"/>). <c>--list-levels</c> and <c>--list-views</c> print what can be printed instead.
 /// <c>--where NAME=VALUE</c> (also <c>!=</c> and <c>~</c> for contains, <c>*</c> and <c>?</c> wildcards, repeatable) keeps
 /// only the sheets whose parameters match; it needs <c>--sheet</c>, <c>--all-sheets</c> or <c>--list-sheets</c>.
@@ -25,7 +25,7 @@ internal static class PrintCommand
         var sheetTexts = new List<string>();
         var whereTexts = new List<string>();
         var imageFiles = new Dictionary<int, (double X, double Y, double Width, double Height, string Path)>();
-        int scale = 100;
+        int scale = 100, exportDpi = 600;
         PdfPageSize? paper = null;
         bool listLevels = false, listViews = false, listSheets = false, allViews = false, allSheets = false;
         for (int i = 0; i < args.Length; i++)
@@ -48,10 +48,15 @@ internal static class PrintCommand
                 case "--all-sheets":
                     allSheets = true;
                     break;
-                case "--level" or "--view" or "--sheet" or "--scale" or "--paper":
+                case "--level" or "--view" or "--sheet" or "--scale" or "--paper" or "--export-dpi":
                     if (i + 1 >= args.Length) return Usage(error, arg + " requires a value.");
                     string value = args[++i];
                     if (arg == "--level") levelText = value;
+                    else if (arg == "--export-dpi")
+                    {
+                        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out exportDpi) || exportDpi <= 0)
+                            return Usage(error, "--export-dpi requires a positive whole number.");
+                    }
                     else if (arg == "--view") viewTexts.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                     else if (arg == "--sheet") sheetTexts.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                     else if (arg == "--scale")
@@ -115,7 +120,7 @@ internal static class PrintCommand
             return RvtExitCodes.Usage;
         }
 
-        var composeOptions = new SheetComposeOptions { PaperSize = paper };
+        var composeOptions = new SheetComposeOptions { PaperSize = paper, ExportDpi = exportDpi };
         if (imageFiles.Count > 0)
         {
             var images = new Dictionary<int, SheetViewportImage>();
@@ -565,7 +570,7 @@ internal static class PrintCommand
     {
         error.WriteLine(problem);
         error.WriteLine("Usage: rvtio print <file.rvt> <out.pdf|out.svg> [--level <id|name>] [--view <id|name>] [--sheet <id|number>] "
-            + "[--where FILTER] [--all-views] [--all-sheets] [--scale <n>] [--paper A4|A3|A2|A1|A0] "
+            + "[--where FILTER] [--all-views] [--all-sheets] [--scale <n>] [--paper A4|A3|A2|A1|A0] [--export-dpi <n>] "
             + "[--viewport-image ID X Y WIDTH HEIGHT JPEG] [--list-levels] [--list-views] [--list-sheets]");
         return RvtExitCodes.Usage;
     }

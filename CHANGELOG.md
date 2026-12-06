@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Added
 
+- Add `--export-dpi` to `rvtio print` and `SheetComposeOptions.ExportDpi` for the export quality of the Revit PDF a sheet
+  imitates (600 dpi by default, as before). Revit rounds the media of a metric sheet down to the device grid of that
+  quality, so a 840 × 594 mm sheet is one device unit lower in a 300 dpi export than in a 600 dpi export; the fitted
+  sheet falls on the pixel of the reference only on the grid of the reference.
 - Draw the ducts, duct fittings, flex ducts and pipes of a Coarse Hidden Line engineering section as single lines in
   the projection pen of their category, as the reference does, instead of the outlines of their bodies; a run that the
   cutting plane passes through keeps its line.
@@ -362,7 +366,6 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
-- Give the PDF page of a sheet with a 840 × 594 mm title block the media Revit prints, one device unit lower than before, and fit and center the sheet on it, so that every line of such a sheet falls on the pixel of the reference instead of drifting by a fraction of a pixel across the page.
 - Caption a viewport title with the scale of every view but a 3D one, whatever its name, so that a plan named after a lighting or solar study keeps its scale line and a 3D view prints none, as Revit does.
 - Draw the grids of a fine cropped section of any discipline, not only a mechanical or electrical one, at the model crop margin when the section crops no annotations and stores no per-view datum extent, so that the grid lines and bubbles above it are no longer missing.
 - Draw the grids of a cropped plan at the fixed paper margin from the crop when the view has no per-view datum extents or does not crop its annotations, whatever end segment length the grid type stores, so that their bubbles no longer fall back to small circles at the ends of the model lines.

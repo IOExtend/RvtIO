@@ -331,6 +331,45 @@ public class PrintCommandTests
         }
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-300")]
+    [InlineData("300.5")]
+    [InlineData("high")]
+    public void ExportDpiThatIsNotAPositiveWholeNumber_IsUsageError(string value)
+    {
+        var error = new StringWriter();
+        Assert.Equal(RvtExitCodes.Usage, Run(error, "model.rvt", "out.pdf", "--sheet", "A102", "--export-dpi", value));
+        Assert.Contains("--export-dpi requires a positive whole number", error.ToString());
+    }
+
+    [Fact]
+    public void ExportDpiWithoutValue_IsUsageError()
+    {
+        var error = new StringWriter();
+        Assert.Equal(RvtExitCodes.Usage, Run(error, "model.rvt", "out.pdf", "--sheet", "A102", "--export-dpi"));
+        Assert.Contains("--export-dpi requires a value", error.ToString());
+    }
+
+    [Fact]
+    public void ExportDpi_LetsTheCommandGoOnToOpenTheModel()
+    {
+        string model = ScratchFile("model.rvt", [1, 2, 3, 4, 5, 6, 7, 8]);
+        try
+        {
+            var error = new StringWriter();
+
+            int exit = Run(error, model, TestFiles.Scratch("never-written.pdf"), "--sheet", "A102", "--export-dpi", "300");
+
+            Assert.Equal(RvtExitCodes.InputError, exit);
+            Assert.Contains($"Cannot read {Path.GetFileName(model)}", error.ToString());
+        }
+        finally
+        {
+            File.Delete(model);
+        }
+    }
+
     [Fact]
     public void WhereWithoutValue_IsUsageError()
     {

@@ -14,6 +14,12 @@ public sealed class SheetComposeOptions
     /// for), preserving supported Revit metric sheet sizes and snapping other near-standard sizes to A4 to A0.</summary>
     public PdfPageSize? PaperSize { get; set; }
 
+    /// <summary>The export quality of the Revit PDF the page imitates, in dots per inch; positive, 600 by default.
+    /// Revit rounds the media of a metric sheet down to this grid, so an 840 x 594 mm sheet is 14 031 units of
+    /// 1/600 inch high at 600 dpi and 14 030 at 300 dpi. Only 300 and 600 are checked against Revit
+    /// exports.</summary>
+    public int ExportDpi { get; set; } = 600;
+
     /// <summary>True (the default) writes the name and scale of every placed view under its frame.</summary>
     public bool DrawViewLabels { get; set; } = true;
 
@@ -123,6 +129,8 @@ public static partial class SheetComposer
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(sheetIds);
         options ??= new SheetComposeOptions();
+        if (options.ExportDpi <= 0)
+            throw new ArgumentException("The export quality must be a positive number of dots per inch.", nameof(options));
         var pdf = new PdfDocument { Font = PdfFonts.TryFind(out _), Compress = true };
         if (ViewportImageProblem(document, sheetIds, options.ViewportImages) is { } problem)
             throw new ArgumentException(problem, nameof(options));
@@ -170,13 +178,12 @@ public static partial class SheetComposer
         PdfPage page2;
         if (!groupSheet && IsRevitMetricPaper(layout))
         {
-            // Revit quantizes the PDF media to its 600 dpi device grid and centers the fitted sheet. The reference media
-            // of the 840 x 594, 594 x 840 and 1188 x 840 mm sheets is the sheet size in device units less a half unit,
-            // rounded down.
-            const double deviceUnitsPerPoint = 600d / 72;
+            // Revit rounds the PDF media down to the device grid of the export quality (dots per inch) and centers the
+            // fitted sheet on it.
+            double deviceUnitsPerPoint = options.ExportDpi / 72d;
             var (width, height) = layout.InPoints;
-            double mediaWidth = Math.Floor(width * deviceUnitsPerPoint - 0.5) / deviceUnitsPerPoint;
-            double mediaHeight = Math.Floor(height * deviceUnitsPerPoint - 0.5) / deviceUnitsPerPoint;
+            double mediaWidth = Math.Floor(width * deviceUnitsPerPoint) / deviceUnitsPerPoint;
+            double mediaHeight = Math.Floor(height * deviceUnitsPerPoint) / deviceUnitsPerPoint;
             double scale = Math.Min(mediaWidth / width, mediaHeight / height);
             page2 = pdf.AddPage(new(mediaWidth * 25.4 / 72, mediaHeight * 25.4 / 72));
             page2.PaperFit = (scale, (mediaWidth - scale * width) / 2, (mediaHeight - scale * height) / 2);

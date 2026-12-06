@@ -824,10 +824,13 @@ public class SheetComposerTests
     }
 
     [Theory]
-    [InlineData(840, 594, 2381.04, 1683.6, "0.9998933782", "0.0957575758 0")]
-    [InlineData(594, 840, 1683.6, 2381.04, "0.9998933782", "0 0.0957575758")]
-    [InlineData(1188, 840, 3367.44, 2381.04, "0.9999646465", "0 0.0109090909")]
-    public void Render_FitsTheAuthoredMetricSheetToRevitPdfMedia(
+    [InlineData(600, 840, 594, 2381.04, 1683.72, "0.9999646465", "0.0109090909 0")]
+    [InlineData(600, 594, 840, 1683.72, 2381.04, "0.9999646465", "0 0.0109090909")]
+    [InlineData(600, 1188, 840, 3367.44, 2381.04, "0.9999646465", "0 0.0109090909")]
+    [InlineData(300, 840, 594, 2381.04, 1683.6, "0.9998933782", "0.0957575758 0")]
+    [InlineData(300, 594, 840, 1683.6, 2381.04, "0.9998933782", "0 0.0957575758")]
+    [InlineData(300, 1188, 840, 3367.44, 2381.04, "0.9999646465", "0 0.0109090909")]
+    public void Render_FitsTheAuthoredMetricSheetToRevitPdfMedia(int exportDpi,
         double width, double height, double mediaWidth, double mediaHeight, string scale, string translation)
     {
         var type = TitleBlockType(300);
@@ -836,7 +839,7 @@ public class SheetComposerTests
         var sheet = Assert.Single(SheetComposer.Sheets(document));
         Assert.Equal(new PdfPageSize(width, height), sheet.Page);
 
-        var pdf = SheetComposer.Render(document, sheet.SheetId);
+        var pdf = SheetComposer.Render(document, sheet.SheetId, new SheetComposeOptions { ExportDpi = exportDpi });
         var (widthPoints, heightPoints) = Assert.Single(pdf.Pages).Size.InPoints;
         Assert.Equal(mediaWidth, widthPoints, 6);
         Assert.Equal(mediaHeight, heightPoints, 6);
@@ -844,6 +847,32 @@ public class SheetComposerTests
         pdf.Save(stream);
 
         Assert.Contains($"{scale} 0 0 {scale} {translation} cm", PdfTestContent.Read(stream.ToArray()));
+    }
+
+    [Fact]
+    public void Render_RoundsTheMediaToTheSixHundredDpiGridWithoutOptions()
+    {
+        var type = TitleBlockType(300);
+        type.BoundingBox = [0, 0, 0, 840 / FeetToMillimetres, 594 / FeetToMillimetres, 0];
+        var document = Document(Sheet(100, "A101", "Plans"), type, TitleBlock(301, 100, 300));
+
+        Assert.Equal(1683.72, Assert.Single(SheetComposer.Render(document, 100).Pages).Size.InPoints.Height, 6);
+        Assert.Equal(1683.72, Assert.Single(
+            SheetComposer.Render(document, 100, new SheetComposeOptions()).Pages).Size.InPoints.Height, 6);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-300)]
+    public void Render_RejectsAnExportQualityThatIsNotPositive(int exportDpi)
+    {
+        var type = TitleBlockType(300);
+        type.BoundingBox = [0, 0, 0, 840 / FeetToMillimetres, 594 / FeetToMillimetres, 0];
+        var document = Document(Sheet(100, "A101", "Plans"), type, TitleBlock(301, 100, 300));
+
+        var problem = Assert.Throws<ArgumentException>(
+            () => SheetComposer.Render(document, 100, new SheetComposeOptions { ExportDpi = exportDpi }));
+        Assert.Contains("positive number of dots per inch", problem.Message);
     }
 
     [Fact]

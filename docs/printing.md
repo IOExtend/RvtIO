@@ -1821,11 +1821,15 @@ wall also draws its saved drafting pattern and color. This path needs a single p
 
 `rvtio print project.rvt sheets.pdf --sheet A102` composes a sheet at the size the title block spans.
 Supported Revit metric title blocks of 840 × 594 mm and 1188 × 840 mm keep their authored
-extents for layout. The PDF fits and centers their content on the media of the sheet size less half a unit of the
-600 dpi device grid, rounded down to that grid.
+extents for layout. The PDF fits and centers their content on the media of the sheet size rounded down to the device
+grid of the export quality of the Revit PDF being imitated: `--export-dpi` (`SheetComposeOptions.ExportDpi`), 600 by
+default.
 Other near-standard extents use the A4 to A0 paper sizes. The `--paper` option applies to plans and views.
-The fitted PDF media matches the reference PDFs of the 840 × 594 mm and 1188 × 840 mm sample sheets.
-Seven tested window strokes on A102 align within 0.0002 paper points after the fit.
+The media of a 840 × 594 mm sheet is 19 842 × 14 031 units of 1/600 inch at 600 dpi and 19 842 × 14 030 at 300 dpi, and
+that of a 1188 × 840 mm sheet is 28 062 × 19 842 at both: reference PDFs exported at each quality have exactly these
+pages (checked at 600 and 300 dpi only). A fit on the wrong grid moves and rescales every line of the page by a
+fraction of a pixel, so compare a print with the reference exported at the same quality.
+Seven tested window strokes on A102 align within 0.0002 paper points after the fit at 600 dpi.
 Every placed viewport draws its view at the saved offset. The reciprocal scale in the viewport record
 supplies the scale when the view's own parameter is missing. The circled viewport number, view name,
 scale and extension line use the saved label origin and length (`m_labelOrigin`, `m_labelLength`) and

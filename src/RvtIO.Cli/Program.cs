@@ -79,7 +79,7 @@ internal static partial class Program
           sheets <file.rvt|file.rfa> [output.json] [--r22-layout] [--where FILTER] [--params] [--csv] [--json]
                                             write the sheet catalog (sheets, viewports, parameters, limits not decoded) as JSON
           print <file.rvt> <out.pdf|out.svg> [--level <id|name>] [--view <id|name>] [--sheet <id|number>] [--where FILTER] [--scale <n>]
-                                            [--all-views] [--all-sheets] [--paper A4|A3|A2|A1|A0]
+                                            [--all-views] [--all-sheets] [--paper A4|A3|A2|A1|A0] [--export-dpi <n>]
                                             [--viewport-image ID X Y WIDTH HEIGHT JPEG]
                                             [--list-levels] [--list-views] [--list-sheets]
                                             render the plan of one level (to PDF or SVG), one or more views (plans and elevations) or all of
