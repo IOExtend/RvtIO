@@ -3147,6 +3147,10 @@ public static partial class ElevationPrinter
         var modelLevelCrop = fineSection ? sectionCrop : overviewDatumCrop;
         foreach (var level in levels)
         {
+            // A section shows a level only where its extent reaches the volume the section looks into; a level of a
+            // few hundred millimetres across, wholly on the viewer's side of the section plane, is not in it.
+            if (cut && planeOrigin.Length == 3
+                && !LevelExtentMeetsPlane(level.Plane.LevelPlane, D, viewPlaneDepth, farClipDepth)) continue;
             if (distinctLevels.Count > 0 && Math.Abs(distinctLevels[^1].Y - level.Y) < 1.0)
             {
                 if (distinctLevels[^1].Label.Length == 0)
@@ -3924,6 +3928,28 @@ public static partial class ElevationPrinter
         start = datumX + u1 * alongU + v1 * alongV;
         end = datumX + u2 * alongU + v2 * alongV;
         return end > start && double.IsFinite(end - start);
+    }
+
+    /// <summary>Whether the extent of a level reaches the volume a section shows, which starts at the plane of the
+    /// section (a depth in millimetres along the direction the section looks) and ends at its far clip when it has
+    /// one. A level whose plane is not decoded is taken to reach it.</summary>
+    internal static bool LevelExtentMeetsPlane(GridPlaneData? plane, double[] direction, double planeDepth,
+        double? farDepth)
+    {
+        if (plane is not { Envelope.Length: 4, Origin.Length: 3, XVector.Length: 3, YVector.Length: 3 }) return true;
+        double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
+        for (int corner = 0; corner < 4; corner++)
+        {
+            double u = plane.Envelope[corner == 0 || corner == 3 ? 0 : 2];
+            double v = plane.Envelope[corner < 2 ? 1 : 3];
+            double depth = Project([plane.Origin[0] + u * plane.XVector[0] + v * plane.YVector[0],
+                plane.Origin[1] + u * plane.XVector[1] + v * plane.YVector[1],
+                plane.Origin[2] + u * plane.XVector[2] + v * plane.YVector[2]], direction);
+            lo = Math.Min(lo, depth);
+            hi = Math.Max(hi, depth);
+        }
+        return !double.IsFinite(lo) || !double.IsFinite(hi)
+            || (hi >= planeDepth - 1 && (farDepth is not double far || lo <= far + 1));
     }
 
     internal static double? CircleHeadRadius(RvtDocument document, int symbolId, string familyName)

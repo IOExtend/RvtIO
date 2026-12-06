@@ -9634,6 +9634,32 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(14, 15, null, false)]
+    [InlineData(0, 15, null, true)]
+    [InlineData(9.5, 15, null, true)]
+    [InlineData(0, 3, 5.0, false)]
+    [InlineData(4, 6, 5.0, true)]
+    public void Collect_ShowsALevelInASectionOnlyWhereItsExtentReachesTheVolumeTheSectionLooksInto(
+        double from, double to, double? farClip, bool shown)
+    {
+        // The section at x = 10 looks along -x: a level that ends on the viewer's side of the plane, or begins
+        // past the far clip, is not in the view, as the reference leaves it out.
+        var view = SectionView(900, [10, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, false)
+        {
+            FarClip = farClip,
+        };
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var level = Level(601, "Level 601", 1, "Level");
+        level.LevelPlane = new GridPlaneData([from, -30, to, 4], [0, 0, 1], [1, 0, 0], [0, 1, 0]);
+        var document = Document(view, wall, level);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(shown, content.Levels.Any(l => l.Label == "Level 601"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Collect_DrawsLevelsWithoutAViewRecordWithTheirModelExtentInACroppedElevation(bool cropped)

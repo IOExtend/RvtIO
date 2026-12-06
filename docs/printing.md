@@ -1692,6 +1692,8 @@ the line is clipped to the crop plus a label-strip margin on each side, as the r
 markers just past the frame. Each line ends in the marker the reference export uses:
 a circle with an arrow head at the right of the drawing, the level name above and its height in millimetres below
 (Roof Line 6000, Level 2 3000, Ceiling 2700, Level 1 0, Level 1 Living Rm. -550, Foundation -800 on the sample).
+A section shows a level only where the level's extent reaches the volume the section looks into: a level that ends
+on the viewer's side of the section plane, or begins past the far clip, is left out.
 A saved level line dashes in the pattern of its level line style, whichever view it is in. A level that the view saves
 no extent for, in an elevation with a model crop (a section view that prints uncut is one) whose datum records decoded,
 takes its model extent clipped to the crop with the model crop margin and ends in its own head there, so this marker
