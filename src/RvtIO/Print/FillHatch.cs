@@ -23,6 +23,12 @@ internal static class FillHatch
             ? new PdfColor((color & 255) / 255d, ((color >> 8) & 255) / 255d, (color >> 16) / 255d) : null;
     }
 
+    /// <summary>The colour a solid fill pattern paints with; null when the pattern is missing or draws lines.</summary>
+    internal static PdfColor? SolidFill(RvtDocument document, int patternId, int bgr)
+        => patternId > 0 && document.RawData.FillPatterns?.TryGetValue(patternId, out var fill) == true
+            && fill.Grids.Count == 0 && bgr is >= 0 and <= 0xffffff
+            ? new PdfColor((bgr & 255) / 255d, ((bgr >> 8) & 255) / 255d, (bgr >> 16) / 255d) : null;
+
     /// <summary>The shading colour a Consistent Colors view paints a face of the material with; null for a material that
     /// is transparent or takes its colour from a render appearance.</summary>
     internal static PdfColor? ShadingColor(RvtDocument document, int? materialId)

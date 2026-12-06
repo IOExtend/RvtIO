@@ -118,8 +118,11 @@ public static partial class ElevationPrinter
         }
     }
 
+    /// <summary>A Coarse view draws a bar along its axis as a single line and a bar cut across as a filled
+    /// diamond; the other detail levels outline the bar's body.</summary>
     private static void DrawSectionRebar(PdfPage page, RvtDocument? document, IReadOnlyList<SectionRebarPiece> pieces,
-        double scale, Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1) crop)
+        double scale, Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1) crop,
+        bool coarse = false)
     {
         double pen = 0.18;
         if (document != null && PenWidths.TryGetWidth(document, RebarCategory, false, (int)Math.Round(scale), out double width))
@@ -134,6 +137,16 @@ public static partial class ElevationPrinter
             foreach (var point in piece.Points.Skip(1))
                 if (double.Hypot(point.X - points[^1].X, point.Y - points[^1].Y) > 1e-7) points.Add(point);
             double radius = piece.Radius / scale;
+            if (coarse)
+            {
+                double x = toX(points[0].X), y = toY(points[0].Y);
+                if (points.Count == 1)
+                    page.DrawPolyline([(x, y - radius), (x + radius, y), (x, y + radius), (x - radius, y)], pen, true,
+                        ink, ink);
+                else
+                    page.DrawPolyline(points.Select(point => (toX(point.X), toY(point.Y))).ToArray(), pen, false, null, ink);
+                continue;
+            }
             if (points.Count == 1)
             {
                 page.DrawFilledCircle(toX(points[0].X), toY(points[0].Y), radius, pen, white, ink);

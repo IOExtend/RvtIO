@@ -471,6 +471,9 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, int> RoofVariableLayerIndices { get; } = new();
     public Dictionary<uint, (int Exterior, int Interior)> HostTypeShellLayers { get; } = new();
 
+    // Named m_coarseScaleFillPatternElemId / m_coarseScaleFillColor of a wall type's compound structure.
+    public Dictionary<uint, (int PatternId, int Color)> HostTypeCoarseFills { get; } = new();
+
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a
     /// unique owner block instead of losing provenance in the aggregate ElemStrings bag.</summary>

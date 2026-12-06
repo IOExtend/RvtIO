@@ -1891,7 +1891,7 @@ internal static partial class TfBlockDeserializer
     {
         layers = [];
         return classId == 646 && TryExtractHostTypeLayersCore(d, blockStart, dataSize, classId,
-            requireCompleteDeferredGraph: true, out layers, out _, out _);
+            requireCompleteDeferredGraph: true, out layers, out _, out _, out _);
     }
 
     /// <summary>Own HostObjAttr/CompoundStructure field records for BasicWallType,
@@ -1912,18 +1912,28 @@ internal static partial class TfBlockDeserializer
     internal static bool TryExtractHostTypeLayers(
         byte[] d, int blockStart, uint dataSize, ushort classId,
         out RawCompoundStructureLayer[] layers, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers)
+        => TryExtractHostTypeLayers(d, blockStart, dataSize, classId, out layers, out variableLayerIndex,
+            out shellLayers, out _);
+
+    /// <summary>As above, also returning the CompoundStructure's coarse-scale fill: the fill
+    /// pattern element id and the colour (BGR) a wall's cut is drawn with in a coarse view.</summary>
+    internal static bool TryExtractHostTypeLayers(
+        byte[] d, int blockStart, uint dataSize, ushort classId,
+        out RawCompoundStructureLayer[] layers, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers,
+        out (int PatternId, int Color)? coarseFill)
         => TryExtractHostTypeLayersCore(d, blockStart, dataSize, classId,
-            requireCompleteDeferredGraph: false, out layers, out variableLayerIndex, out shellLayers);
+            requireCompleteDeferredGraph: false, out layers, out variableLayerIndex, out shellLayers, out coarseFill);
 
     private static bool TryExtractHostTypeLayersCore(
         byte[] d, int blockStart, uint dataSize, ushort classId,
         bool requireCompleteDeferredGraph, out RawCompoundStructureLayer[] layers, out int? variableLayerIndex,
-        out (int Exterior, int Interior)? shellLayers)
+        out (int Exterior, int Interior)? shellLayers, out (int PatternId, int Color)? coarseFill)
     {
         const ushort compoundStructureClassId = 737;
         layers = [];
         variableLayerIndex = null;
         shellLayers = null;
+        coarseFill = null;
         if (classId is not (512 or 1915 or 646 or 3452 or 571)
             || blockStart < 0
             || blockStart > d.Length - 14
@@ -1978,6 +1988,7 @@ internal static partial class TfBlockDeserializer
             RawCompoundStructureLayer[]? decodedLayers = null;
             int? decodedVariableIndex = null;
             (int Exterior, int Interior)? decodedShellLayers = null;
+            (int PatternId, int Color)? decodedCoarseFill = null;
             for (int queueIndex = 0; queueIndex < queue.Count; queueIndex++)
             {
                 var (queuedClass, _) = queue[queueIndex];
@@ -1985,13 +1996,15 @@ internal static partial class TfBlockDeserializer
                 {
                     if (queuedClass != compoundStructureClassId
                         || !TryReadNamedCompoundStructure(
-                            cur, queue, out decodedLayers, out _, out _, out decodedVariableIndex, out decodedShellLayers))
+                            cur, queue, out decodedLayers, out _, out _, out decodedVariableIndex, out decodedShellLayers,
+                            out decodedCoarseFill))
                         return false;
                     if (!requireCompleteDeferredGraph && queueIndex + 1 < queue.Count)
                     {
                         layers = decodedLayers!;
                         variableLayerIndex = decodedVariableIndex;
                         shellLayers = decodedShellLayers;
+                        coarseFill = decodedCoarseFill;
                         return true;
                     }
                 }
@@ -2006,6 +2019,7 @@ internal static partial class TfBlockDeserializer
             layers = decodedLayers;
             variableLayerIndex = decodedVariableIndex;
             shellLayers = decodedShellLayers;
+            coarseFill = decodedCoarseFill;
             return true;
         }
         catch (DecodeFail)
@@ -2044,17 +2058,18 @@ internal static partial class TfBlockDeserializer
         out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
         out bool? verticalStructureIsNull, out int? variableLayerIndex, bool allowNullLayerContainer = false)
         => TryReadNamedCompoundStructure(cur, queue, out layers, out verticalQueueIndex,
-            out verticalStructureIsNull, out variableLayerIndex, out _, allowNullLayerContainer);
+            out verticalStructureIsNull, out variableLayerIndex, out _, out _, allowNullLayerContainer);
 
     private static bool TryReadNamedCompoundStructure(
         Cursor cur, List<(ushort Cls, uint Id)> queue,
         out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
         out bool? verticalStructureIsNull, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers,
-        bool allowNullLayerContainer = false)
+        out (int PatternId, int Color)? coarseFill, bool allowNullLayerContainer = false)
     {
         layers = null;
         variableLayerIndex = null;
         shellLayers = null;
+        coarseFill = null;
         verticalQueueIndex = -1;
         verticalStructureIsNull = null;
         var fields = SerializationFields(737);
@@ -2082,6 +2097,7 @@ internal static partial class TfBlockDeserializer
         int variableFieldCount = 0;
         int variableIndex = -1;
         int exteriorCount = -1, interiorCount = -1;
+        int? coarsePatternId = null, coarseColor = null;
         foreach (var field in fields)
         {
             if (field.Declaring != 737 || field.Name != "m_layers")
@@ -2089,6 +2105,12 @@ internal static partial class TfBlockDeserializer
                 int before = queue.Count;
                 int position = cur.Pos;
                 ReadField(cur, field, queue, 1, null);
+                if (field is { Declaring: 737, Name: "m_coarseScaleFillPatternElemId", Type: 0x0E, Mods: 0, Ref: 20 }
+                    && cur.Pos - position == 4)
+                    coarsePatternId = BitConverter.ToInt32(cur.D, position);
+                if (field is { Declaring: 737, Name: "m_coarseScaleFillColor", Type: 5, Mods: 0, Ref: null }
+                    && cur.Pos - position == 4)
+                    coarseColor = BitConverter.ToInt32(cur.D, position);
                 if (field.Declaring == 737 && field.Name == "m_variableLayerIdx")
                 {
                     variableFieldCount++;
@@ -2150,6 +2172,8 @@ internal static partial class TfBlockDeserializer
             variableLayerIndex = variableIndex;
         if (exteriorCount >= 0 && interiorCount >= 0 && (long)exteriorCount + interiorCount < layers.Length)
             shellLayers = (exteriorCount, interiorCount);
+        if (coarsePatternId is int patternId && coarseColor is int color)
+            coarseFill = (patternId, color);
         return true;
     }
 

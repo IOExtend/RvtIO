@@ -709,6 +709,11 @@ namespace RvtIO.Model
         internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers { get; set; }
         internal (int Exterior, int Interior)? SerializedHostTypeShellLayers { get; set; }
 
+        /// <summary>Fill pattern element id and colour (BGR) the wall type's cut is drawn with in a
+        /// coarse-detail view, from the single exact BasicWallType's compound structure.</summary>
+        [JsonIgnore]
+        internal (int PatternId, int Color)? SerializedHostTypeCoarseFill { get; set; }
+
         [JsonIgnore]
         internal int? SerializedRoofVariableLayerIndex { get; set; }
 

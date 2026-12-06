@@ -10,6 +10,10 @@ API between minor releases.
 
 - Print the saved solid surface patterns of structural columns and framing in Hidden Line elevations, as sections
   already did.
+- Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the
+  wall type's compound structure.
+- Draw reinforcement in a Coarse section as Revit does: a line on the axis of a bar along the view and a filled
+  diamond for a bar cut across.
 - Print sections saved with the Consistent Colors style the way Revit does: each visible face is filled flat with its
   material's shading color, projected edges use the projection pen of their own category, and the joints between
   tessellated fillet facets are not inked.

@@ -1,6 +1,7 @@
 using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Pdf;
 using RvtIO.Print;
 using Xunit;
 
@@ -8,6 +9,30 @@ namespace RvtIO.Tests;
 
 public class SectionRebarPrintTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CoarseSectionsDrawRebarAsAxisLinesAndFilledDiamondsInsteadOfOutlinedBodies(bool coarse)
+    {
+        var content = new ElevationPrinter.ElevationContent([], [], [], [], [], 0, 0, 1000, 600)
+        {
+            Reinforcement =
+            [
+                new([(200, 100)], 5, 0),
+                new([(300, 100), (300, 400)], 5, 0),
+            ],
+            CoarseReinforcement = coarse,
+        };
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        ElevationPrinter.DrawContent(page, content, 100, 0, 0, clipRect: (0, 0, 1000, 600));
+
+        // A bar cut across: a four-sided filled path in a coarse view, a circle (Bezier curves) otherwise.
+        Assert.Equal(coarse, !page.Content.Contains(" c "));
+        // A bar along the view: one open line in a coarse view, a closed outline with a white fill otherwise.
+        Assert.Equal(coarse, !page.Content.Contains("1 1 1 rg"));
+    }
+
     [Fact]
     public void SectionRebarUsesItsModelPlacementAndClipsAtBothDepthPlanesAndTheCrop()
     {

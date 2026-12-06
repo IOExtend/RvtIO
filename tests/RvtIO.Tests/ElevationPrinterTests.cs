@@ -636,6 +636,55 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(1, 3, true)]
+    [InlineData(2, 3, false)]
+    [InlineData(3, 3, false)]
+    [InlineData(1, -1, false)]
+    [InlineData(1, 4, false)] // pattern 4 draws lines, not a solid
+    public void DrawContent_FillsAWallCutInACoarseViewWithTheCoarseFillOfItsType(
+        int detailLevel, int coarsePattern, bool filled)
+    {
+        const int typeId = 105, solid = 3, lines = 4;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        var type = new Element { Id = typeId, SerializedHostTypeCoarseFill = (coarsePattern, 0x0000ff) };
+        var wall = new Element
+        {
+            Id = 901, TypeId = typeId, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = ZoneBox(0, 3, 0, 1),
+        };
+        var document = Document(view, wall, type);
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+        {
+            [solid] = ("Solid", []),
+            [lines] = ("Lines", [new(0, 0, 0, 0, 0.01, [0.01, 0.02], Target: 0)]),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        ElevationPrinter.DrawContent(page, content, 100, 10, 10);
+
+        Assert.Equal(filled, page.Content.Contains("1 0 0 rg"));
+        Assert.Equal(filled, content.SolidCuts is { Count: 1 });
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    public void Collect_DrawsRebarThePlainWayOnlyInACoarseView(int detailLevel, bool coarse)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        var wall = QuadWall(901, [[7, 2, 0], [7, 4, 0], [7, 4, 3], [7, 2, 3]], [1, 0, 0]);
+        var document = Document(view, wall);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(coarse, content.CoarseReinforcement);
+    }
+
+    [Theory]
     [InlineData("section", true, true)]
     [InlineData("south", true, true)]
     [InlineData("south", false, false)]

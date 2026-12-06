@@ -159,7 +159,8 @@ public static partial class ElevationPrinter
         IReadOnlyList<BillboardTone>? BillboardTones = null,
         SectionSiteProjection? SectionSite = null,
         List<CastShadow>? SiteSolidShadows = null,
-        bool CategoryProjectionPens = false);
+        bool CategoryProjectionPens = false,
+        bool CoarseReinforcement = false);
 
     internal sealed record BillboardTone(List<List<(double X, double Y)>> Rings, AmbientPatch Tone);
     internal sealed record SectionSiteProjection(List<List<(double X, double Y)>> Rings, List<CollectedEdge> Edges);
@@ -2282,6 +2283,12 @@ public static partial class ElevationPrinter
                     requireClosed: true, includeFaceOpenings: true).ToList();
                 if (rings.Count > 0) solidCuts.Add((cutInk, rings));
             }
+            // A coarse view draws a wall's cut with the fill its type names for coarse scale.
+            if (cut && viewDetail == 1 && categoryId == (int)BuiltInCategory.OST_Walls && rawChords.Count > firstChord
+                && document.GetElement(element.TypeId)?.SerializedHostTypeCoarseFill is { } coarseFill
+                && FillHatch.SolidFill(document, coarseFill.PatternId, coarseFill.Color) is { } coarseInk
+                && (wallCutRings ?? ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V)) is { Count: > 0 } coarseRings)
+                solidCuts.Add((coarseInk, coarseRings));
             bool capStair = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Stairs;
             bool cappedStair = false;
             if (capStair && cutFaces != null && geometry.BrepSolids is { Count: > 0 } stairSolidsToCap)
@@ -3645,7 +3652,8 @@ public static partial class ElevationPrinter
             FurnitureAmbientSurfaces: furnitureAmbientSurfaces is { Count: > 0 } ? furnitureAmbientSurfaces : null,
             BillboardTones: billboardFills?.Project(ambientTones),
             SectionSite: sectionSiteFills?.ProjectSolids(sectionSiteOutlines, terrainOcclusion?.Facets),
-            SiteSolidShadows: siteSolidShadows, CategoryProjectionPens: consistentColors);
+            SiteSolidShadows: siteSolidShadows, CategoryProjectionPens: consistentColors,
+            CoarseReinforcement: viewDetail == 1);
 
         Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>> FindFoundationClips(
             Dictionary<List<(double X, double Y)>, List<(double X, double Y)>> foundations)
@@ -7057,7 +7065,8 @@ public static partial class ElevationPrinter
                     out double ax, out double ay, out double bx, out double by))
                     page.DrawLine(ToX(ax), ToY(ay), ToX(bx), ToY(by), zoneBoundaries.Pen, zoneBoundaries.Color, roundCaps: true);
         if (content.Reinforcement is { Count: > 0 } reinforcement)
-            DrawSectionRebar(page, document, reinforcement, scale, ToX, ToY, (clipX0, clipY0, clipX1, clipY1));
+            DrawSectionRebar(page, document, reinforcement, scale, ToX, ToY, (clipX0, clipY0, clipX1, clipY1),
+                content.CoarseReinforcement);
         if (content.Insulation != null)
         {
             double pen = 0.18;

@@ -632,6 +632,21 @@ E301; which categories explain that is still open. Remaining differences on S201
 at the column tops, hairline seams between brace facets, and the circular hollow section cut, which is
 drawn as a 10-sided grey fill where Revit prints a ring with a white bore.
 
+A basic wall type stores the fill it takes in a Coarse view in its compound structure
+(`m_coarseScaleFillPatternElemId` and `m_coarseScaleFillColor`, the color as a BGR integer). The reader
+keeps both for a single exact BasicWallType block, and a Coarse section prints the cut of each wall of that
+type flat with the color when the pattern is a solid one. A type without a pattern stores -1 and keeps the
+plain cut. The rst_basic S202 section "Section Wall2" is a Coarse view of a wall of this kind (solid pattern, color
+0xC0C0C0): its wall cut prints solid grey, which moved the sheet's gray error from 1.93 to 1.72. Plans of
+Coarse views are not covered.
+
+The same view shows how Revit draws reinforcement at Coarse detail: a bar along the view is one line of the
+Rebar projection pen on its axis, and a bar cut across is a filled four-sided diamond with the same outline.
+The other detail levels keep the outlined body and the white-filled circle. This moved the sheet from 1.72 to
+1.64. Every stroke on the three native sheets checked (S101, S201, S202) has round caps and mitered joins, where ours are butt-capped. Setting
+round caps for the whole page lowers the mean gray error of the 26 sheets from 1.070 to 1.068, but it changes
+the content stream of every stroked page, and 26 tests that compare it fail, so it is not applied yet.
+
 Bounded Coarse electrical elevations and Fine electrical sections with the saved Shading with Edges
 display clip their model faces at the view plane and far bound. Architectural context uses white fills
 and halftone strokes and retains its occlusion. Model edges use the weights and colors of their Object
