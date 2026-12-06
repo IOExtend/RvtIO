@@ -185,4 +185,43 @@ public class GraphicalColumnScheduleTests
                 { StorageType = StorageType.String, Value = location }],
         };
     }
+
+    [Theory]
+    [InlineData(2.4, 1170, 12.0)] // Courier New: the regular face's caps give 11.91 pt, printed at 12
+    [InlineData(2.4, 1213, 11.5)] // the caps of the bold italic face give 11.49 pt
+    [InlineData(2.4, 1467, 9.5)] // Arial
+    [InlineData(3.0, 1467, 12.0)]
+    public void NamedFontSizeFollowsTheRegularFaceInHalfPoints(double capMillimetres, int regularCap, double points)
+    {
+        Assert.Equal(points * 25.4 / 72, SheetComposer.NamedFontSize(capMillimetres, 2048, regularCap), 9);
+    }
+
+    [Fact]
+    public void TitleIsCentredAboveTheGridWithTheReferenceShift()
+    {
+        static Element Level(int id, string name, double elevation) => new()
+        {
+            Id = id, Name = name,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.LEVEL_ELEV, "Elevation"))
+                { StorageType = StorageType.Double, Value = elevation }],
+        };
+        var doc = RvtDocument.FromInfo(new RevitFileInfo { Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1)] });
+        var text = new GraphicalColumnSchedule.TextStyle(0.006, false);
+        // One row of two columns, 0.1 ft cells and 0.1 ft level columns, with a 0.1 ft title band.
+        var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int>(),
+            [new(-1, -1, 0, 0, [20]), new(-1, -1, 0, 0, [21])], 2, 0.01, 0.1, 0.1, 0.05, 0.1, 0.05,
+            0.1, 0.1, false, "AB", text, text, text);
+        var page = new PdfDocument().AddPage(new(220, 270));
+        var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 1, 1, null, null);
+        Assert.NotNull(SheetComposer.DrawGraphicalColumnSchedule(page, doc, schedule, placement, 10, 170));
+
+        // No font is set, so the text takes the standard font with half an em per character at 0.006 ft / 0.7.
+        const double feet = 304.8, em = 0.006 * feet / 0.7;
+        double right = 10 + 2 * 0.1 * feet + 2 * 0.1 * feet;
+        double expected = ((10 + right) / 2 + 1.905 - em / 2) * 72 / 25.4;
+        var match = System.Text.RegularExpressions.Regex.Match(page.Content,
+            @"BT /F1 [\d.]+ Tf ([\d.]+) [\d.]+ Td \(AB\) Tj ET");
+        Assert.True(match.Success, page.Content);
+        Assert.Equal(expected, double.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 2);
+    }
 }

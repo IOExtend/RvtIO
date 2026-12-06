@@ -308,6 +308,14 @@ properties. A saved solid pattern also replaces an inherited dashed pattern.
 An analytic round body owned by the column also prints its two vertical tangents with model pen 2 and grey ink.
 The tangents use individual column overrides independently of the category outline.
 The title, levels, and location labels use their saved font family and emphasis when the face is available.
+A named font is sized from the cap height of the regular face of its family and rounded to half a point: the
+saved 2.4 mm caps of a Courier New Bold Italic title print at 12 pt, as the reference does, where the caps of
+the bold italic face alone would give 11.5 pt. The reference also sets the title 1.9 mm to the right of the
+band centre, the same on every row and band width of the seven rst_advanced schedules (measured on 17 titles;
+the text starts within 0.05 pt of the reference). Together this lowers the gray error of those sheets by
+about 0.07 each (S-2.2 1.02 to 0.94); no other sheet of the five samples changes. The level labels still sit
+about 0.6 pt (above the level line) and 1.4 pt (below it) closer to the line than the reference sets them
+when their font is Arial Black; the reference seems to space them by the ascent and descent of the font.
 Supported local type tags use their saved head and family label.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.
 

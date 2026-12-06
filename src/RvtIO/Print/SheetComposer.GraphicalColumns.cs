@@ -8,6 +8,16 @@ namespace RvtIO.Print;
 
 public static partial class SheetComposer
 {
+    /// <summary>The size in millimetres at which Revit prints a named font whose text has the given cap height:
+    /// the cap height of the regular face of the font sets the size, and the size is rounded to half a point.
+    /// A Courier New Bold Italic title of 2.4 mm caps prints at 12 pt, not the 11.5 pt its own caps give.</summary>
+    internal static double NamedFontSize(double capMillimetres, int unitsPerEm, int regularCapHeight)
+    {
+        const double pointToMillimetres = 25.4 / 72;
+        double points = capMillimetres * unitsPerEm / regularCapHeight / pointToMillimetres;
+        return Math.Round(points * 2) / 2 * pointToMillimetres;
+    }
+
     internal static (double X, double Y, double Width, double Height)? DrawGraphicalColumnSchedule(
         PdfPage page, RvtDocument document, GraphicalColumnSchedule schedule, GraphicalColumnPlacement placement,
         double originX, double originY)
@@ -31,6 +41,7 @@ public static partial class SheetComposer
         double top = high + schedule.HeightAbove * FeetToMillimetres;
         double bottom = low - below;
         double inset = side / 20;
+        const double titleShift = 1.905;
         double levelGap = inset + schedule.LevelText.CapHeight * FeetToMillimetres / 3;
         double pen = PenWidths.TryAnnotationWidth(document, 1, out double annotationPen) ? annotationPen : 0.1;
         const int columnCategory = (int)BuiltInCategory.OST_StructuralColumns;
@@ -73,7 +84,9 @@ public static partial class SheetComposer
                 if (title > 0)
                 {
                     Horizontal(y + top);
-                    Write(schedule.Title, (originX + right) / 2, y + top + (title - schedule.TitleText.CapHeight * FeetToMillimetres) / 2,
+                    // The reference sets the title 1.9 mm right of the band centre, whatever the band width.
+                    Write(schedule.Title, (originX + right) / 2 + titleShift,
+                        y + top + (title - schedule.TitleText.CapHeight * FeetToMillimetres) / 2,
                         titleFont, PdfTextAlignment.Center);
                 }
                 for (int index = 0; index <= positions.Length; index++)
@@ -215,8 +228,18 @@ public static partial class SheetComposer
             var named = document.GetElement(style.FontId) is { RootClassName: "FontElem", Name: { Length: > 0 } name }
                 ? page.Owner.FindNamedFont(name, style.Bold, style.Italic) : null;
             var font = named ?? (style.Bold ? page.Owner.BoldFont : null) ?? page.Owner.Font;
-            double factor = font is { CapHeight: > 0 } ? (double)font.UnitsPerEm / font.CapHeight : 1 / 0.7;
-            return (style.CapHeight * FeetToMillimetres * factor, style.Bold, named);
+            if (named == null)
+            {
+                double factor = font is { CapHeight: > 0 } ? (double)font.UnitsPerEm / font.CapHeight : 1 / 0.7;
+                return (style.CapHeight * FeetToMillimetres * factor, style.Bold, null);
+            }
+
+            var regular = document.GetElement(style.FontId) is { Name: { Length: > 0 } regularName }
+                ? page.Owner.FindNamedFont(regularName) : null;
+            var sizing = regular is { CapHeight: > 0 } ? regular : named;
+            double capMillimetres = style.CapHeight * FeetToMillimetres;
+            return (sizing.CapHeight > 0 ? NamedFontSize(capMillimetres, sizing.UnitsPerEm, sizing.CapHeight)
+                : capMillimetres / 0.7, style.Bold, named);
         }
 
         void Write(string? text, double x, double baseline, (double Size, bool Bold, PdfTrueTypeFont? Named) font,
