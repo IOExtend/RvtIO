@@ -1412,7 +1412,7 @@ public static partial class ElevationPrinter
                 && (patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_GenericModel
                     || categoryId == (int)BuiltInCategory.OST_StructuralColumns
                         && (regularOpaqueSection || patternedOverviewElevation && shadows == null)
-                    || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && !cut && shadows != null);
+                    || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && (!cut && shadows != null || paintDetailCuts));
             bool shadeStair = ambient != null && IsStairBodyCategory(categoryId);
             var outwardStairFaces = shadeStair ? OutwardConvexStairFaces(geometry) : null;
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
@@ -1424,7 +1424,7 @@ public static partial class ElevationPrinter
                 ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
             foreach (var (face, projectedSilhouette, shaft) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
-                maxElevationTubeDiameter, elevationTubes, farClipDepth))
+                maxElevationTubeDiameter, elevationTubes, farClipDepth, paintDetailCuts))
             {
                 bool roundShaft = projectRoundShafts && projectedSilhouette;
                 if (face.OuterVertices is not { Count: >= 3 } vertices
@@ -1685,7 +1685,6 @@ public static partial class ElevationPrinter
                     && face.RenderStyleId is int surfaceMaterialId
                     && document.RawData.MaterialPatterns?.TryGetValue(surfaceMaterialId, out var surfaceMaterial) == true
                     && surfaceMaterial.SurfacePatternColor is >= 0 and <= 0xffffff and var patternColor
-                    && (patternColor == 0 || !roundShaft)
                     && document.RawData.FillPatterns?.TryGetValue(surfaceMaterial.SurfacePatternId, out var surfacePattern) == true
                     && surfacePattern.Grids.Count > 0
                     && surfacePattern.Grids.All(grid => grid is { Target: 0, Orientation: 0, Segments.Length: > 0 }))
@@ -2351,9 +2350,9 @@ public static partial class ElevationPrinter
             if (paintDetailCuts && viewDetail is 2 or 3 && layerHatches != null && rawChords.Count > firstChord
                 && planeView?.ViewOrigin is { Length: 3 } detailCutOrigin
                 && categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab
-                    or (int)BuiltInCategory.OST_StructuralFraming)
+                    or (int)BuiltInCategory.OST_StructuralFraming or (int)BuiltInCategory.OST_StructuralFoundation)
             {
-                // A slab's layer supplies its cut material. Swept edges and beams carry it on their faces.
+                // A slab's layer supplies its cut material. Swept edges, beams and foundations carry it on their faces.
                 int? materialId = categoryId == (int)BuiltInCategory.OST_Floors
                     ? document.GetElement(element.TypeId)?.SerializedHostTypeLayers is [{ RawMaterialId: > 0 } layer]
                         ? layer.RawMaterialId : null
@@ -6709,7 +6708,7 @@ public static partial class ElevationPrinter
                 double anchorY = ToY(surfaceHatches.AnchorY);
                 if (dashedHatch.Shaft is { } shaft)
                     FillHatch.DrawOnCylinder(page, polygon, grids, ToX(shaft.CenterX), shaft.Radius / scale,
-                        ToX(shaft.AnchorX), anchorY, dashedHatch.PenWidth);
+                        ToX(shaft.AnchorX), anchorY, dashedHatch.PenWidth, dashedHatch.Color);
                 else if (dashedHatch.Compression < 1)
                 {
                     // Lay the pattern out in the plane of the face and compress it about its own origin.

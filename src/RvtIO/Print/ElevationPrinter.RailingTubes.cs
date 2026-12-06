@@ -10,13 +10,13 @@ public static partial class ElevationPrinter
         GeometryData geometry, bool renderTubes, double[] horizontal, double[] vertical, double[] view, double[] origin,
         bool renderRoundShafts, double maxElevationTubeDiameter,
         List<(CollectedEdge Edge, int Owner, List<GeoFace> Patches)> elevationTubes,
-        double? farDepth)
+        double? farDepth, bool patternOnCylinder = false)
     {
         var replaced = new HashSet<GeoFace>();
         if (renderRoundShafts && element.CategoryId == (int)BuiltInCategory.OST_StructuralFoundation
-            && ProjectRoundFoundation(geometry, horizontal, vertical, view, origin, farDepth) is { } foundation)
+            && ProjectRoundFoundation(geometry, horizontal, vertical, view, origin, farDepth) is var (foundation, foundationShaft))
         {
-            yield return (foundation, true, null);
+            yield return (foundation, true, patternOnCylinder ? foundationShaft : null);
             yield break;
         }
         if (renderRoundShafts && element.CategoryId != (int)BuiltInCategory.OST_StructuralFoundation)
@@ -154,7 +154,7 @@ public static partial class ElevationPrinter
         }
     }
 
-    private static GeoFace? ProjectRoundFoundation(GeometryData geometry, double[] horizontal,
+    private static (GeoFace Face, RoundShaft Shaft)? ProjectRoundFoundation(GeometryData geometry, double[] horizontal,
         double[] vertical, double[] view, double[] origin, double? farDepth)
     {
         if (Math.Abs(vertical[2] - 1) > 1e-9 || origin.Length != 3
@@ -175,11 +175,15 @@ public static partial class ElevationPrinter
         if (!(top > bottom) || depth - radius * FeetToMillimetres <= Project(origin, view, 1)
             || depth + radius * FeetToMillimetres > farDepth) return null;
 
-        return new GeoFace
+        // A view-aligned drafting grid starts at the radial projection of the view origin.
+        double centreX = Project(centre, horizontal);
+        double angle = Math.Atan2(Project(origin, horizontal, 1) - centreX, depth - Project(origin, view, 1));
+        double radiusMillimetres = radius * FeetToMillimetres;
+        return (new GeoFace
         {
             OuterVertices = [Tangent(-radius, bottom), Tangent(radius, bottom), Tangent(radius, top), Tangent(-radius, top)],
             Normal = [-view[0], -view[1], -view[2]], PlaneSurface = true, RenderStyleId = material,
-        };
+        }, new RoundShaft(centreX, radiusMillimetres, centreX + radiusMillimetres * angle));
 
         double[] Tangent(double offset, double height) =>
             [centre[0] + horizontal[0] * offset, centre[1] + horizontal[1] * offset, height];

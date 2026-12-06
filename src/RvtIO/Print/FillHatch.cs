@@ -112,7 +112,7 @@ internal static class FillHatch
 
     internal static void DrawOnCylinder(PdfPage page, IReadOnlyList<(double X, double Y)> polygon,
         IReadOnlyList<TfBlockDeserializer.PatternGrid> grids, double axisX, double radius,
-        double anchorX, double anchorY, double width)
+        double anchorX, double anchorY, double width, PdfColor? color = null)
     {
         if (!grids.All(grid => double.IsFinite(grid.Angle) && double.IsFinite(grid.OriginX)
             && double.IsFinite(grid.OriginY) && double.IsFinite(grid.Shift)
@@ -127,7 +127,9 @@ internal static class FillHatch
         double bottom = polygon.Min(p => p.Y) - half, top = polygon.Max(p => p.Y) + half;
         (double X, double Y)[] envelope = [(left, bottom), (right, bottom), (right, top), (left, top)];
         page.BeginPolygonClip([polygon]);
-        page.FillPolygonUnion(Strokes([envelope], grids, anchorX, anchorY).Select(ProjectStroke), 0);
+        var projected = Strokes([envelope], grids, anchorX, anchorY).Select(ProjectStroke);
+        if (color is { } ink) page.FillPolygons(projected, ink);
+        else page.FillPolygonUnion(projected, 0);
         page.EndClip();
 
         // Project the entire round-ended stroke so both its length and pen footprint compress at the tangents.

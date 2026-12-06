@@ -26,6 +26,10 @@ API between minor releases.
   lays the pattern out in the plane of its face: it is compressed along the view's horizontal by the cosine of the
   wall's direction and starts where the perpendicular from the view origin meets that plane, so the dashes fall where
   the reference puts them.
+- Print the drafting pattern of a pile (a round structural foundation) behind the cut plane of a cropped detail section
+  that shows surface patterns, mapped onto its cylinder and in the pattern's saved colour, and print the cut pattern
+  of a closed foundation cut in such a detail. A round column or pile with a coloured surface pattern now prints it in
+  that colour; it printed no pattern before.
 - Draw framing under a floor in a Fine structural plan that shows hidden lines with the dashed Hidden Structural
   Framing Lines style, as Revit does.
 - Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the

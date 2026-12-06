@@ -322,6 +322,20 @@ public class PdfWriterTests
     }
 
     [Fact]
+    public void CylindricalDraftingDash_InksInTheSavedPatternColour()
+    {
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        List<(double X, double Y)> polygon = [(10, 6), (30, 6), (30, 14), (10, 14)];
+        const double feetToMillimetres = 304.8;
+        var grid = new RvtIO.Parsing.TfBlockDeserializer.PatternGrid(0, 0, 0, 0,
+            20 / feetToMillimetres, [2 / feetToMillimetres, 50 / feetToMillimetres]);
+
+        RvtIO.Print.FillHatch.DrawOnCylinder(page, polygon, [grid], 20, 10, 25, 10, 0.2, new PdfColor(0.25, 0.5, 0.75));
+
+        Assert.Contains("0.25 0.5 0.75 rg", page.Content);
+    }
+
+    [Fact]
     public void DashedLineFill_UsesTheSavedPeriodAndSignedRowShift()
     {
         var pdf = new PdfDocument();

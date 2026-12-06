@@ -354,6 +354,88 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 0x0000ff)]
+    [InlineData(true, 0)]
+    [InlineData(false, 0x0000ff)]
+    public void Collect_MapsTheSurfacePatternOfARoundFoundationOntoItsCylinderInADetailSection(bool detail, int ink)
+    {
+        const int material = 912, pattern = 913;
+        var view = SectionView(910, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        var crop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -4, 3, 2, true);
+        view.ViewCrop = crop;
+        var centre = new[] { -4d, 1d, -2d };
+        double corner = Math.Sqrt(0.5);
+        double[][] bottom =
+        [
+            [-4 - corner, 1 - corner, -2], [-4 + corner, 1 - corner, -2],
+            [-4 + corner, 1 + corner, -2], [-4 - corner, 1 + corner, -2],
+        ];
+        var top = bottom.Select(point => new[] { point[0], point[1], 0d }).ToArray();
+        var faces = new List<GeoFace>
+        {
+            new() { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = [.. bottom] },
+            new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = [.. top] },
+        };
+        double[][] normals = [[0, -1, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0]];
+        for (int i = 0; i < bottom.Length; i++)
+        {
+            int next = (i + 1) % bottom.Length;
+            faces.Add(new()
+            {
+                CurvedSurface = true, Normal = normals[i], GeometryNode = 11, SourceFace = 11u + (uint)i / 2,
+                RenderStyleId = material,
+                AnalyticCylinderAxis = [0, 0, 1], AnalyticCylinderOrigin = centre, AnalyticCylinderRadius = 1,
+                OuterVertices = [bottom[i], bottom[next], top[next], top[i]],
+            });
+        }
+        var pile = new Element
+        {
+            Id = 911, CategoryId = (int)BuiltInCategory.OST_StructuralFoundation,
+            Geometry = new()
+            {
+                Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }],
+                MeshNodes = [new GeometryNode(11, 0,
+                    [
+                        new BrFace { Marker = 11, SurfaceKind = SurfaceKind.Cylinder, Loops = [] },
+                        new BrFace { Marker = 12, SurfaceKind = SurfaceKind.Cylinder, Loops = [] },
+                    ], 1)],
+            },
+        };
+        var document = Document(view, pile);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.001, 0.01], Target: 0, Orientation: 0);
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (-1, pattern, ink) };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Surface", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "section",
+            planeView: view, isDetail: detail, cropWindow: detail ? SheetComposer.CropContentRect(crop) : null,
+            viewportScale: 50));
+
+        if (!detail)
+        {
+            Assert.Equal(0, content.Hatch?.DashedFaces.Count ?? 0);
+            return;
+        }
+        var hatch = Assert.Single(content.Hatch!.DashedFaces).Value;
+        Assert.Same(grid, Assert.Single(hatch.Grids));
+        PdfColor? expectedInk = ink == 0 ? null : new PdfColor(1, 0, 0);
+        Assert.Equal(expectedInk, hatch.Color);
+        var shaft = Assert.IsType<ElevationPrinter.RoundShaft>(hatch.Shaft);
+        Assert.Equal(FeetToMillimetres, shaft.CenterX, 6);
+        Assert.Equal(FeetToMillimetres, shaft.Radius, 6);
+        // The drafting grid starts at the radial projection of the view origin: 4 ft deep and 1 ft across.
+        Assert.Equal((1 + Math.Atan2(-1, 4)) * FeetToMillimetres, shaft.AnchorX, 6);
+
+        // The dashes of a coloured pattern print in its saved colour, not in black.
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        ElevationPrinter.DrawContent(page, content, 50, 100, 100);
+        Assert.Equal(ink != 0, page.Content.Contains("1 0 0 rg"));
+    }
+
+    [Theory]
     [InlineData(-0.005, 0, false)]
     [InlineData(0, 0, false)]
     [InlineData(0.005, 0, true)]
@@ -797,6 +879,8 @@ public class ElevationPrinterTests
     [InlineData(BuiltInCategory.OST_Floors, false, 2, false)]
     [InlineData(BuiltInCategory.OST_EdgeSlab, false, 2, false)]
     [InlineData(BuiltInCategory.OST_StructuralFraming, false, 2, false)]
+    [InlineData(BuiltInCategory.OST_StructuralFoundation, true, 2, false)]
+    [InlineData(BuiltInCategory.OST_StructuralFoundation, false, 2, false)]
     [InlineData(BuiltInCategory.OST_Floors, true, 1, true)]
     [InlineData(BuiltInCategory.OST_Floors, true, 3, true)]
     public void Collect_CroppedDetailPrintsTheMaterialOfAClosedConcreteCut(

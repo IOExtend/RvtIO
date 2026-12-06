@@ -1251,6 +1251,10 @@ Coincident stair edges keep their individual depths until visibility is resolved
 Dashed drafting patterns on verified round shafts follow the cylinder's arc. The view origin
 sets the pattern phase after radial projection onto the cylinder. The orthographic view compresses
 both the strokes and their rounded pen footprint toward the silhouette.
+The dashes keep the pattern's saved colour. A cropped detail section that shows surface patterns
+treats a round structural foundation (a pile) the same way when it lies behind the cut plane and inside the far
+clip: a vertical cylinder between two circular caps with one material. The reference draws the
+material's surface pattern around such a pile.
 
 Placed site objects print clipped silhouettes behind the model. Cropped opaque overview sections with surface
 patterns, ambient shadows and a supported still solar setting shade crossed planting panels using the saved
@@ -1580,8 +1584,8 @@ Repeating details use the saved first placement, translation and count of the gr
 The symbol's boundaries, masks and drafting hatches are drawn at each placement. Boundary strokes
 use the model pens for the view scale, and drafting grids share the view's paper origin.
 Cropped hidden-line details at Medium or Fine print the drafting pattern of closed single-material
-cuts through one-layer slabs, slab edges and beams. The slab layer or the swept faces identify the
-material. Slab hatches in engineering hidden-line sections use the same halftone as slab edges.
+cuts through one-layer slabs, slab edges, beams and structural foundations. The slab layer or the
+swept faces identify the material. Slab hatches in engineering hidden-line sections use the same halftone as slab edges.
 The slab-edge and beam cut profiles mask the terrain hatch where they intersect.
 Fine opaque overview sections split layered floor cuts along saved openings before printing the
 material interfaces and hatches. Curved patches outside the cut plane leave the planar profiles valid.
