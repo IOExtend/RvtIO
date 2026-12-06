@@ -92,6 +92,55 @@ public class GRepBlockDecodeTests
         Assert.Same(decoded, Assert.Single(applied));
     }
 
+    [Fact]
+    public void BrowserGeometryCollectsQueuedPacketsInOrderAndRechecksResolvedOwners()
+    {
+        const uint size = 600_000;
+        var bytes = new byte[size + BrowserPendingGeometry.BlockHeaderSize];
+        BlockParser.PendingGRep[] jobs =
+        [
+            new(bytes, 10, 0, size, false),
+            new(bytes, 10, 0, size, false),
+            new(bytes, 11, 0, size, false),
+        ];
+        var events = new List<string>();
+        var queue = new PendingGeometryQueue(events);
+        var resolved = new HashSet<uint>();
+        BrowserPendingGeometry.Decode(jobs, null, job => resolved.Contains(job.Eid), job =>
+        {
+            events.Add($"local {job.Eid}");
+            return new GRepData();
+        }, (index, geometry) =>
+        {
+            events.Add($"apply {index}");
+            if (geometry != null) resolved.Add(jobs[index].Eid);
+        }, queue);
+
+        Assert.Equal(["submit 0", "submit 1", "collect 0", "local 10", "apply 0",
+            "submit 2", "collect 1", "apply 1", "collect 2", "local 11", "apply 2"], events);
+        Assert.Equal(new uint[] { 10, 11 }, resolved.OrderBy(id => id));
+    }
+
+    private sealed class PendingGeometryQueue(List<string> events) : BrowserSourceGeometry.IQueue
+    {
+        private int nextTicket;
+        public int Capacity => 2;
+        public int Submit(byte[] packet)
+        {
+            int ticket = nextTicket++;
+            events.Add($"submit {ticket}");
+            return ticket;
+        }
+
+        public byte[] Collect(int ticket)
+        {
+            events.Add($"collect {ticket}");
+            return [];
+        }
+
+        public void Dispose() { }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

@@ -38,18 +38,20 @@ internal static class BlockParser
 
     /// <summary>Decodes collected blocks, then applies them in their original order.</summary>
     internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending,
-        HashSet<GRepRange>? unreadable = null, Func<uint, bool>? ofOwner = null, Action<int, int>? progress = null)
+        HashSet<GRepRange>? unreadable = null, Func<uint, bool>? ofOwner = null, Action<int, int>? progress = null,
+        BrowserSourceGeometry.IQueue? workerQueue = null)
     {
         // The blocks of one owner keep their order, and the merge of an owner reads no other owner.
         if (ofOwner != null) pending = pending.Where(job => ofOwner(job.Eid)).ToList();
         if (pending.Count == 0) return;
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         progress?.Invoke(0, pending.Count);
+        var dispatch = BrowserPendingGeometry.WorkerDecoder;
         if (OperatingSystem.IsBrowser() && state.PartitionScratch != null && !GRepParserV2.IsDecodeTracingEnabled()
             && !state.FineCircularEdges && !state.KeepSurfaces
-            && BrowserPendingGeometry.WorkerDecoder is { } dispatch)
+            && (workerQueue != null || dispatch != null))
         {
-            BrowserPendingGeometry.Decode(pending, dispatch, Skip, Decode, Apply);
+            BrowserPendingGeometry.Decode(pending, dispatch, Skip, Decode, Apply, workerQueue, PrepareWorkerGeometry);
             return;
         }
         int batchSize = OperatingSystem.IsBrowser() ? 1 : PendingGRepBatchSize;
@@ -79,6 +81,15 @@ internal static class BlockParser
             if (geometry != null && !job.IsFamilyCut)
                 ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size);
             return geometry;
+        }
+
+        void PrepareWorkerGeometry(PendingGRep job, GRepData geometry)
+        {
+            if (state.ShareEqualVertices) GRepParserV2.ShareEqualVertices(geometry);
+            if (!state.KeepBlockSources || job.IsFamilyCut) return;
+            var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
+            geometry.Source = (data, start, job.Size);
+            ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size);
         }
 
         void Apply(int index, GRepData? geometry)

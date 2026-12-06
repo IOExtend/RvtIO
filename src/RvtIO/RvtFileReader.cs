@@ -3670,6 +3670,9 @@ public partial class RvtFileReader
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
         }
         // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
+        using var recoveryQueue = OperatingSystem.IsBrowser() && paged && state.ReadSourceSceneGeometry
+            && !state.FineCircularEdges && !state.KeepSurfaces && !DiagnosticSink.IsActive
+            && !GRepParserV2.IsDecodeTracingEnabled() ? BrowserPendingGeometry.QueueFactory?.Invoke() : null;
         var notReferredTo = state.RecordsNotReferredTo;
         if (notReferredTo != null)
         {
@@ -3681,7 +3684,8 @@ public partial class RvtFileReader
             // The owners that are never drawn are known from here on, before a block of theirs is decoded.
             if (state.UndrawnFaces is { LeaveBlocks: true }) ElementBuilder.LeaveBlocksAtDecode(state);
             foreach (var pass in state.CollectedGReps ?? [])
-                BlockParser.ApplyPendingGReps(state, pass, unreadable, owner => !notReferredTo.Contains(owner));
+                BlockParser.ApplyPendingGReps(state, pass, unreadable, owner => !notReferredTo.Contains(owner),
+                    workerQueue: recoveryQueue);
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements; {state.FamilyDocumentElements.Count} elements of family documents wait");
         }
         DecodeWalkCandidates(owner => notReferredTo?.Contains(owner) != true);
@@ -3693,7 +3697,7 @@ public partial class RvtFileReader
             foreach (var candidate in wallGReps)
                 if (!state.GrepBlocks.ContainsKey(candidate.Owner) && ofOwner(candidate.Owner))
                     jobs.Add(new(candidate.Block, candidate.Size, candidate.Owner));
-            ApplyFirstDecodableGReps(state, jobs, unreadable, recoveryProgress);
+            ApplyFirstDecodableGReps(state, jobs, unreadable, recoveryProgress, recoveryQueue);
         }
 
         // Second pass: geometry blocks the anchored walk missed. Family symbols live in
@@ -3737,7 +3741,7 @@ public partial class RvtFileReader
                 if (wave.Count == 0) break;
                 notReferredTo.ExceptWith(wave);
                 foreach (var pass in state.CollectedGReps ?? [])
-                    BlockParser.ApplyPendingGReps(state, pass, unreadable, wave.Contains);
+                    BlockParser.ApplyPendingGReps(state, pass, unreadable, wave.Contains, workerQueue: recoveryQueue);
                 DecodeWalkCandidates(wave.Contains);
                 var missing = new HashSet<uint>();
                 foreach (uint id in wave)
@@ -3837,7 +3841,7 @@ public partial class RvtFileReader
                 scanGReps.Add(new RecoveryJob(block, ds, eid));
             }
             if (reportScan) progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
-            int found = ApplyFirstDecodableGReps(state, scanGReps, unreadable, recoveryProgress);
+            int found = ApplyFirstDecodableGReps(state, scanGReps, unreadable, recoveryProgress, recoveryQueue);
             DiagnosticSink.WriteLine($"  [gscan] targeted scan recovered {found} G-blocks + {foundSketch} sketch curves for {missingIds.Count} candidate ids");
         }
     }
@@ -3848,7 +3852,7 @@ public partial class RvtFileReader
 
     private static int ApplyFirstDecodableGReps(
         ParsingState state, List<RecoveryJob> jobs,
-        HashSet<BlockParser.GRepRange>? unreadable, Action<int, int>? progress)
+        HashSet<BlockParser.GRepRange>? unreadable, Action<int, int>? progress, BrowserSourceGeometry.IQueue? workerQueue)
     {
         // Previous passes already rejected these exact byte ranges. Group only candidates that can be tried.
         if (unreadable is { Count: > 0 })
@@ -3857,7 +3861,7 @@ public partial class RvtFileReader
         bool slowDiag = Environment.GetEnvironmentVariable("RVTIO_GREP_SLOW") is { Length: > 0 };
         if (OperatingSystem.IsBrowser() && !DiagnosticSink.IsActive && !GRepParserV2.IsDecodeTracingEnabled())
         {
-            var (storedCount, skipped) = ApplyFirstDecodableGRepsInOrder(state, jobs, Decode, unreadable, progress);
+            var (storedCount, skipped) = ApplyFirstDecodableGRepsInOrder(state, jobs, Decode, unreadable, progress, workerQueue);
             Console.WriteLine($"IOExtend geometry recovery: {jobs.Count} candidates, {skipped} already resolved");
             return storedCount;
         }
@@ -3932,27 +3936,54 @@ public partial class RvtFileReader
     /// <summary>Tries candidates in source order and skips those whose owner already has a decoded block.</summary>
     internal static (int Stored, int Skipped) ApplyFirstDecodableGRepsInOrder(
         ParsingState state, IReadOnlyList<RecoveryJob> jobs, Func<RecoveryJob, GRepData?> decode,
-        HashSet<BlockParser.GRepRange>? unreadable = null, Action<int, int>? progress = null)
+        HashSet<BlockParser.GRepRange>? unreadable = null, Action<int, int>? progress = null,
+        BrowserSourceGeometry.IQueue? workerQueue = null)
     {
         int stored = 0, skipped = 0;
+        if (workerQueue != null)
+        {
+            var blocks = jobs.Select(job => new BlockParser.PendingGRep([], job.Eid, 0, job.Size, false) { Stored = job.Block }).ToArray();
+            progress?.Invoke(0, jobs.Count);
+            var clock = progress == null ? null : Stopwatch.StartNew();
+            BrowserPendingGeometry.Decode(blocks, null, block => state.GrepBlocks.ContainsKey(block.Eid),
+                block => decode(new RecoveryJob(block.Stored!.Value, block.Size, block.Eid)),
+                (index, geometry) =>
+                {
+                    Apply(index, geometry);
+                    if (clock != null && (index + 1 == jobs.Count || clock.ElapsedMilliseconds >= 500))
+                    {
+                        progress!(index + 1, jobs.Count);
+                        clock.Restart();
+                    }
+                }, workerQueue, (block, geometry) =>
+                {
+                    if (state.ShareEqualVertices) GRepParserV2.ShareEqualVertices(geometry);
+                    if (!state.KeepBlockSources) return;
+                    var (data, start) = block.Stored!.Value.Read();
+                    geometry.Source = (data, start, block.Size);
+                });
+            return (stored, skipped);
+        }
+
         BlockParser.DecodeGRepBlocksInOrder(jobs.Count,
-            index => state.GrepBlocks.ContainsKey(jobs[index].Eid) ? null : decode(jobs[index]),
-            (index, geometry) =>
-            {
-                var job = jobs[index];
-                if (state.GrepBlocks.ContainsKey(job.Eid))
-                {
-                    skipped++;
-                    return;
-                }
-                if (geometry == null && unreadable != null)
-                {
-                    var (data, start) = job.Block.Read();
-                    unreadable.Add(new(data, start, job.Size));
-                }
-                if (StoreFirstDecodableGRep(state, job.Eid, geometry, job.Block, job.Size)) stored++;
-            }, sequential: true, progress);
+            index => state.GrepBlocks.ContainsKey(jobs[index].Eid) ? null : decode(jobs[index]), Apply, sequential: true, progress);
         return (stored, skipped);
+
+        void Apply(int index, GRepData? geometry)
+        {
+            var job = jobs[index];
+            if (state.GrepBlocks.ContainsKey(job.Eid))
+            {
+                skipped++;
+                return;
+            }
+            if (geometry == null && unreadable != null)
+            {
+                var (data, start) = job.Block.Read();
+                unreadable.Add(new(data, start, job.Size));
+            }
+            if (StoreFirstDecodableGRep(state, job.Eid, geometry, job.Block, job.Size)) stored++;
+        }
     }
 
     /// <summary>Stores a decoded block for an element that has none yet; the first decodable block of an element wins.</summary>

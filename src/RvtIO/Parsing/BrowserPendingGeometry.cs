@@ -12,13 +12,16 @@ internal static class BrowserPendingGeometry
     private const int MaxRecordBytes = 8 * 1024 * 1024;
 
     internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
+    internal static Func<BrowserSourceGeometry.IQueue?>? QueueFactory { get; set; }
 
-    internal static void Decode(IReadOnlyList<BlockParser.PendingGRep> jobs, Func<byte[], byte[]> dispatch,
+    internal static void Decode(IReadOnlyList<BlockParser.PendingGRep> jobs, Func<byte[], byte[]>? dispatch,
         Func<BlockParser.PendingGRep, bool> skip, Func<BlockParser.PendingGRep, GRepData?> decodeLocally,
-        Action<int, GRepData?> apply)
+        Action<int, GRepData?> apply, BrowserSourceGeometry.IQueue? queue = null,
+        Action<BlockParser.PendingGRep, GRepData>? prepareWorkerGeometry = null)
     {
         using var packet = new MemoryStream();
         using var writer = new BinaryWriter(packet, Encoding.UTF8, leaveOpen: true);
+        var submitted = new Queue<(int First, int End, int Ticket)>();
         for (int first = 0; first < jobs.Count;)
         {
             int end = first;
@@ -39,12 +42,32 @@ internal static class BrowserPendingGeometry
             }
             if (end == first)
             {
+                while (submitted.Count != 0) CollectFirst();
                 apply(first, decodeLocally(jobs[first]));
                 first++;
                 continue;
             }
 
-            byte[] reply = packet.Length == 0 ? [] : dispatch(packet.ToArray());
+            if (queue == null)
+                ApplyReply(first, end, packet.Length == 0 ? [] : dispatch!(packet.ToArray()));
+            else
+            {
+                if (submitted.Count == queue.Capacity) CollectFirst();
+                int ticket = packet.Length == 0 ? -1 : queue.Submit(packet.ToArray());
+                submitted.Enqueue((first, end, ticket));
+            }
+            first = end;
+        }
+        while (submitted.Count != 0) CollectFirst();
+
+        void CollectFirst()
+        {
+            var (first, end, ticket) = submitted.Dequeue();
+            ApplyReply(first, end, ticket < 0 ? [] : queue!.Collect(ticket));
+        }
+
+        void ApplyReply(int first, int end, byte[] reply)
+        {
             var records = ReadReply(reply, end - first);
             var wire = records == null ? null : new BrowserGRepWire(reply);
             for (int index = first; index < end; index++)
@@ -58,19 +81,21 @@ internal static class BrowserPendingGeometry
                 var (offset, length) = records?[index - first] ?? (0, 0);
                 apply(index, ReadGeometry(job, wire, offset, length));
             }
-            first = end;
         }
 
         GRepData? ReadGeometry(BlockParser.PendingGRep job, BrowserGRepWire? wire, int offset, int length)
         {
             if (offset == 0 || length < 0) return decodeLocally(job);
             if (length == 0) return null;
-            try { return wire!.ReadRecord(offset, length); }
-            catch (InvalidDataException error)
+            GRepData geometry;
+            try { geometry = wire!.ReadRecord(offset, length); }
+            catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
             {
                 DiagnosticSink.WriteLine($"Replaying geometry block {job.Eid}: {error.Message}");
                 return decodeLocally(job);
             }
+            prepareWorkerGeometry?.Invoke(job, geometry);
+            return geometry;
         }
     }
 
@@ -104,7 +129,7 @@ internal static class BrowserPendingGeometry
 
     internal static byte[] DecodeWorkerBatch(byte[] packet) =>
         EncodeWorkerBatch(packet, (start, size, _, codec) =>
-            GRepParserV2.Parse(packet, start, size) is not { } geometry || codec.TryWrite(geometry));
+            GRepParserV2.Parse(packet, start, size) is not { } geometry || codec.TryWrite(geometry), boundOutput: true);
 
     internal static byte[] EncodeWorkerBatch(byte[] packet, Func<int, uint, BinaryWriter, BrowserGRepWire, bool> writeResult,
         bool boundOutput = false)
