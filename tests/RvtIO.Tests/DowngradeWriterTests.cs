@@ -503,6 +503,27 @@ public sealed class DowngradeWriterTests : IDisposable
         Assert.True(queue.Submissions >= 2);
         Assert.Equal(queue.Submissions, queue.Collections);
 
+        var inspectors = new TestRecordQueue(corruptReply);
+        Assert.True(inspectors.Configure(sourceSchema, targetSchema, [], [], 8, 2023));
+        var serialEvidence = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(20_000), 20_000);
+        var workerEvidence = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(20_000), 20_000);
+        var first = Scan(null, serialEvidence);
+        var parallel = Scan(inspectors, workerEvidence);
+        Assert.Equal(first.Drops, parallel.Drops);
+        Assert.Equal(first.Observed, parallel.Observed);
+        Assert.Equal(serialEvidence.Count, workerEvidence.Count);
+        Assert.True(workerEvidence.Count > 0);
+        Assert.True(inspectors.Submissions >= 2);
+        Assert.Equal(inspectors.Submissions, inspectors.Collections);
+
+        var dropped = new HashSet<ulong> { 1, 3000 };
+        Assert.True(inspectors.SetDropped(dropped.ToArray()));
+        first = Scan(null, serialEvidence, dropped);
+        parallel = Scan(inspectors, workerEvidence, dropped);
+        Assert.Equal(first.Drops, parallel.Drops);
+        Assert.Equal(first.Kept, parallel.Kept);
+        Assert.Equal(first.Observed, parallel.Observed);
+
         byte[] Rewrite(DowngradeRecordBatch.IQueue? workers)
         {
             using var input = new MemoryStream(stored);
@@ -513,6 +534,20 @@ public sealed class DowngradeWriterTests : IDisposable
                 transcoder, new HashSet<ulong>(), new Dictionary<int, uint>(), tagFixer: null, edits,
                 releaseSourceBuffer: true, recordQueue: workers);
             return output.ToArray();
+        }
+
+        (ulong[] Drops, uint[] Kept, long[] Observed) Scan(DowngradeRecordBatch.IQueue? workers,
+            DowngradePartitionRewriter.InspectionResults evidence, HashSet<ulong>? alreadyDropped = null)
+        {
+            using var input = new MemoryStream(stored);
+            using var scratch = new MemoryStream();
+            var transcoder = new R22Transcoder(sourceDoc, targetDoc, 8, downgradeRelease: 2023);
+            if (alreadyDropped != null) transcoder.SetDroppedElementIds(alreadyDropped);
+            var kept = new Dictionary<int, uint>();
+            var observed = new List<long>();
+            var omissions = DowngradePartitionRewriter.Inspect(input, sourceTags, 8, transcoder, scratch,
+                alreadyDropped, kept, observe: record => observed.Add(record.Offset), previousInspection: evidence, recordQueue: workers);
+            return (omissions.Order().ToArray(), kept.OrderBy(pair => pair.Key).Select(pair => pair.Value).ToArray(), observed.ToArray());
         }
     }
 
@@ -530,10 +565,24 @@ public sealed class DowngradeWriterTests : IDisposable
             return true;
         }
 
-        public int Submit(ReadOnlySpan<byte> input)
+        public bool SetDropped(ulong[] dropped)
+        {
+            Assert.Empty(_replies);
+            _converter!.SetDropped(dropped);
+            return true;
+        }
+
+        public int Submit(ReadOnlySpan<byte> input, DowngradeRecordBatch.Operation mode)
         {
             Assert.True(_replies.Count < Capacity);
-            var reply = _converter!.Rewrite(input.ToArray());
+            var bytes = input.ToArray();
+            var reply = mode switch
+            {
+                DowngradeRecordBatch.Operation.Rewrite => _converter!.Rewrite(bytes),
+                DowngradeRecordBatch.Operation.Inspect => _converter!.Inspect(bytes, includeReferences: false),
+                DowngradeRecordBatch.Operation.InspectWithReferences => _converter!.Inspect(bytes, includeReferences: true),
+                _ => throw new InvalidDataException(),
+            };
             if (corruptReply && Submissions == 0) reply[0] = 0xFF;
             _replies.Add(Submissions, reply);
             return Submissions++;

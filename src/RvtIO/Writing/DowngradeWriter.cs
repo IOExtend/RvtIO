@@ -144,6 +144,13 @@ internal static class DowngradeWriter
         var transcoder = new R22Transcoder(sourceDoc, profileDoc, sourceWidth, entitySchemas, downgradeRelease: planResult.TargetRelease);
         var tagFixer = TagCellRewriter.Create(sourceDoc, profileDoc, entitySchemas, sourceWidth);
         using var payloadCache = CreatePayloadCache?.Invoke();
+        var recordQueue = payloadCache is null ? RecordQueue : null;
+        bool queueConfigured = false;
+        if (recordQueue != null && Environment.GetEnvironmentVariable("RVTIO_PARALLEL_DOWNGRADE_INSPECTION") != "0")
+        {
+            queueConfigured = recordQueue.Configure(sourceSchemaBytes, profileSchemaBytes, latest ?? [], [], sourceWidth, planResult.TargetRelease);
+            if (!queueConfigured) recordQueue = null;
+        }
 
         // Clear references at the same transition as the omission, while their old owners are known.
         var knownOwners = new HashSet<ulong>();
@@ -170,7 +177,8 @@ internal static class DowngradeWriter
                 {
                     knownOwners.Add(record.Owner);
                     projectElements.Observe(record, name);
-                }, censusPartition: planResult.CountInWriter ? name : null, previousInspection: inspection));
+                }, censusPartition: planResult.CountInWriter ? name : null, previousInspection: inspection,
+                recordQueue: queueConfigured ? recordQueue : null));
             if (inspection is { Count: > 0 })
             {
                 inspections.Add(path, inspection);
@@ -181,6 +189,7 @@ internal static class DowngradeWriter
         if (planResult.CountInWriter && afterCensus is not null)
             afterCensus(DowngradePlanner.WithElementCounts(planResult, sourceDoc, profileDoc, projectElements.CountByClass()));
         transcoder.SetDroppedElementIds(knownDropped);
+        UpdateWorkerDrops();
         // Orphaned rows: an element whose owning element is left out cannot stay, or the
         // older release reports a missing owner and fails the open. Close over the source
         // element table together with payload failures, or the rewrite keeps the orphan.
@@ -214,7 +223,8 @@ internal static class DowngradeWriter
                 using var partition = open();
                 var ownersByBlock = new Dictionary<int, uint>();
                 added.UnionWith(DowngradePartitionRewriter.Inspect(partition, sourceTags, sourceWidth, transcoder, chainBuffer,
-                    knownDropped, ownersByBlock, previousInspection: inspections.GetValueOrDefault(path)));
+                    knownDropped, ownersByBlock, previousInspection: inspections.GetValueOrDefault(path),
+                    recordQueue: queueConfigured ? recordQueue : null));
                 survivingOwnersByPartition.Add(path, ownersByBlock);
             }
             if (sourceElemRows is not null)
@@ -233,6 +243,7 @@ internal static class DowngradeWriter
             }
             knownDropped.UnionWith(added);
             transcoder.SetDroppedElementIds(knownDropped);
+            UpdateWorkerDrops();
         }
 
         Dictionary<string, List<DowngradePayloadCache.Entry>>? reusablePayloads = null;
@@ -492,7 +503,6 @@ internal static class DowngradeWriter
         }
 
         int remainingPartitions = sourcePartitions.Count;
-        DowngradeRecordBatch.IQueue? recordQueue = null;
         var generated = new Dictionary<string, Func<Stream, ContainerEntry>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, open) in sourcePartitions)
         {
@@ -566,8 +576,7 @@ internal static class DowngradeWriter
             restoreLegacyAnalytics ? restored?.AttachedNodes ?? [] : null, archivedEnergyAnalysisRecords,
             restoreLegacyAnalytics ? restored?.LineLoads ?? [] : null);
 
-        recordQueue = payloadCache is null ? RecordQueue : null;
-        if (recordQueue != null && !recordQueue.Configure(sourceSchemaBytes, conversionProfile, latest ?? [],
+        if (recordQueue != null && !queueConfigured && !recordQueue.Configure(sourceSchemaBytes, conversionProfile, latest ?? [],
                 knownDropped.ToArray(), sourceWidth, planResult.TargetRelease))
             recordQueue = null;
         ContainerRewriter.Rewrite(sourcePath, outputPath, replacements,
@@ -575,6 +584,12 @@ internal static class DowngradeWriter
             beforePublish is null ? null : () => beforePublish(result), generated);
         if (payloadCache != null) PayloadCacheCompleted?.Invoke(payloadCache);
         return result;
+
+        void UpdateWorkerDrops()
+        {
+            if (queueConfigured && recordQueue != null && !recordQueue.SetDropped(knownDropped.ToArray()))
+                recordQueue = null;
+        }
 
         ContainerEntry RewritePartition(string path, Func<Stream> open, Stream destination,
             DowngradePartitionRewriter.ProjectEdits? edits)

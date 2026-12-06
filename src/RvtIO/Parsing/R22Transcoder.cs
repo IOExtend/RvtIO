@@ -564,6 +564,16 @@ internal sealed class R22Transcoder
                 if (dropped.Contains(id)) return false;
             return true;
         }
+
+        internal ReadOnlySpan<ulong> Values(Range range) => CollectionsMarshal.AsSpan(_ids).Slice(range.Start, range.Count);
+
+        internal Range? Append(ReadOnlySpan<ulong> values)
+        {
+            if (values.Length > limit - _ids.Count) return null;
+            int start = _ids.Count;
+            foreach (ulong id in values) _ids.Add(id);
+            return new Range(start, values.Length);
+        }
     }
 
     private sealed class Context

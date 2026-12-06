@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using RvtIO.Parsing;
 
 namespace RvtIO.Writing;
@@ -9,11 +10,14 @@ internal static class DowngradeRecordBatch
     internal const int OutputLimit = 4 << 20;
     internal const int EventLimit = 8192;
 
+    internal enum Operation { Rewrite, Inspect, InspectWithReferences, SetDropped }
+
     internal interface IQueue
     {
         int Capacity { get; }
         bool Configure(byte[] source, byte[] target, byte[] latest, ulong[] dropped, int sourceWidth, int release);
-        int Submit(ReadOnlySpan<byte> input);
+        bool SetDropped(ulong[] dropped);
+        int Submit(ReadOnlySpan<byte> input, Operation operation);
         int Collect(int ticket, Span<byte> output);
     }
 
@@ -47,6 +51,34 @@ internal static class DowngradeRecordBatch
                 BinaryPrimitives.WriteInt32LittleEndian(prefix, body.Length);
                 output.Write(prefix);
                 output.Write(body);
+                position += length;
+            }
+            return output.ToArray();
+        }
+
+        internal void SetDropped(ulong[] dropped) => _transcoder.SetDroppedElementIds(dropped.ToHashSet());
+
+        internal byte[] Inspect(byte[] input, bool includeReferences)
+        {
+            if (input.Length > InputLimit) throw new InvalidDataException("Record batch exceeds the input limit.");
+            var references = includeReferences ? new R22Transcoder.DropReferenceLog(OutputLimit / sizeof(ulong)) : null;
+            using var output = new MemoryStream();
+            Span<byte> header = stackalloc byte[sizeof(int) + 1];
+            int position = 0;
+            while (position < input.Length)
+            {
+                if (!ReadLength(input, ref position, out int length))
+                    throw new InvalidDataException("Truncated record batch.");
+                var raw = input.AsMemory(position, length);
+                R22Transcoder.DropReferenceLog.Range? proof = null;
+                bool writable = references is null ? _transcoder.CanRewritePayload(raw)
+                    : _transcoder.PayloadWithDropReferences(raw, references, out proof, materialize: false) is not null;
+                var ids = proof is { } range ? MemoryMarshal.AsBytes(references!.Values(range)) : [];
+                if (output.Length + header.Length + ids.Length > OutputLimit) return [];
+                BinaryPrimitives.WriteInt32LittleEndian(header, 1 + ids.Length);
+                header[^1] = writable ? proof is null ? (byte)1 : (byte)2 : (byte)0;
+                output.Write(header);
+                output.Write(ids);
                 position += length;
             }
             return output.ToArray();

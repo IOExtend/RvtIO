@@ -135,6 +135,11 @@ public class R22TranscoderTests
         Assert.True(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 8 }));
         Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 7 }));
         Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 42 }));
+        var received = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(8), 2);
+        received.Remember(81, log.Values(proof.Value));
+        int matched = 0;
+        Assert.True(received.RemainsWritable(81, new HashSet<ulong> { 8 }, ref matched));
+        Assert.False(received.RemainsWritable(81, new HashSet<ulong> { 7 }, ref matched));
 
         using var cache = new DowngradePayloadCache(new MemoryStream(), record.Length);
         var inspection = new DowngradePartitionRewriter.InspectionResults(log, 4, cache);

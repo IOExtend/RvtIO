@@ -62,7 +62,12 @@ internal static class DowngradePartitionRewriter
         output.Write([9, 0, 0, 0, 0, 0, 0, 0]);
         using var writer = new RecordWriter(segments, targetWidth, transcoder, sourceTerminator, targetTerminator,
             knownDropped, tagFixer, projectEdits, cache, reusable);
-        var pending = recordQueue is null ? null : new PendingRecords(writer, recordQueue);
+        var pending = recordQueue is null ? null
+            : new PendingRecords(recordQueue, DowngradeRecordBatch.Operation.Rewrite, writer.WriteConverted, (channel, flags, opaque) =>
+            {
+                writer.FlushBatch();
+                writer.BeginChain(channel, flags, opaque);
+            });
 
         var blocks = new PartitionFraming.BlockCallbacks(
             (index, key, expectedOwners) =>
@@ -155,6 +160,12 @@ internal static class DowngradePartitionRewriter
                 && references.UnaffectedBy(_verified[next].References, dropped);
         }
 
+        internal void Remember(long offset, ReadOnlySpan<ulong> ids)
+        {
+            if (Count < limit && references.Append(ids) is { } complete)
+                _verified.Add(new(offset, complete));
+        }
+
         internal List<DowngradePayloadCache.Entry>? KeepUnaffectedPayloads(IReadOnlySet<ulong> dropped)
         {
             if (_cached is not { Count: > 0 }) return null;
@@ -174,21 +185,23 @@ internal static class DowngradePartitionRewriter
         Stream stored, PartitionFraming.Tags tags, int width, R22Transcoder transcoder, MemoryStream chainBuffer,
         IReadOnlySet<ulong>? knownDropped = null, Dictionary<int, uint>? keptCounts = null,
         Action<PartitionFraming.Record>? observe = null, string? censusPartition = null,
-        InspectionResults? previousInspection = null)
+        InspectionResults? previousInspection = null, DowngradeRecordBatch.IQueue? recordQueue = null)
     {
         ulong terminator = width == 8 ? ulong.MaxValue : uint.MaxValue;
         var dropped = new HashSet<ulong>();
         var blockDropped = new HashSet<ulong>();
         var kept = new HashSet<ulong>();
-        int block = -1, nextPrev = 0;
+        int block = -1, payloadBlock = -1, nextPrev = 0;
         bool countKept = keptCounts != null && knownDropped is { Count: > 0 };
+        var operation = knownDropped is null && previousInspection != null
+            ? DowngradeRecordBatch.Operation.InspectWithReferences : DowngradeRecordBatch.Operation.Inspect;
+        var pending = recordQueue is null ? null : new PendingRecords(recordQueue, operation, ApplyInspection);
         if (!PartitionFraming.WalkStream(stored, tags, width, record =>
         {
             if (record.Block != block)
             {
                 if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
                 block = record.Block;
-                blockDropped.Clear();
                 kept.Clear();
             }
             if (record.Owner == terminator || knownDropped?.Contains(record.Owner) == true) return;
@@ -198,7 +211,30 @@ internal static class DowngradePartitionRewriter
                 if (countKept) kept.Add(record.Owner);
                 return;
             }
-            if (record.Body.Length < 2 || blockDropped.Contains(record.Owner)) return;
+            if (record.Body.Length < 2) return;
+            if (knownDropped != null && previousInspection?.RemainsWritable(record.Offset, knownDropped, ref nextPrev) == true)
+                return;
+            if (pending is null) ApplyInspection(record, default);
+            else pending.Write(record);
+        }, out var failure, out _, chainBuffer: chainBuffer, omitBodiesForOwners: knownDropped))
+        {
+            if (censusPartition is not null)
+                throw new RvtInputException("truncated-or-damaged", $"Partition stream {censusPartition} is damaged: its framing does not hold ({failure}).");
+            throw new InvalidDataException($"Partition stream framing is invalid: {failure}.");
+        }
+        pending?.Drain();
+        pending?.ReleaseBuffers();
+        if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
+        return dropped;
+
+        void ApplyInspection(PartitionFraming.Record record, ReadOnlyMemory<byte> reply)
+        {
+            if (record.Block != payloadBlock)
+            {
+                payloadBlock = record.Block;
+                blockDropped.Clear();
+            }
+            if (blockDropped.Contains(record.Owner)) return;
             int tag = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
             bool isElement = record.Channel == 102;
             bool shouldDrop = isElement;
@@ -207,11 +243,15 @@ internal static class DowngradePartitionRewriter
                 shouldDrop = !transcoder.CanWriteRecord(tag, isElement);
                 if (!shouldDrop)
                 {
-                    if (previousInspection == null)
-                        shouldDrop = !transcoder.CanRewritePayload(record.Body);
-                    else if (knownDropped == null)
+                    if (!reply.IsEmpty)
+                    {
+                        shouldDrop = reply.Span[0] == 0;
+                        if (knownDropped is null && reply.Span[0] == 2)
+                            previousInspection?.Remember(record.Offset, MemoryMarshal.Cast<byte, ulong>(reply.Span[1..]));
+                    }
+                    else if (previousInspection != null && knownDropped == null)
                         shouldDrop = !previousInspection.CanRewriteRecord(record, transcoder);
-                    else if (!previousInspection.RemainsWritable(record.Offset, knownDropped, ref nextPrev))
+                    else
                         shouldDrop = !transcoder.CanRewritePayload(record.Body);
                 }
             }
@@ -220,17 +260,11 @@ internal static class DowngradePartitionRewriter
                 blockDropped.Add(record.Owner);
                 dropped.Add(record.Owner);
             }
-        }, out var failure, out _, chainBuffer: chainBuffer, omitBodiesForOwners: knownDropped))
-        {
-            if (censusPartition is not null)
-                throw new RvtInputException("truncated-or-damaged", $"Partition stream {censusPartition} is damaged: its framing does not hold ({failure}).");
-            throw new InvalidDataException($"Partition stream framing is invalid: {failure}.");
         }
-        if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
-        return dropped;
     }
 
-    private sealed class PendingRecords(RecordWriter writer, DowngradeRecordBatch.IQueue queue)
+    private sealed class PendingRecords(DowngradeRecordBatch.IQueue queue, DowngradeRecordBatch.Operation operation,
+        Action<PartitionFraming.Record, ReadOnlyMemory<byte>> consume, Action<int, uint, uint>? beginChain = null)
     {
         private readonly record struct Work(PartitionFraming.Record Record, int Offset, int Length, int Channel, uint Flags, uint Opaque);
 
@@ -255,8 +289,7 @@ internal static class DowngradePartitionRewriter
             if (_failed)
             {
                 Drain();
-                writer.FlushBatch();
-                writer.BeginChain(channel, flags, opaque);
+                beginChain!(channel, flags, opaque);
                 return;
             }
             if (Current.Work.Count == DowngradeRecordBatch.EventLimit) Dispatch();
@@ -269,7 +302,7 @@ internal static class DowngradePartitionRewriter
             if (_failed || length > DowngradeRecordBatch.InputLimit - sizeof(int))
             {
                 Drain();
-                writer.Write(record);
+                consume(record, default);
                 return;
             }
             if (Current.Work.Count == DowngradeRecordBatch.EventLimit ||
@@ -300,7 +333,7 @@ internal static class DowngradePartitionRewriter
             if (_building is not { Work.Count: > 0 } batch) return;
             // Chain markers travel with the records so small chains can fill the same batch.
             if (_submitted.Count == queue.Capacity) Emit();
-            batch.Ticket = batch.Length == 0 || _failed ? -1 : queue.Submit(batch.Input.AsSpan(0, batch.Length));
+            batch.Ticket = batch.Length == 0 || _failed ? -1 : queue.Submit(batch.Input.AsSpan(0, batch.Length), operation);
             if (batch.Ticket < 0 && batch.Length != 0) _failed = true;
             _submitted.Enqueue(batch);
             _building = null;
@@ -322,16 +355,15 @@ internal static class DowngradePartitionRewriter
             {
                 if (work.Length < 0)
                 {
-                    writer.FlushBatch();
-                    writer.BeginChain(work.Channel, work.Flags, work.Opaque);
+                    beginChain!(work.Channel, work.Flags, work.Opaque);
                     continue;
                 }
                 var source = work.Record with { Body = batch.Input.AsMemory(work.Offset, work.Length) };
-                if (output.IsEmpty) writer.Write(source);
+                if (output.IsEmpty) consume(source, default);
                 else
                 {
                     DowngradeRecordBatch.ReadLength(output.Span, ref position, out int length);
-                    writer.WriteConverted(source, output.Slice(position, length));
+                    consume(source, output.Slice(position, length));
                     position += length;
                 }
             }
@@ -340,14 +372,24 @@ internal static class DowngradePartitionRewriter
             _free.Push(batch);
         }
 
-        private static bool ValidOutput(List<Work> work, ReadOnlySpan<byte> bytes)
+        private bool ValidOutput(List<Work> work, ReadOnlySpan<byte> bytes)
         {
             int position = 0;
             foreach (var item in work)
             {
                 if (item.Length < 0) continue;
-                if (!DowngradeRecordBatch.ReadLength(bytes, ref position, out int length) || length < sizeof(ushort))
+                if (!DowngradeRecordBatch.ReadLength(bytes, ref position, out int length) || length == 0)
                     return false;
+                if (operation == DowngradeRecordBatch.Operation.Rewrite)
+                {
+                    if (length < sizeof(ushort)) return false;
+                }
+                else if (bytes[position] switch
+                {
+                    0 or 1 => length != 1,
+                    2 when operation == DowngradeRecordBatch.Operation.InspectWithReferences => (length - 1) % sizeof(ulong) != 0,
+                    _ => true,
+                }) return false;
                 position += length;
             }
             return position == bytes.Length;
