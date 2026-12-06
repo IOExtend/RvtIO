@@ -20,10 +20,14 @@ public static partial class ElevationPrinter
             foreach (var face in node.Faces)
                 if (face.SurfaceKind != SurfaceKind.Plane)
                     surfaces[(node.Node, (uint)face.Marker)] = face.Cylinder is { } cylinder
-                        ? new(elementId, node.Node, 0, cylinder.Radius, cylinder.Origin[0], cylinder.Origin[1],
-                            cylinder.Origin[2], cylinder.Axis[0], cylinder.Axis[1], cylinder.Axis[2])
+                        ? new(elementId, node.Node, 0, Settle(cylinder.Radius), Settle(cylinder.Origin[0]),
+                            Settle(cylinder.Origin[1]), Settle(cylinder.Origin[2]), Settle(cylinder.Axis[0]),
+                            Settle(cylinder.Axis[1]), Settle(cylinder.Axis[2]))
                         : new(elementId, node.Node, face.Marker, 0, 0, 0, 0, 0, 0, 0);
         return surfaces;
+
+        // The two halves of a cylinder come out of the file with parameters that differ in the last bit.
+        static double Settle(double value) => Math.Round(value, 9);
     }
 
     /// <summary>The marker of the smooth surface a facet belongs to: the mesh marker of a placed facet, the source face of a

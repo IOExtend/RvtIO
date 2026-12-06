@@ -13724,6 +13724,57 @@ public class ElevationPrinterTests
         Assert.Equal(jambs, content!.Edges.Count(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6));
     }
 
+    [Theory]
+    [InlineData(false)]
+    // The file gives the two halves of a cylinder parameters that differ in the last bit.
+    [InlineData(true)]
+    public void Collect_InksARoundColumnAtItsFullWidthWhenTheFacetsBesideTheSilhouetteTurnSteeply(bool halvesDifferInTheLastBit)
+    {
+        // A column of twelve facets, joints every 30 degrees, seen along the x axis: the silhouette joints lie at 90 and
+        // 270 degrees, between facets turned only 15 degrees from the view plane. The joints between the facets and
+        // the joint of the two halves meet in front of the viewer; none of them is an edge of the model.
+        var view = SectionView(900, [0, 0, 0]);
+        const double radius = 1, x = -5, y = 5;
+        double[] At(double degrees, double z) =>
+            [x + radius * Math.Cos(degrees * Math.PI / 180), y + radius * Math.Sin(degrees * Math.PI / 180), z];
+        var facets = new List<GeoFace>();
+        for (int i = 0; i < 12; i++)
+        {
+            double from = 30 * i;
+            facets.Add(new GeoFace
+            {
+                OuterVertices = [At(from, 0), At(from + 30, 0), At(from + 30, 4), At(from, 4)],
+                Normal = [Math.Cos((from + 15) * Math.PI / 180), Math.Sin((from + 15) * Math.PI / 180), 0],
+                GeometryNode = 16, SourceFace = i < 6 ? 19u : 20u, CurvedSurface = true,
+                AnalyticCylinderOrigin = [x, y, 0], AnalyticCylinderAxis = [0, 0, 1],
+                AnalyticCylinderReferenceDirection = [1, 0, 0], AnalyticCylinderRadius = radius,
+            });
+        }
+        BrFace Half(int marker, double angle, double halfRadius) => new()
+        {
+            Marker = marker, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+            Cylinder = new CylinderSurface
+            {
+                Radius = halfRadius, Origin = [x, y, 0], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = halfRadius,
+                AngleLo = angle, AngleHi = angle + Math.PI, HeightLo = 0, HeightHi = 4,
+            },
+        };
+        var geometry = new GeometryData
+        {
+            Faces = facets,
+            MeshNodes = [new GeometryNode(16, 0, [Half(19, 0, radius),
+                Half(20, Math.PI, halvesDifferInTheLastBit ? Math.BitIncrement(radius) : radius)], 5)],
+        };
+        var column = new Element { Id = 901, CategoryId = (int)BuiltInCategory.OST_StructuralColumns, Geometry = geometry };
+
+        var content = ElevationPrinter.Collect(Document(view, column), "section", planeView: view)!;
+
+        var lines = content.Edges.Where(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6).Select(edge => Math.Round(edge.X1, 3))
+            .Distinct().Order().ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(2 * radius * FeetToMillimetres, lines[1] - lines[0], 3);
+    }
+
     private static Element DatumLevel(int id, string name, double elevationFeet, double[] envelope)
     {
         var level = Level(id, name, elevationFeet, "Level");

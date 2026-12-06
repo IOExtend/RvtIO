@@ -1661,11 +1661,16 @@ public static partial class ElevationPrinter
                     projected += a.X * b.Y - b.X * a.Y;
                 }
                 bool roundServiceFront = shadedRoundService && Project(face.Normal, D, 1) < -1e-9;
+                // Every facet of a round column that faces the view takes part in the facet-joint rule: the joints between
+                // them stay unlinked and only the joint where the surface turns away from the view inks, as its silhouette.
+                bool roundColumnFront = cylinderPatch && categoryId == (int)BuiltInCategory.OST_StructuralColumns
+                    && Project(face.Normal, D, 1) < -1e-9;
                 // A small planar sash or sill face still carries a visible edge in a fine section.
                 bool fineWindowFace = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Windows
                     && face.PlaneSurface && facing > 1 - 1e-9;
                 bool fineEquipmentFace = fineOverviewEquipment && face.PlaneSurface && facing > 1 - 1e-9;
-                bool fineFace = ruledFurniture || roundServiceFront || fineFixtureCylinder || fineWindowFace || visibleEquipment && face.PlaneSurface
+                bool fineFace = ruledFurniture || roundServiceFront || roundColumnFront || fineFixtureCylinder || fineWindowFace
+                    || visibleEquipment && face.PlaneSurface
                     || fineEquipmentFace
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
                         || corners.All(corner => Math.Abs(Project(corner, face.Normal, 1)
