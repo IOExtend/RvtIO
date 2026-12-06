@@ -383,6 +383,7 @@ public static partial class ElevationPrinter
         Dictionary<List<(double X, double Y)>, List<SurfaceHatchRegion>>? regionHatches = null;
         var faceFills = new Dictionary<List<(double X, double Y)>, double?>();
         var roundShaftFaces = new HashSet<int>();
+        var turnedAwayFaces = new HashSet<int>();
         var paintOpenings = new Dictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>();
         var dashedSurfacePatterns = new Dictionary<List<(double X, double Y)>, DashedSurfaceHatch>();
         double shaftPatternPen = document.RawData.PenWidthTable is { } patternPens
@@ -1730,6 +1731,7 @@ public static partial class ElevationPrinter
                 bool outline = ductCap == null
                     && (facing > 0.5 || fineFace || inclinedWallTop || dashedSurfacePatterns.ContainsKey(points));
                 if (roundShaft) roundShaftFaces.Add(faces.Count);
+                if (face.PlaneSurface && Project(face.Normal, D, 1) > 1e-9) turnedAwayFaces.Add(faces.Count);
                 faces.Add((points, depth, outline));
                 PdfColor? solidInk = structuralPatterns && sectionSurfacePatterns && face.PlaneSurface
                     && Project(face.Normal, D, 1) < 0 && (face.InnerLoops?.Count ?? 0) <= (face.InnerVertices?.Count ?? 0)
@@ -3622,7 +3624,7 @@ public static partial class ElevationPrinter
                         || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
-            : faces.OrderByDescending(face => face.Depth).ToList();
+            : PaintOrder(faces, faceOccluders.Select(owner => (owner.ElementId, owner.Transparent)).ToList(), turnedAwayFaces);
         var visiblePlantTones = ElevationShadows.VisiblePlantTones(plantFacets, plantTones, out var plantPanels);
         var plantTerrainTones = plantTerrain is { Count: > 0 } && visiblePlantTones is { Count: > 0 }
             && sectionTerrainCrop is { } plantCrop
@@ -6219,6 +6221,29 @@ public static partial class ElevationPrinter
         for (int i = 0; i + 1 < unique.Count; i += 2)
             result.Add((unique[i], unique[i + 1]));
         return result;
+    }
+
+    /// <summary>The faces far to near, the order the fills paint in. A face turned away from the view lies at the
+    /// back of its own opaque solid, behind every face of that solid that faces the view, so it takes the depth of
+    /// the solid's farthest face. The average depth of its corners can lie nearer than the faces in front of it (an
+    /// inclined flange face whose outline carries many vertices at one end), and the turned face would paint over them.
+    /// Equal depths keep their collection order.</summary>
+    internal static List<(List<(double X, double Y)> Points, double Depth, bool Outline)> PaintOrder(
+        IReadOnlyList<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces,
+        IReadOnlyList<(int ElementId, bool Transparent)> owners, IReadOnlySet<int> turnedAway)
+    {
+        var depths = faces.Select(face => face.Depth).ToArray();
+        if (turnedAway.Count > 0)
+        {
+            var farthest = new Dictionary<int, double>();
+            for (int i = 0; i < faces.Count; i++)
+                farthest[owners[i].ElementId] = farthest.TryGetValue(owners[i].ElementId, out double far)
+                    ? Math.Max(far, depths[i]) : depths[i];
+            foreach (int index in turnedAway)
+                if (!owners[index].Transparent) depths[index] = farthest[owners[index].ElementId];
+        }
+        return Enumerable.Range(0, faces.Count).OrderByDescending(index => depths[index])
+            .Select(index => faces[index]).ToList();
     }
 
     /// <summary>The part of a polygon that stands behind the cutting plane (the side the view direction points

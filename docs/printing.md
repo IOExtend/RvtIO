@@ -1063,6 +1063,11 @@ to those records from model projection.
 A sloping wall edge at constant view depth keeps the spans outside closer opaque planar faces in
 regular sections and callouts. Visibility is resolved in model face order before painting the
 fills from far to near.
+The painter orders faces by the mean depth of their corners, which is not reliable for an inclined face with
+unevenly spaced vertices: an inner flange face of a tilted steel column, whose outline carries many more vertices
+at one end, can read nearer than the front flange it lies behind. A planar face turned away from the view therefore
+takes the depth of the farthest face of its own element, behind every face of that element that faces the view, and
+keeps its own depth only when the material is transparent.
 Round structural column shafts wholly behind the cut use the analytic cylinder of the placed symbol when its facets match.
 The silhouette carries supported drafting surface patterns. Fine sections also use the saved material colour.
 Opaque overview sections with surface patterns use the same silhouette. When the project element table is exact,

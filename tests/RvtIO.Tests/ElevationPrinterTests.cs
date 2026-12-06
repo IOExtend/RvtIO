@@ -7023,6 +7023,69 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_PaintsAFaceTurnedAwayBehindTheFacesOfItsOwnSolid(bool transparent)
+    {
+        var view = new Element
+        {
+            Id = 900, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        // A column at 45 degrees: the face towards the view stands at depth 2.5 and the far face at 4. The inclined
+        // face turned away carries four corners at depth 1 and one at 5 (an outline with many vertices at one end),
+        // so the average of its corners (1.8) lies
+        // nearer than the face towards the view, although the solid's back can never be in front of its front.
+        var faces = new[]
+        {
+            (Corners: new double[][] { [0, 2.5, 0], [1, 2.5, 0], [1, 2.5, 3], [0, 2.5, 3] }, Normal: new double[] { 0, -1, 0 }),
+            (Corners: new double[][] { [-1, 1, 0], [-0.5, 1, 0], [0, 1, 0], [1, 1, 0], [0, 5, 4] },
+                Normal: new[] { 0, Math.Sqrt(0.5), -Math.Sqrt(0.5) }),
+            (Corners: new double[][] { [2, 4, 0], [3, 4, 0], [3, 4, 3], [2, 4, 3] }, Normal: new double[] { 0, 1, 0 }),
+        };
+        var column = new Element
+        {
+            Id = 601, CategoryId = (int)BuiltInCategory.OST_StructuralColumns,
+            Geometry = new GeometryData
+            {
+                Faces = [.. faces.Select(face => QuadWall(0, face.Corners, face.Normal).Geometry!.Faces[0])],
+            },
+        };
+        var material = new Element { Id = 602, SerializedMaterialTransparency = transparent ? 0.5 : 0 };
+        foreach (var face in column.Geometry!.Faces) face.PlaneSurface = true;
+        column.Geometry.Faces[1].RenderStyleId = material.Id;
+        var document = Document(view, column, material);
+
+        var content = ElevationPrinter.Collect(document, "south", planeView: view)!;
+
+        Assert.Equal(3, content.Faces.Count);
+        // The face towards the view paints last, over the back of its own solid. A transparent back keeps its depth.
+        var last = content.Faces[^1].Points;
+        Assert.Equal(transparent ? -1 : 0, last.Min(point => point.X) / FeetToMillimetres, 6);
+        Assert.Equal(transparent ? 5 : 4, last.Count);
+    }
+
+    [Fact]
+    public void PaintOrder_KeepsTheFacesTurnedAwayOfEachSolidBehindItsFacingFacesOnly()
+    {
+        List<(double X, double Y)> Ring() => [(0, 0), (1, 0), (1, 1)];
+        var front = (Ring(), 2.0, true);
+        var turned = (Ring(), 1.5, false);
+        var transparentTurned = (Ring(), 1.5, false);
+        var far = (Ring(), 4.0, false);
+        var other = (Ring(), 3.0, true);
+        var faces = new[] { front, turned, transparentTurned, far, other };
+        var owners = new[] { (1, false), (1, false), (1, true), (1, false), (2, false) };
+
+        var painted = ElevationPrinter.PaintOrder(faces, owners, new HashSet<int> { 1, 2, 3 });
+
+        // The turned face of the solid takes the depth of its far face and paints before the other solid in
+        // between; the transparent one and the faces towards the view keep theirs.
+        Assert.Equal([turned.Item1, far.Item1, other.Item1, front.Item1, transparentTurned.Item1],
+            painted.Select(face => face.Points), ReferenceEqualityComparer.Instance);
+    }
+
+    [Theory]
     [InlineData(4, "south", false, 4)]
     [InlineData(-4, "south", false, 0)]
     [InlineData(4, "section", true, 4)]
