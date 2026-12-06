@@ -38,10 +38,14 @@ public static partial class PlanPrinter
         return LevelOf(element) == levelId;
     }
 
+    /// <param name="Hidden">A member under an opaque floor: its outline is drawn with the hidden-line pattern.</param>
     internal sealed record FramingProfile(List<(double X, double Y)> Ring, int PenNumber, PdfColor Color,
-        PdfColor? Fill, double Height);
+        PdfColor? Fill, double Height, bool Hidden = false);
 
-    private static FramingProfile? ProjectFramingTop(RvtDocument document, GeometryData geometry, bool drawSurfacePattern)
+    /// <param name="outlineOnly">Takes the covering top face whatever its graphics style, for a member whose outline
+    /// is drawn with the hidden-line style instead.</param>
+    private static FramingProfile? ProjectFramingTop(RvtDocument document, GeometryData geometry, bool drawSurfacePattern,
+        bool outlineOnly = false)
     {
         if (geometry is { UnresolvedSymbol: true } or { PlacedSymbolBox: true } or { PlacedSymbolClipped: true })
             return null;
@@ -58,12 +62,15 @@ public static partial class PlanPrinter
             var fill = drawSurfacePattern
                 ? FillHatch.SolidMaterialPattern(document, face.RenderStyleId ?? face.NestedRenderStyleId, cut: false) : null;
             var style = document.RawData.GraphicsStylePens?.GetValueOrDefault(face.GeometryStyle);
-            int pen, rgb;
-            if (style is { OwnerId: -1, GStyleType: 1, PenNumber: > 0, LinePatternId: -3000010 } saved)
-                (pen, rgb) = (saved.PenNumber, saved.Color);
-            else if (face.GeometryStyle <= 0 && fill.HasValue)
-                PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_StructuralFraming, false, out pen, out rgb);
-            else continue;
+            int pen = 0, rgb = 0;
+            if (!outlineOnly)
+            {
+                if (style is { OwnerId: -1, GStyleType: 1, PenNumber: > 0, LinePatternId: -3000010 } saved)
+                    (pen, rgb) = (saved.PenNumber, saved.Color);
+                else if (face.GeometryStyle <= 0 && fill.HasValue)
+                    PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_StructuralFraming, false, out pen, out rgb);
+                else continue;
+            }
 
             if (!TopMaskCoversBody(outer, geometry)) continue;
             if (profile != null) return null;
@@ -76,6 +83,11 @@ public static partial class PlanPrinter
     }
 
     internal sealed record FramingFloorCover(int FloorId, double Height, List<List<(double X, double Y)>> Rings);
+
+    /// <summary>Whether a floor face spans a whole outline: every point lies inside its outer ring and outside its holes.</summary>
+    private static bool CoversRing(FramingFloorCover cover, List<(double X, double Y)> ring) =>
+        ring.All(point => PointInPolygon(point.X, point.Y, cover.Rings[0])
+            && !cover.Rings.Skip(1).Any(hole => PointInPolygon(point.X, point.Y, hole)));
 
     private static List<FramingFloorCover> CollectFramingFloorCovers(RvtDocument document, Func<Element, bool> isHidden,
         double bottom, double cut)

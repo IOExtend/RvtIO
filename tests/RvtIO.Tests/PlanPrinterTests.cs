@@ -549,6 +549,96 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(3.0, 9.0, 1, 2, false, true)]
+    [InlineData(3.0, 9.0, 2, 2, false, true)]
+    [InlineData(null, 9.0, 1, 2, false, false)]
+    [InlineData(1.5, 9.0, 1, 2, false, false)]
+    [InlineData(3.0, 4.0, 1, 2, false, false)]
+    [InlineData(3.0, 9.0, 0, 2, false, false)]
+    [InlineData(3.0, 9.0, 1, 1, false, false)]
+    [InlineData(3.0, 9.0, 1, 2, true, false)]
+    public void DrawContent_DashesAFramingMemberUnderAFloorInAFineStructuralPlanThatShowsHiddenLines(
+        double? floorHeight, double floorEnd, int hiddenLineMode, int discipline, bool hideCategory, bool dashed)
+    {
+        const int level = 10, view = 30, material = 80, fill = 90, hiddenStyle = 73, linePattern = 74;
+        const int hiddenCategory = (int)BuiltInCategory.OST_HiddenStructuralFramingLines;
+        var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(plan, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        var beam = new Element
+        {
+            Id = 40, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            BoundingBox = [0, 0, 1, 8, 1, 2],
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new()
+                    {
+                        PlaneSurface = true, Normal = [0, 0, 1], GeometryStyle = -1, NestedRenderStyleId = material,
+                        OuterVertices = [[0, 0, 2], [8, 0, 2], [8, 1, 2], [0, 1, 2]],
+                    },
+                    new()
+                    {
+                        PlaneSurface = true, Normal = [0, 0, -1],
+                        OuterVertices = [[0, 0, 1], [0, 1, 1], [8, 1, 1], [8, 0, 1]],
+                    },
+                ],
+            },
+        };
+        var elements = new List<Element> { Level(level, "Upper", 0), plan, beam };
+        if (floorHeight is double z)
+            elements.Add(new Element
+            {
+                Id = 41, CategoryId = (int)BuiltInCategory.OST_Floors, NativeRootClassName = "Floor",
+                Geometry = new GeometryData
+                {
+                    Faces =
+                    [
+                        new()
+                        {
+                            Normal = [0, 0, 1], PlaneSurface = true,
+                            OuterVertices = [[-1, -1, z], [floorEnd, -1, z], [floorEnd, 2, z], [-1, 2, z]],
+                        },
+                    ],
+                },
+            });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = elements,
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            OpaquePlanViews = new HashSet<int> { view },
+            OpaqueViewsWithSurfacePatterns = new HashSet<int> { view },
+            ViewHiddenLineModes = new Dictionary<int, int> { [view] = hiddenLineMode },
+            ViewHiddenCategories = hideCategory ? new Dictionary<int, HashSet<int>> { [view] = [hiddenCategory] } : null,
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (-1, fill, 0x404080) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [fill] = ("Saved", []) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [72] = ((int)BuiltInCategory.OST_StructuralFraming, -1, 1, 1, 0, -3000010),
+                [hiddenStyle] = (hiddenCategory, -1, 1, 1, 0x008000, linePattern),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.25 / 304.8] }, []),
+            LinePatterns = new Dictionary<int, (string, List<(double, int)>)>
+                { [linePattern] = ("Dash", [(9d / 864, 0), (9d / 864, 1)]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
+        var profile = Assert.Single(content.FramingProfiles!);
+        Assert.Equal(dashed, profile.Hidden);
+        // A member under a floor is neither filled nor does it hide anything behind it.
+        Assert.Equal(dashed, profile.Fill == null);
+        Assert.Equal(dashed, content.FurnitureFillRings is not { Count: > 0 });
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
+            clipRect: (-1000, -1000, 10000, 10000), planViewId: view);
+        Assert.Equal(dashed, page.Content.Contains("] 0 d", StringComparison.Ordinal));
+        Assert.Equal(dashed, page.Content.Contains("0 0.502 0 RG", StringComparison.Ordinal));
+        Assert.Equal(!dashed, page.Content.Contains("0.502 0.251 0.251 rg", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(3.0, 0.0, false, true)]
     [InlineData(4.0, 0.0, false, false)]
     [InlineData(3.0, 3.5, false, false)]

@@ -2860,6 +2860,16 @@ residual is not missing geometry in most places:
   generic path. S101 gray error 1.84 to 1.67 and the other 25 sheets of the five samples keep their drawing
   streams. The native Level 1 also inks the two edges of each beam web (0.17 pt apart, inside the flange outline);
   they are not drawn here.
+  A Fine hidden-line structural plan that shows hidden lines (`m_showHiddenLinesVal` 1 or 2) draws a framing member
+  that lies fully below the cut and under a higher floor face covering its whole top polygon with the Hidden
+  Structural Framing Lines style of the model: that category's pen and color, and its line pattern (9 pt dash,
+  9 pt gap), each edge starting its own dash. The member is neither filled nor masked behind. On S101 Level 2 the
+  joists of Level 1 under the plywood and concrete floors print as dashed double lines instead of continuous
+  verticals; S101 gray error 1.67 to 1.62, none of the other 25 compared sheets changes and only one 36 pt block of the
+  page gets (slightly) worse. A member that is not wholly under one floor face, a plan of another discipline, hidden lines off
+  and a view that hides the category keep the generic path. The dash phase matches the native page to within
+  0.4 pt on the joists checked; the hidden steel beams beside the grid lines are dashed here as rectangles and
+  differ from the native page in detail.
 
 - A Coarse structural hidden-line plan prints the top outlines of closed, vertically sided
   foundations inside the saved view range. On the entry plan of rst_advanced S-1.0 this restores

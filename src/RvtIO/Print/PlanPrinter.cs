@@ -61,6 +61,7 @@ public sealed record PlanView(int ViewId, string Name, int LevelId, int Scale)
 public static partial class PlanPrinter
 {
     private const double FeetToMillimetres = 304.8;
+    private const int HiddenFramingCategory = (int)BuiltInCategory.OST_HiddenStructuralFramingLines;
 
     /// <summary>The plan content of a level in model millimetres: the walls, columns and grids to draw and the
     /// extents they span.</summary>
@@ -1032,7 +1033,17 @@ public static partial class PlanPrinter
             Grow(edge.X2, edge.Y2);
         }
         int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
-        var furnitureMasks = opaqueFurniture && planDetail == 2 && planRange is { } furnitureRange
+        // A Fine structural plan that shows hidden lines draws framing under an opaque floor with the hidden-line
+        // style of its category.
+        (int Pen, PdfColor Color)? hiddenFramingStyle = null;
+        if (opaqueFurniture && planDetail == 3 && planRange != null
+            && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 2
+            && viewId is int hiddenLineView && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(hiddenLineView) is 1 or 2
+            && hiddenCategories?.Contains(HiddenFramingCategory) != true
+            && PenWidths.TryGetStyle(document, HiddenFramingCategory, false, out int hiddenPen, out int hiddenRgb))
+            hiddenFramingStyle = (hiddenPen, new PdfColor((hiddenRgb & 255) / 255d, ((hiddenRgb >> 8) & 255) / 255d,
+                ((hiddenRgb >> 16) & 255) / 255d));
+        var furnitureMasks =opaqueFurniture && planDetail == 2 && planRange is { } furnitureRange
             ? CollectFurnitureMaskCovers(document, levelId, furnitureRange, IsHidden) : [];
         var caseworkCovers = opaqueFurniture && architecturalHiddenLine && planRange is { } caseworkRange
             ? CollectCaseworkCovers(document, levelId, caseworkRange, IsHidden) : [];
@@ -1177,6 +1188,19 @@ public static partial class PlanPrinter
                     if (replaceBody) continue;
                 }
                 bool framingMember = element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming;
+                if (framingMember && hiddenFramingStyle is { } hiddenStyle && planRange is { } hiddenRange
+                    && element.BoundingBox is { Length: 6 } hiddenBounds
+                    && hiddenBounds[2] >= hiddenRange.Bottom && hiddenBounds[5] <= hiddenRange.Cut
+                    && ProjectFramingTop(document, geometry, false, outlineOnly: true) is { } hiddenTop
+                    && (planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, hiddenRange.Bottom, hiddenRange.Cut))
+                        .Any(cover => cover.Height > hiddenTop.Height + 1e-8 && CoversRing(cover, hiddenTop.Ring)))
+                {
+                    (framingProfiles ??= []).Add(hiddenTop with { PenNumber = hiddenStyle.Pen, Color = hiddenStyle.Color,
+                        Hidden = true });
+                    foreach (var point in hiddenTop.Ring) Grow(point.X, point.Y);
+                    framingDrawn = true;
+                    continue;
+                }
                 if (framingMember && (opaqueFurniture || wireframePatterns) && planDetail == 3 && planRange is { } framingRange
                     && element.BoundingBox is { Length: 6 } framingBounds
                     && framingBounds[2] >= framingRange.Bottom && framingBounds[5] <= framingRange.Cut
@@ -2040,7 +2064,13 @@ public static partial class PlanPrinter
             if (document?.RawData.PenWidthTable is { } table
                 && PenWidths.TryPenWidth(table, framing.PenNumber, scaleDenominator, out double savedWidth))
                 pen = savedWidth;
+            // Each edge starts its own dash, as Revit draws a hidden member's edges.
+            double[]? dashes = null;
+            if (framing.Hidden && document != null && LinePatterns.TryGetDashes(document, HiddenFramingCategory, out var pattern))
+                dashes = pattern;
+            if (dashes != null) page?.SetDashPoints(dashes);
             DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, null, clipRect, ink: framing.Color);
+            if (dashes != null) page?.ResetDash();
         }
         if (content.GenericModelLines is { Count: > 0 } genericModelLines)
         {
