@@ -154,6 +154,9 @@ In a cropped section with annotation crop disabled, supported model levels use t
 section plane and the saved level envelope. The model crop limits the vertical range. The expanded model crop
 limits the line horizontally, and the level type supplies the right-end bubble flag, line pen and dash pattern.
 Mechanical and electrical section grids use the same crop margin and retain their own top and bottom limits.
+A cropped plan without per-view datum extents, or with annotation crop off, takes the same fixed paper margin for its
+grids; only a view that crops annotations reads the end segment length of the grid type, and it falls back to the model
+grid drawing when that length is not a plausible paper length.
 
 Hidden Line mechanical and electrical sections print the supported architectural and structural
 outlines in the default Revit PDF halftone. Walls, floors, structural columns and curtain system

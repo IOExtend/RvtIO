@@ -2373,6 +2373,9 @@ public class SheetComposerTests
     [InlineData(125, 0.04, false, 10, false, true)]
     [InlineData(50, 0.04, true, 2, false, true)]
     [InlineData(50, 0.04, true, 4.19921875, true, true)]
+    // The fixed margin does not read the end segment length of the type, whatever the file stores in it.
+    [InlineData(50, 1000, true, 4.19921875, true, true)]
+    [InlineData(50, 1000, false, 4.19921875, false, true)]
     [InlineData(75, 0.145, true, 6.298828125, true, true)]
     [InlineData(50, 0.04, false, 10, true, false)]
     [InlineData(50, 100, false, 10, false, false)]
@@ -2410,6 +2413,42 @@ public class SheetComposerTests
         Assert.Equal((5 + addedFeet) * FeetToMillimetres, result.End.Y, 8);
         Assert.True(result.StartBubble);
         Assert.False(result.EndBubble);
+    }
+
+    // A margin that the end segment length of the type sets must be a plausible length on paper; any other value
+    // leaves the grids to the fallback drawing.
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void PlanGridsLeaveAnImplausibleEndSegmentMarginToTheFallbackDrawing(double endSegmentFeet)
+    {
+        var view = View(300, "Plan", 0);
+        view.ViewAnnotationCropActive = true;
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -5, -5, 5, 5, true);
+        var grid = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 401,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, -15, 0], EndPoint = [0, 15, 0] },
+        };
+        var symbol = new Element
+        {
+            Id = 402, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = [view, grid, symbol],
+            DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+            {
+                [view.Id] = new(view.Id, [0, 0, -1], new(), EmptyPlanMap: false),
+            },
+            DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+            {
+                [grid.TypeId] = new(symbol.Id, 2, endSegmentFeet, false, true),
+            },
+        };
+
+        Assert.Null(PlanPrinter.CollectPlanGrids(RvtDocument.FromInfo(info), view, crop, 50));
     }
 
     [Theory]

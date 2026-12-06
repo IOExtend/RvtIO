@@ -362,6 +362,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Draw the grids of a cropped plan at the fixed paper margin from the crop when the view has no per-view datum extents or does not crop its annotations, whatever end segment length the grid type stores, so that their bubbles no longer fall back to small circles at the ends of the model lines.
 - Leave the 3D views out of the scale the title block of a sheet reports, so that a sheet of plans at one scale and 3D views at others names that scale instead of "As indicated", and leave the scale empty on a sheet that holds only schedules instead of printing the 1 : 1 stored for them, as Revit does.
 - Set the lines of a right-aligned regular Arial text note in a section or 3D view by the width of the system layout and its first baseline by the system ascent, as Revit does, so that the text no longer sits about two points to the right of the saved position.
 - Paint the faces of a solid that are turned away from the view behind its faces that face the view in elevations and sections, so that an inclined steel column no longer shows its own back over its filled front.

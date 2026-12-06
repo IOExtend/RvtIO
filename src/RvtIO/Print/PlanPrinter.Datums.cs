@@ -26,6 +26,8 @@ public static partial class PlanPrinter
                 ?.Contains((int)BuiltInCategory.OST_Grids) == true)
             return [];
         var grids = new List<PlanGrid>();
+        // The end segment length of the grid type sets the margin only when the view crops annotations as well.
+        bool fixedMargin = emptyPlanMap || view.ViewAnnotationCropActive == false || defaultMechanicalExtents;
         foreach (var element in document.Elements)
         {
             if (element.CategoryId != (int)BuiltInCategory.OST_Grids || hidden?.Contains(element.Id) == true
@@ -41,14 +43,14 @@ public static partial class PlanPrinter
             if ((flags & 0xF0) != 0 || (flags & 3) == 3 || ((flags >> 2) & 3) == 3
                 || document.RawData.DatumHeads?.GetValueOrDefault(element.TypeId) is not
                     { BubbleAtEnd1: bool endBubble, BubbleAtEnd2: bool startBubble } head
-                || crop.Active && head.EndSegmentLength is not (> 0 and < 1)
+                || crop.Active && !fixedMargin && head.EndSegmentLength is not (> 0 and < 1)
                 || ElevationPrinter.CircleHeadRadius(document, head.SymbolId, "M_Grid Head - Circle") is not double radius)
                 return null;
 
             // For model extents, Revit's fixed paper margin is independent of the annotation crop.
             if (crop.Active)
             {
-                double margin = (emptyPlanMap || view.ViewAnnotationCropActive == false || defaultMechanicalExtents
+                double margin = (fixedMargin
                     ? ElevationPrinter.ModelCropDatumMarginFeetOnPaper : head.EndSegmentLength.GetValueOrDefault())
                     * FeetToMillimetres * scale;
                 if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0 - margin, box.Y0 - margin,
