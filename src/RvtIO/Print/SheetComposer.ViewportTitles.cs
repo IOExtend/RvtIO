@@ -36,7 +36,7 @@ public static partial class SheetComposer
                 BuiltInParameter.VIEWPORT_DETAIL_NUMBER =>
                     viewport.LookupParameter(BuiltInParameter.VIEWPORT_DETAIL_NUMBER)?.Value as string,
                 BuiltInParameter.VIEWPORT_SCALE => title.CustomScale
-                    ?? (IsAnalysisView(view) ? null : $" 1 : {scale}"),
+                    ?? (view?.RootClassName == "DBView3d" ? null : $" 1 : {scale}"),
                 _ => null,
             };
             if (string.IsNullOrEmpty(value)) continue;

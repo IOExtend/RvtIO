@@ -362,6 +362,7 @@ A site viewport whose view decoded a crop box draws the crop at its own scale li
 
 ### Fixed
 
+- Caption a viewport title with the scale of every view but a 3D one, whatever its name, so that a plan named after a lighting or solar study keeps its scale line and a 3D view prints none, as Revit does.
 - Draw the grids of a fine cropped section of any discipline, not only a mechanical or electrical one, at the model crop margin when the section crops no annotations and stores no per-view datum extent, so that the grid lines and bubbles above it are no longer missing.
 - Draw the grids of a cropped plan at the fixed paper margin from the crop when the view has no per-view datum extents or does not crop its annotations, whatever end segment length the grid type stores, so that their bubbles no longer fall back to small circles at the ends of the model lines.
 - Leave the 3D views out of the scale the title block of a sheet reports, so that a sheet of plans at one scale and 3D views at others names that scale instead of "As indicated", and leave the scale empty on a sheet that holds only schedules instead of printing the 1 : 1 stored for them, as Revit does.

@@ -1598,6 +1598,45 @@ public class SheetComposerTests
         Assert.DoesNotContain(Glyphs(" 1 : 100"), pageContent);
     }
 
+    [SkippableTheory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Render_SavedTitleLeavesTheScaleOutUnderA3DViewOnly(bool threeD, bool scaleNamed)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("An embedded PDF font is required.");
+        var viewport = Viewport(200, 100, 300, 50, 60);
+        viewport.ViewportLabelOrigin = [0.25, 0.25, 0];
+        // The name of an analysis view must not decide it: the reference captions such a plan with its scale
+        // and a 3D view with none.
+        var view = View(300, "Lighting", 0);
+        view.Name = "Lighting";
+        if (threeD) view.NativeRootClassName = "DBView3d";
+        var nameLabel = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.03, 0.3, 0, 0,
+            (int)BuiltInParameter.VIEWPORT_VIEW_NAME, "", "");
+        var scaleLabel = nameLabel with { ParamId = (int)BuiltInParameter.VIEWPORT_SCALE, Oy = 0.1 };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Sheet(100, "A101", "Plans"), viewport, view],
+            ViewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle> { [200] = new(400, true, false, null) },
+            ViewportTitleStyles = new Dictionary<int, RevitFileInfo.ViewportTitleStyle>
+            {
+                [400] = new([(nameLabel, 24, false), (scaleLabel, 24, false)], [], [])
+            },
+        });
+        var options = new SheetComposeOptions
+        {
+            DrawPageFrame = false,
+            ViewportImages = new Dictionary<int, SheetViewportImage>
+                { [200] = new(new PdfRasterImage(1, 1, [20, 40, 60]), 20, 30, 40, 50) },
+        };
+        string Glyphs(string text) => "<" + string.Concat(text.Select(c => font.GlyphOf(c).ToString("X4"))) + "> Tj";
+
+        string pageContent = Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content;
+
+        Assert.Contains(Glyphs("Lighting"), pageContent);
+        Assert.Equal(scaleNamed, pageContent.Contains(Glyphs(" 1 : 100")));
+    }
+
     /// <summary>The page of a sheet whose title block prints the sheet scale, with a plan at each of
     /// <paramref name="planScales"/> and a 3D view at each of <paramref name="threeDScales"/>.</summary>
     private static (string Content, PdfTrueTypeFont Font) SheetWithScaleLabel(int[] planScales, int[] threeDScales,

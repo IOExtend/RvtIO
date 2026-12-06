@@ -1863,7 +1863,8 @@ Title-block notes use their RTF font size and stored alignment. Labels use the l
 stored alignment and rotation, and the saved text width when wrapping is enabled. The scale field uses the
 sheet's override when present or reports the printed scale. Sheets with multiple scales show "As indicated". 3D views
 do not take part in it: the scale is that of the sheet's other drawn views. A schedule has no scale, so a sheet
-that holds only schedules leaves the field empty.
+that holds only schedules leaves the field empty. The same holds for the scale line of a viewport title: every view
+but a 3D one is captioned with its scale, whatever it is named, and a 3D view carries none.
 
 ## Printing a sheet
 
