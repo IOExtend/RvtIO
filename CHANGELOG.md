@@ -16,6 +16,8 @@ API between minor releases.
   the full pen width over transparent faces, without the joints between facets of one cylinder.
 - Print the title of a graphical column schedule at the size and position the reference uses: named fonts are sized
   from the regular face and rounded to half a point, and the title sits 1.9 mm right of the band centre.
+- Set the level labels and "Column Locations" of a graphical column schedule off their rules by the ascent or
+  descent of their font, as the reference does, instead of by fractions of the cap height.
 - Draw framing under a floor in a Fine structural plan that shows hidden lines with the dashed Hidden Structural
   Framing Lines style, as Revit does.
 - Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the

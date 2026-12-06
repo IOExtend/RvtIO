@@ -196,6 +196,19 @@ public class GraphicalColumnScheduleTests
         Assert.Equal(points * 25.4 / 72, SheetComposer.NamedFontSize(capMillimetres, 2048, regularCap), 9);
     }
 
+    [Theory]
+    [InlineData(-634, 0, 3.518)] // Arial Black name standing above a level rule
+    [InlineData(2254, 0, 6.2035)] // Arial Black elevation hanging under it
+    [InlineData(1854, 67, 5.608)] // Arial "Column Locations" under the footer rule
+    public void LabelsSitOneInsetFromTheirRuleByTheMetricsOfTheirFont(int ascentOrDescent, int lineGap, double reference)
+    {
+        // Distances from the rule to the baseline measured in the reference print of 9.5 pt labels, whose box is
+        // inset 2.5 mm from the rule.
+        double size = 9.5 * 25.4 / 72;
+        Assert.InRange(2.5 + SheetComposer.LabelExtent(size, 2048, ascentOrDescent, lineGap),
+            reference - 0.03, reference + 0.03);
+    }
+
     [Fact]
     public void TitleIsCentredAboveTheGridWithTheReferenceShift()
     {

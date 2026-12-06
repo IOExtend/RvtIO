@@ -18,6 +18,11 @@ public static partial class SheetComposer
         return Math.Round(points * 2) / 2 * pointToMillimetres;
     }
 
+    /// <summary>How far the text box of a label reaches from its baseline on one side, in millimetres: the ascent
+    /// or the descent of the font (its sign is ignored) plus half of the line gap, at the given size.</summary>
+    internal static double LabelExtent(double sizeMillimetres, int unitsPerEm, int ascentOrDescent, int lineGap) =>
+        (Math.Abs(ascentOrDescent) + lineGap / 2.0) * sizeMillimetres / unitsPerEm;
+
     internal static (double X, double Y, double Width, double Height)? DrawGraphicalColumnSchedule(
         PdfPage page, RvtDocument document, GraphicalColumnSchedule schedule, GraphicalColumnPlacement placement,
         double originX, double originY)
@@ -106,13 +111,13 @@ public static partial class SheetComposer
                     string? elevationText = FormatLength(level.Elevation);
                     foreach (double x in new[] { originX + inset, rightLevelRule + inset })
                     {
-                        Write(level.Name, x, lineY + levelGap, levelFont);
-                        Write(elevationText, x, lineY - levelGap - schedule.LevelText.CapHeight * FeetToMillimetres,
+                        Write(level.Name, x, lineY + Standing(levelFont), levelFont);
+                        Write(elevationText, x, lineY - Hanging(levelFont, schedule.LevelText.CapHeight * FeetToMillimetres),
                             levelFont);
                     }
                 }
                 double locationCap = schedule.LocationText.CapHeight * FeetToMillimetres;
-                Write("Column Locations", originX + inset, footer - locationCap - levelGap,
+                Write("Column Locations", originX + inset, footer - Hanging(locationFont, locationCap),
                     locationFont);
                 for (int index = 0; index < positions.Length; index++)
                 {
@@ -241,6 +246,18 @@ public static partial class SheetComposer
             return (sizing.CapHeight > 0 ? NamedFontSize(capMillimetres, sizing.UnitsPerEm, sizing.CapHeight)
                 : capMillimetres / 0.7, style.Bold, named);
         }
+
+        // The reference sets a label in a box one inset off its rule: a label under the rule hangs from it by
+        // the ascent of its font, a label above the rule stands off it by the descent.
+        double Hanging((double Size, bool Bold, PdfTrueTypeFont? Named) font, double capMillimetres) =>
+            font.Named is { } named
+                ? inset + LabelExtent(font.Size, named.UnitsPerEm, named.Ascent, named.LineGap)
+                : levelGap + capMillimetres;
+
+        double Standing((double Size, bool Bold, PdfTrueTypeFont? Named) font) =>
+            font.Named is { } named
+                ? inset + LabelExtent(font.Size, named.UnitsPerEm, named.Descent, named.LineGap)
+                : levelGap;
 
         void Write(string? text, double x, double baseline, (double Size, bool Bold, PdfTrueTypeFont? Named) font,
             PdfTextAlignment alignment = PdfTextAlignment.Left)

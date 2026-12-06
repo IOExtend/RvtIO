@@ -313,9 +313,15 @@ saved 2.4 mm caps of a Courier New Bold Italic title print at 12 pt, as the refe
 the bold italic face alone would give 11.5 pt. The reference also sets the title 1.9 mm to the right of the
 band centre, the same on every row and band width of the seven rst_advanced schedules (measured on 17 titles;
 the text starts within 0.05 pt of the reference). Together this lowers the gray error of those sheets by
-about 0.07 each (S-2.2 1.02 to 0.94); no other sheet of the five samples changes. The level labels still sit
-about 0.6 pt (above the level line) and 1.4 pt (below it) closer to the line than the reference sets them
-when their font is Arial Black; the reference seems to space them by the ascent and descent of the font.
+about 0.07 each (S-2.2 1.02 to 0.94); no other sheet of the five samples changes. The reference sets the level
+labels and "Column Locations" in a box one inset (a twentieth of the level column width) off its rule: a label
+under the rule hangs from it by the ascent of its font and a label above the rule stands off it by the descent,
+each with half the line gap of the font. Arial Black names and elevations then land within 0.02 mm of the
+reference (it sets them 3.52 mm above and 6.20 mm below the level line, where fixed fractions of the cap height
+left them 0.2 mm and 0.5 mm off), and Arial "Column Locations" within 0.02 mm (5.61 mm below the footer rule).
+That lowers the gray error of the seven rst_advanced schedules by 0.08 to 0.20 each (S-2.2 0.94 to 0.75). A
+label in a font that is not available keeps the cap-height fractions. The vertical type tags still start about
+0.16 mm further back along their text than the reference starts them.
 Supported local type tags use their saved head and family label.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.
 
