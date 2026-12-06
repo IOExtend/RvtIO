@@ -19,52 +19,16 @@ internal static class BrowserPendingGeometry
         Action<int, GRepData?> apply, BrowserSourceGeometry.IQueue? queue = null,
         Action<BlockParser.PendingGRep, GRepData>? prepareWorkerGeometry = null)
     {
-        using var packet = new MemoryStream();
-        using var writer = new BinaryWriter(packet, Encoding.UTF8, leaveOpen: true);
-        var submitted = new Queue<(int First, int End, int Ticket)>();
-        for (int first = 0; first < jobs.Count;)
-        {
-            int end = first;
-            packet.SetLength(0);
-            while (end < jobs.Count)
+        DecodePackets(jobs.Count,
+            index => skip(jobs[index]) ? 0 : (long)jobs[index].Size + BlockHeaderSize,
+            (writer, index) =>
             {
-                var job = jobs[end];
-                if (!skip(job))
-                {
-                    if (job.Size > MaxPacketBytes - FrameHeaderSize - BlockHeaderSize - packet.Length) break;
-                    int length = (int)job.Size + BlockHeaderSize;
-                    var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
-                    writer.Write(end - first);
-                    writer.Write(job.Size);
-                    writer.Write(data.AsSpan(start, length));
-                }
-                end++;
-            }
-            if (end == first)
-            {
-                while (submitted.Count != 0) CollectFirst();
-                apply(first, decodeLocally(jobs[first]));
-                first++;
-                continue;
-            }
-
-            if (queue == null)
-                ApplyReply(first, end, packet.Length == 0 ? [] : dispatch!(packet.ToArray()));
-            else
-            {
-                if (submitted.Count == queue.Capacity) CollectFirst();
-                int ticket = packet.Length == 0 ? -1 : queue.Submit(packet.ToArray());
-                submitted.Enqueue((first, end, ticket));
-            }
-            first = end;
-        }
-        while (submitted.Count != 0) CollectFirst();
-
-        void CollectFirst()
-        {
-            var (first, end, ticket) = submitted.Dequeue();
-            ApplyReply(first, end, ticket < 0 ? [] : queue!.Collect(ticket));
-        }
+                var job = jobs[index];
+                var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
+                writer.Write(data.AsSpan(start, (int)job.Size + BlockHeaderSize));
+            },
+            index => apply(index, skip(jobs[index]) ? null : decodeLocally(jobs[index])),
+            ApplyReply, dispatch, queue);
 
         void ApplyReply(int first, int end, byte[] reply)
         {
@@ -96,6 +60,56 @@ internal static class BrowserPendingGeometry
             }
             prepareWorkerGeometry?.Invoke(job, geometry);
             return geometry;
+        }
+    }
+
+    internal static void DecodePackets(int count, Func<int, long> inputLength,
+        Action<BinaryWriter, int> writeInput, Action<int> decodeLocally, Action<int, int, byte[]> applyReply,
+        Func<byte[], byte[]>? dispatch, BrowserSourceGeometry.IQueue? queue)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet, Encoding.UTF8, leaveOpen: true);
+        var submitted = new Queue<(int First, int End, int Ticket)>();
+        for (int first = 0; first < count;)
+        {
+            int end = first;
+            packet.SetLength(0);
+            while (end < count)
+            {
+                long length = inputLength(end);
+                if (length != 0)
+                {
+                    if (length > MaxPacketBytes - FrameHeaderSize - packet.Length) break;
+                    writer.Write(end - first);
+                    writer.Write((uint)(length - BlockHeaderSize));
+                    writeInput(writer, end);
+                }
+                end++;
+            }
+            if (end == first)
+            {
+                while (submitted.Count != 0) CollectFirst();
+                decodeLocally(first);
+                first++;
+                continue;
+            }
+
+            if (queue == null)
+                applyReply(first, end, packet.Length == 0 ? [] : dispatch!(packet.ToArray()));
+            else
+            {
+                if (submitted.Count == queue.Capacity) CollectFirst();
+                int ticket = packet.Length == 0 ? -1 : queue.Submit(packet.ToArray());
+                submitted.Enqueue((first, end, ticket));
+            }
+            first = end;
+        }
+        while (submitted.Count != 0) CollectFirst();
+
+        void CollectFirst()
+        {
+            var (first, end, ticket) = submitted.Dequeue();
+            applyReply(first, end, ticket < 0 ? [] : queue!.Collect(ticket));
         }
     }
 

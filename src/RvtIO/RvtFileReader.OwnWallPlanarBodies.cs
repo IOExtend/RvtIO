@@ -9,7 +9,7 @@ public partial class RvtFileReader
     private readonly record struct OwnWallGRep(PartitionChunks.Block Block, uint Size, ushort Cls, uint Owner);
 
     private static void ReadOwnWallPlanarBodies(ParsingState state, List<OwnWallGRep>? collected,
-        Action<int, int>? progress)
+        Action<int, int>? progress, bool allowWorkers)
     {
         var owners = state.OwnedElementClassRoots.Where(entry => entry.Value.BlockCount == 1
             && entry.Value.ClassId is 3524 or 361).Select(entry => entry.Key).ToHashSet();
@@ -64,12 +64,21 @@ public partial class RvtFileReader
             if (bodyResult.Body == null)
                 nativeBodies[index] = DecodeOwnNativeWallBody(state, data, start, size, cls, owner, grepCounts[owner]);
         }
+        using var wallQueue = allowWorkers && decoded == null ? BrowserWallGeometryQueueFactory?.Invoke() : null;
         if (OperatingSystem.IsBrowser())
         {
             var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
-            for (int index = 0; index < jobs.Count; index++)
+            if (wallQueue != null)
+                ReadBrowserWallPlanarBodies(state, jobs, grepCounts, wallQueue, Decode, nativeBodies, trimmed, Report);
+            else
+                for (int index = 0; index < jobs.Count; index++)
+                {
+                    Decode(index);
+                    Report(index);
+                }
+
+            void Report(int index)
             {
-                Decode(index);
                 if (clock?.ElapsedMilliseconds >= 500 && index + 1 < jobs.Count)
                 {
                     progress!(index + 1, jobs.Count);

@@ -3764,7 +3764,7 @@ public partial class RvtFileReader
         }
         state.CollectedGReps = null;
         progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
-        ReadOwnWallPlanarBodies(state, wallGReps, recoveryProgress);
+        ReadOwnWallPlanarBodies(state, wallGReps, recoveryProgress, recoveryQueue != null);
         progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
 
         void ScanForMissing(HashSet<uint> missingIds, bool reportScan = false)
