@@ -18,6 +18,15 @@ internal static class WindowsArialLayout
 
     internal static double SnapWidth(double width) => Math.Round(width / MillimetresPerPixel) * MillimetresPerPixel;
 
+    internal static double? MeasureRevisionHeading(string text, double capHeightMm)
+    {
+        // Revit measures regular Arial at a 136-pixel em and scales the 98-pixel cap to the saved height.
+        const double emSize = 136 * MillimetresPerPixel;
+        const double capHeight = 98 * MillimetresPerPixel;
+        return text.Length > 0 && TryMeasureAtSize(text, emSize, out double width, out _)
+            ? width * capHeightMm / capHeight : null;
+    }
+
     internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent)
         => TryMeasureAtSize(text, sizeMm, out width, out ascent, out _);
 

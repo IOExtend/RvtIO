@@ -860,15 +860,20 @@ public class SheetComposerTests
         Assert.Equal(expected, page.Content.Contains($"<{glyphs}> Tj ET", StringComparison.Ordinal));
     }
 
-    [SkippableFact]
-    public void Render_UsesSavedRevisionRowPitchWithALeftAlignedHeading()
+    [SkippableTheory]
+    [InlineData("Change", 0, 5, 0)]
+    [InlineData("Description", 1, 4, 681)]
+    [InlineData("New Revision", 1, 5, 830)]
+    public void Render_UsesSavedRevisionRowPitchAndHeadingAlignment(string heading, int alignment,
+        double headerCapMm, int expectedLayoutWidth)
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
         if (font.CapHeight <= 0 || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase))
             throw new SkipException("The saved schedule uses regular Arial.");
+        if (alignment == 1 && !WindowsArialLayout.TryMeasureAtSize("A", 136 * 25.4 / 384, out _, out _))
+            throw new SkipException("Centered revision layout uses Windows Arial metrics.");
 
         const int sheet = 100, instance = 401, schedule = 402;
-        const string heading = "Change";
         var document = Document(Sheet(sheet, "A101", "Title"), TitleBlockType(300), TitleBlock(301, sheet, 300),
             new Element { Id = instance, CategoryId = (int)BuiltInCategory.OST_ScheduleGraphics,
                 SerializedOwnerDbViewId = sheet });
@@ -878,15 +883,16 @@ public class SheetComposerTests
         {
             [schedule] = new([(heading, 50 / FeetToMillimetres)], (int)BuiltInCategory.OST_Revisions,
                 false, true, true, false, 0, 0, 0, [],
-                [new([heading], 0, 0) { HeaderStyles = [new(5 * 96 / 25.4, 0, 8, "Arial", 1)] }],
+                [new([heading], 0, 0) { HeaderStyles = [new(headerCapMm * 96 / 25.4, alignment, 8, "Arial", 1)] }],
                 30 / FeetToMillimetres)
-            { RevisionCapHeightsFt = (5 / FeetToMillimetres, 4 / FeetToMillimetres) },
+            { RevisionCapHeightsFt = (headerCapMm / FeetToMillimetres, 4 / FeetToMillimetres) },
         };
 
         string content = Assert.Single(SheetComposer.Render(document, sheet).Pages).Content;
         string glyphs = string.Concat(heading.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
-        Assert.Contains($"{Pt(16.5)} {Pt(100 - 1.42 * 5)} Td <{glyphs}> Tj ET", content);
-        double lastRule = 100 - (5 + 2 * 4) * (23.0 / 12);
+        double expectedX = alignment == 0 ? 15 + headerCapMm * 0.3 : 40 - expectedLayoutWidth * headerCapMm / 196;
+        Assert.Contains($"{Pt(expectedX)} {Pt(100 - 1.42 * headerCapMm)} Td <{glyphs}> Tj ET", content);
+        double lastRule = 100 - (headerCapMm + 2 * 4) * (23.0 / 12);
         Assert.Contains($"{Pt(15)} {Pt(lastRule)} m {Pt(65)} {Pt(lastRule)} l S", content);
 
         static string Pt(double mm) => (mm * 72 / 25.4).ToString("0.####", CultureInfo.InvariantCulture);

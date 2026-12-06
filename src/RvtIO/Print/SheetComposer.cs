@@ -1327,8 +1327,11 @@ public static partial class SheetComposer
                             if (style.HorizontalAlignment == 0)
                                 page.DrawText(lines[0], edges[i] + revisionHeaderCapMm * 0.3, baseline, nativeSize);
                             else
-                                page.DrawText(lines[0], (edges[i] + edges[i + 1]) / 2, baseline,
-                                    nativeSize, PdfTextAlignment.Center);
+                            {
+                                double width = WindowsArialLayout.MeasureRevisionHeading(lines[0], revisionHeaderCapMm)
+                                    ?? page.MeasureText(lines[0], nativeSize);
+                                page.DrawText(lines[0], (edges[i] + edges[i + 1] - width) / 2, baseline, nativeSize);
+                            }
                         }
                         else if (styledBody && headerLines == 1 && style is
                             { CapHeightPixels: 12, HorizontalAlignment: 1, VerticalAlignment: 8, Flags: 1 }

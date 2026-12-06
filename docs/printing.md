@@ -1967,7 +1967,10 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   ScheduleSegmentRec. For supported regular Arial revision styles, the saved header and body text cap heights
   determine the row heights using the measured Revit ratio of 23/12. Left-aligned and centered headings use
   their saved cell style, including when the title section is hidden. A 3 mm body cap height gives a 16.299 pt
-  row pitch, and a 4 mm cap height gives a 21.732 pt pitch.
+  row pitch, and a 4 mm cap height gives a 21.732 pt pitch. On Windows, centered single-line revision headings
+  use the Arial layout width at a 136-pixel em, scaled from a 98-pixel cap to the saved cap height. The saved
+  PDF font size and glyph advances are used to draw the text. Where Windows Arial metrics are unavailable,
+  the PDF font advances also determine the centered position. Multi-line revision headings remain unsupported.
   Planting rows group the placed instances by their resolved type (type mark with the T{n} fallback, common
   name from the type), with the stored leading empty rows and a header that wraps into its columns.
   A saved initial spacer interrupts the internal column rules between the headings and the grouped body rows.
