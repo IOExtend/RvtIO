@@ -24,8 +24,10 @@ public class MultiOutputExportTests
         return (process.ExitCode, error.Result, output.Result);
     }
 
-    [Fact]
-    public void IfcScratch_UsesTheCallerStreamsAndProducesAnIfc()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IfcFromSource_UsesOptionalCallerStreamsAndProducesAnIfc(bool withScratch)
     {
         var rvt = TestFiles.Scratch("scratch-ifc-model.rvt");
         var ifc = TestFiles.Scratch("scratch-ifc-result.ifc");
@@ -35,14 +37,17 @@ public class MultiOutputExportTests
         var opened = 0;
         try
         {
-            int exit = global::Program.RunIfcWithScratch([rvt, ifc], () =>
-            {
-                opened++;
-                return partitions;
-            }, archive, new Progress<RvtReadProgress>());
+            var progress = new Progress<RvtReadProgress>();
+            int exit = withScratch
+                ? global::Program.RunIfcWithScratch([rvt, ifc], () =>
+                {
+                    opened++;
+                    return partitions;
+                }, archive, progress)
+                : global::Program.RunIfcFromSource([rvt, ifc], progress);
             Assert.Equal(0, exit);
-            Assert.Equal(1, opened);
-            Assert.False(partitions.CanRead);
+            Assert.Equal(withScratch ? 1 : 0, opened);
+            Assert.Equal(!withScratch, partitions.CanRead);
             Assert.True(archive.CanRead);
             Assert.StartsWith("ISO-10303-21;", File.ReadAllText(ifc).TrimStart());
         }

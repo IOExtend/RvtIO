@@ -48,19 +48,28 @@ internal static partial class Program
 
     // The caller owns the archive until the exporter has finished reading geometry and parameters from it.
     internal static int RunIfcWithScratch(string[] args, Func<Stream> createPartitions, Stream archive, IProgress<RvtReadProgress> progress)
+        => RunSourceIfcExport(args, progress, options =>
+        {
+            var storage = new PartitionChunks.Backing(archive);
+            options.CreatePartitionScratch = createPartitions;
+            options.ArchiveExportGeometry = new GeometryFaceStore(storage).ArchiveForExport;
+            options.ArchiveSceneParameters = new ElementParameterArchive(storage).Archive;
+        });
+
+    internal static int RunIfcFromSource(string[] args, IProgress<RvtReadProgress> progress) =>
+        RunSourceIfcExport(args, progress, configureScratch: null);
+
+    private static int RunSourceIfcExport(string[] args, IProgress<RvtReadProgress> progress, Action<RvtReaderOptions>? configureScratch)
     {
         if (args is not [_, _] and not [_, _, "--ifc-revit-parameters"] ||
             !Path.GetExtension(args[1]).Equals(".ifc", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Expected a Revit input and an IFC destination.", nameof(args));
-        var storage = new PartitionChunks.Backing(archive);
         return Run(args, options =>
         {
             options.R22Layout = false;
             options.ReadSourceSceneGeometry = true;
-            options.CreatePartitionScratch = createPartitions;
-            options.ArchiveExportGeometry = new GeometryFaceStore(storage).ArchiveForExport;
-            options.ArchiveSceneParameters = new ElementParameterArchive(storage).Archive;
             options.Progress = progress;
+            configureScratch?.Invoke(options);
         });
     }
 
