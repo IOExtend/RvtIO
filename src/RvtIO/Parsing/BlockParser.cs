@@ -580,7 +580,7 @@ internal static class BlockParser
     private const int MaxBlockStrings = 20;
     private const int MaxBlockStringLength = 500;
 
-    public static void ExtractBlockStrings(byte[] d, int start, int end, uint eid, Dictionary<uint, List<string>> elemStrings)
+    public static void ExtractBlockStrings(ReadOnlySpan<byte> d, int start, int end, uint eid, Dictionary<uint, List<string>> elemStrings)
     {
         elemStrings.TryGetValue(eid, out var strings);
         if (strings?.Count >= MaxBlockStrings || end - start < 8) return;
@@ -588,7 +588,7 @@ internal static class BlockParser
         int position = start, limit = end - 7;
         if (start >= 0 && end <= d.Length && BitConverter.IsLittleEndian && Vector256.IsHardwareAccelerated)
         {
-            ref byte data = ref MemoryMarshal.GetArrayDataReference(d);
+            ref byte data = ref MemoryMarshal.GetReference(d);
             int width = Vector256<byte>.Count;
             for (; position <= limit - width; position += width)
             {
@@ -619,13 +619,13 @@ internal static class BlockParser
         }
     }
 
-    private static int BlockStringLength(byte[] data, int offset, int end)
+    private static int BlockStringLength(ReadOnlySpan<byte> data, int offset, int end)
     {
-        uint length = BitConverter.ToUInt32(data, offset);
+        uint length = BitConverter.ToUInt32(data[offset..]);
         return length >= 2 && length <= MaxBlockStringLength && offset + 4 + length * 2 <= end ? (int)length : 0;
     }
 
-    private static bool AppendBlockString(byte[] data, int payload, int length, uint eid,
+    private static bool AppendBlockString(ReadOnlySpan<byte> data, int payload, int length, uint eid,
         Dictionary<uint, List<string>> elemStrings, Span<char> chars, ref List<string>? strings)
     {
         int printable = 0;
@@ -810,7 +810,7 @@ internal static class BlockParser
     /// After matrix: SymbolId(i32, positive, valid element ID).
     /// Validation: rotation columns must be orthonormal unit vectors.
     /// </summary>
-    public static void ExtractFamilyInstanceTransform(byte[] d, int start, int end, uint eid,
+    public static void ExtractFamilyInstanceTransform(ReadOnlySpan<byte> d, int start, int end, uint eid,
         Dictionary<uint, FamilyInstanceData> familyInstanceTransforms,
         Dictionary<uint, ElementRecord>? records = null)
     {
@@ -827,14 +827,14 @@ internal static class BlockParser
         for (int i = lastStart; i >= start; i -= 2)
         {
             // Quick pre-check: first double of Col0 should be a reasonable rotation value [-1..1]
-            double r00 = BitConverter.ToDouble(d, i);
+            double r00 = BitConverter.ToDouble(d[i..]);
             if (double.IsNaN(r00) || Math.Abs(r00) > 1.01) continue;
 
             trf[0] = r00;
             bool valid = true;
             for (int k = 1; k < 12; k++)
             {
-                trf[k] = BitConverter.ToDouble(d, i + k * 8);
+                trf[k] = BitConverter.ToDouble(d[(i + k * 8)..]);
                 if (double.IsNaN(trf[k])) { valid = false; break; }
             }
             if (!valid) continue;
@@ -865,13 +865,13 @@ internal static class BlockParser
             // Check Layout B first: see if doubles 12-15 are [0, 0, 0, 1]
             if (i + 128 + 4 <= end)
             {
-                double r30 = BitConverter.ToDouble(d, i + 96);
-                double r31 = BitConverter.ToDouble(d, i + 104);
-                double r32 = BitConverter.ToDouble(d, i + 112);
-                double r33 = BitConverter.ToDouble(d, i + 120);
+                double r30 = BitConverter.ToDouble(d[(i + 96)..]);
+                double r31 = BitConverter.ToDouble(d[(i + 104)..]);
+                double r32 = BitConverter.ToDouble(d[(i + 112)..]);
+                double r33 = BitConverter.ToDouble(d[(i + 120)..]);
                 if (Math.Abs(r30) < 1e-10 && Math.Abs(r31) < 1e-10 && Math.Abs(r32) < 1e-10 && Math.Abs(r33 - 1.0) < 1e-10)
                 {
-                    int sid = BitConverter.ToInt32(d, i + 128);
+                    int sid = BitConverter.ToInt32(d[(i + 128)..]);
                     if (sid > 0)
                     {
                         symbolId = sid;
@@ -882,7 +882,7 @@ internal static class BlockParser
 
             if (symbolId <= 0 && i + TRF_BYTES + 4 <= end)
             {
-                int sid = BitConverter.ToInt32(d, i + TRF_BYTES);
+                int sid = BitConverter.ToInt32(d[(i + TRF_BYTES)..]);
                 if (sid > 0)
                     symbolId = sid;
             }

@@ -310,38 +310,43 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     internal delegate void ChunkScan(int index, ReadOnlySpan<byte> bytes);
+    internal delegate void ChunkMemoryScan(int index, ReadOnlyMemory<byte> bytes);
+
+    /// <summary>Visits a chunk whose memory is valid only during the callback.</summary>
+    internal void ScanChunk(int index, ChunkMemoryScan scan)
+    {
+        var chunk = entries[index];
+        if (chunk.Memory != null || chunk.Length == 0 || !Backing.IsCacheable(chunk.Length))
+        {
+            scan(index, this[index]);
+            return;
+        }
+
+        var pool = ArrayPool<byte>.Shared;
+        byte[] buffer = pool.Rent(chunk.Length);
+        try
+        {
+            Memory<byte> bytes = buffer.AsMemory(0, chunk.Length);
+            backing!.ReadSlice(chunk, 0, bytes.Span);
+            scan(index, bytes);
+        }
+        finally
+        {
+            pool.Return(buffer);
+        }
+    }
 
     /// <summary>Visits chunks in parallel. Each span is valid only for the duration of its callback.</summary>
     internal static void ScanReadOnly(IReadOnlyList<byte[]> chunks, int start, int end, ChunkScan scan)
     {
-        if (chunks is not PartitionChunks { Store: { } store } stored)
+        if (chunks is not PartitionChunks { Store: not null } stored)
         {
             Parallel.For(start, end, index => scan(index, chunks[index]));
             return;
         }
 
-        Parallel.For(start, end, index =>
-        {
-            var chunk = stored.entries[index];
-            if (chunk.Memory != null || chunk.Length == 0 || !Backing.IsCacheable(chunk.Length))
-            {
-                scan(index, stored[index]);
-                return;
-            }
-
-            var pool = ArrayPool<byte>.Shared;
-            byte[] buffer = pool.Rent(chunk.Length);
-            try
-            {
-                Span<byte> bytes = buffer.AsSpan(0, chunk.Length);
-                store.ReadSlice(chunk, 0, bytes);
-                scan(index, bytes);
-            }
-            finally
-            {
-                pool.Return(buffer);
-            }
-        });
+        ChunkMemoryScan scanMemory = (index, bytes) => scan(index, bytes.Span);
+        Parallel.For(start, end, index => stored.ScanChunk(index, scanMemory));
     }
 
     internal static int LengthAt(IReadOnlyList<byte[]> chunks, int index)

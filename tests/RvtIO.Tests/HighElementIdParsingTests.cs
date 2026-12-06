@@ -45,14 +45,38 @@ public class HighElementIdParsingTests
         var state = new ParsingState();
         state.AllKnownIds.Add(ElementId);
 
-        if (r25) RecordParser.ParseChunkR25(chunk, state, chunks);
-        else RecordParser.ParseChunk(chunk, state, chunks);
+        byte[] reusableBuffer = new byte[64];
+        chunk.CopyTo(reusableBuffer, 7);
+        var scannedChunk = reusableBuffer.AsMemory(7, chunk.Length);
+        if (r25) RecordParser.ParseChunkR25(scannedChunk, state, chunks);
+        else RecordParser.ParseChunk(scannedChunk, state, chunks);
+        Array.Fill(reusableBuffer, (byte)0xFF);
 
         var record = state.Records[ElementId];
         ReadOnlyMemory<byte> first = record.Body;
         Assert.Equal(body, first.ToArray());
         Assert.NotEqual(first, record.Body);
         Assert.Equal(chunk.Length, scratch.Length);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordParser_UsesOnlyTheBytesOfTheCurrentChunk(bool r25)
+    {
+        byte[] bytes = new byte[r25 ? 24 : 16];
+        if (r25)
+        {
+            BitConverter.GetBytes(ElementId).CopyTo(bytes, 0);
+            BitConverter.GetBytes(4u).CopyTo(bytes, 12);
+            BitConverter.GetBytes(4u).CopyTo(bytes, 20);
+        }
+        else WriteRecord(bytes, 0, ElementId);
+        var known = new HashSet<uint> { ElementId };
+
+        Assert.Equal(-1, r25
+            ? RecordParser.FindAnchoredR25Record(bytes.AsSpan(0, bytes.Length - 1), known)
+            : RecordParser.FindAnchoredR22Record(bytes.AsSpan(0, bytes.Length - 1), known));
     }
 
     [Fact]

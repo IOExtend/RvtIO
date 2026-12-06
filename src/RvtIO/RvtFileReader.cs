@@ -2559,7 +2559,7 @@ public partial class RvtFileReader
         var fields = chunks.Store is { } backing ? new ElementRecordFieldStore(backing) : null;
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         if (chunks.Count > 0) progress?.Report(new("element-records", 0, chunks.Count));
-        (int Offset, bool IsR25) FindAnchor(byte[] chunk)
+        (int Offset, bool IsR25) FindAnchor(ReadOnlySpan<byte> chunk)
         {
             int offset = RecordParser.FindAnchoredR22Record(chunk, state.AllKnownIds);
             return offset >= 0 ? (offset, false) : (RecordParser.FindAnchoredR25Record(chunk, state.AllKnownIds), true);
@@ -2572,26 +2572,33 @@ public partial class RvtFileReader
             Parallel.For(0, chunks.Count, i => residentAnchors[i] = FindAnchor(chunks[i]));
             anchors = residentAnchors;
         }
+        bool reuseReadBuffer = fields != null && Environment.GetEnvironmentVariable("RVTIO_REUSE_RECORD_READ_BUFFER") == "1";
+        PartitionChunks.ChunkMemoryScan scan = ParseRecordChunk;
         for (int i = 0; i < chunks.Count; i++)
         {
-            var chunk = chunks[i];
-            var (offset, isR25) = anchors == null ? FindAnchor(chunk) : anchors[i];
-            if (offset >= 0)
-            {
-                records.Add(chunks.Reference(i));
-                if (isR25)
-                    RecordParser.ParseChunkR25(chunk, state, chunks, i, fields, offset);
-                else
-                    RecordParser.ParseChunk(chunk, state, chunks, i, fields, offset);
-            }
-            else
-            {
-                other.Add(chunks.Reference(i));
-            }
+            if (reuseReadBuffer) chunks.ScanChunk(i, scan);
+            else ParseRecordChunk(i, chunks[i]);
             if (clock != null && (i + 1 == chunks.Count || clock.ElapsedMilliseconds >= 500))
             {
                 progress!.Report(new("element-records", i + 1, chunks.Count));
                 clock.Restart();
+            }
+        }
+
+        void ParseRecordChunk(int index, ReadOnlyMemory<byte> chunk)
+        {
+            var (offset, isR25) = anchors == null ? FindAnchor(chunk.Span) : anchors[index];
+            if (offset >= 0)
+            {
+                records.Add(chunks.Reference(index));
+                if (isR25)
+                    RecordParser.ParseChunkR25(chunk, state, chunks, index, fields, offset);
+                else
+                    RecordParser.ParseChunk(chunk, state, chunks, index, fields, offset);
+            }
+            else
+            {
+                other.Add(chunks.Reference(index));
             }
         }
 
