@@ -23,7 +23,7 @@ namespace RvtIO.Parsing;
 /// must not be taken for project elements (the same element id occurs in several keyed blocks).
 /// Every length, count, CRC and ISIZE is checked; any violation fails the whole stream (null with a reason).
 /// </summary>
-internal static class PartitionFraming
+internal static partial class PartitionFraming
 {
     private static ReadOnlySpan<byte> GzipHeader => [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0x0b];
 
@@ -95,17 +95,28 @@ internal static class PartitionFraming
         List<int>? segmentLengths = null, List<byte[]>? segmentBytes = null) =>
         WalkCore(raw, null, tags, idWidth, onRecord, out failure, out blocks, segmentLengths, segmentBytes);
 
-    // Chain bytes are borrowed from the reader and stay valid only during the callback.
     internal sealed record BlockCallbacks(Action<int, string, uint> Begin,
-        Action<int, uint, uint, ReadOnlyMemory<byte>> Chain, Action End);
+        Action<int, uint, uint> BeginChain, Action EndChain, Action End);
 
+    private static readonly bool UseStreamedRecords = Environment.GetEnvironmentVariable("RVTIO_STREAM_PARTITION_RECORDS") switch
+    {
+        "1" => true,
+        "0" => false,
+        _ => OperatingSystem.IsBrowser(),
+    };
+
+    // Record bytes are borrowed for the callback. An admitted omission still visits the owner
+    // and checks the complete framing, but the callback receives empty Body and Item.
     internal static bool WalkStream(Stream stored, Tags tags, int idWidth, Action<Record> onRecord,
-        out string? failure, out int blocks, BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null) =>
-        WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock, chainBuffer);
+        out string? failure, out int blocks, BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null,
+        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool? streamRecords = null) =>
+        WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock, chainBuffer,
+            streamRecords ?? UseStreamedRecords, omitBodiesForOwners);
 
     private static bool WalkCore(ReadOnlyMemory<byte> raw, Stream? stored, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, List<int>? segmentLengths, List<byte[]>? segmentBytes,
-        BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null)
+        BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null, bool streamRecords = false,
+        IReadOnlySet<ulong>? omitBodiesForOwners = null)
     {
         failure = null;
         blocks = 0;
@@ -121,6 +132,7 @@ internal static class PartitionFraming
                 scratch.ExactBuffer = new byte[ExactBrowserGzip.BufferSize];
 #endif
             using var prefetch = segmentBytes == null || OperatingSystem.IsBrowser() ? null : new SegmentPrefetch(tags);
+            var recordSequence = streamRecords ? new RecordSequence(idWidth, onRecord, omitBodiesForOwners) : null;
             long inflated = 0; // output of all finished chains
             // One buffer for every chain of the stream: a chain is read by onRecord while it lies there and is gone with the next.
             using var ownedBuffer = chainBuffer is null ? new MemoryStream() : null;
@@ -146,7 +158,6 @@ internal static class PartitionFraming
                 onBlock?.Begin(blocks, key, expectedOwners);
                 HashSet<ulong>[] owners = [new(), new(), new()];
                 uint? chainIndex = null;
-                uint firstFlags = 0, firstOpaque = 0;
                 long countSum = 0, sizeSum = 0;
                 while (true)
                 {
@@ -171,11 +182,26 @@ internal static class PartitionFraming
                     if (mode is 0 or 2)
                     {
                         Require(chainIndex == null, "chain-start");
-                        firstFlags = flags & ~3u;
-                        firstOpaque = opaque;
+                        onBlock?.BeginChain((int)index, flags & ~3u, opaque);
+                        recordSequence?.Begin(blocks, key, (int)index, owners[index - 101], inflated);
                     }
                     else Require(chainIndex == index, "chain-continuation");
                     chainIndex = index;
+                    countSum += count;
+                    sizeSum += unc;
+                    if (recordSequence != null)
+                    {
+                        Inflate(payload, chain, scratch);
+                        recordSequence.Read(chain.GetBuffer().AsMemory(0, (int)chain.Length));
+                        chain.SetLength(0);
+                        chain.Position = 0;
+                        if (mode is not (0 or 1)) continue;
+                        inflated += recordSequence.End(countSum, sizeSum);
+                        onBlock?.EndChain();
+                        chainIndex = null;
+                        countSum = sizeSum = 0;
+                        continue;
+                    }
                     byte[]? decoded = prefetched ? prefetch!.Take() : null;
                     if (decoded == null)
                     {
@@ -192,8 +218,6 @@ internal static class PartitionFraming
                         segmentBytes!.Add(decoded);
                         if (mode != 0) chain.Write(decoded);
                     }
-                    countSum += count;
-                    sizeSum += unc;
                     if (mode is not (0 or 1)) continue;
 
                     var memory = decoded != null && mode == 0
@@ -218,7 +242,7 @@ internal static class PartitionFraming
                         onRecord(new Record(blocks, key, (int)index, owner, extra, memory.Slice(bodyAt, (int)bodySize), memory.Slice(begin, records.Position - begin), inflated + begin));
                     }
                     Require(actualCount == countSum && actualSize == sizeSum, "chain-counts");
-                    onBlock?.Chain((int)index, firstFlags, firstOpaque, memory);
+                    onBlock?.EndChain();
                     inflated += memory.Length;
                     chain.SetLength(0);
                     chain.Position = 0;
