@@ -4638,6 +4638,18 @@ public partial class IfcExporter
                 {
                     // The container of a monolithic ramp sits at the lowest vertex of its body.
                 }
+                else if (CurrentProfile && ifcType == "IFCCOLUMN"
+                    && TryGetExactCircularExtrusion(geoForBrep, out var columnCircle))
+                {
+                    // A round column whose own body is an analytic cylinder is a circle profile extruded over its height.
+                    int columnRepresentationId = CreateCircularExtrusionRepresentation(w, columnCircle, bodySubCtxId);
+                    shapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE", $"$,$,{StepWriter.List(R(columnRepresentationId))}");
+                    bodyWriteOutcome = new BodyRepresentationWriteOutcome(
+                        HasSurfaceModel: false,
+                        HasClosedBrepOrSweptSolidBody: true,
+                        OpenShellCount: 0,
+                        OpenShellFaceCount: 0);
+                }
                 else
                 {
                     var facetedShape = CreateFacetedBrepWithOutcome(
@@ -8414,7 +8426,7 @@ public partial class IfcExporter
         bool extrudeSymbols = CurrentProfile && profileName != null && ifcType != "IFCFLOWCONTROLLER" && instances.All(instance =>
             elementsById.TryGetValue(instance.SymbolId, out var candidate) && candidate.Geometry?.Faces is { Count: > 0 }
             && (symbolAxes != null && OthersCurrentGetPlan(candidate.Geometry, symbolAxes) != null
-                || TryGetExactCircularExtrusion(candidate.Geometry, out _)));
+                || TryGetExactCircularExtrusion(candidate.Geometry, out _, allowTessellated: CurrentProfile)));
         var mappedItems = new List<int>();
         foreach (var instance in instances)
         {
@@ -8433,7 +8445,7 @@ public partial class IfcExporter
                         allowCoaxialCurvedFaces: true))
                     symbolWrite = sweptSymbolWrite;
                 else if ((!CurrentProfile || extrudeSymbols) && TryGetExactCircularExtrusion(
-                        symbol.Geometry, out var circularExtrusion))
+                        symbol.Geometry, out var circularExtrusion, allowTessellated: CurrentProfile))
                     symbolWrite = new FacetedShapeWriteResult(
                         [CreateCircularExtrusionRepresentation(
                             w, circularExtrusion, subCtxId)],
@@ -8496,9 +8508,15 @@ public partial class IfcExporter
 
     /// <summary>
     /// Recovers an analytic circular extrusion only when serialized GSurface provenance and the
-    /// complete BRep topology independently agree.
+    /// complete BRep topology independently agree: one quad per side segment and two cap polygons,
+    /// or side and cap faces that are split or triangulated (see TryGetTessellatedCircularExtrusion).
     /// </summary>
     internal static bool TryGetExactCircularExtrusion(
+        GeometryData geometry, out CircularExtrusion extrusion, bool allowTessellated = true) =>
+        TryGetQuadCircularExtrusion(geometry, out extrusion)
+        || (allowTessellated && TryGetTessellatedCircularExtrusion(geometry, out extrusion));
+
+    private static bool TryGetQuadCircularExtrusion(
         GeometryData geometry, out CircularExtrusion extrusion)
     {
         extrusion = default;

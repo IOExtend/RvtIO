@@ -9,6 +9,12 @@ API between minor releases.
 ### Fixed
 
 - Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
+- IFC export, current profile: a family solid whose stored faces are a tessellated cylinder with analytic-cylinder provenance
+  (triangulated or stacked sides, caps with an alternative ring order) is written as an `IfcExtrudedAreaSolid` over an
+  `IfcCircleProfileDef`, as Revit writes it, instead of a faceted brep. It applies to mapped symbols of any class and to
+  directly written columns. The legacy profile is unchanged, and polygonal prisms without cylinder provenance stay faceted.
+  Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3 export of it: 170 round columns went from
+  7.8% under Revit's volume to matching it, and no other product changed. Two Revit 2025 reference models export byte-identical.
 
 ## [0.7.0] - 2026-12-04
 

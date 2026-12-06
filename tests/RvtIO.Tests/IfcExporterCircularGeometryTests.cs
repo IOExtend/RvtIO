@@ -42,6 +42,104 @@ public class IfcExporterCircularGeometryTests
     }
 
     [Fact]
+    public void TriangulatedTwoSegmentCylinderWithProvenance_RecoversCircularExtrusion()
+    {
+        GeometryData geometry = TriangulatedTwoSegmentCylinder(includeAnalyticProvenance: true);
+
+        Assert.True(IfcExporter.TryGetExactCircularExtrusion(
+            geometry, out var extrusion));
+        Assert.Equal(0.25, extrusion.RadiusFt, 10);
+        Assert.Equal(4, extrusion.LengthFt, 10);
+        Assert.Equal([0, -2, 0.5], extrusion.StartCentreFt);
+        Assert.Equal([0, 1, 0], extrusion.Axis);
+        Assert.Equal([1, 0, 0], extrusion.ProfileX);
+    }
+
+    [Fact]
+    public void TriangulatedTwoSegmentPrismWithoutProvenance_RemainsFaceted()
+    {
+        GeometryData geometry = TriangulatedTwoSegmentCylinder(includeAnalyticProvenance: false);
+
+        Assert.False(IfcExporter.TryGetExactCircularExtrusion(
+            geometry, out _));
+    }
+
+    [Fact]
+    public void TriangulatedCylinderWithMissingCapTriangle_RemainsFaceted()
+    {
+        GeometryData geometry = TriangulatedTwoSegmentCylinder(includeAnalyticProvenance: true);
+        geometry.Faces.RemoveAt(geometry.Faces.Count - 1);
+        geometry.BrepSolids![0].FaceIndices.RemoveAt(geometry.BrepSolids[0].FaceIndices.Count - 1);
+
+        Assert.False(IfcExporter.TryGetExactCircularExtrusion(
+            geometry, out _));
+    }
+
+    [Fact]
+    public void TriangulatedTwoSegmentCylinder_ExportsCircleSweptSolidAndFacetedWithoutProvenance()
+    {
+        Assert.Equal((1, 0), ExportMappedCounts(TriangulatedTwoSegmentCylinder(true)));
+        Assert.Equal((0, 1), ExportMappedCounts(TriangulatedTwoSegmentCylinder(false)));
+    }
+
+    [Fact]
+    public void TriangulatedCylinderSymbol_InTheLegacyProfile_StaysAFacetedBrep()
+    {
+        Assert.Equal((0, 1), ExportMappedCounts(TriangulatedTwoSegmentCylinder(true), IfcProfile.Legacy));
+    }
+
+    [Fact]
+    public void TriangulatedCylinderColumnWithoutMappedInstances_ExportsCircleSweptSolid()
+    {
+        string ifc = ExportDirectColumn(TriangulatedTwoSegmentCylinder(true), IfcProfile.Current);
+
+        Assert.Contains("=IFCCOLUMN(", ifc);
+        Assert.Single(Regex.Matches(ifc, "=IFCEXTRUDEDAREASOLID\\("));
+        Assert.DoesNotContain("=IFCFACETEDBREP(", ifc);
+        // the new writer leaves the profile unnamed; the swept-solid writer of the family-instance export names it
+        Assert.Single(Regex.Matches(ifc, "=IFCCIRCLEPROFILEDEF\\(\\.AREA\\.,\\$,"));
+    }
+
+    [Fact]
+    public void TriangulatedCylinderColumnWithoutMappedInstances_InTheLegacyProfile_StaysAFacetedBrep()
+    {
+        string ifc = ExportDirectColumn(TriangulatedTwoSegmentCylinder(true), IfcProfile.Legacy);
+
+        Assert.DoesNotContain("=IFCEXTRUDEDAREASOLID(", ifc);
+        Assert.Contains("=IFCFACETEDBREP(", ifc);
+    }
+
+    private static string ExportDirectColumn(GeometryData geometry, IfcProfile profile)
+    {
+        var info = new RevitFileInfo();
+        info.Elements.Add(new Element
+        {
+            Id = 402,
+            IsDiscovered = true,
+            CategoryId = -2000100,
+            Category = "OST_Columns",
+            Name = "Direct tessellated column",
+            References = [3],
+            Parameters =
+            [
+                new Parameter { Id = -1012100, StorageType = StorageType.ElementId, Value = 3 },
+            ],
+            BoundingBox = geometry.BoundingBox,
+            Geometry = geometry,
+        });
+        string path = Path.Combine(Path.GetTempPath(), $"revitreader-direct-column-{Guid.NewGuid():N}.ifc");
+        try
+        {
+            new IfcExporter { Profile = profile }.Export(info, path);
+            return File.ReadAllText(path);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void ValidatedMappedCylinder_ExportsCircleSweptSolidInsideRepresentationMap()
     {
         const int symbolId = 201;
@@ -167,6 +265,126 @@ public class IfcExporterCircularGeometryTests
         {
             OuterVertices = upper,
         });
+
+        return new GeometryData
+        {
+            BoundingBox = [-radius, -2, 0.5 - radius, radius, 2, 0.5 + radius],
+            Faces = faces,
+            BrepSolids =
+            [
+                new GeoBrepSolid
+                {
+                    IsClosed = true,
+                    FaceIndices = Enumerable.Range(0, faces.Count).ToList(),
+                },
+            ],
+        };
+    }
+
+    private static (int CircleProfiles, int FacetedBreps) ExportMappedCounts(GeometryData symbolGeometry, IfcProfile profile = IfcProfile.Current)
+    {
+        const int symbolId = 301;
+        GeometryData instanceGeometry = TriangulatedTwoSegmentCylinder(includeAnalyticProvenance: true);
+        instanceGeometry.ExactMappedInstances =
+        [
+            new GeoInstance
+            {
+                SymbolId = symbolId,
+                Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+            },
+        ];
+        var info = new RevitFileInfo();
+        info.Elements.Add(new Element { Id = symbolId, IsBlockOnly = true, Geometry = symbolGeometry });
+        info.Elements.Add(new Element
+        {
+            Id = 302,
+            TypeId = symbolId,
+            IsDiscovered = true,
+            CategoryId = -2000340,
+            Category = "OST_GenericModel",
+            Name = "Mapped tessellated cylinder",
+            References = [3],
+            Parameters =
+            [
+                new Parameter { Id = -1012100, StorageType = StorageType.ElementId, Value = 3 },
+            ],
+            BoundingBox = instanceGeometry.BoundingBox,
+            Geometry = instanceGeometry,
+        });
+        string path = Path.Combine(Path.GetTempPath(),
+            $"revitreader-mapped-tessellated-{Guid.NewGuid():N}.ifc");
+        try
+        {
+            new IfcExporter { Profile = profile }.Export(info, path);
+            string ifc = File.ReadAllText(path);
+            Assert.Single(Regex.Matches(ifc, "=IFCMAPPEDITEM\\("));
+            return (Regex.Matches(ifc, "=IFCCIRCLEPROFILEDEF\\(").Count,
+                Regex.Matches(ifc, "=IFCFACETEDBREP\\(").Count);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// A 24-sided cylinder around the Y axis whose sides are stacked in two segments of triangles and whose caps are
+    /// triangle fans; one cap also carries the alternative cycle of the same ring.
+    /// </summary>
+    private static GeometryData TriangulatedTwoSegmentCylinder(bool includeAnalyticProvenance)
+    {
+        const int segmentCount = 24;
+        const double radius = 0.25;
+        double[] origin = [0, 0, 0.5];
+        double[] axis = [0, 1, 0];
+        double[] referenceDirection = [1, 0, 0];
+        double[] levels = [-2, 0, 2];
+        var rings = levels.Select(level => Enumerable.Range(0, segmentCount).Select(index =>
+        {
+            double angle = 2 * Math.PI * index / segmentCount;
+            return new[]
+            {
+                origin[0] + radius * Math.Cos(angle),
+                origin[1] + level,
+                origin[2] - radius * Math.Sin(angle),
+            };
+        }).ToList()).ToList();
+
+        GeoFace Side(double[] a, double[] b, double[] c)
+        {
+            var face = new GeoFace { OuterVertices = [a, b, c] };
+            if (includeAnalyticProvenance)
+            {
+                face.AnalyticCylinderOrigin = (double[])origin.Clone();
+                face.AnalyticCylinderAxis = (double[])axis.Clone();
+                face.AnalyticCylinderReferenceDirection = (double[])referenceDirection.Clone();
+                face.AnalyticCylinderRadius = radius;
+            }
+            return face;
+        }
+
+        var faces = new List<GeoFace>();
+        for (int stack = 0; stack < 2; stack++)
+            for (int index = 0; index < segmentCount; index++)
+            {
+                int next = (index + 1) % segmentCount;
+                var lower = rings[stack];
+                var upper = rings[stack + 1];
+                faces.Add(Side(lower[index], lower[next], upper[next]));
+                faces.Add(Side(lower[index], upper[next], upper[index]));
+            }
+        foreach (var (ring, reversed) in new[] { (rings[0], true), (rings[2], false) })
+            for (int index = 1; index < segmentCount - 1; index++)
+            {
+                var cap = new GeoFace
+                {
+                    OuterVertices = reversed
+                        ? [ring[0], ring[index + 1], ring[index]]
+                        : [ring[0], ring[index], ring[index + 1]],
+                };
+                if (index == 1) cap.AlternativeOuterVertices = cap.OuterVertices.AsEnumerable().Reverse().ToList();
+                faces.Add(cap);
+            }
 
         return new GeometryData
         {
