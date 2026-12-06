@@ -1665,6 +1665,54 @@ public class SheetComposerTests
     }
 
     [SkippableTheory]
+    [InlineData(0, 0)]
+    [InlineData(0x400, 0.5)]
+    [InlineData(0x800, 1)]
+    public void Render_SavedTitleGrowsAWrappedNameUpwardFromABottomAnchor(int flags, double riseInPitches)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("An embedded PDF font is required.");
+        const double lineFeet = 0.03;
+        string Content(string name)
+        {
+            var viewport = Viewport(200, 100, 300, 50, 60);
+            viewport.ViewportLabelOrigin = [0.25, 0.25, 0];
+            var view = View(300, name, 0);
+            view.Name = name;
+            // The frame is narrower than "Alpha Beta" and wider than each word, so the name wraps in two lines.
+            var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, lineFeet, 0.1, 0, flags,
+                (int)BuiltInParameter.VIEWPORT_VIEW_NAME, "", "");
+            var document = RvtDocument.FromInfo(new RevitFileInfo
+            {
+                Elements = [Sheet(100, "A101", "Plan"), viewport, view],
+                ViewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle> { [200] = new(400, true, false, null) },
+                ViewportTitleStyles = new Dictionary<int, RevitFileInfo.ViewportTitleStyle>
+                    { [400] = new([(label, 24, true)], [], []) },
+            });
+            var options = new SheetComposeOptions
+            {
+                DrawPageFrame = false,
+                ViewportImages = new Dictionary<int, SheetViewportImage>
+                    { [200] = new(new PdfRasterImage(1, 1, [20, 40, 60]), 20, 30, 40, 50) },
+            };
+            return Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content;
+        }
+        double BaselineOf(string content, string text)
+        {
+            string glyphs = string.Concat(text.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+            var match = System.Text.RegularExpressions.Regex.Match(content, @"BT /F2 24 Tf \S+ (\S+) Td <" + glyphs + "> Tj");
+            Assert.True(match.Success, $"'{text}' is not drawn.");
+            return double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+        }
+
+        double single = BaselineOf(Content("Alpha"), "Alpha");
+        string wrapped = Content("Alpha Beta");
+        double pitch = lineFeet * 864;
+
+        Assert.Equal(pitch, BaselineOf(wrapped, "Alpha") - BaselineOf(wrapped, "Beta"), 2);
+        Assert.Equal(single + riseInPitches * pitch, BaselineOf(wrapped, "Alpha"), 2);
+    }
+
+    [SkippableTheory]
     [InlineData(false, true)]
     [InlineData(true, false)]
     public void Render_SavedTitleLeavesTheScaleOutUnderA3DViewOnly(bool threeD, bool scaleNamed)

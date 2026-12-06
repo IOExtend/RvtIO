@@ -222,10 +222,22 @@ public static partial class SheetComposer
             var label = style.Label;
             var position = PlanPrinter.AnnotationLabelLayout(font, label, style.FontPoints, 0, 0);
             string text = label.Prefix + name + label.Suffix;
+            double along = position.X;
+            var alignment = position.Alignment;
+            // Revit centres a text of regular Arial by its width in the system layout, with a half-pixel inset, as it
+            // does a title block label.
+            if (alignment == PdfTextAlignment.Center && OperatingSystem.IsWindows()
+                && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+                && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true
+                && WindowsArialLayout.TryMeasure(text, position.Size, out double layoutWidth, out _, true))
+            {
+                along -= layoutWidth / 2 + WindowsArialLayout.HalfPixelMillimetres;
+                alignment = PdfTextAlignment.Left;
+            }
             if (tag.Vertical)
-                page.DrawTextRotated(text, x - position.Baseline, y + position.X, position.Size, 90, position.Alignment);
+                page.DrawTextRotated(text, x - position.Baseline, y + along, position.Size, 90, alignment);
             else
-                page.DrawText(text, x + position.X, y + position.Baseline, position.Size, position.Alignment);
+                page.DrawText(text, x + along, y + position.Baseline, position.Size, alignment);
         }
 
         (double Size, bool Bold, PdfTrueTypeFont? Named) ResolveFont(GraphicalColumnSchedule.TextStyle style)

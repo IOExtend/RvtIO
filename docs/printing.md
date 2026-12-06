@@ -340,9 +340,10 @@ each with half the line gap of the font. Arial Black names and elevations then l
 reference (it sets them 3.52 mm above and 6.20 mm below the level line, where fixed fractions of the cap height
 left them 0.2 mm and 0.5 mm off), and Arial "Column Locations" within 0.02 mm (5.61 mm below the footer rule).
 That lowers the gray error of the seven rst_advanced schedules by 0.08 to 0.20 each (S-2.2 0.94 to 0.75). A
-label in a font that is not available keeps the cap-height fractions. The vertical type tags still start about
-0.16 mm further back along their text than the reference starts them.
-Supported local type tags use their saved head and family label.
+label in a font that is not available keeps the cap-height fractions.
+Supported local type tags use their saved head and family label. A centred tag label of regular Arial is laid out
+along its text by its width in the Windows Arial layout, with the half-pixel inset of a title block label, so that
+a vertical tag starts within 0.1 pt of the reference along its text instead of about half a point behind it.
 Grouped locations, non-default width factors and detailed column profiles still require separate handling.
 
 ## Structural column tables
@@ -2105,6 +2106,7 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   out in a bottom row above their own decoded title labels, the way Revit places such callouts.
 - **Viewport titles**: supported horizontal families supply the marker curves, label anchors, font sizes and wrapping.
   The viewport type controls title and extension-line visibility, and the viewport supplies the line placement.
+  A label saved anchored at its bottom or middle grows a wrapped name upward from (or about) its baseline.
 - **Schedule evaluation**: the block of a schedule view stores its visible columns (the "How do I" schedule of the sample
   stores Level, Topic, What view, Reviewed?; the revision schedule No., Description, Date; the planting schedule
   Type Mark, Common Name, Count), its shown sections with the title height, the merged title bands and the body rows

@@ -48,7 +48,9 @@ public static partial class SheetComposer
                 : [text];
             double lineHeight = label.Height * FeetToMillimetres;
             double first = position.Baseline;
+            // A label anchored at its bottom edge ends on its baseline, so its lines grow upward from it.
             if ((label.Flags & 0x400) != 0) first += lineHeight * (lines.Count - 1) / 2;
+            else if ((label.Flags & 0x800) != 0) first += lineHeight * (lines.Count - 1);
             for (int i = 0; i < lines.Count; i++)
                 page.DrawText(lines[i], position.X, first - i * lineHeight, position.Size, position.Alignment);
         }

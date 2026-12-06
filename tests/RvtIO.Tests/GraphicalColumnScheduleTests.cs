@@ -209,6 +209,67 @@ public class GraphicalColumnScheduleTests
             reference - 0.03, reference + 0.03);
     }
 
+    [SkippableTheory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void TagIsCentredByItsSystemLayoutWidthWhenItsFontIsRegularArial(bool vertical, bool regularArial)
+    {
+        const double millimetresPerPoint = 25.4 / 72, feet = 304.8, points = 12;
+        const string text = "TAG9";
+        const int attribute = 77;
+        if (PdfFonts.TryFind(out _) is not { } font
+            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            || !WindowsArialLayout.TryMeasure(text, points * millimetresPerPoint, out double layoutWidth, out _, true))
+            throw new SkipException("Windows Arial metrics are required.");
+
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.1, attribute, 0x80, 0, "", "");
+        var data = new RevitFileInfo
+        {
+            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), Column(20, 31), new() { Id = 31, Name = text }],
+            GraphicalColumnTags = new Dictionary<int, List<GraphicalColumnTag>>
+                { [30] = [new(20, 40, 10, 5, vertical)] },
+            GraphicalColumnTagStyles = new Dictionary<int, (TfBlockDeserializer.TitleBlockLabel, double)>
+                { [40] = (label, points) },
+            RegularArialSymbolLabelStyles = regularArial ? new HashSet<int> { attribute } : new HashSet<int>(),
+        };
+        var plain = new GraphicalColumnSchedule.TextStyle(0.006, false);
+        var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int>(),
+            [new(-1, -1, 0, 0, [20])], 1, 0.01, 0.1, 0.1, 0.05, 0.1, 0.05, 0, 0, false, "", plain, plain, plain);
+        var page = new PdfDocument { Font = font }.AddPage(new(220, 270));
+        var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 1, 1, null, null);
+        Assert.NotNull(SheetComposer.DrawGraphicalColumnSchedule(page, RvtDocument.FromInfo(data), schedule, placement, 10, 170));
+
+        // The tag head is 10 ft by 5 ft from the schedule origin at 1:100. Revit centres the text of regular Arial by
+        // its width in the system layout, shifted a half pixel toward the start of the text; any other text is
+        // centred by its glyph advances.
+        double size = points * millimetresPerPoint;
+        double along = regularArial
+            ? -(layoutWidth / 2 + WindowsArialLayout.HalfPixelMillimetres)
+            : -page.MeasureText(text, size) / 2;
+        double baseline = PlanPrinter.AnnotationLabelLayout(font, label, points, 0, 0).Baseline;
+        string glyphs = string.Concat(text.Select(c => font.GlyphOf(c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture)));
+        var match = System.Text.RegularExpressions.Regex.Match(page.Content, vertical
+            ? @"BT /F2 [\d.]+ Tf \S+ \S+ \S+ \S+ (\S+) (\S+) Tm <" + glyphs + "> Tj"
+            : @"BT /F2 [\d.]+ Tf (\S+) (\S+) Td <" + glyphs + "> Tj");
+        Assert.True(match.Success, page.Content);
+        double drawnX = double.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) * millimetresPerPoint;
+        double drawnY = double.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) * millimetresPerPoint;
+        double headX = 10 + 10 * 0.01 * feet, headY = 170 + 5 * 0.01 * feet;
+        Assert.Equal(vertical ? headX - baseline : headX + along, drawnX, 2);
+        Assert.Equal(vertical ? headY + along : headY + baseline, drawnY, 2);
+
+        static Element Level(int id, string name, double elevation) => new()
+        {
+            Id = id, Name = name,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.LEVEL_ELEV, "Elevation"))
+                { StorageType = StorageType.Double, Value = elevation }],
+        };
+
+        static Element Column(int id, int typeId) => new() { Id = id, TypeId = typeId, BoundingBox = [0, 0, 0, 0.5, 0.5, 1] };
+    }
+
     [Fact]
     public void TitleIsCentredAboveTheGridWithTheReferenceShift()
     {
