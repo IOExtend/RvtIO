@@ -36,8 +36,9 @@ public static partial class PlanPrinter
                     && (part.CategoryId != (int)BuiltInCategory.OST_CurtainWallMullions || !(bounds[5] > bottom)))
                 || hiddenCategories?.Contains(part.CategoryId.Value) == true
                 || hiddenElements?.Contains(part.Id) == true || hiddenElements?.Contains(part.SerializedHostId.Value) == true
-                || part.Geometry is not { BrepSolids: [{ IsClosed: true } solid] } geometry
+                || part.Geometry is not { BrepSolids: [var solid] } geometry
                 || solid.FaceIndices.Count != geometry.Faces.Count
+                || !(solid.IsClosed || EdgesPaired(geometry.Faces))
                 || geometry.Faces.Any(face => face.CurvedSurface || face.InnerLoops is { Count: > 0 }
                     || face.InnerVertices is { Count: > 0 } || face.OuterVertices is not { Count: >= 3 } vertices
                     || vertices.Any(p => p.Length != 3 || !p.All(double.IsFinite))))
@@ -68,17 +69,50 @@ public static partial class PlanPrinter
             }
         }
         resolvedWalls = null;
+        var allCutRings = cutRingsByHost.Values.SelectMany(rings => rings).ToList();
+        Dictionary<int, (HashSet<int> Panels, List<Element> Doors)>? hosted = null;
         foreach (var wall in walls)
-            if (document.GetElement(wall.Id) is { SerializedCurtainPanelOrder: { Length: > 0 } order } host
-                && ElevationPrinter.ResolveCurtainPanels(document, host) is { } curtain
+            if (document.GetElement(wall.Id) is { } host
+                && PanelOrder(host) is { } order
+                && ElevationPrinter.ResolveCurtainPanels(document, host, order) is { } curtain
                 && curtain.Panels.Any(panel => drawnPanels.Contains(panel.Id))
                 && curtain.Panels.All(HasPlanRepresentation)
                 && (curtain.Complete || order.All(id => curtain.Panels.Any(panel => panel.Id == id)
                         || IsCurtainPanelWithoutBounds(document, wall.Id, id))
-                    && cutRingsByHost.TryGetValue(wall.Id, out var rings) && CoversCurtainWallCut(wall, rings)))
+                    && CoversCurtainWallCut(wall, allCutRings,
+                        HostedOn(wall.Id).Doors.Where(HasPlanRepresentation).Select(door => door.BoundingBox))))
                 (resolvedWalls ??= []).Add(wall.Id);
 
         return result;
+
+        // The stored grid order of a curtain wall. A wall root the reader does not decode to its end has none: the
+        // panels the file hosts on the wall are then its panels (they equal the stored order wherever both exist).
+        int[]? PanelOrder(Element host)
+        {
+            if (host.SerializedCurtainPanelOrder is { Length: > 0 } stored) return stored;
+            if (host.CategoryId != (int)BuiltInCategory.OST_Walls
+                || document.GetElement(host.TypeId)?.RootClassIs("NewCurtainWallType") != true) return null;
+            return HostedOn(host.Id).Panels is { Count: > 0 } panels ? [.. panels] : null;
+        }
+
+        // The panels and the doors the file hosts on a wall.
+        (HashSet<int> Panels, List<Element> Doors) HostedOn(int hostId)
+        {
+            if (hosted == null)
+            {
+                hosted = [];
+                foreach (var part in document.Elements)
+                    if (part.CategoryId is (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_Doors
+                        && part.SerializedHostId is > 0)
+                    {
+                        if (!hosted.TryGetValue(part.SerializedHostId.Value, out var group))
+                            hosted[part.SerializedHostId.Value] = group = ([], []);
+                        if (part.CategoryId == (int)BuiltInCategory.OST_Doors) group.Doors.Add(part);
+                        else group.Panels.Add(part.Id);
+                    }
+            }
+            return hosted.TryGetValue(hostId, out var found) ? found : ([], []);
+        }
 
         bool HasPlanRepresentation(Element panel) =>
             drawnPanels.Contains(panel.Id) || hiddenElements?.Contains(panel.Id) == true
@@ -88,8 +122,32 @@ public static partial class PlanPrinter
                 && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox) != null;
     }
 
-    // Revit retains a panel instance in a cell too narrow for glass between the cut mullions.
-    // Only use the remaining sections where they cover the host's full length.
+    // The reader flags a solid closed only when its face corners agree bit for bit; a pane whose faces meet to within
+    // a micron of a foot in every edge, each edge shared by exactly two faces in opposite directions, is as closed.
+    private static bool EdgesPaired(IReadOnlyList<GeoFace> faces)
+    {
+        const double resolution = 1e-6;
+        static (long, long, long) Key(double[] p) => ((long)Math.Round(p[0] / resolution),
+            (long)Math.Round(p[1] / resolution), (long)Math.Round(p[2] / resolution));
+        var uses = new Dictionary<((long, long, long), (long, long, long)), (int Count, int Direction)>();
+        foreach (var face in faces)
+        {
+            if (face.OuterVertices is not { Count: >= 3 } ring || face.InnerVertices is { Count: > 0 }
+                || ring.Any(p => p.Length != 3 || !p.All(double.IsFinite))) return false;
+            for (int index = 0; index < ring.Count; index++)
+            {
+                var a = Key(ring[index]);
+                var b = Key(ring[(index + 1) % ring.Count]);
+                if (a == b) return false;
+                var edge = a.CompareTo(b) < 0 ? (a, b) : (b, a);
+                uses.TryGetValue(edge, out var use);
+                uses[edge] = (use.Count + 1, use.Direction + (a.CompareTo(b) < 0 ? 1 : -1));
+            }
+        }
+        return uses.Count > 0 && uses.Values.All(use => use is { Count: 2, Direction: 0 });
+    }
+
+    // Revit retains a panel instance in a cell too narrow for glass between the cut mullions, and in a cell a door fills.
     private static bool IsCurtainPanelWithoutBounds(RvtDocument document, int hostId, int id) =>
         document.GetElement(id) is
         {
@@ -98,9 +156,12 @@ public static partial class PlanPrinter
             BoundingBox: null, Geometry: { Faces.Count: 0, StoredNodeSummary: (0, 0) }
         } && owner == hostId;
 
+    // Only use the remaining sections where the cuts, and the doors the wall hosts, cover the host's length, apart from
+    // the span of one wall thickness at each end, where the wall joins the next one and its body or corner post
+    // covers the plan.
     private static bool CoversCurtainWallCut(
         (int Id, double X1, double Y1, double X2, double Y2, double Width) wall,
-        List<List<(double X, double Y)>> rings)
+        List<List<(double X, double Y)>> rings, IEnumerable<double[]?> doorBounds)
     {
         const double endpointResolution = 0.1;
         double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
@@ -108,18 +169,33 @@ public static partial class PlanPrinter
         if (!(length > 0) || !double.IsFinite(length)) return false;
         double ux = dx / length, uy = dy / length;
         double Along((double X, double Y) p) => (p.X - wall.X1) * ux + (p.Y - wall.Y1) * uy;
-        bool WithinWall((double X, double Y) p) =>
-            Math.Abs((p.X - wall.X1) * uy - (p.Y - wall.Y1) * ux) <= wall.Width / 2 + endpointResolution;
+        double Across((double X, double Y) p) => (p.X - wall.X1) * uy - (p.Y - wall.Y1) * ux;
+        // A corner post is wider than a thin host and sticks out of it on both sides: the centre of the cut
+        // decides whether it belongs to the host.
+        bool WithinWall(List<(double X, double Y)> ring) =>
+            Math.Abs((ring.Min(Across) + ring.Max(Across)) / 2) <= wall.Width / 2 + endpointResolution;
 
-        double coveredThrough = 0;
-        foreach (var (from, to) in rings.Where(ring => ring.All(WithinWall))
-            .Select(ring => (From: ring.Min(Along), To: ring.Max(Along))).OrderBy(span => span.From))
+        // A door the file hosts on the wall stands in a cell of the grid: its own plan symbol covers that span.
+        var doorSpans = doorBounds.OfType<double[]>().Where(bounds => bounds.Length == 6).Select(bounds =>
         {
-            if (from > coveredThrough + endpointResolution) return false;
+            var corners = new (double X, double Y)[]
+            {
+                (bounds[0] * FeetToMillimetres, bounds[1] * FeetToMillimetres),
+                (bounds[3] * FeetToMillimetres, bounds[1] * FeetToMillimetres),
+                (bounds[3] * FeetToMillimetres, bounds[4] * FeetToMillimetres),
+                (bounds[0] * FeetToMillimetres, bounds[4] * FeetToMillimetres),
+            };
+            return (From: corners.Min(Along), To: corners.Max(Along));
+        });
+
+        double coveredThrough = wall.Width;
+        foreach (var (from, to) in rings.Where(WithinWall)
+            .Select(ring => (From: ring.Min(Along), To: ring.Max(Along))).Concat(doorSpans).OrderBy(span => span.From))
+        {
+            if (from > coveredThrough + endpointResolution) break;
             coveredThrough = Math.Max(coveredThrough, to);
-            if (coveredThrough >= length - endpointResolution) return true;
         }
-        return false;
+        return coveredThrough >= length - wall.Width - endpointResolution;
     }
 
     internal static Dictionary<int, List<(double X, double Y)>> CollectProjectedWallTops(

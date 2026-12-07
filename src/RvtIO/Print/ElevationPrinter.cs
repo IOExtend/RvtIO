@@ -35,10 +35,15 @@ public static partial class ElevationPrinter
     private const double FeetToMillimetres = 304.8;
     internal const double ModelCropDatumMarginFeetOnPaper = 43d / 512;
 
-    internal static (List<Element> Panels, bool Complete)? ResolveCurtainPanels(RvtDocument document, Element host)
+    /// <param name="document">The opened document.</param>
+    /// <param name="host">The curtain wall.</param>
+    /// <param name="panelOrder">The panel ids to resolve when the wall's stored order is not read; the stored order by
+    /// default.</param>
+    internal static (List<Element> Panels, bool Complete)? ResolveCurtainPanels(RvtDocument document, Element host,
+        int[]? panelOrder = null)
     {
         if (host.CategoryId != (int)BuiltInCategory.OST_Walls
-            || host.SerializedCurtainPanelOrder is not { Length: > 0 } order
+            || (panelOrder ?? host.SerializedCurtainPanelOrder) is not { Length: > 0 } order
             || document.GetElement(host.TypeId)?.RootClassIs("NewCurtainWallType") != true) return null;
 
         var panels = order.Select(document.GetElement).OfType<Element>().Where(panel => panel is

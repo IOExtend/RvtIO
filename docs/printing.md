@@ -92,7 +92,10 @@ Horizontal mullions below the cut and within the saved plan range project their 
 Curtain outlines respect the viewport crop, category visibility, and hidden components and hosts.
 Some narrow curtain cells contain mullions and a saved panel record without drawable geometry. When the
 closed cuts of the panels and mullions cover the host from end to end, the plan prints those profiles
-without adding the fallback wall outline.
+without adding the fallback wall outline. The cuts of every curtain host and the doors the wall hosts count,
+and the span of one wall thickness at each end, where the wall joins the next, may stay uncovered. A corner
+post thicker than the wall belongs to it when the centre of its cut lies within the wall. A pane whose faces
+meet edge to edge within a micron of a foot is closed although the saved flag is not.
 Plans use closed column sections at the saved cut height, with the column category's cut pen and the
 material's supported drafting hatch. A matching vertical cylinder in the placed symbol supplies a
 circular outline. The bounding footprint provides the fallback when the cut is unavailable.
@@ -184,7 +187,9 @@ In Hidden Line plans, a visible wall from another level contributes its closed b
 its height spans the saved cut plane. The section keeps the breaks for openings at that height.
 Curtain panels and mullions supply their own profiles. When a curtain wall's saved grid resolves all
 panels and its visible cells have plan geometry, the printer uses the component profiles for the
-plan cut. A wall with unresolved cells retains the fallback outline.
+plan cut. A wall whose saved grid order the reader cannot decode takes the panels the file hosts on it as
+its panels; the hosted panels equal the saved order on every wall where both exist. A wall with unresolved
+cells retains the fallback outline.
 The saved top plane excludes a hosted opening whose cut loop lies entirely above the view.
 This keeps the windows of upper storeys from cutting a continuous wall in a lower plan.
 Vertical family cut loops supply the gaps and jambs of their host walls. An opening receives its
@@ -3240,6 +3245,22 @@ residual is not missing geometry in most places:
   Measured later with the compensated gray error at 100 dpi, the far side's flag also decides for a stored mode 0: a
   detail section no longer prints the parapet and cornice at the far end of a long building above its roof, one detail
   page falls from 0.84 to 0.81 and one structural sheet from 0.69 to 0.65, the mean from 0.552 to 0.549, and no page rises.
+
+- Curtain walls in a plan, measured with the same error. A floor plan of a building with a curtain wall on each
+  side printed the heavy 0.709 pt footprint of 22 of its curtain walls over the thin mullion and glazing lines of the
+  reference, because the plan resolved a wall from its cut panels only when their saved order was read, every cut
+  covered it from end to end, and the solid of each pane was flagged closed. 11 of the 22 walls have a wall root the
+  reader does not decode to its end (the four examined stop at a geometry step of a class version it does not list),
+  so no panel order was stored: the panels the file hosts on the wall equal the stored order on all 12 walls where
+  both exist, and now stand for it. The corner posts are wider than a thin wall, so they were left out of the cover and the first span began
+  150 mm in; the cover now takes a post by the centre of its cut, lets one wall thickness at each end belong to the
+  join with the next wall, counts the cuts of all curtain hosts there (the next wall's corner post covers the end
+  of this one), and counts a door hosted on the wall for the cell it stands in (the walls with gaps of 1830 mm in
+  their cuts are the ones with a door panel).
+  Two panes of a long wall had a closed prism of six faces that the reader flagged open, because its corners agree
+  bit for bit only before the placement transform; the plan now takes a pane whose edges pair to a micron of a foot.
+  The page falls from 0.70 to 0.47 and the mean from 0.549 to 0.541; no other page changes. One wall of 22 still
+  prints the fallback: none of its panels crosses the cut plane.
 
 - Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
   that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped

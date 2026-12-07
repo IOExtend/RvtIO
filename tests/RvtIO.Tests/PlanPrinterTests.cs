@@ -940,6 +940,8 @@ public class PlanPrinterTests
             NativeRootClassChain = ["NewCurtainWallType"],
         };
         var geometry = ExtrudePlanRing([(0, 0.45), (10, 0.45), (10, 0.55), (0, 0.55)]);
+        // An open pane lacks its top face, so the reader's flag and the edges agree.
+        if (!closed) geometry.Faces.RemoveAt(0);
         geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
         var pane = new Element
         {
@@ -1012,6 +1014,147 @@ public class PlanPrinterTests
                 BoundingBox = [start, 0.4, 0, end, 0.6, 8],
             };
         }
+    }
+
+    private static (Element Host, Element Type) CurtainHost(int hostId, int typeId, string typeClass, int[]? order,
+        double widthFeet = 1)
+    {
+        var host = Wall(hostId, 10, 0, 0.5, 10, 0.5, widthFeet);
+        host.TypeId = typeId;
+        host.SerializedCurtainPanelOrder = order;
+        var type = new Element { Id = typeId, NativeRootClassName = typeClass, NativeRootClassChain = [typeClass] };
+        return (host, type);
+    }
+
+    // A pane or post of the host, one foot of plan width around its line, as a prism the saved flag calls closed or not.
+    private static Element CurtainPart(int id, int category, int hostId, double start, double end,
+        bool closed = true, Action<GeometryData>? shape = null)
+    {
+        var geometry = ExtrudePlanRing([(start, 0.4), (end, 0.4), (end, 0.6), (start, 0.6)]);
+        shape?.Invoke(geometry);
+        geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        return new Element
+        {
+            Id = id, CategoryId = category, SerializedHostId = hostId, Geometry = geometry,
+            BoundingBox = [start, 0.4, 0, end, 0.6, 8],
+        };
+    }
+
+    private static Element UnboundedPanel(int id, int hostId) => new()
+    {
+        Id = id, CategoryId = (int)BuiltInCategory.OST_CurtainWallPanels, SerializedHostId = hostId,
+        Geometry = new GeometryData { StoredNodeSummary = (0, 0), UnresolvedSymbol = true },
+    };
+
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(1e-9, false, true)]
+    [InlineData(1e-3, false, false)]
+    [InlineData(0, true, false)]
+    public void CollectLevel_CutsAPaneWhoseFacesMeetEdgeToEdgeWhenTheReaderLeftTheSolidOpen(
+        double nudge, bool dropTopFace, bool expected)
+    {
+        const int level = 10, view = 30, hostId = 20, typeId = 41;
+        var (host, type) = CurtainHost(hostId, typeId, "NewCurtainWallType", [40]);
+        var pane = CurtainPart(40, (int)BuiltInCategory.OST_CurtainWallPanels, hostId, 0, 10, closed: false,
+            shape: geometry =>
+            {
+                geometry.Faces[0].OuterVertices![0][0] += nudge;
+                if (dropTopFace) geometry.Faces.RemoveAt(0);
+            });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, pane, type },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Equal(expected, content.CurtainProfiles?.Count == 1);
+        Assert.Equal(expected, content.ResolvedCurtainWalls?.Contains(hostId) == true);
+    }
+
+    [Theory]
+    [InlineData("NewCurtainWallType", true, true)]
+    [InlineData("NewCurtainWallType", false, false)]
+    [InlineData("WallType", true, false)]
+    public void CollectLevel_ResolvesACurtainWallWithoutAStoredOrderFromTheNarrowPanelsItHosts(
+        string typeClass, bool hosted, bool resolved)
+    {
+        const int level = 10, view = 30, hostId = 20, typeId = 41;
+        var (host, type) = CurtainHost(hostId, typeId, typeClass, order: null);
+        var pane = CurtainPart(40, (int)BuiltInCategory.OST_CurtainWallPanels, hosted ? hostId : 999, 0, 10);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, pane, type },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Equal(resolved, content.ResolvedCurtainWalls?.Contains(hostId) == true);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void CollectLevel_CountsADoorTheWallHostsAsCoveringItsCell(bool hosted, bool resolved)
+    {
+        const int level = 10, view = 30, hostId = 20, typeId = 41, unboundedId = 42;
+        var (host, type) = CurtainHost(hostId, typeId, "NewCurtainWallType", [40, unboundedId]);
+        // The pane stops two feet short of the post: the cell between them is the door's.
+        var pane = CurtainPart(40, (int)BuiltInCategory.OST_CurtainWallPanels, hostId, 0, 4);
+        var post = CurtainPart(43, (int)BuiltInCategory.OST_CurtainWallMullions, hostId, 6, 10);
+        var empty = UnboundedPanel(unboundedId, hostId);
+        var door = new Element
+        {
+            Id = 44, CategoryId = (int)BuiltInCategory.OST_Doors, SerializedHostId = hosted ? hostId : 999,
+            BoundingBox = [4, 0, 0, 6, 1, 7],
+            OwnDoorPlanSymbols = ([new DoorPlanSymbol(null, [])], [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, pane, post, empty, door, type },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Equal(resolved, content.ResolvedCurtainWalls?.Contains(hostId) == true);
+    }
+
+    [Theory]
+    [InlineData(0, 9.5, 0.5, 20, true)]
+    [InlineData(0, 9.5, 2, 20, false)]
+    [InlineData(0, 9, 0.5, 20, false)]
+    [InlineData(0, 9.85, 2, 20, true)]
+    [InlineData(0.15, 9.85, 2, 20, true)]
+    [InlineData(0.5, 9.85, 2, 20, false)]
+    [InlineData(0, 9.5, 0.5, 50, true)]
+    public void CollectLevel_CoversAHostWithACornerPostWiderThanTheWallAndTheJoinAtItsEnds(
+        double paneStart, double paneEnd, double postCentre, int postHost, bool resolved)
+    {
+        const int level = 10, view = 30, hostId = 20, typeId = 41, unboundedId = 42;
+        // A wall of 0.2 foot: the span of one wall thickness at each end belongs to the join with the next wall.
+        var (host, type) = CurtainHost(hostId, typeId, "NewCurtainWallType", [40, unboundedId], widthFeet: 0.2);
+        var pane = CurtainPart(40, (int)BuiltInCategory.OST_CurtainWallPanels, hostId, paneStart, paneEnd);
+        // A post of 1.6 feet across stands on the line of the wall, or away from it, and belongs to this host or the
+        // next wall.
+        var post = new Element { Id = 43, CategoryId = (int)BuiltInCategory.OST_CurtainWallMullions, SerializedHostId = postHost };
+        var geometry = ExtrudePlanRing([(9.5, postCentre - 0.8), (10.3, postCentre - 0.8),
+            (10.3, postCentre + 0.8), (9.5, postCentre + 0.8)]);
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
+        post.Geometry = geometry;
+        post.BoundingBox = [9.5, postCentre - 0.8, 0, 10.3, postCentre + 0.8, 8];
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, pane, post, UnboundedPanel(unboundedId, hostId), type },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Equal(resolved, content.ResolvedCurtainWalls?.Contains(hostId) == true);
     }
 
     [Fact]
