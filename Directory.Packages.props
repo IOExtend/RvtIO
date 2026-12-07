@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <!-- Runtime dependencies of the library. See docs/dependencies.md for the reasons behind each version. -->
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <PackageVersion Include="OpenMcdf" Version="3.4.0" />
     <PackageVersion Include="SharpZipLib" Version="1.4.2" />
   </ItemGroup>

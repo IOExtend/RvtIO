@@ -99,8 +99,7 @@ internal static class PageCodec
     internal sealed class PagedOutput(Stream output) : IDisposable
     {
         private readonly byte[] page = new byte[PagedGzipStream.PageStride];
-        private readonly System.Security.Cryptography.IncrementalHash hash =
-            System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        private readonly ContainerStreamHash hash = new();
         private int used;
         private long length;
 
@@ -129,13 +128,13 @@ internal static class PageCodec
             var tail = page.AsSpan(0, tailLength);
             Seal(tail, lanes, codeBits, parityBits, tap);
             WriteStored(tail);
-            return new ContainerEntry(true, length, Convert.ToHexString(hash.GetHashAndReset()));
+            return new ContainerEntry(true, length, hash.Finish());
         }
 
         private void WriteStored(ReadOnlySpan<byte> data)
         {
             output.Write(data);
-            hash.AppendData(data);
+            hash.Append(data);
             length += data.Length;
         }
 

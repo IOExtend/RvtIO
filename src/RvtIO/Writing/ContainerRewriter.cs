@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Globalization;
-using System.Security.Cryptography;
 using OpenMcdf;
 
 namespace RvtIO.Writing;
@@ -171,7 +170,7 @@ internal static class ContainerRewriter
                 continue;
             }
 
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using var hash = new ContainerStreamHash();
             long length = 0;
             using (var output = to.CreateStream(entry.Name))
             {
@@ -179,7 +178,7 @@ internal static class ContainerRewriter
                 {
                     used.Add(path);
                     output.Write(bytes);
-                    hash.AppendData(bytes);
+                    hash.Append(bytes);
                     length = bytes.Length;
                 }
                 else
@@ -189,14 +188,14 @@ internal static class ContainerRewriter
                     while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         output.Write(buffer, 0, read);
-                        hash.AppendData(buffer, 0, read);
+                        hash.Append(buffer.AsSpan(0, read));
                         length += read;
                     }
                     if (length != entry.Length)
                         throw new InvalidDataException($"Stream '{path}' holds {length.ToString("N0", CultureInfo.InvariantCulture)} of its {entry.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes.");
                 }
             }
-            Add(entries, path, new ContainerEntry(true, length, Convert.ToHexString(hash.GetHashAndReset())));
+            Add(entries, path, new ContainerEntry(true, length, hash.Finish()));
         }
     }
 
@@ -281,20 +280,20 @@ internal static class ContainerRewriter
             // The declared length of the directory entry must be the written one; a stream whose sectors are missing reads as empty.
             if (entry.Length != want.Length)
                 throw new InvalidDataException($"Stream '{path}' was written with {want.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes and its directory entry declares {entry.Length.ToString("N0", CultureInfo.InvariantCulture)}.");
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using var hash = new ContainerStreamHash();
             long length = 0;
             using (var input = storage.OpenStream(entry.Name))
             {
                 int read;
                 while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                 {
-                    hash.AppendData(buffer, 0, read);
+                    hash.Append(buffer.AsSpan(0, read));
                     length += read;
                 }
             }
             if (length != want.Length)
                 throw new InvalidDataException($"Stream '{path}' was written with {want.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes and reads {length.ToString("N0", CultureInfo.InvariantCulture)}.");
-            if (Convert.ToHexString(hash.GetHashAndReset()) != want.Sha256)
+            if (hash.Finish() != want.Sha256)
                 throw new InvalidDataException($"Stream '{path}' reads other bytes than were written.");
         }
     }

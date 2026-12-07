@@ -50,6 +50,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="OpenMcdf" />
     <PackageReference Include="SharpZipLib" />
   </ItemGroup>
