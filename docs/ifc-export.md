@@ -119,6 +119,7 @@ Calling `configuration.Validate()`, `configuration.Resolve()`, or running an exp
 | `mappings.useRevitIfcExportAsParameters` | `Supported` | `true` | `true` | Reads `IfcExportAs` / `IfcExportType`; `false` fails validation. |
 | `mappings.familyMappingTablePath` | `Unsupported` | `null` | `null` | External mapping files fail validation if non-empty. |
 | `mappings.parameterMappingTablePath` | `Unsupported` | `null` | `null` | External mapping files fail validation if non-empty. |
+| `mappings.splitRebarSets` | `Supported` | `true`, `false` | `false` | `true` (`--ifc-split-rebar-sets`) writes each bar of a Rebar of several bar positions as its own `IfcReinforcingBar` (name suffix `: n`, GlobalId of sub-element n+4 of the Rebar) with an `IfcGroup` per set that carries the Rebar's GlobalId, as Revit 2021's exporter does. Current profile only. |
 
 ---
 

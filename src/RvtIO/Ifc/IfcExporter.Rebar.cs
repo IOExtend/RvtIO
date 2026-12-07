@@ -20,7 +20,8 @@ public partial class IfcExporter
     /// <summary>The bar products of each RebarSystem by system element id, in element order.</summary>
     private readonly Dictionary<int, List<int>> _rebarSystemMembers = new();
 
-    /// <summary>Writes the product of a reinforcement element; false (nothing written) when its type has no usable name. <paramref name="splitSets"/> (a file of Revit 2021 or earlier, whose exporter writes one bar per position) writes a Rebar of several positions bar by bar.</summary>
+    /// <summary>Writes the product of a reinforcement element; false (nothing written) when its type has no usable name. <paramref name="splitSets"/>
+    /// (<see cref="IfcMappingConfiguration.SplitRebarSets"/>, as Revit 2021's exporter writes them) writes a Rebar of several positions bar by bar.</summary>
     private bool WriteRebarProduct(StepWriter w, Element elem, IReadOnlyDictionary<int, Element> elemById, int ownerHistId,
         int axisId, int parentPlacementId, int bodySubCtxId, Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
         bool shapeInName, bool splitSets, Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver, Dictionary<int, List<int>> storeyContents)
@@ -36,16 +37,18 @@ public partial class IfcExporter
         string objectType = data.SystemId > 0 ? barTypeName : $"{RebarFamilyLabel}:{barTypeName}";
         // RebarInSystem: the sub-element index is the number of bars plus 3; a Rebar has none. The one RebarInSystem of a system has the
         // GlobalId of the system.
-        // Revit 2021 and earlier: a Rebar of several bar positions is one IfcReinforcingBar per bar (name suffixed ": index" from 1, GlobalId of the
-        // sub-element index of its 1-based position + 4 of the Rebar, a Pset_QuantityTakeOff each) and an IfcGroup of its type that carries the GlobalId
-        // of the Rebar, written with the other groups. The index is that of the position, so a position the set excludes leaves a gap in the numbers.
+        // Split sets (as Revit 2021's exporter writes them): a Rebar of several bar positions is one IfcReinforcingBar per bar (name suffixed ": index"
+        // from 1, GlobalId of the sub-element index of its 1-based position + 4 of the Rebar, a Pset_QuantityTakeOff each) and an IfcGroup of its type
+        // that carries the GlobalId of the Rebar, written with the other groups. The index is that of the position, so a position the set excludes
+        // leaves a gap in the numbers.
         int positionCount = data.PositionCount > 0 ? data.PositionCount : data.Bars.Count;
         if (splitSets && data.SystemId == 0 && positionCount > 1)
         {
             var barEntities = new List<int>();
             // a layout the file stores no positions for places each bar once (ModelPaths), the stored positions move the first bar twice (Bars)
             var paths = data.Stepped && data.ModelPaths is { } modelPaths && modelPaths.Count == data.Bars.Count ? modelPaths : data.Bars;
-            var wholeSet = data with { Bars = paths, ModelPaths = null };
+            // the whole set stands in one storey, the one of its lowest point, resolved once for all its bars
+            int storeyId = ResolveRebarStorey(elem, data with { Bars = paths, ModelPaths = null }, elemById, storeyIds, storeyResolver);
             for (int i = 0; i < paths.Count; i++)
             {
                 int position = data.PositionIndexes is { } indexes && indexes.Count == paths.Count ? indexes[i] : i;
@@ -53,10 +56,10 @@ public partial class IfcExporter
                 int barId = WriteRebarBar(w, elem, one, ownerHistId, axisId, parentPlacementId, bodySubCtxId,
                     $"{elemName}: {(position + 1).ToString(CultureInfo.InvariantCulture)}", objectType, position + 5, IfcGuid.FromName($"rebar-set-bar:{elem.Id}:{position}"));
                 ExportQuantityTakeOffPropertySet(w, elem, barId, ownerHistId, barTypeName, propertySingleValueIds, subIndex: position);
-                // the whole set stands in one storey, the one of its lowest point
-                PlaceRebarInStorey(elem, wholeSet, elemById, barId, storeyIds, storeyResolver, storeyContents);
                 barEntities.Add(barId);
             }
+            if (!storeyContents.TryGetValue(storeyId, out var setContents)) storeyContents[storeyId] = setContents = [];
+            setContents.AddRange(barEntities);
             // no group for the bars of an assembly (as for those of a system)
             if (!data.InAssembly) _rebarContainerMembers[elem.Id] = (objectType, barEntities);
             return true;
@@ -163,16 +166,20 @@ public partial class IfcExporter
     private void PlaceRebarInStorey(Element elem, RebarBars data, IReadOnlyDictionary<int, Element> elemById, int entityId,
         Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver, Dictionary<int, List<int>> storeyContents)
     {
-        int storeyId = 0;
-        if (data.InAssembly && storeyIds.Count > 0 && HostPartBottom(elem, elemById) is double partBottomFt)
-            storeyId = ResolveStoreyAtOrBelow(partBottomFt, storeyIds, elemById);
-        if (storeyId == 0)
-        {
-            double bottomFt = data.Bars.SelectMany(bar => bar).Min(piece => piece.MinZ()) - data.ModelDiameter / 2;
-            storeyId = storeyResolver.ResolveByBottom(bottomFt);
-        }
+        int storeyId = ResolveRebarStorey(elem, data, elemById, storeyIds, storeyResolver);
         if (!storeyContents.TryGetValue(storeyId, out var contents)) storeyContents[storeyId] = contents = [];
         contents.Add(entityId);
+    }
+
+    /// <summary>The storey that contains the bars of <paramref name="data"/> (see <see cref="PlaceRebarInStorey"/>): one pass over their pieces.</summary>
+    private static int ResolveRebarStorey(Element elem, RebarBars data, IReadOnlyDictionary<int, Element> elemById,
+        Dictionary<int, int> storeyIds, BuildingStoreyResolver storeyResolver)
+    {
+        if (data.InAssembly && storeyIds.Count > 0 && HostPartBottom(elem, elemById) is double partBottomFt
+            && ResolveStoreyAtOrBelow(partBottomFt, storeyIds, elemById) is var partStorey and not 0)
+            return partStorey;
+        double bottomFt = data.Bars.SelectMany(bar => bar).Min(piece => piece.MinZ()) - data.ModelDiameter / 2;
+        return storeyResolver.ResolveByBottom(bottomFt);
     }
 
     /// <summary>The bottom of the first Part on the host chain of a bar (the bar is hosted by a held instance, that by the Part); null without one.</summary>
@@ -241,10 +248,34 @@ public partial class IfcExporter
             }
             curves.Add(curve);
         }
-        var segments = curves.Select(curve =>
-            R(w.Add("IFCCOMPOSITECURVESEGMENT", $".CONTINUOUS.,.T.,{R(curve)}"))).ToList();
+        // IfcCompositeCurve.ClosedCurve is derived from the transition of the last segment: it is DISCONTINUOUS unless the bar returns to its start
+        // (Revit 2021 writes CONTINUOUS there, which reads an open bar as closed)
+        string last = DirectrixIsClosed(pieces) ? ".CONTINUOUS." : ".DISCONTINUOUS.";
+        var segments = curves.Select((curve, i) =>
+            R(w.Add("IFCCOMPOSITECURVESEGMENT", $"{(i == curves.Count - 1 ? last : ".CONTINUOUS.")},.T.,{R(curve)}"))).ToList();
         int composite = w.Add("IFCCOMPOSITECURVE", $"{StepWriter.List(segments)},.F.");
         return w.Add("IFCSWEPTDISKSOLID", $"{R(composite)},{D(radiusMm)},$,0.,{D(endParameter)}");
+    }
+
+    /// <summary>Whether the centre line of a bar ends where it starts, within one step of the precision its points are written with.</summary>
+    internal static bool DirectrixIsClosed(IReadOnlyList<RebarSegment> pieces)
+    {
+        if (pieces.Count == 0) return false;
+        double[] start = PieceEnd(pieces[0], atStart: true), end = PieceEnd(pieces[^1], atStart: false);
+        return Math.Abs(start[0] - end[0]) * FeetToMetres <= RvtIO.Geometry.FacetedShell.IfcGeometryPrecisionMetres
+            && Math.Abs(start[1] - end[1]) * FeetToMetres <= RvtIO.Geometry.FacetedShell.IfcGeometryPrecisionMetres
+            && Math.Abs(start[2] - end[2]) * FeetToMetres <= RvtIO.Geometry.FacetedShell.IfcGeometryPrecisionMetres;
+    }
+
+    /// <summary>The start or end point of a piece (see <see cref="RebarSegment"/>), in feet.</summary>
+    private static double[] PieceEnd(RebarSegment piece, bool atStart)
+    {
+        double t = atStart ? piece.Start : piece.End;
+        if (!piece.IsArc) return [piece.Origin[0] + piece.Axis[0] * t, piece.Origin[1] + piece.Axis[1] * t, piece.Origin[2] + piece.Axis[2] * t];
+        double cos = Math.Cos(t), sin = Math.Sin(t);
+        return [piece.Origin[0] + piece.Radius * (piece.Axis[0] * cos + piece.Axis2[0] * sin),
+            piece.Origin[1] + piece.Radius * (piece.Axis[1] * cos + piece.Axis2[1] * sin),
+            piece.Origin[2] + piece.Radius * (piece.Axis[2] * cos + piece.Axis2[2] * sin)];
     }
 
     // Reference View requires an indexed directrix. A gap starts a new solid because indexed segments must be consecutive.

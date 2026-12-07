@@ -323,6 +323,11 @@ public sealed record IfcMappingConfiguration
 
     /// <summary>External parameter mapping table file path (not implemented; must remain null/empty).</summary>
     public string? ParameterMappingTablePath { get; init; }
+
+    /// <summary>Write each bar of a Rebar of several bar positions as its own <c>IfcReinforcingBar</c>, related by one <c>IfcGroup</c>
+    /// per set that carries the GlobalId of the Rebar, as Revit 2021's exporter does; current profile only (default <c>false</c>: one
+    /// <c>IfcReinforcingBar</c> per Rebar, whose GlobalId is that of the Rebar).</summary>
+    public bool? SplitRebarSets { get; init; }
 }
 
 /// <summary>
@@ -598,6 +603,7 @@ public sealed record IfcExportConfiguration
                 UseRevitIfcExportAsParameters = overrides.Mappings.UseRevitIfcExportAsParameters ?? Mappings.UseRevitIfcExportAsParameters,
                 FamilyMappingTablePath = overrides.Mappings.FamilyMappingTablePath ?? Mappings.FamilyMappingTablePath,
                 ParameterMappingTablePath = overrides.Mappings.ParameterMappingTablePath ?? Mappings.ParameterMappingTablePath,
+                SplitRebarSets = overrides.Mappings.SplitRebarSets ?? Mappings.SplitRebarSets,
             },
         };
     }
@@ -762,6 +768,7 @@ public sealed record IfcExportConfiguration
             RevitParameterNames = effective.PropertySets.RevitParameterNames,
             RespectExportToIfcParameter = effective.Scope.RespectExportToIfcParameter ?? true,
             UseRevitIfcExportAsParameters = effective.Mappings.UseRevitIfcExportAsParameters ?? true,
+            SplitRebarSets = effective.Mappings.SplitRebarSets ?? false,
             Diagnostics = diagnostics,
         };
 
@@ -912,6 +919,9 @@ public sealed record ResolvedIfcExportConfiguration
     public bool UseRevitIfcExportAsParameters { get; init; }
     /// <summary>Validation diagnostics captured while resolving this configuration.</summary>
     public IReadOnlyList<IfcConfigurationDiagnostic> Diagnostics { get; init; } = [];
+    /// <summary>True when each bar of a Rebar of several bar positions is its own <c>IfcReinforcingBar</c> (see
+    /// <see cref="IfcMappingConfiguration.SplitRebarSets"/>).</summary>
+    public bool SplitRebarSets { get; init; }
 }
 
 /// <summary>Published capability matrix for <see cref="IfcExportConfiguration"/>.</summary>
@@ -989,6 +999,8 @@ public static class IfcExportCapabilities
             "null (built-in table)", "null", "External family mapping file loading is not implemented; setting a path fails validation."),
         new("mappings.parameterMappingTablePath", "Mappings", "External Parameter Mapping Table", IfcCapabilitySupportStatus.Unsupported,
             "null (built-in mapping)", "null", "External parameter mapping file loading is not implemented; setting a path fails validation."),
+        new("mappings.splitRebarSets", "Mappings", "Rebar Bars as Separate Products", IfcCapabilitySupportStatus.Supported,
+            "true, false", "false", "Current profile: writes each bar of a Rebar of several bar positions as its own IfcReinforcingBar, with an IfcGroup per set that carries the Rebar's GlobalId, as Revit 2021's exporter does."),
     ];
 }
 

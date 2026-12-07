@@ -1857,9 +1857,9 @@ public partial class IfcExporter
         // A 64-bit-id file read without the R22 layout decodes no geometry at all, and then a wall without a body is the rule, not a
         // finding: the bodies of the file count as decoded when any element holds one.
         bool bodiesDecoded = info.GeometryUndecoded && AnyElementHoldsABody(info.Elements);
-        // Revit 2021's exporter writes a Rebar of several bars as one IfcReinforcingBar per bar (Revit 2023 and later references: one per Rebar), so the
-        // per-bar form is limited to files of that release or earlier; a file of unknown release keeps one product per Rebar
-        bool splitRebarSets = int.TryParse(info.Metadata?.RevitVersion, out int rebarFileRelease) && rebarFileRelease <= 2021;
+        // Revit 2021's exporter writes a Rebar of several bars as one IfcReinforcingBar per bar, later ones (the Revit 2023 and later references) one per
+        // Rebar. The release that saved a file does not tell which exporter a reference came from, so the per-bar form is asked for, never inferred.
+        bool splitRebarSets = _resolvedConfig.SplitRebarSets;
         var exportClock = System.Diagnostics.Stopwatch.StartNew();
         _diag?.WriteLine("Timing: product loop starts");
         foreach (var elem in productLoopElements)

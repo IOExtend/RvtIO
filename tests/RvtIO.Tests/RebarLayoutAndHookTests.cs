@@ -231,7 +231,10 @@ public class RebarLayoutAndHookTests
 
     // ---- Rebar of several bars
 
-    private static string Export(string? release, params Element[] elements)
+    private static string Export(string? release, params Element[] elements) => Export(release, false, elements);
+
+    /// <summary>The current-profile IFC of <paramref name="elements"/>; <paramref name="split"/> asks for the sets bar by bar (mappings.splitRebarSets).</summary>
+    private static string Export(string? release, bool split, params Element[] elements)
     {
         var info = new RevitFileInfo();
         info.Metadata.RevitVersion = release;
@@ -239,7 +242,8 @@ public class RebarLayoutAndHookTests
         string path = Path.Combine(Path.GetTempPath(), $"rvtio-rebar-set-{Guid.NewGuid():N}.ifc");
         try
         {
-            new IfcExporter { Profile = IfcProfile.Current }.Export(info, path);
+            var configuration = split ? new IfcExportConfiguration { Mappings = new IfcMappingConfiguration { SplitRebarSets = true } } : null;
+            new IfcExporter { Profile = IfcProfile.Current, Configuration = configuration }.Export(info, path);
             return File.ReadAllText(path);
         }
         finally { if (File.Exists(path)) File.Delete(path); }
@@ -262,13 +266,17 @@ public class RebarLayoutAndHookTests
             Assert.Single(RebarReader.ReadHeld(Instance(layout: 4, count: 3, setLength: 2, includeFirst: 0))).Value with { Held = false },
             Straight, [], NoHookLengths, 8 / 304.8)!;
 
-    [Fact]
-    public void Export_WritesARebarOfSeveralBarsAsOneBarEachWithAGroupThatCarriesTheGlobalIdOfTheRebarInAFileOfRevit2021()
+    [Theory]
+    [InlineData("2021")]
+    [InlineData("2024")]
+    [InlineData(null)]
+    public void Export_WritesARebarOfSeveralBarsAsOneBarEachWithAGroupThatCarriesTheGlobalIdOfTheRebarWhenTheSetsAreSplit(string? release)
     {
         var export = Guid.NewGuid();
         var rebar = RebarReaderTests.Bar(500, 0);
         rebar.SerializedExportId = export;
-        string[] lines = Lines(Export("2021", rebar));
+        // the option, not the release that saved the file, splits the set
+        string[] lines = Lines(Export(release, split: true, rebar));
         var bars = lines.Where(l => l.Contains("IFCREINFORCINGBAR(")).ToArray();
         Assert.Equal(2, bars.Length);
         // name family:type:id: index counted from 1, ObjectType family:type, Tag the element id; the GlobalId of the sub-element index + 4 of the bar's number
@@ -299,13 +307,19 @@ public class RebarLayoutAndHookTests
     [Theory]
     [InlineData(null)]
     [InlineData("")]
+    [InlineData("2020")]
+    [InlineData("2021")]
     [InlineData("2022")]
     [InlineData("2024")]
     [InlineData("2026")]
-    public void Export_WritesARebarOfSeveralBarsAsOneProductInAFileOfAnUnknownOrLaterRelease(string? release)
+    public void Export_WritesARebarOfSeveralBarsAsOneProductWithTheGlobalIdOfTheRebarByDefault(string? release)
     {
-        string[] lines = Lines(Export(release, RebarReaderTests.Bar(500, 0)));
+        var export = Guid.NewGuid();
+        var rebar = RebarReaderTests.Bar(500, 0);
+        rebar.SerializedExportId = export;
+        string[] lines = Lines(Export(release, rebar));
         var bar = Assert.Single(lines, l => l.Contains("IFCREINFORCINGBAR("));
+        Assert.Contains("IFCREINFORCINGBAR('" + IfcGuid.ToIfcGuid(export) + "'", bar);
         Assert.Contains("'Rebar Bar:Rebar 8:500','','Rebar Bar:Rebar 8',", bar);
         Assert.Equal(2, lines.Count(l => l.Contains("IFCSWEPTDISKSOLID(")));
         Assert.DoesNotContain(lines, l => l.Contains("IFCGROUP("));
@@ -315,7 +329,7 @@ public class RebarLayoutAndHookTests
     [Fact]
     public void Export_GivesTheBarsOfARebarWithoutAnExportIdDistinctGlobalIds()
     {
-        string[] lines = Lines(Export("2021", RebarReaderTests.Bar(500, 0), RebarReaderTests.Bar(501, 0)));
+        string[] lines = Lines(Export("2021", split: true, RebarReaderTests.Bar(500, 0), RebarReaderTests.Bar(501, 0)));
         var ids = lines.Where(l => l.Contains("IFCREINFORCINGBAR(") || l.Contains("IFCGROUP(")).Select(l => Regex.Match(l, @"\('([^']*)'").Groups[1].Value).ToArray();
         // 2 Rebars: 2 bars and a group each
         Assert.Equal(6, ids.Length);
@@ -327,7 +341,7 @@ public class RebarLayoutAndHookTests
     {
         var rebar = RebarReaderTests.Bar(500, 0);
         rebar.RebarBars = rebar.RebarBars! with { Bars = [rebar.RebarBars.Bars[0]] };
-        string[] lines = Lines(Export("2021", rebar));
+        string[] lines = Lines(Export("2021", split: true, rebar));
         var bar = Assert.Single(lines, l => l.Contains("IFCREINFORCINGBAR("));
         Assert.Contains("'Rebar Bar:Rebar 8:500','','Rebar Bar:Rebar 8',", bar);
         Assert.DoesNotContain(lines, l => l.Contains("IFCGROUP("));
@@ -337,7 +351,7 @@ public class RebarLayoutAndHookTests
     [Fact]
     public void Export_WritesNoGroupForTheBarsOfARebarThatIsAMemberOfAnAssembly()
     {
-        string[] lines = Lines(Export("2021", RebarReaderTests.Bar(500, 0, inAssembly: true)));
+        string[] lines = Lines(Export("2021", split: true, RebarReaderTests.Bar(500, 0, inAssembly: true)));
         Assert.Equal(2, lines.Count(l => l.Contains("IFCREINFORCINGBAR(")));
         Assert.DoesNotContain(lines, l => l.Contains("IFCGROUP("));
         Assert.DoesNotContain(lines, l => l.Contains("IFCRELASSIGNSTOGROUP("));
@@ -348,7 +362,7 @@ public class RebarLayoutAndHookTests
     {
         var export = Guid.NewGuid();
         // positions 0, 1 and 2 lie 0, 1 and 2 feet up; the first is excluded. A level at 0 and one at 1.5 feet: the bar of position 2 alone would stand in the upper
-        string[] lines = Lines(Export("2021", RebarReaderTests.Level(10, "Level A", 0), RebarReaderTests.Level(20, "Level B", 1.5),
+        string[] lines = Lines(Export("2021", split: true, RebarReaderTests.Level(10, "Level A", 0), RebarReaderTests.Level(20, "Level B", 1.5),
             SetOf(500, SetWithExcludedFirstPosition(), export)));
         var bars = lines.Where(l => l.Contains("IFCREINFORCINGBAR(")).ToArray();
         Assert.Equal(2, bars.Length);
@@ -372,10 +386,11 @@ public class RebarLayoutAndHookTests
     }
 
     [Fact]
-    public void Export_PlacesTheBarsOfASetWithStoredPositionsAtTheTwoMovesAndAsOneProductInAFileOfRevit2024()
+    public void Export_PlacesTheBarsOfASetWithStoredPositionsAtTheTwoMovesAndAsOneProductByDefault()
     {
-        // stepped positions in a file of Revit 2024: one product, the bars at the two moves of Bars as before (2 and 4 feet for positions 1 and 2)
-        string[] lines = Lines(Export("2024", SetOf(500, SetWithExcludedFirstPosition())));
+        // stepped positions, sets not split (even in a file of Revit 2021): one product, the bars at the two moves of Bars as before (2 and 4 feet
+        // for positions 1 and 2)
+        string[] lines = Lines(Export("2021", SetOf(500, SetWithExcludedFirstPosition())));
         Assert.Single(lines, l => l.Contains("IFCREINFORCINGBAR("));
         Assert.Equal(2, lines.Count(l => l.Contains("IFCSWEPTDISKSOLID(")));
         Assert.DoesNotContain(lines, l => l.Contains("IFCGROUP("));
@@ -386,11 +401,11 @@ public class RebarLayoutAndHookTests
     }
 
     [Fact]
-    public void Export_PlacesTheBarsOfASetWithStoredPositionsAtTheTwoMovesEvenInAFileOfRevit2021()
+    public void Export_PlacesTheBarsOfASetWithStoredPositionsAtTheTwoMovesEvenWhenTheSetIsSplit()
     {
         var instance = Assert.Single(RebarReader.ReadHeld(Instance(layout: 0, count: 3, setLength: 0, storedZ: [0, 1, 2]))).Value with { Held = false };
         var solved = RebarReader.SolveShapeDriven(instance, Straight, [], NoHookLengths, 8 / 304.8)!;
-        string[] lines = Lines(Export("2021", SetOf(500, solved)));
+        string[] lines = Lines(Export("2021", split: true, SetOf(500, solved)));
         Assert.Equal(3, lines.Count(l => l.Contains("IFCREINFORCINGBAR(")));
         double[] heights = PointHeights(lines);
         Assert.Contains(heights, z => Math.Abs(z - 1219.2) < 1e-6);
@@ -411,7 +426,7 @@ public class RebarLayoutAndHookTests
     };
 
     [Fact]
-    public void Export_EndsTheDirectrixAtThePolylineCountPlusTheArcDegreesWithEverySegmentContinuous()
+    public void Export_EndsTheDirectrixAtThePolylineCountPlusTheArcDegrees_AndAnOpenBarWithADiscontinuousLastSegment()
     {
         string[] lines = Lines(Export(null, TwoLinesAndTwoArcs()));
         Assert.Equal(2, lines.Count(l => l.Contains("IFCPOLYLINE(")));
@@ -420,6 +435,57 @@ public class RebarLayoutAndHookTests
         Assert.Contains(lines, l => l.Contains("IFCSWEPTDISKSOLID(") && l.Contains(",4.,$,0.,182.)"));
         var segments = lines.Where(l => l.Contains("IFCCOMPOSITECURVESEGMENT(")).ToArray();
         Assert.Equal(4, segments.Length);
+        // the bar runs from (0, 0, 0) to (1, 2, 0): every transition but the last is continuous, and the last one is not, so the curve is open
+        Assert.All(segments[..^1], segment => Assert.Contains("IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.", segment));
+        Assert.Contains("IFCCOMPOSITECURVESEGMENT(.DISCONTINUOUS.", segments[^1]);
+    }
+
+    [Fact]
+    public void Export_EndsAStraightBarWithADiscontinuousSegment()
+    {
+        var straight = new Element
+        {
+            Id = 500, CategoryId = -2009000, TypeId = 900,
+            RebarBars = new RebarBars(900, 0, null, [[new(false, [0, 0, 0], [1, 0, 0], [0, 0, 0], 0, 0, 27.4)]], 8 / 304.8, 8 / 304.8, "Rebar 8", 10),
+        };
+        string[] lines = Lines(Export(null, straight));
+        var segment = Assert.Single(lines, l => l.Contains("IFCCOMPOSITECURVESEGMENT("));
+        Assert.Contains("IFCCOMPOSITECURVESEGMENT(.DISCONTINUOUS.", segment);
+        Assert.Contains(lines, l => l.Contains("IFCSWEPTDISKSOLID(") && l.Contains(",4.,$,0.,1.)"));
+    }
+
+    [Fact]
+    public void Export_KeepsTheLastSegmentOfABarThatReturnsToItsStartContinuous()
+    {
+        // a closed tie: four one-foot lines round a square, back to (0, 0, 0)
+        var tie = new Element
+        {
+            Id = 500, CategoryId = -2009000, TypeId = 900,
+            RebarBars = new RebarBars(900, 0, null,
+            [[
+                new(false, [0, 0, 0], [1, 0, 0], [0, 0, 0], 0, 0, 1),
+                new(false, [1, 0, 0], [0, 1, 0], [0, 0, 0], 0, 0, 1),
+                new(false, [1, 1, 0], [-1, 0, 0], [0, 0, 0], 0, 0, 1),
+                new(false, [0, 1, 0], [0, -1, 0], [0, 0, 0], 0, 0, 1),
+            ]], 8 / 304.8, 8 / 304.8, "Rebar 8", 10),
+        };
+        string[] lines = Lines(Export(null, tie));
+        var segments = lines.Where(l => l.Contains("IFCCOMPOSITECURVESEGMENT(")).ToArray();
+        Assert.Equal(4, segments.Length);
         Assert.All(segments, segment => Assert.Contains("IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.", segment));
+    }
+
+    [Fact]
+    public void DirectrixIsClosed_ComparesTheStartOfTheFirstPieceWithTheEndOfTheLast()
+    {
+        // a full circle of one arc ends where it starts
+        Assert.True(IfcExporter.DirectrixIsClosed([new(true, [0, 0, 0], [1, 0, 0], [0, 1, 0], 0.5, 0, 2 * Math.PI)]));
+        // a half circle does not
+        Assert.False(IfcExporter.DirectrixIsClosed([new(true, [0, 0, 0], [1, 0, 0], [0, 1, 0], 0.5, 0, Math.PI)]));
+        // a gap of two precision steps (2e-5 m) is open, one of half a step is closed
+        double step = 1e-5 / 0.3048;
+        Assert.False(IfcExporter.DirectrixIsClosed([new(false, [0, 0, 0], [1, 0, 0], [0, 0, 0], 0, 0, 1), new(false, [1, 0, 0], [-1, 0, 0], [0, 0, 0], 0, 0, 1 - 2 * step)]));
+        Assert.True(IfcExporter.DirectrixIsClosed([new(false, [0, 0, 0], [1, 0, 0], [0, 0, 0], 0, 0, 1), new(false, [1, 0, 0], [-1, 0, 0], [0, 0, 0], 0, 0, 1 - step / 2)]));
+        Assert.False(IfcExporter.DirectrixIsClosed([]));
     }
 }

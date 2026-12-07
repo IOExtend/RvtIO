@@ -602,8 +602,8 @@ public class IfcLengthUnitChoiceOptionTests
         finally { if (File.Exists(path)) File.Delete(path); }
     }
 
-    // Every unit follows the one convention: the end parameter is the number of polylines plus the degrees of the trimmed arc, and every
-    // segment of the composite curve is continuous.
+    // Every unit follows the one convention: the end parameter is the number of polylines plus the degrees of the trimmed arc. The bar is
+    // open, so every transition of the composite curve but the last is continuous and the last one is discontinuous.
     [Theory]
     [InlineData(IfcUnitFamily.Millimetre)]
     [InlineData(IfcUnitFamily.Centimetre)]
@@ -647,7 +647,8 @@ public class IfcLengthUnitChoiceOptionTests
                 }
                 Assert.Equal(1, lines);
                 Assert.Equal(90.0, degrees, 9);
-                Assert.All(segmentIds, id => Assert.StartsWith(".CONTINUOUS.", entities[id].Args));
+                Assert.All(segmentIds.Take(segmentIds.Count - 1), id => Assert.StartsWith(".CONTINUOUS.", entities[id].Args));
+                Assert.StartsWith(".DISCONTINUOUS.", entities[segmentIds[^1]].Args);
                 Assert.Equal(lines + degrees, double.Parse(diskArgs[4], CultureInfo.InvariantCulture), 9);
             }
         }

@@ -222,7 +222,9 @@ public class RebarReaderTests
         Assert.Equal(4, lines.Count(l => l.Contains("IFCSWEPTDISKSOLID(")));
         // disk radius 4 mm, end parameter 1 polyline + 90 degrees of arc
         Assert.Contains(lines, l => l.Contains("IFCSWEPTDISKSOLID(") && l.Contains(",4.,$,0.,91.)"));
-        Assert.DoesNotContain(lines, l => l.Contains("IFCCOMPOSITECURVESEGMENT(.DISCONTINUOUS."));
+        // each bar is open: its line continues into its arc, and the arc ends the curve
+        Assert.Equal(4, lines.Count(l => l.Contains("IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.")));
+        Assert.Equal(4, lines.Count(l => l.Contains("IFCCOMPOSITECURVESEGMENT(.DISCONTINUOUS.")));
         Assert.Contains(lines, l => l.Contains("IFCTRIMMEDCURVE(") && l.Contains("IFCPARAMETERVALUE(90.)"));
         Assert.Contains(lines, l => l.Contains("IFCCIRCLE(") && l.EndsWith(",152.4);"));
         // the group of the system relates both bars
