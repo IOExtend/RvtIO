@@ -5,7 +5,7 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary><see cref="RvtReaderOptions.DetailLevelQuantities"/>: the measures of doors, windows and structural columns at the
-/// Coarse and Medium detail levels, which only the IFC export reads.</summary>
+/// Coarse and Medium detail levels, and the Medium geometry of columns and framing, which only the IFC export and the print read.</summary>
 public class DetailLevelQuantitiesOptionTests
 {
     [Fact]
@@ -30,7 +30,8 @@ public class DetailLevelQuantitiesOptionTests
     }
 
     private static bool HasMeasure(Element element) =>
-        element.CoarseSurfaceArea != null || element.MediumSolidTotals != null || element.HasMediumAlternatives;
+        element.CoarseSurfaceArea != null || element.MediumSolidTotals != null || element.HasMediumAlternatives
+        || element.MediumGeometry != null;
 
     private static string Describe(Element element) => string.Join('|', element.Id, element.CategoryId, element.Name, element.TypeId,
         element.UniqueId, element.IsDiscovered, element.IsBlockOnly, element.Geometry?.Faces.Count, element.Geometry?.Instances?.Count,

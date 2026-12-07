@@ -307,6 +307,7 @@ public class RecordRoutingTests
         {
             FamilyEntityCandidates = [new("key", new(102, 9, 23, 4))],
             FamilyKeys = new HashSet<string> { "key" },
+            FamilyAnnotationItems = [("note", new(102, 10, 30, 3))],
         };
 
         RecordRouting.Drop(framed.Items, stale);
@@ -324,6 +325,10 @@ public class RecordRoutingTests
         var family = Assert.Single(onPruned.FamilyEntityCandidates);
         Assert.Equal("key", family.ContentKey);
         Assert.Equal(new byte[] { 23, 24, 25, 26 }, BytesOf(onPruned, family.Item));
+        // the graphics a tag family draws (the title of a viewport, a room tag) are read from these records by the print
+        var annotation = Assert.Single(onPruned.FamilyAnnotationItems!);
+        Assert.Equal("note", annotation.Key);
+        Assert.Equal(new byte[] { 30, 31, 32 }, BytesOf(onPruned, annotation.Item));
 
         // a chunk removed whole leaves an empty chunk; the record behind it is read from the next one
         List<byte[]> three = [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]];

@@ -138,6 +138,45 @@ public class HostTypeLayerSetNameTests
     }
 
     [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    [InlineData(-1, null)]
+    [InlineData(2, null)]
+    public void RoofVariableLayerIndex_ComesFromTheOwnedStructureAndRejectsDuplicates(int saved, int? expected)
+    {
+        var state = new ParsingState();
+        state.SystemTypeRoots[500] = (1, 3452, null);
+        var type = Type(3452, -2000035);
+        byte[] block = Block(3452, variableLayerIndex: saved);
+
+        Assert.True(TfBlockDeserializer.TryExtractHostTypeLayers(block, 0, Size(block), 3452, out var layers, out var index));
+        Assert.Equal(2, layers.Length);
+        Assert.Equal(expected, index);
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, Size(block), 3452, 500);
+        Assert.Equal(1, ElementBuilder.ApplyHostTypeCompoundStructures([type], state));
+        Assert.Equal(expected, type.SerializedVariableLayerIndex);
+
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, Size(block), 3452, 500);
+        Assert.Equal(0, ElementBuilder.ApplyHostTypeCompoundStructures([type], state));
+        Assert.Null(type.SerializedVariableLayerIndex);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(-1, null)]
+    public void FloorVariableLayerIndex_ComesFromTheOwnedStructure(int saved, int? expected)
+    {
+        var state = new ParsingState();
+        state.SystemTypeRoots[500] = (1, 1915, 0);
+        var type = Type(1915, -2000032);
+        byte[] block = Block(1915, variableLayerIndex: saved);
+
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, Size(block), 1915, 500);
+        Assert.Equal(1, ElementBuilder.ApplyHostTypeCompoundStructures([type], state));
+        Assert.Equal(expected, type.SerializedVariableLayerIndex);
+    }
+
+    [Theory]
     [InlineData(512, -2000011, null)] [InlineData(1915, -2000032, 0)]
     [InlineData(1915, -2001300, 1)] [InlineData(646, -2000038, null)]
     public void Builder_PreservesPublicLayersAndNames_AndClearsStaleValidation(int cls, int category, int? discriminator)
@@ -279,7 +318,7 @@ public class HostTypeLayerSetNameTests
     internal static byte[] Block(ushort cls, string? mode = null,
         (int Id, int Key0, int Key1)[]? currentRefs = null,
         (int Id, int Key0, int Key1)[]? oldRefs = null, byte[]? vertical = null, byte isThick = 0,
-        RawCompoundStructureLayer[]? layers = null)
+        RawCompoundStructureLayer[]? layers = null, int variableLayerIndex = -1)
     {
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         writer.Write(500u); writer.Write(0u); writer.Write(0u); writer.Write(cls);
@@ -313,7 +352,10 @@ public class HostTypeLayerSetNameTests
                 writer.Write(layer.LayerWidthBits); writer.Write(layer.RawFunction); writer.Write(layer.RawEmbeddingType);
                 writer.Write(layer.RawMaterialId); writer.Write(layer.RawProfileId); writer.Write(layer.RawLayerId); writer.Write(layer.RawCapFlag);
             }
-            writer.Write(0); writer.Write(0u); for (int i = 0; i < 6; i++) writer.Write(0);
+            writer.Write(0); writer.Write(0u);
+            for (int i = 0; i < 4; i++) writer.Write(0);
+            writer.Write(variableLayerIndex);
+            writer.Write(0);
             writer.Write(mode == "current_refs_sentinel" ? uint.MaxValue
                 : mode == "current_refs_truncated" ? 2u
                 : mode == "current_refs_oversized" ? 100001u

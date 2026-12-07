@@ -287,12 +287,65 @@ internal static partial class ElementBuilder
         return geometry;
     }
 
-    private static double[] TransformGeometryPoint(double[] point, double[] t) =>
+    internal static double[] TransformGeometryPoint(double[] point, double[] t) =>
     [
         t[9] + point[0] * t[0] + point[1] * t[1] + point[2] * t[2],
         t[10] + point[0] * t[3] + point[1] * t[4] + point[2] * t[5],
         t[11] + point[0] * t[6] + point[1] * t[7] + point[2] * t[8],
     ];
+
+    internal static void ApplyPlanFixtureGraphics(IReadOnlyList<Element> elements, ParsingState state)
+    {
+        foreach (var element in elements)
+        {
+            bool siteProjection = element.CategoryId is (int)BuiltIns.BuiltInCategory.OST_ElectricalEquipment
+                or (int)BuiltIns.BuiltInCategory.OST_Site or (int)BuiltIns.BuiltInCategory.OST_PlumbingFixtures;
+            bool lighting = element.CategoryId == (int)BuiltIns.BuiltInCategory.OST_LightingFixtures;
+            if (!siteProjection && !lighting && element.CategoryId != (int)BuiltIns.BuiltInCategory.OST_Furniture
+                || element.ValidatedOriginalFamilySymbolId is not int symbolId
+                || state.GrepBlocks.GetValueOrDefault((uint)element.Id)?.Instances is not [var placement]
+                || placement.SymbolElemId != symbolId
+                || !IsRigidPlacement(placement.Transform)
+                // A ceiling-hosted light can place the horizontal family symbol with local Z facing down.
+                || Math.Abs((lighting ? Math.Abs(placement.Transform[8]) : placement.Transform[8]) - 1) > 1e-9
+                || !state.PlanFixtureGraphicsBySymbol.TryGetValue((uint)symbolId, out var source))
+                continue;
+
+            var medium = lighting && placement.Transform[8] < 0
+                ? source.MediumUndersideProjection ?? source.MediumProjection
+                : source.MediumProjection;
+            if (element.Geometry is { Faces.Count: > 0 } && medium == null && (!siteProjection || source.CoarseProjection == null))
+                continue;
+
+            (double Bottom, double Top)? heightRange = null;
+            if (lighting && state.GrepBlocks.GetValueOrDefault((uint)symbolId)?.BoundingBox is { Length: 6 } bounds
+                && bounds.All(double.IsFinite) && bounds[0] <= bounds[3] && bounds[1] <= bounds[4] && bounds[2] <= bounds[5])
+            {
+                // The symbol's tight bounds omit the light distribution outside the body.
+                var transform = placement.Transform;
+                double bottom = transform[11], top = transform[11];
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    double a = transform[6 + axis] * bounds[axis], b = transform[6 + axis] * bounds[axis + 3];
+                    bottom += Math.Min(a, b);
+                    top += Math.Max(a, b);
+                }
+                heightRange = (bottom, top);
+            }
+
+            double[] Place(double[] point) => TransformGeometryPoint(point, placement.Transform);
+            element.PlacedPlanFixtureGraphics = new(
+                source.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),
+                source.Masks.Select(ring => ring.Select(Place).ToList()).ToList(),
+                PlaceProjection(medium), siteProjection ? PlaceProjection(source.CoarseProjection) : null)
+                { PlacedHeightRange = heightRange };
+
+            PlanFixtureProjection? PlaceProjection(PlanFixtureProjection? projection) => projection == null ? null : new(
+                projection.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),
+                projection.Masks.Select(ring => ring.Select(Place).ToList()).ToList())
+                { CircularRims = projection.CircularRims?.Select(rim => (Place(rim.Centre), rim.Radius)).ToList() };
+        }
+    }
 
     /// <param name="placedBox">Set to true when this symbol or a nested one is replaced by its tight box.</param>
     /// <param name="unresolvedNested">Set to true when a symbol nested in this one, at any depth, placed nothing.</param>
@@ -552,7 +605,7 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Compose two GInstance placements: outer o inner (apply inner first).</summary>
-    private static double[] ComposeTransforms(double[] o, double[] i)
+    internal static double[] ComposeTransforms(double[] o, double[] i)
     {
         // rows: basisX(0..2), basisY(3..5), basisZ(6..8), origin(9..11); world = O + x*bX + y*bY +
         // z*bZ
@@ -589,7 +642,7 @@ internal static partial class ElementBuilder
     /// Apply a GInstance placement (rows: basisX, basisY, basisZ, origin - 12 doubles) to a
     /// symbol's geometry, producing world-space faces for the instance.
     /// </summary>
-    internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly)
+    internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly = false)
     {
         if (t.Length < 12) return null;
         double[] MapCoordinates(double x, double y, double z) =>
@@ -600,9 +653,21 @@ internal static partial class ElementBuilder
                 t[11] + x * t[6] + y * t[7] + z * t[8],
             };
         double[] Map(double[] p) => MapCoordinates(p[0], p[1], p.Length > 2 ? p[2] : 0);
+        double[] MapAxis(double[] axis) =>
+        [
+            axis[0] * t[0] + axis[1] * t[1] + axis[2] * t[2],
+            axis[0] * t[3] + axis[1] * t[4] + axis[2] * t[5],
+            axis[0] * t[6] + axis[1] * t[7] + axis[2] * t[8],
+        ];
         var mappedOrigin = areaOnly ? [] : MapCoordinates(0, 0, 0);
         bool rigid = IsRigidPlacement(t);
         var outGeo = new GeometryData();
+        bool preservesVertical = rigid && Math.Abs(Math.Abs(t[8]) - 1) < 1e-9;
+        if (rigid && sym.ViewFacingLines is { Count: > 0 } viewLines)
+            outGeo.ViewFacingLines = viewLines.Select(line => line with
+            {
+                Start = Map(line.Start), End = Map(line.End), Axis = MapAxis(line.Axis),
+            }).ToList();
         var faceMap = sym.BrepSolids is { Count: > 0 } ? new int[sym.Faces.Count] : null;
         for (int sourceFaceIndex = 0; sourceFaceIndex < sym.Faces.Count; sourceFaceIndex++)
         {
@@ -636,11 +701,18 @@ internal static partial class ElementBuilder
                 Area = f.Area,
                 PlaneSurface = f.PlaneSurface,
                 Surface = rigid ? f.Surface?.Placed(t) : f.Surface?.Scaled(t),
+                ExcludedFromTopPlan = preservesVertical && f.ExcludedFromTopPlan,
+                ModelPattern = f.ModelPattern is { } pattern
+                    ? pattern with { Origin = Map(pattern.Origin), U = MapAxis(pattern.U), V = MapAxis(pattern.V) }
+                    : null,
+                PolygonMesh = f.PolygonMesh,
+                PolyMeshStyle = f.PolyMeshStyle,
                 NestedRenderStyleId = f.NestedRenderStyleId ?? f.RenderStyleId,
                 GeometryNode = f.GeometryNode,
                 NodeOrder = f.NodeOrder,
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
+                MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
             if (faceMap != null) faceMap[sourceFaceIndex] = outGeo.Faces.Count;
@@ -776,6 +848,7 @@ internal static partial class ElementBuilder
             Solids = source.Solids,
             MeshNodes = source.MeshNodes,
             UntriangulatedFaces = source.UntriangulatedFaces,
+            ViewFacingLines = source.ViewFacingLines?.ToList(),
         };
         var oldToNew = new Dictionary<int, int>();
         var clippedFaces = new HashSet<int>();
@@ -813,7 +886,7 @@ internal static partial class ElementBuilder
                 face.Envelope = null;
                 face.QuadratureArea = null;
                 // The corners a cut makes are on the box, not on the surface of the face.
-                if (faceChanged) face.Surface = null;
+                if (faceChanged) { face.MeshArcs = null; face.Surface = null; }
                 result.Faces.Add(face);
             }
             else
@@ -830,6 +903,11 @@ internal static partial class ElementBuilder
                     Area = face.Area,
                     PlaneSurface = face.PlaneSurface,
                     Surface = faceChanged ? null : face.Surface,
+                    MeshArcs = faceChanged ? null : face.MeshArcs,
+                    ExcludedFromTopPlan = face.ExcludedFromTopPlan,
+                    ModelPattern = face.ModelPattern,
+                    PolygonMesh = face.PolygonMesh,
+                    PolyMeshStyle = face.PolyMeshStyle,
                     NestedRenderStyleId = face.NestedRenderStyleId ?? face.RenderStyleId,
                     GeometryNode = face.GeometryNode,
                     NodeOrder = face.NodeOrder,
@@ -973,6 +1051,7 @@ internal static partial class ElementBuilder
             // Copies: what is placed into this geometry is appended to these two lists, and others read the block as decoded.
             MeshNodes = grep.MeshNodes?.ToList(),
             UntriangulatedFaces = grep.UntriangulatedFaces,
+            ViewFacingLines = grep.ViewFacingLines?.ToList(),
             NodeMeasures = grep.NodeMeasures?.ToList(),
             Transform = grep.Transform,
             Instances = includeEdgesAndInstances && grep.Instances.Count > 0
@@ -1078,12 +1157,17 @@ internal static partial class ElementBuilder
                     CurvedSurface = fp.CurvedSurface,
                     Surface = fp.Surface,
                     PlaneSurface = fp.PlaneSurface,
+                    ExcludedFromTopPlan = fp.ExcludedFromTopPlan,
+                    PolygonMesh = fp.PolygonMesh,
+                    PolyMeshStyle = fp.PolyMeshStyle,
                     PlaneXAxis = fp.PlaneX,
                     PlaneYAxis = fp.PlaneY,
                     SourceFace = fp.SourceFace,
                     FirstSourceLoop = fp.FirstSourceLoop,
                     SourceLoops = fp.SourceLoops,
                     RenderStyleId = fp.RenderStyleId,
+                    ModelPattern = fp.ModelPattern,
+                    SurfaceRegions = fp.SurfaceRegions,
                     GeometryNode = fp.GeometryNode,
                     NodeOrder = fp.NodeOrder,
                     GeometryStyle = fp.GeometryStyle,
@@ -1120,6 +1204,7 @@ internal static partial class ElementBuilder
                 XVector = fp.XVector,
                 YVector = fp.YVector,
                 Envelope = fp.Envelope,
+                ExcludedFromTopPlan = fp.ExcludedFromTopPlan,
                 RenderStyleId = fp.RenderStyleId,
                 GeometryNode = fp.GeometryNode,
                 NodeOrder = fp.NodeOrder,
@@ -1476,6 +1561,8 @@ internal static partial class ElementBuilder
         elem.NativeHeaderDesignOptionId = state.HeaderDesignOptions.GetValueOrDefault(elemId);
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
+        elem.PlanWire = state.PlanWires?.GetValueOrDefault(elemId);
+        elem.Matchline = state.Matchlines?.GetValueOrDefault(elemId);
         elem.AreaReinforcementPlane = state.AreaReinforcementPlanes.GetValueOrDefault(elemId);
         elem.JoistSystem = state.JoistSystems.GetValueOrDefault(elemId);
         if (elem.NativeRootClassName is { } rootName) elem.NativeRootClassChain = state.WideSchema?.ChainOf(rootName);
@@ -2440,7 +2527,7 @@ internal static partial class ElementBuilder
     /// parameter span, Area the surface.
     /// </summary>
     internal static void ApplyMepCurveGeometry(TfBlockDeserializer.NativeParams np, ushort curveClass,
-        Action<int, StorageType, object, bool> apply)
+        Action<int, StorageType, object, bool> apply, Element? element = null)
     {
         var d = np.DoubleFields;
         double[] origin = new double[3], direction = new double[3];
@@ -2454,6 +2541,13 @@ internal static partial class ElementBuilder
         double length = Math.Abs(endParam1 - endParam0) * directionLength;
         double horizontal = Math.Sqrt(direction[0] * direction[0] + direction[1] * direction[1]) / directionLength;
         double zStart = origin[2] + direction[2] * endParam0, zEnd = origin[2] + direction[2] * endParam1;
+        if (element != null && curveClass is 3148 or 3210 && double.IsFinite(length) && length > 0)
+        {
+            double[] start = [origin[0] + direction[0] * endParam0, origin[1] + direction[1] * endParam0, zStart];
+            double[] end = [origin[0] + direction[0] * endParam1, origin[1] + direction[1] * endParam1, zEnd];
+            if (start.All(double.IsFinite) && end.All(double.IsFinite))
+                element.MechanicalPlanStrokes = [new(start, end, -1)];
+        }
         apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
         if (!d.TryGetValue("602:m_dOffsetStart", out double offsetStart) || !d.TryGetValue("602:m_dOffsetEnd", out double offsetEnd)
             || !d.TryGetValue("602:m_dWidthOrDiameter", out double width)) return;
@@ -2498,27 +2592,38 @@ internal static partial class ElementBuilder
 
     /// <summary>Flexible duct (3177) and flexible pipe (3180): Length is the arc length of the drive spline.</summary>
     internal static void ApplyFlexCurveGeometry(TfBlockDeserializer.NativeParams np, ushort curveClass,
-        Action<int, StorageType, object, bool> apply)
+        Action<int, StorageType, object, bool> apply, Element? element = null)
     {
-        if (curveClass is 3177 or 3180 && FlexCurveLength(np) is double length)
-            apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
+        if (curveClass is not (3177 or 3180) || ReadFlexCurveNodes(np) is not { } nodes) return;
+        if (curveClass == 3177 && element != null) element.FlexDuctAxisNodes = nodes;
+        apply(-1004005, StorageType.Double, FlexCurveLength(nodes), true); // CURVE_ELEM_LENGTH
     }
 
     /// <summary>
     /// Length (feet) of a flexible duct or pipe curve: the arc length of its drive curve, a piecewise cubic
     /// Hermite spline through the stored nodes.
     /// </summary>
-    internal static double? FlexCurveLength(TfBlockDeserializer.NativeParams np)
+    internal static double? FlexCurveLength(TfBlockDeserializer.NativeParams np) =>
+        ReadFlexCurveNodes(np) is { } nodes ? FlexCurveLength(nodes) : null;
+
+    private static double[][]? ReadFlexCurveNodes(TfBlockDeserializer.NativeParams np)
     {
         var d = np.DoubleFields;
-        if (!d.TryGetValue("87:m_pCrv.nodes", out double count) || count < 2 || count > 10_000) return null;
+        if (!d.TryGetValue("87:m_pCrv.nodes", out double count) || count < 2 || count > 10_000
+            || count != (int)count) return null;
         var nodes = new double[(int)count][];
         for (int i = 0; i < nodes.Length; i++)
         {
             nodes[i] = new double[7];
             for (int k = 0; k < 7; k++)
                 if (!d.TryGetValue($"87:m_pCrv.node{i}@{k}", out nodes[i][k]) || !double.IsFinite(nodes[i][k])) return null;
+            if (i > 0 && nodes[i][0] <= nodes[i - 1][0]) return null;
         }
+        return nodes;
+    }
+
+    private static double FlexCurveLength(double[][] nodes)
+    {
         // 16-point Gauss-Legendre on [-1, 1].
         double[] abscissas = [0.0950125098376374, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
             0.7554044083550030, 0.8656312023878318, 0.9445750230732326, 0.9894009349916499];
@@ -2529,7 +2634,6 @@ internal static partial class ElementBuilder
         {
             double[] a = nodes[segment], b = nodes[segment + 1];
             double span = b[0] - a[0];
-            if (!(span > 0)) return null;
             double Speed(double t)
             {
                 double h00 = 6 * t * t - 6 * t, h10 = 3 * t * t - 4 * t + 1, h01 = -h00, h11 = 3 * t * t - 2 * t;
@@ -2884,9 +2988,11 @@ internal static partial class ElementBuilder
             // in ExtractMaterialAppearance.
             Add(-1002551, "MATERIAL_PARAM_TRANSPARENCY", StorageType.Integer, Math.Max(0, m.Transparency));
             if (m.TransparencyFraction >= 0) e.SerializedMaterialTransparency = m.TransparencyFraction;
-            // Smoothness: decoded value when the integer-percent guard passed and non-zero, else
-            // the Revit default 50 ( materials in the export are 50).
-            Add(-1002553, "MATERIAL_PARAM_SMOOTHNESS", StorageType.Integer, m.Smoothness > 0 ? m.Smoothness : 50);
+            if (state.NativeParams.GetValueOrDefault(eid)?.Fields.TryGetValue("2479:m_bUseRenderAppearance", out int useRender) == true
+                && useRender is 0 or 1)
+                e.SerializedMaterialUsesRenderAppearance = useRender == 1;
+            // Both finish properties are decoded together. Zero smoothness is a saved matte finish.
+            Add(-1002553, "MATERIAL_PARAM_SMOOTHNESS", StorageType.Integer, m.Transparency >= 0 ? m.Smoothness : 50);
             if (!string.IsNullOrEmpty(m.Name))
                 Add(-1140355, "MATERIAL_NAME", StorageType.String, m.Name);
             Add(-1002552, "MATERIAL_PARAM_GLOW", StorageType.Integer, 0);
@@ -2901,6 +3007,9 @@ internal static partial class ElementBuilder
                 if (BuiltInCategoryNames.Lookup.TryGetValue(-2000700, out var cn)) e.Category = cn;
             }
         }
+
+        foreach (var (assetId, assetColor) in state.MaterialAssetColors)
+            if (byId.TryGetValue((int)assetId, out var assetMaterial)) assetMaterial.SerializedMaterialAssetColor = assetColor;
 
         // A material whose own block holds a transparency but no shading entry (the colour of those
         // comes from the native record or the holder vote below) keeps that transparency.
@@ -3302,13 +3411,152 @@ internal static partial class ElementBuilder
     /// <summary>The view a viewport displays and the offset of that view on the sheet, from the 0x07C6 blocks.</summary>
     private static void ApplyViewports(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || state.ViewportPlacements.Count == 0) return;
+        if (state == null) return;
+        info.GraphicalColumnSchedules = state.GraphicalColumnSchedules;
+        info.GraphicalColumnPlacements = state.GraphicalColumnPlacements;
+        if (state.ViewportPlacements.Count == 0 && state.GraphicalColumnPlacements is not { Count: > 0 }) return;
         foreach (var element in info.Elements)
         {
+            if (state.GraphicalColumnPlacements?.GetValueOrDefault(element.Id) is { } graphical)
+            {
+                element.ViewportViewId = graphical.ViewId;
+                element.ViewportOffset = graphical.Offset;
+                element.ViewportLabelOrigin = graphical.LabelOrigin;
+                element.ViewportLabelLength = graphical.LabelLength;
+                continue;
+            }
             if (!state.ViewportPlacements.TryGetValue((uint)element.Id, out var placement)) continue;
             element.ViewportViewId = placement.ViewId;
             element.ViewportOffset = [placement.X, placement.Y, placement.Z];
+            if (state.ViewportLabels.TryGetValue((uint)element.Id, out var label))
+            {
+                element.ViewportLabelOrigin = label.Origin;
+                element.ViewportLabelLength = label.Length;
+            }
         }
+    }
+
+    /// <summary>The crop frame of every view whose viewer record held a bounded space: the viewer's crop box joined
+    /// to its view through the viewed element id stored after the box. Sides whose bound is inactive fall back to
+    /// ±10000 feet (rvt-prt's NO_CROP); a rectangle reaching there counts as off and keeps drawing the whole model,
+    /// as does a crop region switched off with live bounds (the flags word is not decoded yet). A view without a
+    /// crop frame keeps drawing the whole model in its viewport, as before.</summary>
+    internal static void ApplyViewCrops(RevitFileInfo info, ParsingState? state)
+    {
+        if (state == null || (state.ViewCropBlocks.Count == 0 && state.SectionViews.Count == 0)) return;
+        var views = new Dictionary<int, Element>(info.Elements.Count);
+        foreach (var e in info.Elements)
+        {
+            views[e.Id] = e;
+            e.SectionDisplay = state.SectionDisplays?.GetValueOrDefault((uint)e.Id);
+        }
+        foreach (var (viewerId, crop) in state.ViewCropBlocks)
+        {
+            if (state.SectionViews.GetValueOrDefault(viewerId).Viewdata?.ReferencedViewId != null) continue;
+            // The stored viewed id is kept only when it names a real view: a wrong read offset degrades to no crop.
+            if (!views.TryGetValue(crop.RawViewId, out var view) || view.ViewCrop != null) continue;
+            double x0 = crop.BoundActive[1] ? crop.Offsets[1] : -10000;
+            double y0 = crop.BoundActive[3] ? crop.Offsets[3] : -10000;
+            double x1 = crop.BoundActive[0] ? crop.Offsets[0] : 10000;
+            double y1 = crop.BoundActive[2] ? crop.Offsets[2] : 10000;
+            bool active = x0 > -10000 && y0 > -10000 && x1 < 10000 && y1 < 10000;
+            // Far clipping, checked against Revit on elevation, section and detail views only: 1 clips with a line
+            // and 2 without one. A stored 0 or -1 leaves it to the far side of the box: with that side active the
+            // view clips without a line, with it off the view does not clip. A view that stores no mode does not clip.
+            int farClipping = view.RootClassName == "DBViewSection"
+                && state.NativeParams.TryGetValue((uint)view.Id, out var viewFields)
+                && viewFields.Fields.TryGetValue("108:m_backClipping", out int storedClipping)
+                ? storedClipping is 0 or -1 ? crop.BoundActive[4] ? 2 : 0 : storedClipping : 0;
+            view.ViewCrop = new ViewCropFrame(
+                crop.Origin[0], crop.Origin[1], crop.Origin[2],
+                crop.Basis[0], crop.Basis[1], crop.Basis[2],
+                x0, y0, x1, y1, active)
+            {
+                FarClip = farClipping is 1 or 2 ? crop.Offsets[4] : null,
+                FarClipLine = farClipping == 1,
+                NearClip = crop.Offsets.Length > 5 && crop.Offsets[5] < -1e-6 ? crop.Offsets[5] : null,
+            };
+            if (view.RootClassName == "DBView3d"
+                && state.NativeParams.TryGetValue(viewerId, out var camera)
+                && camera.Fields.GetValueOrDefault("621:m_projMethodType") == 1
+                && camera.Fields.GetValueOrDefault("4122:m_modelClipBoxId") is > 0 and int boxId
+                && state.NativeParams.TryGetValue((uint)boxId, out var box)
+                && box.Fields.GetValueOrDefault("2505:m_viewer3dId") == viewerId)
+            {
+                view.OrthographicModelBounds = box.ModelClipBox;
+                view.HasSavedOrthographicProjection = box.ModelClipBoxEnabled == false || box.ModelClipBox != null;
+                view.OrthographicDisplay = state.ThreeDimensionalDisplay.GetValueOrDefault((uint)view.Id);
+                // The sun of a lighting setting that follows the camera: its angles are relative to the view direction.
+                if (view.OrthographicDisplay is { Lighting: { SunAndShadowSettingsId: > 0 and <= int.MaxValue and long sunId } lighting } saved
+                    && state.NativeParams.TryGetValue((uint)sunId, out var sun)
+                    && sun.Fields.GetValueOrDefault("m_ownerDBViewId") == view.Id
+                    && sun.Fields.GetValueOrDefault("3878:m_type") == 3
+                    && sun.Fields.GetValueOrDefault("3878:m_bRelativeToView", -1) == 1
+                    && sun.DoubleFields.TryGetValue("3878:m_dAzimuth", out double azimuth)
+                    && sun.DoubleFields.TryGetValue("3878:m_dAltitude", out double altitude)
+                    && double.IsFinite(azimuth) && double.IsFinite(altitude))
+                    view.OrthographicDisplay = saved with { Lighting = lighting with { ViewRelativeSun = (azimuth, altitude) } };
+            }
+            if (view.OrthographicModelBounds != null
+                && state.NativeParams.TryGetValue((uint)view.Id, out var display)
+                && display.Fields.GetValueOrDefault("4106:m_sunAndShadowSettingsId") is > 0 and int studyId
+                && state.NativeParams.TryGetValue((uint)studyId, out var study)
+                && study.Fields.GetValueOrDefault("m_ownerDBViewId") == view.Id
+                && study.Fields.GetValueOrDefault("3878:m_type") == 2
+                && study.Fields.GetValueOrDefault("3878:m_bGroundPlane") == 1
+                && study.Fields.GetValueOrDefault("3878:m_sunriseToSunset", -1) == 0
+                && study.Fields.GetValueOrDefault("3878:m_sunPathSize") is >= 100 and <= 500 and int size
+                && study.Fields.GetValueOrDefault("3878:m_idLevel") is > 0 and int level
+                && study.SunStudyOutline is { } outline)
+            {
+                int annotation = study.Fields.GetValueOrDefault("3878:m_idAnnotation");
+                if (!views.TryGetValue(annotation, out var sunAnnotation)
+                    || sunAnnotation.RootClassName != "SunAnnotationElem" || sunAnnotation.OwnerViewId != view.Id)
+                    annotation = 0;
+                int shadowIntensity = display.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && display.Fields.GetValueOrDefault("4110:m_castShadows") == 1
+                    && display.Fields.GetValueOrDefault("4106:m_shadowIntensity") is > 0 and <= 100 and int intensity
+                    ? intensity : 0;
+                int? sunlightIntensity = display.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && display.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && display.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 0
+                    && display.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) is >= 0 and <= 100 and int sunlight
+                    ? sunlight : null;
+                view.SolarStudy = new(outline, size, level, annotation,
+                    unchecked((uint)study.Fields.GetValueOrDefault("3878:m_startDateTime")),
+                    unchecked((uint)study.Fields.GetValueOrDefault("3878:m_endDateTime")),
+                    study.Fields.GetValueOrDefault("3878:m_eSunStudyTimeInterval", -1),
+                    study.DoubleFields.GetValueOrDefault("3878:m_activeFrame"), shadowIntensity,
+                    display.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1,
+                    display.Fields.GetValueOrDefault("4108:m_edges") == 1, sunlightIntensity);
+            }
+            if (state.NativeParams.TryGetValue(viewerId, out var viewer)
+                && viewer.Fields.TryGetValue("621:m_bAnnotationCropActive", out int annotationActive)
+                && annotationActive is 0 or 1)
+            {
+                view.ViewAnnotationCropActive = annotationActive == 1;
+                if (annotationActive == 1
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@0", out double left)
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@1", out double right)
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@2", out double top)
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@3", out double bottom)
+                    && left is >= 0 and < 100 && right is >= 0 and < 100
+                    && top is >= 0 and < 100 && bottom is >= 0 and < 100)
+                    view.ViewAnnotationCrop = (left, right, top, bottom);
+            }
+            if (state.SectionViews.TryGetValue(viewerId, out var section))
+            {
+                view.ViewAnnotationCrop ??= section.Viewdata?.AnnotationCrop;
+                if (section.Viewdata is { CalloutHead: { } head } data)
+                    view.SectionCallout = (data.ParentViewId, head, data.CalloutElbow);
+            }
+        }
+        foreach (var (markerId, section) in state.SectionViews)
+            if (section.Viewdata is { ReferencedViewId: int target, ParentViewId: > 0 and int parent,
+                    ReferenceBoundary: { } boundary, CalloutHead: { } head } data
+                && views.TryGetValue((int)markerId, out var marker) && marker.OwnerViewId == parent
+                && views.ContainsKey(parent) && views.ContainsKey(target))
+                marker.ReferenceCallout = (parent, target, boundary, head, data.CalloutElbow);
     }
 
     /// <summary>Plain text and position of the text notes decoded from their 0x0F83 blocks.</summary>
@@ -3380,13 +3628,19 @@ internal static partial class ElementBuilder
     /// </summary>
     private static void ApplyDetailLines(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || (state.DetailCurveStyles.Count == 0 && state.CurveBlockOwners.Count == 0)) return;
+        if (state == null) return;
+        bool applyLineMetadata = state.DetailCurveStyles.Count != 0 || state.CurveBlockOwners.Count != 0;
+        if (!applyLineMetadata && state.CurveGeometry.Count == 0) return;
         foreach (var e in info.Elements)
         {
-            if (e.CategoryId.HasValue) continue; // categorized owners (sketch profiles etc.) keep their category
+            bool hasGeom = state.CurveGeometry.TryGetValue((uint)e.Id, out var cgeom);
+            if (hasGeom && cgeom.GStyle == -1)
+                e.DetailCircle = cgeom.Circle;
+            if (hasGeom && e.OwnerViewId.HasValue && e.RootClassName == "CurveElem")
+                e.NativeModelArc ??= cgeom.Arc;
+            if (!applyLineMetadata || e.CategoryId.HasValue) continue; // Sketch profiles keep their category.
             bool hasStyle = state.DetailCurveStyles.TryGetValue((uint)e.Id, out int style);
             // A decoded line style (not -1) marks a detail/model line directly.
-            bool hasGeom = state.CurveGeometry.TryGetValue((uint)e.Id, out var cgeom);
             bool isCurveOwner = (state.CurveBlockOwners.Contains((uint)e.Id) || hasGeom)
                                 && !state.SketchCurves.ContainsKey((uint)e.Id);
             if (!hasStyle && !isCurveOwner) continue;
@@ -3573,6 +3827,46 @@ internal static partial class ElementBuilder
                 ?? (IReadOnlyDictionary<string, string>)FrozenDictionary<string, string>.Empty;
             if (np.Fields.TryGetValue("3471:m_bIsLocationless", out int locationless))
                 e.SerializedRoomIsLocationless = locationless != 0;
+            e.DetailBreak = np.DetailBreak;
+            if (np.Fields.GetValueOrDefault("1861:m_sketchId") is > 0 and var sketchId
+                && state.FilledRegionSketches.GetValueOrDefault((uint)sketchId) is { } sketch && sketch.OwnerId == e.Id)
+                e.FilledRegionSketch = sketch;
+            if (np.Fields.TryGetValue("1862:m_background", out int background)
+                && np.Fields.TryGetValue("1862:m_fillPatternElemId", out int foregroundId)
+                && np.Fields.TryGetValue("1862:m_backgroundPatternElemId", out int backgroundId)
+                && np.Fields.TryGetValue("625:m_categoryId", out int regionCategoryId))
+                e.FilledRegionStyle = (foregroundId, backgroundId,
+                    np.Fields.GetValueOrDefault("1862:m_backgroundPatternColor"), regionCategoryId, background == 0);
+            e.SitePropertyCurve = np.SitePropertyCurve;
+            e.SitePropertyArcCenter = np.SitePropertyArcCenter;
+            e.SerializedPhaseStatusPresentation = np.PhaseStatusPresentation;
+            if (doubleFields.TryGetValue("2202:m_widthInFeet", out double imageWidth)
+                && doubleFields.TryGetValue("2202:m_heightInFeet", out double imageHeight)
+                && imageWidth is > 0 and < 100 && imageHeight is > 0 and < 100)
+                e.ImagePaperSize = (imageWidth, imageHeight);
+            if (np.Fields.TryGetValue("2202:m_idImageHolder", out int imageHolderId) && imageHolderId > 0)
+                e.ImageHolderId = imageHolderId;
+            if (doubleFields.TryGetValue("2197:m_dWidthScale", out double imageWidthScale)
+                && doubleFields.TryGetValue("2197:m_dHeightScale", out double imageHeightScale)
+                && imageWidthScale is > 0 and < 100 && imageHeightScale is > 0 and < 100)
+                e.ImageInstanceScale = (imageWidthScale, imageHeightScale);
+            if (np.Fields.TryGetValue("689:m_idSchemeCategory", out int legendCategory)
+                && legendCategory == (int)RvtIO.BuiltIns.BuiltInCategory.OST_Rooms
+                && doubleFields.TryGetValue("689:m_origin@0", out double legendX)
+                && doubleFields.TryGetValue("689:m_origin@1", out double legendY)
+                && double.IsFinite(legendX) && double.IsFinite(legendY))
+                e.RoomLegendOrigin = (legendX, legendY);
+            if (doubleFields.TryGetValue("697:m_swatchWidth", out double swatchWidth)
+                && doubleFields.TryGetValue("697:m_swatchHeight", out double swatchHeight)
+                && swatchWidth is > 0 and < 1 && swatchHeight is > 0 and < 1)
+                e.ColorLegendSwatch = (swatchWidth, swatchHeight);
+            if (e.CategoryId == (int)RvtIO.BuiltIns.BuiltInCategory.OST_InsulationLines
+                && doubleFields.TryGetValue("2239:m_width", out double insulationWidth)
+                && doubleFields.TryGetValue("2239:m_scale", out double insulationScale)
+                && np.Fields.TryGetValue("2239:m_mirrored", out int mirrored)
+                && insulationWidth is > 0 and < 100 && insulationScale is > 0 and < 100
+                && mirrored is 0 or 1)
+                e.DetailInsulation = (insulationWidth, insulationScale, mirrored == 1);
             if (stringFields.TryGetValue("388:m_areaElemName", out string? areaSchemeName)
                 && stringFields.TryGetValue("388:m_areaElemDescription", out string? areaSchemeDescription))
                 e.SerializedAreaScheme = (areaSchemeName, areaSchemeDescription);
@@ -3755,6 +4049,10 @@ internal static partial class ElementBuilder
                 e.HostId = serializedHostId > 0 ? serializedHostId : null;
                 Apply(-1002108, StorageType.ElementId, serializedHostId, force: true, noRevitValue: serializedHostId <= 0); // HOST_ID_PARAM
             }
+            if (np.Fields.TryGetValue("3595:m_constrainingSurfaceId", out int constrainingSurfaceId)
+                && constrainingSurfaceId > 0 && np.Fields.TryGetValue("3595:m_boundaryElemId", out int siteBoundaryId)
+                && siteBoundaryId > 0)
+                e.SerializedSiteBoundary = (constrainingSurfaceId, siteBoundaryId);
             e.ExtraHostIds = CapturedElementIds(extraHosts, extraHostPrefix);
             e.ExplicitHostIds = CapturedElementIds(explicitHosts, explicitHostPrefix);
             if (np.Fields.TryGetValue("m_superInstanceId", out int superInstanceId)
@@ -3896,9 +4194,9 @@ internal static partial class ElementBuilder
                 Apply(entry.ParamId, entry.Storage, tableValue, force: tableSet, fromTable: true, noRevitValue: !hasRevitValue);
             }
             if (recordClass is 3148 or 3210 or 3134 or 598)
-                ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force));
+                ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass is 3177 or 3180)
-                ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force));
+                ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             if (doubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
                 e.CurveDriverRotation = curveDriverRotation;
             if (np.Fields.TryGetValue("1708:m_refLevelId", out int curveDriverLevel))
@@ -4008,6 +4306,8 @@ internal static partial class ElementBuilder
                 e.SerializedUnplacedOwnerId = unplacedOwnerId;
             if (np.Fields.TryGetValue("m_ownerDBViewId", out int ownerDbViewId))
                 e.SerializedOwnerDbViewId = ownerDbViewId;
+            if (np.Fields.TryGetValue("m_viewerId", out int viewerId))
+                e.SectionViewerId = viewerId;
             if (np.Fields.ContainsKey("__isLevel"))
             {
                 e.IsNativeLevel = true;
@@ -4838,6 +5138,25 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>
+    /// Attach decoded Level datum planes. A level keeps its plane only when its own block decoded
+    /// exactly once, like the grid datum path above. Grid center categories ride on RevitFileInfo
+    /// instead of the elements: instance TypeIds are not assigned yet when this runs.
+    /// </summary>
+    private static void ApplyLevelDatums(RevitFileInfo info, ParsingState? state)
+    {
+        if (state == null) return;
+        foreach (var element in info.Elements)
+        {
+            if (!state.LevelDatums.TryGetValue((uint)element.Id, out var levelEntry)) continue;
+            if (levelEntry is not { BlockCount: 1, Datum: not null }) continue;
+            var datum = levelEntry.Datum;
+            if (datum.Envelope is { Length: 4 } envelope && datum.Origin is { Length: 3 } origin
+                && datum.XVector is { Length: 3 } xVector && datum.YVector is { Length: 3 } yVector)
+                element.LevelPlane = new GridPlaneData(envelope, origin, xVector, yVector);
+        }
+    }
+
+    /// <summary>
     /// The unit direction of a grid line: the plane's stored X vector when it runs along the line
     /// (the sign of a zero component is kept, Revit prints it into the GlobalId of the
     /// IfcGrid), else the one from the end points.
@@ -5337,6 +5656,7 @@ internal static partial class ElementBuilder
         foreach (Element element in elements)
         {
             element.SerializedWallJoinedToTop = null;
+            element.SerializedWallTopAttachmentTargets = null;
             if (element.Id <= 0
                 || element.CategoryId != -2000011
                 || !unique.ContainsKey(element.Id)
@@ -5345,6 +5665,7 @@ internal static partial class ElementBuilder
                 || source.JoinedToTop is not bool joinedToTop)
                 continue;
             element.SerializedWallJoinedToTop = joinedToTop;
+            if (joinedToTop) element.SerializedWallTopAttachmentTargets = source.Targets;
             if (joinedToTop)
                 SetParam(element, -1001117, "WALL_TOP_IS_ATTACHED", StorageType.Integer, 1);
             applied++;
@@ -5471,9 +5792,18 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
         {
             element.SerializedHostTypeLayers = null;
+            element.SerializedHostTypeShellLayers = null;
+            element.SerializedHostTypeCoarseFill = null;
+            element.SerializedVariableLayerIndex = null;
             element.ValidatedHostTypeLayerSetName = null;
             if (!unique.ContainsKey(element.Id) || !TryGetAgreedHostType(element, 1, state, out var validation)) continue;
             element.SerializedHostTypeLayers = validation.Layers;
+            if (state.HostTypeShellLayers.TryGetValue((uint)element.Id, out var shell))
+                element.SerializedHostTypeShellLayers = shell;
+            if (state.HostTypeCoarseFills.TryGetValue((uint)element.Id, out var coarseFill))
+                element.SerializedHostTypeCoarseFill = coarseFill;
+            if (validation.ClassId is 3452 or 1915 && state.HostTypeVariableLayerIndices.TryGetValue((uint)element.Id, out int index))
+                element.SerializedVariableLayerIndex = index;
             if (!string.IsNullOrWhiteSpace(validation.TypeName) && !string.IsNullOrEmpty(element.ValidatedSystemFamilyName))
                 element.ValidatedHostTypeLayerSetName = $"{element.ValidatedSystemFamilyName}:{validation.TypeName}";
             applied++;
@@ -6138,9 +6468,264 @@ internal static partial class ElementBuilder
         bool detailLevelQuantities = true)
     {
         ApplyGridDatums(rvtInfo, state);
+        ApplyLevelDatums(rvtInfo, state);
         rvtInfo.GraphicsStyles = state?.GraphicsStyles
             .Where(pair => pair.Value is { BlockCount: 1, MaterialId: not null })
             .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.MaterialId!.Value, pair.Value.CategoryId));
+        rvtInfo.ImportedCadGraphics = state?.ImportedCadGraphics;
+        rvtInfo.AnalyticalMemberGraphics = state?.AnalyticalMemberGraphics;
+        if (state?.ImportedCadGraphics is { Count: > 0 } cadGraphics)
+        {
+            var fontNames = new Dictionary<int, string>();
+            foreach (int id in cadGraphics.Values.SelectMany(graphics => graphics)
+                .OfType<ImportedCadGraphic.Text>().Select(text => text.FontId).Where(id => id > 0).Distinct())
+                if (state.NativeParams.GetValueOrDefault((uint)id)?.StringFields.GetValueOrDefault("1923:m_name")
+                    is { Length: > 0 } fontName)
+                    fontNames.Add(id, fontName);
+            rvtInfo.ImportedCadFontNames = fontNames;
+        }
+        rvtInfo.GraphicsStylePens = state?.GraphicsStylePens
+            .Where(pair => pair.Value is { BlockCount: 1, CategoryId: not null, OwnerId: not null, GStyleType: not null, PenNumber: not null, Color: not null, LinePatternId: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.CategoryId!.Value, pair.Value.OwnerId!.Value,
+                pair.Value.GStyleType!.Value, pair.Value.PenNumber!.Value, pair.Value.Color!.Value, pair.Value.LinePatternId!.Value));
+        var penTable = state?.PenWidthTables
+            .Where(pair => pair.Value is { BlockCount: 1, ModelRows: not null, DraftPens: not null })
+            .OrderBy(pair => pair.Key)
+            .FirstOrDefault();
+        rvtInfo.PenWidthTable = penTable?.Value.ModelRows != null && penTable?.Value.DraftPens != null
+            ? (penTable.Value.Value.ModelRows!, penTable.Value.Value.DraftPens!)
+            : null;
+        rvtInfo.LinePatterns = state?.LinePatterns
+            .Where(pair => pair.Value is { BlockCount: 1, Name: not null, Segs: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.Name!, pair.Value.Segs!));
+        rvtInfo.TitleBlockLines = state?.TitleBlockLines
+            .Where(pair => pair.Value is { BlockCount: 1, Lines: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<(double X0, double Y0, double X1, double Y1, int StyleId)>)pair.Value.Lines!
+                    .Select(line => (line.X0, line.Y0, line.X1, line.Y1, line.StyleId)).ToList());
+        rvtInfo.TitleBlockTexts = state?.TitleBlockTexts
+            .Where(pair => pair.Value is { BlockCount: 1, Texts: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<TfBlockDeserializer.TitleBlockText>)pair.Value.Texts!);
+        rvtInfo.TitleBlockLabels = state?.TitleBlockLabels
+            .Where(pair => pair.Value is { BlockCount: 1, Labels: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>)pair.Value.Labels!);
+        if (state != null && rvtInfo.TitleBlockLabels is { } titleLabels)
+        {
+            var capHeights = new Dictionary<int, double>();
+            var opaqueStyles = new HashSet<int>();
+            var arialStyles = new HashSet<int>();
+            foreach (int attributesId in titleLabels.Values.SelectMany(labels => labels).Select(label => label.AttrId).Distinct())
+            {
+                if (attributesId <= 0 || !state.NativeParams.TryGetValue((uint)attributesId, out var attributes)
+                    || attributes.Fields.GetValueOrDefault("625:m_fontId") is not (> 0 and var fontId)
+                    || !state.NativeParams.TryGetValue((uint)fontId, out var font)
+                    || font.DoubleFields.GetValueOrDefault("1923:m_size") is not (> 0 and < 1 and var height))
+                    continue;
+                capHeights.Add(attributesId, height);
+                if (attributes.Fields.GetValueOrDefault("625:m_background", -1) == 0)
+                    opaqueStyles.Add(attributesId);
+                if (attributes.Fields.GetValueOrDefault("625:m_bBold") == 0
+                    && attributes.Fields.GetValueOrDefault("625:m_bItalic") == 0
+                    && font.StringFields.GetValueOrDefault("1923:m_name")?.Equals("Arial", StringComparison.OrdinalIgnoreCase) == true)
+                    arialStyles.Add(attributesId);
+            }
+            rvtInfo.TitleBlockCapHeightsFeet = capHeights;
+            rvtInfo.OpaqueSymbolLabelStyles = opaqueStyles;
+            rvtInfo.RegularArialSymbolLabelStyles = arialStyles;
+            rvtInfo.PlanElevationMarks = ReadPlanElevationMarks(state);
+            rvtInfo.SectionMarkerSymbols = state.NativeParams
+                .Where(pair => state.ElemClassIdx.GetValueOrDefault(pair.Key) == 3546
+                    && pair.Value.Fields.GetValueOrDefault("3546:m_sectionHeadFamilyTagId") > 0
+                    && pair.Value.Fields.GetValueOrDefault("3546:m_sectionTailFamilyTagId") > 0)
+                .ToDictionary(pair => (int)pair.Key,
+                    pair => (pair.Value.Fields["3546:m_sectionHeadFamilyTagId"],
+                        pair.Value.Fields["3546:m_sectionTailFamilyTagId"]));
+        }
+        rvtInfo.ScheduleInstances = state?.ScheduleInstances
+            .Where(pair => pair.Value is { BlockCount: 1, Placement: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Placement!.ScheduleId, pair.Value.Placement!.Ox, pair.Value.Placement!.Oy));
+        rvtInfo.ScheduleTables = state?.ScheduleTables
+            .Where(pair => pair.Value is { BlockCount: 1, Table: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => ResolveRevisionTextTypes(state, pair.Value.Table!));
+        rvtInfo.ScheduleSheetRevisions = state?.SheetRevisions
+            .Where(pair => pair.Value is { BlockCount: 1, RevisionIds: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<int>)pair.Value.RevisionIds!);
+        rvtInfo.SectionViews = state?.SectionViews
+            .Where(pair => pair.Value is { BlockCount: 1, Viewdata: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Viewdata!.ParentViewId, pair.Value.Viewdata!.CoarserScale,
+                    (IReadOnlyList<double[]>?)pair.Value.Viewdata!.FrontCut));
+        rvtInfo.SectionTraceOrigins = state?.SectionViews
+            .Where(pair => pair.Value is { BlockCount: 1, Viewdata.TraceOrigin: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Viewdata!.TraceOrigin!.Value);
+        rvtInfo.SiteCutGraphics = state is { SiteCutGraphicsCount: 1 } ? state.SiteCutGraphics : null;
+        rvtInfo.PropertyBearingFormat = state is { PropertyBearingFormatCount: 1 } ? state.PropertyBearingFormat : null;
+        rvtInfo.DatumExtents = state?.DatumExtents
+            .Where(p => p.Value.BlockCount == 1).ToDictionary(p => p.Key, p => p.Value.Extents);
+        rvtInfo.DatumHeads = state?.DatumHeads.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value!);
+        rvtInfo.MaterialPatterns = state?.MaterialPatterns
+            .Where(pair => pair.Value is { SurfacePatternId: not -1 } or { CutPatternId: not -1 })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.CutPatternId, pair.Value.SurfacePatternId, pair.Value.SurfacePatternColor));
+        rvtInfo.MaterialCutPatternColors = state?.MaterialPatterns
+            .Where(pair => pair.Value is { BlockCount: 1, CutPatternId: > 0, CutPatternColor: >= 0 and <= 0xffffff })
+            .ToDictionary(pair => (int)pair.Key, pair => pair.Value.CutPatternColor!.Value);
+        rvtInfo.FillPatterns = state?.FillPatterns
+            .Where(pair => pair.Value is { Name: not null, Grids: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Name!, (IReadOnlyList<TfBlockDeserializer.PatternGrid>)pair.Value.Grids!));
+        if (state != null)
+        {
+            rvtInfo.ViewRoomColors = BuildViewRoomColors(rvtInfo, state);
+            ReadPlanDimensions(rvtInfo, state);
+            rvtInfo.PlanNotes = ReadPlanNotes(state);
+            rvtInfo.PlanStairPaths = ReadPlanStairPaths(state);
+            rvtInfo.LegacyStairPlans = StairComponentSource.LegacyPlans(state);
+            rvtInfo.LegacyRailingPlans = ReadSavedRailingPlans(state);
+            rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);
+            rvtInfo.SiteContourLabels = BuildSiteContourLabels(state);
+            rvtInfo.ViewDesignOptionOverrides = state.NativeParams.Where(entry => entry.Value.ViewDesignOptions is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<(int, int)>)entry.Value.ViewDesignOptions!);
+            rvtInfo.ViewHiddenElements = state.NativeParams.Where(entry => entry.Value.ViewHiddenElements != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
+            rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
+            rvtInfo.ViewFilters = state.NativeParams.Where(entry => entry.Value.ViewFilters is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<ViewFilterSetting>)entry.Value.ViewFilters!);
+            rvtInfo.ParameterFilters = state.NativeParams.Where(entry => entry.Value.ParameterFilter != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ParameterFilter!);
+            rvtInfo.PipeFittingAnnotationSize = state.PipeFittingAnnotationSize;
+            rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
+            rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1
+                    && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
+                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
+                .Select(entry => (int)entry.Key).ToHashSet();
+            var shadedVerticalViews = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) is 0 or 2
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0).ToArray();
+            rvtInfo.ShadedVerticalViewKinds = shadedVerticalViews.ToDictionary(entry => (int)entry.Key,
+                entry => entry.Value.Fields["1016:m_sectionViewType"]);
+            rvtInfo.ShadedVerticalViewsWithSurfacePatterns = shadedVerticalViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.ShadedVerticalViewsWithAmbientLighting = shadedVerticalViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            var halftoneSettings = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
+                    && entry.Value.Fields.ContainsKey("2140:m_halftoneBrightness"))
+                .Select(entry => entry.Value.Fields).Take(2).ToArray();
+            if (halftoneSettings is [var settings] && settings.GetValueOrDefault("2140:m_bApplyHalftone") == 1
+                && settings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
+                rvtInfo.HalftoneUnderlay = (brightness, settings.GetValueOrDefault("2140:m_penNumber", -1));
+            var opaqueViews = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 2
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0)
+                .ToArray();
+            rvtInfo.OpaquePlanViews = opaqueViews.Select(entry => (int)entry.Key).ToHashSet();
+            var skyGradients = new Dictionary<int, (int Sky, int Horizon, int? Ground)>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4103:m_type") == 257
+                    && display.Fields.GetValueOrDefault("4103:m_skyColor", -1) is >= 0 and <= 0xffffff and int sky
+                    && display.Fields.GetValueOrDefault("4103:m_backgroundColor", -1) is >= 0 and <= 0xffffff and int horizon)
+                    skyGradients.Add((int)view, (sky, horizon,
+                        display.Fields.GetValueOrDefault("4103:m_groundColor", -1) is >= 0 and <= 0xffffff and int ground
+                            ? ground : null));
+            rvtInfo.ViewSkyGradients = skyGradients;
+            var groundShadows = new Dictionary<int, (double Azimuth, double Altitude, int GroundLevel, int Intensity)>();
+            foreach (var (view, display) in opaqueViews)
+            {
+                if (display.Fields.GetValueOrDefault("4110:m_castShadows") != 1
+                    || display.Fields.GetValueOrDefault("4106:m_shadowIntensity", -1) is not (>= 0 and <= 100 and int intensity)
+                    || display.Fields.GetValueOrDefault("4106:m_sunAndShadowSettingsId") is not (> 0 and int id)
+                    || !state.NativeParams.TryGetValue((uint)id, out var light)
+                    // Lighting study with an authored ground plane and light angles relative to the view.
+                    || light.Fields.GetValueOrDefault("3878:m_type") != 3
+                    || light.Fields.GetValueOrDefault("3878:m_bGroundPlane") != 1
+                    || light.Fields.GetValueOrDefault("3878:m_bRelativeToView") != 1
+                    || light.Fields.GetValueOrDefault("3878:m_idLevel") is not (> 0 and int level)
+                    || !light.DoubleFields.TryGetValue("3878:m_dAzimuth", out double azimuth)
+                    || !(azimuth >= 0 && azimuth <= 2 * Math.PI)
+                    || !light.DoubleFields.TryGetValue("3878:m_dAltitude", out double altitude)
+                    || !(altitude >= 0 && altitude <= Math.PI / 2)) continue;
+                groundShadows.Add((int)view, (azimuth, altitude, level, intensity));
+            }
+            rvtInfo.ViewGroundShadows = groundShadows;
+            var stillSunDates = new Dictionary<int, uint>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && display.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0
+                    && display.Fields.GetValueOrDefault("4106:m_sunAndShadowSettingsId") is > 0 and int id
+                    && state.NativeParams.TryGetValue((uint)id, out var light)
+                    && light.Fields.GetValueOrDefault("3878:m_type", -1) == 0
+                    && light.Fields.TryGetValue("3878:m_startDateTime", out int time))
+                    stillSunDates.Add((int)view, unchecked((uint)time));
+            rvtInfo.ViewStillSunDates = stillSunDates;
+            rvtInfo.ViewAmbientLight = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is >= 0 and <= 100)
+                .ToDictionary(entry => (int)entry.Key,
+                    entry => entry.Value.Fields["4106:m_ambientLightIntensity"] / 100.0);
+            rvtInfo.ViewAmbientFractions = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is > 0 and <= 100
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) is >= 0 and <= 100)
+                .ToDictionary(entry => (int)entry.Key,
+                    entry => (double)entry.Value.Fields["4106:m_ambientLightIntensity"]
+                        / (entry.Value.Fields["4106:m_ambientLightIntensity"] + entry.Value.Fields["4106:m_sunlightIntensity"]));
+            rvtInfo.OpaqueViewsWithSurfacePatterns = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) == 1)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            const string sectionViewType = "1016:m_sectionViewType";
+            const int elevationSection = 2, detailSection = 3;
+            var sectionViews = state.NativeParams.Where(entry =>
+                entry.Value.Fields.GetValueOrDefault(sectionViewType, -1) is 0 or elevationSection or detailSection).ToArray();
+            rvtInfo.DetailSectionViews = sectionViews
+                .Where(entry => entry.Value.Fields[sectionViewType] == detailSection)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            var materialPatternSections = sectionViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr", -1) == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces", -1) is 1 or 2 or 7
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) is 0 or 1).ToArray();
+            rvtInfo.SectionMaterialPatternViews = materialPatternSections
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_bShowSurfacePatterns"] == 1);
+            // The display style 7 of those views is Consistent Colors.
+            rvtInfo.ConsistentColorSectionViews = materialPatternSections
+                .Where(entry => entry.Value.Fields["4108:m_surfaces"] == 7)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.UnshadedHiddenLineViews = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.ViewHiddenLineModes = opaqueViews
+                .Where(entry => entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
+        }
+        rvtInfo.PlanViewRanges = state?.PlanViewRanges
+            .Where(pair => pair.Value is { Offsets: not null, LevelIds: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Offsets!, pair.Value.LevelIds!));
+        if (state?.WireframePlans is { Count: > 0 } wireframePlans)
+            rvtInfo.WireframePlans = wireframePlans.ToDictionary(plan => (int)plan.Key, plan => plan.Value);
+        rvtInfo.GridCenterCategories = state?.GridCenterCategories
+            .Where(pair => pair.Value is { BlockCount: 1, CategoryId: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => pair.Value.CategoryId!.Value);
         rvtInfo.CategoryNames = state?.CategoryNames
             .Where(pair => pair.Value is { BlockCount: 1, Name: not null })
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Name!);
@@ -6833,6 +7418,28 @@ internal static partial class ElementBuilder
             ApplySerializedSystemTypeIdentity(rvtInfo.Elements, state, elemByIdLookup);
             ApplyValidatedOriginalFamilySymbols(rvtInfo.Elements, state, elemByIdLookup);
             ApplyOwnFamilyCutoutInputs(rvtInfo.Elements, state, elemByIdLookup);
+            ApplyPlanFixtureGraphics(rvtInfo.Elements, state);
+            foreach (var detail in rvtInfo.Elements)
+            {
+                if (detail.OwnerViewId is not > 0) continue;
+                if (detail.CategoryId == (int)BuiltIns.BuiltInCategory.OST_DetailComponents
+                    && detail.Transform is { SymbolId: > 0 } placement)
+                    detail.DetailSymbolFills = state.DetailGraphicsByElement.GetValueOrDefault((uint)placement.SymbolId)?.Fills;
+                else if (state.DetailGraphicsByElement.GetValueOrDefault((uint)detail.Id)?.Repetition is { } repetition
+                    && StoredClass((uint)detail.Id) == "CurveElem"
+                    && IsRigidPlacement(repetition.Transform)
+                    && state.NativeParams.GetValueOrDefault((uint)detail.Id) is { } curve
+                    && curve.Fields.GetValueOrDefault("3430:m_symbolId") is > 0 and int attributesId
+                    && StoredClass((uint)attributesId) == "RepeatingDetailAttributes"
+                    && state.NativeParams.GetValueOrDefault((uint)attributesId) is { } attributes
+                    && attributes.Fields.GetValueOrDefault("m_detail") == repetition.SymbolId
+                    && state.DetailGraphicsByElement.GetValueOrDefault((uint)repetition.SymbolId)?.Fills is { Count: > 0 } fills)
+                    detail.RepeatingDetail = new(repetition, fills);
+            }
+            string? StoredClass(uint id) => state.NativeRootClassNames.GetValueOrDefault(id)
+                ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(id));
+
+            ApplyMechanicalPlanStrokes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySolidTrimmedAxis(rvtInfo.Elements);
             ApplyValidatedCeilingCanonicalTypes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySerializedStairData(
@@ -6864,6 +7471,7 @@ internal static partial class ElementBuilder
         ApplyTextNotes(rvtInfo, state);
         ApplyViewports(rvtInfo, state);
         ApplyViewPlanes(rvtInfo, state);
+        ApplyViewCrops(rvtInfo, state);
         ApplyImageSizes(rvtInfo, state);
         ApplyViewportScales(rvtInfo, state);
         AddViewAndDatumDefaults(rvtInfo);
@@ -7046,10 +7654,12 @@ internal static partial class ElementBuilder
     }
 
     // The source is freshly placed geometry. Its faces already own their coordinates.
-    private static void AppendPlacedGeometry(GeometryData target, GeometryData source, long? instanceOrder = null)
+    internal static void AppendPlacedGeometry(GeometryData target, GeometryData source, long? instanceOrder = null)
     {
         int faceOffset = target.Faces.Count;
         target.UntriangulatedFaces += source.UntriangulatedFaces;
+        if (source.ViewFacingLines is { Count: > 0 } viewLines)
+            (target.ViewFacingLines ??= []).AddRange(viewLines);
         // Geometry node ids are unique within one GeometryData: the appended nodes follow the
         // existing ones. (a negative id marks a node that Revit does not take, see
         // GRepParserV2).

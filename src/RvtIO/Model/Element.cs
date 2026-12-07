@@ -201,6 +201,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool HasMediumAlternatives { get; set; }
 
+        /// <summary>The geometry of a structural framing member or column at the Medium detail level, for a view drawn at that level;
+        /// null when the element has no alternatives for it, so the Medium geometry is <see cref="Geometry"/> (the Fine one).</summary>
+        [JsonIgnore]
+        internal GeometryData? MediumGeometry { get; set; }
+
         /// <summary>The volume (cubic metres) and surface (square metres) of the taken solids of a column at the Medium level when it
         /// differs from the Fine one; null when the element has no alternatives or its Medium solids have no surface integrals.</summary>
         [JsonIgnore]
@@ -308,6 +313,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? SerializedOwnerDbViewId { get; set; }
 
+        /// <summary>Exact serialized DBView.m_viewerId value: the section annotation element of a
+        /// section/elevation view, null when the reader decoded none.</summary>
+        [JsonIgnore]
+        internal int? SectionViewerId { get; set; }
+
         /// <summary>
         /// The id of the view that owns this element, as stored in the element's <c>m_ownerDBViewId</c>: the sheet or
         /// drawing view whose annotations and view-specific graphics hold it (a text note placed on a sheet names the
@@ -371,6 +381,53 @@ namespace RvtIO.Model
         [JsonIgnore]
         public double[]? ViewportOffset { get; set; }
 
+        /// <summary>For a viewport: the origin of the view title's extension line on the sheet (feet), [x, y, z];
+        /// null when the reader did not decode it.</summary>
+        [JsonIgnore]
+        public double[]? ViewportLabelOrigin { get; set; }
+
+        /// <summary>For a viewport: the length of the view title's extension line (feet); null when the reader
+        /// did not decode it.</summary>
+        [JsonIgnore]
+        public double? ViewportLabelLength { get; set; }
+
+        /// <summary>For a view: the crop frame of its viewer (the crop region Revit prints), in view feet: the
+        /// origin and the right/up axes of the view, and the crop rectangle. Null when the reader did not decode
+        /// it; <see cref="ViewCropFrame.Active"/> is false when no side is active (Revit prints the whole model)
+        /// or the rectangle runs past ±10000 feet.</summary>
+        [JsonIgnore]
+        public ViewCropFrame? ViewCrop { get; set; }
+
+        internal ViewModelBounds? OrthographicModelBounds { get; set; }
+        internal bool HasSavedOrthographicProjection { get; set; }
+        internal ViewModelDisplay? OrthographicDisplay { get; set; }
+        internal ViewModelDisplay? SectionDisplay { get; set; }
+        internal ViewSolarStudy? SolarStudy { get; set; }
+
+        internal bool? ViewAnnotationCropActive { get; set; }
+
+        // Annotation crop offsets are in paper feet, relative to the model crop.
+        internal (double Left, double Right, double Top, double Bottom)? ViewAnnotationCrop { get; set; }
+
+        internal (int ParentId, double[] Head, double[]? Elbow)? SectionCallout { get; set; }
+        internal (int ParentId, int TargetViewId, ViewCropFrame Boundary, double[] Head, double[]? Elbow)?
+            ReferenceCallout { get; set; }
+
+        internal (double Width, double Scale, bool Mirrored)? DetailInsulation { get; set; }
+        internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak { get; set; }
+        internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch { get; set; }
+        internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills { get; set; }
+        internal Internal.PlacedRepeatingDetail? RepeatingDetail { get; set; }
+        internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle { get; set; }
+        internal (double X, double Y, double Radius)? DetailCircle { get; set; }
+        internal (double Width, double Height)? ImagePaperSize { get; set; }
+        internal int? ImageHolderId { get; set; }
+        internal (double X, double Y)? RoomLegendOrigin { get; set; }
+        internal (double Width, double Height)? ColorLegendSwatch { get; set; }
+        internal (double Width, double Height)? ImageInstanceScale { get; set; }
+        internal IReadOnlyList<(double X, double Y)>? SitePropertyCurve { get; set; }
+        internal (double X, double Y)? SitePropertyArcCenter { get; set; }
+
         /// <summary>Exact BaseRailing.m_baseRailingSymbolId stored by this occurrence.</summary>
         [JsonIgnore]
         internal int? SerializedBaseRailingSymbolId
@@ -394,6 +451,14 @@ namespace RvtIO.Model
         /// only a unique, non-inplace family with no nested instances is admitted.</summary>
         [JsonIgnore]
         internal (int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)? OwnSingleFamilyCutout { get; set; }
+        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols { get; set; }
+        internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
+        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
+        /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>
+        internal double[][]? FlexDuctAxisNodes { get; set; }
+        internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap { get; set; }
+        internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow { get; set; }
+        internal RvtIO.Internal.PlacedPipeFitting? PipeFitting { get; set; }
 
         /// <summary>Own phase-4 cutout instance IDs in source order, not inferred inverse hosts.</summary>
         [JsonIgnore]
@@ -495,6 +560,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? NativeHeaderDesignOptionId { get; set; }
 
+        /// <summary>PhaseFilterElem.m_phaseStatusPresentation: how a phase filter presents each element status
+        /// (Revit's ElementOnPhaseStatus order; 0 = not displayed). Null for another element.</summary>
+        [JsonIgnore]
+        internal int[]? SerializedPhaseStatusPresentation { get; set; }
+
         /// <summary>DesignOptionSet.m_mainDesignOption of a design option set (class 1080): the primary option; null when not decoded.</summary>
         [JsonIgnore]
         internal int? NativePrimaryDesignOptionId { get; set; }
@@ -519,6 +589,8 @@ namespace RvtIO.Model
         /// <summary>The bars of a reinforcement element (Rebar, RebarInSystem), null for every other element.</summary>
         [JsonIgnore]
         internal Parsing.RebarBars? RebarBars { get; set; }
+        internal Parsing.PlanWire? PlanWire { get; set; }
+        internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline { get; set; }
 
         [JsonIgnore]
         internal Parsing.AreaSketchPlane? AreaReinforcementPlane { get; set; }
@@ -617,6 +689,15 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal double? SerializedMaterialTransparency { get; set; }
 
+        /// <summary>Whether the material uses the appearance asset in place of its stored shading colour.</summary>
+        [JsonIgnore]
+        internal bool? SerializedMaterialUsesRenderAppearance { get; set; }
+
+        /// <summary>The colour (Revit 0x00BBGGRR) of the material's appearance asset, the one a Realistic view draws; null when the
+        /// asset holds no plain colour (a texture, or an asset the file does not store).</summary>
+        [JsonIgnore]
+        internal int? SerializedMaterialAssetColor { get; set; }
+
         /// <summary>The lowest and highest elevation (feet) at which a Grid is shown in plan views
         /// (the V envelope of its DatumPlane surface).</summary>
         [JsonIgnore]
@@ -631,6 +712,16 @@ namespace RvtIO.Model
         /// legacy public Layers so source cannot change geometry or material contents.</summary>
         [JsonIgnore]
         internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers { get; set; }
+        internal (int Exterior, int Interior)? SerializedHostTypeShellLayers { get; set; }
+
+        /// <summary>Fill pattern element id and colour (BGR) the wall type's cut is drawn with in a
+        /// coarse-detail view, from the single exact BasicWallType's compound structure.</summary>
+        [JsonIgnore]
+        internal (int PatternId, int Color)? SerializedHostTypeCoarseFill { get; set; }
+
+        /// <summary>Index of the layer of variable thickness a roof or floor type names in its compound structure.</summary>
+        [JsonIgnore]
+        internal int? SerializedVariableLayerIndex { get; set; }
 
         /// <summary>Own thick CompoundCeilingType's original getter result, in internal feet.
         /// Only the validated null-vertical-structure branch; not a public parameter override.</summary>
@@ -765,6 +856,9 @@ namespace RvtIO.Model
         /// (JoinToRoofGStep with m_baseOrTop = 1); null when unvalidated.</summary>
         [JsonIgnore]
         internal bool? SerializedWallJoinedToTop { get; set; }
+
+        /// <summary>Targets from this wall's verified native top-attachment geometry steps.</summary>
+        internal int[]? SerializedWallTopAttachmentTargets { get; set; }
 
         /// <summary>The export id of the element: its episode GUID with the last
         /// 32 bits XORed with the original element id (Global/History and Global/ElemTable);
@@ -1191,6 +1285,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal GridPlaneData? GridPlane { get; set; }
 
+        /// <summary>For a level: its datum plane (envelope, origin, X / Y vectors, feet).</summary>
         [JsonIgnore]
         internal GridPlaneData? LevelPlane { get; set; }
 
@@ -1222,6 +1317,8 @@ namespace RvtIO.Model
         /// reference graph contains a wall.
         /// </summary>
         public int? SerializedHostId { get; set; }
+
+        internal (int SurfaceId, int BoundaryElementId)? SerializedSiteBoundary { get; set; }
 
         /// <summary>
         /// The workset ID of the element as returned by Autodesk.Revit.DB.Element.WorksetId.

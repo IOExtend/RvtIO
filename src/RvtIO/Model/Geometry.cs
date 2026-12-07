@@ -138,6 +138,8 @@ namespace RvtIO.Model
         /// <summary>List of edges with 3D coordinates.</summary>
         public List<GeoEdge>? Edges { get; set; }
 
+        internal List<RvtIO.Internal.ViewFacingLine>? ViewFacingLines { get; set; }
+
         /// <summary>Unique vertices [x, y, z] in feet, deduplicated across all faces.</summary>
         public List<double[]>? Vertices { get; set; }
 
@@ -286,9 +288,14 @@ namespace RvtIO.Model
             return ReferenceEquals(previous, DeferredAxis) ? zero : previous;
         }
 
+        // A saved direction filter excludes this face along the vertical axis of its current frame.
+        internal bool ExcludedFromTopPlan { get; set; }
+
         /// <summary>GFace.m_renderStyleId: the material element id of the face (internal; not serialized).</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal int? RenderStyleId { get; set; }
+        internal RvtIO.Internal.ModelFacePattern? ModelPattern { get; set; }
+        internal IReadOnlyList<RvtIO.Internal.SurfaceMaterialRegion>? SurfaceRegions { get; set; }
 
         /// <summary>Plane origin [x, y, z] in feet.</summary>
         public double[] Origin { get; set; }
@@ -382,6 +389,12 @@ namespace RvtIO.Model
         /// <summary>True for a tessellated patch of a non-planar surface.</summary>
         internal bool CurvedSurface { get; set; }
 
+        /// <summary>Triangle supplied directly by a serialized polygon mesh.</summary>
+        internal bool PolygonMesh { get; set; }
+
+        /// <summary>The graphics style (GStyleElem id) of the polygon mesh node of a mesh face; -1 for none.</summary>
+        internal int PolyMeshStyle { get; set; } = -1;
+
         /// <summary>The face lies on a plane surface of the file (GRepFace.PlaneSurface); kept through placing and copying of
         /// the geometry.</summary>
         internal bool PlaneSurface { get; set; }
@@ -437,6 +450,10 @@ namespace RvtIO.Model
         /// <summary>GInfo tag of that face, the number its element's geometry history gives it; meaningful only with
         /// <see cref="GInfoFlags"/>.</summary>
         internal int GInfoTag { get; set; }
+
+        /// <summary>Whether the serialized Face is an earlier state of its solid (see <see cref="ProductRules.FaceActiveFlag"/>).
+        /// False for a face whose flags are not known.</summary>
+        internal bool Retired => GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) == 0;
 
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>

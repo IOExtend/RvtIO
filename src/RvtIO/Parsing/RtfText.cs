@@ -14,7 +14,7 @@ namespace RvtIO.Parsing;
 internal static class RtfText
 {
     /// <summary>A run of the text: bytes of a code page, or one Unicode character taken from a \uNNNN escape.</summary>
-    private sealed record Segment(byte[]? Bytes, char? Character, int CodePage);
+    private sealed record Segment(byte[]? Bytes, char? Character, int CodePage, bool Underlined);
 
     /// <summary>Parses an RTF string.</summary>
     /// <param name="data">The bytes that hold the RTF.</param>
@@ -23,7 +23,11 @@ internal static class RtfText
     /// <returns>The plain text, the font size in points when the RTF declares one, or null when the bytes are not an
     /// RTF string.</returns>
     public static (string Text, double? FontSizePoints)? Parse(byte[] data, int start, int end)
+        => Parse(data, start, end, out _);
+
+    internal static (string Text, double? FontSizePoints)? Parse(byte[] data, int start, int end, out bool underlined)
     {
+        underlined = false;
         if (start < 0 || end > data.Length || start + 6 > end) return null;
         if (data[start] != (byte)'{' || data[start + 1] != (byte)'\\') return null;
         if (data[start + 2] != (byte)'r' || data[start + 3] != (byte)'t' || data[start + 4] != (byte)'f'
@@ -40,11 +44,13 @@ internal static class RtfText
         int fallbackLength = 1;
         var fallbackStack = new Stack<int>();
         var codePageStack = new Stack<int>();
+        var underlineStack = new Stack<bool>();
+        bool underline = false;
 
         void Flush()
         {
             if (bytes.Count == 0) return;
-            segments.Add(new Segment(bytes.ToArray(), null, codePage));
+            segments.Add(new Segment(bytes.ToArray(), null, codePage, underline));
             bytes.Clear();
         }
 
@@ -57,6 +63,7 @@ internal static class RtfText
                 depth++;
                 fallbackStack.Push(fallbackLength);
                 codePageStack.Push(codePage);
+                underlineStack.Push(underline);
                 fallback = 0;
                 int word = i + 1;
                 if (word + 1 < end && data[word] == (byte)'\\' && data[word + 1] == (byte)'*')
@@ -78,6 +85,7 @@ internal static class RtfText
                 Flush();
                 depth = Math.Max(0, depth - 1);
                 if (codePageStack.Count > 0) codePage = codePageStack.Pop();
+                if (underlineStack.Count > 0) underline = underlineStack.Pop();
                 if (fallbackStack.Count > 0) fallbackLength = fallbackStack.Pop();
                 fallback = 0;
                 i++;
@@ -137,7 +145,7 @@ internal static class RtfText
                         // A Unicode character is not a byte of the code page: it is added to the text as it is, and the
                         // fallback characters the escape repeats for a reader without Unicode are skipped below.
                         Flush();
-                        segments.Add(new Segment(null, (char)code, codePage));
+                        segments.Add(new Segment(null, (char)code, codePage, underline));
                         fallback = fallbackLength;
                     }
                     if (at < end && data[at] == (byte)' ') at++;
@@ -162,6 +170,10 @@ internal static class RtfText
                         case "par" or "line": bytes.Add((byte)'\n'); break;
                         case "tab": bytes.Add((byte)'\t'); break;
                         case "fs" when number > 0: fontSize = number / 2.0; break;
+                        case "ul" or "ulnone" or "plain":
+                            Flush();
+                            underline = name == "ul" && number != 0;
+                            break;
                         // The standard control word is \ansicpg; Revit also writes \ansicp, which is accepted as an
                         // alias. A new code page starts a new run so the bytes of two pages are never decoded together.
                         case "ansicpg" or "ansicp" when number > 0:
@@ -184,13 +196,44 @@ internal static class RtfText
         Flush();
 
         var builder = new StringBuilder();
+        bool hasUnderline = false, hasPlain = false;
         foreach (var segment in segments)
         {
-            if (segment.Character is char character) builder.Append(character);
-            else builder.Append(DecodeBytes(segment.Bytes!, segment.CodePage));
+            string text = segment.Character is char character ? character.ToString() : DecodeBytes(segment.Bytes!, segment.CodePage);
+            builder.Append(text);
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (segment.Underlined) hasUnderline = true;
+            else hasPlain = true;
         }
+        underlined = hasUnderline && !hasPlain;
         string plain = builder.ToString().Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd();
         return (plain, fontSize);
+    }
+
+    /// <summary>True when every font of the RTF font table is Arial and no run of the text is bold or italic: the
+    /// text is laid out with the regular Arial of the system, as Revit lays out a title block text.</summary>
+    /// <param name="data">The bytes that hold the RTF.</param>
+    /// <param name="start">The offset of the opening brace.</param>
+    /// <param name="end">The offset one past the last byte to read.</param>
+    internal static bool IsRegularArial(byte[] data, int start, int end)
+    {
+        if (start < 0 || end > data.Length || start + 6 > end
+            || data[start] != (byte)'{' || data[start + 1] != (byte)'\\') return false;
+        string rtf = Encoding.Latin1.GetString(data, start, end - start);
+        int table = rtf.IndexOf("\\fonttbl", StringComparison.Ordinal);
+        if (table < 0) return false;
+        int depth = 0, tableEnd = -1;
+        for (int i = table; i < rtf.Length; i++)
+        {
+            if (rtf[i] == '{') depth++;
+            else if (rtf[i] == '}' && --depth < 0) { tableEnd = i; break; }
+        }
+        if (tableEnd < 0) return false;
+        var fonts = System.Text.RegularExpressions.Regex.Matches(rtf[table..tableEnd], @"\{(?:\\[A-Za-z]+-?\d*)+ ([^;{}\\]+);\}");
+        if (fonts.Count == 0 || fonts.Any(font => !font.Groups[1].Value.Trim().Equals("Arial", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        // \b and \i switch a style on; \b0 and \i0 switch it off.
+        return !System.Text.RegularExpressions.Regex.IsMatch(rtf[tableEnd..], @"\\[bi](?:[1-9]\d*)?(?![A-Za-z0-9])");
     }
 
     /// <summary>Decodes the bytes of one code page run: strict UTF-8 first (Revit writes UTF-8 text inside the RTF of many

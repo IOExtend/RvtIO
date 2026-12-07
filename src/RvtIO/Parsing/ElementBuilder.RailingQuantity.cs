@@ -5,6 +5,23 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
+    private static Dictionary<int, TfBlockDeserializer.SavedRailingPlanLoop[]>? ReadSavedRailingPlans(ParsingState state)
+    {
+        if (state.LegacyStairRoots.Count == 0) return null;
+        Dictionary<int, TfBlockDeserializer.SavedRailingPlanLoop[]>? plans = null;
+        foreach (var (id, source) in state.RailingQuantityInputs)
+        {
+            if (source is not (1, { ClassId: 485, SymbolId: > 0 and int symbolId } occurrence)
+                || occurrence.OwnerId != id || state.StairClassRoot(id) is not { BlockCount: 1, ClassId: 485 }
+                || state.StairClassRoot((uint)symbolId) is not { BlockCount: 1, ClassId: 492 }
+                || state.RailingQuantityInputs.GetValueOrDefault((uint)symbolId) is not
+                    (1, { ClassId: 492, PlanLoops: { Length: > 0 } loops } symbol)
+                || symbol.OwnerId != symbolId || symbol.RailingId != occurrence.OwnerId) continue;
+            (plans ??= []).Add(occurrence.OwnerId, loops);
+        }
+        return plans;
+    }
+
     internal static void ApplyValidatedRailingLengths(IReadOnlyList<Element> elements, ParsingState state)
     {
         foreach (var element in elements) element.ValidatedRailingLengthFeet = null;
