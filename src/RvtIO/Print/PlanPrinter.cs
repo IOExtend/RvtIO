@@ -2251,9 +2251,8 @@ public static partial class PlanPrinter
             if (clipRect is { } doorClip && !ElevationPrinter.ClipSegment(ex0, ey0, ex1, ey1,
                 doorClip.X0, doorClip.Y0, doorClip.X1, doorClip.Y1, out ex0, out ey0, out ex1, out ey1)) continue;
             double a0 = Math.Atan2(tipY - hy, tipX - hx) * 180 / Math.PI;
-            double a1 = Math.Atan2(ey - hy, ex - hx) * 180 / Math.PI;
-            while (a1 < a0) a1 += 360;
-            if (a1 - a0 > 270) a1 -= 360;
+            // The swing is the short way from the open leaf to the closed one, a quarter turn.
+            double a1 = a0 + Math.IEEERemainder(Math.Atan2(ey - hy, ex - hx) * 180 / Math.PI - a0, 360);
             if (doorInk is PdfColor ink && doorPen > 0)
             {
                 canvas.DrawLine(ToX(ex0), ToY(ey0), ToX(ex1), ToY(ey1), doorPen, ink);

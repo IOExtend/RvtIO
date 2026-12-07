@@ -5355,6 +5355,32 @@ public class PlanPrinterTests
         return count;
     }
 
+    [Theory]
+    [InlineData(1000, 0, 500)]
+    [InlineData(1000, 0, -500)]
+    [InlineData(-1000, 0, 500)]
+    [InlineData(-1000, 0, -500)]
+    [InlineData(0, 1000, 500)]
+    [InlineData(0, 1000, -500)]
+    [InlineData(0, -1000, 500)]
+    [InlineData(0, -1000, -500)]
+    public void DrawContent_SwingsADoorThroughAQuarterTurnWhateverTheWallDirection(double x, double y, double side)
+    {
+        // The middle of the plan, which picks the side the door opens to, lies on one side of the wall or the other.
+        double middleX = x == 0 ? side : x / 2, middleY = y == 0 ? side : y / 2;
+        var content = new PlanPrinter.PlanContent(
+            Walls: [(1, 0, 0, x, y, 200)], Columns: [], Grids: [],
+            Gaps: new Dictionary<int, List<(double From, double To)>> { [1] = [(100, 900)] },
+            WindowGaps: [], DoorGaps: [(1, 100, 900)], FloorLoops: [], OpeningLoops: [], Rooms: [], Furniture: [],
+            Tags: [], MinX: middleX - 1500, MinY: middleY - 1500, MaxX: middleX + 1500, MaxY: middleY + 1500);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, drawFallbackDimensions: false);
+
+        // A quarter turn is one Bezier segment; three quarters would be three.
+        Assert.Equal(2, page.Content.Split(" c ").Length);
+    }
+
     [Fact]
     public void InViewBasis_RotatesWallsRoomsAndBounds()
     {
