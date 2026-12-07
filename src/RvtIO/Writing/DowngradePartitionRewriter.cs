@@ -51,10 +51,6 @@ internal static class DowngradePartitionRewriter
         if (sourceWidth is not (4 or 8) || targetWidth is not (4 or 8))
             throw new ArgumentOutOfRangeException(nameof(targetWidth), "Element identifier byte width must be 4 or 8.");
 
-        var pageCheck = PageCodec.VerifyStream(stored);
-        if (pageCheck.Status is PageCheckStatus.BadPage or PageCheckStatus.BadTail)
-            throw new InvalidDataException($"Partition stream fails page parity at page {pageCheck.Page} ({pageCheck.Status}).");
-
         ulong sourceTerminator = sourceWidth == 8 ? ulong.MaxValue : uint.MaxValue;
         ulong targetTerminator = targetWidth == 8 ? ulong.MaxValue : uint.MaxValue;
         using var output = new PageCodec.PagedOutput(destination);
@@ -99,7 +95,12 @@ internal static class DowngradePartitionRewriter
             });
         Action<PartitionFraming.Record> write = pending is null ? writer.Write : pending.Write;
         if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, write, out var sourceFailure, out _,
-            blocks, chainBuffer, omitBodiesForOwners: knownDropped))
+            blocks, chainBuffer, omitBodiesForOwners: knownDropped, validatePage: static (bytes, page) =>
+            {
+                var status = PageCodec.Verify(bytes.Span).Status;
+                if (status is PageCheckStatus.BadPage or PageCheckStatus.BadTail)
+                    throw new InvalidDataException($"Partition stream fails page parity at page {page} ({status}).");
+            }))
             throw new InvalidDataException($"Partition stream framing is invalid: {sourceFailure}.");
         pending?.ReleaseBuffers();
         if (releaseSourceBuffer) chainBuffer.Capacity = 0;
@@ -109,10 +110,12 @@ internal static class DowngradePartitionRewriter
             throw new InvalidDataException("The partition is missing a channel or record required by the project edits.");
         var entry = output.Finish();
 
-        var pageVerify = PageCodec.VerifyStream(destination);
-        if (pageVerify.Status != PageCheckStatus.Valid)
-            throw new InvalidDataException($"Rewritten partition stream failed page parity ({pageVerify.Status} at page {pageVerify.Page}).");
-        if (!PartitionFraming.VerifyStreamRecords(destination, targetTags, targetWidth, out string? failure))
+        if (!PartitionFraming.VerifyStreamRecords(destination, targetTags, targetWidth, out string? failure, static (bytes, page) =>
+        {
+            var status = PageCodec.Verify(bytes.Span).Status;
+            if (status != PageCheckStatus.Valid)
+                throw new InvalidDataException($"Rewritten partition stream failed page parity ({status} at page {page}).");
+        }))
             throw new InvalidDataException($"Rewritten partition stream failed record verification: {failure}.");
         return entry;
 

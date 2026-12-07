@@ -443,6 +443,37 @@ public sealed class PartitionStreamEditorTests
         Assert.Contains("mismatched Adler-32 checksum", failure);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void StreamRecordVerificationChecksParityAfterTheLogicalTerminator(int damagedPage)
+    {
+        const int stride = PagedGzipStream.PageStride;
+        byte[] original = BuildPartitionStream(
+            8, SampleTags, MakeStandardBlock(8, keyed: false, [(5UL, 42, [1, 2, 3])]));
+        byte[] payload = PartitionFraming.RemoveTails(original)!;
+        Array.Resize(ref payload, 2 * PagedGzipStream.PageDataLength + 64);
+        byte[] stored = PageCodec.Encode(payload);
+        var visited = new List<int>();
+        using var valid = new MemoryStream(stored);
+        Assert.True(PartitionFraming.VerifyStreamRecords(valid, SampleTags, 8, out var failure, CheckPage), failure);
+        Assert.Equal([0, 1, 2], visited);
+
+        int checkByte = damagedPage == 2 ? stored.Length - 1 : stride + PagedGzipStream.PageDataLength + 4;
+        stored[checkByte] ^= 0x80;
+        using var damaged = new MemoryStream(stored);
+        Assert.True(PartitionFraming.VerifyStreamRecords(damaged, SampleTags, 8, out failure), failure);
+        Assert.False(PartitionFraming.VerifyStreamRecords(damaged, SampleTags, 8, out failure, CheckPage));
+        Assert.Equal($"Invalid parity at page {damagedPage}.", failure);
+
+        void CheckPage(ReadOnlyMemory<byte> page, int index)
+        {
+            visited.Add(index);
+            if (PageCodec.Verify(page.Span).Status != PageCheckStatus.Valid)
+                throw new InvalidDataException($"Invalid parity at page {index}.");
+        }
+    }
+
     private static void InspectBlockMetadata(
         byte[] strippedBody,
         out (uint FirstUpperFlags, uint FirstOpaque, uint SignatureBytes, uint SignatureChars) block0,

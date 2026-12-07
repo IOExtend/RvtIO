@@ -109,24 +109,27 @@ internal static partial class PartitionFraming
     // and checks the complete framing, but the callback receives empty Body and Item.
     internal static bool WalkStream(Stream stored, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null,
-        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool? streamRecords = null) =>
+        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool? streamRecords = null,
+        Action<ReadOnlyMemory<byte>, int>? validatePage = null) =>
         WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock, chainBuffer,
-            streamRecords ?? UseStreamedRecords, omitBodiesForOwners);
+            streamRecords ?? UseStreamedRecords, omitBodiesForOwners, validatePage: validatePage);
 
-    internal static bool VerifyStreamRecords(Stream stored, Tags tags, int idWidth, out string? failure) =>
+    internal static bool VerifyStreamRecords(Stream stored, Tags tags, int idWidth, out string? failure,
+        Action<ReadOnlyMemory<byte>, int>? validatePage = null) =>
         WalkCore(default, stored, tags, idWidth, static _ => { }, out failure, out _, null, null,
-            streamRecords: true, verifyChecksums: true);
+            streamRecords: true, verifyChecksums: true, validatePage: validatePage);
 
     private static bool WalkCore(ReadOnlyMemory<byte> raw, Stream? stored, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, List<int>? segmentLengths, List<byte[]>? segmentBytes,
         BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null, bool streamRecords = false,
-        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool verifyChecksums = false)
+        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool verifyChecksums = false,
+        Action<ReadOnlyMemory<byte>, int>? validatePage = null)
     {
         failure = null;
         blocks = 0;
         try
         {
-            var pages = stored is null ? null : new PartitionPages(stored);
+            var pages = stored is null ? null : new PartitionPages(stored, validatePage);
             var input = new Cursor(raw, paged: true, pages);
             Require(input.U32() == 9 && input.U32() == 0, "format");
             var keys = new HashSet<string>();
@@ -421,20 +424,24 @@ internal static partial class PartitionFraming
         private const int DataLength = PagedGzipStream.PageDataLength;
         private const int Stride = PagedGzipStream.PageStride;
         private readonly Stream stored;
+        private readonly long storedLength;
         private readonly long tailTagLimit;
+        private readonly Action<ReadOnlyMemory<byte>, int>? validatePage;
         private readonly byte[] page = new byte[Stride];
         private byte[] member = [];
         private long pageStart = -1;
         private long nextTail = DataLength;
+        private long nextUnverifiedPage;
 
-        internal PartitionPages(Stream stored)
+        internal PartitionPages(Stream stored, Action<ReadOnlyMemory<byte>, int>? validatePage)
         {
             this.stored = stored;
-            long bytes = stored.Length;
-            Require(bytes % Stride <= DataLength, "page-framing");
-            Length = checked((int)(bytes - bytes / Stride * PagedGzipStream.SegmentLength));
+            this.validatePage = validatePage;
+            storedLength = stored.Length;
+            Require(storedLength % Stride <= DataLength, "page-framing");
+            Length = checked((int)(storedLength - storedLength / Stride * PagedGzipStream.SegmentLength));
             // The last complete tail may have a different tag when the stream ends there.
-            tailTagLimit = bytes - PagedGzipStream.SegmentLength;
+            tailTagLimit = storedLength - PagedGzipStream.SegmentLength;
         }
 
         internal int Length { get; }
@@ -446,7 +453,30 @@ internal static partial class PartitionFraming
             return member.AsMemory(0, length);
         }
 
-        internal void CheckRemainingTails() => CheckTailsBefore(tailTagLimit);
+        internal void CheckRemainingTails()
+        {
+            // The physical parity check covers bytes after the logical partition terminator as well.
+            CheckPagesBefore(storedLength);
+            CheckTailsBefore(tailTagLimit);
+        }
+
+        private void CheckPagesBefore(long limit)
+        {
+            if (validatePage is null) return;
+            while (nextUnverifiedPage < limit)
+            {
+                int length = (int)Math.Min(Stride, storedLength - nextUnverifiedPage);
+                stored.Position = nextUnverifiedPage;
+                stored.ReadExactly(page.AsSpan(0, length));
+                CheckPage(length);
+            }
+        }
+
+        private void CheckPage(int length)
+        {
+            validatePage!(page.AsMemory(0, length), (int)(nextUnverifiedPage / Stride));
+            nextUnverifiedPage += length;
+        }
 
         private void CheckTailsBefore(long offset)
         {
@@ -470,11 +500,14 @@ internal static partial class PartitionFraming
                 if (pageStart != start)
                 {
                     long physical = start / DataLength * Stride;
+                    CheckPagesBefore(physical);
                     CheckTailsBefore(physical);
                     bool hasTailTag = nextTail == physical + DataLength && nextTail < tailTagLimit;
-                    int length = hasTailTag ? Stride : (int)Math.Min(DataLength, Length - start);
+                    int length = validatePage != null ? (int)Math.Min(Stride, storedLength - physical)
+                        : hasTailTag ? Stride : (int)Math.Min(DataLength, Length - start);
                     stored.Position = physical;
                     stored.ReadExactly(page.AsSpan(0, length));
+                    if (validatePage != null && nextUnverifiedPage == physical) CheckPage(length);
                     if (hasTailTag)
                     {
                         CheckTail(page.AsSpan(DataLength, 2));
