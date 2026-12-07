@@ -136,9 +136,10 @@ public static partial class PlanPrinter
 
     private static void DrawColumns(PdfPage page, RvtDocument? document, PlanContent content, double scale, double width,
         Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clip,
-        Func<int, PdfColor?>? contextInk)
+        Func<int, PdfColor?>? contextInk, bool wireframe)
     {
-        var white = new PdfColor(1, 1, 1);
+        // A cut column covers what is under it, except in a wireframe view, which hides nothing.
+        PdfColor? cover = wireframe ? null : new PdfColor(1, 1, 1);
         // What ends under the cut is seen from above, in the projection pen, and lies under the cut columns.
         foreach (var below in content.ColumnProfiles?.Values.Where(profile => profile.Below) ?? [])
         {
@@ -160,7 +161,8 @@ public static partial class PlanPrinter
             if (content.ColumnProfiles?.GetValueOrDefault(i) is not { } profile)
             {
                 var column = content.Columns[i];
-                page.DrawRectangle(toX(column.X), toY(column.Y), column.Width / scale, column.Height / scale, width, 1);
+                page.DrawRectangle(toX(column.X), toY(column.Y), column.Width / scale, column.Height / scale, width,
+                    wireframe ? null : 1);
                 continue;
             }
             if (profile.Below) continue;
@@ -177,11 +179,15 @@ public static partial class PlanPrinter
             {
                 if (clip is { } frame)
                     page.BeginClip(toX(frame.X0), toY(frame.Y0), toX(frame.X1) - toX(frame.X0), toY(frame.Y1) - toY(frame.Y0));
-                page.DrawFilledCircle(toX(circle.X), toY(circle.Y), circle.Radius / scale, cutWidth, white,
-                    ink ?? new PdfColor(0, 0, 0));
+                if (cover is { } white)
+                    page.DrawFilledCircle(toX(circle.X), toY(circle.Y), circle.Radius / scale, cutWidth, white,
+                        ink ?? new PdfColor(0, 0, 0));
+                else
+                    page.DrawArc(toX(circle.X), toY(circle.Y), circle.Radius / scale, 0, 360, cutWidth,
+                        ink ?? new PdfColor(0, 0, 0));
                 if (clip != null) page.EndClip();
             }
-            else DrawClippedOutline(new PdfPlanCanvas(page), profile.Ring, toX, toY, cutWidth, white, clip, ink: ink);
+            else DrawClippedOutline(new PdfPlanCanvas(page), profile.Ring, toX, toY, cutWidth, cover, clip, ink: ink);
 
             if (document != null && ink.HasValue)
             {

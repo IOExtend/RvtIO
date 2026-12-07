@@ -4550,6 +4550,47 @@ public class PlanPrinterTests
             $"{color}{x1 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} m {x2 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} l S"), page.Content);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void DrawContent_CoversWithACutColumnOnlyOutsideAWireframeView(bool round, bool wireframe)
+    {
+        const int levelId = 10, viewId = 30;
+        var column = Column(20, levelId, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        var geometry = ExtrudePlanRing([(0, 2), (2, 0), (4, 2), (2, 4)]);
+        if (round)
+        {
+            geometry.Faces[0].PlaneSurface = geometry.Faces[1].PlaneSurface = true;
+            foreach (var side in geometry.Faces.Skip(2))
+            {
+                side.CurvedSurface = true;
+                side.AnalyticCylinderAxis = [0, 0, 1];
+                side.AnalyticCylinderOrigin = [2, 2, 0];
+                side.AnalyticCylinderRadius = 2;
+            }
+            geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        }
+        column.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(levelId, "Level 1", 0), column, new Element { Id = viewId }],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4], [levelId]) },
+            WireframePlans = wireframe ? new Dictionary<int, bool> { [viewId] = false } : null,
+        });
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+
+        Assert.Equal(round, Assert.Single(content.ColumnProfiles!.Values).Circle.HasValue);
+        Assert.Equal(!wireframe, page.Content.Contains("1 1 1 rg", StringComparison.Ordinal));
+        Assert.Equal(round ? 4 : 0, System.Text.RegularExpressions.Regex.Matches(page.Content, " c ").Count);
+    }
+
     private static Element Grid(int id, double x1, double y1, double x2, double y2) => new()
     {
         Id = id,

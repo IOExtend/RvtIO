@@ -2366,12 +2366,15 @@ public static partial class PlanPrinter
             if (Math.Abs(SignedArea(opening)) > 1e-8)
                 DrawClippedOutline(canvas, opening, ToX, ToY, 0.18, (PdfColor?)null, clipRect);
 
+        bool openColumns = planViewId is int columnView
+            && document?.RawData.WireframePlans?.ContainsKey(columnView) == true;
         if (page != null)
             DrawColumns(page, document, content, scale, columnLine, ToX, ToY, clipRect,
-                mediumEngineeringPlan ? category => ContextInk(category, true) : null);
+                mediumEngineeringPlan ? category => ContextInk(category, true) : null, openColumns);
         else
             foreach (var column in content.Columns)
-                canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2, 1);
+                canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2,
+                    openColumns ? null : 1);
 
         // The lines drawn in the view itself lie over the model and its white covers, each in its line style.
         if (page != null && content.DetailLines is { Count: > 0 } viewLines)
