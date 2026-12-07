@@ -1296,11 +1296,10 @@ public static partial class SheetComposer
             if (sections.Count == 0)
                 sections.Add((schedule.Columns.Select(column => column.Heading).ToList(), new(), null));
         }
-        // The grid starts below the title area. Outer verticals run header-top to table bottom at the
-        // outline weight when the schedule shows its outline (else the header box stands alone at the grid
-        // weight); inner verticals span each header and body row; title and band rows have none.
+        // The column rules start below the title area; title and band rows have none inside. Grid lines ring every cell,
+        // so without an outline the outer rules close the title area, the header and the body at the grid weight.
         double gridTop = y;
-        if (separateTableBlocks && schedule.ShowGridLines && !schedule.ShowOutline && gridTop < tableTop)
+        if (schedule.ShowGridLines && !schedule.ShowOutline && gridTop < tableTop)
         {
             page.DrawLine(edges[0], tableTop, edges[^1], tableTop, gridMm);
             page.DrawLine(edges[0], tableTop, edges[0], gridTop, gridMm);
@@ -1418,10 +1417,7 @@ public static partial class SheetComposer
             if (separateTableBlocks && schedule.ShowGridLines && bodyTop > y) DrawColumnRules(bodyTop, y);
         }
         if (!separateTableBlocks && schedule.ShowGridLines && y < gridTop)
-        {
-            for (int i = 1; i < edges.Length - 1; i++)
-                page.DrawLine(edges[i], gridTop, edges[i], y, gridMm);
-        }
+            DrawColumnRules(gridTop, y);
         // The outline closes the table at its own weight: the top rule, the outer verticals and the bottom
         // rule. Without an outline the header box and body rules stand as drawn above.
         if (schedule.ShowOutline && y < tableTop)

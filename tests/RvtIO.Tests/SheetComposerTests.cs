@@ -1129,6 +1129,40 @@ public class SheetComposerTests
             Assert.Contains("200 500 m 200 448.25 l S", content);
     }
 
+    // Grid lines ring every cell of a schedule, so one without an outline still closes its title and its rows.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Render_RingsAScheduleWithItsGridLines(bool grid)
+    {
+        const int sheet = 100, instance = 401, schedule = 402;
+        const double pointsPerFoot = 12 * 72;
+        var document = Document(Sheet(sheet, "A101", "Notes"), TitleBlockType(300), TitleBlock(301, sheet, 300),
+            new Element
+            {
+                Id = instance, CategoryId = (int)BuiltInCategory.OST_ScheduleGraphics, SerializedOwnerDbViewId = sheet,
+            });
+        document.RawData.ScheduleInstances = new Dictionary<int, (int, double, double)>
+            { [instance] = (schedule, 100 / pointsPerFoot, 500 / pointsPerFoot) };
+        document.RawData.ScheduleTables = new Dictionary<int, TfBlockDeserializer.ScheduleTableDef>
+        {
+            [schedule] = new([("Level", 100 / pointsPerFoot), ("Topic", 100 / pointsPerFoot)],
+                (int)BuiltInCategory.OST_GenericModel, true, true, grid, false, 0, 0, 20 / pointsPerFoot, [],
+                [new(["Level", "Topic"], 0, 1)], 0)
+            { TitleText = "How" },
+        };
+
+        string content = Assert.Single(SheetComposer.Render(document, sheet).Pages).Content;
+
+        // The title row from 500 down to 480 points, then the header and one row.
+        string[] rules =
+        [
+            "100 500 m 300 500 l S", "100 500 m 100 480 l S", "300 500 m 300 480 l S",
+            "100 480 m 100 445.512 l S", "200 480 m 200 445.512 l S", "300 480 m 300 445.512 l S",
+        ];
+        Assert.All(rules, rule => Assert.Equal(grid, content.Contains(rule, StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void Render_PlacesAnUncroppedPlanAtItsStoredOriginAndScale()
     {
