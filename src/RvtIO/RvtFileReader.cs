@@ -422,9 +422,9 @@ public partial class RvtFileReader
         var familyForgeIdsByChunk = new Dictionary<uint, List<string>>?[state.Chunks.Count];
         var nonRecordReferences = new HashSet<PartitionChunks.Chunk>(nonRecordChunks.Count, ReferenceEqualityComparer.Instance);
         for (int i = 0; i < nonRecordChunks.Count; i++) nonRecordReferences.Add(nonRecordChunks.Reference(i));
-        // With local name scanning, take the other byte-only findings while the same bounded chunk is in memory.
+        // Take the other byte-only findings while the same bounded chunk is in memory.
         // The findings are still applied after the name and GUID definitions, in the original order.
-        if (stringScan == null && chunks.Store != null && BrowserNameScan.QueueFactory == null
+        if (stringScan == null && chunks.Store != null
             && ReferenceEquals(chunks, state.Chunks)
             && Environment.GetEnvironmentVariable("RVTIO_COMBINED_PROPERTY_SCAN") != "0")
             scanAlongsideNames = ScanChunkProperties;
@@ -466,7 +466,7 @@ public partial class RvtFileReader
                     scanAlongsideNames?.Invoke(index, chunk);
                 }
                 if (activeQueue == null || !BrowserNameScan.TryScan(chunks, first, count,
-                        activeQueue, partialResults, ScanLocally))
+                        activeQueue, partialResults, ScanLocally, scanAlongsideNames))
                 {
                     activeQueue?.Dispose();
                     activeQueue = null;

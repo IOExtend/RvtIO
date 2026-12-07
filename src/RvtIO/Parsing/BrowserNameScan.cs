@@ -13,7 +13,8 @@ internal static class BrowserNameScan
     }
 
     internal static bool TryScan(PartitionChunks chunks, int first, int count, IQueue queue,
-        Dictionary<uint, List<string>>?[] results, PartitionChunks.ChunkScan scanLocally)
+        Dictionary<uint, List<string>>?[] results, PartitionChunks.ChunkScan scanLocally,
+        PartitionChunks.ChunkScan? scanAlongsideWorker = null)
     {
         Span<int> tickets = stackalloc int[queue.Capacity];
         for (int start = 0; start < count; start += tickets.Length)
@@ -26,6 +27,7 @@ internal static class BrowserNameScan
                 {
                     if (data.Length <= InputLimit) ticket = queue.Submit(data.Span);
                     if (ticket < 0) scanLocally(index, data.Span);
+                    else scanAlongsideWorker?.Invoke(index, data.Span);
                 });
                 tickets[i] = ticket;
             }

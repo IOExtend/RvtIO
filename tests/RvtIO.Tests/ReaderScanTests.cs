@@ -42,23 +42,31 @@ public class ReaderScanTests
     }
 
     [Fact]
-    public void BrowserNameScanKeepsOversizeChunksOnTheCoordinator()
+    public void BrowserNameScanSharesChunksWithTheCoordinatorAndKeepsOversizeChunksLocal()
     {
-        var chunks = new PartitionChunks();
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
         chunks.Add([21]);
         chunks.Add(new byte[BrowserNameScan.InputLimit + 1]);
         chunks.Add([23]);
         var results = new Dictionary<uint, List<string>>?[chunks.Count];
         using var queue = new EmptyNameQueue();
+        var shared = new List<(int Index, byte Value)>();
 
         Assert.True(BrowserNameScan.TryScan(chunks, 0, chunks.Count, queue, results, (index, bytes) =>
         {
             Assert.Equal(1, index);
             Assert.Equal(BrowserNameScan.InputLimit + 1, bytes.Length);
             results[index] = new() { [42] = ["Local name"] };
+        }, (index, bytes) =>
+        {
+            Assert.True(queue.Submitted.Count > queue.Collected);
+            Assert.Equal(queue.Submitted[^1], bytes[0]);
+            shared.Add((index, bytes[0]));
         }));
 
         Assert.Equal(new byte[] { 21, 23 }, queue.Submitted);
+        Assert.Equal(new (int, byte)[] { (0, 21), (2, 23) }, shared);
         Assert.Null(results[0]);
         Assert.Equal("Local name", Assert.Single(results[1]![42]));
         Assert.Null(results[2]);
@@ -68,6 +76,7 @@ public class ReaderScanTests
     {
         public int Capacity => 2;
         internal List<byte> Submitted { get; } = [];
+        internal int Collected { get; private set; }
 
         public int Submit(ReadOnlySpan<byte> chunk)
         {
@@ -75,7 +84,11 @@ public class ReaderScanTests
             return Submitted.Count - 1;
         }
 
-        public byte[] Collect(int ticket) => [0, 0, 0, 0];
+        public byte[] Collect(int ticket)
+        {
+            Collected++;
+            return [0, 0, 0, 0];
+        }
         public void Dispose() { }
     }
 
