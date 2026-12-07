@@ -907,7 +907,7 @@ internal static partial class ElementBuilder
     internal const int LightSourceCategoryId = -2001121;
 
     /// <summary>The solids of the Light Source of the block, alone (not added to the body of the block: Revit's exporter writes them
-    /// as part of the body of a lighting fixture, and <see cref="RvtIO.Ifc.IfcExporter.UseLightSourceGeometryCurrent"/> appends them to the
+    /// as part of the body of a lighting fixture, and <c>IfcExporter.UseLightSourceGeometryCurrent</c> appends them to the
     /// full geometry of the element, nested symbols included, when the current profile exports it); null when it has none. The
     /// block keeps them apart (GRepData.LightSourceFaces) because they carry bit 0x40000000 of the GInfo, which is also what other
     /// geometry that is no body carries. A face is a light source when the graphics style of its Geometry node has the category
