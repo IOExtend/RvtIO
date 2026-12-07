@@ -214,6 +214,8 @@ public class R22TranscoderTests
         Assert.Equal(expected, transcoder.Payload(block));
         var walk = new WideBlockWalker(Target(), (_, _) => null, []).Run(result!, 0, result!.Length, 11);
         Assert.True(walk.Exact, walk.Error);
+        Array.Clear(result);
+        Assert.Equal(expected, transcoder.Payload(block));
     }
 
     // the fields the 2022 class adds at the end of an object are inserted where the next object starts: cutting that one keeps them

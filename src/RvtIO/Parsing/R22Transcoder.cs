@@ -38,6 +38,7 @@ internal sealed class R22Transcoder
     internal int DiagDropItem, DiagMinusOne;
 
     private readonly Dictionary<int, int> _tagMap = new();
+    private readonly Dictionary<int, byte[]> _encodedTags = new();
     private readonly HashSet<int> _nonElementRecordClasses = [];
     private readonly HashSet<int> _legacyHostedLoads = [];
     private readonly int _sourceWidth;
@@ -725,7 +726,7 @@ internal sealed class R22Transcoder
         objectEnd = offset;
         if (size < 2 || offset + (long)size > data.Length) { failure = "short payload"; return null; }
         int rootClass = BitConverter.ToUInt16(data, offset);
-        if (!_tagMap.ContainsKey(rootClass))
+        if (!_tagMap.TryGetValue(rootClass, out int targetTag))
         {
             if (describeFailure)
                 failure = (_source.TryGetValue(rootClass, out var unknown) ? unknown.Name : "tag " + rootClass) +
@@ -737,7 +738,7 @@ internal sealed class R22Transcoder
         c.Begin(data, offset + 2, offset + size, _legacyHostedLoads.Contains(rootClass), dropReferences);
         try
         {
-            return Translate(c, rootClass, offset, validateTarget, materialize, describeFailure, out objectEnd, out failure);
+            return Translate(c, rootClass, targetTag, offset, validateTarget, materialize, describeFailure, out objectEnd, out failure);
         }
         finally
         {
@@ -745,7 +746,7 @@ internal sealed class R22Transcoder
         }
     }
 
-    private byte[]? Translate(Context c, int rootClass, int offset, bool validateTarget, bool materialize, bool describeFailure,
+    private byte[]? Translate(Context c, int rootClass, int targetTag, int offset, bool validateTarget, bool materialize, bool describeFailure,
         out int objectEnd, out string? failure)
     {
         failure = null;
@@ -755,7 +756,8 @@ internal sealed class R22Transcoder
             c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, data, offset, c.End - offset, rootClass);
         try
         {
-            c.Edits.Add(new(offset, offset + 2, Tag(_tagMap[rootClass])));
+            if ((ushort)targetTag != rootClass)
+                c.Edits.Add(new(offset, offset + 2, EncodedTag(targetTag)));
             ReadObject(c, rootClass);
             for (int i = 0; i < c.Queue.Count; i++)
             {
@@ -1007,11 +1009,15 @@ internal sealed class R22Transcoder
         static bool After(Edit a, Edit b) => a.Start > b.Start || a.Start == b.Start && a.End > a.Start && !(b.End > b.Start);
     }
 
-    private static byte[] Tag(int id)
+    private byte[] EncodedTag(int id)
     {
-        var tag = new byte[2];
-        BinaryPrimitives.WriteUInt16LittleEndian(tag, (ushort)id);
-        return tag;
+        ref byte[]? encoded = ref CollectionsMarshal.GetValueRefOrAddDefault(_encodedTags, id, out _);
+        if (encoded is null)
+        {
+            encoded = new byte[sizeof(ushort)];
+            BinaryPrimitives.WriteUInt16LittleEndian(encoded, (ushort)id);
+        }
+        return encoded;
     }
 
     private Plan PlanOf(int sourceClass)
@@ -1496,7 +1502,7 @@ internal sealed class R22Transcoder
                 if (!c.Cutting)
                 {
                     int tag = BitConverter.ToUInt16(c.D, p);
-                    if (tag != 0) c.Edits.Add(new(p, p + 2, Tag(_tagMap.GetValueOrDefault(tag, UnknownTag))));
+                    if (tag != 0) c.Edits.Add(new(p, p + 2, EncodedTag(_tagMap.GetValueOrDefault(tag, UnknownTag))));
                 }
                 return;
             }
@@ -1646,7 +1652,7 @@ internal sealed class R22Transcoder
         if (_tagMap.TryGetValue(tag, out int target))
         {
             c.Queue.Add((tag, false));
-            c.Edits.Add(new(tagAt, tagAt + 2, Tag(target)));
+            c.Edits.Add(new(tagAt, tagAt + 2, EncodedTag(target)));
             return;
         }
         c.Queue.Add((tag, true));
