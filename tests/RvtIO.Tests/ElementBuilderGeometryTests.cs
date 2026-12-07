@@ -308,6 +308,37 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void ClipGeometryToBounds_KeepsRingOrderWhenOnlyTheLastPlaneCuts()
+    {
+        double[] a = [0, 0, 0], b = [1, 0, 0], c = [1, 0, 2], d = [0, 0, 2];
+        var source = new GeometryData { Faces = [new GeoFace { OuterVertices = [a, a, b, c, d, a] }] };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, -1, 0, 1, 1, 1], out bool changed);
+
+        Assert.True(changed);
+        var polygon = Assert.Single(clipped!.Faces).OuterVertices!;
+        Assert.Equal([[0, 0, 1], a, b, [1, 0, 1]], polygon);
+        Assert.NotSame(a, polygon[1]);
+        Assert.Equal([a, a, b, c, d, a], source.Faces[0].OuterVertices);
+    }
+
+    [Fact]
+    public void ClipGeometryToBounds_KeepsSourceWhenAHoleCrossesAPlane()
+    {
+        var face = new GeoFace
+        {
+            OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+            InnerVertices = [[[0.25, 0.25, 0], [1.1, 0.5, 0], [0.25, 0.75, 0]]],
+        };
+        var source = new GeometryData { Faces = [face] };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, 0, -1, 1, 1, 1], out bool changed);
+
+        Assert.Same(source, clipped);
+        Assert.False(changed);
+    }
+
+    [Fact]
     public void ClipGeometryToBounds_RemapsFacesAndDropsMeasuresOfCutNodes()
     {
         static GeoFace Triangle(double x, int node) => new()

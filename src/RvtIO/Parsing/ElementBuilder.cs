@@ -423,31 +423,44 @@ internal static partial class ElementBuilder
     /// </summary>
     internal static void DeduplicateExactFaces(GeometryData geometry)
     {
-        if (geometry.Faces.Count < 2) return;
+        var sourceFaces = geometry.Faces;
+        if (sourceFaces.Count < 2) return;
 
         var faceByKey = new Dictionary<GeoFace, int>(ExactFaceComparer.Instance);
-        var oldToNew = new int[geometry.Faces.Count];
-        var uniqueFaces = new List<GeoFace>(geometry.Faces.Count);
-        for (int oldIndex = 0; oldIndex < geometry.Faces.Count; oldIndex++)
+        var solids = geometry.BrepSolids;
+        int[]? oldToNew = null;
+        List<GeoFace>? uniqueFaces = null;
+        for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
-            var face = geometry.Faces[oldIndex];
+            var face = sourceFaces[oldIndex];
             ref int newIndex = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
                 faceByKey, face, out bool exists);
             if (!exists)
             {
-                newIndex = uniqueFaces.Count;
-                uniqueFaces.Add(face);
+                newIndex = uniqueFaces?.Count ?? oldIndex;
+                uniqueFaces?.Add(face);
             }
-            oldToNew[oldIndex] = newIndex;
+            else if (uniqueFaces == null)
+            {
+                // All preceding faces kept their positions. Only a duplicate requires a new list and a remap.
+                uniqueFaces = new List<GeoFace>(sourceFaces.Count);
+                for (int index = 0; index < oldIndex; index++) uniqueFaces.Add(sourceFaces[index]);
+                if (solids is { Count: > 0 })
+                {
+                    oldToNew = new int[sourceFaces.Count];
+                    for (int index = 0; index < oldIndex; index++) oldToNew[index] = index;
+                }
+            }
+            if (oldToNew != null) oldToNew[oldIndex] = newIndex;
         }
-        if (uniqueFaces.Count == geometry.Faces.Count) return;
+        if (uniqueFaces == null) return;
         geometry.Faces = uniqueFaces;
 
-        if (geometry.BrepSolids is not { Count: > 0 }) return;
+        if (oldToNew == null) return;
         var solidKeys = new HashSet<string>(StringComparer.Ordinal);
         var uniqueSolids = new List<GeoBrepSolid>();
         var taken = new HashSet<int>();
-        foreach (var solid in geometry.BrepSolids)
+        foreach (var solid in solids!)
         {
             var mapped = new List<int>(solid.FaceIndices.Count);
             taken.Clear();
@@ -753,16 +766,21 @@ internal static partial class ElementBuilder
                 && point[2] >= box[2] - OnPlane && point[2] <= box[5] + OnPlane;
 
         foreach (var face in source.Faces)
-            if (face.InnerVertices is { Count: > 0 }
-                && (face.OuterVertices ?? []).Concat(face.InnerVertices.SelectMany(ring => ring))
-                    .Any(point => !Inside(point, bounds)))
-                return source;
+        {
+            if (face.InnerVertices is not { Count: > 0 } rings) continue;
+            if (face.OuterVertices is { } outer)
+                foreach (var point in outer)
+                    if (!Inside(point, bounds)) return source;
+            foreach (var ring in rings)
+                foreach (var point in ring)
+                    if (!Inside(point, bounds)) return source;
+        }
 
         static void RemoveAdjacentDuplicates(List<double[]> polygon)
         {
             for (int index = polygon.Count - 1; index > 0; index--)
-                if (polygon[index].SequenceEqual(polygon[index - 1])) polygon.RemoveAt(index);
-            if (polygon.Count > 1 && polygon[0].SequenceEqual(polygon[^1])) polygon.RemoveAt(polygon.Count - 1);
+                if (polygon[index].AsSpan().SequenceEqual(polygon[index - 1])) polygon.RemoveAt(index);
+            if (polygon.Count > 1 && polygon[0].AsSpan().SequenceEqual(polygon[^1])) polygon.RemoveAt(polygon.Count - 1);
         }
 
         static List<double[]> ClipPlane(
@@ -785,6 +803,15 @@ internal static partial class ElementBuilder
                 };
                 point[axis] = limit;
                 return point;
+            }
+
+            int firstOutside = 0;
+            while (firstOutside < polygon.Count && IsInside(polygon[firstOutside])) firstOutside++;
+            if (firstOutside == polygon.Count)
+            {
+                // This plane leaves the ring in order. The caller already owns or copied the list.
+                RemoveAdjacentDuplicates(polygon);
+                return polygon;
             }
 
             var output = new List<double[]>();
