@@ -366,14 +366,13 @@ internal static partial class ElementBuilder
                 if (placedBox != null) placedBox.Value = true;
                 return BuildPlacedBox(box.BoundingBox, transform, material > 0 ? material : null, style);
             }
-            var result = new GeometryData();
-            int lastNode = 0;
-
-            if (own?.Faces is { Count: > 0 })
-            {
-                var placedOwn = TransformGeometry(own, transform, areaOnly: detail == GeometryDetail.CoarseQuantities);
-                if (placedOwn != null) AppendPlacedGeometry(result, placedOwn, ref lastNode);
-            }
+            // The transformed local geometry already owns its faces and their buffers.
+            var result = own?.Faces is { Count: > 0 }
+                ? TransformGeometry(own, transform, areaOnly: detail == GeometryDetail.CoarseQuantities,
+                    omitUnassignedNodes: true)
+                : null;
+            int lastNode = result == null ? 0 : LastFaceNode(result.Faces);
+            result ??= new GeometryData();
 
             foreach (var child in instances)
             {
@@ -647,7 +646,8 @@ internal static partial class ElementBuilder
     /// Apply a GInstance placement (rows: basisX, basisY, basisZ, origin - 12 doubles) to a
     /// symbol's geometry, producing world-space faces for the instance.
     /// </summary>
-    internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly)
+    internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly,
+        bool omitUnassignedNodes = false)
     {
         if (t.Length < 12) return null;
         double[] MapCoordinates(double x, double y, double z) =>
@@ -709,11 +709,28 @@ internal static partial class ElementBuilder
         // the polygons)
         if (sym.MeshNodes is { Count: > 0 } && !rigid && Environment.GetEnvironmentVariable("RVTIO_MESH_LOG") == "1")
             DiagnosticSink.WriteLine($"[meshmesh] {sym.MeshNodes.Count} nodes not placed: the transform is scaled ({string.Join(",", t.Select(v => v.ToString("G4")))})");
-        if (sym.MeshNodes is { Count: > 0 } && rigid)
-            outGeo.MeshNodes = areaOnly ? sym.MeshNodes : sym.MeshNodes.Select(node => node with
-                { Placement = node.Placement == null ? (double[])t.Clone() : ComposeTransforms(t, node.Placement) }).ToList();
+        if (rigid && sym.MeshNodes is { Count: > 0 } nodes)
+        {
+            if (areaOnly && !omitUnassignedNodes) outGeo.MeshNodes = nodes;
+            else
+                foreach (var node in nodes)
+                {
+                    // Node zero must not merge into another block's unassigned faces.
+                    if (omitUnassignedNodes && node.Node == 0) continue;
+                    (outGeo.MeshNodes ??= new()).Add(areaOnly ? node : node with
+                    {
+                        Placement = node.Placement == null ? (double[])t.Clone() : ComposeTransforms(t, node.Placement),
+                    });
+                }
+        }
         // area and volume are the same in a rigidly placed frame; a scaled one has none
-        if (sym.NodeMeasures is { Count: > 0 } && rigid) outGeo.NodeMeasures = sym.NodeMeasures;
+        if (rigid && sym.NodeMeasures is { Count: > 0 } measures)
+        {
+            if (!omitUnassignedNodes) outGeo.NodeMeasures = measures;
+            else
+                foreach (var measure in measures)
+                    if (measure.Node != 0) (outGeo.NodeMeasures ??= new()).Add(measure);
+        }
         if (faceMap != null && sym.BrepSolids is { } solids)
         {
             outGeo.BrepSolids = new();

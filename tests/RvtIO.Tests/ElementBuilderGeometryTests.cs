@@ -646,6 +646,32 @@ public class ElementBuilderGeometryTests
         Assert.Equal([1, 0, 0, 5, 1, 0], result.BoundingBox!);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlacedSymbol_DoesNotCarryUnassignedMeshNodesOrMeasures(bool areaOnly)
+    {
+        double[] transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 0];
+        var block = MeasuredTriangleAt(0, volume: 7);
+        block.MeshNodes!.Insert(0, new GeometryNode(0, 0, [], 1));
+        block.NodeMeasures!.Insert(0, new MeshNodeMeasure(0, 2, 9));
+        var state = new ParsingState();
+        state.GrepBlocks[1] = block;
+        var detail = areaOnly ? ElementBuilder.GeometryDetail.CoarseQuantities : ElementBuilder.GeometryDetail.Fine;
+
+        var result = Assert.IsType<GeometryData>(
+            ElementBuilder.BuildPlacedSymbolGeometry(1, transform, state, [], detail: detail));
+
+        var node = Assert.Single(result.MeshNodes!);
+        Assert.Equal(1, node.Node);
+        Assert.Equal(areaOnly ? null : transform, node.Placement);
+        Assert.Equal(new MeshNodeMeasure(1, 1, 7), Assert.Single(result.NodeMeasures!));
+        Assert.Equal(10, Assert.Single(result.Faces).OuterVertices![0][0]);
+        Assert.Equal([0, 1], block.MeshNodes.Select(item => item.Node));
+        Assert.Null(block.MeshNodes[1].Placement);
+        Assert.Equal([0, 1], block.NodeMeasures.Select(item => item.Node));
+    }
+
     private static GRepData TriangleAt(double x) => new()
     {
         Faces = [new GRepFace
