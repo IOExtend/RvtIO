@@ -372,14 +372,48 @@ public class TfStreamWalkerStreamingTests
         }
     }
 
+    [Fact]
+    public void TargetScanReadsOnlyHeaderLookaheadAndDefersABodyCrossingTheWindow()
+    {
+        const int step = 16 * 1024 * 1024, start = step - 6, payloadSize = 4_000;
+        var bytes = new byte[step + 8_192];
+        Write(start, 101);
+        bytes[start + 16 + payloadSize - 1] = 83;
+        Write(bytes.Length - 64, 102); // type and size fit, but the body does not
+        using var scratch = new TargetReadCountingStream();
+        var backed = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        backed.Add(bytes);
+        var found = new List<(uint Size, ushort Class, uint Owner, PartitionChunks.Block Block)>();
+        var index = TfStreamWalker.ScanTargetLocations(backed, [101, 102],
+            (size, cls, owner, block) => found.Add((size, cls, owner, block)), maxCachedHits: 2);
+
+        Assert.NotNull(index);
+        Assert.Equal(1, index.Count);
+        Assert.Equal(bytes.LongLength + 16, scratch.BytesRead);
+        var match = Assert.Single(found);
+        Assert.Equal(((uint)payloadSize, (ushort)0x07D7, 101u), (match.Size, match.Class, match.Owner));
+        var (body, offset) = match.Block.Read();
+        Assert.True(bytes.AsSpan(start, payloadSize + 16).SequenceEqual(body.AsSpan(offset, payloadSize + 16)));
+
+        void Write(int position, uint owner)
+        {
+            BitConverter.GetBytes(owner).CopyTo(bytes, position);
+            BitConverter.GetBytes((uint)payloadSize).CopyTo(bytes, position + 8);
+            BitConverter.GetBytes((ushort)0x07D7).CopyTo(bytes, position + 12);
+        }
+    }
+
     private sealed class TargetReadCountingStream : MemoryStream
     {
         internal int Reads { get; private set; }
+        internal long BytesRead { get; private set; }
 
         public override int Read(Span<byte> buffer)
         {
             Reads++;
-            return base.Read(buffer);
+            int count = base.Read(buffer);
+            BytesRead += count;
+            return count;
         }
     }
 

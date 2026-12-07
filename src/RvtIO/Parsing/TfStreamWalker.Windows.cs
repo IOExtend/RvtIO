@@ -75,7 +75,8 @@ internal static partial class TfStreamWalker
         }
 
         var source = new PartitionChunks.WindowSource(stored);
-        var bytes = new byte[(int)Math.Min(source.Length, WindowStep + MaxTargetBlock + 16)];
+        const int headerSize = 16;
+        var bytes = new byte[(int)Math.Min(source.Length, WindowStep + headerSize)];
         List<TargetLocation>[] hits = [new(), new(), new()];
         List<TargetLocation>? cached = maxCachedHits == 0 ? null : new();
         int segment = 0;
@@ -85,12 +86,13 @@ internal static partial class TfStreamWalker
             for (int position = 0; position < limit && count <= maxBufferedHits;)
             {
                 int stop = (int)Math.Min((long)position + WindowStep, limit);
-                int end = (int)Math.Min((long)stop + MaxTargetBlock + 16, length);
+                // Positions are retained here. The selected block bodies are read separately.
+                int end = (int)Math.Min((long)stop + headerSize, length);
                 long windowStart = start + position;
                 int windowLength = end - position;
                 source.Read(windowStart, bytes.AsSpan(0, windowLength));
                 bool cacheWindow = cached != null;
-                ScanWindow(bytes, windowLength, 0, stop - position, null, MaxTargetBlock,
+                ScanWindow(bytes, windowLength, length - position, 0, stop - position, null, MaxTargetBlock,
                     cacheWindow ? null : targetIds, (_, offset, size, cls, owner) =>
                 {
                     var hit = new TargetLocation(windowStart + offset, size, owner, segment, cls);
@@ -146,7 +148,7 @@ internal static partial class TfStreamWalker
                 int end = (int)Math.Min((long)stop + maxBlock + 16, length);
                 long windowStart = start + position;
                 var bytes = source.Read(windowStart, end - position);
-                ScanWindow(bytes, bytes.Length, 0, stop - position, marker, maxBlock, targetIds,
+                ScanWindow(bytes, bytes.Length, bytes.Length, 0, stop - position, marker, maxBlock, targetIds,
                     (data, offset, size, cls, eid) => visit(data, offset, size, cls, eid,
                         new(source, windowStart + offset, checked((int)size + 16))));
                 position = stop;
