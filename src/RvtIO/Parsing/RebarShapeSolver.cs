@@ -15,7 +15,7 @@ namespace RvtIO.Parsing;
 ///   * A hook is an arc of its angle at the end of the end edge: the arc touches the reference end of the edge with its outer surface
 ///     (arc centre at radius + half diameter from the end along the edge), turns to the side of the hook orientation, and continues in a
 ///     straight leg of "multiplier * diameter" behind the arc, or, when the bar type fixes a tangent length for the hook type, until the
-///     leg is that long measured from the point where leg and edge lines meet.
+///     leg is that long measured from the point where leg and edge lines meet, or a given leg length.
 ///   * When the two hooks of a closed shape collide (their centre lines come closer than a bar diameter) the last edge and the end hook are
 ///     moved by one diameter along the minus normal; the move is spread over the edge in front of it, which therefore leans (the stirrup
 ///     of four edges that turn left; no other case was seen, any other collision yields no curve).
@@ -25,8 +25,9 @@ internal static class RebarShapeSolver
 {
     /// <summary>A hook: its angle (radians, at least a quarter turn, at most a half turn), the bend radius of its centre line, the side it
     /// turns to seen along the bar (+1 left, -1 right), and the length of its leg: <paramref name="TangentLength"/> from the meeting point of
-    /// leg and edge when the bar type fixes one, else <paramref name="Multiplier"/> bar diameters behind the arc.</summary>
-    internal sealed record Hook(double Angle, double Radius, int Side, double? TangentLength, double Multiplier);
+    /// leg and edge when the bar type fixes one, else <paramref name="Multiplier"/> bar diameters behind the arc; <paramref name="LegLength"/>,
+    /// when given, is the length of the leg behind the arc.</summary>
+    internal sealed record Hook(double Angle, double Radius, int Side, double? TangentLength, double Multiplier, double? LegLength = null);
 
     /// <param name="directions">Unit direction of every edge in the plane (z = 0).</param>
     /// <param name="lengths">Outer dimension of every edge.</param>
@@ -42,7 +43,7 @@ internal static class RebarShapeSolver
         if (directions.Any(u => u.Length != 3 || !double.IsFinite(u[0]) || !double.IsFinite(u[1]) || u[2] != 0 || Math.Abs(Dot(u, u) - 1) > 1e-9)) return null;
         foreach (var hook in new[] { start, end })
             if (hook != null && (hook.Angle < Math.PI / 2 - 1e-9 || hook.Angle > Math.PI + 1e-9 || hook.Side is not (1 or -1) || !(hook.Radius > 0)
-                || hook.TangentLength != null && hook.Angle > Math.PI - 1e-9 || hook.TangentLength is <= 0)) return null;
+                || hook.TangentLength != null && hook.Angle > Math.PI - 1e-9 || hook.TangentLength is <= 0 || hook.LegLength is <= 0 || hook.LegLength is double l && !double.IsFinite(l))) return null;
         var u = directions;
         // the corners turn by a quarter or less to the side of their turn; a shape with a corner that is not a quarter turn has its own rules
         int oblique = 0;
@@ -147,7 +148,7 @@ internal static class RebarShapeSolver
         double a = hook.Angle;
         double[] centre = Add(tangent, Scale(Left(u), s * hook.Radius));
         double[] around = Sub(tangent, centre);
-        double leg = hook.TangentLength is double tangentLength ? tangentLength - hook.Radius * Math.Tan(a / 2) : hook.Multiplier * diameter;
+        double leg = hook.LegLength ?? (hook.TangentLength is double tangentLength ? tangentLength - hook.Radius * Math.Tan(a / 2) : hook.Multiplier * diameter);
         double[] axis = [0, 0, s];
         if (atStart)
         {
