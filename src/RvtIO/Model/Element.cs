@@ -201,6 +201,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool HasMediumAlternatives { get; set; }
 
+        /// <summary>The geometry of a structural framing member or column at the Medium detail level, for a view drawn at that level;
+        /// null when the element has no alternatives for it, so the Medium geometry is <see cref="Geometry"/> (the Fine one).</summary>
+        [JsonIgnore]
+        internal GeometryData? MediumGeometry { get; set; }
+
         /// <summary>The volume (cubic metres) and surface (square metres) of the taken solids of a column at the Medium level when it
         /// differs from the Fine one; null when the element has no alternatives or its Medium solids have no surface integrals.</summary>
         [JsonIgnore]

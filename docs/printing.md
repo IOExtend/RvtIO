@@ -672,6 +672,12 @@ pattern color. The rst_basic S206 elevations are Hidden Line views of this kind:
 dark-red faces, which dropped the sheet's gray error from 1.87 to 1.38. Closed cuts of single-material members use the separate cut pattern color. Per-view
 graphic overrides for these patterns still need decoding.
 
+A view saved at the Medium detail level draws a structural column or framing member with the geometry the member has at that level
+(the Fine level adds the fillets and the cleats of a steel section; the Medium solids are plain extrusions), where it drew the Fine
+geometry before. The reader keeps that geometry beside the Fine one when the member stores alternatives for it, and a view at the
+Coarse or Fine level reads the Fine one. The planar end face of a framing member with a saved hole (the end of a tube) clears the hole in
+the fill and no longer covers what lies behind it.
+
 A section saved with the Consistent Colors style (`m_surfaces` 7) differs from Wireframe in three more
 ways, measured against the native rst_basic S201 Longitudinal Section. Each visible face without a solid
 pattern is filled flat with the material's shading color (the saved material color, for materials that

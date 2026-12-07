@@ -1047,7 +1047,9 @@ public static partial class ElevationPrinter
                 continue;
             }
             var ductCap = electricalDucts?.Caps.GetValueOrDefault(element.Id);
-            if ((ductCap ?? element.Geometry) is not { Faces.Count: > 0 } geometry) continue;
+            // A column or a framing member has the geometry of the detail level the view is drawn at, not its Fine one.
+            var levelGeometry = viewDetail == 2 ? element.MediumGeometry : null;
+            if ((ductCap ?? levelGeometry ?? element.Geometry) is not { Faces.Count: > 0 } geometry) continue;
             List<List<(double X, double Y)>>? curtainOpenings = null;
             bool replaceCurtainCut = false;
             if (ResolveCurtainPanels(document, element) is { } curtain)
@@ -1975,7 +1977,8 @@ public static partial class ElevationPrinter
                 if (bodyOpenings is { Count: > 0 })
                     paintOpenings.Add(points, bodyOpenings.Select(opening => opening.Points).ToList());
                 bool hasPaintOpenings = face.PlaneSurface && face.InnerVertices is { Count: > 0 }
-                    && (categoryId == (int)BuiltInCategory.OST_Walls || !cut && isInsert);
+                    && (categoryId is (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_StructuralFraming
+                        || !cut && isInsert);
                 if (hasPaintOpenings)
                 {
                     var openings = ProjectOpenings(face).ToList();

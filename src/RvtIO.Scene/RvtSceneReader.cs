@@ -90,7 +90,7 @@ public static class RvtSceneReader
             // A scene draws the project: the records outside its element table and the content of the documents of its loaded
             // families are not built for it, unless an element refers to them.
             ProjectElementsOnly = true,
-            // Only the IFC export reads the measures at the other detail levels.
+            // Only the IFC export and the print read the measures and the geometry at the other detail levels.
             DetailLevelQuantities = false,
             // An instance is drawn from its symbol and its placement: the faces of the symbol placed in the model are not kept.
             PlacedFacesOnDemand = true,

@@ -1469,6 +1469,57 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, true)]
+    [InlineData(BuiltInCategory.OST_GenericModel, false)]
+    public void Collect_ClearsTheHoleOfAPlanarEndFaceOfAFramingMember(BuiltInCategory category, bool cleared)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        var member = QuadWall(600, [[7, 0, 0], [7, 4, 0], [7, 4, 4], [7, 0, 4]], [1, 0, 0], (int)category);
+        member.Geometry!.Faces[0].PlaneSurface = true;
+        member.Geometry.Faces[0].InnerVertices = [[[7, 1, 1], [7, 1, 3], [7, 3, 3], [7, 3, 1]]];
+
+        var content = ElevationPrinter.Collect(Document(view, member), "east", planeView: view)!;
+
+        var holes = content.FaceOpenings?.Values.SelectMany(rings => rings).ToList() ?? [];
+        if (!cleared)
+        {
+            Assert.Empty(holes);
+            return;
+        }
+        var hole = Assert.Single(holes);
+        Assert.Equal(FeetToMillimetres, hole.Min(point => point.X), 6);
+        Assert.Equal(3 * FeetToMillimetres, hole.Max(point => point.X), 6);
+    }
+
+    [Theory]
+    [InlineData(2, 10, false)]
+    [InlineData(3, 0, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(2, 0, true)]
+    public void Collect_DrawsAFramingMemberWithItsMediumGeometryInAMediumView(int detailLevel, double leftFeet, bool emptyMedium)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        var member = QuadWall(600, [[7, 0, 0], [7, 4, 0], [7, 4, 4], [7, 0, 4]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StructuralFraming);
+        member.MediumGeometry = emptyMedium
+            ? new GeometryData()
+            : QuadWall(601, [[7, 10, 0], [7, 12, 0], [7, 12, 2], [7, 10, 2]], [1, 0, 0]).Geometry;
+
+        var content = ElevationPrinter.Collect(Document(view, member), "east", planeView: view);
+
+        // At Medium the member has its Medium faces, and none when it has none there; at the other levels the Fine ones.
+        if (detailLevel == 2 && emptyMedium)
+        {
+            Assert.True(content == null || content.Faces.Count == 0);
+            return;
+        }
+        Assert.Equal(leftFeet * FeetToMillimetres, content!.Faces.Min(face => face.Points.Min(point => point.X)), 6);
+    }
+
+    [Theory]
     [InlineData(true, true, true)]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]
