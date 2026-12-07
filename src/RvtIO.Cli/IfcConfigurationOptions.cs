@@ -14,7 +14,8 @@ internal sealed record IfcCliOptions(
     bool ShowCapabilities,
     IfcRevitParameterUnits? RevitParameterUnits,
     IfcRevitParameterNames? RevitParameterNames,
-    bool SplitRebarSets = false);
+    bool SplitRebarSets = false,
+    bool BracesAsBeams = false);
 
 internal static class IfcConfigurationOptions
 {
@@ -26,6 +27,7 @@ internal static class IfcConfigurationOptions
     public const string SaveConfigOption = "--ifc-save-config";
     public const string NoSpacesOption = "--ifc-no-spaces";
     public const string SplitRebarSetsOption = "--ifc-split-rebar-sets";
+    public const string BracesAsBeamsOption = "--ifc-braces-as-beams";
     public const string CapabilitiesOption = "--ifc-capabilities";
     public const string RevitParameterUnitsOption = "--ifc-revit-parameter-units";
     public const string RevitParameterNamesOption = "--ifc-revit-parameter-names";
@@ -42,6 +44,7 @@ internal static class IfcConfigurationOptions
         string? saveConfigPath = null;
         bool noSpaces = false;
         bool splitRebarSets = false;
+        bool bracesAsBeams = false;
         bool showCapabilities = false;
         IfcRevitParameterUnits? revitParameterUnits = null;
         IfcRevitParameterNames? revitParameterNames = null;
@@ -124,6 +127,9 @@ internal static class IfcConfigurationOptions
                 case SplitRebarSetsOption:
                     splitRebarSets = true;
                     break;
+                case BracesAsBeamsOption:
+                    bracesAsBeams = true;
+                    break;
                 case CapabilitiesOption:
                     showCapabilities = true;
                     break;
@@ -153,7 +159,7 @@ internal static class IfcConfigurationOptions
         }
 
         options = new IfcCliOptions(schema, modelView, preset, configPath, saveConfigPath, noSpaces, showCapabilities,
-            revitParameterUnits, revitParameterNames, splitRebarSets);
+            revitParameterUnits, revitParameterNames, splitRebarSets, bracesAsBeams);
         return true;
     }
 
@@ -256,6 +262,7 @@ internal static class IfcConfigurationOptions
             Mappings = new IfcMappingConfiguration
             {
                 SplitRebarSets = cliOptions.SplitRebarSets ? true : null,
+                BracesAsBeams = cliOptions.BracesAsBeams ? true : null,
             },
         };
 

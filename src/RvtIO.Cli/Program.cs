@@ -43,6 +43,8 @@ internal static partial class Program
           --ifc-opening-host-axes           accepted and ignored: this is now the default
           --ifc-split-rebar-sets            write each bar of a rebar set as its own IfcReinforcingBar, with an IfcGroup per set, as
                                             Revit 2021's exporter does; by default a set is one IfcReinforcingBar (current profile)
+          --ifc-braces-as-beams             write braces as IfcBeam, as Revit 2021's exporter does; by default a brace is an IfcMember
+                                            (current profile)
           --ifc-phase <last|all|id>         phase whose state is exported: elements demolished at or before it or created after it and, unless
                                             --ifc-room-phase says otherwise, rooms of other phases are left out. Default: the last phase for the
                                             current profile, every phase for the legacy profile (IFC only)
@@ -159,6 +161,7 @@ internal static partial class Program
     [
         "--json-full", "--compact-json", "--ifc-revit-parameters", "--ifc-revit-parameter-groups", "--ifc-no-base-quantities",
         RvtIO.Cli.IfcConfigurationOptions.NoSpacesOption, RvtIO.Cli.IfcConfigurationOptions.SplitRebarSetsOption,
+        RvtIO.Cli.IfcConfigurationOptions.BracesAsBeamsOption,
         RvtIO.Cli.IfcConfigurationOptions.CapabilitiesOption,
         ..RvtIO.Cli.OpeningAxesOption.Names, "--r22-layout",
         "--no-r22-layout", ..RvtIO.Cli.CurrentCopiesOption.Names, "--allow-partial", "--strict", "--raise-limits", "--api-demo", "--dev-solids-only", "--elemtable-diag", "--tf-calibrate", "--name-scan", "--typemap", "--block-map",
@@ -407,9 +410,9 @@ internal static partial class Program
             Console.Error.WriteLine("--ifc-length-unit requires IFC output.");
             return 1;
         }
-        if ((cliIfcOptions.Schema.HasValue || cliIfcOptions.ModelView.HasValue || cliIfcOptions.Preset.HasValue || cliIfcOptions.ConfigPath != null || cliIfcOptions.NoSpaces || cliIfcOptions.SplitRebarSets || cliIfcOptions.RevitParameterUnits.HasValue || cliIfcOptions.RevitParameterNames.HasValue) && !hasIfcOutput && cliIfcOptions.SaveConfigPath == null)
+        if ((cliIfcOptions.Schema.HasValue || cliIfcOptions.ModelView.HasValue || cliIfcOptions.Preset.HasValue || cliIfcOptions.ConfigPath != null || cliIfcOptions.NoSpaces || cliIfcOptions.SplitRebarSets || cliIfcOptions.BracesAsBeams || cliIfcOptions.RevitParameterUnits.HasValue || cliIfcOptions.RevitParameterNames.HasValue) && !hasIfcOutput && cliIfcOptions.SaveConfigPath == null)
         {
-            Console.Error.WriteLine("IFC schema, model view, preset, config, Revit parameter formatting, space and rebar set options require IFC output.");
+            Console.Error.WriteLine("IFC schema, model view, preset, config, Revit parameter formatting, space, rebar set and brace options require IFC output.");
             return 1;
         }
 

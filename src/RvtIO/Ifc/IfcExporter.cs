@@ -1966,10 +1966,9 @@ public partial class IfcExporter
             if (ifcType == "IFCBEAM")
                 ifcType = elem.NativeStructuralType switch
                 {
-                    // A brace is an IfcMember, as Revit 2022 and later export it. Revit 2021's own export of a 2021 file
-                    // keeps braces IfcBeam (measured on one sample), so the current profile writes those as beams.
-                    2 when !(CurrentProfile && int.TryParse(info.Metadata?.RevitVersion, out int braceRelease)
-                        && braceRelease <= 2021) => "IFCMEMBER",
+                    // A brace is an IfcMember, as Revit 2022 and later export it. Revit 2021's own export keeps braces IfcBeam (measured on
+                    // one sample); the release that saved a file does not tell which exporter a reference came from, so that is asked for.
+                    2 when !(CurrentProfile && _resolvedConfig.BracesAsBeams) => "IFCMEMBER",
                     // A non-structural framing element is a proxy; measured on one Revit 2021 file only, so the current profile only.
                     0 when CurrentProfile => "IFCBUILDINGELEMENTPROXY",
                     _ => ifcType,

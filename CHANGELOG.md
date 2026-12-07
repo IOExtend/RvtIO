@@ -42,11 +42,13 @@ API between minor releases.
   by at most 1e-12. The two other Revit 2021 sample projects are byte-identical, and the legacy profile, which writes no bars,
   is byte-identical in IFC, GLB and compact JSON.
 - Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
-- IFC export, current profile: a structural framing element whose structural type is Brace, in a file saved by Revit 2021
-  or earlier, is an `IfcBeam` again, as Revit 2021's own exporter writes it; a brace of a Revit 2022 or later file, of a file
-  whose release is unknown, and every brace in the legacy profile stay `IfcMember`. Measured on a public Revit 2021 sample
-  project against Revit 2021's own IFC2X3 export of it: its 22 braces now match Revit's class, and all 925 matched products
-  have Revit's class. Files of Revit 2020 and earlier are not measured.
+- IFC export, current profile: the new setting `mappings.bracesAsBeams` (CLI `--ifc-braces-as-beams`, off by default) writes a
+  structural framing element whose structural type is Brace as an `IfcBeam` with `Pset_BeamCommon`, as Revit 2021's own
+  exporter writes it. By default, and always in the legacy profile, a brace stays an `IfcMember` with `Pset_MemberCommon`, as
+  later exporters write it. The setting is asked for rather than inferred from the release that saved the file, which does not
+  tell which exporter a reference was made with. Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3
+  export of it: with the setting its 22 braces match Revit's class, and with both this setting and `mappings.splitRebarSets` all
+  1,484 matched products have Revit's class; by default the braces stay `IfcMember` with the GlobalIds they have on `main`.
 - IFC export, current profile: a family solid whose stored faces are a tessellated cylinder with analytic-cylinder provenance
   (triangulated or stacked sides, caps with an alternative ring order) is written as an `IfcExtrudedAreaSolid` over an
   `IfcCircleProfileDef`, as Revit writes it, instead of a faceted brep. It applies to mapped symbols of any class and to
