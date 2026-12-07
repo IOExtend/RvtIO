@@ -6508,18 +6508,18 @@ public static partial class ElevationPrinter
                     && document.RawData.SectionTraceOrigins?.TryGetValue(viewerId, out var traceOrigin) == true)
                     usesPlanExtent = ApplyPlanSectionExtent(points, ux, uy, traceOrigin, extent);
                 // A plan with no extent of its own draws a straight section over the width of the section's own
-                // crop: a plan that is not cropped always, a cropped one where the trace meets its crop. The view
+                // crop: a plan that is not cropped always, a cropped one where that width meets its crop. The view
                 // the section was drawn in keeps the saved trace.
                 if (!usesPlanExtent && viewportView?.ViewCrop is { Right: [1, 0, 0], Up: [0, 1, 0] } planCrop
                     && view.ViewCrop is { Active: true } sectionCrop
                     && document.RawData.SectionCreationViews?.GetValueOrDefault(viewerId) != viewportViewId
-                    && points.Count == 2 && (!planCrop.Active || ClipSegment(points[0].X, points[0].Y, points[1].X, points[1].Y,
-                        Math.Min(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
-                        Math.Min(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
-                        Math.Max(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
-                        Math.Max(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
-                        out _, out _, out _, out _)))
-                    usesPlanExtent = ApplyCropWidth(points, sectionCrop);
+                    && points.Count == 2)
+                {
+                    var wide = new List<(double X, double Y)>(points);
+                    if (ApplyCropWidth(wide, sectionCrop)
+                        && (!planCrop.Active || CutToPlanCrop(wide, viewportView, planCrop, viewportScaleDenominator)))
+                        (points, usesPlanExtent) = (wide, true);
+                }
                 bounded = true;
             }
             else if (section.FrontCut != null)
@@ -6597,6 +6597,26 @@ public static partial class ElevationPrinter
             double delta = distance - Along(p);
             return (p.X + delta * ux, p.Y + delta * uy);
         }
+    }
+
+    /// <summary>Whether a straight trace in millimetres meets the crop of a plan. Where the plan crops annotations too,
+    /// the trace is cut to that crop, which stands outside the model crop by the saved offsets on paper.</summary>
+    private static bool CutToPlanCrop(List<(double X, double Y)> points, Element plan, ViewCropFrame crop,
+        double? scaleDenominator)
+    {
+        var box = SheetComposer.CropContentRect(crop);
+        var (a, b) = (points[0], points[1]);
+        if (!ClipSegment(a.X, a.Y, b.X, b.Y, box.X0, box.Y0, box.X1, box.Y1, out _, out _, out _, out _)) return false;
+        if (plan is { ViewAnnotationCropActive: true, ViewAnnotationCrop: { } offsets }
+            && scaleDenominator is double scale && scale > 0)
+        {
+            double paper = FeetToMillimetres * scale;
+            if (ClipSegment(a.X, a.Y, b.X, b.Y, box.X0 - offsets.Left * paper, box.Y0 - offsets.Bottom * paper,
+                    box.X1 + offsets.Right * paper, box.Y1 + offsets.Top * paper,
+                    out double x0, out double y0, out double x1, out double y1))
+                (points[0], points[1]) = ((x0, y0), (x1, y1));
+        }
+        return true;
     }
 
     /// <summary>Stretches a straight trace in millimetres to the width of the crop of its section, keeping each end on

@@ -173,6 +173,51 @@ public class SectionViewMarkTests
         }
     }
 
+    // The saved cut can stand wholly outside a cropped plan while the section is wide enough to cross it. The plan then
+    // draws the section, cut to its annotation crop where it has one.
+    [Theory]
+    [InlineData(true, 38.333333333333336, -38.333333333333336)]
+    [InlineData(false, 106, -90)]
+    public void SectionMarks_CutsAWideSectionToTheAnnotationCropOfThePlan(
+        bool annotationCrop, double headFeet, double tailFeet)
+    {
+        const int plan = 200, viewer = 300;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                new Element
+                {
+                    Id = plan, ViewAnnotationCropActive = annotationCrop,
+                    // One inch on paper, 8 1/3 ft at 1:100.
+                    ViewAnnotationCrop = (1.0 / 12, 1.0 / 12, 1.0 / 12, 1.0 / 12),
+                    ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], -30, -30, 30, 30, true),
+                },
+                new Element
+                {
+                    Id = 100, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewSection",
+                    Name = "Section", ViewOrigin = [10, 100, 6], ViewDirection = [-1, 0, 0],
+                    ViewVerticalDirection = [0, 0, 1], ViewHorizontalDirection = [0, 1, 0], SectionViewerId = viewer,
+                    ViewCrop = new(10, 100, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -190, 0, 6, 10, true),
+                },
+            },
+            SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            {
+                [viewer] = (-1, 0.01, [[10, 106, 0], [10, 94, 0]]),
+            },
+        });
+
+        var mark = Assert.Single(ElevationPrinter.SectionMarks(document, plan, 100));
+
+        Assert.True(mark.UsesPlanExtent);
+        double[] expectedY = [headFeet * Feet, tailFeet * Feet];
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Equal(10 * Feet, mark.Points[i].X, 6);
+            Assert.Equal(expectedY[i], mark.Points[i].Y, 6);
+        }
+    }
+
     private static (RvtDocument Document, Element View) Build(double[] direction, double[][] cut,
         double sectionBottom, double sectionTop, double coarser = 0)
     {
