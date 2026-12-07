@@ -43,6 +43,17 @@ public class ViewFilterTests
     }
 
     [Fact]
+    public void ReadingTheFilterKeepsWhatTheWalkReadsFromTheOtherQueuedObjects()
+    {
+        // An empty cell list (653) queued beside the filter objects: the compact export asks which cells an element has.
+        var result = ReadFilterElement(Words(1, PipeCategory), AndData, [AndObject(ParameterData), ParameterObject(653), Words(0)]);
+
+        Assert.True(result!.TailWalkComplete);
+        Assert.NotNull(result.ParameterFilter);
+        Assert.NotNull(result.CellClasses);
+    }
+
+    [Fact]
     public void AnInverseRuleIsReadAsTheNegationOfItsInnerRule()
     {
         var filter = ReadFilter(Words(1, PipeCategory), AndData,

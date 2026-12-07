@@ -1039,8 +1039,12 @@ internal static partial class TfBlockDeserializer
                         }
                         if (parameterFilter != null)
                         {
+                            // The filter takes what it needs; the walk then reads the object as it reads every other one,
+                            // so that the element keeps the fields it has without the filter.
+                            int start = cur.Pos, queued = queue.Count;
                             parameterFilter.Read(cur, qf, queue, qi);
-                            continue;
+                            cur.Pos = start;
+                            queue.RemoveRange(queued, queue.Count - queued);
                         }
                         if (qi == noteRtf)
                         {
