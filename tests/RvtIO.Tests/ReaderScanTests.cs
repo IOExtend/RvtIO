@@ -598,8 +598,10 @@ public class ReaderScanTests
         Assert.Equal((1, 2, 3), state.HvacScheduleRefs[42]);
     }
 
-    [Fact]
-    public void SharedTransformKeepsTheWinningAnglesFirstMatrixByAlignment()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedTransformKeepsTheWinningAnglesFirstMatrixByAlignment(bool storeInScratch)
     {
         const double angle = -0.5, laterAlignmentAngle = -0.5000001;
         var chunk = new byte[9 * 80];
@@ -612,7 +614,17 @@ public class ReaderScanTests
                 BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(start + entry * sizeof(double)), matrix[entry]);
         }
 
-        var transform = RvtFileReader.FindSharedTransform([chunk],
+        using var scratch = new MemoryStream();
+        IReadOnlyList<byte[]> chunks = [chunk];
+        if (storeInScratch)
+        {
+            var stored = new PartitionChunks(new PartitionChunks.Backing(scratch));
+            stored.Add([]);
+            stored.Add(chunk);
+            stored.Add([]);
+            chunks = stored;
+        }
+        var transform = RvtFileReader.FindSharedTransform(chunks,
             new Dictionary<uint, (double[], double[])>(), new Dictionary<uint, ElementRecord>(), null);
 
         Assert.NotNull(transform);

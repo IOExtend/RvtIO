@@ -4800,15 +4800,14 @@ public partial class RvtFileReader
     {
         int found = 0;
 
-        foreach (var chunk in chunks)
+        PartitionChunks.ScanReadOnlyInOrder(chunks, (_, chunk) =>
         {
             int pos = 0;
             while (pos + 16 <= chunk.Length)
             {
-                uint beid = BitConverter.ToUInt32(chunk, pos);
-                uint bhash = BitConverter.ToUInt32(chunk, pos + 4);
-                int bsz = BitConverter.ToInt32(chunk, pos + 8);
-                uint bci = BitConverter.ToUInt32(chunk, pos + 12);
+                uint beid = BitConverter.ToUInt32(chunk[pos..]);
+                int bsz = BitConverter.ToInt32(chunk[(pos + 8)..]);
+                uint bci = BitConverter.ToUInt32(chunk[(pos + 12)..]);
                 if (bsz < 0 || bsz > chunk.Length - pos - 16) break;
 
                 if ((bci & 0xFFFF) == 0x0B39 && bsz >= 40 && beid > 0 && state.AllKnownIds.Contains(beid))
@@ -4820,7 +4819,7 @@ public partial class RvtFileReader
                     bool foundGuidInBlock = false;
                     for (int s = dataStart; s + 4 <= dataEnd - 30 && !foundGuidInBlock; s++)
                     {
-                        if (BitConverter.ToUInt32(chunk, s) != 0xFFFFFFFF) continue;
+                        if (BitConverter.ToUInt32(chunk[s..]) != 0xFFFFFFFF) continue;
                         // Try multiple header sizes (4-12 bytes after sentinel including the FFFFFFFF)
                         for (int hdrSize = 4; hdrSize <= 14 && !foundGuidInBlock; hdrSize += 2)
                         {
@@ -4828,14 +4827,13 @@ public partial class RvtFileReader
                             if (guidOff + 16 + 6 > dataEnd) continue;
                             int afterGuid = guidOff + 16;
                             if (chunk[afterGuid] != 0 || chunk[afterGuid + 1] != 0) continue;
-                            uint nameLen = BitConverter.ToUInt32(chunk, afterGuid + 2);
+                            uint nameLen = BitConverter.ToUInt32(chunk[(afterGuid + 2)..]);
                             if (nameLen < 3 || nameLen > 200) continue;
                             if (afterGuid + 6 + nameLen * 2 > dataEnd) continue;
                             byte nhi = chunk[afterGuid + 7];
                             if (nhi != 0x00 && nhi != 0x04 && nhi != 0x20) continue;
 
-                        var guidBytes = new byte[16];
-                        Array.Copy(chunk, guidOff, guidBytes, 0, 16);
+                        var guidBytes = chunk.Slice(guidOff, 16);
                         var guid = new Guid(guidBytes);
                         if (guid == Guid.Empty) continue;
                         int ffCnt = 0;
@@ -4873,7 +4871,7 @@ public partial class RvtFileReader
                 }
                 pos += 16 + bsz;
             }
-        }
+        });
 
         return found;
     }
@@ -4901,9 +4899,8 @@ public partial class RvtFileReader
         bool vectorized = BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated;
         var signMask = Vector128.Create((byte)0x7F);
         var unitExponent = Vector128.Create((byte)0x3F);
-        for (int chunkIndex = 0; chunkIndex < chunks.Count; chunkIndex++)
+        PartitionChunks.ScanReadOnlyInOrder(chunks, (chunkIndex, chunk) =>
         {
-            var chunk = chunks[chunkIndex];
             int limit = chunk.Length - 71;
             int off = 0;
             if (vectorized)
@@ -4911,7 +4908,7 @@ public partial class RvtFileReader
                 // The eligible c01 interval and c22 tolerance both use 0x3F in
                 // their high byte after masking the sign. Keep NaN c22 candidates
                 // because the existing tolerance comparison also accepts them.
-                ref byte data = ref MemoryMarshal.GetArrayDataReference(chunk);
+                ref byte data = ref MemoryMarshal.GetReference(chunk);
                 int width = Vector128<byte>.Count;
                 for (; off <= limit - width; off += width)
                 {
@@ -4931,25 +4928,25 @@ public partial class RvtFileReader
             // For 1e-4 <= |c01| <= 1.0000001, its high byte is 0x3F or 0xBF.
             for (; off < limit; off++)
             {
-                int next = chunk.AsSpan(off + 15, limit - off).IndexOfAny((byte)0x3F, (byte)0xBF);
+                int next = chunk.Slice(off + 15, limit - off).IndexOfAny((byte)0x3F, (byte)0xBF);
                 if (next < 0) break;
                 off += next;
                 Vote(chunk, chunkIndex, off);
             }
-        }
+        });
 
-        void Vote(byte[] chunk, int chunkIndex, int off)
+        void Vote(ReadOnlySpan<byte> chunk, int chunkIndex, int off)
         {
-            double c00 = BitConverter.ToDouble(chunk, off);
-            double c01 = BitConverter.ToDouble(chunk, off + 8);
+            double c00 = BitConverter.ToDouble(chunk[off..]);
+            double c01 = BitConverter.ToDouble(chunk[(off + 8)..]);
             if (!Unit(c00) || !Unit(c01) || AxisAligned(c01)) return;
-            double c02 = BitConverter.ToDouble(chunk, off + 16);
-            double c10 = BitConverter.ToDouble(chunk, off + 24);
-            double c11 = BitConverter.ToDouble(chunk, off + 32);
-            double c12 = BitConverter.ToDouble(chunk, off + 40);
-            double c20 = BitConverter.ToDouble(chunk, off + 48);
-            double c21 = BitConverter.ToDouble(chunk, off + 56);
-            double c22 = BitConverter.ToDouble(chunk, off + 64);
+            double c02 = BitConverter.ToDouble(chunk[(off + 16)..]);
+            double c10 = BitConverter.ToDouble(chunk[(off + 24)..]);
+            double c11 = BitConverter.ToDouble(chunk[(off + 32)..]);
+            double c12 = BitConverter.ToDouble(chunk[(off + 40)..]);
+            double c20 = BitConverter.ToDouble(chunk[(off + 48)..]);
+            double c21 = BitConverter.ToDouble(chunk[(off + 56)..]);
+            double c22 = BitConverter.ToDouble(chunk[(off + 64)..]);
             if (Math.Abs(c02) > 1e-9 || Math.Abs(c12) > 1e-9 || Math.Abs(c20) > 1e-9
                 || Math.Abs(c21) > 1e-9 || Math.Abs(c22 - 1) > 1e-9) return;
             if (Math.Abs(c00 * c00 + c01 * c01 - 1) > 1e-9) return;

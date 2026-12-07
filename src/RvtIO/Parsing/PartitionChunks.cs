@@ -362,6 +362,20 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
         Parallel.For(start, end, index => stored.ScanChunk(index, scanMemory));
     }
 
+    /// <summary>Visits chunks in order, with bytes borrowed for the duration of each callback.</summary>
+    internal static void ScanReadOnlyInOrder(IReadOnlyList<byte[]> chunks, ChunkScan scan)
+    {
+        if (chunks is PartitionChunks { Store: not null } stored)
+        {
+            ChunkMemoryScan scanMemory = (index, bytes) => scan(index, bytes.Span);
+            for (int i = 0; i < stored.Count; i++) stored.ScanChunk(i, scanMemory);
+        }
+        else
+        {
+            for (int i = 0; i < chunks.Count; i++) scan(i, chunks[i]);
+        }
+    }
+
     internal static int LengthAt(IReadOnlyList<byte[]> chunks, int index)
         => chunks is PartitionChunks partition ? partition.entries[index].Length : chunks[index].Length;
 }
