@@ -5,7 +5,7 @@ namespace RvtIO.Parsing;
 internal static partial class GRepParserV2
 {
     /// <summary>Feeds decoded source-schema objects to the same model selection and tessellation as the serialized reader.</summary>
-    internal sealed class SourceGeometry(int elementId, ushort rootClass, NativeGRepReader.Geometry primitives)
+    internal sealed class SourceGeometry(int elementId, ushort rootClass, NativeGRepReader.Geometry primitives, int nodeCount)
     {
         private readonly Cur cursor = new()
         {
@@ -13,6 +13,8 @@ internal static partial class GRepParserV2
             RootClass = rootClass,
             RootBoundingBox = primitives.BoundingBox,
             RootTightBoundingBox = primitives.TightBoundingBox,
+            Queue = new(nodeCount),
+            QueueLinks = new(nodeCount),
         };
 
         internal void AddNode(ushort type, uint handle, int parent, string field) =>

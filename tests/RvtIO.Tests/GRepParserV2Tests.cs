@@ -348,7 +348,8 @@ public class GRepParserV2Tests
         var instances = new List<NativeGRepReader.Instance> { new(100, transform, 0), new(200, transform, 3) };
         if (nestedCoarseFilter) instances.Add(new(300, transform, 8));
 
-        var graph = new GRepParserV2.SourceGeometry(1, 2007, new(null, null, instances, [], []));
+        var graph = new GRepParserV2.SourceGeometry(1, 2007, new(null, null, instances, [], []),
+            nestedCoarseFilter ? 9 : 4);
         graph.AddNode(1976, 1, -1, "m_subNodes");
         graph.AddNode(2015, 2, -1, "m_subNodes");
         AddCondition(2, 3, 1, comparison: 3, expected: GRepParserV2.FineDetailLevel);

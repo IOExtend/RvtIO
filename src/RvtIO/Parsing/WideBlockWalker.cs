@@ -254,14 +254,15 @@ internal sealed partial class WideBlockWalker
     /// object read again) accepts what was read there (RebarShape: the constraints of the edges lie behind the ESEntityCell of the shape;
     /// their values tell a real start from a misaligned one).</summary>
     internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null,
-        bool rootOnly = false, bool trackQueueLinks = false, Walk? reusable = null, bool captureArchiveKeys = false)
+        bool rootOnly = false, bool trackQueueLinks = false, Walk? reusable = null, bool captureArchiveKeys = false,
+        bool recordQueueBoundaries = true)
     {
         var walk = reusable ?? new();
         if (_captureQueueLinks || trackQueueLinks) walk.QueueLinks ??= [];
         else walk.QueueLinks = null;
         if (captureArchiveKeys) walk.ArchiveKeys ??= [];
         else walk.ArchiveKeys = null;
-        var ctx = new Context(data, offset + 2, offset + size, walk);
+        var ctx = new Context(data, offset + 2, offset + size, walk, recordQueueBoundaries || tailValid != null);
         int failedAt = -1;
         try
         {
@@ -304,9 +305,9 @@ internal sealed partial class WideBlockWalker
             ctx.Declaring = null;
             ctx.Field = null;
             walk.QueueStart.Add(ctx.Pos);
-            walk.QueueCountAtStart.Add(walk.Queue.Count);
+            if (ctx.RecordQueueBoundaries) walk.QueueCountAtStart.Add(walk.Queue.Count);
             ReadObject(ctx, walk.Queue[qi], 1);
-            walk.QueueEnd.Add(walk.Queue.Count);
+            if (ctx.RecordQueueBoundaries) walk.QueueEnd.Add(walk.Queue.Count);
         }
         failedAt = -1;
     }
@@ -369,12 +370,13 @@ internal sealed partial class WideBlockWalker
         return true;
     }
 
-    private sealed class Context(byte[] data, int pos, int end, Walk walk)
+    private sealed class Context(byte[] data, int pos, int end, Walk walk, bool recordQueueBoundaries)
     {
         public readonly byte[] D = data;
         public int Pos = pos;
         public readonly int End = end;
         public readonly Walk Walk = walk;
+        public readonly bool RecordQueueBoundaries = recordQueueBoundaries;
         public bool AtRoot = true;
         public int QueueIndex = -1;
         public string? RootField;
@@ -487,10 +489,16 @@ internal sealed partial class WideBlockWalker
                         c.Walk.Captures.Add(new(key + "@" + i, CaptureKind.Integer, c.D[at + i], 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name));
                 return;
             }
-            if (key == null && record == null && SkipUncapturedArray(c, f, (int)n)) return;
-            // the first item of a counted array is captured; an array keyed with AllItemsKeyPrefix is captured whole
-            for (uint i = 0; i < n; i++)
-                Scalar(c, declaring, f, key != null && (i == 0 || key.StartsWith(AllItemsKeyPrefix, StringComparison.Ordinal)) ? key + "@" + i : null, depth, record, null);
+            bool allItems = key?.StartsWith(AllItemsKeyPrefix, StringComparison.Ordinal) == true;
+            int first = 0;
+            if (key != null && n != 0 && !allItems)
+            {
+                Scalar(c, declaring, f, key + "@0", depth, record, null);
+                first = 1;
+            }
+            if (!allItems && record == null && SkipUncapturedArray(c, f, (int)n - first)) return;
+            for (int i = first; i < n; i++)
+                Scalar(c, declaring, f, allItems ? key + "@" + i : null, depth, record, null);
             return;
         }
         Scalar(c, declaring, f, key, depth, record, null);
@@ -608,8 +616,10 @@ internal sealed partial class WideBlockWalker
                 uint len = U32(c);
                 // a text is as long as its count says (no other limit); twice the count may not fit an int
                 if (2L * len > c.End - c.Pos) throw new Fail("end of payload");
-                int p = Take(c, 2 * (int)len);
-                string s = Encoding.Unicode.GetString(c.D, p, 2 * (int)len);
+                int byteCount = 2 * (int)len;
+                int p = Take(c, byteCount);
+                if (key == null && record == null && p >= 0 && p <= c.D.Length - byteCount) return;
+                string s = Encoding.Unicode.GetString(c.D, p, byteCount);
                 Note(CaptureKind.Text, 0, 0, s, p - sizeof(uint));
                 if (record != null) record[f.Name] = s;
                 return;

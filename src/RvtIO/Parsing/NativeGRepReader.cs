@@ -40,7 +40,7 @@ internal sealed partial class NativeGRepReader(SchemaDocument schema, bool captu
         if (offset < 0 || size < sizeof(ushort) || offset > data.Length - size) return null;
         int rootClass = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(offset));
         if (walker.Class(rootClass)?.Name is not ("GElement" or "GRep")) return null;
-        var walk = walker.Run(data, offset, size, rootClass, reusable: reusable);
+        var walk = walker.Run(data, offset, size, rootClass, reusable: reusable, recordQueueBoundaries: false);
         return walk.Exact ? walk : null;
     }
 

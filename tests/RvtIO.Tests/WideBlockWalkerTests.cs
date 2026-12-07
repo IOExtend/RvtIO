@@ -221,9 +221,11 @@ public class WideBlockWalkerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void UncapturedFixedWidthArraysKeepTheFollowingFieldAndTheFailureOffset(bool truncated)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void UncapturedFixedWidthArraysKeepTheFollowingFieldAndTheFailureOffset(bool truncated, bool captureFirst)
     {
         var schema = new SchemaDocument
         {
@@ -240,7 +242,8 @@ public class WideBlockWalkerTests
             for (short index = 0; index < (truncated ? 5 : 6); index++) writer.Write(index);
             if (!truncated) writer.Write(77);
         });
-        var walker = new WideBlockWalker(schema, (_, field) => field.Name == "tail" ? field.Name : null, []);
+        var walker = new WideBlockWalker(schema, (_, field) =>
+            field.Name == "tail" || (captureFirst && field.Name == "triangles") ? field.Name : null, []);
         var fast = walker.Run(block, 0, block.Length, 1);
         walker.StepBudget = 100;
         var scalar = walker.Run(block, 0, block.Length, 1);
@@ -250,10 +253,38 @@ public class WideBlockWalkerTests
         Assert.Equal(scalar.Error, fast.Error);
         Assert.Equal(scalar.StopField, fast.StopField);
         Assert.Equal(scalar.Captures, fast.Captures);
-        if (!truncated) Assert.Equal(77, Assert.Single(fast.Captures).Integer);
+        if (!truncated) Assert.Equal(77, Assert.Single(fast.Captures, v => v.Key == "tail").Integer);
+        if (captureFirst)
+        {
+            Assert.Equal(2, Assert.Single(fast.Captures, v => v.Key == "triangles#").Integer);
+            Assert.Equal(2, Assert.Single(fast.Captures, v => v.Key == "triangles@0/2").Integer);
+            Assert.DoesNotContain(fast.Captures, v => v.Key.StartsWith("triangles@1", StringComparison.Ordinal));
+        }
 
         walker.StepBudget = 1;
         Assert.Equal("step budget", walker.Run(block, 0, block.Length, 1).Error);
+    }
+
+    [Fact]
+    public void WalkCanOmitQueueBoundariesAndUncapturedText()
+    {
+        var block = DerivedBlock(withStore: true);
+        var walker = new WideBlockWalker(Schema(), (declaring, field) => declaring.Name + "." + field.Name, []);
+        var full = walker.Run(block, 0, block.Length, DerivedId, trackQueueLinks: true);
+        walker = new WideBlockWalker(Schema(), (declaring, field) =>
+            field.Name == "m_name" ? null : declaring.Name + "." + field.Name, []);
+        var lean = walker.Run(block, 0, block.Length, DerivedId, trackQueueLinks: true, recordQueueBoundaries: false);
+
+        Assert.True(lean.Exact, lean.Error);
+        Assert.Equal(full.Position, lean.Position);
+        Assert.Equal(full.Queue, lean.Queue);
+        Assert.Equal(full.QueueStart, lean.QueueStart);
+        Assert.Equal(full.QueueLinks, lean.QueueLinks);
+        Assert.Single(full.QueueCountAtStart);
+        Assert.Single(full.QueueEnd);
+        Assert.Empty(lean.QueueCountAtStart);
+        Assert.Empty(lean.QueueEnd);
+        Assert.Equal(full.Captures.Where(value => value.Key != "Derived.m_name"), lean.Captures);
     }
 
     [Fact]

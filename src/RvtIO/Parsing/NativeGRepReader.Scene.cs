@@ -29,7 +29,8 @@ internal sealed partial class NativeGRepReader
         var root = walker.Class(BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(offset)))!;
         var fieldsByNode = new NodeFields(walk);
         var primitives = ReadPrimitives(data, walk, fieldsByNode, includePlanarFaces: false);
-        var graph = new GRepParserV2.SourceGeometry(elementId, GeometryClassIds.Value.GetValueOrDefault(root.Name), primitives);
+        var graph = new GRepParserV2.SourceGeometry(elementId, GeometryClassIds.Value.GetValueOrDefault(root.Name),
+            primitives, walk.Queue.Count);
         int meshIndex = 0;
         for (int index = 0; index < walk.Queue.Count; index++)
         {
