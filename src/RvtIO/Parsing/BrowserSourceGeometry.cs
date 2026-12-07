@@ -14,6 +14,9 @@ internal static class BrowserSourceGeometry
         int Capacity { get; }
         int Submit(byte[] packet);
         byte[] Collect(int ticket);
+
+        // Consume the reply before collecting another packet from this queue.
+        ReadOnlyMemory<byte> CollectBuffered(int ticket) => Collect(ticket);
     }
 
     internal readonly record struct Job(long Owner, byte[] Data, int Start, int Length, PartitionChunks.Block? Stored)

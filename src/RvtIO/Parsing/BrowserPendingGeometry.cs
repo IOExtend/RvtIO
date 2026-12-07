@@ -31,9 +31,9 @@ internal static class BrowserPendingGeometry
             index => apply(index, skip(jobs[index]) ? null : decodeLocally(jobs[index])),
             ApplyReply, dispatch, queue);
 
-        void ApplyReply(int first, int end, byte[] reply)
+        void ApplyReply(int first, int end, ReadOnlyMemory<byte> reply)
         {
-            var records = ReadReply(reply, end - first);
+            var records = ReadReply(reply.Span, end - first);
             var wire = records == null ? null : new BrowserGRepWire(reply);
             for (int index = first; index < end; index++)
             {
@@ -76,7 +76,7 @@ internal static class BrowserPendingGeometry
     }
 
     internal static void DecodePackets(int count, Func<int, long> inputLength,
-        Action<BinaryWriter, int> writeInput, Action<int> decodeLocally, Action<int, int, byte[]> applyReply,
+        Action<BinaryWriter, int> writeInput, Action<int> decodeLocally, Action<int, int, ReadOnlyMemory<byte>> applyReply,
         Func<byte[], byte[]>? dispatch, BrowserSourceGeometry.IQueue? queue)
     {
         using var packet = new MemoryStream();
@@ -107,7 +107,7 @@ internal static class BrowserPendingGeometry
             }
 
             if (queue == null)
-                applyReply(first, end, packet.Length == 0 ? [] : dispatch!(packet.ToArray()));
+                applyReply(first, end, packet.Length == 0 ? default : dispatch!(packet.ToArray()));
             else
             {
                 if (submitted.Count == queue.Capacity) CollectFirst();
@@ -121,12 +121,12 @@ internal static class BrowserPendingGeometry
         void CollectFirst()
         {
             var (first, end, ticket) = submitted.Dequeue();
-            applyReply(first, end, ticket < 0 ? [] : queue!.Collect(ticket));
+            applyReply(first, end, ticket < 0 ? default : queue!.CollectBuffered(ticket));
         }
     }
 
     // A reply consists of four length-prefixed shards; their results can arrive in any order.
-    internal static (int Offset, int Length)[]? ReadReply(byte[] packet, int count)
+    internal static (int Offset, int Length)[]? ReadReply(ReadOnlySpan<byte> packet, int count)
     {
         if (packet.Length == 0) return null;
         var ranges = new (int Offset, int Length)[count];
@@ -134,15 +134,15 @@ internal static class BrowserPendingGeometry
         for (int shard = 0; shard < 4; shard++)
         {
             if (packet.Length - position < sizeof(int)) return null;
-            int size = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position));
+            int size = BinaryPrimitives.ReadInt32LittleEndian(packet[position..]);
             position += sizeof(int);
             if (size < 0 || size > packet.Length - position) return null;
             int end = position + size;
             while (position < end)
             {
                 if (end - position < FrameHeaderSize) return null;
-                int index = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position));
-                int length = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position + sizeof(int)));
+                int index = BinaryPrimitives.ReadInt32LittleEndian(packet[position..]);
+                int length = BinaryPrimitives.ReadInt32LittleEndian(packet[(position + sizeof(int))..]);
                 position += FrameHeaderSize;
                 if ((uint)index >= (uint)ranges.Length || ranges[index].Offset != 0
                     || length < -1 || length > MaxRecordBytes || length > end - position) return null;

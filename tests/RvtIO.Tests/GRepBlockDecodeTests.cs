@@ -22,9 +22,11 @@ public class GRepBlockDecodeTests
         Enumerable.Range(0, count).Select(i => i % 3 == 0 ? null : new GRepData()).ToArray();
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void BrowserGeometryAppliesWorkerResultsInOrderAndReplaysOnlyMissingResults(bool duplicate)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void BrowserGeometryAppliesWorkerResultsInOrderAndReplaysOnlyMissingResults(bool duplicate, bool buffered)
     {
         var jobs = new BlockParser.PendingGRep[]
         {
@@ -48,15 +50,18 @@ public class GRepBlockDecodeTests
 
         var replays = new List<uint>();
         var applied = new List<(int Index, int? Style)>();
-        BrowserPendingGeometry.Decode(jobs, packet =>
+        byte[] Dispatch(byte[] packet)
         {
             Assert.Equal(72, packet.Length);
             return reply.ToArray();
-        }, _ => false, job =>
+        }
+
+        using var queue = buffered ? new BufferedGeometryQueue(Dispatch) : null;
+        BrowserPendingGeometry.Decode(jobs, buffered ? null : Dispatch, _ => false, job =>
         {
             replays.Add(job.Eid);
             return new GRepData { GStyleElemId = (int)job.Eid };
-        }, (index, geometry) => applied.Add((index, geometry?.GStyleElemId)));
+        }, (index, geometry) => applied.Add((index, geometry?.GStyleElemId)), queue);
 
         if (duplicate)
         {
@@ -68,6 +73,26 @@ public class GRepBlockDecodeTests
             Assert.Equal(new uint[] { 11 }, replays);
             Assert.Equal(new (int, int?)[] { (0, null), (1, 11), (2, 99) }, applied);
         }
+    }
+
+    private sealed class BufferedGeometryQueue(Func<byte[], byte[]> dispatch) : BrowserSourceGeometry.IQueue
+    {
+        private readonly byte[] buffer = new byte[512];
+        private int length;
+
+        public int Capacity => 1;
+
+        public int Submit(byte[] packet)
+        {
+            byte[] reply = dispatch(packet);
+            reply.CopyTo(buffer, 5);
+            length = reply.Length;
+            return 0;
+        }
+
+        public ReadOnlyMemory<byte> CollectBuffered(int ticket) => buffer.AsMemory(5, length);
+        public byte[] Collect(int ticket) => throw new InvalidOperationException("Expected a buffered geometry reply.");
+        public void Dispose() { }
     }
 
     [Fact]

@@ -31,7 +31,7 @@ internal sealed partial class BrowserGRepWire
     internal BrowserGRepWire(BinaryWriter? writer = null, BinaryReader? reader = null) =>
         (Writer, Reader) = (writer!, reader == null ? null! : new GeometryWireReader(reader));
 
-    internal BrowserGRepWire(byte[] encoded, IReadOnlyDictionary<int, Func<double, double[]>>? archivedProfiles = null,
+    internal BrowserGRepWire(ReadOnlyMemory<byte> encoded, IReadOnlyDictionary<int, Func<double, double[]>>? archivedProfiles = null,
         IReadOnlyDictionary<int, ExactSurface>? archivedSurfaces = null)
         => (Writer, Reader, _archivedProfiles, _archivedSurfaces) = (null!, new GeometryWireReader(encoded), archivedProfiles, archivedSurfaces);
 
@@ -212,14 +212,14 @@ internal sealed partial class BrowserGRepWire
     private sealed class GeometryWireReader
     {
         private readonly BinaryReader? _stream;
-        private readonly byte[] _buffer;
+        private readonly ReadOnlyMemory<byte> _buffer;
         private int _position;
         private int _end;
         internal int Position => _position;
         internal int Remaining => _end - _position;
 
-        internal GeometryWireReader(BinaryReader stream) => (_stream, _buffer) = (stream, []);
-        internal GeometryWireReader(byte[] buffer) => _buffer = buffer;
+        internal GeometryWireReader(BinaryReader stream) => _stream = stream;
+        internal GeometryWireReader(ReadOnlyMemory<byte> buffer) => _buffer = buffer;
 
         internal void BeginRecord(int offset, int count)
         {
@@ -237,7 +237,7 @@ internal sealed partial class BrowserGRepWire
         private ReadOnlySpan<byte> Take(int size)
         {
             if (size > _end - _position) throw new EndOfStreamException("Incomplete geometry record.");
-            var bytes = _buffer.AsSpan(_position, size);
+            var bytes = _buffer.Span.Slice(_position, size);
             _position += size;
             return bytes;
         }

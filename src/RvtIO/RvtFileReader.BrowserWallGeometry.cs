@@ -60,8 +60,9 @@ public partial class RvtFileReader
                 checked((int)job.Size + BrowserPendingGeometry.BlockHeaderSize));
         }
 
-        void ApplyReply(int first, int end, byte[] reply)
+        void ApplyReply(int first, int end, ReadOnlyMemory<byte> packet)
         {
+            var reply = packet.Span;
             var ranges = BrowserPendingGeometry.ReadReply(reply, end - first);
             for (int index = first; index < end; index++)
             {
@@ -76,8 +77,8 @@ public partial class RvtFileReader
                 }
                 else if (offset != 0 && length == 1 + 2 * sizeof(double) && reply[offset] == (byte)WallReply.TrimmedRange)
                 {
-                    double lo = BinaryPrimitives.ReadDoubleLittleEndian(reply.AsSpan(offset + 1));
-                    double hi = BinaryPrimitives.ReadDoubleLittleEndian(reply.AsSpan(offset + 1 + sizeof(double)));
+                    double lo = BinaryPrimitives.ReadDoubleLittleEndian(reply[(offset + 1)..]);
+                    double hi = BinaryPrimitives.ReadDoubleLittleEndian(reply[(offset + 1 + sizeof(double))..]);
                     if (double.IsFinite(lo) && double.IsFinite(hi) && lo <= hi + 1e-10)
                     {
                         workerReplies++;
