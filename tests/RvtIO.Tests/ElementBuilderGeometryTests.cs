@@ -516,6 +516,42 @@ public class ElementBuilderGeometryTests
         }
     }
 
+    [Theory]
+    [InlineData(14, 5, true)]
+    [InlineData(12.5, 5, false)]
+    [InlineData(9.5, 4, false)]
+    public void PlacedSymbolWithinOccurrenceBounds_KeepsOnlyTheValidTopology(
+        double maxX, int faceCount, bool closed)
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var state = new ParsingState { SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance) };
+        var block = MeasuredTriangleAt(0, volume: 7);
+        for (int index = 1; index < 5; index++)
+            block.Faces.Add(TriangleAt(index * 3).Faces[0] with { GeometryNode = 1 });
+        block.Solids = [new GRepSolid { IsClosed = true, FaceIndices = [4, 3, 2, 1, 0, 4, -1, 99] }];
+        state.GrepBlocks[1] = block;
+        state.GrepBlocks[2] = new GRepData
+        {
+            BoundingBox = [0, 0, 0, maxX, 1, 1],
+            Instances = [new GRepInstance { SymbolElemId = 1, Transform = identity }],
+        };
+
+        var info = new RevitFileInfo();
+        ElementBuilder.BuildBlockOnlyElement(2, state, info);
+
+        var geometry = Assert.Single(info.Elements).Geometry!;
+        var solid = Assert.Single(geometry.BrepSolids!);
+        Assert.Equal(faceCount, geometry.Faces.Count);
+        Assert.Equal(closed, solid.IsClosed);
+        Assert.Equal(Enumerable.Range(0, faceCount).Reverse(), solid.FaceIndices);
+        Assert.Equal(!closed, geometry.PlacedSymbolClipped);
+        if (closed)
+            Assert.Equal(7, Assert.Single(geometry.NodeMeasures!).Volume);
+        else
+            Assert.Null(geometry.NodeMeasures);
+        Assert.Equal([4, 3, 2, 1, 0, 4, -1, 99], Assert.Single(block.Solids).FaceIndices);
+    }
+
     [Fact]
     public void ScratchPlacementCacheReusesEachRepresentationWithoutChangingPlacedFaces()
     {

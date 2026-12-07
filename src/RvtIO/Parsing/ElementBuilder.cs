@@ -866,12 +866,28 @@ internal static partial class ElementBuilder
             UntriangulatedFaces = source.UntriangulatedFaces,
         };
         var sourceFaces = source.Faces;
-        var oldToNew = new int[sourceFaces.Count];
+        var solids = source.BrepSolids;
+        var measures = source.NodeMeasures;
+        bool hasTopology = solids is { Count: > 0 } || measures is { Count: > 0 };
+        int[]? oldToNew = null;
         bool[]? clippedFaces = null;
+
+        void DropFace(int index)
+        {
+            if (!hasTopology || oldToNew != null) return;
+            oldToNew = new int[sourceFaces.Count];
+            for (int previous = 0; previous < index; previous++) oldToNew[previous] = previous + 1;
+        }
+
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
-            if (face.OuterVertices is not { Count: >= 3 } outer) { changed = true; continue; }
+            if (face.OuterVertices is not { Count: >= 3 } outer)
+            {
+                changed = true;
+                DropFace(oldIndex);
+                continue;
+            }
             bool faceChanged = false;
             bool inside = true;
             foreach (var point in outer)
@@ -890,7 +906,11 @@ internal static partial class ElementBuilder
                 polygon = ClipPlane(polygon, 2, bounds[5], keepGreater: false, ref faceChanged);
             }
             if (faceChanged) changed = true;
-            if (polygon.Count < 3) continue;
+            if (polygon.Count < 3)
+            {
+                DropFace(oldIndex);
+                continue;
+            }
 
             int newIndex = result.Faces.Count;
             if (ownsSource)
@@ -926,34 +946,41 @@ internal static partial class ElementBuilder
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
                 });
             }
-            oldToNew[oldIndex] = newIndex + 1;
-            if (faceChanged) (clippedFaces ??= new bool[sourceFaces.Count])[oldIndex] = true;
+            if (oldToNew != null) oldToNew[oldIndex] = newIndex + 1;
+            if (faceChanged && hasTopology) (clippedFaces ??= new bool[sourceFaces.Count])[oldIndex] = true;
         }
         if (result.Faces.Count == 0) { changed = true; return null; }
+        if (ownsSource && oldToNew == null && clippedFaces == null)
+        {
+            // The freshly transformed solid indices are already distinct and in range.
+            result.BrepSolids = solids is { Count: > 0 } ? solids : null;
+            result.NodeMeasures = measures is { Count: > 0 } ? measures : null;
+            return result;
+        }
         // the integrals of a node are those of the whole solid: a node with a clipped or dropped face has none
-        if (source.NodeMeasures is { Count: > 0 } measures)
+        if (measures is { Count: > 0 })
         {
             var affected = new HashSet<int>();
             for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
-                if (oldToNew[oldIndex] == 0 || clippedFaces?[oldIndex] == true)
+                if (oldToNew?[oldIndex] == 0 || clippedFaces?[oldIndex] == true)
                     affected.Add(sourceFaces[oldIndex].GeometryNode);
             var kept = measures.Where(measure => !affected.Contains(measure.Node)).ToList();
             if (kept.Count > 0) result.NodeMeasures = kept;
         }
 
-        if (source.BrepSolids is { Count: > 0 })
+        if (solids is { Count: > 0 })
         {
             result.BrepSolids = new();
             var taken = new HashSet<int>();
-            foreach (var solid in source.BrepSolids)
+            foreach (var solid in solids)
             {
                 var mapped = new List<int>(solid.FaceIndices.Count);
                 taken.Clear();
                 bool anyClipped = false;
                 foreach (int index in solid.FaceIndices)
                 {
-                    if ((uint)index >= (uint)oldToNew.Length) continue;
-                    int newIndex = oldToNew[index] - 1;
+                    if ((uint)index >= (uint)sourceFaces.Count) continue;
+                    int newIndex = oldToNew == null ? index : oldToNew[index] - 1;
                     if (newIndex >= 0 && taken.Add(newIndex)) mapped.Add(newIndex);
                     anyClipped |= clippedFaces?[index] == true;
                 }
