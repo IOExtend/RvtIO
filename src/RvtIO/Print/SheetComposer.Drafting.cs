@@ -58,8 +58,9 @@ public static partial class SheetComposer
             if (style is { } stored && hiddenCategories?.Contains(stored.CategoryId) == true) continue;
             int penNumber = style is { PenNumber: > 0 } ? style.Value.PenNumber : 1;
             double savedPen = 0;
-            bool hasPen = sheetOwned ? PenWidths.TryAnnotationWidth(document, penNumber, out savedPen)
-                : document.RawData.PenWidthTable is { } table && PenWidths.TryPenWidth(table, penNumber, scale, out savedPen);
+            // A line drawn on the sheet itself prints with the model pen row of the finest scale, as the reference does
+            // (its pen 3 is 0.35 mm, pen 5 is 1.0 mm and pen 6 is 1.4 mm); the annotation pens would print it half as wide.
+            bool hasPen = document.RawData.PenWidthTable is { } table && PenWidths.TryPenWidth(table, penNumber, scale, out savedPen);
             double pen = hasPen ? savedPen : 0.1;
             int rgb = style?.Color ?? 0;
             var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);

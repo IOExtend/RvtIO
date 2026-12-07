@@ -141,8 +141,8 @@ Nested CAD blocks keep their saved transforms when placed in the viewport.
 
 Placed legend views print their detail curves and supported text notes using the viewport offset, model scale
 and saved view axes. The horizontal notes preserve the top-left, bottom-left or bottom-center anchor,
-their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves use paper coordinates
-and annotation pens. Supported centered sheet notes use their saved alignment and bold style, and their
+their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves use paper coordinates, the model pen
+row of the finest scale (the row nearest to 1:1) and round caps. Supported centered sheet notes use their saved alignment and bold style, and their
 opaque background follows the text laid out on the page.
 
 Legend family instances with a saved paper-scale placement use their stored outlines and label previews.
@@ -3261,6 +3261,15 @@ residual is not missing geometry in most places:
   bit for bit only before the placement transform; the plan now takes a pane whose edges pair to a micron of a foot.
   The page falls from 0.70 to 0.47 and the mean from 0.549 to 0.541; no other page changes. One wall of 22 still
   prints the fallback: none of its panels crosses the cut plane.
+
+- Detail lines drawn on a sheet, measured with the same error. Three sheets of the electrical and mechanical model
+  carry lines of the sheet itself: the riser wires of a power diagram (60 lines of a custom style of pen 6, three arcs of
+  pen 5), the dividers of a duct sheet (two lines of that style) and the column rules of a legend (four lines of pen 3).
+  They printed with the annotation pens (pen 3 is 0.25 mm, pen 5 is 0.5 mm, pen 6 is 0.7 mm) and butt caps. Matching
+  the strokes of the reference at the same end points shows 0.35, 1.0 and 1.4 mm with round caps: the model pen
+  row of the finest scale, as a drafting view at 1:1 prints (the file stores rows from 1:10, and 1:10 is the nearest to a
+  sheet). The title-block lines on the same pages already agreed. The power diagram falls from 0.69 to 0.49, the duct
+  sheet from 0.69 to 0.45 and the legend from 0.35 to 0.27, the mean from 0.541 to 0.521, and no other page changes.
 
 - Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
   that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped

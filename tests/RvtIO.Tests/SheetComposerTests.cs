@@ -440,7 +440,7 @@ public class SheetComposerTests
     }
 
     [Fact]
-    public void Render_SheetOwnedLinesUsePaperCoordinatesAndAnnotationPens()
+    public void Render_SheetOwnedLinesUsePaperCoordinatesAndTheModelPenOfTheFinestScale()
     {
         var sheet = Sheet(100, "M100", "Legends");
         var line = new Element
@@ -454,11 +454,13 @@ public class SheetComposerTests
         {
             Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), line],
             GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [70] = (71, -1, 1, 1, 255, -3000010) },
-            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.5 / 864] }, [2 / 864.0]),
+            // The sheet has no view scale: the line prints with the pen row nearest to 1:1 (here 1:10), not the annotation
+            // pen (0.25) and not the coarser rows, and with round caps.
+            PenWidthTable = (new Dictionary<int, double[]> { [10] = [2 / 864.0], [100] = [0.5 / 864] }, [0.25 / 864.0]),
         });
 
         var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
-        Assert.Contains("2 w\n0 G\n1 0 0 RG\n216 432 m 648 432 l S", page.Content);
+        Assert.Contains("1 J\n2 w\n0 G\n1 0 0 RG\n216 432 m 648 432 l S", page.Content);
     }
 
     [Fact]
