@@ -12,6 +12,22 @@ public static partial class PlanPrinter
 
     private sealed record FixtureCircularStep(Internal.Arc Arc, HashSet<uint> OutsideFaces);
 
+    /// <summary>
+    /// The top view of a family instance. Its solids hide one another; where one is left open, as where a symbol was
+    /// cut to the bounds of its instance, nothing can be proven hidden and only the outline of all the faces remains.
+    /// </summary>
+    private static List<ElevationPrinter.CollectedEdge> TopOutline(RvtDocument document, GeometryData geometry,
+        IReadOnlySet<int>? hiddenCategories)
+    {
+        if (geometry is { UnresolvedSymbol: true } or { PlacedSymbolBox: true }) return [];
+        // A mesh belongs to no solid, so a body with one comes here too; a view can hide its subcategory alone.
+        return FixtureProfiles(geometry, respectTopPlanVisibility: true, solidProfiles: true)
+            ?? ElevationPrinter.OutlineJoinedRings(
+                FurnitureFaces(geometry.Faces.Where(face => !face.ExcludedFromTopPlan
+                    && !ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories))).Select(face => face.Outer).ToList(),
+                0, coverOppositeEdges: true).ToList();
+    }
+
     private static List<ElevationPrinter.CollectedEdge>? FixtureProfiles(
         GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false,
         bool includePlanarSteps = false, bool includeCircularSteps = false,

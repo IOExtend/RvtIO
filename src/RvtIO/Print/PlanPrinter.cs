@@ -94,8 +94,8 @@ public static partial class PlanPrinter
         internal List<ProjectedStairStroke>? StairOutlineStrokes { get; init; }
         internal List<FloorClippedStairFill>? FloorClippedStairFills { get; init; }
         internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
-        /// <summary>The top view of the railings that are drawn whole, in the pen of the railing category.</summary>
-        internal List<(double X1, double Y1, double X2, double Y2)>? RailingViewLines { get; init; }
+        /// <summary>The top view of what is drawn whole as seen from above, each line in the pen of its category.</summary>
+        internal List<(double X1, double Y1, double X2, double Y2, int CategoryId)>? TopViewLines { get; init; }
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
@@ -262,11 +262,11 @@ public static partial class PlanPrinter
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
             RailFillRings = content.RailFillRings?.Select(MapPolygon).ToList(),
-            RailingViewLines = content.RailingViewLines?.Select(line =>
+            TopViewLines = content.TopViewLines?.Select(line =>
             {
                 var a = Map(line.X1, line.Y1);
                 var b = Map(line.X2, line.Y2);
-                return (a.X, a.Y, b.X, b.Y);
+                return (a.X, a.Y, b.X, b.Y, line.CategoryId);
             }).ToList(),
             FloorClippedStairFills = content.FloorClippedStairFills?.Select(fill => new FloorClippedStairFill(
                 MapPolygon(fill.Ring), fill.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList())).ToList(),
@@ -1061,7 +1061,7 @@ public static partial class PlanPrinter
         var stairOutlineStrokes = new List<ProjectedStairStroke>();
         var floorClippedStairFills = new List<FloorClippedStairFill>();
         List<FramingFloorCover>? planFloorCovers = null;
-        var railingViewLines = new List<(double X1, double Y1, double X2, double Y2)>();
+        var topViewLines = new List<(double X1, double Y1, double X2, double Y2, int CategoryId)>();
         HashSet<int>? toppedRailings = null;
         var stairRailings = opaqueFurniture && planRange != null
             && hiddenCategories?.Contains((int)BuiltInCategory.OST_StairsRailingAboveCut) != true
@@ -1125,6 +1125,30 @@ public static partial class PlanPrinter
                         line.End[0] * FeetToMillimetres, line.End[1] * FeetToMillimetres, line.StyleId));
                 foreach (var (centre, radius) in light.CircularRims ?? [])
                     (fixtureCircles ??= []).Add((centre[0] * FeetToMillimetres, centre[1] * FeetToMillimetres, radius * FeetToMillimetres));
+            }
+
+            // Electrical equipment, and a light of an electrical plan whose family has no symbol for it, are seen from
+            // above: equipment where it starts under the cut, a light anywhere under the top of the view range. The
+            // body decides: the outline a header stores for a light reaches past it, as far as the light it casts.
+            if (opaqueFurniture && planRange is { } serviceRange
+                && element is { RootClassName: "FamilyInstance", CategoryId: { } serviceCategory,
+                    DecodedBox: { Length: 6 } service, Geometry: { Faces.Count: > 0 } serviceGeometry }
+                && (serviceCategory == (int)BuiltInCategory.OST_ElectricalEquipment && service[2] <= serviceRange.Cut
+                    || serviceCategory == (int)BuiltInCategory.OST_LightingFixtures && electricalPlan && planDetail == 2
+                        && element.PlacedPlanFixtureGraphics == null && service[2] <= serviceRange.Top)
+                && service[5] >= serviceRange.Bottom)
+            {
+                topViewLines.AddRange(TopOutline(document, serviceGeometry, hiddenCategories)
+                    .Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2, serviceCategory)));
+                // What the equipment stands over does not show through it.
+                if (serviceCategory == (int)BuiltInCategory.OST_ElectricalEquipment)
+                    foreach (var face in FurnitureFaces(serviceGeometry.Faces
+                        .Where(face => !face.ExcludedFromTopPlan && face.Normal[2] > 1e-6)))
+                    {
+                        furnitureFill.Add(face.Outer);
+                        furnitureFill.AddRange(face.Holes);
+                    }
+                continue;
             }
 
             // Generic families entirely below the cut draw their projection in the visible portion of the plan.
@@ -1335,7 +1359,8 @@ public static partial class PlanPrinter
                     .Contains(element.Id)
                 && FixtureProfiles(geometry, solidProfiles: true) is { Count: > 0 } guardEdges)
             {
-                railingViewLines.AddRange(guardEdges.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)));
+                topViewLines.AddRange(guardEdges.Select(edge =>
+                    (edge.X1, edge.Y1, edge.X2, edge.Y2, (int)BuiltInCategory.OST_StairsRailing)));
                 // What the railing covers does not show through it.
                 foreach (var face in FurnitureFaces(geometry.Faces.Where(face => face.Normal[2] > 1e-6)))
                 {
@@ -1459,7 +1484,7 @@ public static partial class PlanPrinter
             StairOutlineStrokes = stairOutlineStrokes.Count > 0 ? stairOutlineStrokes : null,
             FloorClippedStairFills = floorClippedStairFills.Count > 0 ? floorClippedStairFills : null,
             RailFillRings = railFillRings,
-            RailingViewLines = railingViewLines.Count > 0 ? railingViewLines : null,
+            TopViewLines = topViewLines.Count > 0 ? topViewLines : null,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
             FramingFloorCovers = !wireframePatterns && framingProfiles?.Any(profile => profile.Fill.HasValue) == true
@@ -2173,7 +2198,13 @@ public static partial class PlanPrinter
             if (clipRect != null) page.EndClip();
         }
         DrawContextLines(content.RailLines, (int)topRailCategory, 0.3, useSavedStyle: true);
-        DrawContextLines(content.RailingViewLines, (int)BuiltInCategory.OST_StairsRailing, 0.3, useSavedStyle: true);
+        foreach (var category in (content.TopViewLines ?? []).GroupBy(line => line.CategoryId))
+        {
+            // A view of an engineering discipline fades the building around its services, not the services.
+            bool service = category.Key != (int)BuiltInCategory.OST_StairsRailing;
+            DrawContextLines(category.Select(line => (line.X1, line.Y1, line.X2, line.Y2)).ToList(), category.Key,
+                service ? 0 : 0.3, useSavedStyle: true, fadesAsContext: !service);
+        }
 
         // A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the
         // wall and on the side of the building the door opens into.
@@ -2300,10 +2331,10 @@ public static partial class PlanPrinter
             DrawSectionMarks(canvas, content, scale, originX, originY, sectionMarks, frame, document, planViewId);
 
         void DrawContextLines(List<(double X1, double Y1, double X2, double Y2)>? lines, int category,
-            double defaultGray, double[]? dashes = null, bool useSavedStyle = false)
+            double defaultGray, double[]? dashes = null, bool useSavedStyle = false, bool fadesAsContext = true)
         {
             if (lines is not { Count: > 0 }) return;
-            var ink = ContextInk(category, false, useSavedStyle);
+            var ink = ContextInk(category, false, useSavedStyle, fadesAsContext);
             double pen = (engineeringHiddenLine || useSavedStyle) && document != null
                 && PenWidths.TryGetWidth(document, category, false, scaleDenominator, out double width) ? width : furnitureLine;
             foreach (var (ax, ay, bx, by) in lines)
@@ -2320,12 +2351,12 @@ public static partial class PlanPrinter
             }
         }
 
-        PdfColor? ContextInk(int category, bool cut, bool useSavedStyle = false)
+        PdfColor? ContextInk(int category, bool cut, bool useSavedStyle = false, bool fadesAsContext = true)
         {
             if (document == null || !engineeringHiddenLine && !useSavedStyle) return null;
             bool hasStyle = PenWidths.TryGetStyle(document, category, cut, out _, out int rgb)
                 || cut && PenWidths.TryGetStyle(document, category, false, out _, out rgb);
-            if (engineeringHiddenLine) return ElevationPrinter.EngineeringHalftone(rgb);
+            if (engineeringHiddenLine && fadesAsContext) return ElevationPrinter.EngineeringHalftone(rgb);
             return hasStyle ? new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d) : null;
         }
     }

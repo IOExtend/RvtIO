@@ -4039,14 +4039,105 @@ public class PlanPrinterTests
 
         var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
 
-        var lines = content.RailingViewLines ?? [];
+        var lines = content.TopViewLines ?? [];
         Assert.Equal(seen, lines.Count > 0);
+        Assert.All(lines, line => Assert.Equal((int)BuiltInCategory.OST_StairsRailing, line.CategoryId));
         // Seen whole, the railing leaves no filled faces of its own and masks what is under it.
         Assert.Equal(seen, content.Furniture.Count == 0);
         Assert.Equal(seen, content.FurnitureFillRings is { Count: > 0 });
         // Only the outline of the upper rail shows: no line of the hidden one, 76 and 229 mm from the edge.
         Assert.All(lines.Where(line => line.Y1 == line.Y2), line => Assert.True(
             Math.Abs(line.Y1) < 0.01 || Math.Abs(line.Y1 - 304.8) < 0.01, $"line at {line.Y1}"));
+    }
+
+    [Theory]
+    // Equipment shows where it starts under the cut (4 feet), in a plan of any discipline.
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 2.0, 5.0, true, true)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 2.0, 5.0, false, true)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 5.0, 6.0, true, false)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, -3.0, -1.0, true, false)]
+    // A light with no symbol of its own shows up to the top of the range (8 feet), in an electrical plan only.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, true)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 9.0, 10.0, true, false)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, false, false)]
+    // A symbol cut to the bounds of its instance can leave a solid open: its outline remains.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, true, true)]
+    // A light with a plan symbol draws that instead, and only a Medium plan draws the body of one without.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, false, false, true)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, false, false, false, 3)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 2.0, 5.0, true, true, false, false, 3)]
+    // The body decides, not the outline of the header, which here reaches down into the range.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 9.0, 10.0, true, false, false, false, 2, true)]
+    public void CollectLevel_DrawsElectricalEquipmentAndPlainLightsAsSeenFromAbove(BuiltInCategory category, double low,
+        double high, bool electrical, bool seen, bool open = false, bool symbol = false, int detail = 2, bool header = false)
+    {
+        const int levelId = 10, viewId = 30;
+        var geometry = ExtrudePlanRing([(0, 0), (2, 0), (2, 1), (0, 1)]);
+        foreach (var vertex in geometry.Faces.SelectMany(face => face.OuterVertices!)) vertex[2] = vertex[2] > 0 ? high : low;
+        geometry.BrepSolids = [new() { IsClosed = !open, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        geometry.PlacedSymbolClipped = open;
+        geometry.BoundingBox = [0, 0, low, 2, 1, high];
+        var family = new Element
+        {
+            Id = 20, CategoryId = (int)category, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [0, 0, header ? 3 : low, 2, 1, high], BoundingBoxIsHeaderOutline = header,
+            Geometry = geometry,
+            PlacedPlanFixtureGraphics = symbol ? new PlanFixtureGraphics([], []) : null,
+        };
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, electrical ? 8 : 1);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(levelId, "First", 0), Wall(21, levelId, 0, 5, 8, 5), family, view],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        var lines = content.TopViewLines ?? [];
+        Assert.Equal(seen, lines.Count > 0);
+        // Equipment masks what it stands over; a light, which may hang over the room, does not.
+        Assert.Equal(seen && category == BuiltInCategory.OST_ElectricalEquipment,
+            content.FurnitureFillRings is { Count: > 0 });
+        if (!seen) return;
+        // The 2 by 1 foot outline, all four sides, in the pen of the category of the family.
+        Assert.All(lines, line => Assert.Equal((int)category, line.CategoryId));
+        Assert.Equal(["x 0", "x 610", "y 0", "y 305"], lines
+            .Select(line => line.X1 == line.X2 ? $"x {Math.Round(line.X1):0}" : line.Y1 == line.Y2 ? $"y {Math.Round(line.Y1):0}" : "slant")
+            .Distinct().Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void DrawContent_KeepsServicesFullInAnEngineeringPlanThatFadesTheBuilding()
+    {
+        const int viewId = 30;
+        const int equipment = (int)BuiltInCategory.OST_ElectricalEquipment, railings = (int)BuiltInCategory.OST_StairsRailing;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [80] = (equipment, -1, 1, 1, 0, -3000010),
+                [81] = (railings, -1, 1, 1, 0, -3000010),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.72 / 864] }, []),
+        });
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 4000, 3000)
+        {
+            TopViewLines = [(0, 1000, 4000, 1000, equipment), (0, 2000, 4000, 2000, railings)],
+        };
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+
+        Assert.Contains("0.72 w\n0 G\n0 0 0 RG\n", page.Content);
+        Assert.Contains("0.72 w\n0 G\n0.6667 0.6667 0.6667 RG", page.Content);
     }
 
     [Theory]
