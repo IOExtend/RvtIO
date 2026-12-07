@@ -3672,7 +3672,13 @@ public class PlanPrinterTests
         Assert.Equal(5, mark.Length);
         Assert.Equal(3.92255 * 304.8, Math.Abs(mark[0].X1 - mark[^1].X2), 2);
         Assert.Equal(Math.Abs(mark[0].X1 - mark[^1].X2), Math.Abs(mark[0].Y1 - mark[^1].Y2), 5);
-        Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsOutlinesAboveCut);
+        // Above the cut the sides follow the slope, so their dashes are fitted along the sloped length.
+        var aboveCut = Assert.IsType<List<PlanPrinter.ProjectedStairStroke>>(content.StairOutlineStrokes);
+        Assert.All(aboveCut, stroke =>
+        {
+            Assert.Equal((int)BuiltInCategory.OST_StairsOutlinesAboveCut, styles[stroke.StyleId].CategoryId);
+            Assert.InRange(stroke.Projection, 0.5, 0.999);
+        });
         var railBounds = document.GetElement(665842)!.BoundingBox!;
         double outerRailX = railBounds[3] * 304.8;
         Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_RailingTopRail
@@ -3748,11 +3754,18 @@ public class PlanPrinterTests
         Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_RailingTopRail
             && Math.Abs(line.X1 - innerRailX) < 1e-6 && Math.Abs(line.X2 - innerRailX) < 1e-6
             && Math.Min(line.Y1, line.Y2) < treadY && treadY < Math.Max(line.Y1, line.Y2));
-        foreach (var edge in plan.Left.Concat(plan.Right))
-            Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsOutlines
-                && line.X1 == edge.X1 * 304.8 && line.Y1 == edge.Y1 * 304.8
-                && line.X2 == edge.X2 * 304.8 && line.Y2 == edge.Y2 * 304.8);
-        var mask = Assert.Single(content.FurnitureFillRings!, ring =>
+        // The arrival floor hides the inner side and the start of the outer one.
+        var sides = lines.Where(line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsOutlines).ToList();
+        static bool Same(double actual, double feet) => Math.Abs(actual - feet * 304.8) < 1e-6;
+        foreach (var edge in plan.Left.Skip(1))
+            Assert.Contains(sides, line => Same(line.X1, edge.X1) && Same(line.Y1, edge.Y1)
+                && Same(line.X2, edge.X2) && Same(line.Y2, edge.Y2));
+        var first = plan.Left[0];
+        var uncovered = Assert.Single(sides, line => Same(line.Y1, first.Y1) && Same(line.Y2, first.Y2) && Same(line.X2, first.X2));
+        Assert.InRange(uncovered.X1, first.X1 * 304.8 + 1, first.X2 * 304.8 - 1);
+        foreach (var edge in plan.Right)
+            Assert.DoesNotContain(sides, line => Same(line.Y1, edge.Y1) && Same(line.Y2, edge.Y2));
+        var mask = Assert.Single(content.FloorClippedStairFills!.Select(fill => fill.Ring), ring =>
             ring.Contains((plan.Treads[0].X1 * 304.8, plan.Treads[0].Y1 * 304.8))
             && ring.Contains((plan.Treads[^1].X2 * 304.8, plan.Treads[^1].Y2 * 304.8)));
         Assert.Equal(plan.Left.Length + plan.Right.Length + 2, mask.Count);
@@ -3765,10 +3778,13 @@ public class PlanPrinterTests
 
         document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [rail.Id] };
         var withoutRail = PlanPrinter.CollectLevel(document, level, view)!;
-        Assert.Contains(withoutRail.FixtureLines!, line =>
+        // Without the rail the nosing runs on to the edge of the arrival floor, where the outer side starts too.
+        var open = Assert.Single(withoutRail.FixtureLines!, line =>
             styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsNosingLines
-            && line.X1 == tread.X1 * 304.8 && line.Y1 == treadY
-            && line.X2 == tread.X2 * 304.8 && line.Y2 == treadY);
+            && Math.Abs(line.Y1 - treadY) < 1e-6 && Math.Abs(line.Y2 - treadY) < 1e-6);
+        Assert.Equal(outerNosingX, Math.Max(open.X1, open.X2), 6);
+        Assert.Equal(uncovered.X1, Math.Min(open.X1, open.X2), 0);
+        Assert.True(Math.Min(open.X1, open.X2) < innerRailX);
 
         document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [pathAnnotation.Id] };
         var hidden = pdf.AddPage(PdfPageSize.A1.Landscape);

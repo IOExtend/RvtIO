@@ -2928,7 +2928,8 @@ public class ElevationPrinterTests
         const int equipment = (int)BuiltInCategory.OST_SpecialityEquipment;
         var hood = Collect("Building Section").Edges.Where(edge => edge.CategoryId == equipment
             && Math.Min(edge.X1, edge.X2) >= 2414.59 && Math.Max(edge.X1, edge.X2) <= 2816.60
-            && Math.Min(edge.Y1, edge.Y2) >= 1939.99 && Math.Max(edge.Y1, edge.Y2) <= 2251.89).ToArray();
+            && Math.Min(edge.Y1, edge.Y2) >= 1944.99 && Math.Max(edge.Y1, edge.Y2) <= 2251.89).ToArray();
+        // The lines of the controls under the lip are not counted.
         Assert.Equal(3, hood.Length);
         Assert.All(hood, edge => Assert.False(edge.IsCut));
         Assert.Equal(1950, hood.Max(edge => Math.Max(edge.Y1, edge.Y2)), 4);
@@ -3059,7 +3060,8 @@ public class ElevationPrinterTests
             && ElevationPrinter.ClipToWindow(shape.Points, x - 1, x + 1, y - 1, y + 1).Count >= 3);
         Assert.NotNull(section.AmbientTones);
         var shade = Assert.Contains(side.Points, section.AmbientTones);
-        Assert.All(shade.Image.Rgb, tone => Assert.InRange(tone, (byte)170, (byte)220));
+        // Shaded, not white. The building pad casts no ambient shadow here, only the terrain does.
+        Assert.All(shade.Image.Rgb, tone => Assert.InRange(tone, (byte)170, (byte)230));
     }
 
     [SkippableFact]
