@@ -2305,7 +2305,7 @@ internal static partial class GRepParserV2
             if (curves.Count != group.Count()) continue;
             bool swing = curves.Any(curve => curve.R > 0) && curves.Any(curve => curve.R == 0);
             if (swing || IsRectangularDoorOutline(curves))
-                symbols.Add(new(cutRange, curves));
+                symbols.Add(new(cutRange, curves, group.Select(item => item.StyleId).ToArray()));
         }
         return symbols.Count == 0 ? null : symbols;
     }

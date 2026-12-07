@@ -429,6 +429,18 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Fact]
+    public void DoorPlanSymbols_KeepTheLineStyleOfEachCurve()
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Direction(filter, 6, [0, 0, 1]);
+        frame.PlanCurve(filter, Line([0, 0, 0], [1, 0, 0], 0, 3), style: 47);
+        frame.PlanCurve(filter, Arc(), style: 2029);
+
+        Assert.Equal([47, 2029], Assert.Single(GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!).StyleIds!);
+    }
+
+    [Fact]
     public void DoorPlanSymbols_TakeTheCutRangeOfARangeCondition()
     {
         var symbol = Assert.Single(ReadSymbol("range")!);

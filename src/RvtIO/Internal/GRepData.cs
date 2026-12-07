@@ -1,7 +1,8 @@
 namespace RvtIO.Internal;
 
+/// <param name="StyleIds">The saved line style of each curve, -1 where it has none.</param>
 internal sealed record DoorPlanSymbol((double Lo, double Hi)? CutRange,
-    IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves);
+    IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves, IReadOnlyList<int>? StyleIds = null);
 
 internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId);
 internal sealed record DetailSymbolFill(IReadOnlyList<List<double[]>> Rings, int PatternId, int StyleId, uint Color,

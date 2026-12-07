@@ -4548,6 +4548,35 @@ public class PlanPrinterTests
         Assert.Equal(!savedSymbol && !directional, page.Content.Contains("0.4 G", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void DrawDoorPlanSymbol_InksEachCurveInItsOwnSavedLineStyle()
+    {
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [47] = ((int)BuiltInCategory.OST_DoorsPanelProjection, -1, 2, 2, 0, -3000010),
+                [70] = (71, -1, 1, 1, 0x0000ff, 840),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.35 / 304.8] }, []),
+            LinePatterns = new Dictionary<int, (string, List<(double, int)>)> { [840] = ("Dash", [(9d / 864, 0), (9d / 864, 1)]) },
+        });
+        var symbol = new DoorPlanSymbol(null,
+        [
+            new GRepParserV2.ArcRec { C = [0, 0, 0], X = [1, 0, 0], T1 = 3 },
+            new GRepParserV2.ArcRec { C = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], R = 3, T1 = Math.PI / 2 },
+        ], [47, 70]);
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+
+        PlanPrinter.DrawDoorPlanSymbol(page, symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 100,
+            x => x / 100, y => y / 100, null, 0.18, document);
+
+        // The leaf takes the wide solid pen, the swing the thin dashed one in the colour of its style.
+        Assert.Matches(@"0\.9921 w[^S]* l S", page.Content);
+        Assert.Matches(@"\[[\d. ]+\] [\d.]+ d\n0\.2835 w[^S]*1 0 0 RG[^S]* c [^S]*S\n\[\] 0 d", page.Content);
+        Assert.Equal(1, Count(page.Content, "[] 0 d"));
+    }
+
     [Theory]
     [InlineData(false, false, true, true)]
     [InlineData(true, false, false, false)]

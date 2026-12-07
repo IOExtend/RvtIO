@@ -2264,7 +2264,7 @@ public static partial class PlanPrinter
                 DrawDoorPlanSymbol(page, saved.Symbol, saved.Transform, scale, ToX, ToY, clipRect,
                     saved.Symbol.Curves.All(curve => curve.R == 0) && document != null
                         && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, true, scaleDenominator, out double pen)
-                        ? pen : 0.18);
+                        ? pen : 0.18, document);
 
         // A halftone plan of another discipline draws the leaf and swing of a door with the projection pen of
         // Doors in the faded colour of the category, like the rest of the model it only underlays.

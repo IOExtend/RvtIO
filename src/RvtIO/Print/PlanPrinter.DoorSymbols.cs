@@ -76,13 +76,29 @@ public static partial class PlanPrinter
 
     internal static void DrawDoorPlanSymbol(PdfPage page, DoorPlanSymbol symbol, double[] matrix, double scale,
         Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clip,
-        double pen = 0.18)
+        double pen = 0.18, RvtDocument? document = null)
     {
         (double X, double Y) Direction(double[] vector) =>
             (matrix[0] * vector[0] + matrix[1] * vector[1] + matrix[2] * vector[2],
              matrix[3] * vector[0] + matrix[4] * vector[1] + matrix[5] * vector[2]);
-        foreach (var curve in symbol.Curves)
+        for (int i = 0; i < symbol.Curves.Count; i++)
         {
+            var curve = symbol.Curves[i];
+            // Each curve prints in its own saved line style: a swing is drawn thinner than the cut leaf.
+            double width = pen;
+            var color = new PdfColor(0, 0, 0);
+            double[]? dashes = null;
+            if (symbol.StyleIds is { } styleIds
+                && document?.RawData.GraphicsStylePens?.TryGetValue(styleIds[i], out var style) == true)
+            {
+                color = new PdfColor((style.Color & 255) / 255d, ((style.Color >> 8) & 255) / 255d,
+                    ((style.Color >> 16) & 255) / 255d);
+                if (document.RawData.PenWidthTable is { } widths
+                    && PenWidths.TryPenWidth(widths, style.PenNumber, (int)Math.Round(scale), out double savedWidth))
+                    width = savedWidth;
+                if (LinePatterns.TryGetPatternDashes(document, style.LinePatternId, out var savedDashes))
+                    dashes = savedDashes;
+            }
             var c = Direction(curve.C);
             var x = Direction(curve.X);
             double cx = (c.X + matrix[9]) * FeetToMillimetres;
@@ -92,9 +108,11 @@ public static partial class PlanPrinter
                 var y = Direction(curve.Y);
                 double orientation = Math.Sign(x.X * y.Y - x.Y * y.X);
                 double angle = Math.Atan2(x.Y, x.X);
+                if (dashes != null) FitDashes(curve.R * Math.Abs(curve.T1 - curve.T0) * FeetToMillimetres);
                 page.DrawArc(toX(cx), toY(cy), curve.R * FeetToMillimetres / scale,
                     (angle + orientation * curve.T0) * 180 / Math.PI,
-                    (angle + orientation * curve.T1) * 180 / Math.PI, pen);
+                    (angle + orientation * curve.T1) * 180 / Math.PI, width, color);
+                if (dashes != null) page.ResetDash();
                 continue;
             }
 
@@ -105,7 +123,12 @@ public static partial class PlanPrinter
             if (clip is { } bounds && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
                 bounds.X0, bounds.Y0, bounds.X1, bounds.Y1, out x0, out y0, out x1, out y1))
                 continue;
-            page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), pen);
+            if (dashes != null) FitDashes(double.Hypot(x1 - x0, y1 - y0));
+            page.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), width, color);
+            if (dashes != null) page.ResetDash();
+
+            void FitDashes(double modelMillimetres) =>
+                page.SetDashPoints(LinePatterns.FitEndpointDashes(modelMillimetres / scale * 72 / 25.4, dashes!));
         }
     }
 }
