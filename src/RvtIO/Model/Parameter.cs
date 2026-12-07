@@ -181,7 +181,9 @@ namespace RvtIO.Model
             _ => null,
         };
 
-        internal bool HasSupplementalMetadata => Volatile.Read(ref _metadata) != null;
+        internal Metadata? SupplementalMetadata => Volatile.Read(ref _metadata);
+
+        internal void RestoreSupplementalMetadata(Metadata metadata) => Volatile.Write(ref _metadata, metadata);
 
         internal (int Id, string? Name, string? BuiltIn)? DefinitionFields => Volatile.Read(ref _definition) switch
         {

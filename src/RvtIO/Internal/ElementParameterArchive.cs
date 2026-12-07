@@ -15,13 +15,14 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     private const int TextLimit = 4096;
     private const int TextLengthLimit = 512;
+    private const int MetadataLimit = 2048;
 
     private enum ValueKind : byte { None, Integer, Double, Text, Boolean, SharedText }
 
     [Flags]
     private enum ParameterFlags : byte
     {
-        ReadOnly = 1, Approximate = 2, Missing = 4, ResolvedZero = 8, Native = 16, Metadata = 32,
+        ReadOnly = 1, Approximate = 2, Missing = 4, ResolvedZero = 8, Native = 16, Metadata = 32, SharedMetadata = 64,
     }
 
     private enum DimensionValue : byte { Absent, Other, Double }
@@ -70,6 +71,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     private readonly Dictionary<int, Stack<long>> freeSlots = new();
     private readonly Dictionary<string, int> textIds = new(StringComparer.Ordinal);
     private readonly List<string> texts = new();
+    private readonly Dictionary<Parameter.Metadata, int> metadataIds = new(ReferenceEqualityComparer.Instance);
+    private readonly List<Parameter.Metadata> sharedMetadata = new();
     internal long ReusedCapacity { get; private set; }
     internal long SavedTextBytes { get; private set; }
     private readonly Dictionary<(int Id, string? Name, string? BuiltIn), int> definitionIds = new();
@@ -269,32 +272,52 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     {
         writer.Write(parameter.Id);
         writer.Write7BitEncodedInt((int)parameter.StorageType);
-        bool hasMetadata = parameter.HasSupplementalMetadata;
+        var metadata = parameter.SupplementalMetadata;
+        int metadataIndex = metadata == null ? -1 : SharedMetadataIndex(metadata);
         ParameterFlags flags = 0;
         if (parameter.IsReadOnly) flags |= ParameterFlags.ReadOnly;
         if (parameter.IsApproximate) flags |= ParameterFlags.Approximate;
         if (parameter.HasNoRevitValue) flags |= ParameterFlags.Missing;
         if (parameter.HasResolvedZeroElementId) flags |= ParameterFlags.ResolvedZero;
         if (parameter.FromNativeFields) flags |= ParameterFlags.Native;
-        if (hasMetadata) flags |= ParameterFlags.Metadata;
+        if (metadata != null) flags |= ParameterFlags.Metadata;
+        if (metadataIndex >= 0) flags |= ParameterFlags.SharedMetadata;
         writer.Write((byte)flags);
         WriteValue(writer, parameter.Value);
         WriteDefinition(writer, parameter.DefinitionFields);
-        if (!hasMetadata) return;
-        writer.Write(parameter.Guid.HasValue);
-        if (parameter.Guid is Guid guid)
+        if (metadata == null) return;
+        if (metadataIndex >= 0)
+        {
+            writer.Write7BitEncodedInt(metadataIndex);
+            return;
+        }
+        writer.Write(metadata.Guid.HasValue);
+        if (metadata.Guid is Guid guid)
         {
             Span<byte> guidBytes = stackalloc byte[16];
             guid.TryWriteBytes(guidBytes);
             writer.Write(guidBytes);
         }
-        WriteText(writer, parameter.ForgeId);
-        WriteText(writer, parameter.SpecType);
-        WriteText(writer, parameter.UnitSymbol);
-        writer.Write(parameter.ConversionFactor.HasValue);
-        if (parameter.ConversionFactor is double factor) writer.Write(factor);
-        writer.Write(parameter.NativeElementId.HasValue);
-        if (parameter.NativeElementId is long id) writer.Write(id);
+        WriteText(writer, metadata.ForgeId);
+        WriteText(writer, metadata.SpecType);
+        WriteText(writer, metadata.Symbol);
+        writer.Write(metadata.Factor.HasValue);
+        if (metadata.Factor is double factor) writer.Write(factor);
+        writer.Write(metadata.SourceElementId.HasValue);
+        if (metadata.SourceElementId is long id) writer.Write(id);
+    }
+
+    private int SharedMetadataIndex(Parameter.Metadata metadata)
+    {
+        if (metadataIds.TryGetValue(metadata, out int index)) return index;
+        // Share only existing immutable records and bound the memory retained by the table.
+        if (sharedMetadata.Count == MetadataLimit
+            || (long)(metadata.ForgeId?.Length ?? 0) + (metadata.SpecType?.Length ?? 0)
+                + (metadata.Symbol?.Length ?? 0) > TextLengthLimit) return -1;
+        index = sharedMetadata.Count;
+        sharedMetadata.Add(metadata);
+        metadataIds.Add(metadata, index);
+        return index;
     }
 
     private static DimensionValue GetDimensionValue(Parameter parameter) =>
@@ -344,17 +367,24 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
                 parameters[i] = parameter;
                 if ((flags & ParameterFlags.Metadata) == 0) continue;
-                if (reader.ReadBoolean()) parameter.Guid = new Guid(reader.Take(16));
-                parameter.ForgeId = reader.ReadText();
-                parameter.SpecType = reader.ReadText();
-                parameter.UnitSymbol = reader.ReadText();
-                if (reader.ReadBoolean()) parameter.ConversionFactor = reader.ReadDouble();
-                if (reader.ReadBoolean()) parameter.NativeElementId = reader.ReadInt64();
+                parameter.RestoreSupplementalMetadata((flags & ParameterFlags.SharedMetadata) != 0
+                    ? sharedMetadata[reader.Read7BitEncodedInt()] : ReadMetadata(ref reader));
             }
             list.ApplyPhaseEdits(parameters);
             cached = block;
             return cachedParameters = parameters;
         }
+    }
+
+    private static Parameter.Metadata ReadMetadata(ref ParameterArchiveReader reader)
+    {
+        Guid? guid = reader.ReadBoolean() ? new Guid(reader.Take(16)) : null;
+        string? forgeId = reader.ReadText();
+        string? spec = reader.ReadText();
+        string? symbol = reader.ReadText();
+        double? factor = reader.ReadBoolean() ? reader.ReadDouble() : null;
+        long? sourceId = reader.ReadBoolean() ? reader.ReadInt64() : null;
+        return new(forgeId, guid, sourceId, spec, symbol, factor);
     }
 
     private void RemovePresentPositiveParameterIds(PartitionChunks.Chunk block, int count, HashSet<int> ids)
@@ -374,6 +404,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 reader.SkipText();
             }
             if ((flags & ParameterFlags.Metadata) == 0) continue;
+            if ((flags & ParameterFlags.SharedMetadata) != 0)
+            {
+                reader.Read7BitEncodedInt();
+                continue;
+            }
             if (reader.ReadBoolean()) reader.Take(16);
             reader.SkipText();
             reader.SkipText();

@@ -8,6 +8,44 @@ namespace RvtIO.Tests;
 public class ElementParameterArchiveTests
 {
     [Fact]
+    public void ArchiveSharesImmutableMetadataAndPreservesInlineMetadataAndEdits()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var shared = new Parameter.Metadata("forge\ud800", Guid.Empty, 4_294_967_311, "length", "mm", -0.0);
+        var inline = shared with { ForgeId = new string('x', 600) };
+        var element = new Element
+        {
+            Parameters = [WithMetadata(20, shared), WithMetadata(21, shared), WithMetadata(22, inline)],
+        };
+        archive.Archive(element);
+
+        var missing = new HashSet<int> { 22, 99 };
+        element.RemovePresentPositiveParameterIds(missing);
+        Assert.Equal(new[] { 99 }, missing);
+        var restored = element.ReadParameters;
+        Assert.Same(shared, restored[0].SupplementalMetadata);
+        Assert.Same(shared, restored[1].SupplementalMetadata);
+        Assert.Equal(inline, restored[2].SupplementalMetadata);
+        Assert.NotSame(inline, restored[2].SupplementalMetadata);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(restored[2].ConversionFactor!.Value));
+        Assert.Equal(4_294_967_311, restored[2].AsElementId64());
+
+        element.Parameters[0].UnitSymbol = "cm";
+        archive.Archive(element);
+        Assert.Equal("cm", element.ReadParameters[0].UnitSymbol);
+        Assert.Same(shared, element.ReadParameters[1].SupplementalMetadata);
+        Assert.Equal(inline, element.ReadParameters[2].SupplementalMetadata);
+
+        static Parameter WithMetadata(int id, Parameter.Metadata metadata)
+        {
+            var parameter = new Parameter { Id = id, StorageType = StorageType.ElementId, Value = 14 };
+            parameter.RestoreSupplementalMetadata(metadata);
+            return parameter;
+        }
+    }
+
+    [Fact]
     public void ArchivedIdScanSkipsValuesDefinitionsAndMetadataInRecordOrder()
     {
         using var scratch = new CountedScratch();
