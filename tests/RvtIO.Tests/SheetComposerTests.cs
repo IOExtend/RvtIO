@@ -623,7 +623,9 @@ public class SheetComposerTests
         double left = regularArial
             ? 100 - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres
             : 100 - glyphWidth / 2;
-        var match = Assert.Single(System.Text.RegularExpressions.Regex.Matches(page.Content, @"BT /F\d+ [\d.]+ Tf (\S+) (\S+) Td <"));
+        // An italic text takes a face of its own, which is placed with a text matrix.
+        var match = Assert.Single(System.Text.RegularExpressions.Regex.Matches(page.Content,
+            @"BT /F\d+ [\d.]+ Tf (?:\S+ \S+ \S+ \S+ )?(\S+) (\S+) T[dm] <"));
         Assert.InRange(Math.Abs(left / millimetresPerPoint - double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)),
             0, 0.001);
     }
@@ -1686,6 +1688,50 @@ public class SheetComposerTests
         string hidden = Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content;
         options.DrawViewLabels = false;
         Assert.Equal(Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content, hidden);
+    }
+
+    [SkippableFact]
+    public void Render_SavedTitlePrintsTheFixedTextOfItsFamilyInItalic()
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("An embedded PDF font is required.");
+        var slanted = PdfFonts.TryFindNamed("Arial", false, true) ?? throw new SkipException("Arial Italic is required.");
+        var viewport = Viewport(200, 100, 300, 50, 60);
+        viewport.ViewportLabelOrigin = [0.25, 0.25, 0];
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.03, 0.3, 0, 0,
+            (int)BuiltInParameter.VIEWPORT_VIEW_NAME, "", "");
+        // A centred note that hangs from its anchor, to the right of the title origin and under the rule.
+        var note = new TfBlockDeserializer.TitleBlockText(0.05, -0.003, 0, 0, 1, 1, 0, 0.0126, 0.056, 0, 0x2281,
+            System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi{\fonttbl{\f0 Arial;}}\qc\i\fs19 NO SCALE\par}"));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Sheet(100, "A101", "Plan"), viewport, View(300, "Detail", 0)],
+            ViewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle> { [200] = new(400, true, false, null) },
+            ViewportTitleStyles = new Dictionary<int, RevitFileInfo.ViewportTitleStyle>
+            {
+                [400] = new([(label, 24, false)], [], [])
+            },
+            TitleBlockTexts = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockText>> { [400] = [note] },
+        });
+
+        var options = new SheetComposeOptions
+        {
+            DrawPageFrame = false,
+            ViewportImages = new Dictionary<int, SheetViewportImage>
+                { [200] = new(new PdfRasterImage(1, 1, [20, 40, 60]), 20, 30, 40, 50) },
+        };
+
+        string content = Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content;
+
+        string glyphs = string.Concat("NO SCALE".Select(c => slanted.GlyphOf(c).ToString("X4")));
+        var drawn = System.Text.RegularExpressions.Regex.Match(content,
+            @"BT /F(\d+) 9\.5 Tf \S+ \S+ \S+ \S+ (\S+) (\S+) Tm <" + glyphs + "> Tj");
+        Assert.True(drawn.Success, content);
+        // F2 is the regular face of the document; the note takes a face of its own.
+        Assert.NotEqual("2", drawn.Groups[1].Value);
+        double width = "NO SCALE".Sum(c => slanted.AdvanceOf(slanted.GlyphOf(c))) * 9.5 / slanted.UnitsPerEm;
+        double ascent = 9.5 * font.Ascent / font.UnitsPerEm;
+        Assert.Equal(216 + 0.05 * 864 - width / 2, double.Parse(drawn.Groups[2].Value, CultureInfo.InvariantCulture), 2);
+        Assert.Equal(216 - 0.003 * 864 - ascent, double.Parse(drawn.Groups[3].Value, CultureInfo.InvariantCulture), 2);
     }
 
     [SkippableFact]

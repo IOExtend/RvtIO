@@ -1493,22 +1493,7 @@ public static partial class SheetComposer
         bool canMeasureArial = OperatingSystem.IsWindows() && page.Owner.Font is { } arialFont
             && string.Equals(arialFont.Name, "Arial", StringComparison.OrdinalIgnoreCase);
         if (texts != null)
-        {
-            foreach (var text in texts)
-            {
-                var parsed = Parsing.RtfText.Parse(text.Rtf, 0, text.Rtf.Length);
-                if (parsed?.Text is not { Length: > 0 } plain) continue;
-                double sizeMm = parsed.Value.FontSizePoints is double points && points > 0
-                    ? points * 25.4 / 72.0 : 2.5;
-                // Revit places a text of regular Arial by its width in the system layout, as it does a label.
-                bool useArialLayout = canMeasureArial && text.By == 0 && text.Bx > 0
-                    && Parsing.RtfText.IsRegularArial(text.Rtf, 0, text.Rtf.Length);
-                DrawTitleBlockText(page, plain.Split('\n'), text.Ox * FeetToMillimetres - originX,
-                    text.Oy * FeetToMillimetres - originY, sizeMm, text.Height * FeetToMillimetres,
-                    text.Flags, text.Bx, text.By, text.Hx, text.Hy,
-                    useArialLayout: useArialLayout, allowOtherArialSizes: true);
-            }
-        }
+            DrawFamilyTexts(page, texts, -originX, -originY);
         if (labels != null && page.Owner.Font is { } font)
         {
             foreach (var label in labels)
@@ -1538,6 +1523,30 @@ public static partial class SheetComposer
         }
     }
 
+    /// <summary>Draws the fixed texts of a family symbol whose origin stands at (x, y) on the page.</summary>
+    private static void DrawFamilyTexts(PdfPage page, IReadOnlyList<TfBlockDeserializer.TitleBlockText> texts,
+        double x, double y)
+    {
+        bool canMeasureArial = OperatingSystem.IsWindows() && page.Owner.Font is { } arialFont
+            && string.Equals(arialFont.Name, "Arial", StringComparison.OrdinalIgnoreCase);
+        foreach (var text in texts)
+        {
+            var parsed = Parsing.RtfText.Parse(text.Rtf, 0, text.Rtf.Length, out _, out bool italic);
+            if (parsed?.Text is not { Length: > 0 } plain) continue;
+            double sizeMm = parsed.Value.FontSizePoints is double points && points > 0
+                ? points * 25.4 / 72.0 : 2.5;
+            // Revit places a text of regular Arial by its width in the system layout, as it does a label.
+            bool useArialLayout = canMeasureArial && text.By == 0 && text.Bx > 0
+                && Parsing.RtfText.IsRegularArial(text.Rtf, 0, text.Rtf.Length);
+            var face = italic && Parsing.RtfText.ArialBody(text.Rtf, 0, text.Rtf.Length) != null
+                ? page.Owner.FindNamedFont("Arial", italic: true) : null;
+            DrawTitleBlockText(page, plain.Split('\n'), x + text.Ox * FeetToMillimetres,
+                y + text.Oy * FeetToMillimetres, sizeMm, text.Height * FeetToMillimetres,
+                text.Flags, text.Bx, text.By, text.Hx, text.Hy,
+                useArialLayout: useArialLayout, allowOtherArialSizes: true, face: face);
+        }
+    }
+
     internal static double SymbolLabelTextSize(PdfTrueTypeFont font, double frameHeight, double capHeightFeet)
     {
         // The font element stores physical cap height. Text sizes are written in half points.
@@ -1549,7 +1558,7 @@ public static partial class SheetComposer
 
     internal static void DrawTitleBlockText(PdfPage page, IReadOnlyList<string> parts, double x, double y,
         double sizeMm, double height, int flags, double bx, double by, double ux, double uy, bool opaque = false,
-        bool useArialLayout = false, bool allowOtherArialSizes = false)
+        bool useArialLayout = false, bool allowOtherArialSizes = false, PdfTrueTypeFont? face = null)
     {
         if (parts.Count == 0 || !(sizeMm > 0 && double.IsFinite(sizeMm))
             || !double.IsFinite(x) || !double.IsFinite(y)
@@ -1567,7 +1576,8 @@ public static partial class SheetComposer
             if (parts[i].Length == 0) continue;
             double offset = first - i * spacing;
             double lineX = x + ux * offset, lineY = y + uy * offset;
-            if (Math.Abs(angle) < 1e-6)
+            if (face != null) page.DrawTextRotated(parts[i], lineX, lineY, sizeMm, angle, alignment, 0, null, face);
+            else if (Math.Abs(angle) < 1e-6)
             {
                 if (useArialLayout && WindowsArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth,
                     out double layoutAscent, allowOtherArialSizes))

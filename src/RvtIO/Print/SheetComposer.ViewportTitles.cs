@@ -26,6 +26,9 @@ public static partial class SheetComposer
         foreach (var arc in style.Arcs)
             page.DrawArc(x + arc.X * FeetToMillimetres, y + arc.Y * FeetToMillimetres,
                 arc.Radius * FeetToMillimetres, arc.Start, arc.End, pen);
+        // A family can word a part of its title itself, such as a note that the view has no scale.
+        if (document.RawData.TitleBlockTexts?.GetValueOrDefault(title.SymbolId) is { } texts)
+            DrawFamilyTexts(page, texts, x, y);
 
         string? sheetTitle = view?.LookupParameter(BuiltInParameter.VIEW_DESCRIPTION)?.Value as string;
         foreach (var (label, fontPoints, wrap) in style.Labels)
