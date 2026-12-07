@@ -159,7 +159,7 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
     }
 
     // A storage error must never be treated as a malformed record and skipped.
-    private sealed class StorageFailure(string message, Exception cause) : Exception(message, cause);
+    internal sealed class StorageFailure(string message, Exception cause) : Exception(message, cause);
 
     internal readonly struct Block
     {

@@ -3793,7 +3793,7 @@ public partial class RvtFileReader
                 else
                 {
                     targetLocations = TfStreamWalker.ScanTargetLocations(state.Chunks, missingIds, VisitLocation,
-                        maxCachedHits: cacheTargetLocations ? 262_144 : 0);
+                        maxIndexedHits: cacheTargetLocations ? TfStreamWalker.MaxScratchTargetLocations : 0);
                     if (cacheTargetLocations && progress != null)
                         Console.WriteLine($"IOExtend geometry target index: {targetLocations?.Count ?? 0} cached locations");
                     cacheTargetLocations = false;

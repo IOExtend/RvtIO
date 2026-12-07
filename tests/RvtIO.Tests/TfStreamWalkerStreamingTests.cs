@@ -336,26 +336,32 @@ public class TfStreamWalkerStreamingTests
         HashSet<uint> later = [101, 102, 103, 104, 105];
         var first = new List<(uint Owner, ushort Class)>();
         var index = TfStreamWalker.ScanTargetLocations(backed, initial,
-            (_, cls, id, _) => first.Add((id, cls)), maxCachedHits: 5, segmentTarget: segmentSize);
+            (_, cls, id, _) => first.Add((id, cls)), maxBufferedHits: 0, maxIndexedHits: 5, segmentTarget: segmentSize);
         Assert.NotNull(index);
         Assert.Equal(5, index.Count);
         Assert.Equal(Expected(initial), first);
 
-        int readsBeforeReplay = scratch.Reads;
+        int readsBeforeReplay = scratch.ReadOffsets.Count();
         var replayed = new List<(uint Owner, ushort Class)>();
         index.Visit(later, (_, cls, id, _) => replayed.Add((id, cls)));
-        Assert.Equal(readsBeforeReplay, scratch.Reads);
+        var replayReads = scratch.ReadOffsets.Skip(readsBeforeReplay).ToArray();
+        Assert.NotEmpty(replayReads);
+        Assert.All(replayReads, offset => Assert.True(offset >= bytes.LongLength));
         Assert.Equal(Expected(later), replayed);
 
         var fallback = new List<(uint Owner, ushort Class)>();
         Assert.Null(TfStreamWalker.ScanTargetLocations(backed, initial,
-            (_, cls, id, _) => fallback.Add((id, cls)), maxCachedHits: 4, segmentTarget: segmentSize));
+            (_, cls, id, _) => fallback.Add((id, cls)), maxIndexedHits: 4, segmentTarget: segmentSize));
         Assert.Equal(first, fallback);
 
         fallback.Clear();
+        scratch.RejectWritesAtOrAfter = scratch.Length + 3 * 16;
+        using var diagnostic = new StringWriter();
+        using var scope = DiagnosticSink.Use(diagnostic);
         Assert.Null(TfStreamWalker.ScanTargetLocations(backed, initial,
-            (_, cls, id, _) => fallback.Add((id, cls)), maxBufferedHits: 0, maxCachedHits: 5, segmentTarget: segmentSize));
+            (_, cls, id, _) => fallback.Add((id, cls)), maxIndexedHits: 5, segmentTarget: segmentSize));
         Assert.Equal(first, fallback);
+        Assert.Contains("Could not append the geometry target index", diagnostic.ToString());
 
         List<(uint Owner, ushort Class)> Expected(HashSet<uint> targets)
         {
@@ -373,6 +379,42 @@ public class TfStreamWalkerStreamingTests
     }
 
     [Fact]
+    public void TargetLocationIndexPreservesMarkerPriorityAcrossFullPages()
+    {
+        const int entriesPerClass = TfStreamWalker.TargetLocationIndex.LocationsPerPage + 5;
+        ushort[] classes = [0x07D7, 0x07D6, 0x0346];
+        var bytes = new byte[entriesPerClass * classes.Length * 41];
+        var all = new HashSet<uint>();
+        for (int i = 0; i < bytes.Length / 41; i++)
+        {
+            uint owner = (uint)i + 100_000;
+            int start = i * 41;
+            BitConverter.GetBytes(owner).CopyTo(bytes, start);
+            BitConverter.GetBytes(20u).CopyTo(bytes, start + 8);
+            BitConverter.GetBytes(classes[i % classes.Length]).CopyTo(bytes, start + 12);
+            all.Add(owner);
+        }
+
+        var expected = new List<(uint Owner, ushort Class)>();
+        TfStreamWalker.ScanBlocks([bytes], all, (_, _, _, cls, id) => expected.Add((id, cls)));
+        Assert.Equal(all.Count, expected.Count);
+        using var scratch = new TargetReadCountingStream();
+        var backed = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        backed.Add(bytes);
+        var first = new List<(uint Owner, ushort Class)>();
+        var index = TfStreamWalker.ScanTargetLocations(backed, [100_000u],
+            (_, cls, id, _) => first.Add((id, cls)), maxIndexedHits: all.Count);
+
+        Assert.NotNull(index);
+        Assert.Equal(all.Count, index.Count);
+        Assert.Equal((100_000u, classes[0]), Assert.Single(first));
+        var replayed = new List<(uint Owner, ushort Class)>();
+        index.Visit(all, (_, cls, id, _) => replayed.Add((id, cls)));
+        Assert.Equal(expected, replayed);
+        Assert.Equal(bytes.LongLength + all.Count * 16L, scratch.Length);
+    }
+
+    [Fact]
     public void TargetScanReadsOnlyHeaderLookaheadAndDefersABodyCrossingTheWindow()
     {
         const int step = 16 * 1024 * 1024, start = step - 6, payloadSize = 4_000;
@@ -385,11 +427,11 @@ public class TfStreamWalkerStreamingTests
         backed.Add(bytes);
         var found = new List<(uint Size, ushort Class, uint Owner, PartitionChunks.Block Block)>();
         var index = TfStreamWalker.ScanTargetLocations(backed, [101, 102],
-            (size, cls, owner, block) => found.Add((size, cls, owner, block)), maxCachedHits: 2);
+            (size, cls, owner, block) => found.Add((size, cls, owner, block)), maxIndexedHits: 2);
 
         Assert.NotNull(index);
         Assert.Equal(1, index.Count);
-        Assert.Equal(bytes.LongLength + 16, scratch.BytesRead);
+        Assert.Equal(bytes.LongLength + 16, scratch.PartitionBytesRead(bytes.LongLength));
         var match = Assert.Single(found);
         Assert.Equal(((uint)payloadSize, (ushort)0x07D7, 101u), (match.Size, match.Class, match.Owner));
         var (body, offset) = match.Block.Read();
@@ -405,15 +447,24 @@ public class TfStreamWalkerStreamingTests
 
     private sealed class TargetReadCountingStream : MemoryStream
     {
-        internal int Reads { get; private set; }
-        internal long BytesRead { get; private set; }
+        private readonly List<(long Offset, int Count)> reads = [];
+        internal IEnumerable<long> ReadOffsets => reads.Select(read => read.Offset);
+        internal long? RejectWritesAtOrAfter { get; set; }
+        internal long PartitionBytesRead(long partitionEnd)
+            => reads.Where(read => read.Offset < partitionEnd).Sum(read => (long)read.Count);
 
         public override int Read(Span<byte> buffer)
         {
-            Reads++;
+            long offset = Position;
             int count = base.Read(buffer);
-            BytesRead += count;
+            reads.Add((offset, count));
             return count;
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (Position >= RejectWritesAtOrAfter) throw new IOException("Simulated scratch write failure.");
+            base.Write(buffer);
         }
     }
 
