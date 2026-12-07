@@ -3373,12 +3373,13 @@ internal static partial class ElementBuilder
             double x1 = crop.BoundActive[0] ? crop.Offsets[0] : 10000;
             double y1 = crop.BoundActive[2] ? crop.Offsets[2] : 10000;
             bool active = x0 > -10000 && y0 > -10000 && x1 < 10000 && y1 < 10000;
-            // Far clipping, checked against Revit on elevation, section and detail views only: 0 is none, 1 clips
-            // with a line, 2 without one, and -1 leaves it to the far side of the box, which then clips without a line.
+            // Far clipping, checked against Revit on elevation, section and detail views only: 1 clips with a line
+            // and 2 without one. A stored 0 or -1 leaves it to the far side of the box: with that side active the
+            // view clips without a line, with it off the view does not clip. A view that stores no mode does not clip.
             int farClipping = view.RootClassName == "DBViewSection"
                 && state.NativeParams.TryGetValue((uint)view.Id, out var viewFields)
-                ? viewFields.Fields.GetValueOrDefault("108:m_backClipping") : 0;
-            if (farClipping == -1) farClipping = crop.BoundActive[4] ? 2 : 0;
+                && viewFields.Fields.TryGetValue("108:m_backClipping", out int storedClipping)
+                ? storedClipping is 0 or -1 ? crop.BoundActive[4] ? 2 : 0 : storedClipping : 0;
             view.ViewCrop = new ViewCropFrame(
                 crop.Origin[0], crop.Origin[1], crop.Origin[2],
                 crop.Basis[0], crop.Basis[1], crop.Basis[2],

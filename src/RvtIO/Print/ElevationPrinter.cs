@@ -2421,12 +2421,13 @@ public static partial class ElevationPrinter
             if (roofCutRings != null && layerBoundaries != null && roofSectionCrop is { } roofCrop && roofStack != null)
             {
                 int prior = layerBoundaries.Count;
-                var roofHatches = !isDetail ? layerHatches : null;
+                // The drafting patterns of a detail print with the 0.18 mm pen, as the reference does.
+                double? roofHatchPen = isDetail ? 0.18 : null;
                 if (roofType?.SerializedVariableLayerIndex is not int variableLayer
                     || !AddTaperedRoofLayers(layerBoundaries, roofCutRings, roofStack, variableLayer, H, V, roofCrop,
-                        document, roofHatches, planeView?.ViewOrigin))
+                        document, layerHatches, planeView?.ViewOrigin, roofHatchPen))
                     AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
-                        document, roofHatches, planeView?.ViewOrigin, element.Id, splitRoofCut);
+                        document, layerHatches, planeView?.ViewOrigin, element.Id, splitRoofCut, roofHatchPen);
                 if (layerBoundaries.Count > prior)
                 {
                     modelSectionMasks?.AddRange(roofCutRings);
@@ -5156,7 +5157,7 @@ public static partial class ElevationPrinter
     private static bool AddTaperedRoofLayers(List<DetailAnnotations.LayerBoundary> output,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers, int variableLayer,
         double[] right, double[] up, (double X0, double Y0, double X1, double Y1) crop,
-        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin)
+        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, double? hatchPen)
     {
         const double tolerance = 0.01;
         if (Math.Abs(up[2] - 1) > 1e-6 || (uint)variableLayer >= (uint)layers.Length) return false;
@@ -5219,7 +5220,7 @@ public static partial class ElevationPrinter
                     && DetailAnnotations.CutGrids(document, layers[i].RawMaterialId) is { } grids)
                 {
                     var band = upper.Concat(lower.AsEnumerable().Reverse()).ToList();
-                    hatches.Add(new(band, grids, Project(viewOrigin, right), Project(viewOrigin, up), PenWidth: 0.1));
+                    hatches.Add(new(band, grids, Project(viewOrigin, right), Project(viewOrigin, up), PenWidth: hatchPen ?? 0.1));
                 }
 
                 if (i < variableLayer || (i < layers.Length - 1 && lowerHeight > bottom + tolerance))
@@ -5240,7 +5241,8 @@ public static partial class ElevationPrinter
             int TypeId, int CategoryId, double Depth)> chords,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers,
         double[] right, double[] up, double[] direction, (double X0, double Y0, double X1, double Y1) crop,
-        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, int hostId, bool splitCut)
+        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, int hostId, bool splitCut,
+        double? hatchPen = null)
     {
         var sides = chords.ToArray();
         if (splitCut)
@@ -5311,7 +5313,7 @@ public static partial class ElevationPrinter
                         var band = RoofMaterialBand(ring, planes[i], planes.Count == 2 ? planes[1 - i] : null,
                             start, offset);
                         if (band.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(band)) > 1e-6)
-                            hatches!.Add(new(band, grids, Project(viewOrigin!, right), Project(viewOrigin!, up)));
+                            hatches!.Add(new(band, grids, Project(viewOrigin!, right), Project(viewOrigin!, up), hatchPen));
                     }
                     if (!drawBoundary) continue;
                     // Projecting the unit roof normal into an oblique section shortens it.

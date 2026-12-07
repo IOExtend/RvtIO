@@ -5138,6 +5138,48 @@ public class ElevationPrinterTests
             new(BitConverter.DoubleToInt64Bits(feet), 1, -1, 10, -1, 0, 1);
     }
 
+    [Fact]
+    public void Collect_HatchesTheLayersOfAnObliqueRoofCutInADetailWithTheDetailPen()
+    {
+        var view = SectionView(920, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        double drop = Math.Sqrt(1.25);
+        var roof = QuadWall(921, [[9, -2, 2], [11, -2, 2], [11, 2, 4], [9, 2, 4]],
+            [0, -0.5, 1], (int)BuiltInCategory.OST_Roofs);
+        roof.BoundingBox = [9, -2, 2 - drop, 11, 2, 4];
+        roof.TypeId = 922;
+        roof.Geometry!.Faces.AddRange([
+            new() { Normal = [0, 0.5, -1], OuterVertices = [[9, -2, 2 - drop], [9, 2, 4 - drop], [11, 2, 4 - drop], [11, -2, 2 - drop]] },
+            new() { Normal = [0, -1, 0], OuterVertices = [[9, -2, 2 - drop], [11, -2, 2 - drop], [11, -2, 2], [9, -2, 2]] },
+            new() { Normal = [0, 1, 0], OuterVertices = [[9, 2, 4 - drop], [9, 2, 4], [11, 2, 4], [11, 2, 4 - drop]] },
+        ]);
+        var type = new Element
+        {
+            Id = roof.TypeId,
+            SerializedHostTypeLayers = [Layer(0.25), Layer(0.5), Layer(0.25)],
+        };
+        var doc = Document(view, roof, type);
+        doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [10] = (103, -1, null) };
+        doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [103] = ("Insulation", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(doc, "section",
+            planeView: view, isDetail: true, cropWindow: (-500, 0, 500, 1400), viewportScale: 20));
+
+        var bands = Assert.IsAssignableFrom<IReadOnlyList<DetailAnnotations.LayerHatch>>(content.LayerHatches);
+        Assert.NotEmpty(bands);
+        Assert.All(bands, band =>
+        {
+            Assert.Same(grid, Assert.Single(band.Grids));
+            Assert.Equal(0.18, band.PenWidth);
+        });
+
+        static RvtIO.Internal.RawCompoundStructureLayer Layer(double feet) =>
+            new(BitConverter.DoubleToInt64Bits(feet), 1, -1, 10, -1, 0, 1);
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 2)]
@@ -5338,6 +5380,50 @@ public class ElevationPrinterTests
             Assert.Equal(2, soffit.Length);
             Assert.Equal(3.5 * FeetToMillimetres, soffit.Sum(edge => Math.Abs(edge.X2 - edge.X1)), 6);
         }
+
+        static RvtIO.Internal.RawCompoundStructureLayer Layer(double width, int material, int index) =>
+            new(BitConverter.DoubleToInt64Bits(width), 1, -1, material, -1, index, 1);
+    }
+
+    [Theory]
+    [InlineData(false, 100, 0.1)]
+    [InlineData(true, 20, 0.18)]
+    public void Collect_ShapeEditedRoofHatchesItsLayersInADetailWithTheDetailPen(bool isDetail, int scale, double pen)
+    {
+        const int category = (int)BuiltInCategory.OST_Roofs;
+        var view = SectionView(930, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -3, 0, 3, 6, true);
+        var roof = QuadWall(931, [[9, -2, 4], [11, -2, 4], [11, 0, 4], [9, 0, 4]], [0, 0, 1], category);
+        roof.TypeId = 932;
+        roof.BoundingBox = [9, -2, 1, 11, 2, 5];
+        roof.Geometry!.Faces.AddRange([
+            new() { Normal = [0, -0.5, 1], OuterVertices = [[9, 0, 4], [11, 0, 4], [11, 2, 5], [9, 2, 5]] },
+            new() { Normal = [0, 0, -1], OuterVertices = [[9, -2, 1], [9, 2, 1], [11, 2, 1], [11, -2, 1]] },
+            new() { Normal = [0, -1, 0], OuterVertices = [[9, -2, 1], [11, -2, 1], [11, -2, 4], [9, -2, 4]] },
+            new() { Normal = [0, 1, 0], OuterVertices = [[9, 2, 1], [9, 2, 5], [11, 2, 5], [11, 2, 1]] },
+        ]);
+        var type = new Element
+        {
+            Id = roof.TypeId,
+            SerializedVariableLayerIndex = 1,
+            SerializedHostTypeLayers = [Layer(0.25, 10, 0), Layer(0.5, 20, 1), Layer(0.75, 30, 2)],
+        };
+        var doc = Document(view, roof, type);
+        doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [20] = (103, -1, null) };
+        doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [103] = ("Insulation", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(
+            ElevationPrinter.Collect(doc, "section", planeView: view, isDetail: isDetail, viewportScale: scale));
+
+        var band = Assert.Single(content.LayerHatches!);
+        Assert.Same(grid, Assert.Single(band.Grids));
+        Assert.Equal(pen, band.PenWidth);
 
         static RvtIO.Internal.RawCompoundStructureLayer Layer(double width, int material, int index) =>
             new(BitConverter.DoubleToInt64Bits(width), 1, -1, material, -1, index, 1);

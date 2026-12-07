@@ -845,7 +845,7 @@ projected millimetres, so the filter offsets it by the view origin's projection;
 right but the wrong slice of the model is drawn (the stair viewport missed by 146 mm, the 1:20 detail by 365 mm).
 
 Elevation, section and detail viewports on sheets apply the view's far clipping. The view stores its mode
-(`m_backClipping`: 0 no clip, 1 clip with a line, 2 clip without a line; -1 leaves it to the active flag of the
+(`m_backClipping`: 1 clip with a line, 2 clip without a line; 0 and -1 leave it to the active flag of the
 far side of the crop box, and a set flag clips without a line), and the far side of that box gives the distance along
 the view direction from the view origin, whether or not the crop region is on. Elements wholly past the plane are left
 out, and faces that cross it are cut there, with their openings; without a line the cut stays open. A round column that
@@ -949,7 +949,8 @@ A perpendicular cut shows the stored roof layer boundaries
 when the opposing faces match the total layer thickness. Two slopes that share a ridge join at the
 intersection of their offset planes. The verified roof section supplies the white base and the bounds
 of each layer's drafting cut pattern. A saved Fine view with an aligned model crop also enables these
-roof layers at smaller print scales. In a whole opaque building section, a projected roof edge remains
+roof layers at smaller print scales. A detail section prints the pattern in the 0.18 mm pen of its other drafting
+patterns; the other sections print it in 0.1 mm. In a whole opaque building section, a projected roof edge remains
 visible on the exact boundary of a nearer slope of the same roof when that slope supplies no outline.
 Two shallow opposing slopes of a closed roof solid can also print their shared visible ridge with
 the saved Roofs Interior Edges projection pen. The subcategory's visibility applies to that ridge.
@@ -3221,9 +3222,9 @@ residual is not missing geometry in most places:
   that wall's edges piece by piece prints both pieces within 0.1 pt of the reference's. Cutting edges into visible
   stretches (the entry after the next one) now prints both.
 
-- Far clipping on elevations and sections, measured on the five samples. The rule first tried, to clip wherever the
-  far side's flag is set, was wrong: it would clip 12 views that Revit does not, Technical_school 212766 among them.
-  The mode decides, and the flag only stands in for mode -1. With the rule in the code, only pages with a clipped
+- Far clipping on elevations and sections, measured on the five samples. The rule first tried clipped by the stored
+  mode alone, with the far side's flag standing in for mode -1; a later measurement (below) showed that Revit also clips
+  the views that store mode 0 with the far side active. With the first rule in the code, only pages with a clipped
   viewport change: rst_basic S001, S201, S202, S203 and S206, Technical_school A2, and rme_advanced E101, E301 and
   M601; rac_basic and rst_advanced do not. At ink 140 precision falls on none of the nine and rises by 1.5 points on
   average (S206 92.47 -> 95.10, M601 79.68 -> 85.76); mean recall moves by +0.03, up on one page and down on five,
@@ -3236,6 +3237,9 @@ residual is not missing geometry in most places:
   On E301 they had also crossed its hatches and gray fills. The square duct sections that the reference fills gray on
   E301 now print white: their gray came from geometry beyond the plane. No sample has an opening, a windowed detail
   or a round shaft across a far plane, and no sample view clips with a line; unit tests cover those paths.
+  Measured later with the compensated gray error at 100 dpi, the far side's flag also decides for a stored mode 0: a
+  detail section no longer prints the parapet and cornice at the far end of a long building above its roof, one detail
+  page falls from 0.84 to 0.81 and one structural sheet from 0.69 to 0.65, the mean from 0.552 to 0.549, and no page rises.
 
 - Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
   that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped

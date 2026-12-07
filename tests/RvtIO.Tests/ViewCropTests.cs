@@ -224,10 +224,11 @@ public class ViewCropTests
     }
 
     [Theory]
-    // The stored mode: 0 none, 1 clip with a line, 2 clip without a line; -1 leaves it to the far side of the box.
+    // The stored mode: 1 clips with a line and 2 without; 0 and -1 leave it to the far side of the box.
     [InlineData("DBViewSection", -1, true, true, false)]
     [InlineData("DBViewSection", -1, false, false, false)]
-    [InlineData("DBViewSection", 0, true, false, false)]
+    [InlineData("DBViewSection", 0, true, true, false)]
+    [InlineData("DBViewSection", 0, false, false, false)]
     [InlineData("DBViewSection", 1, true, true, true)]
     [InlineData("DBViewSection", 2, true, true, false)]
     [InlineData("DBViewSection", null, true, false, false)]
