@@ -270,6 +270,21 @@ public class PdfWriterTests
     }
 
     [Fact]
+    public void SlantedLineFill_RepeatsAShortOverlappingTileInsteadOfOneAsLongAsThePage()
+    {
+        var pdf = new PdfDocument();
+        var page = pdf.AddPage(PdfPageSize.A4);
+        List<(double X, double Y)> polygon = [(0, 0), (50, 0), (50, 50), (0, 50)];
+        page.FillWithParallelLines(polygon, 3, Math.PI / 4, 0, 0, 0.1);
+
+        string bytes = Write(pdf);
+
+        // The ink and its box reach one point past the inch the tile advances by, so no gap shows between tiles.
+        Assert.Contains("/BBox [0 -37 8.5039 37] /XStep 8.5039 /YStep 72 ", bytes);
+        Assert.Contains("0 g 4.1102 -37 0.2835 74 re f", bytes);
+    }
+
+    [Fact]
     public void ClippedParallelLines_FillsOnlyTheSavedStripsThroughTheFaceClip()
     {
         var document = new PdfDocument();

@@ -261,11 +261,16 @@ internal static class PdfSerializer
             double normalOffset = ((x * sin - y * cos) * pointsPerMillimetre) % step - step / 2;
             string matrix = $"{Number(sin)} {Number(-cos)} {Number(cos)} {Number(sin)} " +
                 $"{Number(sin * normalOffset)} {Number(-cos * normalOffset)}";
-            // One tile spans the page along the line, so the print has no seams between line ends.
-            string ink = $"{color} {Number((step - inkWidth) / 2)} {Number(-span)} {Number(inkWidth)} {Number(2 * span)} re f\n";
+            // One tile spans the page along the line, so the print has no seams between line ends. A slanted tile that long
+            // makes a viewer allocate its whole bounding square when zoomed in (gigabytes for MuPDF), so a slanted line
+            // repeats an inch of itself and overlaps the next one instead.
+            bool slanted = Math.Abs(sin) > 1e-9 && Math.Abs(cos) > 1e-9;
+            double repeat = slanted ? 72 : 2 * span, overlap = slanted ? 1 : 0;
+            double reach = repeat / 2 + overlap;
+            string ink = $"{color} {Number((step - inkWidth) / 2)} {Number(-reach)} {Number(inkWidth)} {Number(2 * reach)} re f\n";
             BeginObject(PatternId(k));
-            Raw($"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 {Number(-span)} {Number(step)} {Number(span)}] " +
-                $"/XStep {Number(step)} /YStep {Number(2 * span)} /Matrix [{matrix}] /Resources << >> /Length {ink.Length} >>\nstream\n");
+            Raw($"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 {Number(-reach)} {Number(step)} {Number(reach)}] " +
+                $"/XStep {Number(step)} /YStep {Number(repeat)} /Matrix [{matrix}] /Resources << >> /Length {ink.Length} >>\nstream\n");
             Raw(ink);
             Raw("endstream\n");
             EndObject();
