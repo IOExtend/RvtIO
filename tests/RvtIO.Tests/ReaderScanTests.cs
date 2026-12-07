@@ -139,6 +139,28 @@ public class ReaderScanTests
     }
 
     [Fact]
+    public void RawCaptionScanPreservesOverlappingSentinelsAndTheFinalCandidate()
+    {
+        var guid = new Guid("08070605-0a09-0c0b-0d0e-0f1011121314");
+        for (int offset = 0; offset < 26; offset++)
+        {
+            int sentinel = 39 + offset;
+            var chunk = new byte[sentinel + 40];
+            // Dense FF data ends at the intended marker, which crosses each possible SIMD boundary.
+            chunk.AsSpan(0, sentinel + 4).Fill(0xFF);
+            Assert.True(guid.TryWriteBytes(chunk.AsSpan(sentinel + 4, 16)));
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(sentinel + 22), 7);
+            System.Text.Encoding.Unicode.GetBytes("&Тест  ").CopyTo(chunk, sentinel + 26);
+
+            var captions = RvtFileReader.ScanRawParameterCaptions(chunk, null, out _);
+            Assert.NotNull(captions);
+            Assert.Equal("Тест", captions[guid]);
+            var truncated = RvtFileReader.ScanRawParameterCaptions(chunk.AsSpan(0, chunk.Length - 1), null, out _);
+            Assert.False(truncated?.ContainsKey(guid) ?? false);
+        }
+    }
+
+    [Fact]
     public void NameTableKeepsBothMarkersAndTheFirstNameForEachElement()
     {
         byte[] chunk = new byte[388];

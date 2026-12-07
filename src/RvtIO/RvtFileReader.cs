@@ -4288,13 +4288,14 @@ public partial class RvtFileReader
         out Dictionary<uint, (Guid Guid, string Caption)>? ownedCaptions)
     {
         ownedCaptions = null;
-        ReadOnlySpan<byte> sentinel = [0xFF, 0xFF, 0xFF, 0xFF];
         Dictionary<Guid, string>? captions = null;
-        for (int s = 0; s + 40 <= chunk.Length; s++)
+        Span<char> decodedName = stackalloc char[200];
+        int next = 0;
+        uint candidates = 0;
+        int end = chunk.Length - 39;
+        int s;
+        while ((s = NextRawCaptionSentinel(chunk, end, ref next, ref candidates)) >= 0)
         {
-            int next = chunk.Slice(s, chunk.Length - s - 36).IndexOf(sentinel);
-            if (next < 0) break;
-            s += next;
             // These bytes overlap every possible GUID. Four FF bytes would reject them all.
             if (BitConverter.ToUInt32(chunk[(s + 14)..]) == uint.MaxValue) continue;
             bool tookCaption = false;
@@ -4316,29 +4317,65 @@ public partial class RvtFileReader
                 for (int b = 0; b < 16; b++) { if (guidBytes[b] == 0xFF) ff++; if (guidBytes[b] == 0x00) zz++; }
                 if (ff > 3 || zz > 10) continue;
                 var guid = new Guid(guidBytes);
-                var sb = new System.Text.StringBuilder();
                 for (int k = 0; k < (int)nameLen; k++)
                 {
                     byte lo = chunk[afterGuid + 6 + k * 2], hi = chunk[afterGuid + 6 + k * 2 + 1];
-                    sb.Append(hi == 0x04 ? (char)(0x0400 | lo) : hi == 0x20 ? (char)(0x2000 | lo) : (char)lo);
+                    decodedName[k] = hi == 0x04 ? (char)(0x0400 | lo) : hi == 0x20 ? (char)(0x2000 | lo) : (char)lo;
                 }
-                string rawName = sb.ToString().Trim();
+                var rawName = decodedName[..(int)nameLen].Trim();
                 if (rawName.Length > 0 && (rawName[0] == '\u2026' || rawName[0] == '&')) rawName = rawName[1..];
+                string? caption = rawName.IsEmpty ? null : new string(rawName);
                 if (!tookCaption)
                 {
                     // The general caption scan uses the first valid layout at this sentinel.
-                    if (rawName.Length != 0) (captions ??= new()).TryAdd(guid, rawName);
+                    if (caption != null) (captions ??= new()).TryAdd(guid, caption);
                     tookCaption = true;
                 }
                 if (ownerLookup == null) break;
                 // The first marked layout supplies the same first GUID and name as the owner scan.
-                if (!marked || rawName.Length == 0) continue;
+                if (!marked || caption == null) continue;
                 uint owner = FindRawCaptionOwner(chunk, s, ownerLookup);
-                if (owner != 0) (ownedCaptions ??= []).TryAdd(owner, (guid, rawName));
+                if (owner != 0) (ownedCaptions ??= []).TryAdd(owner, (guid, caption));
                 break;
             }
         }
         return captions;
+    }
+
+    private static int NextRawCaptionSentinel(ReadOnlySpan<byte> chunk, int end, ref int next, ref uint candidates)
+    {
+        const int startsPerVector = 13;
+        if (Vector128.IsHardwareAccelerated)
+        {
+            ref byte start = ref MemoryMarshal.GetReference(chunk);
+            var ones = Vector128.Create(byte.MaxValue);
+            while (candidates == 0 && next <= end - startsPerVector)
+            {
+                uint ff = Vector128.Equals(Vector128.LoadUnsafe(ref start, (nuint)next), ones).ExtractMostSignificantBits();
+                candidates = ff & (ff >> 1) & (ff >> 2) & (ff >> 3);
+                if (candidates != 0)
+                {
+                    // Exclude a run of FF bytes in the GUID shared by every header layout.
+                    uint guid = Vector128.Equals(Vector128.LoadUnsafe(ref start, (nuint)(next + 14)), ones).ExtractMostSignificantBits();
+                    candidates &= ~(guid & (guid >> 1) & (guid >> 2) & (guid >> 3));
+                }
+                next += startsPerVector;
+            }
+            if (candidates != 0)
+            {
+                int offset = next - startsPerVector + BitOperations.TrailingZeroCount(candidates);
+                candidates &= candidates - 1;
+                return offset;
+            }
+        }
+
+        if (next >= end) return -1;
+        ReadOnlySpan<byte> sentinel = [0xFF, 0xFF, 0xFF, 0xFF];
+        int found = chunk[next..(end + 3)].IndexOf(sentinel);
+        if (found < 0) return -1;
+        int offsetInChunk = next + found;
+        next = offsetInChunk + 1;
+        return offsetInChunk;
     }
 
     private static uint FindRawCaptionOwner(ReadOnlySpan<byte> chunk, int sentinelOffset, ParsingState state)
