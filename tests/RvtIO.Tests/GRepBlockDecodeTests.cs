@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using RvtIO.Internal;
 using RvtIO.Parsing;
 using Xunit;
@@ -90,6 +91,43 @@ public class GRepBlockDecodeTests
             }, (_, geometry) => applied.Add(geometry));
 
         Assert.Same(decoded, Assert.Single(applied));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void BrowserGeometryPacketsCopyTheRequestedPrefixFromScratch(int storageKind)
+    {
+        const int payloadBytes = 20;
+        const int prefixBytes = 7;
+        const int blockBytes = BrowserPendingGeometry.BlockHeaderSize + payloadBytes;
+        byte[] data = Enumerable.Range(0, 64).Select(value => (byte)value).ToArray();
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var chunks = new PartitionChunks(backing);
+        chunks.Add(data[..16]);
+        chunks.Add(data[16..]);
+        var stored = storageKind switch
+        {
+            0 => new PartitionChunks.Block(data, prefixBytes, blockBytes + 1, backing),
+            1 => new PartitionChunks.Block(backing, backing.Add(data), prefixBytes, blockBytes + 1),
+            _ => new PartitionChunks.Block(new PartitionChunks.WindowSource(chunks), prefixBytes, blockBytes + 1),
+        };
+
+        var job = new BlockParser.PendingGRep([], 21, 0, payloadBytes, false) { Stored = stored };
+        byte[]? captured = null;
+        BrowserPendingGeometry.Decode([job], packet =>
+        {
+            captured = packet;
+            return [];
+        }, _ => false, _ => null, (_, _) => { });
+
+        Assert.NotNull(captured);
+        Assert.Equal(BrowserPendingGeometry.FrameHeaderSize + blockBytes, captured.Length);
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(captured));
+        Assert.Equal(payloadBytes, BinaryPrimitives.ReadInt32LittleEndian(captured.AsSpan(4)));
+        Assert.Equal(data.AsSpan(prefixBytes, blockBytes).ToArray(), captured[BrowserPendingGeometry.FrameHeaderSize..]);
     }
 
     [Fact]

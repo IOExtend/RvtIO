@@ -24,8 +24,9 @@ internal static class BrowserPendingGeometry
             (writer, index) =>
             {
                 var job = jobs[index];
-                var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
-                writer.Write(data.AsSpan(start, (int)job.Size + BlockHeaderSize));
+                int length = (int)job.Size + BlockHeaderSize;
+                if (job.Stored is { } stored) WriteStoredBlock(writer, stored, length);
+                else writer.Write(job.Chunk.AsSpan(job.Start, length));
             },
             index => apply(index, skip(jobs[index]) ? null : decodeLocally(jobs[index])),
             ApplyReply, dispatch, queue);
@@ -61,6 +62,17 @@ internal static class BrowserPendingGeometry
             prepareWorkerGeometry?.Invoke(job, geometry);
             return geometry;
         }
+    }
+
+    internal static void WriteStoredBlock(BinaryWriter writer, PartitionChunks.Block block, int length)
+    {
+        // DecodePackets owns this reusable buffer. Read the record into it before submitting the packet.
+        var packet = (MemoryStream)writer.BaseStream;
+        int start = checked((int)packet.Position);
+        int end = checked(start + length);
+        packet.SetLength(end);
+        block.CopyPrefixTo(packet.GetBuffer().AsSpan(start, length));
+        packet.Position = end;
     }
 
     internal static void DecodePackets(int count, Func<int, long> inputLength,

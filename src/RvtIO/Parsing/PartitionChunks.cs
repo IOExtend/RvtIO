@@ -207,6 +207,19 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
             backing.ReadSlice(stored!, (int)start, bytes);
             return (bytes, 0);
         }
+
+        internal void CopyPrefixTo(Span<byte> destination)
+        {
+            if (source is byte[] resident)
+            {
+                resident.AsSpan((int)start, destination.Length).CopyTo(destination);
+                return;
+            }
+
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(destination.Length, length == 0 ? stored!.Length : length);
+            if (source is WindowSource window) window.Read(start, destination);
+            else ((Backing)source!).ReadSlice(stored!, (int)start, destination);
+        }
     }
 
     /// <summary>A bounded view over the concatenation of the original inflated chunks.</summary>

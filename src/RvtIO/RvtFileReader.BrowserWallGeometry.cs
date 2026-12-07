@@ -56,8 +56,8 @@ public partial class RvtFileReader
                 writer.Write(-1);
                 for (int i = 0; i < 8; i++) writer.Write(0.0);
             }
-            var (data, start) = job.Block.Read();
-            writer.Write(data.AsSpan(start, checked((int)job.Size + BrowserPendingGeometry.BlockHeaderSize)));
+            BrowserPendingGeometry.WriteStoredBlock(writer, job.Block,
+                checked((int)job.Size + BrowserPendingGeometry.BlockHeaderSize));
         }
 
         void ApplyReply(int first, int end, byte[] reply)
