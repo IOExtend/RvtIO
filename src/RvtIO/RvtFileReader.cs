@@ -20,6 +20,7 @@ public partial class RvtFileReader
 
     static partial void ReadCompactLookupText(RevitFileInfo info);
     static partial void ReadCompactFormatSettings(RevitFileInfo info, ParsingState state);
+    static partial void EvaluateBuiltInScheduleRows(RevitFileInfo info);
 
     /// <summary>Creates a reader with the given options; null uses the defaults.</summary>
     public RvtFileReader(RvtReaderOptions? options = null)
@@ -325,6 +326,7 @@ public partial class RvtFileReader
             ElemRecOwningElementIds = elemRecOwners,
             R22View = r22View,
             ReadSourceSceneGeometry = _options.ReadSourceSceneGeometry && !r22View,
+            CollectPrintGraphics = !_options.SceneOnly,
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
@@ -1285,6 +1287,12 @@ public partial class RvtFileReader
             releaseExportData: releasePartitions, releaseDecodedGeometry: releaseReaderState,
             detailLevelQuantities: _options.DetailLevelQuantities, passCompleted: finalizationProgress,
             sceneOnly: _options.SceneOnly);
+        if (state.CollectPrintGraphics)
+        {
+            ReadFamilyAnnotations(rvtInfo, state, readFrames);
+            ReadSpanDirectionLegends(rvtInfo, state, readFrames, root);
+            ReadCircularAnnotations(rvtInfo, state, readFrames);
+        }
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;
         state.ScratchSymbolPlacementGeometry = null;
@@ -1327,7 +1335,11 @@ public partial class RvtFileReader
         ElementBuilder.ApplyWorkPlaneLabels(rvtInfo, systemFamilyNames, archiveParameters: archiveParameters);
         ElementBuilder.ApplyColumnLocationMarks(rvtInfo, state.OwnDocumentUnitOptions?.Value, state.ElemClassIdx);
         ElementBuilder.ApplyMepSystemParams(rvtInfo, state, systemFamilyNames);
-        if (!_options.SceneOnly) ElementBuilder.ApplyConnectorGraph(rvtInfo, state);
+        if (!_options.SceneOnly)
+        {
+            ElementBuilder.ApplyConnectorGraph(rvtInfo, state);
+            ElementBuilder.ApplyMechanicalDuctTaps(rvtInfo.Elements, state, elementsById);
+        }
         ElementBuilder.ApplyStairNameParameterScopes(rvtInfo.Elements, state, elementsById);
         finalizationProgress?.Invoke();
         diag?.WriteLine($"System family names: locale={rvtInfo.Metadata.SavedLocale ?? "?"}, " +
@@ -1383,6 +1395,9 @@ public partial class RvtFileReader
             int namesApplied = ElementBuilder.ApplySourceIfcOccurrenceNames(rvtInfo.Elements, state, elementsById);
             diag?.WriteLine($"Source IFC occurrence names: {namesApplied} through an own type");
         }
+        // Itemized schedules can use the final family/type names and built-in parameters.
+        if (state.CollectPrintGraphics)
+            rvtInfo.EvaluatedScheduleRows = ElementBuilder.EvaluateScheduleRows(rvtInfo, state);
         var (exportIds, replacedUniqueIds) = ElementBuilder.ApplyExportIds(rvtInfo.Elements, state);
         diag?.WriteLine($"Element export ids: episodes={state.HistoryEpisodeGuids.Count}/{state.EpisodeTableX?.ToString() ?? "?"}, "
             + $"records={state.ElemRecHistories?.Count.ToString() ?? "unavailable"}, elements={exportIds}, "
@@ -1392,6 +1407,7 @@ public partial class RvtFileReader
         LogPhase("Export ids applied");
         finalizationProgress?.Invoke();
         FinalizeParameterValues(rvtInfo, state);
+        EvaluateBuiltInScheduleRows(rvtInfo);
 
         // Shared-coordinates / true-north placement: the project may be modelled
         // axis-aligned but exported (by Revit) rotated+offset into shared coords. The exact
@@ -1409,6 +1425,7 @@ public partial class RvtFileReader
             rvtInfo.SharedTransformIsActiveLocation = true;
             rvtInfo.SiteLatitudeRadians = projectLocation.Latitude;
             rvtInfo.SiteLongitudeRadians = projectLocation.Longitude;
+            rvtInfo.SiteTimeZoneHours = projectLocation.TimeZoneHours;
             rvtInfo.SiteElevationFeet = projectLocation.ElevationFeet;
             rvtInfo.SitePlaceName = projectLocation.PlaceName;
         }
@@ -1425,6 +1442,8 @@ public partial class RvtFileReader
                 $"{rvtInfo.Elements.Where(e => e.SketchLoops != null).Sum(e => e.SketchLoops!.Count)} loops");
 
         rvtInfo.UserParameters = userParameters;
+        rvtInfo.LeftOutByView.Clear();
+        rvtInfo.PhaseGroups = null;
         finalizationProgress?.Invoke();
         return (rvtInfo, state);
     }
@@ -1638,9 +1657,18 @@ public partial class RvtFileReader
     {
         if ((wideSchema ?? FileSchema.Read(root)) is not { } schema) return;
         var reinforcement = RebarReader.Read(partitionStreams, schema, state.AllKnownIds, EntitySchemaReader.Read(root, schema.Document), passUnknownEntities: true,
-            framed: framedStreams, ids: state.ElementIds);
+            framed: framedStreams, ids: state.ElementIds, collectPrintGraphics: state.CollectPrintGraphics);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
         foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
+        foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
+        foreach (var (id, display) in reinforcement.ThreeDimensionalDisplay) state.ThreeDimensionalDisplay[id] = display;
+        state.SectionDisplays = reinforcement.SectionDisplays;
+        state.PlanWires = reinforcement.PlanWires;
+        state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
+        state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;
+        state.Matchlines = reinforcement.Matchlines;
+        state.GraphicalColumnSchedules = reinforcement.ColumnSchedules;
+        state.GraphicalColumnPlacements = reinforcement.ColumnPlacements;
         foreach (var (id, joist) in reinforcement.Joists) state.JoistSystems[id] = joist;
     }
 
@@ -1753,6 +1781,7 @@ public partial class RvtFileReader
                     np.Fields["__isLevel"] = 1;
                     np.DoubleFields["__levelElevation"] = elevation;
                 }
+                if (state.CollectPrintGraphics) np.PhaseStatusPresentation = fields.PhaseStatusPresentation(walk, cls);
                 state.NativeParams[id] = np.Stored(state.NativeFieldLayouts);
                 int ruleClass = fields.R22Id(cls);
                 int? systemOccurrenceType = ruleClass is > 0 and <= ushort.MaxValue
@@ -1859,7 +1888,7 @@ public partial class RvtFileReader
                 {
                     state.HostCuttingElementIds[id] = cuts.Cutters;
                     state.HostCutOutSteps[id] = cuts.Steps;
-                    if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top);
+                    if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets);
                 }
                 if (source.SymbolCuts is { } symbolCuts)
                 {
@@ -2258,6 +2287,7 @@ public partial class RvtFileReader
     {
         var segments = new PartitionChunks(backing);
         var items = new List<PartitionFraming.ProjectItem>();
+        var familyAnnotations = new List<(string Key, PartitionFraming.ProjectItem Item)>();
         var familyItems = new List<PartitionFraming.FamilyItem>();
         var familyKeys = familyEntityCellTag.HasValue ? new HashSet<string>(StringComparer.Ordinal) : null;
         byte[]? cellTagBytes = familyEntityCellTag is ushort tag ? BitConverter.GetBytes(tag) : null;
@@ -2276,6 +2306,9 @@ public partial class RvtFileReader
                     if (r.Body.Span.IndexOf(cellTagBytes!) >= 0)
                         familyItems.Add(new(r.Key, new(r.Channel, r.Owner, r.Offset, r.Item.Length)));
                 }
+                if (r.Block != 0 && r.Channel == 102 && idWidth == 4 && r.Body.Length >= 2
+                    && BitConverter.ToUInt16(r.Body.Span) is 838 or 1860 or 1862 or 2050 or 3927)
+                    familyAnnotations.Add((r.Key, new(r.Channel, r.Owner, r.Offset, r.Item.Length)));
             }
             bool exact;
             if (raw == null)
@@ -2290,7 +2323,10 @@ public partial class RvtFileReader
             if (exact)
             {
                 stats = (segments.Count, segments.Count, 0, 0, 0);
-                framed = new PartitionFraming.Framed(segments, items, idWidth) { FamilyEntityCandidates = familyItems, FamilyKeys = familyKeys };
+                framed = new PartitionFraming.Framed(segments, items, idWidth)
+                {
+                    FamilyEntityCandidates = familyItems, FamilyKeys = familyKeys, FamilyAnnotationItems = familyAnnotations,
+                };
                 return segments;
             }
         }
@@ -2896,13 +2932,51 @@ public partial class RvtFileReader
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
         if (classId != 2486) return;
-        string? name = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
-                ? TfBlockDeserializer.ExtractMaterialName(data, start, size, classId)
-                : null;
+        bool framed = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
+        string? name = framed ? TfBlockDeserializer.ExtractMaterialName(data, start, size, classId) : null;
         state.MaterialNames[owner] = state.MaterialNames.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null)
             : (1, name);
+        int cutPatternId = -1, surfacePatternId = -1;
+        int? surfacePatternColor = null, cutPatternColor = null;
+        bool patterns = framed && TfBlockDeserializer.TryExtractMaterialPatterns(
+            data, start, size, classId, out cutPatternId, out surfacePatternId, out surfacePatternColor,
+            out cutPatternColor);
+        state.MaterialPatterns[owner] = state.MaterialPatterns.TryGetValue(owner, out var oldPatterns)
+            ? (oldPatterns.BlockCount + 1, oldPatterns.CutPatternId, oldPatterns.SurfacePatternId,
+                oldPatterns.SurfacePatternColor, oldPatterns.CutPatternColor)
+            : (1, patterns ? cutPatternId : -1, patterns ? surfacePatternId : -1, surfacePatternColor,
+                patterns ? cutPatternColor : null);
+    }
+
+    internal static void RecordFillPattern(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 1851) return;
+        string? name = null;
+        List<TfBlockDeserializer.PatternGrid>? grids = null;
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractFillPattern(data, start, size, classId, out name, out grids);
+        state.FillPatterns[owner] = state.FillPatterns.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, old.Name, old.Grids)
+            : (1, read ? name : null, read ? grids : null);
+    }
+
+    internal static void RecordPlanViewRange(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        // PlanViewRange2 is a nested object of the view's block (captured by ExtractParams), not an element
+        // block of its own; this hook stays for files that serialize it as a separate record.
+        if (classId != 2974) return;
+        double[]? offsets = null;
+        int[]? levelIds = null;
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractPlanViewRange(data, start, size, classId, out offsets, out levelIds);
+        state.PlanViewRanges[owner] = state.PlanViewRanges.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, old.Offsets ?? offsets, old.LevelIds ?? levelIds)
+            : (read ? 1 : 0, read ? offsets : null, read ? levelIds : null);
     }
 
     internal static void RecordGraphicsStyle(
@@ -2916,6 +2990,145 @@ public partial class RvtFileReader
         state.GraphicsStyles[owner] = state.GraphicsStyles.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null, 0)
             : (1, read ? materialId : null, categoryId);
+        int fullCategory = 0, fullOwner = 0, fullType = 0, pen = 0, color = 0, pattern = 0;
+        bool fullRead = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractGraphicsStyleFull(data, start, size, classId,
+                out fullCategory, out fullOwner, out fullType,
+                out pen, out color, out pattern, out _);
+        state.GraphicsStylePens[owner] = state.GraphicsStylePens.TryGetValue(owner, out var oldPen)
+            ? (oldPen.BlockCount + 1, null, null, null, null, null, null)
+            : (1, fullRead ? fullCategory : null, fullRead ? fullOwner : null, fullRead ? fullType : null,
+                fullRead ? pen : null, fullRead ? color : null, fullRead ? pattern : null);
+    }
+
+    internal static void RecordPenWidthTable(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 2948) return;
+        Dictionary<int, double[]> rows = new();
+        double[] draft = [];
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractPenWidthTable(data, start, size, classId,
+                out rows, out draft);
+        state.PenWidthTables[owner] = state.PenWidthTables.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null, null)
+            : (1, read ? rows : null, read ? draft : null);
+    }
+
+    internal static void RecordLinePattern(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 2325) return;
+        string name = "";
+        List<(double Data, int Type)> segs = new();
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractLinePattern(data, start, size, classId, out name, out segs);
+        state.LinePatterns[owner] = state.LinePatterns.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null, null)
+            : (1, read ? name : null, read ? segs : null);
+    }
+
+    internal static void RecordLevelDatum(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 2299) return;
+        TfBlockDeserializer.LevelDatum? datum = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            ? TfBlockDeserializer.TryExtractLevelDatum(data, start, size, classId)
+            : null;
+        state.LevelDatums[owner] = state.LevelDatums.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null)
+            : (1, datum);
+    }
+
+    internal static void RecordGridCenterCategory(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 2109) return;
+        int? categoryId = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            ? TfBlockDeserializer.TryExtractGridCenterCategory(data, start, size, classId)
+            : null;
+        state.GridCenterCategories[owner] = state.GridCenterCategories.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null)
+            : (1, categoryId);
+    }
+
+    internal static void RecordTitleBlockLines(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 1829) return;
+        List<TfBlockDeserializer.TitleBlockLine> lines = new();
+        List<TfBlockDeserializer.TitleBlockText> texts = new();
+        List<TfBlockDeserializer.TitleBlockLabel> labels = new();
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractTitleBlockSymbol(data, start, size, classId,
+                out lines, out texts, out labels);
+        state.TitleBlockLines[owner] = state.TitleBlockLines.TryGetValue(owner, out var oldLines)
+            ? (oldLines.BlockCount + 1, null)
+            : (1, read ? lines : null);
+        state.TitleBlockTexts[owner] = state.TitleBlockTexts.TryGetValue(owner, out var oldTexts)
+            ? (oldTexts.BlockCount + 1, null)
+            : (1, read ? texts : null);
+        state.TitleBlockLabels[owner] = state.TitleBlockLabels.TryGetValue(owner, out var oldLabels)
+            ? (oldLabels.BlockCount + 1, null)
+            : (1, read ? labels : null);
+    }
+
+    internal static void RecordScheduleInstance(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 3532) return;
+        TfBlockDeserializer.ScheduleInstancePlacement placement = new(0, 0, 0);
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractScheduleInstance(data, start, size, classId, out placement);
+        state.ScheduleInstances[owner] = state.ScheduleInstances.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null)
+            : (1, read ? placement : null);
+    }
+
+    internal static void RecordScheduleTable(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 1012) return;
+        TfBlockDeserializer.ScheduleTableDef table = new(new(), 0, false, false, false, false, 0, 0, 0, new(), new(), 0);
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractScheduleTable(data, start, size, classId, out table);
+        state.ScheduleTables[owner] = state.ScheduleTables.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null)
+            : (1, read ? table : null);
+    }
+
+    internal static void RecordSheetRevisions(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 995) return;
+        List<int> revisionIds = new();
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractSheetRevisions(data, start, size, classId, out revisionIds);
+        state.SheetRevisions[owner] = state.SheetRevisions.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null)
+            : (1, read ? revisionIds : null);
+    }
+
+    internal static void RecordSectionViews(
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
+        if (classId != 3545) return;
+        TfBlockDeserializer.SectionViewdata viewdata = new(0, 0, null);
+        bool read = start >= 0 && start <= data.Length - 4
+            && BitConverter.ToUInt32(data, start) == owner
+            && TfBlockDeserializer.TryExtractSectionViewdata(data, start, size, classId, out viewdata);
+        state.SectionViews[owner] = state.SectionViews.TryGetValue(owner, out var old)
+            ? (old.BlockCount + 1, null)
+            : (1, read ? viewdata : null);
     }
 
     internal static void RecordCategoryName(
@@ -2935,13 +3148,14 @@ public partial class RvtFileReader
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
         if (classId is not (3524 or 361)) return;
+        int[]? targets = null;
         bool? joinedToTop = start >= 0 && start <= data.Length - 4
             && BitConverter.ToUInt32(data, start) == owner
-                ? TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId)
+                ? TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets)
                 : null;
         state.WallJoinedToTop[owner] = state.WallJoinedToTop.TryGetValue(owner, out var old)
-            ? (old.BlockCount + 1, null)
-            : (1, joinedToTop);
+            ? (old.BlockCount + 1, null, null)
+            : (1, joinedToTop, targets);
     }
 
     internal static void RecordWallEndJoins(
@@ -3067,15 +3281,32 @@ public partial class RvtFileReader
         if (!TfBlockDeserializer.IsSubclassOf(classId, 105)) return;
         RawCompoundStructureLayer[]? layers = null;
         string? name = null;
+        int? variableLayerIndex = null;
+        (int Exterior, int Interior)? shellLayers = null;
+        (int PatternId, int Color)? coarseFill = null;
         if (start >= 0 && start <= segment.Length - 16
             && BitConverter.ToUInt32(segment, start) == owner
-            && TfBlockDeserializer.TryExtractHostTypeLayers(segment, start, size, classId, out var decoded))
+            && TfBlockDeserializer.TryExtractHostTypeLayers(segment, start, size, classId, out var decoded,
+                out variableLayerIndex, out shellLayers, out coarseFill))
         {
             layers = decoded;
             name = TfBlockDeserializer.ExtractHostTypeOwnName(segment, start, size, classId);
         }
         state.HostTypeCompoundStructures[owner] = state.HostTypeCompoundStructures.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, 0, null, null) : (1, classId, layers, name);
+        if (classId is 512 or 3452 && state.HostTypeCompoundStructures[owner].BlockCount == 1 && shellLayers is { } shell)
+            state.HostTypeShellLayers[owner] = shell;
+        else
+            state.HostTypeShellLayers.Remove(owner);
+        if (classId == 512 && state.HostTypeCompoundStructures[owner].BlockCount == 1 && coarseFill is { } fill)
+            state.HostTypeCoarseFills[owner] = fill;
+        else
+            state.HostTypeCoarseFills.Remove(owner);
+        if (classId is 3452 or 1915 && state.HostTypeCompoundStructures[owner].BlockCount == 1
+            && variableLayerIndex is int index)
+            state.HostTypeVariableLayerIndices[owner] = index;
+        else
+            state.HostTypeVariableLayerIndices.Remove(owner);
         if (classId == 646 || state.CompoundCeilingTypeThicknessFeet.ContainsKey(owner))
             state.CompoundCeilingTypeThicknessFeet[owner] = classId == 646
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1
@@ -3199,6 +3430,9 @@ public partial class RvtFileReader
                     && site.DoubleFields.TryGetValue("m_dLongitude", out double longitude))
                 {
                     state.GeoSites[owner] = (latitude, longitude);
+                    if (site.DoubleFields.TryGetValue("m_dTimeZone", out double timeZone) && timeZone is >= -14 and <= 14)
+                        state.GeoSiteTimeZones[owner] = timeZone;
+                    else state.GeoSiteTimeZones.Remove(owner);
                     if (site.StringFields.TryGetValue("m_placeName", out string? placeName))
                         state.GeoSitePlaceNames[owner] = placeName;
                     else state.GeoSitePlaceNames.Remove(owner);
@@ -3565,6 +3799,8 @@ public partial class RvtFileReader
                 RecordCurtainFamilyHost(state, seg, bs, ds, cls, eid);
             if (cls is 3681 or 3742)
                 RecordStairRootSource(state, seg, bs, (uint)ds, cls, eid);
+            if (cls is 3111 or 3122)
+                StairComponentSource.RecordLegacyPlan(state, seg, bs, ds, cls, eid);
             if (!framedRoots && cls == 3471)
                 RecordRoomNameSource(state, seg, bs, ds, cls, eid);
             if (cls == 2306)
@@ -3587,8 +3823,40 @@ public partial class RvtFileReader
             RecordSystemOccurrenceTypeId(state, seg, bs, ds, cls, eid);
             RecordWallJoinedToTop(state, seg, bs, ds, cls, eid);
             RecordWallEndJoins(state, seg, bs, ds, cls, eid);
+            if (cls == 4007)
+            {
+                if (TfBlockDeserializer.ExtractSiteCutGraphics(seg, bs, ds, cls, out var bearing) is { } siteCut)
+                {
+                    state.SiteCutGraphics = siteCut;
+                    state.SiteCutGraphicsCount++;
+                }
+                if (bearing is { } format)
+                {
+                    state.PropertyBearingFormat = format;
+                    state.PropertyBearingFormatCount++;
+                }
+            }
             RecordMaterialName(state, seg, bs, ds, cls, eid);
+            RecordFillPattern(state, seg, bs, ds, cls, eid);
+            if (cls == 1471 && TfBlockDeserializer.ExtractViewDatumExtents(seg, bs, ds, cls) is { } datumExtents)
+            {
+                var previous = state.DatumExtents.GetValueOrDefault(datumExtents.ViewId);
+                state.DatumExtents[datumExtents.ViewId] = (previous.BlockCount + 1, datumExtents);
+            }
+            if (cls is 2109 or 2301)
+                state.DatumHeads[(int)eid] = state.DatumHeads.ContainsKey((int)eid)
+                    ? null : TfBlockDeserializer.ExtractDatumHead(seg, bs, ds, cls);
+            RecordPlanViewRange(state, seg, bs, ds, cls, eid);
             RecordGraphicsStyle(state, seg, bs, ds, cls, eid);
+            RecordPenWidthTable(state, seg, bs, ds, cls, eid);
+            RecordLinePattern(state, seg, bs, ds, cls, eid);
+            RecordLevelDatum(state, seg, bs, ds, cls, eid);
+            RecordGridCenterCategory(state, seg, bs, ds, cls, eid);
+            RecordTitleBlockLines(state, seg, bs, ds, cls, eid);
+            RecordScheduleInstance(state, seg, bs, ds, cls, eid);
+            RecordScheduleTable(state, seg, bs, ds, cls, eid);
+            RecordSheetRevisions(state, seg, bs, ds, cls, eid);
+            RecordSectionViews(state, seg, bs, ds, cls, eid);
             RecordCategoryName(state, seg, bs, ds, cls, eid);
             if (cls == 3666)
                 RecordStackedWallTypeRoot(state, seg, bs, ds, cls, eid);
@@ -3709,7 +3977,7 @@ public partial class RvtFileReader
         }
         // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
         using var recoveryQueue = OperatingSystem.IsBrowser() && paged && state.ReadSourceSceneGeometry
-            && !state.FineCircularEdges && !state.KeepSurfaces && !DiagnosticSink.IsActive
+            && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics && !DiagnosticSink.IsActive
             && !GRepParserV2.IsDecodeTracingEnabled() ? BrowserPendingGeometry.QueueFactory?.Invoke() : null;
         var notReferredTo = state.RecordsNotReferredTo;
         if (notReferredTo != null)
@@ -3919,19 +4187,23 @@ public partial class RvtFileReader
             jobs.RemoveAll(job => unreadable.Contains(Key(job)));
         if (jobs.Count == 0) return 0;
         bool slowDiag = Environment.GetEnvironmentVariable("RVTIO_GREP_SLOW") is { Length: > 0 };
-        if (OperatingSystem.IsBrowser() && !DiagnosticSink.IsActive && !GRepParserV2.IsDecodeTracingEnabled())
+        if (OperatingSystem.IsBrowser() && !state.CollectPrintGraphics
+            && !DiagnosticSink.IsActive && !GRepParserV2.IsDecodeTracingEnabled())
         {
-            var (storedCount, skipped) = ApplyFirstDecodableGRepsInOrder(state, jobs, Decode, unreadable, progress, workerQueue);
+            var (storedCount, skipped) = ApplyFirstDecodableGRepsInOrder(state, jobs, job => Decode(job), unreadable, progress, workerQueue);
             Console.WriteLine($"IOExtend geometry recovery: {jobs.Count} candidates, {skipped} already resolved");
             return storedCount;
         }
+        var planFixtures = state.CollectPrintGraphics ? new PlanFixtureGraphics?[jobs.Count] : null;
+        var detailGraphics = state.CollectPrintGraphics ? new DetailGraphics?[jobs.Count] : null;
         if (OperatingSystem.IsBrowser() || unreadable == null || slowDiag)
         {
             int count = 0;
-            BlockParser.DecodeGRepBlocksInOrder(jobs.Count, index => Decode(jobs[index]),
+            BlockParser.DecodeGRepBlocksInOrder(jobs.Count, DecodeIndexed,
                 (index, geometry) =>
                 {
                     var job = jobs[index];
+                    ApplyPrintGraphics(index);
                     if (geometry == null && unreadable != null) unreadable.Add(Key(job));
                     if (StoreFirstDecodableGRep(state, job.Eid, geometry, job.Block, job.Size)) count++;
                 }, progress);
@@ -3946,7 +4218,7 @@ public partial class RvtFileReader
             foreach (int index in elementJobs)
             {
                 var job = jobs[index];
-                var geometry = Decode(job);
+                var geometry = DecodeIndexed(index);
                 if (geometry == null)
                 {
                     failed[index] = true;
@@ -3965,6 +4237,7 @@ public partial class RvtFileReader
         int stored = 0;
         for (int index = 0; index < jobs.Count; index++)
         {
+            ApplyPrintGraphics(index);
             if (failed[index])
             {
                 var job = jobs[index];
@@ -3981,12 +4254,24 @@ public partial class RvtFileReader
             return new(data, start, job.Size);
         }
 
-        GRepData? Decode(RecoveryJob job)
+        void ApplyPrintGraphics(int index)
+        {
+            var job = jobs[index];
+            BlockParser.ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Size, job.Block);
+            if (planFixtures?[index] is { } graphics) state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
+            if (detailGraphics?[index] is { } fills) state.DetailGraphicsByElement.TryAdd(job.Eid, fills);
+        }
+
+        GRepData? DecodeIndexed(int index) => Decode(jobs[index],
+            planFixtures == null ? null : graphics => planFixtures[index] = graphics,
+            detailGraphics == null ? null : graphics => detailGraphics[index] = graphics);
+
+        GRepData? Decode(RecoveryJob job, Action<PlanFixtureGraphics>? fixtures = null, Action<DetailGraphics>? details = null)
         {
             var clock = slowDiag ? System.Diagnostics.Stopwatch.StartNew() : null;
             var (data, start) = job.Block.Read();
             var geometry = GRepParserV2.Parse(data, start, job.Size, shareEqualVertices: state.ShareEqualVertices, keepSource: state.KeepBlockSources,
-                fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
+                fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces, collectPlanFixtures: fixtures, collectDetailGraphics: details);
             if (clock != null && (clock.ElapsedMilliseconds > 2000 || geometry?.Faces.Count > 100000))
                 DiagnosticSink.WriteLine($"slow GRep eid={job.Eid} ms={clock.ElapsedMilliseconds} faces={geometry?.Faces.Count}");
             return geometry;
@@ -4131,6 +4416,8 @@ public partial class RvtFileReader
             // Some view blocks only appear in the unclassified chunks.
             foreach (var chunk in state.Chunks)
                 if (planeChunks.Add(chunk)) BlockParser.CollectViewPlanes(chunk, state);
+            // Viewer crop boxes (m_boundedSpace): the crop rectangle each viewport draws, with the basis of its view.
+            BlockParser.CollectViewCrops(state.Chunks, state);
         }
         // a file read by its framing or an unrewritten 64-bit file: skip the legacy 32-bit partition chunk scan
         bool framedBlocks = state.ReadsFramedRecords;
@@ -4743,7 +5030,8 @@ public partial class RvtFileReader
     /// <see cref="RevitFileInfo.SharedTransform"/> layout), the GeoSite coordinates and the project base point's
     /// shared elevation (feet).</summary>
     internal sealed record ActiveProjectLocation(
-        double[] SharedTransform, double? Latitude, double? Longitude, double ElevationFeet, string? PlaceName = null);
+        double[] SharedTransform, double? Latitude, double? Longitude, double ElevationFeet, string? PlaceName = null,
+        double? TimeZoneHours = null);
 
     /// <summary>Resolve the active project location exactly: ActiveGeoLocationTrackingElement names the active
     /// GeoLocation, whose Trf holds the angle to true north and the origin, and whose symbol is the GeoSite with
@@ -4796,16 +5084,19 @@ public partial class RvtFileReader
             state.Records.TryGetValue(kv.Key, out var record) && record.CategoryId == -2001271);
         double elevation = projectBasePoint.Value.Internal is { Length: >= 3 } pInternal ? pInternal[2] + tz : 0;
         double? latitude = null, longitude = null;
+        double? timeZoneHours = null;
         string? placeName = null;
         if (symbolId > 0 && state.GeoSites.TryGetValue((uint)symbolId, out var site)
             && site.Latitude is >= -Math.PI / 2 and <= Math.PI / 2 && site.Longitude is >= -Math.PI and <= Math.PI)
         {
             (latitude, longitude) = site;
+            if (state.GeoSiteTimeZones.TryGetValue((uint)symbolId, out double timeZone)) timeZoneHours = timeZone;
             placeName = state.GeoSitePlaceNames.GetValueOrDefault((uint)symbolId);
         }
         diag?.WriteLine($"Active project location: angle={Math.Atan2(s, c) * 180 / Math.PI:F4}deg "
             + $"translation=({tx:R},{ty:R},{tz:R}) ft, lat/lon={latitude?.ToString("R") ?? "?"}/{longitude?.ToString("R") ?? "?"}, elevation={elevation:R} ft, place={placeName ?? "?"}");
-        return new ActiveProjectLocation([c, s, 0, -s, c, 0, 0, 0, 1.0, tx, ty, tz], latitude, longitude, elevation, placeName);
+        return new ActiveProjectLocation([c, s, 0, -s, c, 0, 0, 0, 1.0, tx, ty, tz], latitude, longitude, elevation,
+            placeName, timeZoneHours);
     }
 
     private static void FinalizeParameterValues(RevitFileInfo rvtInfo, ParsingState state)

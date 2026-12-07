@@ -37,6 +37,18 @@ public sealed class CeilingCompoundStructureLayerParsingTests
     }
 
     [Fact]
+    public void CompoundStructure_DecodesItsCoarseScaleFillPatternAndColor()
+    {
+        var (block, dataSize) = CreateCompoundCeilingTypeBlock(
+            TypeElementId, TypeElementId, CompoundStructureClassId,
+            [Layer(0.125, 4, 10)], coarsePatternId: 3, coarseColor: 0xC0C0C0);
+
+        Assert.True(TfBlockDeserializer.TryExtractHostTypeLayers(
+            block, 0, dataSize, CompoundCeilingTypeClassId, out _, out _, out _, out var coarseFill));
+        Assert.Equal((3, 0xC0C0C0), coarseFill);
+    }
+
+    [Fact]
     public void NamedCeilingLayers_MismatchedSerializedOwnerFailsClosed()
     {
         var (block, dataSize) = CreateCompoundCeilingTypeBlock(
@@ -271,7 +283,9 @@ public sealed class CeilingCompoundStructureLayerParsingTests
             unrelatedSymbolInfoCompoundLayers = null,
         bool appendUnownedTailByte = false,
         byte isThick = 0,
-        ushort? verticalPointerClassId = null)
+        ushort? verticalPointerClassId = null,
+        int coarsePatternId = 0,
+        uint coarseColor = 0)
     {
         using var payload = new MemoryStream();
         using var writer = new BinaryWriter(
@@ -332,7 +346,8 @@ public sealed class CeilingCompoundStructureLayerParsingTests
         if (compoundPointerClassId == CompoundStructureClassId)
         {
             WriteCompoundStructure(
-                writer, layers, truncateCompoundTail, declaredLayerCount, verticalPointerClassId);
+                writer, layers, truncateCompoundTail, declaredLayerCount, verticalPointerClassId,
+                coarsePatternId, coarseColor);
         }
         if (appendUnownedTailByte)
             writer.Write((byte)0x7F);
@@ -364,7 +379,9 @@ public sealed class CeilingCompoundStructureLayerParsingTests
         IReadOnlyList<RawCompoundStructureLayer> layers,
         bool truncateTail = false,
         int? declaredLayerCount = null,
-        ushort? verticalPointerClassId = null)
+        ushort? verticalPointerClassId = null,
+        int coarsePatternId = 0,
+        uint coarseColor = 0)
     {
         WritePointer(writer, verticalPointerClassId); // m_oVertRegStructure
         writer.Write(declaredLayerCount ?? layers.Count); // named m_layers
@@ -380,8 +397,8 @@ public sealed class CeilingCompoundStructureLayerParsingTests
         }
 
         if (truncateTail) return;
-        writer.Write(0);  // m_coarseScaleFillPatternElemId
-        writer.Write(0u); // m_coarseScaleFillColor
+        writer.Write(coarsePatternId); // m_coarseScaleFillPatternElemId
+        writer.Write(coarseColor);     // m_coarseScaleFillColor
         for (int index = 0; index < 6; index++) writer.Write(0);
         writer.Write(0u); // m_segRefFaceKeys count
         writer.Write(0u); // m_segRefFaceKeysPre40 count

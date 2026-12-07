@@ -88,7 +88,7 @@ on the sheet (feet), decoded from the viewport's own block.
 `Element.Text`, `Element.TextPosition` and `Element.TextFontSizePoints` are the plain text of a text note, the
 position the file stores for it (feet) and the font size its RTF declares; they are null for every other element.
 
-`Element.ViewportScale` is the view scale (the denominator) decoded from a viewport record; `Element.ViewportViewId` and `Element.ViewportOffset` are what that record places on the sheet. `Element.OwnerViewId` is the stored `m_ownerDBViewId` of the element: the view or sheet whose annotations and view-specific graphics hold it (a text note on a sheet names the sheet), null when no view owns it. `SheetCatalog` uses it for the elements a sheet owns.
+`Element.ViewportScale` is the view scale (the denominator) decoded from a viewport record; `Element.ViewportViewId` and `Element.ViewportOffset` are what that record places on the sheet. `Element.ViewCrop` is the crop frame of a view (origin, right/up/look axes, rectangle in view feet, on/off): the bounded space of its viewer record, joined through the stored viewed element id; `SheetComposer.TryCropFrame` maps it onto the sheet, and `SheetComposer.ViewBasisMatches` checks the collection used the view's own axes. `Element.OwnerViewId` is the stored `m_ownerDBViewId` of the element: the view or sheet whose annotations and view-specific graphics hold it (a text note on a sheet names the sheet), null when no view owns it. `SheetCatalog` uses it for the elements a sheet owns.
 
 In a non-workshared Revit 2027 file, the default workset is represented by 0 in `Element.WorksetId`
 and by -1 in the built-in `ELEM_PARTITION_PARAM` value. A property set element has a `WorksetId`
@@ -178,7 +178,8 @@ See [sheets and viewports](sheets.md) for what is decoded, what the limits are a
 | `ElevationPrinter` | `Views(document)` lists the elevations and the building sections (North, South, East, West, Section, Stair Section) with their scale; `Collect(document, direction, stairsOnly, planeView)` projects the model faces on the plane of the view when the reader decoded it (a section is cut at that plane: the geometry in front of it is removed and the crossing polygons are clipped) or on the plane of the direction taken from the name; a stair section projects the stairs alone. `DrawContent` writes them. |
 | `ElevationView` | An elevation view: id, name, direction (north, south, east, west, section, iso), scale and `SourceElementId`. |
 | `SheetComposer` | `Sheets(document)` lists the numbered sheets with the page their title block spans; `Render(document, sheetId, options)` and `RenderSheets` compose pages: each placed viewport draws its plan at the stored offset and view scale, labelled with the view name and scale, and the sheet's own text notes are written. |
-| `SheetComposeOptions` | `PaperSize` (null takes the title block extent, snapped to A4-A0), `DrawViewLabels`, `ViewMarginMillimetres`. |
+| `SheetComposeOptions` | `PaperSize` (null takes the title block extent, snapped to A4-A0), `DrawViewLabels`, `DrawRoomLegend` (the room legend under a plan), `ViewMarginMillimetres`, `DrawPageFrame` (the page border and the sheet number and name at its lower right), `ViewportImages` (optional rendered images keyed by viewport element id). |
+| `SheetViewportImage` | An `IPdfImage` and its bounds in millimetres from the sheet's lower left. The viewport must belong to a selected sheet. Coordinates and dimensions must be finite, and both dimensions must be positive. `SheetComposer.RenderSheets` throws `ArgumentException` for an entry that is not a viewport of the selected sheets, has no image, or breaks the bounds rules. |
 | `ComposedSheet` | A composed sheet: id, number, name, page, placed viewport count, text count and `SourceElementId`. |
 | `SheetPrinter` | `Sheets(document)` lists the sheets with page-sized decoded linework; `Render(document, sheetId, options)` and `RenderSheets` print one page per sheet from the lines the sheet owns, on the paper the linework spans. |
 | `SheetPrintOptions` | `PaperSize` (null uses the linework extent, snapped to A4-A0), `MarginMillimetres`, `PaperToleranceMillimetres`, `DrawSheetFields`. |
@@ -191,7 +192,7 @@ See [printing a plan](printing.md) for what is drawn, what is not, and the roadm
 | Type | Use |
 |---|---|
 | `PdfDocument` | `AddPage(size)` and `Save(path | stream)`; writes PDF 1.4 with vector lines, polygons, rectangles and text, without a third-party library. |
-| `PdfPage` | `DrawLine`, `DrawPolyline`, `DrawRectangle`, `DrawText` and `DrawImage` in millimetres from the lower-left corner, y up. |
+| `PdfPage` | `DrawLine`, `DrawPolyline`, `DrawRectangle`, `DrawText` and `DrawImage` in millimetres from the lower-left corner, y up; `OutlineTitle` puts the page in the document outline (one bookmark per titled page, used for sheet numbers). |
 | `IPdfImage`, `PdfRasterImage`, `PdfJpegImage` | An image the writer embeds: RGB pixels (`PdfRasterImage`, Flate) or a JPEG as it is (`PdfJpegImage`, DCTDecode, size and components read from its header). |
 | `PdfPageSize` | Paper sizes A4 to A0 in millimetres, `Landscape` for the turned page. |
 | `PdfTextAlignment` | `Left`, `Center`, `Right`: where the text anchor sits. |

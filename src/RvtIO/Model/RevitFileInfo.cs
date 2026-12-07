@@ -100,6 +100,262 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, (int Material, int Category)>? GraphicsStyles { get; set; }
 
+        /// <summary>GStyleElem id -> the Object Styles row (category, owner, projection/cut type, pen number,
+        /// color 0xBBGGRR, line pattern id), for the styles whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, (int CategoryId, int OwnerId, int GStyleType, int PenNumber, int Color, int LinePatternId)>? GraphicsStylePens { get; set; }
+        internal IReadOnlyDictionary<int, IReadOnlyList<Internal.ImportedCadGraphic>>? ImportedCadGraphics { get; set; }
+        internal IReadOnlyDictionary<int, IReadOnlyList<Internal.StyledModelLine>>? AnalyticalMemberGraphics { get; set; }
+        internal IReadOnlyDictionary<int, string>? ImportedCadFontNames { get; set; }
+
+        /// <summary>The document's Line Weights table (the lowest-id PenWidthTableElem whose block decoded exactly
+        /// once): model rows by inverted scale and the annotation pens, all widths in feet. Null when no table decoded.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal (Dictionary<int, double[]> ModelRows, double[] DraftPens)? PenWidthTable { get; set; }
+
+        /// <summary>LinePatternElem id -> the line pattern (name and segments: data in feet, type 0 dash / 1 space /
+        /// 2 dot), for the patterns whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, (string Name, List<(double Data, int Type)> Segs)>? LinePatterns { get; set; }
+
+        /// <summary>FamilySymbol id -> the linework of a title block family symbol in symbol feet, for the symbols
+        /// whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, IReadOnlyList<(double X0, double Y0, double X1, double Y1, int StyleId)>>? TitleBlockLines { get; set; }
+
+        /// <summary>FamilySymbol id -> the fixed texts of a title block family symbol in symbol feet, for the
+        /// symbols whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockText>>? TitleBlockTexts { get; set; }
+
+        /// <summary>FamilySymbol id -> annotation labels in symbol feet, for the symbols
+        /// whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLabel>>? TitleBlockLabels { get; set; }
+        internal IReadOnlyDictionary<int, double>? TitleBlockCapHeightsFeet { get; set; }
+        internal IReadOnlyDictionary<int, double>? CircularDatumHeadRadiiFeet { get; set; }
+        internal IReadOnlySet<int>? OpaqueSymbolLabelStyles { get; set; }
+        internal IReadOnlySet<int>? RegularArialSymbolLabelStyles { get; set; }
+        internal IReadOnlyList<PlanElevationMark>? PlanElevationMarks { get; set; }
+        internal IReadOnlyDictionary<int, (int Head, int Tail)>? SectionMarkerSymbols { get; set; }
+
+        internal sealed record PlanElevationMark(int Id, double X, double Y, int BodyId, double ArrowHalfAngle, bool Filled,
+            int ArrowId, int ViewId, int ArrowSymbolId, double CoarserScale);
+
+        /// <summary>ScheduleInstance element id -> the DBViewSchedule it shows and its top-left origin in sheet
+        /// feet, for the instances whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, (int ScheduleId, double Ox, double Oy)>? ScheduleInstances { get; set; }
+
+        /// <summary>DBViewSchedule id -> its table definition (visible columns, category, show flags, grid and
+        /// outline line styles, title-area rows and body sections), for the views whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.ScheduleTableDef>? ScheduleTables { get; set; }
+        internal IReadOnlyDictionary<int, List<List<ScheduleCellValue>>>? EvaluatedScheduleRows { get; set; }
+
+        internal readonly record struct ScheduleCellValue(string Text, bool? Boolean = null);
+
+        /// <summary>Sheet element id -> the revision ids explicitly present on it, for the sheets whose block
+        /// decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, IReadOnlyList<int>>? ScheduleSheetRevisions { get; set; }
+
+        /// <summary>Section annotation element id -> its parent view and coarsest scale, for the sections whose
+        /// block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, (int ParentViewId, double CoarserScale, IReadOnlyList<double[]>? FrontCut)>? SectionViews { get; set; }
+
+        /// <summary>Project site graphics from TrueNorth: the base elevation in feet and cut material element id.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal (double BaseFeet, int MaterialId)? SiteCutGraphics { get; set; }
+        internal (int Method, int Units)? PropertyBearingFormat { get; set; }
+        internal IReadOnlyDictionary<int, List<Parsing.TfBlockDeserializer.SiteContour>>? SiteContours { get; set; }
+        internal sealed record SiteContourLabel(int ElementId, int SurfaceId, double[] Position, double[] Direction,
+            double TextHeightFeet);
+        internal IReadOnlyDictionary<int, List<SiteContourLabel>>? SiteContourLabels { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.ViewDatumExtents>? DatumExtents { get; set; }
+        internal IReadOnlyDictionary<int, (double X, double Y)>? SectionTraceOrigins { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.DatumHead>? DatumHeads { get; set; }
+
+        /// <summary>Material element id -> its cut and surface fill pattern element ids (-1 when the material
+        /// has no pattern of that kind), for the materials whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, (int CutPatternId, int SurfacePatternId, int? SurfacePatternColor)>? MaterialPatterns { get; set; }
+        internal IReadOnlyDictionary<int, int>? MaterialCutPatternColors { get; set; }
+
+        /// <summary>Fill pattern element id -> its name and line families (angle, origin, shift/offset, dash list
+        /// in the pattern's own feet), for the patterns whose block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, (string Name, IReadOnlyList<Parsing.TfBlockDeserializer.PatternGrid> Grids)>? FillPatterns { get; set; }
+
+        /// <summary>Plan view id -> its view range: five offsets in feet (cut plane, top clip, bottom clip, view
+        /// depth, reserved) and the five level ids they are measured from, for the views whose PlanViewRange2
+        /// block decoded exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, (double[] Offsets, int[] LevelIds)>? PlanViewRanges { get; set; }
+
+        /// <summary>Grid type element id (GridAttributes root) -> the center-segment category id whose
+        /// projection graphics style inks the grid's center line, for the types whose block decoded
+        /// exactly once.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, int>? GridCenterCategories { get; set; }
+        // An empty map records a decoded view without a room color scheme.
+        internal IReadOnlyDictionary<int, IReadOnlyDictionary<string, uint>>? ViewRoomColors { get; set; }
+        internal IReadOnlyDictionary<int, List<PlanDimension>>? PlanDimensions { get; set; }
+
+        internal sealed record PlanDimension(int ElementId, int StyleId, double[] Origin, double[] Direction,
+            IReadOnlyList<double[]> References, IReadOnlyList<double> Values)
+        {
+            internal IReadOnlyDictionary<int, PlanDimensionLabel>? Labels { get; init; }
+            internal IReadOnlyDictionary<int, double>? WitnessGaps { get; init; }
+            internal bool LeaderEnabled { get; init; }
+            internal string? EqualityText { get; init; }
+        }
+        internal readonly record struct PlanDimensionLabel(double Along, double Across, string? Below);
+        internal IReadOnlyDictionary<int, PlanDimensionStyle>? PlanDimensionStyles { get; set; }
+
+        internal sealed record PlanDimensionStyle(double TextHeightFeet, int LineCategory, int TickCategory,
+            double LineExtensionFeet, double WitnessExtensionFeet, double WitnessGapFeet, double TextGapFeet,
+            double TickSizeFeet)
+        {
+            internal bool CurvedLeaderForMovedText { get; init; }
+            internal Parsing.TfBlockDeserializer.UnitFormatOption? AlternateFormatBelow { get; init; }
+        }
+
+        internal IReadOnlyDictionary<int, List<CircularAnnotation>>? CircularAnnotations { get; set; }
+        internal sealed record CircularAnnotation(double[] Transform, CircularAnnotationStyle Style);
+        internal sealed record CircularAnnotationStyle(
+            Parsing.TfBlockDeserializer.FamilyAnnotationArc Outline, int FillColor, int BorderColor, int BorderPen,
+            Parsing.TfBlockDeserializer.TitleBlockText Text, string Value, double FontPoints, int TextColor, bool Bold)
+        {
+            internal bool UsesArialLayout { get; init; }
+        }
+
+        internal IReadOnlyDictionary<int, ViewportTitle>? ViewportTitles { get; set; }
+        internal IReadOnlyDictionary<int, ViewportTitleStyle>? ViewportTitleStyles { get; set; }
+        internal IReadOnlySet<int>? CircularCalloutHeads { get; set; }
+        internal sealed record ViewportTitle(int SymbolId, bool ShowLabel, bool ShowExtensionLine, string? CustomScale);
+        internal sealed record ViewportTitleStyle(
+            IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints, bool Wrap)> Labels,
+            IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines,
+            IReadOnlyList<Parsing.TfBlockDeserializer.FamilyAnnotationArc> Arcs);
+
+        internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? PlanOpeningTags { get; set; }
+        internal IReadOnlyDictionary<int, PlanOpeningTagStyle>? PlanOpeningTagStyles { get; set; }
+        internal sealed record PlanOpeningTag(int ElementId, int SymbolId, double X, double Y);
+        internal IReadOnlyDictionary<int, List<PlanLightingTag>>? PlanLightingTags { get; set; }
+        internal sealed record PlanLightingTag(int ElementId, int SymbolId, double X, double Y);
+        internal IReadOnlyDictionary<int, List<ElectricalEquipmentTag>>? ElectricalEquipmentTags { get; set; }
+        internal sealed record ElectricalEquipmentTag(int ElementId, int SymbolId, double X, double Y, double Z);
+        internal IReadOnlyDictionary<int, List<StructuralSectionTag>>? StructuralSectionTags { get; set; }
+        internal IReadOnlyDictionary<int, StructuralSectionTagStyle>? StructuralSectionTagStyles { get; set; }
+        internal sealed record StructuralSectionTag(int TagId, int TargetId, int SymbolId, int CategoryId, double[] Head,
+            bool Vertical, double? StraightVerticalOffset, double[]? ElbowOffset, double[]? BoxAttachment);
+        internal sealed record StructuralSectionTagStyle(Parsing.TfBlockDeserializer.TitleBlockLabel Label,
+            double FontPoints, bool RegularArial, double LeaderGap, double ArrowSize, double ArrowAngle);
+        internal IReadOnlyDictionary<int, List<SectionKeynote>>? SectionKeynotes { get; set; }
+        internal IReadOnlyDictionary<int, SectionKeynoteStyle>? SectionKeynoteStyles { get; set; }
+        internal sealed record SectionKeynote(int Id, int SymbolId, string Number, string Text, double[] Head,
+            double[]? Elbow, double[]? End);
+        internal sealed record SectionKeynoteStyle(Parsing.TfBlockDeserializer.TitleBlockLabel Label,
+            double FontPoints, double[] Frame);
+        internal IReadOnlyDictionary<int, List<SitePlantingTag>>? SitePlantingTags { get; set; }
+        internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? SitePropertyTags { get; set; }
+        internal IReadOnlyDictionary<int, IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>>?
+            SitePropertyTagStyles { get; set; }
+        internal IReadOnlyDictionary<int, List<PlanOutlineAnnotation>>? PlanOutlineAnnotations { get; set; }
+        internal sealed record PlanOutlineAnnotation(double[] Transform,
+            IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines,
+            IReadOnlyList<Parsing.TfBlockDeserializer.FamilyAnnotationArc> Arcs);
+        internal IReadOnlyDictionary<int, List<LegendSymbol>>? LegendSymbols { get; set; }
+        internal sealed record LegendSymbol(int ElementId, double[] Transform,
+            IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines,
+            IReadOnlyList<Parsing.TfBlockDeserializer.FamilyAnnotationArc> Arcs,
+            IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints, string Sample)> Labels,
+            IReadOnlyList<LegendFill> Fills);
+        internal sealed record LegendFill(IReadOnlyList<(double X, double Y)> Ring, int Color);
+        internal sealed record SitePlantingTag(int ElementId, int SymbolId, double X, double Y,
+            (double X, double Y) Elbow, (double X, double Y) End);
+        internal sealed record PlanOpeningTagStyle(
+            Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints,
+            IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines,
+            IReadOnlyList<Parsing.TfBlockDeserializer.FamilyAnnotationArc> Arcs);
+
+        internal IReadOnlyDictionary<int, List<PlanRoomTag>>? PlanRoomTags { get; set; }
+        internal IReadOnlyDictionary<int, PlanRoomTagStyle>? PlanRoomTagStyles { get; set; }
+        internal sealed record PlanRoomTag(int RoomId, int SymbolId, double X, double Y,
+            (double X, double Y)? LeaderAnchor, (double X, double Y)? LeaderEnd);
+        internal sealed record PlanRoomTagStyle(
+            IReadOnlyList<(Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)> Labels,
+            IReadOnlyList<Parsing.TfBlockDeserializer.TitleBlockLine> Lines);
+
+        internal IReadOnlyDictionary<int, List<PlanNote>>? PlanNotes { get; set; }
+        internal IReadOnlyDictionary<int, List<PlanStairPath>>? PlanStairPaths { get; set; }
+        internal sealed record LegacyStairPlan(Parsing.TfBlockDeserializer.LegacyStairRoot Root,
+            Parsing.TfBlockDeserializer.LegacyStairSymbol Symbol);
+        internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.SavedRailingPlanLoop[]>? LegacyRailingPlans { get; set; }
+        internal IReadOnlyDictionary<int, LegacyStairPlan>? LegacyStairPlans { get; set; }
+        internal sealed record PlanStairPath(int Id, int HostId, double ArrowSize, double ArrowAngle,
+            string? DownText, double CapHeight, double TextX, double TextY, bool OpaqueText);
+        internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }
+        internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenCategories { get; set; }
+        /// <summary>The filters each view lists, in the stored order, with whether the view shows what they select.</summary>
+        internal IReadOnlyDictionary<int, IReadOnlyList<ViewFilterSetting>>? ViewFilters { get; set; }
+        /// <summary>The view filters of the file (ParameterFilterElement) by element id, those whose stored rules were read completely.</summary>
+        internal IReadOnlyDictionary<int, ParameterFilter>? ParameterFilters { get; set; }
+        /// <summary>A view's own design option choices (DesignOptionViewSettings.m_mOverridingOptions2), as stored id pairs.</summary>
+        internal IReadOnlyDictionary<int, IReadOnlyList<(int, int)>>? ViewDesignOptionOverrides { get; set; }
+        /// <summary>What each view leaves out for its phase and design options, computed once (<see cref="ViewPhaseVisibility"/>).</summary>
+        internal System.Collections.Concurrent.ConcurrentDictionary<int, HashSet<int>> LeftOutByView { get; } = new();
+        internal ViewPhaseVisibility.ElementGroups? PhaseGroups { get; set; }
+        internal IReadOnlySet<int>? OpaquePlanViews { get; set; }
+        /// <summary>Wireframe plan ids paired with their model surface-pattern setting.</summary>
+        internal IReadOnlyDictionary<int, bool>? WireframePlans { get; set; }
+        internal IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
+        internal IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
+        internal IReadOnlyDictionary<int, List<GraphicalColumnTag>>? GraphicalColumnTags { get; set; }
+        internal IReadOnlyDictionary<int, (Parsing.TfBlockDeserializer.TitleBlockLabel Label, double FontPoints)>?
+            GraphicalColumnTagStyles { get; set; }
+        internal IReadOnlyDictionary<int, (int Sky, int Horizon, int? Ground)>? ViewSkyGradients { get; set; }
+        internal IReadOnlyDictionary<int, (double Azimuth, double Altitude, int GroundLevel, int Intensity)>? ViewGroundShadows { get; set; }
+        internal IReadOnlyDictionary<int, uint>? ViewStillSunDates { get; set; }
+        internal IReadOnlyDictionary<int, double>? ViewAmbientLight { get; set; }
+        internal IReadOnlyDictionary<int, double>? ViewAmbientFractions { get; set; }
+        internal IReadOnlySet<int>? UnshadedHiddenLineViews { get; set; }
+        internal IReadOnlyDictionary<int, int>? ViewHiddenLineModes { get; set; }
+        internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
+        /// <summary>Section-based detail views identified by the saved section view kind.</summary>
+        internal IReadOnlySet<int>? DetailSectionViews { get; set; }
+        internal IReadOnlyDictionary<int, bool>? SectionMaterialPatternViews { get; set; }
+        /// <summary>The sections among <see cref="SectionMaterialPatternViews"/> saved with the Consistent Colors style,
+        /// which fills each visible face with its material's shading colour.</summary>
+        internal IReadOnlySet<int>? ConsistentColorSectionViews { get; set; }
+        internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
+        // Saved Shading with Edges views, keyed by view id with their native DBViewSection kind.
+        internal IReadOnlyDictionary<int, int>? ShadedVerticalViewKinds { get; set; }
+        internal IReadOnlySet<int>? ShadedVerticalViewsWithSurfacePatterns { get; set; }
+        internal IReadOnlySet<int>? ShadedVerticalViewsWithAmbientLighting { get; set; }
+        internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
+        internal double? PipeFittingAnnotationSize { get; set; }
+        internal double? DuctFittingAnnotationSize { get; set; }
+        internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
+            double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
+            int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,
+            double ArrowSizeFeet, double ArrowAngle, int ElementId, (double Angle, bool Centered, bool Bottom)? DraftingLayout = null,
+            bool Centered = false, bool Bold = false, bool Underlined = false)
+        {
+            internal SpatialNoteLayout? SpatialLayout { get; init; }
+            internal DraftingNoteAnchor? DraftingAnchor { get; init; }
+            internal bool RegularArial { get; init; }
+        }
+
+        internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned,
+            bool RegularArial = false);
+        internal sealed record DraftingNoteAnchor(bool Bottom, bool RightAligned, bool RegularArial, int PenNumber);
         /// <summary>CategoryElem id -> its name, for the category elements whose block decoded exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, string>? CategoryNames { get; set; }
@@ -161,6 +417,8 @@ namespace RvtIO.Model
 
         /// <summary>See <see cref="SiteLatitudeRadians"/>.</summary>
         public double? SiteLongitudeRadians { get; set; }
+
+        internal double? SiteTimeZoneHours { get; set; }
 
         /// <summary>Elevation (feet) of the project base point in shared coordinates; 0 when unknown.</summary>
         public double SiteElevationFeet { get; set; }

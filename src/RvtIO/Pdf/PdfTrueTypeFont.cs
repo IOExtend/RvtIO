@@ -63,8 +63,17 @@ public sealed class PdfTrueTypeFont
             XMax = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(head.Offset + 40));
             YMax = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(head.Offset + 42));
 
+            if (tables.TryGetValue("OS/2", out var os2) && os2.Length >= 90
+                && BinaryPrimitives.ReadUInt16BigEndian(file.AsSpan(os2.Offset)) >= 2)
+                CapHeight = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(os2.Offset + 88));
+            if (tables.TryGetValue("post", out var post) && post.Length >= 12)
+            {
+                UnderlinePosition = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(post.Offset + 8));
+                UnderlineThickness = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(post.Offset + 10));
+            }
             Ascent = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(hhea.Offset + 4));
             Descent = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(hhea.Offset + 6));
+            LineGap = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(hhea.Offset + 8));
             int metrics = BinaryPrimitives.ReadUInt16BigEndian(file.AsSpan(hhea.Offset + 34));
             int glyphs = BinaryPrimitives.ReadUInt16BigEndian(file.AsSpan(maxp.Offset + 4));
             if (metrics < 1) throw new NotSupportedException("The font has no horizontal metrics.");
@@ -114,7 +123,11 @@ public sealed class PdfTrueTypeFont
     internal int XMax { get; }
     internal int YMax { get; }
     internal int Ascent { get; }
+    internal int CapHeight { get; }
     internal int Descent { get; }
+    internal int LineGap { get; }
+    internal int UnderlinePosition { get; }
+    internal int UnderlineThickness { get; }
 
     /// <summary>The font file, embedded whole.</summary>
     internal byte[] File_ => _file;

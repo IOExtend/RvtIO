@@ -18,6 +18,7 @@ public class NativeParameterStoreTests
             RootParameterStoresComplete = true,
             TailWalkComplete = true,
             CellClasses = [17, 17, 42],
+            PhaseStatusPresentation = [0, 2, 1, 1],
             RoofExtrusionFaceTags = [],
             ExtensibleStorage = [new ExtensibleStorageEntity(Guid.Empty, "schema", new Dictionary<string, object?>
                 { ["value"] = 7 })],
@@ -38,6 +39,7 @@ public class NativeParameterStoreTests
         Assert.True(restored.RootParameterStoresComplete);
         Assert.True(restored.TailWalkComplete);
         Assert.Equal(parameter.CellClasses, restored.CellClasses);
+        Assert.Equal(parameter.PhaseStatusPresentation, restored.PhaseStatusPresentation);
         Assert.Empty(restored.RoofExtrusionFaceTags!);
         Assert.Same(parameter.ExtensibleStorage, restored.ExtensibleStorage);
         Assert.Equal(parameter.Doubles, restored.Doubles);
@@ -51,6 +53,7 @@ public class NativeParameterStoreTests
         Assert.Equal(parameter.NamedParams, restored.NamedParams);
         Assert.Equal(new uint[] { 5, 7 }, store.Select(entry => entry.Key));
         Assert.Null(store[7].CellClasses);
+        Assert.Null(store[7].PhaseStatusPresentation);
         Assert.Null(store[7].RoofExtrusionFaceTags);
         Assert.False(store.TryGetValue(9, out _));
     }

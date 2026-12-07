@@ -208,6 +208,8 @@ public class WideIfcHostTests
         var result = fields.IfcHostCuts(walk, 5);
         Assert.NotNull(result);
         Assert.Equal(expected, result.JoinedToTop);
+        if (expected == true) Assert.Equal(new[] { 12 }, result.TopAttachmentTargets);
+        else Assert.Null(result.TopAttachmentTargets);
     }
 
     [Theory]

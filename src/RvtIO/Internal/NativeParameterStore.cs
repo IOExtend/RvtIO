@@ -172,6 +172,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             writer.Write(entry.Instance);
             writer.Write(entry.Reporting);
         }
+        if (value.PhaseStatusPresentation is { } presentation) WriteNullableInts(writer, presentation);
     }
 
     private NativeParams Read(Entry entry)
@@ -200,6 +201,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         for (int i = 0; i < count; i++)
             parameters.NamedParams.Add(new NamedParam(reader.ReadInt32(), reader.ReadBoolean() ? reader.ReadString() : null,
                 reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
+        if (reader.HasRemaining) parameters.PhaseStatusPresentation = ReadNullableInts(ref reader);
         return parameters;
     }
 

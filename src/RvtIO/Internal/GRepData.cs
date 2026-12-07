@@ -1,5 +1,31 @@
 namespace RvtIO.Internal;
 
+internal sealed record DoorPlanSymbol((double Lo, double Hi)? CutRange,
+    IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves);
+
+internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId);
+internal sealed record DetailSymbolFill(IReadOnlyList<List<double[]>> Rings, int PatternId, int StyleId, uint Color,
+    bool Masking = false, IReadOnlyList<StyledModelLine>? Outline = null);
+internal sealed record RepeatingDetailPlacement(int SymbolId, int Count, double[] Transform, double[] Step);
+internal sealed record DetailGraphics(IReadOnlyList<DetailSymbolFill>? Fills, RepeatingDetailPlacement? Repetition);
+internal sealed record PlacedRepeatingDetail(RepeatingDetailPlacement Placement, IReadOnlyList<DetailSymbolFill> Fills);
+internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
+internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,
+    IReadOnlyList<StyledModelLine> Strokes);
+internal enum PipeFittingPart { Elbow = 5, Tee = 6, Transition = 7 }
+internal sealed record PlacedPipeFitting(PipeFittingPart Part, double[] Origin, CoarsePipeElbow? Elbow);
+internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<List<double[]>> Masks,
+    PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null)
+{
+    internal PlanFixtureProjection? MediumUndersideProjection { get; init; }
+    internal (double Bottom, double Top)? PlacedHeightRange { get; init; }
+}
+
+internal sealed record PlanFixtureProjection(List<StyledModelLine> Lines, List<List<double[]>> Masks)
+{
+    internal List<(double[] Centre, double Radius)>? CircularRims { get; init; }
+}
+
 internal record GRepData
 {
     public int GStyleElemId { get; set; }
@@ -16,6 +42,14 @@ internal record GRepData
 
     /// <summary>The Geometry nodes written as triangle sets (see GRepParserV2.BuildNodes); null when the mesher is off or no node qualifies.</summary>
     public List<RvtIO.Parsing.GeometryNode>? MeshNodes { get { if (Volatile.Read(ref _again) != null) Fill(); return _meshNodes; } set { if (Volatile.Read(ref _again) != null) Fill(); _meshNodes = value; } }
+
+    /// <summary>The faces of Geometry nodes that only bit 0x40000000 of their GInfo keeps out of <see cref="Faces"/>, with their
+    /// polygons, in the order of the block; null when there are none. Which of them are solids of a Light Source is told by the
+    /// graphics style of their node (ElementBuilder.BuildLightSourceGeometry), which the file gives only once it is read.</summary>
+    public List<GRepFace>? LightSourceFaces { get; set; }
+
+    /// <summary>The closed shells of <see cref="LightSourceFaces"/>, as indices into that list.</summary>
+    public List<GRepSolid>? LightSourceSolids { get; set; }
 
     private List<GRepFace> _faces = new();
     private List<GRepFace>? _inactiveFaces;
@@ -47,6 +81,9 @@ internal record GRepData
         _meshNodes = null;
         _nodeMeasures = null;
         _solids = [];
+        // the candidates of a Light Source are read by the element built from the block, before the block is left to demand
+        LightSourceFaces = null;
+        LightSourceSolids = null;
         Volatile.Write(ref _again, again);
     }
 
@@ -125,6 +162,12 @@ internal record GRepData
     /// symbols contain many independent mapped children; retaining only one loses solids.</summary>
     public List<GRepInstance> Instances { get; set; } = new();
 
+    /// <summary>Authored projection strokes with view filters, in the representation's own frame.</summary>
+    public List<ViewFacingLine>? ViewFacingLines { get; set; }
+    public List<StyledModelLine>? CoarseStrokes { get; set; }
+    public CoarsePipeElbow? PipeElbow { get; set; }
+    public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }
+
     /// <summary>For a FamilySymbol complex cutter, the authored dummy-host closure plane
     /// in family-local coordinates. Replacing the symmetric dummy-host slab delimited by
     /// this plane with the real host slab preserves every authored reveal/protrusion.</summary>
@@ -192,10 +235,22 @@ internal record GRepInstance
     public long NodeOrder { get; set; }
 }
 
+internal sealed record ModelFacePattern(int PatternId, double[] Origin, double[] U, double[] V, int Color = 0);
+
+internal sealed record ViewFacingLine(double[] Start, double[] End, double[] Axis, int StyleId,
+    (int Comparison, int Level)? DetailCondition = null);
+
+internal sealed record SurfaceMaterialRegion(int MaterialId, List<double[]> Outer, List<List<double[]>> Holes);
+
 internal record GRepFace
 {
+    public List<SurfaceMaterialRegion>? SurfaceRegions { get; set; }
+
+    public bool ExcludedFromTopPlan { get; set; }
+
     /// <summary>GFace.m_renderStyleId: the material element of the face; absent when not read.</summary>
     public int? RenderStyleId { get; set; }
+    public ModelFacePattern? ModelPattern { get; set; }
 
     public bool Orient { get; set; }
 
@@ -230,6 +285,9 @@ internal record GRepFace
 
     /// <summary>True for a tessellated patch of a non-planar surface (cylinder, cone, revolution, ruled, Hermite).</summary>
     public bool CurvedSurface { get; init; }
+    public bool PolygonMesh { get; init; }
+    /// <summary>The graphics style (GStyleElem id) in the GInfo of the GPolyMesh node of a polygon mesh face; -1 for none.</summary>
+    public int PolyMeshStyle { get; init; } = -1;
 
     /// <summary>The face lies on a plane surface of the file (GSurface class Plane). When every face of a closed shell lies
     /// on a plane, all its edges are straight lines and the shell is a polyhedron whose volume is exact.
@@ -424,6 +482,11 @@ internal record GRepFace
         GeometryStyle = original.GeometryStyle;
         GInfoFlags = original.GInfoFlags;
         GInfoTag = original.GInfoTag;
+        SurfaceRegions = original.SurfaceRegions;
+        ExcludedFromTopPlan = original.ExcludedFromTopPlan;
+        ModelPattern = original.ModelPattern;
+        PolygonMesh = original.PolygonMesh;
+        PolyMeshStyle = original.PolyMeshStyle;
         _rare = original._rare?.Copy();
     }
 
@@ -437,7 +500,10 @@ internal record GRepFace
         && AnalyticCylinderRadius.Equals(other.AnalyticCylinderRadius) && ReferenceEquals(MeshEdgeBounds, other.MeshEdgeBounds)
         && CurvedSurface == other.CurvedSurface && PlaneSurface == other.PlaneSurface && SourceFace == other.SourceFace
         && GeometryNode == other.GeometryNode && NodeOrder == other.NodeOrder && GeometryStyle == other.GeometryStyle
-        && GInfoFlags == other.GInfoFlags && GInfoTag == other.GInfoTag && RareFields.Same(_rare, other._rare);
+        && GInfoFlags == other.GInfoFlags && GInfoTag == other.GInfoTag
+        && ReferenceEquals(SurfaceRegions, other.SurfaceRegions) && ExcludedFromTopPlan == other.ExcludedFromTopPlan
+        && Equals(ModelPattern, other.ModelPattern) && PolygonMesh == other.PolygonMesh && PolyMeshStyle == other.PolyMeshStyle
+        && RareFields.Same(_rare, other._rare);
 
     public override int GetHashCode() => HashCode.Combine(SourceFace, GeometryNode, NodeOrder, RenderStyleId, GInfoFlags, GInfoTag);
 }

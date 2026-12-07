@@ -40,10 +40,11 @@ internal static partial class RebarReader
     internal sealed record ShapeDefinition(IReadOnlyList<double[]> Directions, IReadOnlyList<long> ParameterIds, IReadOnlyList<int> Turns,
         int Style, IReadOnlyList<long> HookOrientation, IReadOnlyList<(long ParameterId, double[] Direction)>? Projections = null);
 
-    /// <summary>A shape driven bar with no cached curves: what its RebarInstance holds to rebuild them.</summary>
+    /// <summary>A shape driven bar with no cached curves: what its RebarInstance holds to rebuild them. <c>Stepped</c> is true when the file stores
+    /// no bar positions and they are the steps of the layout: <see cref="RebarBars.ModelPaths"/> (one move) is where each bar stands.</summary>
     internal sealed record PendingBar(int BarTypeId, int ShapeId, int HookId0, int HookId1, long HookOrientation0, long HookOrientation1, double BarLength,
         IReadOnlyDictionary<long, int> ParameterIndex, IReadOnlyList<double> Doubles, IReadOnlyList<double[]> Positions, IReadOnlyList<long> Included,
-        double[] Frame, bool InAssembly, bool Held = false);
+        double[] Frame, bool InAssembly, bool Held = false, bool Stepped = false);
 
     /// <summary>True when the queued objects from <paramref name="first"/> on are the constraints of the edges of a shape and their values
     /// are those of constraints: unit directions in the plane, small reference types, positive parameter ids. A start position of the read
@@ -210,6 +211,7 @@ internal static partial class RebarReader
         if (count is < 1 or > MaxBarPositions) return null;
         List<double[]> positions;
         List<long> included;
+        bool stepped = false;
         if (containerItem)
         {
             if (count != 1 || trfs.GetValueOrDefault(Positions) is not { Count: 0 }) return null;
@@ -225,45 +227,57 @@ internal static partial class RebarReader
         {
             // Revit 2020 stores no positions: bar k lies k steps along the normal of the shape plane (third column of the frame); the step is
             // the stored spacing signed by the set length for a fixed number with spacing (layout 3), else the set length over the gaps
+            // (layout 4, a minimum clear spacing, stores a count and a set length and no spacing that applies: the bars are evenly spread over the set)
             if (RealOf(caps, "RebarInstBase.m_endPar") is not double setLength || RealOf(caps, "RebarInstBase.m_maxSpacing") is not double spacing
                 || IntegerOf(caps, "RebarInstBase.m_layoutRule") is not long layout || IntegerOf(caps, "RebarInstBase.m_includeFirstBar") is not long first
-                || IntegerOf(caps, "RebarInstBase.m_includeLastBar") is not long last || count < 1 || layout is < 0 or > 3) return null;
+                || IntegerOf(caps, "RebarInstBase.m_includeLastBar") is not long last || count < 1 || layout is < 0 or > 4) return null;
             double step = count == 1 ? 0 : layout == 3 ? Math.CopySign(spacing, setLength) : setLength / (count - 1);
             double[] normal = [frame[0][2], frame[0][5], frame[0][8]];
             positions = Enumerable.Range(0, (int)count).Select(k => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, k * step * normal[0], k * step * normal[1], k * step * normal[2] }).ToList();
             included = Enumerable.Repeat(1L, (int)count).ToList();
             if (count > 1) { included[0] = first; included[^1] = last; }
+            stepped = true;
         }
         if (positions.Count != count || included.Count != 0 && included.Count != count) return null;
         return new PendingBar((int)barType, (int)shape, (int)hook0, (int)hook1, orient0, orient1, barLength,
-            ids.Zip(indexes).ToDictionary(pair => pair.First, pair => pair.Second), doubles, positions, included, frame[0], inAssembly);
+            ids.Zip(indexes).ToDictionary(pair => pair.First, pair => pair.Second), doubles, positions, included, frame[0], inAssembly, Stepped: stepped);
     }
 
     private const long MaxBarPositions = 100_000;
 
     /// <summary>A hook of a shape driven bar; null when the bar has none at that end, <paramref name="unsupported"/> set when it has one
-    /// that is not supported (an orientation of the instance, a hook length setting that is not a plain tangent length).</summary>
+    /// that is not supported (an orientation of the instance that is not 0, -1 or the shape's own left, a hook length setting that is not a plain tangent length).</summary>
     private static RebarShapeSolver.Hook? HookOf(int hookId, long instanceOrientation, int end, ShapeDefinition shape,
         Dictionary<int, HookKind> hookKinds, BarKind barKind, double diameter, ref bool unsupported)
     {
         if (hookId < 0) return null;
-        if (!hookKinds.TryGetValue(hookId, out var kind) || instanceOrientation is not (0 or -1)) { unsupported = true; return null; }
-        // the shape orients the hooks seen from the end of the bar towards its inside (1 left, 3 right); along the bar the end hook is mirrored
+        // An instance orientation of 1 (left) is read only where it is the orientation the shape gives that end (both hooked bars of the Revit 2021
+        // sample store it so, on the end the shape orients to the left); one that contradicts the shape is not read
+        if (!hookKinds.TryGetValue(hookId, out var kind) || instanceOrientation is not (0 or -1)
+            && !(instanceOrientation == 1 && end < shape.HookOrientation.Count && shape.HookOrientation[end] == 1)) { unsupported = true; return null; }
+        // the shape orients the hooks seen from the end of the bar towards its inside (1 left, 3 right); along the bar the end hook is mirrored.
         int side = (shape.HookOrientation[end], end) switch { (1, 0) => 1, (3, 0) => -1, (1, 1) => -1, (3, 1) => 1, _ => 0 };
-        double? tangent = null;
+        double radius = ((kind.Style == 1 ? barKind.StirrupTieBend : barKind.StandardHookBend) + diameter) / 2;
+        double? tangent = null, leg = null;
         if (barKind.HookLengths.TryGetValue(hookId, out var setting) && (setting.Hook > 0 || setting.Offset > 0 || setting.Tangent > 0))
         {
-            if (setting.Hook != setting.Tangent || setting.Offset >= 0) unsupported = true;
-            tangent = setting.Tangent;
+            if (setting.Hook > 0 && setting.Offset < 0 && setting.Tangent < 0 && Math.Abs(kind.Angle - Math.PI / 2) < 1e-9)
+                // a quarter turn hook with a hook length only: the length reaches from the outer surface of the bar on the far side of the
+                // edge to the end of the leg, so it is the radius of the outer surface of the bend (bend radius plus half a diameter) and the leg
+                leg = setting.Hook - radius - diameter / 2;
+            else
+            {
+                if (setting.Hook != setting.Tangent || setting.Offset >= 0) unsupported = true;
+                tangent = setting.Tangent;
+            }
         }
         if (side == 0) { unsupported = true; return null; }
-        double radius = ((kind.Style == 1 ? barKind.StirrupTieBend : barKind.StandardHookBend) + diameter) / 2;
-        return new RebarShapeSolver.Hook(kind.Angle, radius, side, tangent, kind.Multiplier);
+        return new RebarShapeSolver.Hook(kind.Angle, radius, side, tangent, kind.Multiplier, leg);
     }
 
     /// <summary>The bars of a shape driven bar with no cache, from <see cref="RebarShapeSolver"/> (null when the shape is outside what it
     /// covers). The bar positions move the first bar twice, as for the cached bars; the positions of a held instance are
-    /// the bar steps themselves and move it once.</summary>
+    /// the bar steps themselves and move it once (<see cref="RebarBars.ModelPaths"/> always holds the single move).</summary>
     internal static RebarBars? SolveShapeDriven(PendingBar bar, ShapeDefinition shape, Dictionary<int, HookKind> hookKinds, BarKind barKind, double diameter)
     {
         var lengths = new List<double>();
@@ -286,6 +300,8 @@ internal static partial class RebarReader
             if (Math.Abs(Math.Sqrt(joggle[0] * joggle[0] + joggle[1] * joggle[1]) - lengths[1]) > 1e-6) return null;
         }
         bool unsupported = false;
+        // the two hooks of one bar do not mix the orientations 1 and -1
+        if (bar.HookId0 >= 0 && bar.HookId1 >= 0 && bar.HookOrientation0 * bar.HookOrientation1 == -1) return null;
         var start = HookOf(bar.HookId0, bar.HookOrientation0, 0, shape, hookKinds, barKind, diameter, ref unsupported);
         var end = HookOf(bar.HookId1, bar.HookOrientation1, 1, shape, hookKinds, barKind, diameter, ref unsupported);
         if (unsupported) return null;
@@ -297,14 +313,17 @@ internal static partial class RebarReader
         var first = pieces.Select(piece => piece.Moved(bar.Frame)).ToList();
         var bars = new List<IReadOnlyList<RebarSegment>>();
         List<IReadOnlyList<RebarSegment>>? modelPaths = bar.Held ? null : [];
+        var positionIndexes = new List<int>();
         for (int i = 0; i < bar.Positions.Count; i++)
         {
             if (bar.Included.Count != 0 && bar.Included[i] == 0) continue;
             var placed = first.Select(s => s.Moved(bar.Positions[i])).ToList();
             modelPaths?.Add(placed);
+            positionIndexes.Add(i);
             bars.Add(bar.Held ? placed : placed.Select(s => s.Moved(bar.Positions[i])).ToList());
         }
         return new RebarBars(bar.BarTypeId, 0, bar.BarLength, bars, ShapeName: bar.ShapeId.ToString(CultureInfo.InvariantCulture),
-            InAssembly: bar.InAssembly, ShapeId: bar.ShapeId, ModelPaths: modelPaths);
+            InAssembly: bar.InAssembly, ShapeId: bar.ShapeId, ModelPaths: modelPaths,
+            PositionIndexes: positionIndexes, PositionCount: bar.Positions.Count, Stepped: bar.Stepped);
     }
 }

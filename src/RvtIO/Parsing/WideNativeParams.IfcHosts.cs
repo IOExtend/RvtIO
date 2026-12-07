@@ -24,7 +24,7 @@ internal sealed partial class WideNativeParams
         ["m_nonBRepGList", "m_bRepFormGList", "m_bRepAdjustGList", CutPhase, PostCutPhase, "m_bRepTweakGList"];
 
     internal sealed record HostCuts(List<uint> Cutters, List<(ushort ClassId, int ElementId, bool Cutout)> Steps,
-        int[] OwnPrimaryCutters, bool? JoinedToTop);
+        int[] OwnPrimaryCutters, bool? JoinedToTop, int[]? TopAttachmentTargets);
 
     private static string? IfcHostKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
@@ -183,10 +183,10 @@ internal sealed partial class WideNativeParams
             if (cutout && element > 0 && seenCutters.Add((uint)element)) cutters.Add((uint)element);
         }
         if (actualCutCount != cutCount || actualPostCutCount != postCutCount) return null;
-        bool? top = _walker.Class(rootClass)?.Name is "SWall" or "ArcWall" ? ReadTopAttachment() : null;
-        return new(cutters, steps, primary.ToArray(), top);
+        var (top, topTargets) = _walker.Class(rootClass)?.Name is "SWall" or "ArcWall" ? ReadTopAttachment() : default;
+        return new(cutters, steps, primary.ToArray(), top, topTargets);
 
-        bool? ReadTopAttachment()
+        (bool? Attached, int[]? Targets) ReadTopAttachment()
         {
             var wallFields = walk.Captures.Where(c => c.Kind == WideBlockWalker.CaptureKind.Integer
                 && (c.Key is StepOwner or AttachEnd || c.Key.StartsWith(AttachTargets, StringComparison.Ordinal)
@@ -194,6 +194,7 @@ internal sealed partial class WideNativeParams
             var actual = new int[WallStepPhases.Length];
             long? owner = null;
             bool attached = false;
+            List<int>? topIds = null;
             for (int node = list + 1; node < links.Count; node++)
             {
                 if (links[node].Parent != list) continue;
@@ -205,23 +206,28 @@ internal sealed partial class WideNativeParams
                     || wallFields[node].Where(c => c.Key == StepOwner).Take(2).ToArray()
                         is not [{ Integer: > 0 } backReference]
                     || owner != null && owner != backReference.Integer)
-                    return null;
+                    return default;
                 owner = backReference.Integer;
                 if (_walker.Class(cls)?.Name != "JoinToRoofGStep") continue;
                 if (wallFields[node].Where(c => c.Key == AttachEnd).Take(2).ToArray()
                         is not [{ Integer: 0 or 1 } end]
                     || wallFields[node].Where(c => c.Key == AttachTargets + "#").Take(2).ToArray()
                         is not [{ Integer: > 0 } targets])
-                    return null;
-                var targetIds = wallFields[node].Where(c => c.Key.StartsWith(AttachTargets + "@", StringComparison.Ordinal));
-                if (targetIds.Count() != targets.Integer || !targetIds.Any(c => c.Integer > 0)) return null;
-                attached |= end.Integer == 1;
+                    return default;
+                var targetIds = wallFields[node].Where(c => c.Key.StartsWith(AttachTargets + "@", StringComparison.Ordinal)).ToArray();
+                if (targetIds.Length != targets.Integer || !targetIds.Any(c => c.Integer > 0)) return default;
+                if (end.Integer == 1)
+                {
+                    attached = true;
+                    foreach (var target in targetIds)
+                        if (target.Integer is > 0 and <= int.MaxValue) (topIds ??= []).Add((int)target.Integer);
+                }
             }
             for (int phase = 0; phase < actual.Length; phase++)
                 if (wallFields[list].Where(c => c.Key == WallStepPhases[phase] + "#").Take(2).ToArray()
                     is not [{ } count] || count.Integer != actual[phase])
-                    return null;
-            return attached;
+                    return default;
+            return (attached, topIds?.Distinct().ToArray());
         }
 
         bool ReadInteger(int node, string key, out int number)

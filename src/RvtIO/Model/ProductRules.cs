@@ -15,6 +15,10 @@ internal static class ProductRules
     /// reach the body.</summary>
     internal const uint FaceFillFlag = 0x00000200;
 
+    /// <summary>Bit 0x80000 of the GInfo flags of a serialized Face: the Face is an active one. A Face without it
+    /// (0x8204 is what remains of a Face after a cut) is an earlier state of the solid, and no view of Revit draws it.</summary>
+    internal const uint FaceActiveFlag = 0x00080000;
+
     /// <summary>Whether every decoded Face of the element lacks <see cref="FaceFillFlag"/>. The current IFC profile writes no such instance:
     /// an instance whose own geometry is null is not exported (for example the floor-hosted family
     /// "Assignment - Rectangular opening (floor)"). Faces whose flags are not known (placed from a nested symbol) count as filled.</summary>

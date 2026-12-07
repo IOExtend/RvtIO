@@ -75,9 +75,11 @@ public class RvtReaderOptions
     public bool ProjectElementsOnly { get; set; }
 
     /// <summary>Measure doors, windows and structural columns at the detail levels the IFC export measures them at: the surface of
-    /// a door or a window at the Coarse level, the solids of a column at the Medium level. Only the IFC export reads these
-    /// measures, and a document read without them exports other areas and volumes for those elements (from the Fine geometry
-    /// or the dimensions): turn the option off only for a consumer that exports no IFC, such as a scene. The reader then skips
+    /// a door or a window at the Coarse level, the solids of a column at the Medium level. The pass also keeps the Medium geometry
+    /// of a column and of a framing member for the views a print draws at that level. Only the IFC export and the print read
+    /// these, and a document read without them exports other areas and volumes for those elements (from the Fine geometry
+    /// or the dimensions) and prints them with the Fine geometry: turn the option off only for a consumer that exports no IFC
+    /// and prints nothing, such as a scene. The reader then skips
     /// the pass, and with <see cref="ReleasePartitions"/> it drops the geometry blocks it decoded as soon as the elements are
     /// built, before the finalization passes instead of after them. The elements, their parameters and their geometry are the
     /// same. On by default.</summary>

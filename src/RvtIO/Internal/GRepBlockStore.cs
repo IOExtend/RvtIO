@@ -188,6 +188,8 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         return value != null;
     }
 
+    internal GRepData? GetValueOrDefault(uint id) => TryGetValue(id, out var value) ? value : null;
+
     internal bool TryGetFinePlacement(uint id, out GRepData? local, out IReadOnlyList<GRepInstance> instances)
     {
         local = null;

@@ -73,6 +73,62 @@ public class IfcExportConfigurationTests
         Assert.True(resolved.ExportBaseQuantities);
         Assert.True(resolved.OpeningQuantitiesInHostAxes);
         Assert.False(resolved.ExportRevitPropertySets);
+        Assert.False(resolved.SplitRebarSets);
+        Assert.False(resolved.BracesAsBeams);
+    }
+
+    [Fact]
+    public void BracesAsBeams_IsAskedForInJsonOrWithTheCliOption()
+    {
+        Assert.True(IfcExportConfiguration.FromJson("""{"mappings":{"bracesAsBeams":true}}""").Resolve().BracesAsBeams);
+        // an override that leaves it unset keeps the value below it, one that sets it wins
+        var beams = new IfcExportConfiguration { Mappings = new IfcMappingConfiguration { BracesAsBeams = true } };
+        Assert.True(beams.Merge(new IfcExportConfiguration()).Resolve().BracesAsBeams);
+        Assert.False(beams.Merge(new IfcExportConfiguration { Mappings = new IfcMappingConfiguration { BracesAsBeams = false } }).Resolve().BracesAsBeams);
+        Assert.Contains(IfcExportCapabilities.All, c => c.SettingPath == "mappings.bracesAsBeams" && c.Status == IfcCapabilitySupportStatus.Supported && c.DefaultValue == "false");
+
+        Assert.True(RvtIO.Cli.IfcConfigurationOptions.TryParse([], out var none, out _));
+        Assert.False(none.BracesAsBeams);
+        Assert.True(RvtIO.Cli.IfcConfigurationOptions.TryParse(["--ifc-braces-as-beams"], out var parsed, out string? error));
+        Assert.Null(error);
+        Assert.True(parsed.BracesAsBeams);
+        Assert.False(parsed.SplitRebarSets);
+        Assert.True(RvtIO.Cli.IfcConfigurationOptions.TryBuildConfiguration(
+            parsed, IfcProfile.Current, false,
+            revitParameters: false, revitParameterGroups: false,
+            baseQuantities: true, false, false, false,
+            null, false, false, null, false, false, null, null,
+            out var merged, out var resolved, out string? buildError));
+        Assert.Null(buildError);
+        Assert.True(merged.Mappings.BracesAsBeams);
+        Assert.True(resolved.BracesAsBeams);
+        Assert.False(resolved.SplitRebarSets);
+    }
+
+    [Fact]
+    public void SplitRebarSets_IsAskedForInJsonOrWithTheCliOption()
+    {
+        Assert.True(IfcExportConfiguration.FromJson("""{"mappings":{"splitRebarSets":true}}""").Resolve().SplitRebarSets);
+        // an override that leaves it unset keeps the value below it, one that sets it wins
+        var split = new IfcExportConfiguration { Mappings = new IfcMappingConfiguration { SplitRebarSets = true } };
+        Assert.True(split.Merge(new IfcExportConfiguration()).Resolve().SplitRebarSets);
+        Assert.False(split.Merge(new IfcExportConfiguration { Mappings = new IfcMappingConfiguration { SplitRebarSets = false } }).Resolve().SplitRebarSets);
+        Assert.Contains(IfcExportCapabilities.All, c => c.SettingPath == "mappings.splitRebarSets" && c.Status == IfcCapabilitySupportStatus.Supported && c.DefaultValue == "false");
+
+        Assert.True(RvtIO.Cli.IfcConfigurationOptions.TryParse([], out var none, out _));
+        Assert.False(none.SplitRebarSets);
+        Assert.True(RvtIO.Cli.IfcConfigurationOptions.TryParse(["--ifc-split-rebar-sets"], out var parsed, out string? error));
+        Assert.Null(error);
+        Assert.True(parsed.SplitRebarSets);
+        Assert.True(RvtIO.Cli.IfcConfigurationOptions.TryBuildConfiguration(
+            parsed, IfcProfile.Current, false,
+            revitParameters: false, revitParameterGroups: false,
+            baseQuantities: true, false, false, false,
+            null, false, false, null, false, false, null, null,
+            out var merged, out var resolved, out string? buildError));
+        Assert.Null(buildError);
+        Assert.True(merged.Mappings.SplitRebarSets);
+        Assert.True(resolved.SplitRebarSets);
     }
 
     [Theory]

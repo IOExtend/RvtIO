@@ -165,6 +165,8 @@ internal static class RecordRouting
             FamilyEntityCandidates = [.. framed.FamilyEntityCandidates.Select(candidate =>
                 candidate with { Item = candidate.Item with { Offset = Moved(candidate.Item.Offset) } })],
             FamilyKeys = framed.FamilyKeys,
+            FamilyAnnotationItems = framed.FamilyAnnotationItems?.Select(entry =>
+                (entry.Key, Item: entry.Item with { Offset = Moved(entry.Item.Offset) })).ToList(),
         };
     }
 

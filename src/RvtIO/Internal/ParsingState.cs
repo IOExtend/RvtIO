@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using RvtIO.Model;
 using RvtIO.Parsing;
 
 namespace RvtIO.Internal;
@@ -7,6 +8,9 @@ internal class ParsingState : JsonReadFacts
 {
     internal bool KeepExportProvenance { get; init; } = true;
     internal Action<Model.Element>? ArchiveSceneParameters { get; init; }
+    internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
+    internal double? PipeFittingAnnotationSize { get; set; }
+    internal double? DuctFittingAnnotationSize { get; set; }
     public Dictionary<uint, OwnPartitionParts.WallParts>? OwnPartitionWallParts { get; set; }
     public Dictionary<uint, int> OwnWallSide0Ids { get; } = new();
     /// <summary>Face-history table of the first BaseWallGStep of the current own wall root (see
@@ -196,6 +200,7 @@ internal class ParsingState : JsonReadFacts
     /// so the 2022 record, block and geometry readers apply to them.</summary>
     public bool R22View { get; set; }
     public bool ReadSourceSceneGeometry { get; set; }
+    internal bool CollectPrintGraphics { get; init; } = true;
 
     /// <summary>True when record routing removed the superseded copies of repeated elements from the partition chunks
     /// (<see cref="Parsing.RecordRouting"/>). The per-chunk block walk then no longer stops at a header-like byte run whose element
@@ -225,6 +230,8 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
+    public IReadOnlyDictionary<uint, PlanWire>? PlanWires { get; set; }
+    public IReadOnlyDictionary<uint, IReadOnlyList<MatchlineSegment>>? Matchlines { get; set; }
 
     /// <summary>The beam systems (JoistSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.JoistSystemData> JoistSystems { get; } = new();
@@ -309,6 +316,10 @@ internal class ParsingState : JsonReadFacts
     // The replay cache owns decoded scratch blocks weakly, so their local faces must not keep those blocks alive.
     internal Func<GRepData, Model.GeometryData?>? ScratchSymbolPlacementGeometry { get; set; }
     internal Dictionary<uint, Model.Parameter.DefinitionData>? ReaderParameterDefinitions { get; set; }
+    public Dictionary<uint, PlanFixtureGraphics> PlanFixtureGraphicsBySymbol { get; } = new();
+    public Dictionary<int, IReadOnlyList<StyledModelLine>> AnalyticalMemberGraphics { get; } = new();
+    public Dictionary<uint, DetailGraphics> DetailGraphicsByElement { get; } = new();
+    public Dictionary<int, IReadOnlyList<ImportedCadGraphic>> ImportedCadGraphics { get; } = new();
     internal Dictionary<uint, (int BlockCount, TfBlockDeserializer.OwnRailingQuantityInput? Input)> RailingQuantityInputs { get; } = new();
 
     public Dictionary<uint, (int BlockCount, GRepData? Body, string? Failure)> OwnWallPlanarBodies { get; } = new();
@@ -434,9 +445,67 @@ internal class ParsingState : JsonReadFacts
     /// unreadable root records null. Duplicates clear the name.</summary>
     public Dictionary<uint, (int BlockCount, string? Name)> MaterialNames { get; } = new();
 
+    /// <summary>Material element id -> the cut and surface fill pattern ids of its Material record (-1 when the
+    /// material has no pattern of that kind), for the blocks that decoded exactly once.</summary>
+    public Dictionary<uint, (int BlockCount, int CutPatternId, int SurfacePatternId, int? SurfacePatternColor, int? CutPatternColor)> MaterialPatterns { get; } = new();
+
+    public (double BaseFeet, int MaterialId)? SiteCutGraphics { get; set; }
+    public int SiteCutGraphicsCount { get; set; }
+    public (int Method, int Units)? PropertyBearingFormat { get; set; }
+    public int PropertyBearingFormatCount { get; set; }
+
     /// <summary>GStyleElem (class 2050) -> GStyle.m_materialElemId and the style's category; MaterialId is null when the
     /// block did not decode. A repeated block clears it.</summary>
     public Dictionary<uint, (int BlockCount, int? MaterialId, int CategoryId)> GraphicsStyles { get; } = new();
+
+    /// <summary>GStyleElem (class 2050) -> the full Object Styles row: category, owner (-1 is the document's own
+    /// style for the category), projection/cut type, pen number, color (0xBBGGRR), line pattern id. Null when the
+    /// block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, int? CategoryId, int? OwnerId, int? GStyleType, int? PenNumber, int? Color, int? LinePatternId)> GraphicsStylePens { get; } = new();
+
+    /// <summary>PenWidthTableElem (class 2948) -> the Line Weights table: model rows by inverted scale (each 16 pen
+    /// widths, feet) and the annotation (draft) pens. Null when the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, Dictionary<int, double[]>? ModelRows, double[]? DraftPens)> PenWidthTables { get; } = new();
+
+    /// <summary>LinePatternElem (class 2325) -> the line pattern: name and segments (data in feet, type 0 dash /
+    /// 1 space / 2 dot). Null when the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, string? Name, List<(double Data, int Type)>? Segs)> LinePatterns { get; } = new();
+
+    /// <summary>Fill pattern element id -> its name and line families (angle, origin, shift/offset, dash list),
+    /// for the blocks that decoded exactly once.</summary>
+    public Dictionary<uint, (int BlockCount, string? Name, List<Parsing.TfBlockDeserializer.PatternGrid>? Grids)> FillPatterns { get; } = new();
+
+    /// <summary>Plan view id -> its view range (five offsets in feet relative to the five level ids), for the
+    /// views whose PlanViewRange2 block decoded exactly once.</summary>
+    public Dictionary<uint, (int BlockCount, double[]? Offsets, int[]? LevelIds)> PlanViewRanges { get; } = new();
+
+    /// <summary>FamilySymbol (class 1829) of a title block -> its GLine linework in symbol feet. Null when the block
+    /// did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, List<Parsing.TfBlockDeserializer.TitleBlockLine>? Lines)> TitleBlockLines { get; } = new();
+
+    /// <summary>FamilySymbol (class 1829) of a title block -> its fixed texts (TextNoteData + RtfData) in symbol
+    /// feet. Null when the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, List<Parsing.TfBlockDeserializer.TitleBlockText>? Texts)> TitleBlockTexts { get; } = new();
+
+    /// <summary>FamilySymbol (class 1829) of a title block -> its labels (TagNoteData) in symbol feet. Null when
+    /// the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, List<Parsing.TfBlockDeserializer.TitleBlockLabel>? Labels)> TitleBlockLabels { get; } = new();
+
+    /// <summary>ScheduleInstance (class 3532) -> the DBViewSchedule it shows and its top-left origin in sheet feet.
+    /// Null when the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.ScheduleInstancePlacement? Placement)> ScheduleInstances { get; } = new();
+
+    /// <summary>DBViewSchedule (class 1012) -> its table definition: visible columns, category and show flags.
+    /// Null when the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.ScheduleTableDef? Table)> ScheduleTables { get; } = new();
+
+    /// <summary>Sheet element id (class 995 block) -> the revision ids explicitly present on it. Null when the
+    /// block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, List<int>? RevisionIds)> SheetRevisions { get; } = new();
+
+    /// <summary>Section annotation element id (class 3545 block) -> its parent view and coarsest scale. Null when
+    /// the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.SectionViewdata? Viewdata)> SectionViews { get; } = new();
 
     /// <summary>CategoryElem (class 632) -> Category.m_name; every root counts, an unreadable root records null and a
     /// repeated block clears the name.</summary>
@@ -444,7 +513,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>Own wall-root (SWall/ArcWall) top-attachment source: every root counts;
     /// an unreadable root records null. Duplicates clear the value.</summary>
-    public Dictionary<uint, (int BlockCount, bool? JoinedToTop)> WallJoinedToTop { get; } = new();
+    public Dictionary<uint, (int BlockCount, bool? JoinedToTop, int[]? Targets)> WallJoinedToTop { get; } = new();
 
     /// <summary>Control joins of each wall's own driver
     /// (<see cref="Parsing.TfBlockDeserializer.ExtractWallEndJoins"/>); null when the block is
@@ -469,6 +538,13 @@ internal class ParsingState : JsonReadFacts
     /// <summary>CompoundStructure layers extracted from 0xFFFF0200/0xFFFF1026 blocks.
     /// Per layer: thickness (ft), material function, material element ID.</summary>
     public Dictionary<uint, List<CompoundLayer>> CompoundLayers { get; set; } = new();
+
+    // Named m_variableLayerIdx from the roof or floor type's unambiguous compound structure.
+    public Dictionary<uint, int> HostTypeVariableLayerIndices { get; } = new();
+    public Dictionary<uint, (int Exterior, int Interior)> HostTypeShellLayers { get; } = new();
+
+    // Named m_coarseScaleFillPatternElemId / m_coarseScaleFillColor of a wall type's compound structure.
+    public Dictionary<uint, (int PatternId, int Color)> HostTypeCoarseFills { get; } = new();
 
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a
@@ -524,6 +600,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>GeoSite (class 2071) latitude and longitude in radians by element id; the last block wins.</summary>
     internal Dictionary<uint, (double Latitude, double Longitude)> GeoSites { get; } = new();
+    internal Dictionary<uint, double> GeoSiteTimeZones { get; } = new();
 
     /// <summary>GeoSite (class 2071) m_placeName by element id; the last block wins.</summary>
     internal Dictionary<uint, string> GeoSitePlaceNames { get; } = new();
@@ -545,7 +622,24 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, GridDatumData> GridDatums { get; } = new();
     public Dictionary<uint, Model.GridPlaneData> LevelPlanes { get; } = new();
     public Dictionary<uint, AreaSketchPlane> AreaReinforcementPlanes { get; } = new();
+    public Dictionary<uint, bool> WireframePlans { get; } = new();
+    public Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay { get; } = new();
+    public IReadOnlyDictionary<uint, ViewModelDisplay>? SectionDisplays { get; set; }
+    public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
+    public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }
+
+    /// <summary>Datum plane of a Level block (class 2299): envelope, origin and X / Y vectors (feet).
+    /// Null when the block did not decode; a repeated block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.LevelDatum? Datum)> LevelDatums { get; } = new();
+
+    public Dictionary<int, (int BlockCount, Parsing.TfBlockDeserializer.ViewDatumExtents Extents)> DatumExtents { get; } = new();
+    public Dictionary<int, Parsing.TfBlockDeserializer.DatumHead?> DatumHeads { get; } = new();
+
+    /// <summary>GridAttributes block (class 2109) -> the center-segment category id whose projection
+    /// graphics style inks the grid's center line. Null when the block did not decode; a repeated
+    /// block clears it.</summary>
+    public Dictionary<uint, (int BlockCount, int? CategoryId)> GridCenterCategories { get; } = new();
 
     /// <summary>Line-style element id for 0x0346 curves whose GStyleElemId was a real id
     /// (not -1): these are detail/model lines, keyed by owner eid.</summary>
@@ -560,7 +654,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>Curve line style + length from the full CurveElem schema walk (handles
     /// detail arcs the GInfoBlob pattern scan can't reach).</summary>
-    public Dictionary<uint, (int GStyle, double Length, Model.LocationCurve? Arc)> CurveGeometry { get; set; } = new();
+    public Dictionary<uint, (int GStyle, double Length, (double X, double Y, double Radius)? Circle, Model.LocationCurve? Arc)> CurveGeometry { get; set; } = new();
     internal Dictionary<uint, double>? SourceCurveLengths { get; set; }
 
     /// <summary>Elements whose NativeParams came from a block of their own ElemTable class (the element root).</summary>
@@ -612,6 +706,8 @@ internal class ParsingState : JsonReadFacts
         && root.BlockCount == 1 && root.ClassId is ushort cls && TfBlockDeserializer.IsSubclassOf(cls, 2870);
     public Dictionary<uint, (int BlockCount, int? StairId)> RailingStairHostRoots { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairRunInput? Input)> StairRunInputRoots { get; } = new();
+    public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairRoot? Root)> LegacyStairRoots { get; } = new();
+    public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairSymbol? Symbol)> LegacyStairSymbols { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairNameParameters? Input)> StairNameParameterRoots { get; } = new();
     public Dictionary<uint, (int BlockCount, string? Name)> StairNamingDefinitionRoots { get; } = new();
 
@@ -623,6 +719,10 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Transparency and smoothness (integer percent) of the materials whose 0x09B6 block holds them but no
     /// shading entry (the colour of those comes from the holder vote). Key = material element ID.</summary>
     public Dictionary<uint, (int Transparency, int Smoothness)> MaterialFinishes { get; } = new();
+
+    /// <summary>The colour (Revit 0x00BBGGRR) of the appearance asset of a material, read from the main colour property of its
+    /// schema in the 0x09B6 block. Key = material element ID. A material whose asset colour is a texture has no entry.</summary>
+    public Dictionary<uint, int> MaterialAssetColors { get; } = new();
 
     /// <summary>HVAC space-type load parameters decoded from 0x085A blocks (HVACLoadSpaceType).
     /// Key = space-type element ID; Value = (BIP id -> value) for the ~14 heat-gain / load /
@@ -664,6 +764,16 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The placement of a viewport decoded from its 0x07C6 block: the view it displays and the offset of the
     /// view on the sheet in feet. Key = viewport element id.</summary>
     public Dictionary<uint, (int ViewId, double X, double Y, double Z)> ViewportPlacements { get; set; } = new();
+
+    /// <summary>The view-title label of a viewport decoded from its 0x07C6 block: the origin of the title's
+    /// extension line on the sheet in feet and the line's length in feet (m_labelOrigin, m_labelLength).
+    /// Key = viewport element id.</summary>
+    public Dictionary<uint, (double[] Origin, double Length)> ViewportLabels { get; } = new();
+
+    /// <summary>The crop box of a viewer decoded from its record: the origin, the three basis rows (right, up,
+    /// looking), the six m_boundOffset values ([max, min] per axis) with the six m_boundActive flags, and the
+    /// viewed element id stored after the box. Key = the viewer record's element id.</summary>
+    public Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> ViewCropBlocks { get; } = new();
 
     /// <summary>Plain text of the text notes decoded from their RTF string (class 0x0F83 block), with the position the
     /// block stores in feet and the font size the RTF declares in points. Key = element id.</summary>

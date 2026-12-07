@@ -102,7 +102,7 @@ internal sealed partial class WideNativeParams
         _walker = new WideBlockWalker(schema, KeyOf,
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
                 "CompoundStructureLayer", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
-                "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical",
+                "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
                 .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>())], ids: ids);
     }
 
@@ -158,6 +158,8 @@ internal sealed partial class WideNativeParams
         // the phases of the project in their authored order and the phase of a room, read by ProjectPhaseOrder and RoomPhase
         if (declaring.Name == "AllProjectPhases" && field.Name == "m_phaseIds") return WideBlockWalker.AllItemsKeyPrefix + "phases";
         if (declaring.Name == "RoomElem" && field.Name == "m_phaseId") return RoomPhaseKey;
+        if (declaring.Name == "PhaseFilterElem" && field.Name == "m_phaseStatusPresentation")
+            return WideBlockWalker.AllItemsKeyPrefix + "phaseStatus";
         return SystemDiscriminatorFields.Contains(field.Name) ? DiscriminatorKey : null;
     }
 
@@ -233,6 +235,19 @@ internal sealed partial class WideNativeParams
                 && c.Integer is >= 0 and <= int.MaxValue)
                 ids[int.Parse(c.Key[prefix.Length..], CultureInfo.InvariantCulture)] = (int)c.Integer;
         return ids.Count == 0 ? null : ids.Values.ToArray();
+    }
+
+    /// <summary>How a phase filter presents each element status (PhaseFilterElem.m_phaseStatusPresentation); null for another class.</summary>
+    internal int[]? PhaseStatusPresentation(WideBlockWalker.Walk walk, int rootClassId)
+    {
+        if (!_walker.IsA(rootClassId, "PhaseFilterElem")) return null;
+        var values = new SortedDictionary<int, int>();
+        string prefix = WideBlockWalker.AllItemsKeyPrefix + "phaseStatus@";
+        foreach (var c in walk.Captures)
+            if (c.Key.StartsWith(prefix, StringComparison.Ordinal) && c.Kind == WideBlockWalker.CaptureKind.Integer
+                && c.Integer is >= 0 and <= int.MaxValue)
+                values[int.Parse(c.Key[prefix.Length..], CultureInfo.InvariantCulture)] = (int)c.Integer;
+        return values.Count == 0 ? null : values.Values.ToArray();
     }
 
     /// <summary>The phase of a room (RoomElem.m_phaseId); null for another class or a room without one.</summary>
@@ -550,6 +565,9 @@ internal sealed partial class WideNativeParams
                 continue;
             }
             int r22 = R22Id(classId);
+            if (r22 == 3558 && ownerOfQueued.TryGetValue(queueIndex, out int segmentConnector)
+                && values.GetValueOrDefault("m_paramOnCurve") is double parameter && double.IsFinite(parameter))
+                np.DoubleFields[$"771#{segmentConnector}:m_paramOnCurve"] = parameter;
             if (r22 is not (3556 or 2380 or 2381 or 2382)) continue;
             int occurrence = occurrences.GetValueOrDefault(name);
             occurrences[name] = occurrence + 1;

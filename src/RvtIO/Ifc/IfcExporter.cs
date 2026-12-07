@@ -102,7 +102,7 @@ public partial class IfcExporter
 
     internal readonly record struct CircularExtrusion(
         double[] StartCentreFt, double[] Axis, double[] ProfileX,
-        double RadiusFt, double LengthFt);
+        double RadiusFt, double LengthFt, double InnerRadiusFt = 0);
 
     /// <summary>What the geometry writer actually materialized for one Body.</summary>
     internal readonly record struct BodyRepresentationWriteOutcome(
@@ -469,25 +469,30 @@ public partial class IfcExporter
         // geometry of its computed symbol (Element.SerializedComputedSymbolGeometry); the elements
         // get their own geometry back after the export.
         var computedSymbolGeometry = CurrentProfile ? UseComputedSymbolGeometryCurrent(info.Elements) : [];
-        // Revit's IFC export holds the main model and the primary option of each design option set: the elements of another option are left out
+        var lightSourceGeometry = CurrentProfile ? UseLightSourceGeometryCurrent(info.Elements) : [];
         var allElements = info.Elements;
-        var designOptions = DesignOptions.Of(allElements);
-        // ... and the elements that do not exist in the export phase (demolished before it, created after it)
-        var phaseFilter = BuildExportPhaseFilter(info);
-        info.Elements = allElements.Where(element => designOptions.InNonPrimaryOption(element) != true
-            && phaseFilter?.Excludes(element) != true).ToList();
-        // The elements these two filters leave out never reach the product loop: they are listed here.
-        if (SkipLog != null)
-            foreach (var element in allElements)
-                if (designOptions.InNonPrimaryOption(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "non-primary-design-option");
-                else if (phaseFilter?.Excludes(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "outside-export-phase");
-        if (CurrentProfile) info.Elements = RelinkRampTypes(info.Elements);
-        if (phaseFilter != null)
-            _diag?.WriteLine($"IFC export phase filter: {allElements.Count(phaseFilter.Excludes)} elements outside the export phase left out");
-        try { ExportDocument(info, output); }
+        try
+        {
+            // Revit's IFC export holds the main model and the primary option of each design option set: the elements of another option are left out
+            var designOptions = DesignOptions.Of(allElements);
+            // ... and the elements that do not exist in the export phase (demolished before it, created after it)
+            var phaseFilter = BuildExportPhaseFilter(info);
+            info.Elements = allElements.Where(element => designOptions.InNonPrimaryOption(element) != true
+                && phaseFilter?.Excludes(element) != true).ToList();
+            // The elements these two filters leave out never reach the product loop: they are listed here.
+            if (SkipLog != null)
+                foreach (var element in allElements)
+                    if (designOptions.InNonPrimaryOption(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "non-primary-design-option");
+                    else if (phaseFilter?.Excludes(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "outside-export-phase");
+            if (CurrentProfile) info.Elements = RelinkRampTypes(info.Elements);
+            if (phaseFilter != null)
+                _diag?.WriteLine($"IFC export phase filter: {allElements.Count(phaseFilter.Excludes)} elements outside the export phase left out");
+            ExportDocument(info, output);
+        }
         finally
         {
             info.Elements = allElements;
+            foreach (var (element, original) in lightSourceGeometry) element.Geometry = original;
             foreach (var (element, original) in computedSymbolGeometry) element.Geometry = original;
             _facetedPlans.Clear(); // plans nobody asked for must not outlive the export
             _userParameters = null;
@@ -497,14 +502,17 @@ public partial class IfcExporter
     private static bool AnyElementHoldsABody(IEnumerable<Element> elements) =>
         elements.Any(e => e.Geometry is { } geometry && (geometry.BrepSolids is { Count: > 0 } || geometry.ReadFaces is { Count: > 0 }));
 
+    /// <summary>The quality of the geometry an element is written from. <paramref name="bodyFromMappedSymbols"/>: the body written
+    /// is the full geometry of the symbols the element maps, so the cut of the instance's own placed faces (a flag of the faces
+    /// the instance holds, which are not written) does not make it approximated; the symbols' own flags still count.</summary>
     private static GeometryQualityClass ClassifyDecodedGeometryQuality(
-        Element elem, IReadOnlyDictionary<int, Element> elemById)
+        Element elem, IReadOnlyDictionary<int, Element> elemById, bool bodyFromMappedSymbols = false)
     {
         if (elem.Geometry is not { } geo)
             return GeometryQualityClass.Approximated;
         if (geo.PlacedSymbolBox)
             return GeometryQualityClass.BoxOnly;
-        bool approximated = geo.PlacedSymbolClipped || geo.UnresolvedSymbol || geo.GhostNodes is { Count: > 0 }
+        bool approximated = geo.PlacedSymbolClipped && !bodyFromMappedSymbols || geo.UnresolvedSymbol || geo.GhostNodes is { Count: > 0 }
             || geo.UntriangulatedFaces > 0;
         if (geo.ExactMappedInstances is { Count: > 0 } mapped)
         {
@@ -1854,6 +1862,9 @@ public partial class IfcExporter
         // A 64-bit-id file read without the R22 layout decodes no geometry at all, and then a wall without a body is the rule, not a
         // finding: the bodies of the file count as decoded when any element holds one.
         bool bodiesDecoded = info.GeometryUndecoded && AnyElementHoldsABody(info.Elements);
+        // Revit 2021's exporter writes a Rebar of several bars as one IfcReinforcingBar per bar, later ones (the Revit 2023 and later references) one per
+        // Rebar. The release that saved a file does not tell which exporter a reference came from, so the per-bar form is asked for, never inferred.
+        bool splitRebarSets = _resolvedConfig.SplitRebarSets;
         var exportClock = System.Diagnostics.Stopwatch.StartNew();
         _diag?.WriteLine("Timing: product loop starts");
         bool traceBrowserProducts = OperatingSystem.IsBrowser() && _diag != null;
@@ -1886,7 +1897,7 @@ public partial class IfcExporter
             if (CurrentProfile && elem.RebarBars is { IsFreeForm: false })
             {
                 if (!WriteRebarProduct(w, elem, elemById, ownerHistId, axisId, bldgLocalPlacementId, bodySubCtxId, propertySingleValueIds,
-                        int.TryParse(info.Metadata?.RevitVersion, out int revitRelease) && revitRelease >= 2026, storeyIds, storeyResolver, storeyContents))
+                        int.TryParse(info.Metadata?.RevitVersion, out int revitRelease) && revitRelease >= 2026, splitRebarSets, storeyIds, storeyResolver, storeyContents))
                     Skip(elem, "rebar-product-not-written");
                 else
                 {
@@ -1972,7 +1983,9 @@ public partial class IfcExporter
             if (ifcType == "IFCBEAM")
                 ifcType = elem.NativeStructuralType switch
                 {
-                    2 => "IFCMEMBER",
+                    // A brace is an IfcMember, as Revit 2022 and later export it. Revit 2021's own export keeps braces IfcBeam (measured on
+                    // one sample); the release that saved a file does not tell which exporter a reference came from, so that is asked for.
+                    2 when !(CurrentProfile && _resolvedConfig.BracesAsBeams) => "IFCMEMBER",
                     // A non-structural framing element is a proxy; measured on one Revit 2021 file only, so the current profile only.
                     0 when CurrentProfile => "IFCBUILDINGELEMENTPROXY",
                     _ => ifcType,
@@ -2101,6 +2114,7 @@ public partial class IfcExporter
                 ? outline : elem.DecodedBox ?? elem.Geometry?.BoundingBox;
             int shapeId = 0;
             GeometryQualityClass? explicitQuality = null;
+            bool bodyFromMappedSymbols = false;
             List<(int ShapeId, bool IsLanding)>? rampPartBodies = null;
             var rampLayout = RampLayout.Single;
             int rampAxisId = 0;
@@ -4597,6 +4611,7 @@ public partial class IfcExporter
                         elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile))))
             {
                 elemPlacementId = w.Add("IFCLOCALPLACEMENT", $"{R(elemStoreyPlacementId)},{R(axisId)}");
+                bodyFromMappedSymbols = CurrentProfile;
                 withFaces++;
             }
             else if (richFaces > 0)
@@ -4654,6 +4669,21 @@ public partial class IfcExporter
                     && TryWriteRampBodyAtMinimumCurrent(w, geoForBrep, bodySubCtxId, out shapeId, out bodyWriteOutcome, out rampAxisId))
                 {
                     // The container of a monolithic ramp sits at the lowest vertex of its body.
+                }
+                else if (CurrentProfile && CircularExtrusionBodyApplies(ifcType, elem)
+                    && TryGetExactCircularExtrusion(geoForBrep, out var columnCircle))
+                {
+                    // A round column, a straight round pipe, conduit or duct, or a round pile whose own body is an analytic
+                    // cylinder is a circle profile extruded over its length.
+                    int columnRepresentationId = CreateCircularExtrusionRepresentation(w, columnCircle, bodySubCtxId,
+                        OthersCurrentProfileName(ResolveProductFamilyAndTypeName(
+                            elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile)));
+                    shapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE", $"$,$,{StepWriter.List(R(columnRepresentationId))}");
+                    bodyWriteOutcome = new BodyRepresentationWriteOutcome(
+                        HasSurfaceModel: false,
+                        HasClosedBrepOrSweptSolidBody: true,
+                        OpenShellCount: 0,
+                        OpenShellFaceCount: 0);
                 }
                 else
                 {
@@ -5188,7 +5218,7 @@ public partial class IfcExporter
 
             GeometryQualityClass emittedQuality = shapeId <= 0 && rampPartBodies == null
                 ? GeometryQualityClass.None
-                : explicitQuality ?? ClassifyDecodedGeometryQuality(elem, elemById);
+                : explicitQuality ?? ClassifyDecodedGeometryQuality(elem, elemById, bodyFromMappedSymbols);
             _exportedElementQualities.Add(new ElementGeometryQuality(elem.Id, RvtIO.SkipLog.ClassOf(elem), emittedQuality));
             exportedCount++;
         }
@@ -8448,7 +8478,7 @@ public partial class IfcExporter
         bool extrudeSymbols = CurrentProfile && profileName != null && ifcType != "IFCFLOWCONTROLLER" && instances.All(instance =>
             elementsById.TryGetValue(instance.SymbolId, out var candidate) && candidate.Geometry?.ReadFaces is { Count: > 0 }
             && (symbolAxes != null && OthersCurrentGetPlan(candidate.Geometry, symbolAxes) != null
-                || TryGetExactCircularExtrusion(candidate.Geometry, out _)));
+                || TryGetExactCircularExtrusion(candidate.Geometry, out _, allowTessellated: CurrentProfile)));
         var mappedItems = new List<int>();
         foreach (var instance in instances)
         {
@@ -8467,10 +8497,11 @@ public partial class IfcExporter
                         allowCoaxialCurvedFaces: true))
                     symbolWrite = sweptSymbolWrite;
                 else if ((!CurrentProfile || extrudeSymbols) && TryGetExactCircularExtrusion(
-                        symbol.Geometry, out var circularExtrusion))
+                        symbol.Geometry, out var circularExtrusion, allowTessellated: CurrentProfile))
                     symbolWrite = new FacetedShapeWriteResult(
                         [CreateCircularExtrusionRepresentation(
-                            w, circularExtrusion, subCtxId)],
+                            w, circularExtrusion, subCtxId,
+                            CurrentProfile && profileName != null ? profileName() : null)],
                         new BodyRepresentationWriteOutcome(
                             HasSurfaceModel: false,
                             HasClosedBrepOrSweptSolidBody: true,
@@ -8505,8 +8536,27 @@ public partial class IfcExporter
         if (mappedItems.Count == 0) return false;
         int mappedRepresentationId = w.Add("IFCSHAPEREPRESENTATION",
             $"{R(subCtxId)},{S("Body")},{S("MappedRepresentation")},{StepWriter.List(mappedItems.Select(R))}");
+        var representationIds = new List<int> { mappedRepresentationId };
+        // The Light Source solids the instance owns (UseLightSourceGeometryCurrent appended them to its geometry, which the maps do
+        // not write) go beside the mapped body, as a Body representation of their own. A symbol that has a Light Source of its own
+        // holds it in its map already: a solid of the instance that is a copy of it, placed where the map places it, is not
+        // written a second time; any other solid is.
+        if (CurrentProfile && element.SerializedComputedSymbolGeometry == null
+            && element.LightSourceGeometry is { Faces.Count: > 0 } ownLight
+            && LightSourceBesideMappedBody(ownLight, instances.Select(instance =>
+                (elementsById.TryGetValue(instance.SymbolId, out var owner) ? owner.LightSourceGeometry : null,
+                    instance.Transform))) is { Faces.Count: > 0 } light)
+        {
+            var lightWrite = CreateFacetedShapeRepresentations(w, light, subCtxId);
+            representationIds.AddRange(lightWrite.RepresentationIds);
+            outcome = new BodyRepresentationWriteOutcome(
+                outcome.HasSurfaceModel || lightWrite.Outcome.HasSurfaceModel,
+                outcome.HasClosedBrepOrSweptSolidBody || lightWrite.Outcome.HasClosedBrepOrSweptSolidBody,
+                outcome.OpenShellCount + lightWrite.Outcome.OpenShellCount,
+                outcome.OpenShellFaceCount + lightWrite.Outcome.OpenShellFaceCount);
+        }
         productShapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE",
-            $"$,$,{StepWriter.List(R(mappedRepresentationId))}");
+            $"$,$,{StepWriter.List(representationIds.Select(R))}");
         return true;
     }
 
@@ -8530,9 +8580,16 @@ public partial class IfcExporter
 
     /// <summary>
     /// Recovers an analytic circular extrusion only when serialized GSurface provenance and the
-    /// complete BRep topology independently agree.
+    /// complete BRep topology independently agree: one quad per side segment and two cap polygons,
+    /// or side and cap faces that are split or triangulated (see TryGetTessellatedCircularExtrusion).
     /// </summary>
     internal static bool TryGetExactCircularExtrusion(
+        GeometryData geometry, out CircularExtrusion extrusion, bool allowTessellated = true) =>
+        TryGetQuadCircularExtrusion(geometry, out extrusion)
+        || (allowTessellated && TryGetTessellatedCircularExtrusion(geometry, out extrusion))
+        || (allowTessellated && TryGetTessellatedHollowCircularExtrusion(geometry, out extrusion));
+
+    private static bool TryGetQuadCircularExtrusion(
         GeometryData geometry, out CircularExtrusion extrusion)
     {
         extrusion = default;
@@ -8753,13 +8810,29 @@ public partial class IfcExporter
             first.CompareTo(second) <= 0 ? (first, second) : (second, first);
     }
 
+    /// <summary>
+    /// The current profile writes a circle extrusion for the products Revit exports that way: a round column, a straight
+    /// pipe, conduit or round duct segment (never a flex duct or flex pipe, whose body bends), and a structural foundation exported as
+    /// a slab (a steel pipe pile).
+    /// </summary>
+    private static bool CircularExtrusionBodyApplies(string ifcType, Element element) =>
+        ifcType == "IFCCOLUMN"
+        || ifcType == "IFCFLOWSEGMENT" && element.CategoryId is not (-2008020 or -2008050)
+        || ifcType == "IFCSLAB" && element.CategoryId == -2001300;
+
     private static int CreateCircularExtrusionRepresentation(
-        StepWriter w, CircularExtrusion extrusion, int subCtxId)
+        StepWriter w, CircularExtrusion extrusion, int subCtxId, string? profileName = null)
     {
         int profileOriginId = w.Add("IFCCARTESIANPOINT", StepWriter.List("0.", "0."));
         int profilePlacementId = w.Add("IFCAXIS2PLACEMENT2D", $"{R(profileOriginId)},$");
-        int profileId = w.Add("IFCCIRCLEPROFILEDEF",
-            $".AREA.,$,{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)}");
+        string name = string.IsNullOrEmpty(profileName) ? "$" : S(profileName);
+        // A tube is the hollow circle profile: outer radius and wall thickness.
+        int profileId = extrusion.InnerRadiusFt > 0
+            ? w.Add("IFCCIRCLEHOLLOWPROFILEDEF",
+                $".AREA.,{name},{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)},"
+                + D((extrusion.RadiusFt - extrusion.InnerRadiusFt) * FeetToMetres))
+            : w.Add("IFCCIRCLEPROFILEDEF",
+                $".AREA.,{name},{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)}");
 
         int positionPointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(
             D(extrusion.StartCentreFt[0] * FeetToMetres),
@@ -9329,6 +9402,7 @@ public partial class IfcExporter
             var openShellIds = new List<int>();
             var surfaceFaces = new HashSet<int>();
             var surfaceNodes = new HashSet<int>();
+            var looseSetIds = new List<int>();
             // ExportBodyAsBRep: a body whose volume cannot be computed (an open shell) is one
             // IfcFaceBasedSurfaceModel of connected face sets, not an IfcShellBasedSurfaceModel of
             // open shells; beside solid items the shell stays an open shell
@@ -9349,6 +9423,19 @@ public partial class IfcExporter
                     emittedOpenShellFaceCount += component.Count;
                     foreach (int faceIndex in component) { surfaceFaces.Add(faceIndex); surfaceNodes.Add(sourceFaces[faceIndex].GeometryNode); }
                 }
+                if (CurrentProfile && LooseMeshFaces(geo, faceEntityByIndex.Keys.Where(index => !assignedFaces.Contains(index) && !surfaceFaces.Contains(index))) is { Count: > 0 } looseFaces)
+                {
+                    // Revit's exporter writes the open mesh of a family (faces that belong to no Geometry node and to no solid) as a
+                    // surface of its own beside the solids (an IfcFaceBasedSurfaceModel of connected face sets, as Revit writes a
+                    // body it cannot close); the explicit topology does not hold these faces. A face set holds faces that are
+                    // connected, so each group of faces that share vertices is a set of its own
+                    foreach (var component in ConnectedFaceGroups(geo, looseFaces))
+                        looseSetIds.Add(w.Add("IFCCONNECTEDFACESET", StepWriter.List(component.Select(index => R(faceEntityByIndex[index])))));
+                    emittedOpenShellCount++;
+                    emittedOpenShellFaceCount += looseFaces.Count;
+                    foreach (int faceIndex in looseFaces) surfaceFaces.Add(faceIndex);
+                    surfaceNodes.Add(0);
+                }
             }
             // Once a serialized BRep topology exists, only its components are authoritative.
             var ungroupedFaceIds = hasExplicitTopology
@@ -9366,15 +9453,22 @@ public partial class IfcExporter
                     surfaceNodes.Add(sourceFaces[faceIndex].GeometryNode);
             }
 
-            if (openShellIds.Count > 0)
+            if (openShellIds.Count > 0 || looseSetIds.Count > 0)
             {
                 hasSurfaceModel = true;
-                int surfaceId = w.Add(faceBasedSurface ? "IFCFACEBASEDSURFACEMODEL" : "IFCSHELLBASEDSURFACEMODEL",
-                    StepWriter.List(openShellIds.Select(R)));
-                if (CurrentProfile && brepIds.Count == 0 && surfaceNodes.Count == 1 && surfaceNodes.Single() is > 0 and int surfaceNode)
-                    _bodyItemOrigins[surfaceId] = (geo, surfaceNode);
+                var surfaceItems = new List<int>();
+                if (openShellIds.Count > 0)
+                {
+                    int surfaceId = w.Add(faceBasedSurface ? "IFCFACEBASEDSURFACEMODEL" : "IFCSHELLBASEDSURFACEMODEL",
+                        StepWriter.List(openShellIds.Select(R)));
+                    if (CurrentProfile && brepIds.Count == 0 && surfaceNodes.Count == 1 && surfaceNodes.Single() is > 0 and int surfaceNode)
+                        _bodyItemOrigins[surfaceId] = (geo, surfaceNode);
+                    surfaceItems.Add(surfaceId);
+                }
+                if (looseSetIds.Count > 0)
+                    surfaceItems.Add(w.Add("IFCFACEBASEDSURFACEMODEL", StepWriter.List(looseSetIds.Select(R))));
                 representationIds.Add(w.Add("IFCSHAPEREPRESENTATION",
-                    $"{R(subCtxId)},{S("Body")},{S("SurfaceModel")},{StepWriter.List(R(surfaceId))}"));
+                    $"{R(subCtxId)},{S("Body")},{S("SurfaceModel")},{StepWriter.List(surfaceItems.Select(R))}"));
             }
         }
 
@@ -9385,6 +9479,50 @@ public partial class IfcExporter
                 HasClosedBrepOrSweptSolidBody: brepIds.Count > 0,
                 OpenShellCount: emittedOpenShellCount,
                 OpenShellFaceCount: emittedOpenShellFaceCount));
+    }
+
+    /// <summary>The faces of <paramref name="faces"/> (indices into the faces of <paramref name="geo"/>) grouped by connectivity: two
+    /// faces are in one group when a chain of faces joins them, each sharing a vertex (at the precision the points are written
+    /// with) with the next. Groups are ordered by their lowest face index, faces within a group by index.</summary>
+    internal static List<List<int>> ConnectedFaceGroups(GeometryData geo, IReadOnlyList<int> faces)
+    {
+        var parent = faces.ToDictionary(index => index, index => index);
+        int Find(int index)
+        {
+            while (parent[index] != index) { parent[index] = parent[parent[index]]; index = parent[index]; }
+            return index;
+        }
+        var owner = new Dictionary<(long X, long Y, long Z), int>();
+        foreach (int index in faces)
+        {
+            var face = geo.Faces[index];
+            foreach (var vertex in (face.OuterVertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(loop => loop)))
+            {
+                if (vertex.Length < 3) continue;
+                var key = IfcPrecisionKeyFeet(vertex);
+                if (owner.TryGetValue(key, out int other))
+                {
+                    int a = Find(index), b = Find(other);
+                    if (a != b) parent[Math.Max(a, b)] = Math.Min(a, b);
+                }
+                else owner[key] = index;
+            }
+        }
+        return faces.OrderBy(index => index).GroupBy(Find).OrderBy(group => group.Min()).Select(group => group.ToList()).ToList();
+    }
+
+    /// <summary>The faces among <paramref name="candidates"/> (indices into the faces of <paramref name="geo"/>) that the explicit
+    /// topology of the geometry leaves out: they have no Geometry node, are in no solid and are not hidden (the triangles of an
+    /// open mesh). Without any Geometry node in the geometry a face of no node says nothing, so none is taken; a face whose
+    /// GInfo flags carry a visibility bit (0x1E0, as <c>ResolveGeometryNodes</c> reads them) is not drawn.</summary>
+    internal static List<int> LooseMeshFaces(GeometryData geo, IEnumerable<int> candidates)
+    {
+        const uint visibilityBits = 0x1E0;
+        if (!geo.Faces.Any(face => face.GeometryNode != 0)) return [];
+        var inSolid = new HashSet<int>((geo.BrepSolids ?? []).SelectMany(solid => solid.FaceIndices));
+        return candidates.Where(index => geo.Faces[index].GeometryNode == 0 && !inSolid.Contains(index)
+                && ((geo.Faces[index].GInfoFlags ?? 0) & visibilityBits) == 0)
+            .OrderBy(index => index).ToList();
     }
 
     /// <summary>
@@ -63481,7 +63619,7 @@ public partial class IfcExporter
     private int? ExportQuantityTakeOffPropertySet(
         StepWriter w, Element elem, int elemEntityId, int ownerHistId,
         string? referenceValue, Dictionary<(string PropertyName, string ValueExpr), int> valuePool,
-        int additionalEntityId = 0)
+        int additionalEntityId = 0, int subIndex = -1)
     {
         if (referenceValue == null)
         {
@@ -63490,12 +63628,14 @@ public partial class IfcExporter
         }
         int valueId = GetOrAddPropertySingleValue(
             w, valuePool, "Reference", $"IFCIDENTIFIER({S(referenceValue)})");
+        // subIndex: one of several bars of one element, each with a set of its own
+        string suffix = subIndex < 0 ? "" : $":{subIndex.ToString(CultureInfo.InvariantCulture)}";
         int psetId = w.Add("IFCPROPERTYSET",
-            $"{S(IfcGuid.FromName($"qto-pset:{elem.Id}"))},{R(ownerHistId)},{S("Pset_QuantityTakeOff")},$,{StepWriter.List(R(valueId))}");
+            $"{S(IfcGuid.FromName($"qto-pset:{elem.Id}{suffix}"))},{R(ownerHistId)},{S("Pset_QuantityTakeOff")},$,{StepWriter.List(R(valueId))}");
         // The slab of a roof shares the set of the roof (the current profile: one
         // IfcRelDefinesByProperties for both).
         w.Add("IFCRELDEFINESBYPROPERTIES",
-            $"{S(IfcGuid.FromName($"qto-rel:{elem.Id}"))},{R(ownerHistId)},$,$,"
+            $"{S(IfcGuid.FromName($"qto-rel:{elem.Id}{suffix}"))},{R(ownerHistId)},$,$,"
             + $"{(additionalEntityId > 0 ? StepWriter.List(R(elemEntityId), R(additionalEntityId)) : StepWriter.List(R(elemEntityId)))},{R(psetId)}");
         return valueId;
     }
