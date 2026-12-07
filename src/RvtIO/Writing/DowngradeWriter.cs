@@ -581,7 +581,7 @@ internal static class DowngradeWriter
             recordQueue = null;
         ContainerRewriter.Rewrite(sourcePath, outputPath, replacements,
             temporary => Verify(temporary, planResult.TargetRelease, profileSchemaBytes),
-            beforePublish is null ? null : () => beforePublish(result), generated);
+            beforePublish is null ? null : () => beforePublish(result), generated, VerifyGeneratedPartition);
         if (payloadCache != null) PayloadCacheCompleted?.Invoke(payloadCache);
         return result;
 
@@ -610,8 +610,18 @@ internal static class DowngradeWriter
                 return DowngradePartitionRewriter.Rewrite(partition, destination, chainBuffer, sourceTags, sourceWidth,
                     targetTags, targetWidth, transcoder, knownDropped, keptCounts, tagFixer, edits,
                     releaseSourceBuffer: --remainingPartitions == 0, cache: payloadCache,
-                    reusable: reusablePayloads?.GetValueOrDefault(path), recordQueue: recordQueue);
+                    reusable: reusablePayloads?.GetValueOrDefault(path), recordQueue: recordQueue, verifyOutputOnWrite: false);
             }
+            catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)
+            {
+                throw new DowngradeRefusedException("partition-transcode-failed",
+                    $"Partition stream '{path}' cannot be transcoded to release {planResult.TargetRelease}: {exception.Message}");
+            }
+        }
+
+        string VerifyGeneratedPartition(string path, Stream stream)
+        {
+            try { return DowngradePartitionRewriter.VerifyOutputAndHash(stream, targetTags, targetWidth); }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException or OverflowException)
             {
                 throw new DowngradeRefusedException("partition-transcode-failed",

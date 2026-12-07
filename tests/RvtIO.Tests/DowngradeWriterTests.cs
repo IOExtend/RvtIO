@@ -530,10 +530,18 @@ public sealed class DowngradeWriterTests : IDisposable
             using var output = new MemoryStream();
             using var scratch = new MemoryStream();
             var transcoder = new R22Transcoder(sourceDoc, targetDoc, 8, downgradeRelease: 2023);
-            DowngradePartitionRewriter.Rewrite(input, output, scratch, sourceTags, 8, targetTags, 4,
+            var written = DowngradePartitionRewriter.Rewrite(input, output, scratch, sourceTags, 8, targetTags, 4,
                 transcoder, new HashSet<ulong>(), new Dictionary<int, uint>(), tagFixer: null, edits,
-                releaseSourceBuffer: true, recordQueue: workers);
-            return output.ToArray();
+                releaseSourceBuffer: true, recordQueue: workers, verifyOutputOnWrite: false);
+            byte[] bytes = output.ToArray();
+            using var readback = new MemoryStream(bytes);
+            string digest = DowngradePartitionRewriter.VerifyOutputAndHash(readback, targetTags, 4);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), digest);
+            Assert.Equal(written.Sha256, digest);
+            bytes[5] ^= 1;
+            Assert.Throws<InvalidDataException>(() => DowngradePartitionRewriter.VerifyOutputAndHash(readback, targetTags, 4));
+            bytes[5] ^= 1;
+            return bytes;
         }
 
         (ulong[] Drops, uint[] Kept, long[] Observed) Scan(DowngradeRecordBatch.IQueue? workers,

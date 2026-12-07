@@ -389,6 +389,52 @@ public sealed class ContainerRewriterTests : IDisposable
         AssertOnlyFiles("source.rvt");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GeneratedStreamVerifierReadsTheFinishedContainerBeforeItCanBePublished(bool damage)
+    {
+        string source = CreateSource();
+        string output = P("output.rvt");
+        byte[] bytes = [2, 7, 11];
+        var generated = new Dictionary<string, Func<Stream, ContainerEntry>>
+        {
+            ["Small"] = stream =>
+            {
+                stream.Write(bytes);
+                return new ContainerEntry(true, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
+            },
+        };
+        int reads = 0;
+        ContainerRewriteResult Rewrite() => ContainerRewriter.Rewrite(source, output, NoReplacements,
+            temporary =>
+            {
+                if (!damage) return;
+                using var root = RootStorage.Open(temporary, FileMode.Open);
+                using var input = root.OpenStream("Small");
+                input.WriteByte(3);
+            },
+            generated: generated, verifyGenerated: (path, stream) =>
+            {
+                Assert.Equal("Small", path);
+                Assert.False(File.Exists(output));
+                reads++;
+                return Convert.ToHexString(SHA256.HashData(stream));
+            });
+
+        if (damage)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => Rewrite());
+            Assert.Contains("'Small' reads other bytes", error.Message);
+            AssertOnlyFiles("source.rvt");
+        }
+        else
+        {
+            ContainerRewriter.CheckWritten(output, Rewrite().Entries);
+        }
+        Assert.Equal(1, reads);
+    }
+
     [SkippableFact]
     public void Rewrite_Refuses_ASourceThatIsOpenForWriting_AndLeavesNoFile()
     {

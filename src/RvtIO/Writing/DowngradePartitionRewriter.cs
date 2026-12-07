@@ -46,7 +46,7 @@ internal static class DowngradePartitionRewriter
         Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
         ProjectEdits? projectEdits, bool releaseSourceBuffer,
         DowngradePayloadCache? cache = null, List<DowngradePayloadCache.Entry>? reusable = null,
-        DowngradeRecordBatch.IQueue? recordQueue = null)
+        DowngradeRecordBatch.IQueue? recordQueue = null, bool verifyOutputOnWrite = true)
     {
         if (sourceWidth is not (4 or 8) || targetWidth is not (4 or 8))
             throw new ArgumentOutOfRangeException(nameof(targetWidth), "Element identifier byte width must be 4 or 8.");
@@ -109,14 +109,7 @@ internal static class DowngradePartitionRewriter
         if (!writer.EditsComplete)
             throw new InvalidDataException("The partition is missing a channel or record required by the project edits.");
         var entry = output.Finish();
-
-        if (!PartitionFraming.VerifyStreamRecords(destination, targetTags, targetWidth, out string? failure, static (bytes, page) =>
-        {
-            var status = PageCodec.Verify(bytes.Span).Status;
-            if (status != PageCheckStatus.Valid)
-                throw new InvalidDataException($"Rewritten partition stream failed page parity ({status} at page {page}).");
-        }))
-            throw new InvalidDataException($"Rewritten partition stream failed record verification: {failure}.");
+        if (verifyOutputOnWrite) VerifyOutput(destination, targetTags, targetWidth, VerifyOutputPage);
         return entry;
 
         void WriteHeader(string key, uint owners)
@@ -135,6 +128,35 @@ internal static class DowngradePartitionRewriter
             output.Write(header[..(countOffset + 4)]);
             if (keyed) output.Write(Convert.FromHexString(key));
         }
+    }
+
+    internal static string VerifyOutputAndHash(Stream stored, PartitionFraming.Tags tags, int width)
+    {
+        using var hash = new ContainerStreamHash();
+        long length = 0;
+        // The page walk visits the physical bytes in order, including those after the logical terminator.
+        VerifyOutput(stored, tags, width, (bytes, page) =>
+        {
+            VerifyOutputPage(bytes, page);
+            hash.Append(bytes.Span);
+            length += bytes.Length;
+        });
+        if (length != stored.Length) throw new InvalidDataException("Rewritten partition verification did not read the whole stream.");
+        return hash.Finish();
+    }
+
+    private static void VerifyOutput(Stream stored, PartitionFraming.Tags tags, int width,
+        Action<ReadOnlyMemory<byte>, int> verifyPage)
+    {
+        if (!PartitionFraming.VerifyStreamRecords(stored, tags, width, out string? failure, verifyPage))
+            throw new InvalidDataException($"Rewritten partition stream failed record verification: {failure}.");
+    }
+
+    private static void VerifyOutputPage(ReadOnlyMemory<byte> bytes, int page)
+    {
+        var status = PageCodec.Verify(bytes.Span).Status;
+        if (status != PageCheckStatus.Valid)
+            throw new InvalidDataException($"Rewritten partition stream failed page parity ({status} at page {page}).");
     }
 
     internal sealed class InspectionResults(R22Transcoder.DropReferenceLog references, int limit, DowngradePayloadCache? cache = null)
