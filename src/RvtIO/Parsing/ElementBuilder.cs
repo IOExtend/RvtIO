@@ -3067,6 +3067,8 @@ internal static partial class ElementBuilder
     internal struct CategoryFamilyParameterState
     {
         private bool hasCategory, hasCategoryMt, hasFamily, hasHost, hasOffset;
+        private int emittedCategory;
+        private bool hasEditedBy;
         internal bool HasDesignOption { get; private set; }
         internal bool HasDesignOptionName { get; private set; }
         private bool hasDemolishedPhase;
@@ -3077,8 +3079,12 @@ internal static partial class ElementBuilder
         {
             switch (parameter.Id)
             {
-                case -1140362: hasCategory = true; break;
+                case -1140362 when !hasCategory:
+                    hasCategory = true;
+                    emittedCategory = parameter.Value is int category ? category : -1;
+                    break;
                 case -1140363: hasCategoryMt = true; break;
+                case -1002067: hasEditedBy = true; break;
                 case -1002051 when !hasFamily:
                     hasFamily = true;
                     if (parameter.Value is int familyId && familyId > 0) FamilyNameReferenceId = familyId;
@@ -3091,6 +3097,9 @@ internal static partial class ElementBuilder
                 case -1012101: hasDemolishedPhase = true; break;
             }
         }
+
+        internal readonly string? MissingEditedBy(string user) =>
+            hasCategory && !hasEditedBy ? DefaultEditedBy(emittedCategory, user) : null;
 
         internal readonly void AddMissing(int? category, List<Parameter> additions)
         {
@@ -7757,6 +7766,7 @@ internal static partial class ElementBuilder
         if (string.IsNullOrEmpty(user)) return;
         foreach (var e in ElementsWithParameterEdits(info.Elements, state?.ArchiveSceneParameters))
         {
+            if (e.TryApplyArchivedEditedBy(user)) continue;
             // Key the rule on the EMITTED category param (what the export/comparison sees), not
             // e.CategoryId - late passes assign CategoryId without updating the param, and those
             // are exactly the internal elements.
@@ -7764,13 +7774,15 @@ internal static partial class ElementBuilder
             foreach (var p in e.ReadParameters)
                 if (p.Id == -1140362) { if (p.Value is int cv) c = cv; break; }
             if (c == -1) continue;
-            string? val = EditedByUserCats.Contains(c) ? user
-                : EditedByEmptyCats.Contains(c) ? "" : null;
+            string? val = DefaultEditedBy(c, user);
             if (val == null) continue;
             if (e.ReadParameters.All(p => p.Id != -1002067))
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1002067, "EDITED_BY", StorageType.String, val));
         }
     }
+
+    private static string? DefaultEditedBy(int category, string user) =>
+        EditedByUserCats.Contains(category) ? user : EditedByEmptyCats.Contains(category) ? "" : null;
 
     /// <summary>Emit the captured curve line style as BUILDING_CURVE_GSTYLE / _PLUS_INVISIBLE.</summary>
     private static void ApplyCapturedCurveStyles(RevitFileInfo info, ParsingState? state)

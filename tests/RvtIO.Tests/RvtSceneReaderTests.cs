@@ -1015,7 +1015,7 @@ public class RvtSceneReaderTests
     [Fact]
     public void WorksharingOwnersUseTheEmittedCategoryWithoutRetainingParameterLists()
     {
-        using var stream = new MemoryStream();
+        using var stream = new ReadCountingStream();
         var scratch = new SceneMeshScratch(stream);
         var info = new RevitFileInfo
         {
@@ -1025,24 +1025,33 @@ public class RvtSceneReaderTests
                 new() { Parameters = [Category(-2000260)] },
                 new() { Parameters = [Category(7)] },
                 new() { Parameters = [Category(-2000011), new() { Id = -1002067, Value = "Stored owner" }] },
+                new() { CategoryId = -2000011, Parameters = [Category(7), Category(-2000011)] },
+                new() { CategoryId = -2000011, Parameters = [new() { Id = -1140362, Value = "invalid" }, Category(-2000011)] },
+                new() { CategoryId = -2000011, Parameters = [new() { Id = 1, Value = 7 }] },
             ],
         };
         foreach (var element in info.Elements) scratch.ArchiveParameters(element);
 
-        ElementBuilder.ApplyEditedByCategoryRules(info, new RvtIO.Internal.ParsingState
+        var state = new RvtIO.Internal.ParsingState
         {
             LocalUsername = "Local owner",
             ArchiveSceneParameters = scratch.ArchiveParameters,
-        });
+        };
+        ElementBuilder.ApplyEditedByCategoryRules(info, state);
+        ElementBuilder.ApplyEditedByCategoryRules(info, state);
 
+        Assert.Equal(0, stream.Reads);
         Assert.Equal("Local owner", Owner(info.Elements[0]));
         Assert.Equal("", Owner(info.Elements[1]));
         Assert.Null(Owner(info.Elements[2]));
         Assert.Equal("Stored owner", Owner(info.Elements[3]));
+        Assert.Null(Owner(info.Elements[4]));
+        Assert.Null(Owner(info.Elements[5]));
+        Assert.Null(Owner(info.Elements[6]));
         Assert.All(info.Elements, element => Assert.IsNotType<List<Parameter>>(element.ReadParameters));
 
         static Parameter Category(int value) => new() { Id = -1140362, Value = value };
-        static object? Owner(Element element) => element.ReadParameters.FirstOrDefault(p => p.Id == -1002067)?.Value;
+        static object? Owner(Element element) => element.ReadParameters.SingleOrDefault(p => p.Id == -1002067)?.Value;
     }
 
     [Fact]

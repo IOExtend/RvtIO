@@ -480,16 +480,26 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public void ApplyMainModelDesignOptionName()
         {
             if (!needsMainModelName) return;
+            AppendParameter(ElementBuilder.MainModelDesignOptionName());
+            needsMainModelName = false;
+        }
+
+        public void ApplyEditedByDefault(string user)
+        {
+            if (categoryFamily.MissingEditedBy(user) is { } value)
+                AppendParameter(BipHelpers.MakeBipParam(-1002067, "EDITED_BY", StorageType.String, value));
+        }
+
+        private void AppendParameter(Parameter parameter)
+        {
             try
             {
-                var parameter = ElementBuilder.MainModelDesignOptionName();
                 var writer = store.outputWriter ??= new BinaryWriter(store.output, Encoding.UTF8, leaveOpen: true);
                 store.WriteParameter(writer, parameter);
                 AppendEncoded();
                 categoryFamily.Observe(parameter);
                 nameFacts.Observe(parameter);
                 Count++;
-                needsMainModelName = false;
             }
             finally
             {

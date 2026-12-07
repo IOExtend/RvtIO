@@ -2051,6 +2051,7 @@ namespace RvtIO.Model
             ProductParameterValues ProductParameters { get; }
             void ApplyMainModelDesignOptionName();
             void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
+            void ApplyEditedByDefault(string user);
             bool TryReplacePhase(bool created, int value);
         }
 
@@ -2111,6 +2112,13 @@ namespace RvtIO.Model
 
         internal bool TryReplaceArchivedPhase(bool created, int value) =>
             _parameters == null && _storedParameters is IArchivedParameters archived && archived.TryReplacePhase(created, value);
+
+        internal bool TryApplyArchivedEditedBy(string user)
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.ApplyEditedByDefault(user);
+            return true;
+        }
 
         internal WorksetParameter? ArchivedWorkset =>
             _parameters == null && _storedParameters is IArchivedParameters archived ? archived.Workset : null;
