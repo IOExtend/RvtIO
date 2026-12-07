@@ -1434,6 +1434,27 @@ public class ElevationPrinterTests
             edges.Any(edge => Math.Abs(edge.X1 - end) < 1e-6 && Math.Abs(edge.X2 - end) < 1e-6));
     }
 
+    // The view looks along -X from x = 0, so a near bound 3 ft in front of its origin is the plane x = 3.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(-0.5, false)]
+    [InlineData(-3.0, true)]
+    public void Collect_CutsTheViewAtANearBoundSavedInFrontOfItsOrigin(double? nearClip, bool drawn)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true)
+        {
+            NearClip = nearClip,
+        };
+        // The wall stands 2 ft in front of the view origin, its face toward the viewer.
+        var wall = QuadWall(901, [[2, 0, 0], [2, 3, 0], [2, 3, 2], [2, 0, 2]], [1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+
+        var content = ElevationPrinter.Collect(Document(view, wall), "section", planeView: view);
+
+        Assert.Equal(drawn, content?.Edges.Any(edge => edge.CategoryId == wall.CategoryId) == true);
+    }
+
     [Theory]
     [InlineData(true, true, false, 2)]
     [InlineData(true, true, true, 2)]

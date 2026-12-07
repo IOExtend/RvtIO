@@ -32,6 +32,11 @@ public sealed record ViewCropFrame(
     /// geometry; null when the view is not clipped there.</summary>
     internal double? FarClip { get; init; }
 
+    /// <summary>The distance along <see cref="Look"/> from the origin, in feet and negative, of a near bound set in
+    /// front of the view origin: the view then shows what stands between the two; null when the bound is at the origin
+    /// or behind it.</summary>
+    internal double? NearClip { get; init; }
+
     /// <summary>True when the view closes a face cut by <see cref="FarClip"/> with a line.</summary>
     internal bool FarClipLine { get; init; }
 }

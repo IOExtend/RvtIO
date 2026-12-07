@@ -3386,6 +3386,7 @@ internal static partial class ElementBuilder
             {
                 FarClip = farClipping is 1 or 2 ? crop.Offsets[4] : null,
                 FarClipLine = farClipping == 1,
+                NearClip = crop.Offsets.Length > 5 && crop.Offsets[5] < -1e-6 ? crop.Offsets[5] : null,
             };
             if (view.RootClassName == "DBView3d"
                 && state.NativeParams.TryGetValue(viewerId, out var camera)

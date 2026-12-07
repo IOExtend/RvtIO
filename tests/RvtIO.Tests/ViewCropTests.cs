@@ -109,6 +109,23 @@ public class ViewCropTests
     }
 
     [Theory]
+    [InlineData(-37.5, -37.5)]
+    [InlineData(0.0, null)]
+    [InlineData(-0.0, null)]
+    [InlineData(23.4, null)]
+    public void ApplyViewCrops_KeepsANearBoundSavedInFrontOfTheOrigin(double near, double? expected)
+    {
+        var state = new ParsingState();
+        state.ViewCropBlocks[313] = ([0, 0, 10], [[1, 0, 0], [0, 1, 0], [0, 0, -1]],
+            [45.0, -20.0, 15.0, -50.0, 100, near], [true, true, true, true, true, false], 312);
+        var view = new Element { Id = 312 };
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view] }, state);
+
+        Assert.Equal(expected, view.ViewCrop!.NearClip);
+    }
+
+    [Theory]
     [InlineData(310, true)]
     [InlineData(311, false)]
     public void ApplyViewCrops_KeepsAReferenceBoundaryOnItsOwningMarker(int owner, bool attached)

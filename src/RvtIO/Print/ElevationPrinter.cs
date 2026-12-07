@@ -295,6 +295,12 @@ public static partial class ElevationPrinter
             // like every model coordinate, so the cut plane and the detail window need it converted.
             planeOrigin = [origin[0] * FeetToMillimetres, origin[1] * FeetToMillimetres,
                 origin[2] * FeetToMillimetres];
+            // A near bound saved in front of the view origin is the plane the view is cut at, and the far bound is
+            // measured from the origin itself.
+            if (planeView.ViewCrop is { NearClip: double nearOffset } nearCrop
+                && SheetComposer.ViewBasisMatches(planeView, nearCrop))
+                for (int axis = 0; axis < 3; axis++)
+                    planeOrigin[axis] += dir[axis] * nearOffset * FeetToMillimetres;
             // A section is cut at its plane: only what stands behind it is drawn.
             cut = direction == "section";
         }
