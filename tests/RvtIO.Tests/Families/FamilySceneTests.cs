@@ -291,9 +291,8 @@ public sealed class FamilySceneTests
         Assert.Equal("underdetermined", types[2].Refusal!.Code);
     }
 
-    // An instance of a loaded family that is not computed and that the file stores no faces for, like a warning sign that shows
-    // up for values out of range: a type that hides it draws nothing of it, so only the types that show it are refused. One the
-    // saved type shows cannot be left out of any type.
+    // An instance of a loaded family that is not computed and that the file stores no faces for: a type that hides it draws
+    // nothing of it, so only the types that show it are refused. One the saved type shows cannot be left out of any type.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

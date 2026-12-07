@@ -60,16 +60,16 @@ public class FamilySweepTests
         }, "unrecognized-reference", "Path3d 58");
     }
 
-    // A channel turned through a right angle: a sweep along a 3D path of two lines picked from a sketch, and a second sweep that
-    // no type shows, whose profile is aligned to planes. The types differ in a text only.
-    private static RvtDocument ChannelBend() =>
+    // A family with a sweep along a 3D path of two lines picked from a sketch, and a second sweep that no type shows, whose
+    // profile is aligned to planes.
+    private static RvtDocument PickedPathFamily() =>
         RvtDocument.Open(TestFiles.FindRelative("families/sweep-3d-path.rfa"), new RvtReaderOptions { R22Layout = true });
 
     // The path is the lines it was picked from: a length of the family that moves one of them moves the path.
     [SkippableFact]
     public void AParameterThatMovesALineOfTheFileMovesThePathOfItsSweep()
     {
-        var family = ChannelBend().RawData.Family!;
+        var family = PickedPathFamily().RawData.Family!;
         var (model, refusal) = FamilyModelBuilder.Build(family.Records!);
         Assert.Null(refusal);
         var values = ElementMeshes.ValuesOf(family.Types!.Types[family.Types.CurrentIndex]);
@@ -84,9 +84,9 @@ public class FamilySweepTests
         Assert.Contains(labels, label => !Corners(new Dictionary<long, double>(values) { [label] = values[label] * 1.5 }).SequenceEqual(saved));
     }
 
-    // A plate with a round hole: one sweep along a 3D path of a profile of a polygon and a circle the sketch holds as one closed
-    // arc, whose second half the file names by no element. Both halves are curves of the profile, and the faces the file stores
-    // for each are the faces of the sweep.
+    // A family with one sweep along a 3D path of a profile of a polygon and a circle the sketch holds as one closed arc, whose
+    // second half the file names by no element. Both halves are curves of the profile, and the faces the file stores for each are
+    // the faces of the sweep.
     [SkippableFact]
     public void ASweepOfACircleOfAFileIsReadAndComputedInEveryType()
     {
@@ -119,7 +119,7 @@ public class FamilySweepTests
     [SkippableFact]
     public void ASweepAlongA3DPathOfAFileIsReadAndComputedInEveryType()
     {
-        var document = ChannelBend();
+        var document = PickedPathFamily();
         var family = document.RawData.Family!;
         var records = family.Records!;
 
