@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
+using RvtIO.Model;
 using RvtIO.Parsing;
 
 namespace RvtIO.Internal;
@@ -15,6 +16,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
     }
 
     private readonly Dictionary<uint, Entry> entries = [];
+    private FinePlacementCache? finePlacements;
     internal bool RecordProjectReferences { get; set; }
 
     internal readonly record struct SourceRecord(NativeGRepReader Reader, Func<long, int> RuntimeId, int Owner);
@@ -83,9 +85,16 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             Volatile.Write(ref cached, null);
         }
 
-        internal GRepData Read()
+        internal GRepData Read() => Read(out _);
+
+        internal GRepData Read(out bool restored)
         {
-            if (Volatile.Read(ref cached)?.TryGetTarget(out var recent) == true) return recent;
+            if (Volatile.Read(ref cached)?.TryGetTarget(out var recent) == true)
+            {
+                restored = false;
+                return recent;
+            }
+            restored = true;
             GRepData geometry;
             try { geometry = archived is { } record ? archive!.Read(record) : ReadSource(); }
             catch (Exception error) when (deferredSceneRank != null && archived != null
@@ -197,6 +206,80 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         }
 
         return true;
+    }
+
+    internal readonly record struct FinePlacement(GeometryData? Local, GRepData? Box, IReadOnlyList<GRepInstance> Instances);
+
+    internal void BeginFinePlacementCache(Func<GRepData, GeometryData?> build, long limit = PartitionChunks.Backing.CacheLimit)
+        => finePlacements = new(build, limit);
+
+    internal void EndFinePlacementCache(bool report = false)
+    {
+        var cache = finePlacements;
+        finePlacements = null;
+        if (report && cache != null) cache.Report();
+    }
+
+    internal bool TryGetCachedFinePlacement(uint id, double[] transform, int faceBudget, out FinePlacement placement)
+    {
+        if (finePlacements != null && entries.TryGetValue(id, out var entry) && entry.Stored is { FaceCount: > 0 } replay)
+        {
+            placement = finePlacements.Get(replay, transform, faceBudget);
+            return true;
+        }
+        placement = default;
+        return false;
+    }
+
+    private sealed class FinePlacementCache(Func<GRepData, GeometryData?> build, long limit)
+    {
+        private const int MaxEntries = 256;
+        private readonly record struct Item(Replay Source, GeometryData? Local, int FaceCount, long Bytes);
+        private readonly Dictionary<Replay, LinkedListNode<Item>> bySource = [];
+        private readonly LinkedList<Item> recent = [];
+        private long bytes, peak, hits, requests;
+
+        internal FinePlacement Get(Replay source, double[] transform, int faceBudget)
+        {
+            lock (bySource)
+            {
+                requests++;
+                if (bySource.TryGetValue(source, out var node) && !UseBox(node.Value.FaceCount))
+                {
+                    recent.Remove(node);
+                    recent.AddFirst(node);
+                    hits++;
+                    // Links may have been merged since the local faces were cached.
+                    return new(node.Value.Local, null, source.Instances);
+                }
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                var block = source.Read(out bool restored);
+                if (UseBox(block.FaceCount)) return new(null, block, block.Instances);
+                var local = build(block);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                // Charge all allocations of a fresh replay and conversion. A weak-cache hit
+                // can reference older arrays whose allocations cannot be charged here.
+                if (restored && allocated > 0 && allocated <= limit)
+                {
+                    while (bySource.Count == MaxEntries || bytes > limit - allocated)
+                    {
+                        var oldest = recent.Last!;
+                        recent.RemoveLast();
+                        bySource.Remove(oldest.Value.Source);
+                        bytes -= oldest.Value.Bytes;
+                    }
+                    bySource.Add(source, recent.AddFirst(new Item(source, local, block.FaceCount, allocated)));
+                    bytes += allocated;
+                    peak = Math.Max(peak, bytes);
+                }
+                return new(local, null, block.Instances);
+            }
+
+            bool UseBox(int count) => count > faceBudget && ElementBuilder.IsRescaledPlacement(transform);
+        }
+
+        internal void Report() => Console.WriteLine($"IOExtend symbol placement cache: {hits}/{requests} hits, {peak} charged bytes");
     }
 
     internal bool TryGetRank(uint id, out Rank rank)

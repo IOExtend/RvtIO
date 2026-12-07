@@ -311,6 +311,18 @@ internal static partial class ElementBuilder
         return block => cache.GetValue(block, create).Value;
     }
 
+    private static GeometryData? LocalSymbolGeometry(GRepData? symbol, ParsingState state)
+    {
+        if (symbol is not { FaceCount: > 0 }) return null;
+        if (state.ScratchSymbolPlacementGeometry is { } scratchCache) return scratchCache(symbol);
+        if (state.SymbolPlacementGeometry is not { } cache)
+            return BuildGeometryData(symbol, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
+        // Only placements of the same representation wait for its local faces.
+        return cache.GetOrAdd(symbol, static (block, separate) => new Lazy<GeometryData?>(
+            () => BuildGeometryData(block, separate, includeEdgesAndInstances: false)),
+            state.SeparateFacesWithDistinctOpenings).Value;
+    }
+
     /// <param name="placedBox">Set to true when this symbol or a nested one is replaced by its tight box.</param>
     /// <param name="unresolvedNested">Set to true when a symbol nested in this one, at any depth, placed nothing.</param>
     internal static GeometryData? BuildPlacedSymbolGeometry(
@@ -322,40 +334,41 @@ internal static partial class ElementBuilder
         if (symbolId <= 0 || transform.Length < 12 || !path.Add(symbolId)) return null;
         try
         {
-            GRepData? symbol;
+            GeometryData? own;
+            GRepData? box;
             IReadOnlyList<GRepInstance> instances;
-            if (detail == GeometryDetail.Fine && scaledComponentFaceBudget >= 0)
+            bool fine = detail == GeometryDetail.Fine && scaledComponentFaceBudget >= 0;
+            if (fine && state.GrepBlocks.TryGetCachedFinePlacement((uint)symbolId, transform, scaledComponentFaceBudget,
+                    out var cached))
             {
-                if (!state.GrepBlocks.TryGetFinePlacement((uint)symbolId, out symbol, out instances)) return null;
+                (own, box, instances) = cached;
             }
             else
             {
-                if (!state.GrepBlocks.TryGetValue((uint)symbolId, out symbol)) return null;
-                symbol = SelectDetailGeometry(symbol, detail)!;
-                instances = symbol.Instances;
+                GRepData? symbol;
+                if (fine)
+                {
+                    if (!state.GrepBlocks.TryGetFinePlacement((uint)symbolId, out symbol, out instances)) return null;
+                }
+                else
+                {
+                    if (!state.GrepBlocks.TryGetValue((uint)symbolId, out symbol)) return null;
+                    symbol = SelectDetailGeometry(symbol, detail)!;
+                    instances = symbol.Instances;
+                }
+                box = symbol != null && symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform) ? symbol : null;
+                own = box == null ? LocalSymbolGeometry(symbol, state) : null;
             }
 
-            if (symbol != null && symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform))
+            if (box != null)
             {
-                var (material, style) = MostFrequentMaterialAndStyle(symbol);
+                var (material, style) = MostFrequentMaterialAndStyle(box);
                 if (placedBox != null) placedBox.Value = true;
-                return BuildPlacedBox(symbol.BoundingBox, transform, material > 0 ? material : null, style);
+                return BuildPlacedBox(box.BoundingBox, transform, material > 0 ? material : null, style);
             }
             var result = new GeometryData();
             int lastNode = 0;
 
-            var cache = state.SymbolPlacementGeometry;
-            GeometryData? own;
-            if (symbol is not { FaceCount: > 0 }) own = null;
-            else if (state.ScratchSymbolPlacementGeometry is { } scratchCache) own = scratchCache(symbol);
-            else if (cache == null) own = BuildGeometryData(symbol, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
-            else
-            {
-                // Only placements of the same representation wait for its local faces.
-                own = cache.GetOrAdd(symbol, static (block, separate) => new Lazy<GeometryData?>(
-                    () => BuildGeometryData(block, separate, includeEdgesAndInstances: false)),
-                    state.SeparateFacesWithDistinctOpenings).Value;
-            }
             if (own?.Faces is { Count: > 0 })
             {
                 var placedOwn = TransformGeometry(own, transform, areaOnly: detail == GeometryDetail.CoarseQuantities);

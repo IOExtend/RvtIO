@@ -1136,6 +1136,8 @@ public partial class RvtFileReader
 
         if (state.PartitionScratch == null) state.SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance);
         else state.ScratchSymbolPlacementGeometry = ElementBuilder.CacheScratchSymbolGeometry(state.SeparateFacesWithDistinctOpenings);
+        if (archiveSourceGeometry && archiveGeometry != null && state.ScratchSymbolPlacementGeometry is { } scratchPlacement)
+            state.GrepBlocks.BeginFinePlacementCache(scratchPlacement);
         state.ReaderParameterDefinitions = ElementBuilder.ReaderParameterDefinitions(state);
         Action? onElementBuilt = archiveGeometry != null || archiveParameters != null || progress != null ? ElementBuilt : null;
         var tableTiming = traceBuild && onElementBuilt != null ? new ElementBuilder.TableElementTiming() : null;
@@ -1194,6 +1196,7 @@ public partial class RvtFileReader
             ElementBuilder.BuildBlockOnlyElement(bid, state, rvtInfo, parameterIds);
             ElementBuilt();
         }
+        state.GrepBlocks.EndFinePlacementCache(report: traceBuild);
         // A caller of the public option keeps only the model, so the state of the read goes at its last reader. The Compact JSON
         // export and the command line tool read the state after the read and keep all of it.
         bool releaseReaderState = _options.ReleasePartitions && !ReleaseExportPartitions;
