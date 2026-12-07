@@ -42,7 +42,8 @@ public class FamilyTypeProgramTests
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations.
     [InlineData(typeof(FamilyModel),
         "Combinations Equations Extrusions Placements Revolutions Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
-    [InlineData(typeof(FamilySweep), "Arcs Closed ElementId Gaps Loops MaterialParameterId Normal On Path Steps VisibilityParameterId")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
@@ -157,6 +158,20 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "inconsistent"], kept);
     }
 
+    // The page gets a sweep of a profile family as any other sweep, with the relations of the drawing among its own.
+    [SkippableFact]
+    public void ASweepOfAProfileFamilyIsComputedAsInCSharp()
+    {
+        var turned = AssertSame(Prepared(SyntheticSweep.Built(
+                SyntheticLoadedProfile.Swept(SyntheticLoadedProfile.RoundedRectangle(), angle: Math.PI / 2))),
+            [(Width, 2), (Height, 2), (Depth, 0.2)], [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 2), (Height, 2), (Depth, 0)]);
+        var round = AssertSame(Prepared(SyntheticSweep.Built(SyntheticLoadedProfile.Swept(SyntheticLoadedProfile.Circle()))),
+            [(Width, 2), (Height, 2), (Depth, 0.2)], [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 2), (Height, 2), (Depth, 0)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], turned);
+        Assert.Equal(["", "", "degenerate-geometry"], round);
+    }
+
     [SkippableFact]
     public void SweepsAreComputedAsInCSharp()
     {
@@ -172,12 +187,128 @@ public class FamilyTypeProgramTests
 
         var outside = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Outside())),
             [(Width, 2), (Height, 2), (Depth, 0.1), (Offset, 0.5)], [(Width, 2), (Height, 2), (Depth, 0.1), (Offset, 2.05)]);
+        // A circle of two half arcs of four facets each, and a path that starts where a plane puts the face at its start.
+        var round = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Round(4))),
+            [(Width, 2), (Height, 2), (Depth, 0.2)], [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 2), (Height, 2), (Depth, 0)]);
+        var capped = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Capped())),
+            [(Width, 3), (Height, 4), (Depth, 0.3), (Offset, 0.5)], [(Width, 3), (Height, 4), (Depth, 0.3), (Offset, 0.25)],
+            [(Width, 3), (Height, 4), (Depth, 0.3), (Offset, 4)]);
+        // A quarter arc between two legs, which the radius shortens, and one that is the whole path.
+        var bent = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Bent())),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5)], [(Width, 3), (Height, 4), (Depth, 0.2), (SyntheticSweep.Bend, 0.8)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 2)], [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.05)]);
+        var elbow = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Elbow())),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5)], [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.8)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.05)]);
+        // An arc of any angle that is the whole path: the angle is a parameter, and a type may turn the arc as far as a half turn.
+        var turned = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Turned())),
+            Angled(Math.PI / 2), Angled(Math.PI / 4), Angled(Math.PI / 3), Angled(Math.PI), Angled(3.5), Angled(0),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.05), (SyntheticSweep.SweepAngle, Math.PI / 4)]);
+        var turnedBack = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Turned(Math.PI / 4, backwards: true))),
+            Angled(Math.PI / 4), Angled(Math.PI / 2));
+        Assert.Equal(["", "", "", "", "degenerate-geometry", "degenerate-geometry", "degenerate-geometry"], turned);
+        Assert.Equal(["", ""], turnedBack);
+        // The end faces of a circle the file stores looking into the solid, on a straight path and on an arc.
+        var roundModel = SyntheticSweep.Built(SyntheticSweep.Round(4));
+        var roundTurned = AssertSame(Prepared(roundModel with { Sweeps = [Assert.Single(roundModel.Sweeps) with { CapsTurned = true }] }),
+            [(Width, 2), (Height, 2), (Depth, 0.2)], [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 2), (Height, 2), (Depth, 0)]);
+        var arcModel = SyntheticSweep.Built(SyntheticSweep.Turned());
+        var arcTurned = AssertSame(Prepared(arcModel with
+            {
+                Sweeps = [SyntheticSweep.CutAs(Assert.Single(arcModel.Sweeps), [Math.PI / 6], 9) with { CapsTurned = true }],
+            }), Angled(Math.PI / 2), Angled(Math.PI / 3), Angled(0.2));
+        Assert.Equal(["", "", "degenerate-geometry"], roundTurned);
+        Assert.Equal(["", "", ""], arcTurned);
+        Assert.Equal(["", "", "degenerate-geometry"], round);
+        Assert.Equal(["", "", "degenerate-geometry"], capped);
+        // Three arcs in a row leave two legs of no length: the leg that ends the path folds back across the one that starts it.
+        var folded = AssertSame(Prepared(SyntheticSweep.Folded()),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 0.7)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 1.5)]);
+        Assert.Equal(["", "degenerate-geometry"], folded);
+        // Arcs cut as their faces in the file say: each arc of the path in divisions of a step of its own, the circle in nine facets to a
+        // half. A type that turns the arc through another angle cuts it in as many of the step as it takes.
+        var turnModel = SyntheticSweep.Built(SyntheticSweep.Turned());
+        var cutTurn = AssertSame(Prepared(turnModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(turnModel.Sweeps), [Math.PI / 6], 9)] }),
+            Angled(Math.PI / 2), Angled(Math.PI / 3), Angled(1), Angled(Math.PI), Angled(0.2));
+        Assert.Equal(["", "", "", "", ""], cutTurn);
+        var foldModel = SyntheticSweep.Folded();
+        var cutFold = AssertSame(Prepared(foldModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(foldModel.Sweeps), [Math.PI / 4, Math.PI / 6, Math.PI / 2], 9)] }),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 0.7)]);
+        Assert.Equal([""], cutFold);
+        // The arc the file cuts in 7 divisions of an angle that is no tidy part of a turn: 7 divisions of the step, not 8 for the float
+        // error of the quotient of the angle by it.
+        double odd = 13 * Math.PI / 180;
+        var oddModel = SyntheticSweep.Built(SyntheticSweep.Turned(odd));
+        var cutOdd = AssertSame(Prepared(oddModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(oddModel.Sweeps), [odd / 7], 9)] }),
+            Angled(odd));
+        Assert.Equal([""], cutOdd);
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], bent);
+        Assert.Equal(["", "", "degenerate-geometry"], elbow);
 
         Assert.Equal(["", "degenerate-geometry"], outside);
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry", "underdetermined"], pi);
         Assert.Equal(["", "degenerate-geometry"], frame);
         Assert.Equal(["", "", "inconsistent"], rounded);
         Assert.Equal(["", "degenerate-geometry"], split);
+    }
+
+    // An arc that is the whole path, whichever way it lies, with a profile moved off the path and with a hole: the types are a radius
+    // and an angle, and the angle of none or of more than a half turn is no sweep.
+    [SkippableTheory]
+    [MemberData(nameof(FamilySweepTests.Orientations), MemberType = typeof(FamilySweepTests))]
+    public void ArcsOfEveryOrientationAreComputedAsInCSharp(int normal, int along, int way, int centre)
+    {
+        var model = SyntheticSweep.Oriented(normal, new FamilyStep(along, way), centre, offset: 0.15, hollow: true);
+
+        var codes = AssertSame(Prepared(model),
+            [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)], [(SyntheticSweep.Bend, 0.35), (SyntheticSweep.SweepAngle, 2.5)],
+            [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 0)], [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 3.5)]);
+
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], codes);
+        // The same with the end faces, the ring of this profile with its hole, as the file stores them looking into the solid.
+        var turned = AssertSame(Prepared(model with { Sweeps = [Assert.Single(model.Sweeps) with { CapsTurned = true }] }),
+            [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)], [(SyntheticSweep.Bend, 0.35), (SyntheticSweep.SweepAngle, 2.5)]);
+        Assert.Equal(["", ""], turned);
+    }
+
+    // A profile moved to one side of the path reaches the centre of the arc when the centre is on that side, and is clear of it when
+    // the centre is on the other: a radius of 0.35 shows which.
+    [SkippableTheory]
+    [MemberData(nameof(FamilySweepTests.Orientations), MemberType = typeof(FamilySweepTests))]
+    public void ArcsWhoseProfileReachesTheirCentreFromOneSideAreComputedAsInCSharp(int normal, int along, int way, int centre)
+    {
+        double q = FamilySweepTests.CentreSide(normal, along, way, centre);
+        foreach (double offset in new[] { 0.3, -0.3 })
+        {
+            var model = SyntheticSweep.Oriented(normal, new FamilyStep(along, way), centre, offset);
+
+            var codes = AssertSame(Prepared(model),
+                [(SyntheticSweep.Bend, 0.35), (SyntheticSweep.SweepAngle, 1)], [(SyntheticSweep.Bend, 0.7), (SyntheticSweep.SweepAngle, 1)]);
+
+            Assert.Equal([q * offset > 0 ? "degenerate-geometry" : "", ""], codes);
+        }
+    }
+
+    // The radius and the angle of an arc that is the whole path are what places the sweep: with nothing that gives either, the type
+    // says nothing of where the sweep is.
+    [SkippableFact]
+    public void AnArcWhoseRadiusOrAngleNothingGivesIsRefusedAsInCSharp()
+    {
+        var model = SyntheticSweep.Built(SyntheticSweep.Turned());
+        var turn = Assert.Single(model.Sweeps).Turn!.Value;
+        FamilyModel Without(int variable) => model with
+        {
+            Equations = [.. model.Equations.Where(equation => equation.Terms.All(term => term.Variable != variable))],
+        };
+
+        var radius = AssertSame(Prepared(Without(turn.Radius)), Angled(Math.PI / 4));
+        var angle = AssertSame(Prepared(Without(turn.Angle)), Angled(Math.PI / 4));
+        var both = AssertSame(Prepared(model), Angled(Math.PI / 4));
+
+        Assert.Equal(["underdetermined"], radius);
+        Assert.Equal(["underdetermined"], angle);
+        Assert.Equal([""], both);
     }
 
     [SkippableFact]
@@ -284,6 +415,28 @@ public class FamilyTypeProgramTests
         var mesh = Assert.Single(Assert.Single(moved.Elements!).Meshes);
         Assert.Equal(7, mesh.MaterialId);
         Assert.All(Enumerable.Range(0, mesh.Positions.Length / 3), i => Assert.Equal(3, mesh.Positions[3 * i + 2], 1e-12));
+    }
+
+    // An instance that is not computed and that the saved type hides is kept without faces, for the number that hides it.
+    [SkippableFact]
+    public void AnInstanceThatOnlyOtherTypesShowRefusesThemAsInCSharp()
+    {
+        var model = new FamilyModel([new(0, true)], [], [])
+        {
+            Placements = [new(80, 61, 61, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Visible)],
+        };
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80], null)
+        {
+            Carried = new Dictionary<int, CarriedInstance>
+            {
+                [80] = new([], new Dictionary<long, double?> { [Visible] = 0 },
+                    new RvtFamilyRefusal("unsupported-construct", "nested family 5: 2 types")),
+            },
+        };
+
+        var codes = AssertSame(prepared, [(Visible, 0)], [(Visible, 1)]);
+
+        Assert.Equal(["", "unsupported-construct"], codes);
     }
 
     // An imported drawing is hundreds of thousands of triangles: a page holds them compressed.
@@ -394,6 +547,10 @@ public class FamilyTypeProgramTests
             .Concat(model.Sweeps.Select(sweep => sweep.ElementId)).ToArray();
         return new FamilyPreparation(model, faces, elements, null);
     }
+
+    // The values of a type of the sweep of an arc turned through an angle.
+    private static (long Id, double Value)[] Angled(double angle) =>
+        [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, angle)];
 
     /// <summary>Compares the types of a synthetic family and returns the refusal code of each, "" for a computed one.</summary>
     private static string[] AssertSame(FamilyPreparation prepared, params (long Id, double Value)[][] types)

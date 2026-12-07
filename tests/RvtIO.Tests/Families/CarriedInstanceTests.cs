@@ -50,6 +50,36 @@ public class CarriedInstanceTests
         new Parameter { Id = (int)Visible, StorageType = StorageType.Integer, Value = visible },
     ]);
 
+    // What shows or hides a computed instance is no parameter of the loaded family either: the host's types give the loaded family
+    // only what the other associations of the instance and its symbols name.
+    [Fact]
+    public void TheVisibilityOfAComputedInstanceGivesTheLoadedFamilyNothing()
+    {
+        var shape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long> { [OfTheInstance] = 1 }),
+            Model = new FamilyModel([], [], []),
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []),
+            TypeValues = new Dictionary<long, double>(),
+        };
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length), new(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Visible)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible);
+
+        var (values, refusal) = FamilyNested.Values(shape, placement, host,
+            new Dictionary<long, double> { [Length] = 3, [Visible] = 1 });
+
+        Assert.Null(refusal);
+        Assert.NotNull(values);
+        // Another property of the instance that the loaded family has no parameter for is still not known.
+        var other = host with { Associations = [new(Instance, OfTheSymbol, Length)] };
+        Assert.Equal("unrecognized-reference", FamilyNested.Values(shape, placement, other,
+            new Dictionary<long, double> { [Length] = 3, [Visible] = 1 }).Refusal?.Code);
+    }
+
     [Fact]
     public void AStoredInstanceThatIsItsFamilyPlacedIsTaken()
     {

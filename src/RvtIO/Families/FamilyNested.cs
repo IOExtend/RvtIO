@@ -158,9 +158,6 @@ internal static class FamilyNested
         var inputs = new Dictionary<long, double?>();
         foreach (var association in AssociationsOf(placement, host))
         {
-            // What shows or hides the instance gives it nothing of its shape.
-            if (association.ElementId == placement.ElementId
-                && association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM) continue;
             long parameter = association.FamilyParameterId;
             // The types are compared by their numbers. A text that is the same in all of them, or any value they store alike,
             // gives each the same; any other parameter without a number in some type could differ between them unseen.
@@ -190,9 +187,11 @@ internal static class FamilyNested
         return hidden;
     }
 
-    /// <summary>What gives an instance its parameters: its own associations and those of its symbols.</summary>
+    /// <summary>What gives an instance its parameters: its own associations and those of its symbols. What shows or hides the
+    /// instance is not one of them (it is <see cref="FamilyPlacement.VisibilityParameterId"/>).</summary>
     private static IEnumerable<FamilyAssociation> AssociationsOf(FamilyPlacement placement, FamilyRecords host) =>
-        host.Associations.Where(association => association.ElementId == placement.ElementId)
+        host.Associations.Where(association => association.ElementId == placement.ElementId
+                && association.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
             .Concat(new[] { placement.SymbolId, placement.MasterSymbolId }.Distinct()
                 .SelectMany(id => host.Symbols!.Single(symbol => symbol.Id == id).Associations))
             .Distinct();

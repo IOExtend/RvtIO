@@ -320,6 +320,22 @@ internal static class FamilyTypeProgram
                     json.WriteStartArray("gaps");
                     foreach (var gap in sweep.Gaps) Corners([gap.First, gap.Second]);
                     json.WriteEndArray();
+                    Integers("bends", sweep.Bends.Select(radius => (long)radius));
+                    json.WriteStartArray("ringSteps");
+                    foreach (double step in sweep.RingSteps) Number(null, step);
+                    json.WriteEndArray();
+                    json.WriteBoolean("capsTurned", sweep.CapsTurned);
+                    if (sweep.Turn is { } turn)
+                    {
+                        json.WriteStartObject("turn");
+                        json.WriteNumber("radius", turn.Radius);
+                        json.WriteNumber("angle", turn.Angle);
+                        json.WriteStartArray("centre");
+                        json.WriteNumberValue(turn.Centre.Axis);
+                        json.WriteNumberValue(turn.Centre.Way);
+                        json.WriteEndArray();
+                        json.WriteEndObject();
+                    }
                     Optional("material", sweep.MaterialParameterId);
                     Optional("visibility", sweep.VisibilityParameterId);
                     json.WriteEndObject();

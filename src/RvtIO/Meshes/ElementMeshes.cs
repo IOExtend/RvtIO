@@ -485,9 +485,11 @@ public static class ElementMeshes
             return No("saved-state-mismatch", "the forms of the saved type");
 
         var storedFaces = StoredFaces(document.RawData, listed, model);
-        var (matched, mismatch) = FamilySavedState.Match(model, saved, MaterialIn(saved), storedFaces);
-        if (matched == null) return No(mismatch!.Code, mismatch.Detail);
-        var preparation = new FamilyPreparation(model, matched, listed.Select(item => item.Element.Id).ToArray(), null);
+        // The arcs of the path of a sweep are cut as the file cuts them, which its faces say.
+        var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces);
+        if (cut == null) return No(mismatch!.Code, mismatch.Detail);
+        model = cut;
+        var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null);
         return model.Placements.Count == 0 ? preparation : PrepareInstances(document, family, types, preparation, storedFaces);
     }
 
@@ -528,6 +530,11 @@ public static class ElementMeshes
             if (state != null) computed[placement.ElementId] = state;
             else if (held != null && FamilyNested.Carry(data, document.RawData, placement, records, types, positions, held, refusal!)
                          is { } kept) carried[placement.ElementId] = kept;
+            // A type that hides an instance draws nothing of it, so one the saved type hides refuses only the types that show it:
+            // it is kept without faces, for the number that hides it, which they do not give it.
+            else if (placement.VisibilityParameterId is long shows && !IsShown(shows, saved))
+                carried[placement.ElementId] = new([],
+                    new Dictionary<long, double?> { [shows] = saved.TryGetValue(shows, out double hides) ? hides : null }, refusal!);
             else return No(refusal!);
         }
         return prepared with { Nested = computed, Carried = carried };

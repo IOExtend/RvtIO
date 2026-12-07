@@ -43,6 +43,7 @@ internal sealed class FamilyFormulas
     private readonly WideBlockWalker _walker;
     private readonly WideBlockWalker.Walk _walk;
     private readonly Dictionary<long, Row> _rows;
+    private ILookup<int, WideBlockWalker.Capture>? _slots;
 
     internal FamilyFormulas(WideBlockWalker walker, WideBlockWalker.Walk walk, Dictionary<long, Row> rows, SizeTable[] tables)
     {
@@ -93,6 +94,16 @@ internal sealed class FamilyFormulas
         catch (RvtWriteRefusedException ex) { return (null, ex.Message); }
     }
 
+    /// <summary>The parameters of the family whose values a formula gives or the geometry measures (see <see cref="Driven"/> and
+    /// <see cref="Reporting"/>), read without the size tables, which may use units that are not known. Throws
+    /// <see cref="RvtWriteRefusedException"/> as <see cref="FamilyRecordReader.WalkFamilyRecord"/> does.</summary>
+    internal static HashSet<long> ReadDriven(RootStorage root, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, int block)
+    {
+        var (walker, family, _) = FamilyRecordReader.WalkFamilyRecord(root, ownerId, currentCopies, block, CaptureKey);
+        return ReadStore(walker, family, "FamilyBase.m_familyParams").Rows
+            .Where(named => named.Fields[1].Integer != 0 || named.Fields[7].Integer != 0).Select(named => named.Id).ToHashSet();
+    }
+
     private static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
         ("FamilySizeTableManager", "m_mapSizeTables") => TableCount,
@@ -106,10 +117,12 @@ internal sealed class FamilyFormulas
         _ => StandaloneFamilyParameterWriter.CaptureKey(declaring, field),
     };
 
-    private static SizeTable[] ReadTables(WideBlockWalker.Walk walk)
+    internal static SizeTable[] ReadTables(WideBlockWalker.Walk walk)
     {
         if (walk.Captures.Where(c => c.Key == TableCount + "#").ToArray() is not [var count]) return [];
-        var items = walk.Captures.Where(c => c.QueueIndex == count.QueueIndex).ToArray();
+        // The fields by the object that holds them: searching the record for each cell of a large table takes hours.
+        var slots = walk.Captures.ToLookup(c => c.QueueIndex);
+        var items = slots[count.QueueIndex].ToArray();
         int at = Array.IndexOf(items, count) + 1;
         var tables = new List<SizeTable>();
         for (long t = 0; t < count.Integer; t++)
@@ -124,7 +137,7 @@ internal sealed class FamilyFormulas
                 for (long c = 0; c < cells; c++)
                 {
                     int cell = ParameterFormulaEvaluator.ChildSlot(Next(RowCells + "@" + c), walk);
-                    var values = walk.Captures.Where(x => x.QueueIndex == cell && x.Key.EndsWith(".m_value", StringComparison.Ordinal)).ToArray();
+                    var values = slots[cell].Where(x => x.Key.EndsWith(".m_value", StringComparison.Ordinal)).ToArray();
                     row.Add(values is [var value] ? value.Key switch
                     {
                         "DoubleParameterValue.m_value" => value.Real,
@@ -305,7 +318,7 @@ internal sealed class FamilyFormulas
         WideBlockWalker.Capture Field(int slot, string key) => FieldOf(slot, key);
 
         WideBlockWalker.Capture FieldOf(int slot, string key) =>
-            _walk.Captures.Where(c => c.QueueIndex == slot && c.Key == key).ToArray() is [var field] ? field
+            (_slots ??= _walk.Captures.ToLookup(c => c.QueueIndex))[slot].Where(c => c.Key == key).ToArray() is [var field] ? field
                 : throw Unsupported("expression field " + key);
     }
 

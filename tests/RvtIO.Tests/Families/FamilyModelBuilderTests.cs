@@ -298,6 +298,26 @@ public class FamilyModelBuilderTests
         AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(SyntheticFamily.Extrusion, -1234, Width)] },
             "unrecognized-reference", "-1234");
 
+    // A line of a sketch is never part of the shape, so a parameter that shows or hides it changes nothing of the forms.
+    [Fact]
+    public void AParameterThatShowsALineOfASketchChangesNothing()
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(41, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 201)],
+        };
+
+        var (corners, start, end) = Shape(records, 5, 4);
+
+        Assert.Equal(Shape(SyntheticFamily.Leaf(), 5, 4).Corners, corners);
+        Assert.Equal((0, 4), (start, end));
+    }
+
+    [Fact]
+    public void AnyOtherAssociationOfALineRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(41, -1234, Width)] },
+            "unrecognized-reference", "association -1234 of element 41");
+
     [Fact]
     public void AnUnknownSketchConstraintRefuses() =>
         AssertRefused(SyntheticFamily.Leaf() with { Constraints = [new(40, "VarSketchEqualRadiusConstrObj")] },
@@ -439,6 +459,36 @@ public class FamilyModelBuilderTests
         };
 
         AssertRefused(records, "unrecognized-reference", "flags 137 of dimension 24");
+    }
+
+    // Revit 2022 writes the flags 140 on some unlocked labelled lengths of one segment too: no equality either.
+    [Fact]
+    public void AnUnlockedLabelledLengthWithTheFlags140HoldsItsLength()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with { Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = 140, SegmentFlags = [0] } : d).ToList() };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Theory]
+    [InlineData(140, 1, Height, false)]
+    [InlineData(140, 0, -1, false)]
+    [InlineData(140, 0, Height, true)]
+    [InlineData(136, 0, Height, false)]
+    public void AnyOtherLengthWithTheEqualityBitRefuses(long flags, long segment, long parameter, bool driven)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Flags = flags, SegmentFlags = [segment], ParameterIds = [parameter], DrivenSegments = new HashSet<int>(driven ? [0] : []) }
+                : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "segments of dimension 24");
     }
 
     /// <summary>The box with its height measured from a face of a host, element 60, newer than the top plane: nothing but

@@ -961,7 +961,8 @@ API between minor releases.
   does, a length of one segment from a place that is known says where it is saved, which is taken only when the host stores
   the face referred to there as the first or the last of its faces across the axis. The host stays there in every type, and
   so does a centre or origin plane that holds the same group of places, so a type that changes what is between them is
-  refused. A locked labelled length of one segment whose flags carry the bit of an equality (136 and 137) holds its length.
+  refused. A labelled length of one segment whose flags carry the bit of an equality holds its length: a locked one with the
+  flags 136 or 137, an unlocked one with 140 that is not computed from others.
 - A revolution of a whole turn about a line of its sketch along an axis of the sketch plane, whose profile is closed loops of
   straight lines (a cylinder, a ring, a cone, a stepped body, a slanted side) is computed like an extrusion: the surface of each
   line is cut into 18 facets, a line on the axis makes no face, a loop inside an odd number of loops is a hole, and a profile that
@@ -984,10 +985,78 @@ API between minor releases.
   the stored ones, every stored curved face lies on the cylinder of one arc along one segment of the path and these reach
   their corners, and all of them share one style and material. The path may also be a 3D path of straight lines, each picked
   from a straight line of one sketch that lies where the curve does (the file keeps a copy of the curves and, for each, the
-  line it was picked from): the picked lines are the path, so what moves them moves the sweep. A sweep of a profile family
-  or along edges, along a 3D path of an arc, of an edge of a form, of a slanted line or of lines of several sketches, along
-  an arc or a slanted line, or in a loaded family is refused, and a type in which the sweep would fold over itself is refused
-  as `degenerate-geometry`.
+  line it was picked from): the picked lines are the path, so what moves them moves the sweep. A sweep along edges, along a
+  3D path of an arc, of an edge of a form, of a slanted line or of lines of several sketches, along an arc or a slanted line,
+  or in a loaded family is refused, and a type in which the sweep would fold over itself is refused as `degenerate-geometry`.
+- The profile of a sweep may come from a loaded profile family. The family is solved as an extrusion of its loops and stands
+  with its origin on the path, turned by a multiple of a quarter turn or mirrored (not both), with no offsets and not
+  segmented. A length of the profile that the host drives is the host's, also when the profile family has a formula for it (a
+  round profile whose radius is half its diameter, with the radius driven by the host). A length the host does not drive keeps
+  the value the host holds for it; when the host drives anything and such a length or a driven parameter has a formula, or
+  drives several parameters of which one has a formula, the sweep is refused. Along an arc the profile must be made of arcs.
+  No face tag names a curve of such a profile: where three facets to the quarter do not give the stored faces, an arc takes as
+  many facets as there are faces on it along each segment of the path (the same on each), and is kept so only if the faces then
+  match. A read with `FineCircularEdges` stores circles cut finer than three to the quarter.
+  A profile family that holds more than one sketch of lines and arcs, a slanted side or an arc that only tangency holds is
+  refused.
+- A circle drawn as several arcs (four quarters, as a round profile family draws it) may leave one end of one arc without an
+  angle constraint, as two halves already could: the arcs are of one circle, join end to end and turn four quarters. The
+  sketch must put every place of the circle without the angle assumed at that end, or the arc is refused.
+- The profile of a sweep may hold a circle that its sketch keeps as one closed arc: it is read as its two halves, as for an
+  extrusion, and each half takes the faces the file stores for it, which the history of the sweep names by a tag of the half.
+  An alignment of an end face of a sweep (the face at the start or at the end of an open path) to a plane holds that end of the
+  path. An arc of the profile has as many facets along a segment as the file stores faces for its side, and three to the
+  quarter when it stores none; an arc whose sides along the segments of the path have different numbers of faces is refused
+  as `unsupported-construct`. A circle whose two halves the sketch does not hold stays one closed arc and is refused.
+- The path of a sweep may hold quarter arcs: arcs of a quarter turn in the plane of the path, between legs along the family
+  axes that run tangent into them, as the arc of a rounded corner. The 3D path may pick them from arcs of its sketch, as it
+  picks lines. The radius of each arc is a variable of the family, so a parameter moves it; the legs are shorter by the radius
+  at each end that an arc rounds, and a leg that no line of the file draws (an arc where the path starts or stops, or between
+  two arcs) has no length and no faces. Each end of an arc is read when an angle constraint holds it, or when it is joined to a
+  leg of the path and the path sketch holds exactly one tangent constraint for each such joint (a constraint names no line, so
+  a sketch with any other number of tangent constraints is refused). The profile is carried round each arc in flat divisions
+  (of 22.5 degrees, or as the stored faces cut the arc, see below), so the profile must be made of arcs (and circles) only, and a type whose radius is not larger than the reach of the
+  profile from the path is refused as `degenerate-geometry`. For the saved type each stored flat end face is one for one a face
+  of the sweep, and each stored curved face lies on the cylinder of an arc of the profile along a leg or on the torus of one
+  round an arc of the path and reaches its corners. A closed path with arcs, an arc between legs of another angle than a
+  quarter or off the family axes, and an arc whose ends nothing holds are refused.
+- A sweep whose path is one arc of any angle up to a half turn, in the plane of the path, is computed when a dimension of its
+  own holds the angle: an angular dimension between the two ends of the arc, whose label (a parameter, in radians) is the
+  angle of a type, or which, with no label, keeps the angle as drawn. The sketch holds one end of the arc at its angle and the
+  profile stands there, square to the path; the other end follows from the angle, so no other dimension or join may name it.
+  The arc leaves the held end along a family axis and its centre is across that on another, whichever way the plane of the
+  path and the arc lie, and its radius is a variable as for a quarter arc. The profile is carried round in as many flat
+  facets as it takes of at most 22.5 degrees each, which is four to a quarter as before; an angle of none or of more than a
+  half turn, and a radius not larger than the reach of the profile, are refused as `degenerate-geometry`. An angle that is
+  driven or measured against a plane, one that is not the angle of the arc as drawn (`inconsistent`), an arc whose ends the
+  sketch holds both or neither at an angle, a dimension to a face of such a sweep and a profile of straight lines along it
+  are refused. The file cuts each arc in divisions of its own, which its stored faces say (see below); with no stored faces
+  an arc is cut in divisions of 22.5 degrees at most.
+- The profile of a sweep along one arc may stand at any point of the arc, not only at the end the sketch holds. The profile is
+  carried round the path from where it stands, so the solid does not depend on that place: the profile drawn at an angle of the
+  arc is read as the one at the held end, turned about the centre of the arc (its sketch, the planes it is drawn from, the
+  directions of what is measured among them). A profile that is square to the arc where it stands is moved; a plane that is
+  not, an origin off the arc or its circle and a normal that is no direction are not. A profile measured to something outside
+  itself (a dimension from the profile to a plane or a line of the path) or hosting a form, a revolution or an instance (its
+  place would go with the angle of the arc, and the form would stay where it was drawn) is refused as `unsupported-construct`.
+- The arcs of the path of a sweep are cut as the file cuts them, which its stored faces say, for the saved type: the corners of the
+  faces round an arc stand at as many angles as it has divisions and one more, evenly from one end of it to the other, so the step
+  of the arc is its angle over the divisions, and each arc of the profile has as many faces on it as it has facets to a division,
+  the same round every arc of the path. A type that turns the arc through another angle (or has another radius) cuts it in as
+  many divisions of that step as it takes; the stored faces give the step of the saved type, and that the file cuts the arc of
+  another type by it has not been seen. A sweep with no stored faces keeps divisions of 22.5 degrees at most. An arc whose faces are cut unevenly,
+  in a number of faces that is not a whole number of facets to a division, or in facets that differ from one arc to another is
+  refused as `unsupported-construct`. The count of faces in the tag of a curved side is read along the legs only. The curved
+  faces of such a sweep are now compared with the stored ones one for one, by their corners, and no longer only as each lying on
+  a surface of the sweep and reaching its corners; a form that no type draws is still compared by its shape. The page
+  computes the same cut: the steps travel with the sweep.
+- The end faces of a sweep are read as the file stores them. The file stores the end faces of many sweeps looking into the solid
+  (those of a circle, as it does the caps of an extrusion of one), and how it comes to is not known, so a sweep whose stored end
+  faces are the ones it builds turned over, both of them, is built with its end faces turned over, in every type; the comparison
+  with the stored faces stays as strict as it was (corner by corner), only the way the end faces look is read from them. A sweep
+  whose end faces are turned over only in part, or whose faces are not those it builds in either way, is refused as
+  `saved-state-mismatch` as before. That the other types of the family store them the same way as the saved type has not been
+  seen; the page computes the same.
 - A combination of forms (`FamilyGeomCombination`, joined solid geometry) of extrusions, revolutions and sweeps of the family is
   computed: it is drawn as the faces of its members, whole, so where the members overlap the faces inside the union stay and the
   shell is not a trimmed one. The file stores the joined shape trimmed and tessellated again, so for the saved type each member is
@@ -997,6 +1066,8 @@ API between minor releases.
   shown or hidden whole; one that drives only some of them, or only the combination, is refused. A combination that the saved
   type hides in that way, whatever its forms are, does not make the shape of the saved type incomplete. A side alignment of two
   joined lines of a sketch that run along one axis is read as the relation the join already gives.
+- A family parameter that shows or hides a line of a sketch no longer refuses the types of a family: a line is no part of the
+  shape.
 - A form that no type draws (a void, or a form that is not shown at the Fine detail level) and that a dimension or an alignment
   names takes part in the relations of the family: it goes where they place it, so does what is tied to its faces, and it is not
   drawn. A side of it that nothing ties and a profile of it that a type would fold do not refuse the type. For the saved type its
@@ -1011,10 +1082,14 @@ API between minor releases.
   associations of the instance, its extrusions are solved like those of the host, and its faces are placed by the origin and
   the basis of the instance. For the saved type the placed faces must be the faces the file stores for the instance, one for
   one, and each face takes the style of the stored face it is. A type of the host that chooses another type of the loaded
-  family is refused alone. A loaded family of several types, with hidden or void content, a revolution, a combination, an
+  family is refused alone. The parameter of the host that shows or hides an instance gives the loaded family nothing: an
+  instance with one is computed too (it was refused as `unrecognized-reference`). A loaded family of several types, with hidden or void content, a revolution, a combination, an
   instance or a parameter of visibility or material of its own, or an instance whose basis is no rotation, is refused with the
-  reason. A shared parameter that a loaded family uses is read from the first block of the file. A dimension that holds an
-  angle, reference lines that lie apart from the drawn lines of a sketch and an instance tied to a work plane are read as relations.
+  reason. An instance that can be neither computed nor taken from the file and that the saved type hides (a warning sign that
+  a type out of range shows) no longer refuses the family: a type that hides it draws nothing of it and is computed, and only
+  a type that shows it is refused with the reason. A shared parameter that a loaded family uses is read from the first block
+  of the file. A dimension that holds an angle, reference lines that lie apart from the drawn lines of a sketch and an
+  instance tied to a work plane are read as relations.
 - The scene of a family file and the computed types of it draw a round form round: a circle of an extrusion or a surface of a
   revolution that the file keeps as a few flat faces (eight facets for the circles of the flanges of the valve, 18 for a revolution)
   is cut into 720 facets, so the volume of what is drawn is the exact volume to 1.3e-5 (the valve: the body to 1e-3, the ring and
@@ -1182,6 +1257,8 @@ API between minor releases.
 
 ### Fixed
 
+- A family whose size tables have many rows opens in seconds: each cell of a table, and each part of a formula, was looked
+  for among all the fields of the record, which could take hours.
 - A cylinder or a surface of revolution with no trim edge, or a trimmed one with a single row of samples, takes no more
   grid cells than a trimmed face may (20000; 1024 at the coarse level), and the angular samples of a surface of a huge
   radius are bounded. A damaged file could otherwise ask for tens of gigabytes.

@@ -178,6 +178,26 @@ public sealed class ParameterFormulaEvaluatorTests
         Assert.Equal(10, InFamily(Call(If, Call(Not, False), new Num(10), new Num(20))));
     }
 
+    // A record with large size tables has hundreds of thousands of fields. The parts of a formula are found without searching
+    // all of them: searching would take this formula about half a minute.
+    [Fact]
+    public void TheFamilyEvaluatorDoesNotSearchTheWholeRecordForEachPartOfAFormula()
+    {
+        static Node Sum(int ones) => ones == 1 ? new Num(1) : new Binary(Add, Sum(ones / 2), Sum(ones - ones / 2));
+        var (walk, root) = Tree(Sum(2048));
+        for (int i = 0; i < 500_000; i++)
+            walk.Captures.Add(new("other", WideBlockWalker.CaptureKind.Integer, i, 0, null, false, int.MaxValue, "x", "other"));
+        var rows = new Dictionary<long, FamilyFormulas.Row> { [1] = new(1, StorageType.Double, root, false, default) };
+        var formulas = new FamilyFormulas(Walker, walk, rows, []);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var (values, refusal) = formulas.Evaluate(_ => null);
+
+        Assert.InRange(watch.Elapsed.TotalSeconds, 0, 10);
+        Assert.Null(refusal);
+        Assert.Equal(2048, values![1]);
+    }
+
     [Fact]
     public void RefusesAComparisonThatRevitMaySuppressAndAnyOtherOperator()
     {

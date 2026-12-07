@@ -17,8 +17,11 @@ public class FamilyPickedPathTests
     private static Dictionary<int, FamilySketchLine> Lines(params FamilySketchLine[] lines) => lines.ToDictionary(line => line.Id);
 
     private static FamilyPickedPath? From(IReadOnlyList<(int Tag, double[] Start, double[] End)> curves, bool closed,
-        Dictionary<int, int> picks, Dictionary<int, FamilySketchLine> lines, out string? why) =>
-        FamilyPickedPath.From(curves, closed, picks, lines, out why);
+        Dictionary<int, int> picks, Dictionary<int, FamilySketchLine> lines, out string? why, HashSet<int>? arcs = null) =>
+        FamilyPickedPath.From(curves, closed, picks, lines, arcs ?? [], out why);
+
+    private static FamilySketchLine ArcLine(int id, double[] start, double[] end) =>
+        new(id, Sketch, false, start, end, new FamilyArc([-0.5, 0, 1.5], [1, 0, 0], [0, 0, 1], 0.5, Math.PI, Math.PI / 2));
 
     // The three sides of a door opening: up the left, across the top and down the right.
     private static readonly (int Tag, double[] Start, double[] End)[] Sides =
@@ -114,6 +117,35 @@ public class FamilyPickedPathTests
 
         Assert.Null(From(Sides, false, new() { [1] = 61, [2] = 62, [3] = 63 }, lines, out var why));
         Assert.Contains("line 62", why);
+    }
+
+    // A curve of the path that is an arc is picked from an arc of the sketch, as one that is a line is from a line.
+    [Fact]
+    public void AnArcOfThePathIsPickedFromAnArcAndALineFromALine()
+    {
+        var curves = new[] { Curve(1, [-1, 0, 0], [-1, 0, 1.5]), Curve(2, [-1, 0, 1.5], [-0.5, 0, 2]), Curve(3, [-0.5, 0, 2], [1, 0, 2]) };
+        var lines = Lines(Line(61, [-1, 0, 0], [-1, 0, 1.5]), ArcLine(65, [-1, 0, 1.5], [-0.5, 0, 2]), Line(62, [-0.5, 0, 2], [1, 0, 2]));
+        var picks = new Dictionary<int, int> { [1] = 61, [2] = 65, [3] = 62 };
+
+        var path = From(curves, false, picks, lines, out var why, arcs: [2]);
+
+        Assert.Null(why);
+        Assert.Equal([new(61, false), new(65, false), new(62, false)], path!.Curves);
+        // An arc curve picked from a line, and a line curve picked from an arc.
+        Assert.Null(From(curves, false, picks, lines, out why));
+        Assert.Contains("line 65", why);
+        Assert.Null(From(curves, false, picks, lines, out why, arcs: [1, 2]));
+        Assert.Contains("line 61", why);
+    }
+
+    [Fact]
+    public void AnArcRunBackwardsIsReversed()
+    {
+        var path = From([Curve(1, [-0.5, 0, 2], [-1, 0, 1.5])], false, new() { [1] = 65 },
+            Lines(ArcLine(65, [-1, 0, 1.5], [-0.5, 0, 2])), out var why, arcs: [1]);
+
+        Assert.Null(why);
+        Assert.Equal(new FamilyProfileCurve(65, true), Assert.Single(path!.Curves));
     }
 
     [Fact]

@@ -12,6 +12,19 @@ internal static class FamilySavedState
         Func<FamilyExtrusion, FamilyFaceKey, int> material, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored) =>
         Match(model, values, material, stored).Refusal;
 
+    /// <summary>The model with the arcs of the paths of its sweeps cut as the stored faces cut them (see
+    /// <see cref="FamilySweepBuilder.Cut(FamilyModel, IReadOnlyDictionary{int, IReadOnlyList{GeoFace}})"/>), and the stored face
+    /// that each face it builds at the stored positions is (see <see cref="Match"/>); or why the stored state is not reproduced.</summary>
+    internal static (FamilyModel? Model, Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Reproduce(
+        FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
+        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored)
+    {
+        var (cut, refusal) = FamilySweepBuilder.Cut(model, stored);
+        if (cut == null) return (null, null, refusal);
+        var (faces, mismatch) = Match(cut, values, material, stored);
+        return faces == null ? (null, null, mismatch) : (cut, faces, null);
+    }
+
     /// <summary>The stored face that each face built at the stored positions is, by the element and the face of the model;
     /// or why the stored state is not reproduced. <paramref name="values"/> are those of the saved type, and
     /// <paramref name="material"/> gives the material of a face in it.</summary>
@@ -172,6 +185,10 @@ internal static class FamilySavedState
         }
         return holes.Count == 0;
     }
+
+    /// <summary>Whether two faces have the same corners in the same order, from any of them; neither their normals nor their styles
+    /// are compared (the normal a curved face of the file holds is that of no one point of it).</summary>
+    internal static bool SameCorners(GeoFace built, GeoFace stored) => SameLoop(built.OuterVertices, stored.OuterVertices);
 
     private static bool Close(double[] a, double[] b) =>
         a.Length == 3 && b.Length == 3 && Enumerable.Range(0, 3).All(i => Math.Abs(a[i] - b[i]) <= Tolerance);

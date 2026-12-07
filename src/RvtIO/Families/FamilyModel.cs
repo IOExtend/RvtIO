@@ -60,18 +60,44 @@ internal readonly record struct FamilyStep(int Axis, int Way);
 internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Second);
 
 /// <summary>
+/// The one arc of a path of a sweep that is the whole path and turns through an angle the type gives: <c>Radius</c> and
+/// <c>Angle</c> (in radians) are the variables of its radius and of the angle, and <c>Centre</c> is the direction from where
+/// the profile stands to the centre of the arc, along an axis of the plane of the path. The path then holds one corner, where the
+/// profile stands, and one step, the way the path leaves it.
+/// </summary>
+internal readonly record struct FamilyTurn(int Radius, int Angle, FamilyStep Centre);
+
+/// <summary>
 /// A sweep of closed loops of straight lines and arcs along a path of straight segments in the plane across the axis
 /// <c>Normal</c>, each along another of its axes than the one before, which meet at mitres. <c>Path</c> holds the corners of
 /// the path: segment i runs from corner i to the next one (the first again in a <c>Closed</c> path) the way <c>Steps[i]</c>
 /// says. The loops are drawn on the segment <c>On</c>, in the plane across it; the component along its axis is not used. A
 /// point of a profile keeps its distance from each segment to the side of it the profile plane has it on, and its coordinate
-/// along <c>Normal</c>. <c>Arcs</c> is as that of an extrusion.
+/// along <c>Normal</c>. <c>Arcs</c> is as that of an extrusion. A corner of an open path may be rounded by a quarter arc that is
+/// tangent to both its legs: <c>Bends[i]</c> is the variable of its radius for corner i, or -1 for a corner without one (the list
+/// is empty for a path without arcs). The corner is then where the two legs would meet, and each leg ends that radius short of
+/// it; a leg of the path that is no line of the file (before an arc that starts the path, after one that ends it, between two arcs)
+/// is the rest of the way to that corner, which the radius uses up.
 /// </summary>
 internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<FamilyVertex> Path, IReadOnlyList<FamilyStep> Steps,
     bool Closed, int On, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, long? MaterialParameterId, long? VisibilityParameterId,
     IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
 {
     public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
+
+    public IReadOnlyList<int> Bends { get; init; } = [];
+
+    /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
+    public FamilyTurn? Turn { get; init; }
+
+    /// <summary>How far each arc of the path turns in one division, in radians: the arc that is the whole path first, then the arcs
+    /// round the corners in order. An arc is cut in as many divisions of its step as it takes to turn through its angle; the file says
+    /// the step (see <see cref="FamilySweepBuilder"/>), and an arc that has none is cut in divisions of 22.5 degrees.</summary>
+    public IReadOnlyList<double> RingSteps { get; init; } = [];
+
+    /// <summary>Set when the file stores the end faces of an open path looking into the solid, both of them (see
+    /// <see cref="FamilySweepBuilder"/>); they are then built so, in every type.</summary>
+    public bool CapsTurned { get; init; }
 }
 
 /// <summary>

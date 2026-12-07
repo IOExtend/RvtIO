@@ -308,6 +308,43 @@ public class FamilyArcTests
         AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1)) }, "unsupported-construct", "42");
     }
 
+    // A round profile family draws its circle as four quarters and holds seven of their eight ends at an angle.
+    [Theory]
+    [InlineData(44, 1)]
+    [InlineData(41, 0)]
+    [InlineData(42, 1)]
+    public void ACircleOfFourQuartersWithOneEndFreeIsStillACircle(int arc, int end)
+    {
+        var disc = SyntheticArcs.QuarterDisc();
+
+        var (model, positions) = Solve(disc with { ArcEndAngles = Without(disc, (arc, end)) }, (Diameter, 3));
+
+        Assert.Equal((1.5, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((0, 1.5), Corner(model, positions, 0, 1));
+        Assert.All(model.Extrusions[0].Arcs![0], a => Assert.Equal(1.5, positions[a!.Value.Radius], 1e-12));
+    }
+
+    [Fact]
+    public void FourQuartersWithMoreFreeEndsOrNotOfOneCircleAreUnsupported()
+    {
+        var disc = SyntheticArcs.QuarterDisc();
+
+        AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1), (44, 1)) }, "unsupported-construct", "42");
+        var other = disc.WithLine(42, _ => SyntheticArcs.Arc(42, 40, [0, 0.5, 0], 0.5, Math.PI / 2, Math.PI));
+        AssertRefused(other with { ArcEndAngles = Without(disc, (44, 1)) }, "unsupported-construct", "44");
+    }
+
+    // Without a plane for one of the points where the quarters join, the angle assumed at the free end would be all that puts
+    // the circle: Revit leaves that open.
+    [Fact]
+    public void AFreeEndIsNotWhatPutsTheCircle()
+    {
+        var disc = SyntheticArcs.QuarterDisc();
+        var loose = disc with { Dimensions = [.. disc.Dimensions.Where(d => d.Id != 33)] };
+
+        AssertRefused(loose with { ArcEndAngles = Without(disc, (44, 1)) }, "unsupported-construct", "44");
+    }
+
     // A damaged file: the other curve of a two-arc loop is a line that was not read. It is a refusal, not an exception, whichever
     // curve of the loop is looked at first.
     [Theory]
@@ -646,6 +683,32 @@ internal static class SyntheticArcs
                 new(40, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 41),
             ], [], new HashSet<long>(), [], [new FamilyRadialDimension(25, new(41, 0, -1), parameter, value, 12, 0, false, style)],
             EndAngles(41, 42));
+    }
+
+    /// <summary>The circle of <see cref="Disc"/> drawn as the four quarters 41 to 44: the points where they join are on the
+    /// centre planes, and nothing names a centre.</summary>
+    public static FamilyRecords QuarterDisc()
+    {
+        var disc = Disc();
+        int[] arcs = [41, 42, 43, 44];
+        return disc with
+        {
+            Lines = [.. arcs.Select((id, i) => Arc(id, 40, [0, 0, 0], 1, i * Math.PI / 2, (i + 1) * Math.PI / 2))],
+            Joints = [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)],
+            Dimensions =
+            [
+                .. disc.Dimensions.Where(d => d.Id is 24 or 34),
+                SyntheticFamily.Alignment(30, 1, (4, 0, -1), (41, 0, 0)), SyntheticFamily.Alignment(31, 0, (1, 0, -1), (41, 0, 1)),
+                SyntheticFamily.Alignment(32, 1, (4, 0, -1), (42, 0, 1)), SyntheticFamily.Alignment(33, 0, (1, 0, -1), (43, 0, 1)),
+            ],
+            Extrusions = [disc.Extrusions[0] with
+            {
+                Loops = [[0, 1, 2, 3]],
+                ProfileCurves = arcs.Select((id, key) => (id, key)).ToDictionary(p => p.key, p => new FamilyProfileCurve(p.id, false)),
+                FaceHistory = new Dictionary<int, int[]> { [1] = [1], [0] = [2], [2] = [3, 0], [3] = [3, 1], [4] = [3, 2], [5] = [3, 3] },
+            }],
+            ArcEndAngles = EndAngles(arcs),
+        };
     }
 
     /// <summary>The circle of <see cref="Disc"/> as the file has it: the closed arc 41 is all the sketch holds, and the profile

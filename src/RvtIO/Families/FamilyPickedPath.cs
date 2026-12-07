@@ -9,10 +9,11 @@ internal sealed record FamilyPickedPath(IReadOnlyList<FamilyProfileCurve> Curves
 
     /// <summary>The path whose <paramref name="curves"/> (by tag, each from its start to its end, in the order the path runs) were
     /// picked from the lines <paramref name="picks"/> names by tag, or null with <paramref name="why"/>: a curve with no
-    /// pick, a line that is no straight line of a sketch, lines of more than one sketch, a line twice, a line that is not where its
-    /// curve is, curves that do not meet, a closed path that does not close.</summary>
+    /// pick, a line that is no straight line of a sketch (no arc, for a curve whose tag is in <paramref name="arcs"/>), lines of
+    /// more than one sketch, a line twice, a line that is not where its curve is, curves that do not meet, a closed path that does
+    /// not close.</summary>
     internal static FamilyPickedPath? From(IReadOnlyList<(int Tag, double[] Start, double[] End)> curves, bool closed,
-        IReadOnlyDictionary<int, int> picks, IReadOnlyDictionary<int, FamilySketchLine> lines, out string? why)
+        IReadOnlyDictionary<int, int> picks, IReadOnlyDictionary<int, FamilySketchLine> lines, IReadOnlySet<int> arcs, out string? why)
     {
         why = null;
         if (curves.Count == 0)
@@ -30,9 +31,11 @@ internal sealed record FamilyPickedPath(IReadOnlyList<FamilyProfileCurve> Curves
                 why = $"curve {tag} picked from nothing";
                 return null;
             }
-            if (!lines.TryGetValue(id, out var line) || line.SketchId <= 0 || !line.IsStraight || line.Arc != null)
+            bool arc = arcs.Contains(tag);
+            if (!lines.TryGetValue(id, out var line) || line.SketchId <= 0
+                || (arc ? line.Arc == null : !line.IsStraight || line.Arc != null))
             {
-                why = $"line {id} of curve {tag} is no straight line of a sketch";
+                why = $"line {id} of curve {tag} is no {(arc ? "arc" : "straight line")} of a sketch";
                 return null;
             }
             if (!used.Add(id))

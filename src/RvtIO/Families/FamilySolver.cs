@@ -122,6 +122,12 @@ internal static class FamilySolver
             yield return corner.Y;
             yield return corner.Z;
         }
+        foreach (int radius in sweep.Bends.Where(radius => radius >= 0)) yield return radius;
+        if (sweep.Turn is { } turn)
+        {
+            yield return turn.Radius;
+            yield return turn.Angle;
+        }
         int along = sweep.Steps[sweep.On].Axis;
         foreach (var vertex in sweep.Loops.SelectMany(loop => loop).Concat(sweep.Gaps.SelectMany(gap => new[] { gap.First, gap.Second })))
         {
