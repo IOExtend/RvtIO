@@ -367,7 +367,7 @@ public partial class RvtFileReader
             fileStreamsReleased = state.FileStreamsReleasedBeforeBlocks = true;
             ReleaseStreams(partitionStreams, framedStreams);
         }
-        var nonRecordChunks = ClassifyAndParseRecords(chunks, state, diag, progress);
+        var (nonRecordChunks, isNonRecordChunk) = ClassifyAndParseRecords(chunks, state, diag, progress);
         TraceSourceRecords("record classification and rebar");
         LogPhase("Records parsed");
 
@@ -497,13 +497,18 @@ public partial class RvtFileReader
         var forgeHitsByChunk = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>?[state.Chunks.Count];
         var rawCaptionsByChunk = new Dictionary<Guid, string>?[state.Chunks.Count];
         var ownedCaptionsByChunk = new Dictionary<uint, (Guid Guid, string Caption)>?[state.Chunks.Count];
+        var wallFunctionsByChunk = new List<(uint Id, int Function)>?[state.Chunks.Count];
+        var familyForgeIdsByChunk = new Dictionary<uint, List<string>>?[state.Chunks.Count];
         var nonRecordReferences = new HashSet<PartitionChunks.Chunk>(nonRecordChunks.Count, ReferenceEqualityComparer.Instance);
         for (int i = 0; i < nonRecordChunks.Count; i++) nonRecordReferences.Add(nonRecordChunks.Reference(i));
         PartitionChunks.ScanReadOnly(state.Chunks, 0, state.Chunks.Count, (ci, chunk) =>
         {
-            // Read each inflated chunk once for the ForgeId and raw caption passes.
+            // Reuse this chunk for the search passes that only need its own bytes.
             var ownerLookup = nonRecordReferences.Contains(chunks.Reference(ci)) ? state : null;
             rawCaptionsByChunk[ci] = ScanRawParameterCaptions(chunk, ownerLookup, out ownedCaptionsByChunk[ci]);
+            wallFunctionsByChunk[ci] = ScanWallFunctions(chunk);
+            if (isNonRecordChunk[ci] && state.Records.Count != 0)
+                familyForgeIdsByChunk[ci] = ScanFamilyForgeIds(chunk, state.AllKnownIds);
             for (int j = 5; j + forgeMarker.Length <= chunk.Length; j++)
             {
                 int next = chunk[j..].IndexOf(forgeMarker);
@@ -855,41 +860,12 @@ public partial class RvtFileReader
         // ForgeIds with ParamElems by their order within the family.
         if (state.Records.Count > 0 && forgeIdToCaption.Count > 0)
         {
-            // Collect ForgeIds per 0x0725 block element
-            var familyForgeIds = new Dictionary<uint, List<string>>(); // 0x0725 elemId to ForgeIds
-            foreach (var chunk in state.NonRecordChunks)
+            // Non-record chunks were scanned in partition order. Later blocks for an owner still win.
+            var familyForgeIds = new Dictionary<uint, List<string>>();
+            foreach (var matches in familyForgeIdsByChunk)
             {
-                int pos = 0;
-                while (pos + 16 <= chunk.Length)
-                {
-                    uint beid = BitConverter.ToUInt32(chunk, pos);
-                    int bsz = BitConverter.ToInt32(chunk, pos + 8);
-                    uint bci = BitConverter.ToUInt32(chunk, pos + 12);
-                    if (bsz < 0 || bsz > chunk.Length - pos - 16) break;
-                    if ((bci & 0xFFFF) == 0x0725 && bsz > 100 && beid > 0 && state.AllKnownIds.Contains(beid))
-                    {
-                        int dstart = pos + 16, dend = dstart + bsz;
-                        var forgeList = new List<string>();
-                        for (int j = dstart; j + 40 <= dend; j++)
-                        {
-                            if (chunk[j] != 0x61 || chunk[j + 1] != 0x00) continue;
-                            var fsb = new System.Text.StringBuilder();
-                            for (int k = 0; j + k * 2 + 1 < dend; k++)
-                            {
-                                byte lo = chunk[j + k * 2], hi = chunk[j + k * 2 + 1];
-                                if (hi != 0 || lo < 0x20 || lo > 0x7E) break;
-                                fsb.Append((char)lo);
-                                if (fsb.Length > 200) break;
-                            }
-                            string fid = fsb.ToString();
-                            if (fid.StartsWith("autodesk.parameter.aec.revit.family:"))
-                            { forgeList.Add(fid); j += fid.Length * 2; }
-                        }
-                        if (forgeList.Count > 0)
-                            familyForgeIds[beid] = forgeList;
-                    }
-                    pos += 16 + bsz;
-                }
+                if (matches == null) continue;
+                foreach (var (owner, forgeIds) in matches) familyForgeIds[owner] = forgeIds;
             }
 
             // For each family (0x0725 block owner), find the document ParamElems with the same owner/family ref:
@@ -940,6 +916,25 @@ public partial class RvtFileReader
             }
             if (cdrMapped > 0) diag?.WriteLine($"  0x0725 family to ParamElem pairing: {cdrMapped} names");
         }
+        Array.Clear(familyForgeIdsByChunk);
+
+        void ApplyWallFunctions()
+        {
+            // Keep the original non-record-before-record priority, regardless of scan scheduling.
+            Apply(nonRecord: true);
+            Apply(nonRecord: false);
+            Array.Clear(wallFunctionsByChunk);
+
+            void Apply(bool nonRecord)
+            {
+                for (int i = 0; i < wallFunctionsByChunk.Length; i++)
+                {
+                    if (wallFunctionsByChunk[i] is not { } matches || isNonRecordChunk[i] != nonRecord) continue;
+                    foreach (var (id, function) in matches)
+                        if (state.AllKnownIds.Contains(id)) state.WallTypeFunctions.TryAdd(id, function);
+                }
+            }
+        }
 
         FramedElementTypes? retainedTypes = null;
         using var locationLog = releasePartitions && diag != null ? new StringWriter(diag.FormatProvider) : null;
@@ -969,7 +964,7 @@ public partial class RvtFileReader
         bool hasTypeSchema = false;
         if (releasePartitions)
         {
-            ExtractWallFunctions(state);
+            ApplyWallFunctions();
             // The schema the type references are read by without the release: the file's own one when it has one.
             if (fileStreamsReleased)
             {
@@ -1047,8 +1042,7 @@ public partial class RvtFileReader
         ElementBuilder.CompactSceneNameCandidates(state);
 
         LogPhase("Parameter keys remapped");
-        // Scan the original chunks before the element records occupy the heap.
-        if (!releasePartitions) ExtractWallFunctions(state);
+        if (!releasePartitions) ApplyWallFunctions();
 
         // a file with 64-bit ids lists the elements of its element table only (the record and stream heuristics also find ids of the
         // loaded families' own documents)
@@ -2575,11 +2569,13 @@ public partial class RvtFileReader
         return new EpisodeTableParseResult { Guids = result, X = x, DetachGuid = detachGuid };
     }
 
-    private static PartitionChunks ClassifyAndParseRecords(PartitionChunks chunks, ParsingState state, TextWriter? diag,
+    private static (PartitionChunks NonRecords, bool[] IsNonRecordChunk) ClassifyAndParseRecords(
+        PartitionChunks chunks, ParsingState state, TextWriter? diag,
         IProgress<RvtReadProgress>? progress = null)
     {
         var records = new PartitionChunks(chunks.Store);
         var other = new PartitionChunks(chunks.Store);
+        var isNonRecordChunk = new bool[chunks.Count];
         var fields = chunks.Store is { } backing ? new ElementRecordFieldStore(backing) : null;
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         if (chunks.Count > 0) progress?.Report(new("element-records", 0, chunks.Count));
@@ -2623,6 +2619,7 @@ public partial class RvtFileReader
             else
             {
                 other.Add(chunks.Reference(index));
+                isNonRecordChunk[index] = true;
             }
         }
 
@@ -2631,7 +2628,7 @@ public partial class RvtFileReader
         state.NonRecordChunks = other;
         var extraCount = state.Records.Keys.Count(k => !state.ElemTable.ContainsKey(k));
         diag?.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
-        return other;
+        return (other, isNonRecordChunk);
     }
 
     /// <summary>Records exact terminal-name provenance only for the three type-side
@@ -4181,38 +4178,65 @@ public partial class RvtFileReader
         }
     }
 
-    /// <summary>
-    /// Scan all chunks for blocks with classIdx=0x00012100 (CompoundStructure) to extract wall function enum.
-    /// BlockParser may miss these blocks if they span chunk boundaries; this scan uses direct byte matching.
-    /// </summary>
-    private static void ExtractWallFunctions(ParsingState state)
+    /// <summary>Finds unaligned CompoundStructure records within a chunk in byte order.</summary>
+    private static List<(uint Id, int Function)>? ScanWallFunctions(ReadOnlySpan<byte> chunk)
     {
         // classIdx bytes: 00 21 01 00 (little-endian 0x00012100)
         ReadOnlySpan<byte> classIdxPattern = [0x00, 0x21, 0x01, 0x00];
 
-        foreach (var chunk in state.NonRecordChunks.Concat(state.RecordChunks))
+        List<(uint, int)>? matches = null;
+        int lastStart = chunk.Length - 16 - 0x1C;
+        for (int i = 0; i <= lastStart; i++)
         {
-            // Scan for the classIdx pattern at offset +12 from a potential block header
-            int lastStart = chunk.Length - 16 - 0x1C;
-            for (int i = 0; i <= lastStart; i++)
-            {
-                int next = chunk.AsSpan(i + 12, lastStart - i + classIdxPattern.Length).IndexOf(classIdxPattern);
-                if (next < 0) break;
-                i += next;
+            int next = chunk.Slice(i + 12, lastStart - i + classIdxPattern.Length).IndexOf(classIdxPattern);
+            if (next < 0) break;
+            i += next;
 
-                uint eid = BitConverter.ToUInt32(chunk, i);
-                if (eid == 0 || !state.AllKnownIds.Contains(eid)) continue;
+            uint eid = BitConverter.ToUInt32(chunk[i..]);
+            if (eid == 0) continue;
+            uint dataSize = BitConverter.ToUInt32(chunk[(i + 8)..]);
+            if (dataSize is < 0x1C or > 500_000) continue;
 
-                uint dataSize = BitConverter.ToUInt32(chunk, i + 8);
-                if (dataSize < 0x1C || dataSize > 500_000) continue;
-
-                // Read function enum at data offset 0x18 (block header is 16 bytes)
-                int dataStart = i + 16;
-                int funcVal = BitConverter.ToInt32(chunk, dataStart + 0x18);
-                if (funcVal >= 0 && funcVal <= 5)
-                    state.WallTypeFunctions.TryAdd(eid, funcVal);
-            }
+            int function = BitConverter.ToInt32(chunk[(i + 16 + 0x18)..]);
+            if (function is >= 0 and <= 5) (matches ??= []).Add((eid, function));
         }
+        return matches;
+    }
+
+    private static readonly byte[] FamilyForgeIdMarker = System.Text.Encoding.Unicode.GetBytes("autodesk.parameter.aec.revit.family:");
+
+    internal static Dictionary<uint, List<string>>? ScanFamilyForgeIds(ReadOnlySpan<byte> chunk, HashSet<uint> knownIds)
+    {
+        ReadOnlySpan<byte> marker = FamilyForgeIdMarker;
+        Dictionary<uint, List<string>>? matches = null;
+        for (int pos = 0; pos <= chunk.Length - 16;)
+        {
+            uint owner = BitConverter.ToUInt32(chunk[pos..]);
+            int size = BitConverter.ToInt32(chunk[(pos + 8)..]);
+            uint classIdx = BitConverter.ToUInt32(chunk[(pos + 12)..]);
+            if (size < 0 || size > chunk.Length - pos - 16) break;
+            int start = pos + 16;
+            pos = start + size;
+            if ((classIdx & 0xFFFF) != 0x0725 || size <= 100 || owner == 0 || !knownIds.Contains(owner)) continue;
+
+            var body = chunk.Slice(start, size);
+            List<string>? forgeIds = null;
+            for (int offset = 0; offset <= body.Length - marker.Length;)
+            {
+                int next = body[offset..].IndexOf(marker);
+                if (next < 0) break;
+                offset += next;
+                int end = offset + marker.Length;
+                // The caption pass reads at most 201 printable ASCII code units.
+                while (end + 1 < body.Length && end - offset < 402
+                    && body[end + 1] == 0 && body[end] is >= 0x20 and <= 0x7E)
+                    end += 2;
+                (forgeIds ??= []).Add(System.Text.Encoding.Unicode.GetString(body[offset..end]));
+                offset = end + 1;
+            }
+            if (forgeIds != null) (matches ??= new())[owner] = forgeIds;
+        }
+        return matches;
     }
 
     private static void ExtractForgeParamDefs(ParsingState state)

@@ -35,6 +35,32 @@ public class ReleasePartitionsWiringTests
         finally { File.Delete(path); }
     }
 
+    [Fact]
+    public void FamilyForgeIdsComeFromTheLastMatchingBlockForAKnownOwner()
+    {
+        const string prefix = "autodesk.parameter.aec.revit.family:";
+        byte[] data =
+        [
+            .. FamilyBlock(10, prefix + "1-1.0"),
+            .. FamilyBlock(11, prefix + "2-1.0"),
+            .. FamilyBlock(10, prefix + "3-1.0", prefix + "4-1.0"),
+            .. BitConverter.GetBytes(10), .. new byte[4], .. BitConverter.GetBytes(int.MaxValue), .. BitConverter.GetBytes(0x0725),
+            .. FamilyBlock(10, prefix + "5-1.0"),
+        ];
+
+        var matches = RvtFileReader.ScanFamilyForgeIds(data, [10]);
+
+        var owner = Assert.Single(matches!);
+        Assert.Equal(10u, owner.Key);
+        Assert.Equal([prefix + "3-1.0", prefix + "4-1.0"], owner.Value);
+
+        static byte[] FamilyBlock(int owner, params string[] forgeIds)
+        {
+            byte[] body = [0x61, 0, 0x7f, .. new byte[22], .. Encoding.Unicode.GetBytes(string.Join("\0\0", forgeIds)), .. new byte[32]];
+            return [.. BitConverter.GetBytes(owner), .. new byte[4], .. BitConverter.GetBytes(body.Length), .. BitConverter.GetBytes(0x0725), .. body];
+        }
+    }
+
     private static void WriteModel(string path)
     {
         int gridChainClass = 0, gridTypeClass = 0;
