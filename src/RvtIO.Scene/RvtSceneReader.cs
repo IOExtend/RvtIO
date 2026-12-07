@@ -701,7 +701,7 @@ public static class RvtSceneReader
     private static IEnumerable<(int GeometryId, int MaterialId)> AddGeometries(SceneDocument scene,
         IReadOnlyList<TriangleMesh> meshes, MeshVector origin, SceneMeshScratch? scratch)
     {
-        if (scratch != null && meshes is SceneMeshScratch.MeshList { Origin: not null } stored)
+        if (scratch != null && meshes is SceneMeshScratch.MeshList stored)
         {
             foreach (var mesh in stored.StoredMeshes)
             {
@@ -709,9 +709,9 @@ public static class RvtSceneReader
                 scene.Geometries.Add(new SceneGeometry
                 {
                     Id = id, Topology = SceneTopology.Triangles,
-                    Vertices = scratch.Store(RelativeVertices(mesh.Positions.ReadAll(), origin)),
+                    Vertices = scratch.StoreSceneVectors(mesh.Positions, origin),
                     Indices = mesh.Indices,
-                    Normals = mesh.SceneNormals!,
+                    Normals = mesh.SceneNormals ?? scratch.StoreSceneVectors(mesh.Normals!),
                 });
                 yield return (id, mesh.Material);
             }
@@ -742,12 +742,14 @@ public static class RvtSceneReader
     {
         var vertices = new Vector3d[positions.Length / 3];
         for (int vertex = 0; vertex < vertices.Length; vertex++)
-            vertices[vertex] = new Vector3d(
-                (positions[3 * vertex] - origin.X) * MetresPerFoot,
-                (positions[3 * vertex + 1] - origin.Y) * MetresPerFoot,
-                (positions[3 * vertex + 2] - origin.Z) * MetresPerFoot);
+            vertices[vertex] = RelativeVertex(positions, 3 * vertex, origin);
         return vertices;
     }
+
+    internal static Vector3d RelativeVertex(double[] positions, int start, MeshVector origin) =>
+        new((positions[start] - origin.X) * MetresPerFoot,
+            (positions[start + 1] - origin.Y) * MetresPerFoot,
+            (positions[start + 2] - origin.Z) * MetresPerFoot);
 
     internal static Vector3d[] SceneNormals(double[] values)
     {

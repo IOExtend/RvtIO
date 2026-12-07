@@ -579,20 +579,23 @@ public class RvtSceneReaderTests
         Assert.Equal(expected.Diagnostics, actual.Diagnostics);
         var triangles = meshes.Elements.SelectMany(element => element.Meshes).Concat(meshes.Symbols.Values.SelectMany(group => group));
         long positionBytes = triangles.Sum(mesh => (long)mesh.Positions.Length * sizeof(double));
-        long otherBytes = triangles.Sum(mesh => (long)mesh.Normals.Length * sizeof(double) + (long)mesh.Indices.Length * sizeof(int));
-        Assert.Equal(positionBytes + (reuseSceneArrays ? 0 : otherBytes), stream.Length - before);
+        long normalBytes = triangles.Sum(mesh => (long)mesh.Normals.Length * sizeof(double));
+        Assert.Equal(positionBytes + (reuseSceneArrays ? 0 : normalBytes), stream.Length - before);
     }
 
-    [Fact]
-    public void ReusedNormalsAndIndicesPreserveValuesAcrossScratchPages()
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(true, 2)]
+    public void PagedSceneVectorsPreserveValuesAcrossScratchPages(bool reuseSceneArrays, int trailingComponents)
     {
         const int count = 17_004;
         using var stream = new MemoryStream();
-        var scratch = new SceneMeshScratch(stream, reuseSceneArrays: true);
+        var scratch = new SceneMeshScratch(stream, reuseSceneArrays);
         var mesh = new TriangleMesh
         {
-            Positions = new double[count * 3],
-            Normals = Enumerable.Range(0, count * 3).Select(i => (i % 71) * 0.125).ToArray(),
+            Positions = Enumerable.Range(0, count * 3).Select(i => (i % 67 - 33) * 0.125).ToArray(),
+            Normals = Enumerable.Range(0, count * 3 + trailingComponents).Select(i => (i % 71) * 0.125).ToArray(),
             Indices = Enumerable.Range(0, count).ToArray(),
         };
         var stored = scratch.Store(new[] { mesh });
@@ -601,6 +604,9 @@ public class RvtSceneReaderTests
 
         var mapped = RvtSceneReader.Map(Document(), meshes, "model.rvt", scratch: scratch);
         var geometry = Assert.Single(mapped.Document.Geometries);
+        var resident = RvtSceneReader.Map(Document(),
+            new MeshSet { Elements = [new ElementMesh { ElementId = Wall, Meshes = [mesh] }] }, "model.rvt");
+        Assert.Equal(Assert.Single(resident.Document.Geometries).Vertices, geometry.Vertices);
         Assert.Equal(mesh.Indices, geometry.Indices);
         Assert.Equal(count, geometry.Normals!.Count);
         for (int index = 0; index < count; index++)

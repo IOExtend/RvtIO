@@ -12,11 +12,14 @@ namespace RvtIO.Scene;
 /// <summary>Stores scene working data in seekable scratch while preserving the list contracts.</summary>
 internal sealed class SceneMeshScratch
 {
+    private const int PageBytes = 64 * 1024;
     private readonly PartitionChunks.Backing storage;
     private readonly GeometryFaceStore faces;
     private readonly ElementParameterArchive parameters;
     private readonly Func<int[], IReadOnlyList<int>> storeReferences;
     private readonly bool reuseSceneArrays;
+    private double[]? vectorComponents;
+    private Vector3d[]? sceneVectors;
 
     internal SceneMeshScratch(Stream stream, bool reuseSceneArrays = false)
     {
@@ -42,15 +45,15 @@ internal sealed class SceneMeshScratch
 
     internal IReadOnlyList<TriangleMesh> Store(IReadOnlyList<TriangleMesh> meshes)
     {
-        MeshVector? origin = reuseSceneArrays && meshes.All(mesh => mesh.Normals.Length % 3 == 0)
-            ? RvtSceneReader.LowestCorner(meshes) : null;
+        var origin = RvtSceneReader.LowestCorner(meshes);
+        bool storeSceneNormals = reuseSceneArrays && meshes.All(mesh => mesh.Normals.Length % 3 == 0);
         var stored = new StoredMesh[meshes.Count];
         for (int i = 0; i < meshes.Count; i++)
         {
             var mesh = meshes[i];
             stored[i] = new(mesh.MaterialId, Store(mesh.Positions),
-                origin == null ? Store(mesh.Normals) : null,
-                origin != null ? Store(RvtSceneReader.SceneNormals(mesh.Normals)) : null,
+                storeSceneNormals ? null : Store(mesh.Normals),
+                storeSceneNormals ? Store(RvtSceneReader.SceneNormals(mesh.Normals)) : null,
                 Store(mesh.Indices));
         }
         return new MeshList(stored, origin);
@@ -58,7 +61,7 @@ internal sealed class SceneMeshScratch
 
     internal StoredArray<T> Store<T>(T[] values) where T : unmanaged
     {
-        int pageSize = (64 * 1024) / Unsafe.SizeOf<T>();
+        int pageSize = PageBytes / Unsafe.SizeOf<T>();
         var pages = new List<PartitionChunks.Chunk>();
         for (int start = 0; start < values.Length;)
         {
@@ -67,6 +70,35 @@ internal sealed class SceneMeshScratch
             start += length;
         }
         return new StoredArray<T>(storage, pages.ToArray(), values.Length, pageSize);
+    }
+
+    internal StoredArray<Vector3d> StoreSceneVectors(StoredArray<double> values, MeshVector? origin = null)
+    {
+        int count = values.Count / 3;
+        int pageSize = PageBytes / Unsafe.SizeOf<Vector3d>();
+        if (count == 0) return new(storage, [], 0, pageSize);
+
+        var components = vectorComponents ??= new double[pageSize * 3];
+        var vectors = sceneVectors ??= new Vector3d[pageSize];
+        var pages = new PartitionChunks.Chunk[(count + pageSize - 1) / pageSize];
+        for (int page = 0; page < pages.Length; page++)
+        {
+            int start = page * pageSize;
+            int length = Math.Min(count - start, pageSize);
+            values.CopyTo(start * 3, components.AsSpan(0, length * 3));
+            if (origin is { } corner)
+            {
+                for (int i = 0; i < length; i++)
+                    vectors[i] = RvtSceneReader.RelativeVertex(components, 3 * i, corner);
+            }
+            else
+            {
+                for (int i = 0; i < length; i++)
+                    vectors[i] = new Vector3d(components[3 * i], components[3 * i + 1], components[3 * i + 2]);
+            }
+            pages[page] = storage.Add(MemoryMarshal.AsBytes(vectors.AsSpan(0, length)));
+        }
+        return new(storage, pages, count, pageSize);
     }
 
     internal sealed class StoredArray<T>(PartitionChunks.Backing backing, PartitionChunks.Chunk[] pages,
@@ -89,6 +121,22 @@ internal sealed class SceneMeshScratch
             for (int page = 0; page < pages.Length; page++)
                 MemoryMarshal.Cast<byte, T>(backing.Read(pages[page])).CopyTo(result.AsSpan(page * pageSize));
             return result;
+        }
+
+        internal void CopyTo(int start, Span<T> destination)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(start);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(destination.Length, count - start);
+            while (!destination.IsEmpty)
+            {
+                int page = start / pageSize;
+                int offset = start % pageSize;
+                int length = Math.Min(destination.Length, pageSize - offset);
+                backing.ReadSlice(pages[page], offset * Unsafe.SizeOf<T>(),
+                    MemoryMarshal.AsBytes(destination[..length]));
+                destination = destination[length..];
+                start += length;
+            }
         }
 
         public IEnumerator<T> GetEnumerator()
@@ -131,9 +179,9 @@ internal sealed class SceneMeshScratch
         }
     }
 
-    internal sealed class MeshList(StoredMesh[] meshes, MeshVector? origin) : IReadOnlyList<TriangleMesh>
+    internal sealed class MeshList(StoredMesh[] meshes, MeshVector origin) : IReadOnlyList<TriangleMesh>
     {
-        internal MeshVector? Origin => origin;
+        internal MeshVector Origin => origin;
         internal IReadOnlyList<StoredMesh> StoredMeshes => meshes;
         public int Count => meshes.Length;
         public TriangleMesh this[int index] => meshes[index].Read();
