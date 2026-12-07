@@ -40,17 +40,49 @@ public class IfcExporterMappedLightSourceTests
         };
     }
 
-    private static string Export(IfcProfile profile, bool symbolHasLight, double instanceLightX = 20, double shiftX = 0)
+    /// <summary>A closed solid of seven faces from x = <paramref name="x"/>: a 2 x 2 x 2 ft box whose top corner at (x + 2, 2) is raised
+    /// to z = 4 ft, its top, no longer planar, split into two triangles along the diagonal through the raised corner (10 2/3 ft3)
+    /// or along the other one (9 1/3 ft3). The two have the same eight vertices.</summary>
+    private static GeometryData RaisedCornerSolid(double x, bool throughRaisedCorner, int node)
+    {
+        double[] P(double px, double py, double pz) => [x + px, py, pz];
+        double[] b0 = P(0, 0, 0), b1 = P(2, 0, 0), b2 = P(2, 2, 0), b3 = P(0, 2, 0);
+        double[] t0 = P(0, 0, 2), t1 = P(2, 0, 2), t2 = P(2, 2, 4), t3 = P(0, 2, 2);
+        var loops = new List<List<double[]>> { new() { b0, b3, b2, b1 }, new() { b0, b1, t1, t0 }, new() { b1, b2, t2, t1 }, new() { b2, b3, t3, t2 }, new() { b3, b0, t0, t3 } };
+        if (throughRaisedCorner) loops.AddRange([new() { t0, t1, t2 }, new() { t0, t2, t3 }]);
+        else loops.AddRange([new() { t0, t1, t3 }, new() { t1, t2, t3 }]);
+        var faces = loops.Select(loop =>
+        {
+            double nx = 0, ny = 0, nz = 0;
+            for (int i = 0; i < loop.Count; i++)
+            {
+                var a = loop[i]; var b = loop[(i + 1) % loop.Count];
+                nx += (a[1] - b[1]) * (a[2] + b[2]); ny += (a[2] - b[2]) * (a[0] + b[0]); nz += (a[0] - b[0]) * (a[1] + b[1]);
+            }
+            double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            return new GeoFace { Normal = [nx / length, ny / length, nz / length], Origin = loop[0], OuterVertices = loop, GeometryNode = node };
+        }).ToList();
+        return new GeometryData
+        {
+            Faces = faces, BoundingBox = [x, 0, 0, x + 2, 2, 4],
+            BrepSolids = [new GeoBrepSolid { FaceIndices = Enumerable.Range(0, faces.Count).ToList(), IsClosed = true }],
+        };
+    }
+
+    private static string Export(IfcProfile profile, bool symbolHasLight, double instanceLightX = 20, double shiftX = 0) =>
+        Export(profile, symbolHasLight ? Box(10, 2) : null, Box(instanceLightX, 2), shiftX);
+
+    private static string Export(IfcProfile profile, GeometryData? symbolLight, GeometryData instanceLight, double shiftX = 0)
     {
         var symbolGeometry = Box(0, 1);
         var instanceGeometry = Box(shiftX, 1);
         instanceGeometry.ExactMappedInstances = [new GeoInstance { SymbolId = SymbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, shiftX, 0, 0] }];
         var info = new RevitFileInfo();
-        info.Elements.Add(new Element { Id = SymbolId, IsBlockOnly = true, Geometry = symbolGeometry, LightSourceGeometry = symbolHasLight ? Box(10, 2) : null });
+        info.Elements.Add(new Element { Id = SymbolId, IsBlockOnly = true, Geometry = symbolGeometry, LightSourceGeometry = symbolLight });
         info.Elements.Add(new Element
         {
             Id = 602, TypeId = SymbolId, IsDiscovered = true, Name = "Pendant", CategoryId = -2001120, Category = "OST_LightingFixtures",
-            References = [99], BoundingBox = [shiftX, 0, 0, shiftX + 2, 1, 1], Geometry = instanceGeometry, LightSourceGeometry = Box(instanceLightX, 2),
+            References = [99], BoundingBox = [shiftX, 0, 0, shiftX + 2, 1, 1], Geometry = instanceGeometry, LightSourceGeometry = instanceLight,
             SerializedExportId = Guid.NewGuid(),
             Parameters = [new Parameter { Id = -1012100, StorageType = StorageType.Integer, Value = 99 }],
         });
@@ -133,6 +165,63 @@ public class IfcExporterMappedLightSourceTests
         // nothing left out: the same object; everything left out: none
         Assert.Same(both, IfcExporter.LightSourceBesideMappedBody(both, [(null, identity), (Box(30, 2), identity)]));
         Assert.Null(IfcExporter.LightSourceBesideMappedBody(copy, [(Box(10, 2), identity)]));
+    }
+
+    private static GeometryData? Beside(GeometryData light, GeometryData symbolLight) =>
+        IfcExporter.LightSourceBesideMappedBody(light, [(symbolLight, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])]);
+
+    [Fact]
+    public void LightSourceBesideMappedBody_KeepsASolidOfTheSameVerticesAndFaceCountWhoseFacesDiffer()
+    {
+        var instance = RaisedCornerSolid(10, throughRaisedCorner: false, node: 2);
+
+        Assert.Same(instance, Beside(instance, RaisedCornerSolid(10, throughRaisedCorner: true, node: 2)));
+        Assert.Null(Beside(instance, RaisedCornerSolid(10, throughRaisedCorner: false, node: 2)));
+    }
+
+    [Fact]
+    public void LightSourceBesideMappedBody_ComparesTheHolesOfEachFace()
+    {
+        // one hole loop at z = 1 ft, owned by the top face (1) or by the bottom face (0): the same vertices, other faces
+        GeometryData WithHole(int? owner)
+        {
+            var geometry = Box(10, 2);
+            if (owner is int face) geometry.Faces[face].InnerVertices = [[[10.5, 0.25, 1], [11.5, 0.25, 1], [11.5, 0.75, 1], [10.5, 0.75, 1]]];
+            return geometry;
+        }
+        var instance = WithHole(1);
+
+        Assert.Same(instance, Beside(instance, WithHole(0)));
+        Assert.Same(instance, Beside(instance, WithHole(null)));
+        Assert.Null(Beside(instance, WithHole(1)));
+    }
+
+    [Fact]
+    public void LightSourceBesideMappedBody_ReadsALoopFromAnyStartInEitherDirection()
+    {
+        var turned = Box(10, 2);
+        foreach (var face in turned.Faces)
+        {
+            var loop = face.OuterVertices!;
+            loop.Reverse();
+            loop.Add(loop[0]);
+            loop.RemoveAt(0);
+        }
+
+        Assert.Null(Beside(turned, Box(10, 2)));
+    }
+
+    [Theory]
+    [InlineData(false, 3)] // the other split: a solid of its own beside the map
+    [InlineData(true, 2)]  // the same split: a copy, not written twice
+    public void Current_ComparesTheFacesOfTheLightSources_NotOnlyTheirVertices(bool sameSplit, int solids)
+    {
+        string ifc = Export(IfcProfile.Current, RaisedCornerSolid(10, throughRaisedCorner: true, node: 2),
+            RaisedCornerSolid(10, throughRaisedCorner: sameSplit, node: 2));
+
+        Assert.Single(Regex.Matches(ifc, @"=IFCMAPPEDITEM\("));
+        Assert.Equal(solids, Solids(ifc));
+        Assert.Equal(solids == 3, Regex.IsMatch(ifc, @"=IFCPRODUCTDEFINITIONSHAPE\('','',\(#\d+,#\d+\)\);"));
     }
 
     [Fact]

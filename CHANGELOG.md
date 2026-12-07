@@ -10,7 +10,8 @@ API between minor releases.
 
 - IFC export, current profile (review fixes): the Light Source solid an instance owns is written beside the mapped body of a
   fixture (a `Body` representation of its own; a Light Source of the symbol stays in the map, and only a solid of the instance
-  that is a copy of it placed by the map's transform is not written twice, any other solid of the instance is); the Light
+  that is a copy of it placed by the map's transform, face for face with the same outer loop and holes, is not written twice;
+  any other solid of the instance is); the Light
   Source candidates of a block whose body comes from a mesh or placed symbols are kept; the loose open mesh of a family is written
   as one `IfcConnectedFaceSet` per group of faces that share vertices, in the one `IfcFaceBasedSurfaceModel`; and a clipped
   instance mapped to an unclipped symbol keeps its approximated grade in the legacy profile (the exact grade is the current
