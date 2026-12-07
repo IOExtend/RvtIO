@@ -374,6 +374,7 @@ public static partial class ElevationPrinter
             double Nx, double Ny, double Nz, int TypeId, int CategoryId, double Depth)>();
         var wallChordSources = new Dictionary<int, (int WallId, int MaterialId)>();
         var slabChordOwners = new Dictionary<int, (int ElementId, int CategoryId)>();
+        var roundCutCentres = new Dictionary<int, (double X, double Y)>();
         var wallCutRegions = new List<(int WallId, int MaterialId, List<(double X, double Y)> Ring)>();
         bool hideModel = planeView?.LookupParameter(BuiltInParameter.VIEW_MODEL_DISPLAY_MODE)?.Value is 2;
         bool detailPath = window != null || isDetail || cropWindow != null;
@@ -2349,6 +2350,9 @@ public static partial class ElevationPrinter
                     }
                 }
             }
+            if (rawChords.Count > firstChord)
+                AddRoundCuts(roundCutCentres, document, geometry,
+                    rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)).ToList(), firstChord, H, V, D);
             if (structuralPatterns && rawChords.Count > firstChord
                 && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int cutMaterial
                 && FillHatch.SolidMaterialPattern(document, cutMaterial, cut: true) is { } cutInk
@@ -2585,6 +2589,10 @@ public static partial class ElevationPrinter
             else if (slabChordOwners.ContainsKey(i))
             {
                 cutChords.AddRange(WithoutSlabSeams(edge, i, slabChordOwners, rawChords));
+            }
+            else if (roundCutCentres.TryGetValue(i, out var centre))
+            {
+                cutChords.AddRange(AlongArc(edge, centre));
             }
             else
             {
@@ -4034,6 +4042,8 @@ public static partial class ElevationPrinter
         internal bool SharedWindowFrameEdge { get; init; }
         internal bool WallOpening { get; init; }
         internal int TerrainSoilSide { get; init; }
+        /// <summary>A piece of a round cut, stroked with round ends so that its joints close.</summary>
+        internal bool OnRound { get; init; }
         /// <summary>Depth interpolated along a projected segment whose original endpoints are known.</summary>
         internal FaceDepth? EdgeDepth { get; init; }
     }
@@ -7366,7 +7376,12 @@ public static partial class ElevationPrinter
                     width = savedWidth;
                 var ink = halftone ? EngineeringHalftone(rgb)
                     : new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
-                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, ink);
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, ink, roundCaps: edge.OnRound);
+            }
+            else if (edge.OnRound)
+            {
+                double gray = 253 / 255d * (1 - edge.PaneTransmission);
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, new PdfColor(gray, gray, gray), roundCaps: true);
             }
             else
             {
