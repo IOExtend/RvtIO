@@ -496,8 +496,11 @@ public class RebarReaderTests
         Assert.Contains(",'500','',8.,", bar);
         Assert.Contains(",540.,.NOTDEFINED.,$)", bar);
         Assert.Equal(4, lines.Count(l => l.Contains("IFCSWEPTDISKSOLID(")));
-        // disk radius 4 mm, end parameter 304.8 mm of line + 90 degrees of arc
-        Assert.Contains(lines, l => l.Contains("IFCSWEPTDISKSOLID(") && l.Contains(",4.,$,0.,394.8)"));
+        // disk radius 4 mm, end parameter 1 polyline + 90 degrees of arc
+        Assert.Contains(lines, l => l.Contains("IFCSWEPTDISKSOLID(") && l.Contains(",4.,$,0.,91.)"));
+        // each bar is open: its line continues into its arc, and the arc ends the curve
+        Assert.Equal(4, lines.Count(l => l.Contains("IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.")));
+        Assert.Equal(4, lines.Count(l => l.Contains("IFCCOMPOSITECURVESEGMENT(.DISCONTINUOUS.")));
         Assert.Contains(lines, l => l.Contains("IFCTRIMMEDCURVE(") && l.Contains("IFCPARAMETERVALUE(90.)"));
         Assert.Contains(lines, l => l.Contains("IFCCIRCLE(") && l.EndsWith(",152.4);"));
         // the group of the system relates both bars
@@ -608,7 +611,7 @@ public class RebarReaderTests
         Assert.Equal(2, Regex.Match(containment, @",\(([^)]*)\),").Groups[1].Value.Split(',').Length);
     }
 
-    private static Element Level(int id, string name, double elevationFeet) => new()
+    internal static Element Level(int id, string name, double elevationFeet) => new()
     {
         Id = id, Name = name, CategoryId = -2000240, Category = "OST_Levels", IsNativeLevel = true,
         SerializedFamilyId = -1, SerializedUnplacedOwnerId = -1, SerializedOwnerDbViewId = -1,

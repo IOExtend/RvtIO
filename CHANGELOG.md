@@ -854,7 +854,39 @@ API between minor releases.
   as one `IfcConnectedFaceSet` per group of faces that share vertices, in the one `IfcFaceBasedSurfaceModel`; and a clipped
   instance mapped to an unclipped symbol keeps its approximated grade in the legacy profile (the exact grade is the current
   profile's). The legacy profile's IFC, GLB and compact JSON are byte-identical on the four sample files.
+- IFC export, current profile: more reinforcement bars are read, and the bars of a set can be written one by one as Revit 2021's
+  own exporter writes them. Every release: a set whose layout rule is minimum clear spacing (4) is read with its bars evenly
+  spread over the set length; a quarter turn hook whose bar type sets a hook length only is placed (the leg is the hook length
+  less the outer radius of the bend); an instance hook orientation of 1 is read where the shape orients that end to the left (the
+  hooked bars of the sample store it so), and one that contradicts the shape, or two hooks of one bar with orientations 1 and -1,
+  are not read; and the end parameter of the directrix of every swept disk is now the number of polylines plus the degrees of its
+  arcs, in every length unit (it was the length in file units plus the degrees), so every file with bars changes this value. The
+  last segment of the directrix stays `DISCONTINUOUS`, because `IfcCompositeCurve.ClosedCurve` is derived from it, unless the bar
+  ends where it starts (within one step of the IFC precision), when it is `CONTINUOUS` (Revit 2021 writes `CONTINUOUS` there on
+  every bar, which reads an open bar as closed). By default a `Rebar` stays one `IfcReinforcingBar` with the Rebar's GlobalId, as
+  the Revit 2023, 2024 and 2026 reference exports have it. The new setting `mappings.splitRebarSets` (CLI
+  `--ifc-split-rebar-sets`, off by default) writes a `Rebar` of several bar positions as one `IfcReinforcingBar` per bar, as
+  Revit 2021's exporter does: the name takes the suffix `: index` counted from 1, the GlobalId is the sub-element index of the
+  bar's position number plus 4 of the Rebar's export id, each bar has its own `Pset_QuantityTakeOff`, and an `IfcGroup` named by
+  the bar type and carrying the Rebar's GlobalId relates the bars (a Rebar of one bar, and a Rebar that is a member of an
+  assembly, have no group). The number is that of the position, so an excluded first position leaves a gap in the numbers
+  rather than shifting the others, and the whole set stands in one storey, the one of its lowest point, resolved once per set.
+  The setting is asked for rather than inferred from the release that saved the file, which does not tell which exporter a
+  reference was made with. Stirrups with a 135 degree hook whose bar type sets a hook length and an offset are still not
+  written. Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3 export of it: by default its bars are
+  10 `IfcReinforcingBar` holding 566 swept disks (7 products and 7 disks before), the 7 GlobalIds of before are still bars, and
+  no `IfcGroup` is written; with `--ifc-split-rebar-sets`, 566 of its 619 bars match Revit's GlobalId and the one group matches
+  Revit's group, the polyline points and arc centres of the 566 deviate by at most 1e-9 mm from Revit's and the end parameters
+  by at most 1e-12. The two other Revit 2021 sample projects are byte-identical, and the legacy profile, which writes no bars,
+  is byte-identical in IFC, GLB and compact JSON.
 - Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
+- IFC export, current profile: the new setting `mappings.bracesAsBeams` (CLI `--ifc-braces-as-beams`, off by default) writes a
+  structural framing element whose structural type is Brace as an `IfcBeam` with `Pset_BeamCommon`, as Revit 2021's own
+  exporter writes it. By default, and always in the legacy profile, a brace stays an `IfcMember` with `Pset_MemberCommon`, as
+  later exporters write it. The setting is asked for rather than inferred from the release that saved the file, which does not
+  tell which exporter a reference was made with. Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3
+  export of it: with the setting its 22 braces match Revit's class, and with both this setting and `mappings.splitRebarSets` all
+  1,484 matched products have Revit's class; by default the braces stay `IfcMember` with the GlobalIds they have on `main`.
 - IFC export, current profile: a family solid whose stored faces are a tessellated cylinder with analytic-cylinder provenance
   (triangulated or stacked sides, caps with an alternative ring order) is written as an `IfcExtrudedAreaSolid` over an
   `IfcCircleProfileDef`, as Revit writes it, instead of a faceted brep. It applies to mapped symbols of any class and to
