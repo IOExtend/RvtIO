@@ -135,6 +135,20 @@ public class GRepParserV2Tests
         Assert.Equal(5, Get<Dictionary<int, (int Tag, int Control, int Category, uint Flags)>>("ObjectGInfo")[41].Tag);
     }
 
+    // A trial under a root filter records its sub-node children too, not only its conditions. All of them go with the trial.
+    [Fact]
+    public void ResyncForgetsEveryChildLinkATrialRecorded()
+    {
+        var cursor = new GRepParserV2.Cur();
+        cursor.Queue.AddRange([(2015, 1), (1736, 2), (1736, 3), (1996, 4)]);
+        cursor.QueueLinks.AddRange([(-1, "m_subNodes"), (0, "m_subNodes"), (0, "m_subNodes"), (0, "m_oConditions")]);
+        cursor.QueueChildren[0] = [1, 2, 3];
+
+        GRepParserV2.ForgetQueueChildren(cursor, first: 2);
+
+        Assert.Equal([1], cursor.QueueChildren[0]);
+    }
+
     [Fact]
     public void ThinSamples_KeepsShortListsAndThinsLongOnesKeepingTheEndsAndKnots()
     {
@@ -151,6 +165,30 @@ public class GRepParserV2Tests
         Assert.DoesNotContain(-5.0, thinned);
         Assert.Equal(thinned.OrderBy(x => x), thinned);
         Assert.Equal(thinned.Distinct().Count(), thinned.Count);
+    }
+
+    // A polygon mesh node names its graphics style in its GInfo. A view that hides the style's subcategory, such as the
+    // Light Source of a lighting fixture, can only be honoured when the faces keep it.
+    [Theory]
+    [InlineData(293358)]
+    [InlineData(-1)]
+    public void AppendPolyMeshes_KeepsTheGraphicsStyleOfTheMeshNode(int style)
+    {
+        var cursor = new GRepParserV2.Cur();
+        cursor.Queue.Add((2038, 7));
+        cursor.QueueLinks.Add((-1, "m_subNodes"));
+        cursor.ObjectGInfo[7] = (0, 0, style, 0x0008E004u);
+        cursor.PolyMeshes.Add(new GRepParserV2.PolyMeshRec
+        {
+            OwnerQueueIndex = 0,
+            Points = [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+            Triangles = [(0, 1, 2)],
+        });
+        var geometry = new GRepData { Faces = new List<GRepFace>() };
+
+        GRepParserV2.AppendPolyMeshes(geometry, cursor);
+
+        Assert.Equal(style, Assert.Single(geometry.Faces).PolyMeshStyle);
     }
 
     [Fact]

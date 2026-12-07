@@ -51,6 +51,7 @@ internal static partial class PartitionFraming
         internal IReadOnlySet<string>? FamilyKeys { get; init; }
 
         private long[]? starts;
+        internal List<(string Key, ProjectItem Item)>? FamilyAnnotationItems { get; init; }
 
         /// <summary>Where the bytes of the item are: in its segment when it lies in one, else in a copy (an item can run into the next segment
         /// of its chain); Copied tells which.</summary>

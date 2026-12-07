@@ -334,7 +334,8 @@ public class ReleasePartitionsOptionTests
         .. info.Elements.Select(element => string.Join('|', element.Id, element.CategoryId, element.Category, element.Name, element.TypeId,
             element.UniqueId, element.Geometry?.Faces.Count, Numbers(element.Geometry?.BoundingBox ?? element.BoundingBox),
             // what the reader takes from the decoded geometry blocks besides the geometry of the element
-            element.CoarseSurfaceArea, element.MediumSolidTotals, element.FamilyCutGeometry?.Faces.Count, element.OwnPrimaryPlanarBody?.Faces.Count,
+            element.CoarseSurfaceArea, element.MediumSolidTotals, element.MediumGeometry?.Faces.Count,
+            element.FamilyCutGeometry?.Faces.Count, element.OwnPrimaryPlanarBody?.Faces.Count,
             string.Join(';', element.Parameters.Select(parameter =>
                 $"{parameter.Id}={parameter.Value}:{parameter.HasNoRevitValue}:{parameter.HasResolvedZeroElementId}:{parameter.DefinitionName}:{parameter.StorageType}")))),
     ];

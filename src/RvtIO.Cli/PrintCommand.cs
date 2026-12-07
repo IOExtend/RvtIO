@@ -9,7 +9,7 @@ namespace RvtIO.Cli;
 
 /// <summary>
 /// <c>rvtio print &lt;file.rvt&gt; &lt;out.pdf|out.svg&gt; [--level &lt;id|name&gt;] [--view &lt;id|name&gt;] [--sheet &lt;id|number&gt;] [--where FILTER] [--scale &lt;n&gt;]
-/// [--paper A4|A3|A2|A1|A0]</c>: renders the plan of one level to PDF or SVG (<c>.svg</c>), or one or more plan views or sheets at their own scales to PDF
+/// [--paper A4|A3|A2|A1|A0] [--export-dpi &lt;n&gt;]</c>: renders the plan of one level to PDF or SVG (<c>.svg</c>), or one or more plan views or sheets at their own scales to PDF
 /// (see <see cref="PlanPrinter"/>). <c>--list-levels</c> and <c>--list-views</c> print what can be printed instead.
 /// <c>--where NAME=VALUE</c> (also <c>!=</c> and <c>~</c> for contains, <c>*</c> and <c>?</c> wildcards, repeatable) keeps
 /// only the sheets whose parameters match; it needs <c>--sheet</c>, <c>--all-sheets</c> or <c>--list-sheets</c>.
@@ -24,7 +24,8 @@ internal static class PrintCommand
         var viewTexts = new List<string>();
         var sheetTexts = new List<string>();
         var whereTexts = new List<string>();
-        int scale = 100;
+        var imageFiles = new Dictionary<int, (double X, double Y, double Width, double Height, string Path)>();
+        int scale = 100, exportDpi = 600;
         PdfPageSize? paper = null;
         bool listLevels = false, listViews = false, listSheets = false, allViews = false, allSheets = false;
         for (int i = 0; i < args.Length; i++)
@@ -47,10 +48,15 @@ internal static class PrintCommand
                 case "--all-sheets":
                     allSheets = true;
                     break;
-                case "--level" or "--view" or "--sheet" or "--scale" or "--paper":
+                case "--level" or "--view" or "--sheet" or "--scale" or "--paper" or "--export-dpi":
                     if (i + 1 >= args.Length) return Usage(error, arg + " requires a value.");
                     string value = args[++i];
                     if (arg == "--level") levelText = value;
+                    else if (arg == "--export-dpi")
+                    {
+                        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out exportDpi) || exportDpi <= 0)
+                            return Usage(error, "--export-dpi requires a positive whole number.");
+                    }
                     else if (arg == "--view") viewTexts.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                     else if (arg == "--sheet") sheetTexts.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                     else if (arg == "--scale")
@@ -65,6 +71,16 @@ internal static class PrintCommand
                     if (i + 1 >= args.Length) return Usage(error, "--where needs a filter: NAME=VALUE, NAME!=VALUE or NAME~TEXT.");
                     whereTexts.Add(args[++i]);
                     break;
+                case "--viewport-image":
+                    if (i + 6 >= args.Length
+                        || !int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int viewportId)
+                        || viewportId <= 0 || !Coordinate(i + 2, out double x) || !Coordinate(i + 3, out double y)
+                        || !Coordinate(i + 4, out double width) || width <= 0
+                        || !Coordinate(i + 5, out double height) || height <= 0 || string.IsNullOrWhiteSpace(args[i + 6])
+                        || !imageFiles.TryAdd(viewportId, (x, y, width, height, args[i + 6])))
+                        return Usage(error, "--viewport-image requires a unique viewport ID, X Y WIDTH HEIGHT in mm, and a JPEG path.");
+                    i += 6;
+                    break;
                 default:
                     if (arg.StartsWith("--where=", StringComparison.Ordinal))
                     {
@@ -78,6 +94,8 @@ internal static class PrintCommand
                     break;
             }
         }
+        bool Coordinate(int index, out double value) =>
+            double.TryParse(args[index], NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
         if (file == null) return Usage(error, "print requires the file.");
         var whereFilters = new List<SheetFilter>();
         foreach (string text in whereTexts)
@@ -89,6 +107,8 @@ internal static class PrintCommand
         if (whereFilters.Count > 0 && sheetTexts.Count == 0 && !allSheets && !listSheets)
             return Usage(error, "--where selects sheets; it needs --sheet, --all-sheets or --list-sheets.");
         bool listing = listLevels || listViews || listSheets;
+        if (imageFiles.Count > 0 && (listing || (!allSheets && sheetTexts.Count == 0) || allViews))
+            return Usage(error, "--viewport-image requires --sheet or --all-sheets.");
         if (!listing && outputPath == null) return Usage(error, "print requires the output PDF path (or .svg for a level plan).");
         bool svgOutput = outputPath != null && outputPath.EndsWith(".svg", StringComparison.OrdinalIgnoreCase);
         if (svgOutput && (allSheets || allViews || sheetTexts.Count > 0 || viewTexts.Count > 0 || whereFilters.Count > 0))
@@ -98,6 +118,38 @@ internal static class PrintCommand
         {
             error.WriteLine("The output path is the input file. Nothing was read or written.");
             return RvtExitCodes.Usage;
+        }
+
+        var composeOptions = new SheetComposeOptions { PaperSize = paper, ExportDpi = exportDpi };
+        if (imageFiles.Count > 0)
+        {
+            var images = new Dictionary<int, SheetViewportImage>();
+            foreach (var (id, input) in imageFiles)
+            {
+                if (FileIdentity.SameFile(outputPath!, input.Path))
+                    return Usage(error, "The PDF output path is a viewport image input.");
+                try
+                {
+                    using var stream = File.OpenRead(input.Path);
+                    if (stream.Length is < 4 or > 64 * 1024 * 1024)
+                        return Usage(error, $"Viewport image {id} must be a JPEG no larger than 64 MiB.");
+                    var bytes = new byte[(int)stream.Length];
+                    stream.ReadExactly(bytes);
+                    // The header is read here so that a file that is not a JPEG is reported by name, without the
+                    // parameter name of the constructor.
+                    var header = JpegHeader.Read(bytes);
+                    if (header.Width <= 0 || header.Height <= 0)
+                        return Usage(error, $"Viewport image {id} ({input.Path}) is not a JPEG.");
+                    images.Add(id, new SheetViewportImage(new PdfJpegImage(bytes, header),
+                        input.X, input.Y, input.Width, input.Height));
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    error.WriteLine($"Cannot read viewport image {input.Path}: {exception.Message}");
+                    return RvtExitCodes.InputError;
+                }
+            }
+            composeOptions.ViewportImages = images;
         }
 
         RvtDocument document;
@@ -207,8 +259,10 @@ internal static class PrintCommand
                     error.WriteLine("No numbered sheet was found; nothing to compose.");
                     return RvtExitCodes.DecodeError;
                 }
-                pdf = SheetComposer.RenderSheets(document, toCompose.Select(sheet => sheet.SheetId).ToList(),
-                    new SheetComposeOptions { PaperSize = paper });
+                var composeIds = toCompose.Select(sheet => sheet.SheetId).ToList();
+                if (SheetComposer.ViewportImageProblem(document, composeIds, composeOptions.ViewportImages) is { } problem)
+                    return Usage(error, problem);
+                pdf = SheetComposer.RenderSheets(document, composeIds, composeOptions);
             }
             else if (allViews)
             {
@@ -242,8 +296,12 @@ internal static class PrintCommand
                 }
                 var sheetIds = selection.SheetIds;
                 var composedIds = selection.ComposedIds;
+                if (composeOptions.ViewportImages != null && sheetIds.Count > 0)
+                    return Usage(error, "Viewport images require sheets with decoded viewports.");
+                if (SheetComposer.ViewportImageProblem(document, composedIds, composeOptions.ViewportImages) is { } imageProblem)
+                    return Usage(error, imageProblem);
                 pdf = sheetIds.Count == 0
-                    ? SheetComposer.RenderSheets(document, composedIds, new SheetComposeOptions { PaperSize = paper })
+                    ? SheetComposer.RenderSheets(document, composedIds, composeOptions)
                     : SheetPrinter.RenderSheets(document, sheetIds, new SheetPrintOptions { PaperSize = paper });
             }
             else if (viewTexts.Count > 0)
@@ -512,8 +570,8 @@ internal static class PrintCommand
     {
         error.WriteLine(problem);
         error.WriteLine("Usage: rvtio print <file.rvt> <out.pdf|out.svg> [--level <id|name>] [--view <id|name>] [--sheet <id|number>] "
-            + "[--where FILTER] [--all-views] [--all-sheets] [--scale <n>] [--paper A4|A3|A2|A1|A0] "
-            + "[--list-levels] [--list-views] [--list-sheets]");
+            + "[--where FILTER] [--all-views] [--all-sheets] [--scale <n>] [--paper A4|A3|A2|A1|A0] [--export-dpi <n>] "
+            + "[--viewport-image ID X Y WIDTH HEIGHT JPEG] [--list-levels] [--list-views] [--list-sheets]");
         return RvtExitCodes.Usage;
     }
 }

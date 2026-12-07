@@ -13,6 +13,24 @@ public class RtfTextTests
 
     private static (string Text, double? FontSizePoints)? Parse(byte[] bytes) => RtfText.Parse(bytes, 0, bytes.Length);
 
+    [Theory]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\qc\fs24 Text\par}", true)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\pard\fs24 Text\par}", true)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\b0\i0\fs24 Text\par}", true)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\b\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\b1\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}\pard\i\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}{\f1\fnil Times New Roman;}}\pard\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Segoe UI;}}\pard\fs24 Text\par}", false)]
+    [InlineData(@"{\rtf1\ansi\deff0\pard\fs24 Text\par}", false)]
+    [InlineData("plain text", false)]
+    public void IsRegularArial_NeedsAnArialFontTableAndNoBoldOrItalicRun(string rtf, bool expected)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(rtf);
+
+        Assert.Equal(expected, RtfText.IsRegularArial(bytes, 0, bytes.Length));
+    }
+
     [Fact]
     public void Parse_DecodesEscapedCyrillicWithTheDeclaredCodePage()
     {
@@ -49,6 +67,18 @@ public class RtfTextTests
 
         Assert.Equal("one\ttwo", parsed?.Text);
         Assert.Equal(12, parsed?.FontSizePoints);
+    }
+
+    [Theory]
+    [InlineData(@"{\rtf1\ul Heading\ulnone\par}", "Heading", true)]
+    [InlineData(@"{\rtf1{\ul Heading} body}", "Heading body", false)]
+    [InlineData(@"{\rtf1\ul Heading\plain body}", "Headingbody", false)]
+    public void Parse_ReportsUnderlineOnlyWhenTheVisibleTextSharesIt(string rtf, string text, bool underlined)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(rtf);
+        var parsed = RtfText.Parse(bytes, 0, bytes.Length, out bool hasUnderline);
+        Assert.Equal(text, parsed?.Text);
+        Assert.Equal(underlined, hasUnderline);
     }
 
     [Fact]

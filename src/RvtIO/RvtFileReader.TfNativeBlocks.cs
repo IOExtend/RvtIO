@@ -16,11 +16,15 @@ public partial class RvtFileReader
 
         private readonly record struct Block(byte[] Data, int Start, uint Size, ushort Class, uint Owner, bool Root);
         private readonly record struct Update(TfBlockDeserializer.NativeParams? Values, GridDatumData? Grid,
-            bool Root, bool MergeDrive = false, Model.GridPlaneData? Level = null);
+            bool Root, bool MergeDrive = false, Model.GridPlaneData? Level = null,
+            (double[] Offsets, int[] LevelIds)? PlanRange = null, (double[] Offsets, int[] LevelIds)? ScannedPlanRange = null);
+
+        // A plan view's block: its PlanViewRange2 is read from the block when the block is decoded, or found by its shape.
+        private static bool IsPlanViewBlock(ushort cls) => cls == 1005 || TfBlockDeserializer.IsSubclassOf(cls, 1005);
 
         internal void Add(byte[] data, int start, uint size, ushort cls, uint owner, bool root)
         {
-            if (cls is not (2299 or 0x083C) && state.NativeParams.ContainsKey(owner)
+            if (cls is not (2299 or 0x083C) && !IsPlanViewBlock(cls) && state.NativeParams.ContainsKey(owner)
                 && (!root || (state.NativeParamsFromRootClass.Contains(owner)
                     && !(state.R22View && TfBlockDeserializer.IsSubclassOf(cls, 1794)))))
                 return;
@@ -73,6 +77,10 @@ public partial class RvtFileReader
         private Update Decode(Block block, ref bool hasNative, ref bool hasRoot)
         {
             var (data, start, size, cls, _, root) = block;
+            // shortcut: the record is found by its shape, not by decoding the display settings in front of it.
+            (double[] Offsets, int[] LevelIds)? scanned = IsPlanViewBlock(cls)
+                && TfBlockDeserializer.TryScanPlanViewRange(data, start, size, out var scannedOffsets, out var scannedLevels)
+                ? (scannedOffsets, scannedLevels) : null;
             // Datum subclasses provide their exact names and geometry even when an earlier block supplied parameters.
             if (!hasNative || cls is 2299 or 0x083C || (root && !hasRoot))
             {
@@ -94,14 +102,18 @@ public partial class RvtFileReader
                 if (cls == 0x083C && TfBlockDeserializer.ExtractGridDatum(data, start, size, cls) is { } datum)
                     grid = new GridDatumData(datum.Name, datum.StartPoint, datum.EndPoint, datum.CutVector, datum.LevelInterval,
                         datum.XVector, datum.Envelope, datum.Origin, datum.YVector);
+                (double[] Offsets, int[] LevelIds)? range = values is { PlanViewRangeOffsets: { Length: 5 } offsets, PlanViewRangeLevelIds: { Length: 5 } levelIds }
+                    ? (offsets, levelIds) : null;
                 if (values is not { Count: > 0 }) values = null;
                 hasNative |= values != null;
-                return new Update(values?.Stored(state.NativeFieldLayouts), grid, decodedRoot, Level: level);
+                return new Update(values?.Stored(state.NativeFieldLayouts), grid, decodedRoot, Level: level,
+                    PlanRange: range, ScannedPlanRange: scanned);
             }
 
             if (state.R22View && root && TfBlockDeserializer.IsSubclassOf(cls, 1794))
-                return new Update(TfBlockDeserializer.ExtractParams(data, start, size, cls), null, false, MergeDrive: true);
-            return default;
+                return new Update(TfBlockDeserializer.ExtractParams(data, start, size, cls), null, false, MergeDrive: true,
+                    ScannedPlanRange: scanned);
+            return scanned == null ? default : new Update(null, null, false, ScannedPlanRange: scanned);
         }
 
         private void Apply(uint owner, Update update)
@@ -113,6 +125,12 @@ public partial class RvtFileReader
                 state.NativeParams[owner] = update.Values;
             if (update.Grid is { } grid) state.GridDatums[owner] = grid;
             if (update.Level is { } level) state.LevelPlanes[owner] = level;
+            if (update.PlanRange is { } range)
+                state.PlanViewRanges[owner] = state.PlanViewRanges.TryGetValue(owner, out var old)
+                    ? (old.BlockCount + 1, old.Offsets ?? range.Offsets, old.LevelIds ?? range.LevelIds)
+                    : (1, range.Offsets, range.LevelIds);
+            if (update.ScannedPlanRange is { } scanned && !state.PlanViewRanges.ContainsKey(owner))
+                state.PlanViewRanges[owner] = (1, scanned.Offsets, scanned.LevelIds);
         }
     }
 }
