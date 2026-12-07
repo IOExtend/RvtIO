@@ -1455,6 +1455,23 @@ public class ElevationPrinterTests
         Assert.Equal(drawn, content?.Edges.Any(edge => edge.CategoryId == wall.CategoryId) == true);
     }
 
+    // 0x88204 is a face of the solid, 0x8204 what remains of a face after a cut; a face with no flags read stays.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(0x88204u, true)]
+    [InlineData(0x8204u, false)]
+    public void Collect_LeavesOutAFaceThatIsAnEarlierStateOfItsSolid(uint? flags, bool drawn)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        var wall = QuadWall(901, [[7, 0, 0], [7, 3, 0], [7, 3, 2], [7, 0, 2]], [1, 0, 0]);
+        wall.Geometry!.Faces[0].PlaneSurface = true;
+        wall.Geometry.Faces[0].GInfoFlags = flags;
+
+        var content = ElevationPrinter.Collect(Document(view, wall), "east", planeView: view);
+
+        Assert.Equal(drawn, content?.Edges.Any(edge => edge.CategoryId == wall.CategoryId) == true);
+    }
+
     [Theory]
     [InlineData(true, true, false, 2)]
     [InlineData(true, true, true, 2)]

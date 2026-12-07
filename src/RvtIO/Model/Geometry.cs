@@ -421,6 +421,10 @@ namespace RvtIO.Model
         /// or not read (see <see cref="ProductRules.HasOnlyUnfilledFaces"/>).</summary>
         internal uint? GInfoFlags { get; set; }
 
+        /// <summary>Whether the serialized Face is an earlier state of its solid (see <see cref="ProductRules.FaceActiveFlag"/>).
+        /// False for a face whose flags are not known.</summary>
+        internal bool Retired => GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) == 0;
+
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>
         internal int? NestedRenderStyleId { get; set; }

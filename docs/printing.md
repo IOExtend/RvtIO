@@ -678,6 +678,12 @@ geometry before. The reader keeps that geometry beside the Fine one when the mem
 Coarse or Fine level reads the Fine one. The planar end face of a framing member with a saved hole (the end of a tube) clears the hole in
 the fill and no longer covers what lies behind it.
 
+A serialized Face whose GInfo flags lack the active bit (0x80000; 0x8204 is what remains of a Face after a cut) is an earlier state
+of its solid: elevations, sections, details and shaded views leave it out. A framing member that ends at a column had such a closed
+stub of its end beside the column, which a detail of the connection drew as a plate the reference does not show. The faces stay in
+the geometry for the other consumers, and a face whose flags are not known (placed from a nested symbol) is drawn. Plan views
+still read every face.
+
 A section saved with the Consistent Colors style (`m_surfaces` 7) differs from Wireframe in three more
 ways, measured against the native rst_basic S201 Longitudinal Section. Each visible face without a solid
 pattern is filled flat with the material's shading color (the saved material color, for materials that

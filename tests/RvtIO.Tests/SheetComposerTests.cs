@@ -2299,6 +2299,46 @@ public class SheetComposerTests
         Assert.Equal(complete ? expected : (byte)0, image.Rgb[center + 1]);
     }
 
+    // 0x8204 is what remains of a face after a cut, an earlier state of its solid.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(0x88204u, true)]
+    [InlineData(0x8204u, false)]
+    public void ShadedViewport_LeavesOutAFaceThatIsAnEarlierStateOfItsSolid(uint? flags, bool drawn)
+    {
+        var view = View(300, "Solar Analysis", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [5, -5, 5, -5, 5, -5], [true, true, true, true, true, true]);
+        var red = new Element { Id = 502 };
+        Add(red, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x0000ff);
+        var slab = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = new()
+            {
+                Faces =
+                [
+                    new GeoFace
+                    {
+                        RenderStyleId = red.Id, GInfoFlags = flags, Normal = [0, 0, 1],
+                        OuterVertices = [[-2, -2, 2], [2, -2, 2], [2, 2, 2], [-2, 2, 2]],
+                    },
+                ],
+            },
+        };
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+
+        ShadedViewport.Render(page, Document(view, slab, red), view, 100, 100, 100);
+
+        bool painted = page.Images.OfType<PdfRasterImage>().Any(image =>
+        {
+            int center = 3 * (image.Width * (image.Height / 2) + image.Width / 2);
+            return image.Rgb[center] == 255 && image.Rgb[center + 1] == 0;
+        });
+        Assert.Equal(drawn, painted);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

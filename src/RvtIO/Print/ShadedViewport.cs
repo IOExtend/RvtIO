@@ -411,7 +411,7 @@ internal static class ShadedViewport
                 ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look) : null;
             foreach (var face in geometry.Faces)
             {
-                if (face.OuterVertices is not { Count: >= 3 } ring
+                if (face.OuterVertices is not { Count: >= 3 } ring || face.Retired
                     || ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)) continue;
                 bool rpcMesh = rpcType != null && face.PolygonMesh;
                 var normal = face.Normal;
