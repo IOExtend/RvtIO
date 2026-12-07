@@ -1,5 +1,7 @@
 using System.Text;
+using System.Buffers.Binary;
 using RvtIO.Parsing;
+using RvtIO.Writing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -50,6 +52,62 @@ public class R22TranscoderTests
     private static void Owned(BinaryWriter w, int tag) { w.Write(0xFFFFFFFFu); w.Write((ushort)tag); }
 
     [Fact]
+    public void PayloadPreservesLargeCompatibleInlineNumericArrays()
+    {
+        const int count = (int)FixedNumericArrayLayout.IteratedItemLimit + 1;
+        const int arrayBytes = count * (2 * sizeof(short));
+        var input = new byte[sizeof(ushort) + sizeof(uint) + arrayBytes + sizeof(int)];
+        BinaryPrimitives.WriteUInt16LittleEndian(input, 3);
+        BinaryPrimitives.WriteInt32LittleEndian(input.AsSpan(2), count);
+        input[6] = 0x8A;
+        input[^5] = 0x73;
+        BinaryPrimitives.WriteInt32LittleEndian(input.AsSpan(input.Length - 4), 827);
+
+        var converter = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true), 8);
+        Assert.True(converter.CanRewritePayload(input));
+        var output = converter.Payload(input, 0, input.Length, out var failure);
+        Assert.NotNull(output);
+        Assert.Null(failure);
+        Assert.Equal(input.Length, output.Length);
+        Assert.Equal(13, BinaryPrimitives.ReadUInt16LittleEndian(output));
+        Assert.Equal(827, BinaryPrimitives.ReadInt32LittleEndian(output.AsSpan(2)));
+        Assert.Equal(count, BinaryPrimitives.ReadInt32LittleEndian(output.AsSpan(6)));
+        Assert.True(input.AsSpan(6, arrayBytes).SequenceEqual(output.AsSpan(10, arrayBytes)));
+    }
+
+    [Fact]
+    public void PayloadRejectsTruncatedOrIncompatibleLargeInlineArrays()
+    {
+        byte[] header = Bytes(w => { w.Write((ushort)3); w.Write(FixedNumericArrayLayout.IteratedItemLimit + 1); });
+        var converter = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true), 8);
+        Assert.False(converter.CanRewritePayload(header));
+        Assert.Null(converter.Payload(header, 0, header.Length, out var failure));
+        Assert.Contains("end of payload", failure);
+
+        var incompatible = new R22Transcoder(NumericArraySchema(false), NumericArraySchema(true, reversePair: true), 8);
+        Assert.Null(incompatible.Payload(header, 0, header.Length, out failure));
+        Assert.Contains("count", failure);
+    }
+
+    private static SchemaDocument NumericArraySchema(bool target, bool reversePair = false)
+    {
+        int first = target ? 11 : 1;
+        var array = Field("points", 14, 0x50, first + 1);
+        var suffix = Field("suffix", 4);
+        var left = Field("left", 14, 0, first);
+        var right = Field("right", 14, 0, first);
+        return new SchemaDocument
+        {
+            Classes =
+            [
+                new(first, "Point", 0, 1, [Field("coordinate", 3)], []),
+                new(first + 1, "PointPair", 0, 1, reversePair ? [right, left] : [left, right], []),
+                new(first + 2, "Image", 0, 1, target ? [suffix, array] : [array, suffix], []),
+            ],
+        };
+    }
+
+    [Fact]
     public void Payload_PrunesExplicitlyDroppedIdsFromSameWidthRecords()
     {
         var schema = new SchemaDocument
@@ -71,6 +129,31 @@ public class R22TranscoderTests
         });
         var transcoder = new R22Transcoder(schema, schema, 4);
         Assert.Equal(record, transcoder.Payload(record, 0, record.Length));
+        var log = new R22Transcoder.DropReferenceLog(8);
+        Assert.Equal(record, transcoder.PayloadWithDropReferences(record, log, out var proof));
+        Assert.NotNull(proof);
+        Assert.True(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 8 }));
+        Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 7 }));
+        Assert.False(log.UnaffectedBy(proof.Value, new HashSet<ulong> { 42 }));
+        var received = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(8), 2);
+        received.Remember(81, log.Values(proof.Value));
+        int matched = 0;
+        Assert.True(received.RemainsWritable(81, new HashSet<ulong> { 8 }, ref matched));
+        Assert.False(received.RemainsWritable(81, new HashSet<ulong> { 7 }, ref matched));
+
+        using var cache = new DowngradePayloadCache(new MemoryStream(), record.Length);
+        var inspection = new DowngradePartitionRewriter.InspectionResults(log, 4, cache);
+        var framed = new PartitionFraming.Record(0, "", 102, 100, 0, record, record, 81);
+        Assert.True(inspection.CanRewriteRecord(framed, transcoder));
+        Assert.True(inspection.CanRewriteRecord(framed with { Offset = 120 }, transcoder));
+        var cached = Assert.Single(inspection.KeepUnaffectedPayloads(new HashSet<ulong> { 8 })!);
+        Assert.Equal(81, cached.SourceOffset);
+        Assert.Equal(record, cache.Read(cached.Payload));
+        Assert.Null(inspection.KeepUnaffectedPayloads(new HashSet<ulong> { 7 }));
+
+        var limited = new R22Transcoder.DropReferenceLog(1);
+        Assert.Equal(record, transcoder.PayloadWithDropReferences(record, limited, out var incomplete));
+        Assert.Null(incomplete);
 
         var walker = new WideBlockWalker(schema, (owner, field) => WideBlockWalker.AllItemsKeyPrefix + owner.Name + "." + field.Name, []);
         var walk = walker.Run(record, 0, record.Length, 30);
@@ -119,6 +202,16 @@ public class R22TranscoderTests
         var transcoder = new R22Transcoder(Source(), Target(), 8);
         var result = transcoder.Payload(block, 0, block.Length);
         Assert.Equal(expected, result);
+        byte[] framed = [0xCC, 0xDD, .. block, 0xEE];
+        Assert.Equal(expected, transcoder.Payload(framed.AsMemory(2, block.Length)));
+        var inspection = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(8), 1);
+        var record = new PartitionFraming.Record(0, "", 102, 100, 0, block, block, 81);
+        Assert.False(inspection.CanRewriteRecord(record with { Body = block.AsMemory(0, block.Length - 1) }, transcoder));
+        Assert.Equal(0, inspection.Count);
+        Assert.True(inspection.CanRewriteRecord(record, transcoder));
+        Assert.Equal(1, inspection.Count);
+        Assert.False(inspection.CanRewriteRecord(record with { Body = framed.AsMemory(2) }, transcoder));
+        Assert.Equal(expected, transcoder.Payload(block));
         var walk = new WideBlockWalker(Target(), (_, _) => null, []).Run(result!, 0, result!.Length, 11);
         Assert.True(walk.Exact, walk.Error);
     }
@@ -162,6 +255,16 @@ public class R22TranscoderTests
         var block = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
         var expected = Bytes(w => { w.Write((ushort)12); w.Write(77); w.Write(2); w.Write(1); });
         Assert.Equal(expected, new R22Transcoder(Source(), Target(), 8).Payload(block, 0, block.Length));
+    }
+
+    [Fact]
+    public void Payload_ReportsTheFieldThatWasCutOff()
+    {
+        var block = Bytes(w => { w.Write((ushort)6); w.Write(1); });
+        var transcoder = new R22Transcoder(Source(), Target(), 8);
+
+        Assert.Null(transcoder.Payload(block, 0, block.Length, out var failure));
+        Assert.EndsWith(" at Pair.m_second", failure);
     }
 
     [Fact]

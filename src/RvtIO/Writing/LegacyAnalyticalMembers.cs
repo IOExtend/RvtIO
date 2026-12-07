@@ -32,7 +32,7 @@ internal static class LegacyAnalyticalMembers
         internal readonly int RowWidth;
         private readonly Dictionary<(long Id, int Channel), WideBlockWalker.Walk?> _decoded = new();
 
-        internal Snapshot(SchemaDocument schema, byte[] table, byte[] history, byte[]? latest, byte[] partition, int width)
+        internal Snapshot(SchemaDocument schema, byte[] table, byte[] history, byte[]? latest, Stream partition, int width)
         {
             var formats = new FormatsSchema(schema);
             Table = table;
@@ -45,7 +45,7 @@ internal static class LegacyAnalyticalMembers
             if (latest is not null && EntitySchemaReader.Read(latest, schema) is { } entities)
                 Walker.UseEntitySchemas(entities, passUnknown: true);
             var tags = PartitionFraming.TagsOf(formats) ?? throw new InvalidDataException("Missing partition framing classes.");
-            if (!PartitionFraming.Walk(partition, tags, width, record =>
+            if (!PartitionFraming.WalkStream(partition, tags, width, record =>
             {
                 if (record.Block != 0 || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
                 long id = (long)record.Owner;
@@ -72,7 +72,7 @@ internal static class LegacyAnalyticalMembers
     }
 
     internal static Dictionary<(ulong Owner, int Channel), byte[]> RestoreOpeningEdgePicks(
-        SchemaDocument source, SchemaDocument target, PartitionFraming.Tags tags, int width, byte[] partition,
+        SchemaDocument source, SchemaDocument target, PartitionFraming.Tags tags, int width, Stream partition,
         IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas, IReadOnlySet<ulong> dropped, R22Transcoder transcoder)
     {
         var edits = new Dictionary<(ulong Owner, int Channel), byte[]>();
@@ -82,7 +82,7 @@ internal static class LegacyAnalyticalMembers
 
         var openings = new Dictionary<ulong, byte[]>();
         var supports = new Dictionary<ulong, byte[]>();
-        if (!PartitionFraming.Walk(partition, tags, width, record =>
+        if (!PartitionFraming.WalkStream(partition, tags, width, record =>
         {
             if (record.Block != 0 || record.Channel != 102 || record.Body.Length < sizeof(ushort) ||
                 dropped.Contains(record.Owner)) return;
@@ -93,7 +93,7 @@ internal static class LegacyAnalyticalMembers
         if (openings.Count == 0 || supports.Count == 0) return edits;
 
         var geometry = new Dictionary<ulong, byte[]>();
-        if (!PartitionFraming.Walk(partition, tags, width, record =>
+        if (!PartitionFraming.WalkStream(partition, tags, width, record =>
         {
             if (record.Block == 0 && record.Channel == 103 && record.Body.Length >= sizeof(ushort) &&
                 (openings.ContainsKey(record.Owner) || supports.ContainsKey(record.Owner)))
@@ -158,7 +158,7 @@ internal static class LegacyAnalyticalMembers
     }
 
     internal static Result? Restore(string profilePath, SchemaDocument sourceSchema, SchemaDocument targetSchema,
-        byte[] sourceTable, byte[] sourceHistory, byte[]? sourceLatest, byte[] sourcePartition, int sourceWidth,
+        byte[] sourceTable, byte[] sourceHistory, byte[]? sourceLatest, Stream sourcePartition, int sourceWidth,
         IReadOnlySet<ulong> dropped, IReadOnlyList<DowngradeAnalytics.Element> analysis,
         R22Transcoder transcoder, Dictionary<string, byte[]> replacements)
     {
@@ -168,10 +168,8 @@ internal static class LegacyAnalyticalMembers
         if (streams.Length != 1)
             throw new InvalidDataException("The historical project must have one numbered partition.");
         using var stream = partitions.OpenStream(streams[0].Name);
-        var raw = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(raw);
         var current = new Snapshot(sourceSchema, sourceTable, sourceHistory, sourceLatest, sourcePartition, sourceWidth);
-        var previous = new Snapshot(targetSchema, Read("ElemTable"), Read("History"), Read("Latest"), raw, 4);
+        var previous = new Snapshot(targetSchema, Read("ElemTable"), Read("History"), Read("Latest"), stream, 4);
         if (!current.History.Guids.AsEnumerable().Reverse().Take(previous.History.Guids.Count)
                 .SequenceEqual(previous.History.Guids.AsEnumerable().Reverse(), StringComparer.OrdinalIgnoreCase))
             throw new InvalidDataException("The target profile is not an earlier revision in the source project history.");

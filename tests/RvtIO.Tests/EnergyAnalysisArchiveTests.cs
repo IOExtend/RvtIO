@@ -46,12 +46,13 @@ public sealed class EnergyAnalysisArchiveTests
         byte[] original = TaggedBody(24, [0, 0, 0, 0, 7, 0, 0, 0]);
         byte[] project = TaggedBody(23, [0, 0, 0, 0]);
         byte[] latest = TaggedBody(17, [255, 255, 255, 255, 16, 0, 0, 0, 0, 0]);
-        var partitions = new[] { (partition, BuildPartitionStream(4, tags, new SpecBlock(false,
+        var stored = BuildPartitionStream(4, tags, new SpecBlock(false,
         [
             new SpecChain(101, [new(2, project), new(3, original), new(uint.MaxValue, [])]),
             new SpecChain(102, [new(2, project), new(3, original), new(uint.MaxValue, [])]),
             new SpecChain(103, [new(2, project), new(3, original), new(uint.MaxValue, [])]),
-        ]))) };
+        ]));
+        var partitions = new (string Path, Func<Stream> Open)[] { (partition, () => new MemoryStream(stored, writable: false)) };
         byte[] classTable = [19, 83, 255, 32];
         var content = Assert.IsType<EnergyAnalysisArchive.Content>(
             EnergyAnalysisArchive.Capture(doc, classTable, 2023, 4, tags, partitions));

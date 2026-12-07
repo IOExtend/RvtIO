@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
 using ICSharpCode.SharpZipLib.Checksum;
-using ICSharpCode.SharpZipLib.Zip.Compression;
 using RvtIO.Parsing;
 
 namespace RvtIO.Writing;
@@ -19,552 +21,518 @@ namespace RvtIO.Writing;
 internal static class DowngradePartitionRewriter
 {
     internal const int MaxSegmentBodyBytes = 131_072;
+    internal const int MaxGzipMemberBytes = 132 * 1024;
+
+    internal interface IGzipQueue
+    {
+        int Capacity { get; }
+        int Submit(ReadOnlySpan<byte> input);
+        int Collect(int ticket, Span<byte> output);
+    }
+
+    internal static Func<IGzipQueue?>? CreateGzipQueue { get; set; }
 
     internal sealed record Addition(ulong Owner, byte[][] Payloads);
     internal sealed record ProjectEdits(
         IReadOnlyList<Addition> Additions, IReadOnlyDictionary<(ulong Owner, int Channel), byte[]> Replacements);
 
-    internal static byte[] Rewrite(
-        byte[] rawStored,
+    internal static ContainerEntry Rewrite(
+        Stream stored, Stream destination, MemoryStream chainBuffer,
         PartitionFraming.Tags sourceTags, int sourceWidth,
         PartitionFraming.Tags targetTags, int targetWidth,
         R22Transcoder transcoder,
-        IReadOnlySet<ulong>? knownDropped,
-        Func<byte[], byte[], byte[]?>? tagFixer,
-        out IReadOnlySet<ulong> droppedOwners,
-        ProjectEdits? projectEdits = null)
+        IReadOnlySet<ulong> knownDropped,
+        IReadOnlyDictionary<int, uint> keptCounts,
+        Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
+        ProjectEdits? projectEdits, bool releaseSourceBuffer,
+        DowngradePayloadCache? cache = null, List<DowngradePayloadCache.Entry>? reusable = null,
+        DowngradeRecordBatch.IQueue? recordQueue = null)
     {
         if (sourceWidth is not (4 or 8) || targetWidth is not (4 or 8))
             throw new ArgumentOutOfRangeException(nameof(targetWidth), "Element identifier byte width must be 4 or 8.");
 
-        var pageCheck = PageCodec.Verify(rawStored);
+        var pageCheck = PageCodec.VerifyStream(stored);
         if (pageCheck.Status is PageCheckStatus.BadPage or PageCheckStatus.BadTail)
             throw new InvalidDataException($"Partition stream fails page parity at page {pageCheck.Page} ({pageCheck.Status}).");
 
-        // Validate source framing first (names failure reasons for diagnostics).
-        var probe = new List<PartitionFraming.Record>();
-        if (!PartitionFraming.Walk(rawStored, sourceTags, sourceWidth, r => probe.Add(r), out string? probeFailure, out _))
-            throw new InvalidDataException($"Partition stream framing is invalid: {probeFailure}.");
-
-        byte[] body = PartitionFraming.RemoveTails(rawStored)
-            ?? throw new InvalidDataException("Partition stream page tails could not be removed.");
-
-        if (body.Length < 8 || BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(0, 4)) != 9)
-            throw new InvalidDataException("Partition stream has no format-9 header.");
-
-        using var rebuilt = new MemoryStream(body.Length);
-        rebuilt.Write(body, 0, 8);
-
         ulong sourceTerminator = sourceWidth == 8 ? ulong.MaxValue : uint.MaxValue;
         ulong targetTerminator = targetWidth == 8 ? ulong.MaxValue : uint.MaxValue;
-        var allDropped = knownDropped is HashSet<ulong> known ? known : knownDropped is null ? [] : new HashSet<ulong>(knownDropped);
-
-        int pos = 8;
-        var addedChannels = new HashSet<int>();
-        var replacedRecords = new HashSet<(ulong, int)>();
-        for (; ; )
-        {
-            int blockStart = pos;
-            if (pos + 2 > body.Length) throw new InvalidDataException("Partition stream ends inside a block header.");
-            ushort marker = BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(pos, 2));
-            if (marker != sourceTags.ContentMarker) throw new InvalidDataException("Partition stream has no content-marker.");
-            pos += 2;
-            if (pos + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a block header.");
-            uint pointer = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4));
-            pos += 4;
-            if (pointer != 0)
+        using var output = new PageCodec.PagedOutput(destination);
+        using var segments = new SegmentOutput(output, targetTags, CreateGzipQueue?.Invoke());
+        output.Write([9, 0, 0, 0, 0, 0, 0, 0]);
+        using var writer = new RecordWriter(segments, targetWidth, transcoder, sourceTerminator, targetTerminator,
+            knownDropped, tagFixer, projectEdits, cache, reusable);
+        var pending = recordQueue is null ? null
+            : new PendingRecords(recordQueue, DowngradeRecordBatch.Operation.Rewrite, writer.WriteConverted, (channel, flags, opaque) =>
             {
-                if (pos + 2 > body.Length) throw new InvalidDataException("Partition stream ends inside a block header.");
-                if (BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(pos, 2)) != sourceTags.ContentKey)
-                    throw new InvalidDataException("Partition stream has no content-key class.");
-                pos += 2;
-            }
-            if (pos + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a block header.");
-            uint expectedOwners = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4));
-            pos += 4;
-            byte[]? key = null;
-            if (pointer != 0)
+                writer.FlushBatch();
+                writer.BeginChain(channel, flags, opaque);
+            });
+
+        var blocks = new PartitionFraming.BlockCallbacks(
+            (index, key, expectedOwners) =>
             {
-                if (pos + 16 > body.Length) throw new InvalidDataException("Partition stream ends inside a block key.");
-                key = body.AsSpan(pos, 16).ToArray();
-                pos += 16;
-            }
-
-            if (expectedOwners == uint.MaxValue)
+                writer.InProjectBlock = key.Length == 0;
+                uint count = knownDropped.Count == 0 ? expectedOwners : keptCounts.GetValueOrDefault(index);
+                if (writer.InProjectBlock && projectEdits is not null)
+                    count = checked(count + (uint)projectEdits.Additions.Count);
+                WriteHeader(key, count);
+            },
+            pending is null ? writer.BeginChain : pending.BeginChain,
+            pending is null ? writer.FlushBatch : static () => { },
+            () =>
             {
-                // Terminal: rewrite marker with target tag, copy pointer/owner count verbatim.
-                var term = new byte[2 + 4 + 4];
-                BinaryPrimitives.WriteUInt16LittleEndian(term.AsSpan(0, 2), targetTags.ContentMarker);
-                BinaryPrimitives.WriteUInt32LittleEndian(term.AsSpan(2, 4), pointer);
-                BinaryPrimitives.WriteUInt32LittleEndian(term.AsSpan(6, 4), expectedOwners);
-                rebuilt.Write(term);
-                break;
-            }
-
-            var chains = ReadBlockChains(body, ref pos, sourceTags);
-            int emptySegmentStart = pos - 18;
-
-            // Signature: skip source, write empty target signature.
-            if (pos + 2 > body.Length) throw new InvalidDataException("Partition stream ends inside a signature.");
-            if (BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(pos, 2)) != sourceTags.SignatureMarker)
-                throw new InvalidDataException("Partition stream has no signature-marker.");
-            pos += 2;
-            if (pos + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a signature.");
-            uint sigBytes = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4));
-            pos += 4 + checked((int)sigBytes);
-            if (pos + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a signature.");
-            uint sigChars = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4));
-            pos += 4 + checked((int)(2L * sigChars));
-
-            // Owners whose data class the target table does not define, or whose payload cannot be
-            // rewritten in the target grammar, are left out of the block: Revit refuses an unknown
-            // class tag and a record body left as 0xFFFE ("can't find PersistentClass"), so the
-            // element's header, data and geometry records all go and the block owner count follows.
-            // A payload that only fails once the element universe is set (dangling-id rule)
-            // is also left out: the known set was built before the universe existed.
-            var freshDropped = DetectDroppedOwners(chains, transcoder, sourceTerminator, sourceWidth);
-            HashSet<ulong> dropOwners;
-            if (knownDropped is null) dropOwners = freshDropped;
-            else { dropOwners = new HashSet<ulong>(knownDropped); dropOwners.UnionWith(freshDropped); }
-            uint writeOwners = expectedOwners;
-            if (dropOwners.Count > 0)
-            {
-                allDropped.UnionWith(dropOwners);
-                var kept = new HashSet<ulong>();
-                foreach (var chain in chains)
-                    if (chain.Channel == 101)
-                        foreach (var (owner, _) in ReadRecords(chain.Inflated, 101, sourceWidth))
-                            if (owner != sourceTerminator && !dropOwners.Contains(owner)) kept.Add(owner);
-                writeOwners = (uint)kept.Count;
-            }
-            if (key is null && projectEdits is not null)
-                writeOwners = checked(writeOwners + (uint)projectEdits.Additions.Count);
-
-            // Write block header with target tags, the surviving owner count, pointer and key unchanged.
-            {
-                var header = new MemoryStream();
-                var tag = new byte[2];
-                BinaryPrimitives.WriteUInt16LittleEndian(tag, targetTags.ContentMarker);
-                header.Write(tag);
-                var ptr = new byte[4];
-                BinaryPrimitives.WriteUInt32LittleEndian(ptr, pointer);
-                header.Write(ptr);
-                if (pointer != 0)
+                if (pending != null)
                 {
-                    BinaryPrimitives.WriteUInt16LittleEndian(tag, targetTags.ContentKey);
-                    header.Write(tag);
+                    pending.Drain();
+                    writer.FlushBatch();
                 }
-                var own = new byte[4];
-                BinaryPrimitives.WriteUInt32LittleEndian(own, writeOwners);
-                header.Write(own);
-                if (key != null) header.Write(key);
-                rebuilt.Write(header.ToArray());
-            }
+                segments.Flush();
+                Span<byte> empty = stackalloc byte[18];
+                empty.Clear();
+                BinaryPrimitives.WriteUInt16LittleEndian(empty, targetTags.SegmentMarker);
+                output.Write(empty);
+                Span<byte> signature = stackalloc byte[10];
+                signature.Clear();
+                BinaryPrimitives.WriteUInt16LittleEndian(signature, targetTags.SignatureMarker);
+                output.Write(signature);
+            });
+        Action<PartitionFraming.Record> write = pending is null ? writer.Write : pending.Write;
+        if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, write, out var sourceFailure, out _,
+            blocks, chainBuffer, omitBodiesForOwners: knownDropped))
+            throw new InvalidDataException($"Partition stream framing is invalid: {sourceFailure}.");
+        pending?.ReleaseBuffers();
+        if (releaseSourceBuffer) chainBuffer.Capacity = 0;
 
-            foreach (var chain in chains)
-                WriteConvertedChain(rebuilt, chain, targetTags, sourceWidth, targetWidth, transcoder, sourceTerminator, targetTerminator,
-                    dropOwners, tagFixer, key is null ? projectEdits : null, addedChannels, replacedRecords);
-
-            // Empty segment closing the block.
-            {
-                var empty = new byte[18];
-                BinaryPrimitives.WriteUInt16LittleEndian(empty.AsSpan(0, 2), targetTags.SegmentMarker);
-                rebuilt.Write(empty);
-            }
-            // Empty signature (bytes no longer signed by Revit).
-            {
-                var sig = new byte[2 + 4 + 4];
-                BinaryPrimitives.WriteUInt16LittleEndian(sig.AsSpan(0, 2), targetTags.SignatureMarker);
-                rebuilt.Write(sig);
-            }
-
-            _ = emptySegmentStart;
-            _ = blockStart;
-        }
-
-        if (projectEdits is not null && (addedChannels.Count != 3 || replacedRecords.Count != projectEdits.Replacements.Count))
+        WriteHeader("", uint.MaxValue);
+        if (!writer.EditsComplete)
             throw new InvalidDataException("The partition is missing a channel or record required by the project edits.");
-        byte[] encoded = PageCodec.EncodePadded(rebuilt.ToArray());
+        var entry = output.Finish();
 
-        // Verify with target framing, widths and checksums.
-        var pageVerify = PageCodec.Verify(encoded);
+        var pageVerify = PageCodec.VerifyStream(destination);
         if (pageVerify.Status != PageCheckStatus.Valid)
             throw new InvalidDataException($"Rewritten partition stream failed page parity ({pageVerify.Status} at page {pageVerify.Page}).");
-        var adler = new Adler32();
-        bool ok = PartitionFraming.Walk(encoded, targetTags, targetWidth, record =>
-        {
-            if (record.Owner == targetTerminator && record.Body.Length == 0) return;
-            if (record.Channel == 101) return;
-            adler.Reset();
-            adler.Update(record.Body.ToArray());
-            if ((uint)adler.Value != record.Extra)
-                throw new InvalidDataException($"Rewritten record (block {record.Block}, channel {record.Channel}, owner {record.Owner}) has a mismatched Adler-32 checksum.");
-        }, out string? failure, out _);
-        if (!ok) throw new InvalidDataException($"Rewritten partition stream failed framing verification: {failure}.");
-        droppedOwners = allDropped;
-        return encoded;
-    }
+        if (!PartitionFraming.VerifyStreamRecords(destination, targetTags, targetWidth, out string? failure))
+            throw new InvalidDataException($"Rewritten partition stream failed record verification: {failure}.");
+        return entry;
 
-    /// <summary>The owners whose records cannot be carried into the target: their class has no
-    /// counterpart, or a data or geometry payload cannot be rewritten in the target grammar.</summary>
-    private static HashSet<ulong> DetectDroppedOwners(List<ChainSpan> chains, R22Transcoder transcoder, ulong sourceTerminator, int sourceWidth)
-    {
-        var dropOwners = new HashSet<ulong>();
-        foreach (var chain in chains)
+        void WriteHeader(string key, uint owners)
         {
-            if (chain.Channel is not (102 or 103)) continue;
-            foreach (var (owner, recordBody) in ReadRecords(chain.Inflated, chain.Channel, sourceWidth))
+            bool keyed = key.Length != 0;
+            Span<byte> header = stackalloc byte[12];
+            BinaryPrimitives.WriteUInt16LittleEndian(header, targetTags.ContentMarker);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[2..], keyed ? uint.MaxValue : 0);
+            int countOffset = 6;
+            if (keyed)
             {
-                if (owner == sourceTerminator || recordBody.Length < 2 || dropOwners.Contains(owner)) continue;
-                int classTag = BinaryPrimitives.ReadUInt16LittleEndian(recordBody.Span);
-                if (!transcoder.HasSourceClass(classTag))
-                {
-                    // A data record must name a class of the file; an unknown geometry tag is
-                    // opaque bytes of a synthetic fixture and keeps the old copy-through.
-                    if (chain.Channel == 102) dropOwners.Add(owner);
-                    continue;
-                }
-                if (!transcoder.CanWriteRecord(classTag, isElement: chain.Channel == 102))
-                {
-                    dropOwners.Add(owner);
-                    continue;
-                }
-                var rewritten = recordBody.ToArray();
-                if (transcoder.Payload(rewritten, 0, rewritten.Length, out _) is null) dropOwners.Add(owner);
+                BinaryPrimitives.WriteUInt16LittleEndian(header[6..], targetTags.ContentKey);
+                countOffset += 2;
             }
+            BinaryPrimitives.WriteUInt32LittleEndian(header[countOffset..], owners);
+            output.Write(header[..(countOffset + 4)]);
+            if (keyed) output.Write(Convert.FromHexString(key));
         }
-        return dropOwners;
     }
 
-    /// <summary>The owners a stored stream holds and the ones a rewrite would leave out.</summary>
-    internal sealed record PartitionState(HashSet<ulong> Owners, HashSet<ulong> Dropped);
-
-    /// <summary>
-    /// The element ids a stored stream holds (the channel-101 owners) and the ids the rewrite would
-    /// leave out, without rewriting it. The writer uses the two sets to know which references in the
-    /// written file would point at an element that is gone.
-    /// </summary>
-    internal static PartitionState Inspect(
-        byte[] rawStored, PartitionFraming.Tags sourceTags, int sourceWidth, R22Transcoder transcoder)
+    internal sealed class InspectionResults(R22Transcoder.DropReferenceLog references, int limit, DowngradePayloadCache? cache = null)
     {
-        byte[] body = PartitionFraming.RemoveTails(rawStored)
-            ?? throw new InvalidDataException("Partition stream page tails could not be removed.");
-        if (body.Length < 8 || BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(0, 4)) != 9)
-            throw new InvalidDataException("Partition stream has no format-9 header.");
+        private readonly record struct VerifiedRecord(long Offset, R22Transcoder.DropReferenceLog.Range References);
+        private readonly List<VerifiedRecord> _verified = [];
+        private readonly List<(int VerifiedIndex, DowngradePayloadCache.Slice Payload)>? _cached = cache is null ? null : [];
+        internal int Count => _verified.Count;
 
-        ulong sourceTerminator = sourceWidth == 8 ? ulong.MaxValue : uint.MaxValue;
-        var owners = new HashSet<ulong>();
+        internal bool CanRewriteRecord(PartitionFraming.Record record, R22Transcoder transcoder)
+        {
+            if (Count == limit) return transcoder.CanRewritePayload(record.Body);
+            var payload = transcoder.PayloadWithDropReferences(record.Body, references, out var range, materialize: cache != null);
+            if (range is { } complete)
+            {
+                if (cache?.Append(payload!) is { } slice) _cached!.Add((_verified.Count, slice));
+                _verified.Add(new(record.Offset, complete));
+            }
+            return payload != null;
+        }
+
+        internal bool RemainsWritable(long offset, IReadOnlySet<ulong> dropped, ref int next)
+        {
+            while (next < _verified.Count && _verified[next].Offset < offset) next++;
+            return next < _verified.Count && _verified[next].Offset == offset
+                && references.UnaffectedBy(_verified[next].References, dropped);
+        }
+
+        internal void Remember(long offset, ReadOnlySpan<ulong> ids)
+        {
+            if (Count < limit && references.Append(ids) is { } complete)
+                _verified.Add(new(offset, complete));
+        }
+
+        internal List<DowngradePayloadCache.Entry>? KeepUnaffectedPayloads(IReadOnlySet<ulong> dropped)
+        {
+            if (_cached is not { Count: > 0 }) return null;
+            var results = new List<DowngradePayloadCache.Entry>(_cached.Count);
+            foreach (var (index, payload) in _cached)
+            {
+                var record = _verified[index];
+                if (references.UnaffectedBy(record.References, dropped))
+                    results.Add(new(record.Offset, payload));
+            }
+            return results.Count == 0 ? null : results;
+        }
+    }
+
+    /// <summary>Finds additional owners whose records a rewrite would leave out.</summary>
+    internal static HashSet<ulong> Inspect(
+        Stream stored, PartitionFraming.Tags tags, int width, R22Transcoder transcoder, MemoryStream chainBuffer,
+        IReadOnlySet<ulong>? knownDropped = null, Dictionary<int, uint>? keptCounts = null,
+        Action<PartitionFraming.Record>? observe = null, string? censusPartition = null,
+        InspectionResults? previousInspection = null, DowngradeRecordBatch.IQueue? recordQueue = null)
+    {
+        ulong terminator = width == 8 ? ulong.MaxValue : uint.MaxValue;
         var dropped = new HashSet<ulong>();
-        int pos = 8;
-        for (; ; )
+        var blockDropped = new HashSet<ulong>();
+        var kept = new HashSet<ulong>();
+        int block = -1, payloadBlock = -1, nextPrev = 0;
+        bool countKept = keptCounts != null && knownDropped is { Count: > 0 };
+        var operation = knownDropped is null && previousInspection != null
+            ? DowngradeRecordBatch.Operation.InspectWithReferences : DowngradeRecordBatch.Operation.Inspect;
+        var pending = recordQueue is null ? null : new PendingRecords(recordQueue, operation, ApplyInspection);
+        if (!PartitionFraming.WalkStream(stored, tags, width, record =>
         {
-            if (pos + 10 > body.Length) throw new InvalidDataException("Partition stream ends inside a block header.");
-            if (BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(pos, 2)) != sourceTags.ContentMarker)
-                throw new InvalidDataException("Partition stream has no content-marker.");
-            pos += 2;
-            uint pointer = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4));
-            pos += 4;
-            if (pointer != 0)
+            if (record.Block != block)
             {
-                if (pos + 2 > body.Length || BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(pos, 2)) != sourceTags.ContentKey)
-                    throw new InvalidDataException("Partition stream has no content-key class.");
-                pos += 2;
+                if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
+                block = record.Block;
+                kept.Clear();
             }
-            if (pos + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a block header.");
-            uint ownerCount = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4));
-            pos += 4;
-            if (pointer != 0)
+            if (record.Owner == terminator || knownDropped?.Contains(record.Owner) == true) return;
+            observe?.Invoke(record);
+            if (record.Channel == 101)
             {
-                if (pos + 16 > body.Length) throw new InvalidDataException("Partition stream ends inside a block key.");
-                pos += 16;
+                if (countKept) kept.Add(record.Owner);
+                return;
             }
-            if (ownerCount == uint.MaxValue) break;
-
-            var chains = ReadBlockChains(body, ref pos, sourceTags);
-            foreach (var chain in chains)
-            {
-                if (chain.Channel is not (101 or 102 or 103)) continue;
-                foreach (var (owner, _) in ReadRecords(chain.Inflated, chain.Channel, sourceWidth))
-                    if (owner != sourceTerminator) owners.Add(owner);
-            }
-            dropped.UnionWith(DetectDroppedOwners(chains, transcoder, sourceTerminator, sourceWidth));
-
-            // Signature: skip it as the rewrite does.
-            if (pos + 2 > body.Length || BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(pos, 2)) != sourceTags.SignatureMarker)
-                throw new InvalidDataException("Partition stream has no signature-marker.");
-            pos += 2;
-            if (pos + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a signature.");
-            pos += 4 + checked((int)BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4)));
-            if (pos + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a signature.");
-            pos += 4 + checked((int)(2L * BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4))));
+            if (record.Body.Length < 2) return;
+            if (knownDropped != null && previousInspection?.RemainsWritable(record.Offset, knownDropped, ref nextPrev) == true)
+                return;
+            if (pending is null) ApplyInspection(record, default);
+            else pending.Write(record);
+        }, out var failure, out _, chainBuffer: chainBuffer, omitBodiesForOwners: knownDropped))
+        {
+            if (censusPartition is not null)
+                throw new RvtInputException("truncated-or-damaged", $"Partition stream {censusPartition} is damaged: its framing does not hold ({failure}).");
+            throw new InvalidDataException($"Partition stream framing is invalid: {failure}.");
         }
-        return new PartitionState(owners, dropped);
+        pending?.Drain();
+        pending?.ReleaseBuffers();
+        if (countKept && block >= 0) keptCounts![block] = (uint)kept.Count;
+        return dropped;
+
+        void ApplyInspection(PartitionFraming.Record record, ReadOnlyMemory<byte> reply)
+        {
+            if (record.Block != payloadBlock)
+            {
+                payloadBlock = record.Block;
+                blockDropped.Clear();
+            }
+            if (blockDropped.Contains(record.Owner)) return;
+            int tag = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
+            bool isElement = record.Channel == 102;
+            bool shouldDrop = isElement;
+            if (transcoder.HasSourceClass(tag))
+            {
+                shouldDrop = !transcoder.CanWriteRecord(tag, isElement);
+                if (!shouldDrop)
+                {
+                    if (!reply.IsEmpty)
+                    {
+                        shouldDrop = reply.Span[0] == 0;
+                        if (knownDropped is null && reply.Span[0] == 2)
+                            previousInspection?.Remember(record.Offset, MemoryMarshal.Cast<byte, ulong>(reply.Span[1..]));
+                    }
+                    else if (previousInspection != null && knownDropped == null)
+                        shouldDrop = !previousInspection.CanRewriteRecord(record, transcoder);
+                    else
+                        shouldDrop = !transcoder.CanRewritePayload(record.Body);
+                }
+            }
+            if (shouldDrop)
+            {
+                blockDropped.Add(record.Owner);
+                dropped.Add(record.Owner);
+            }
+        }
     }
 
-    private sealed record ChainSpan(int Channel, uint UpperFlags, uint Opaque, byte[] Inflated);
-
-    /// <summary>The records of an inflated chain: owner and body, in stored order.</summary>
-    private static IEnumerable<(ulong Owner, ReadOnlyMemory<byte> Body)> ReadRecords(byte[] inflated, int channel, int width)
+    private sealed class PendingRecords(DowngradeRecordBatch.IQueue queue, DowngradeRecordBatch.Operation operation,
+        Action<PartitionFraming.Record, ReadOnlyMemory<byte>> consume, Action<int, uint, uint>? beginChain = null)
     {
-        int at = 0;
-        while (at + width + 4 <= inflated.Length)
+        private readonly record struct Work(PartitionFraming.Record Record, int Offset, int Length, int Channel, uint Flags, uint Opaque);
+
+        private sealed class Batch
         {
-            ulong owner = width == 8
-                ? BinaryPrimitives.ReadUInt64LittleEndian(inflated.AsSpan(at, 8))
-                : BinaryPrimitives.ReadUInt32LittleEndian(inflated.AsSpan(at, 4));
-            at += width + (channel != 101 ? 4 : 0);
-            if (at + 4 > inflated.Length) yield break;
-            int size = BinaryPrimitives.ReadUInt32LittleEndian(inflated.AsSpan(at, 4)) is var raw && raw <= int.MaxValue ? (int)raw : -1;
-            if (size < 0) yield break;
-            at += 4;
-            if (at + (long)size + 4 > inflated.Length) yield break;
-            yield return (owner, new ReadOnlyMemory<byte>(inflated, at, size));
-            at += size + 4;
+            internal readonly byte[] Input = new byte[DowngradeRecordBatch.InputLimit];
+            internal readonly List<Work> Work = [];
+            internal int Length;
+            internal int Ticket;
+        }
+
+        private readonly Queue<Batch> _submitted = new();
+        private readonly Stack<Batch> _free = new();
+        private byte[] _output = new byte[DowngradeRecordBatch.OutputLimit];
+        private Batch? _building;
+        private bool _failed;
+
+        private Batch Current => _building ??= _free.TryPop(out var batch) ? batch : new Batch();
+
+        internal void BeginChain(int channel, uint flags, uint opaque)
+        {
+            if (_failed)
+            {
+                Drain();
+                beginChain!(channel, flags, opaque);
+                return;
+            }
+            if (Current.Work.Count == DowngradeRecordBatch.EventLimit) Dispatch();
+            Current.Work.Add(new(default, 0, -1, channel, flags, opaque));
+        }
+
+        internal void Write(PartitionFraming.Record record)
+        {
+            int length = record.Body.Length;
+            if (_failed || length > DowngradeRecordBatch.InputLimit - sizeof(int))
+            {
+                Drain();
+                consume(record, default);
+                return;
+            }
+            if (Current.Work.Count == DowngradeRecordBatch.EventLimit ||
+                Current.Length + sizeof(int) + length > DowngradeRecordBatch.InputLimit)
+                Dispatch();
+            var batch = Current;
+            BinaryPrimitives.WriteInt32LittleEndian(batch.Input.AsSpan(batch.Length), length);
+            int offset = batch.Length + sizeof(int);
+            record.Body.Span.CopyTo(batch.Input.AsSpan(offset));
+            batch.Length = offset + length;
+            batch.Work.Add(new(record with { Body = default, Item = default }, offset, length, 0, 0, 0));
+        }
+
+        internal void Drain()
+        {
+            Dispatch();
+            while (_submitted.Count > 0) Emit();
+        }
+
+        internal void ReleaseBuffers()
+        {
+            _free.Clear();
+            _output = [];
+        }
+
+        private void Dispatch()
+        {
+            if (_building is not { Work.Count: > 0 } batch) return;
+            // Chain markers travel with the records so small chains can fill the same batch.
+            if (_submitted.Count == queue.Capacity) Emit();
+            batch.Ticket = batch.Length == 0 || _failed ? -1 : queue.Submit(batch.Input.AsSpan(0, batch.Length), operation);
+            if (batch.Ticket < 0 && batch.Length != 0) _failed = true;
+            _submitted.Enqueue(batch);
+            _building = null;
+        }
+
+        private void Emit()
+        {
+            var batch = _submitted.Dequeue();
+            int bytes = batch.Ticket >= 0 ? queue.Collect(batch.Ticket, _output) : -1;
+            ReadOnlyMemory<byte> output = bytes > 0 && bytes <= _output.Length ? _output.AsMemory(0, bytes) : default;
+            // Validate the full reply before writing anything from the batch. Its source is still available.
+            if (batch.Length != 0 && !ValidOutput(batch.Work, output.Span))
+            {
+                output = default;
+                _failed = true;
+            }
+            int position = 0;
+            foreach (var work in batch.Work)
+            {
+                if (work.Length < 0)
+                {
+                    beginChain!(work.Channel, work.Flags, work.Opaque);
+                    continue;
+                }
+                var source = work.Record with { Body = batch.Input.AsMemory(work.Offset, work.Length) };
+                if (output.IsEmpty) consume(source, default);
+                else
+                {
+                    DowngradeRecordBatch.ReadLength(output.Span, ref position, out int length);
+                    consume(source, output.Slice(position, length));
+                    position += length;
+                }
+            }
+            batch.Work.Clear();
+            batch.Length = 0;
+            _free.Push(batch);
+        }
+
+        private bool ValidOutput(List<Work> work, ReadOnlySpan<byte> bytes)
+        {
+            int position = 0;
+            foreach (var item in work)
+            {
+                if (item.Length < 0) continue;
+                if (!DowngradeRecordBatch.ReadLength(bytes, ref position, out int length) || length == 0)
+                    return false;
+                if (operation == DowngradeRecordBatch.Operation.Rewrite)
+                {
+                    if (length < sizeof(ushort)) return false;
+                }
+                else if (bytes[position] switch
+                {
+                    0 or 1 => length != 1,
+                    2 when operation == DowngradeRecordBatch.Operation.InspectWithReferences => (length - 1) % sizeof(ulong) != 0,
+                    _ => true,
+                }) return false;
+                position += length;
+            }
+            return position == bytes.Length;
         }
     }
 
-    private static List<ChainSpan> ReadBlockChains(byte[] body, ref int pos, PartitionFraming.Tags tags)
-    {
-        var chains = new List<ChainSpan>();
-        using var inflated = new MemoryStream();
-        int channel = 0;
-        uint firstFlags = 0, firstOpaque = 0;
-        bool inChain = false;
-
-        while (true)
-        {
-            if (pos + 2 > body.Length) throw new InvalidDataException("Partition stream ends inside a segment.");
-            if (BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(pos, 2)) != tags.SegmentMarker)
-                throw new InvalidDataException("Partition stream has no segment-marker.");
-            pos += 2;
-            if (pos + 4 + 4 + 4 + 4 > body.Length) throw new InvalidDataException("Partition stream ends inside a segment header.");
-            uint flags = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4)); pos += 4;
-            pos += 4; // count (verified on rewrite, not needed for parsing)
-            uint size = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4)); pos += 4;
-            pos += 4; // unc
-            if (size == 0)
-            {
-                if ((flags & 3) != 0) throw new InvalidDataException("Partition stream empty segment is chained.");
-                break;
-            }
-            if (pos + 8 > body.Length) throw new InvalidDataException("Partition stream ends inside a segment header.");
-            uint index = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4)); pos += 4;
-            uint opaque = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(pos, 4)); pos += 4;
-            int payloadLength = checked((int)size - 8);
-            if (pos + payloadLength + 6 > body.Length) throw new InvalidDataException("Partition stream ends inside a segment.");
-            InflateGzipMember(body, pos, payloadLength, inflated, resetFirst: (flags & 3) is 0 or 2);
-            pos += payloadLength + 6; // SegmentCheckback + size (validated on rewrite)
-
-            uint mode = flags & 3;
-            if (mode is 0 or 2)
-            {
-                if (inChain) throw new InvalidDataException("Partition stream chain starts inside a chain.");
-                inChain = true;
-                firstFlags = flags & ~3u;
-                firstOpaque = opaque;
-                channel = (int)index;
-            }
-            else if (!inChain) throw new InvalidDataException("Partition stream chain continuation starts no chain.");
-            if (mode is 0 or 1)
-            {
-                inChain = false;
-                chains.Add(new ChainSpan(channel, firstFlags, firstOpaque, inflated.ToArray()));
-            }
-        }
-        if (inChain) throw new InvalidDataException("Partition stream ends inside a chain.");
-        return chains;
-    }
-
-    private static void InflateGzipMember(byte[] source, int offset, int length, MemoryStream destination, bool resetFirst)
-    {
-        if (resetFirst)
-        {
-            destination.SetLength(0);
-            destination.Position = 0;
-        }
-        var inflater = new Inflater(noHeader: true);
-        inflater.SetInput(source, offset + 10, length - 18);
-        byte[] buffer = new byte[32_768];
-        while (!inflater.IsFinished)
-        {
-            int count = inflater.Inflate(buffer);
-            if (count == 0 && !inflater.IsFinished)
-                throw new InvalidDataException("Unexpected end of deflate member while reading partition segment.");
-            destination.Write(buffer, 0, count);
-        }
-    }
-
-    private static void WriteConvertedChain(
-        MemoryStream output,
-        ChainSpan chain,
-        PartitionFraming.Tags targetTags,
-        int sourceWidth,
+    private sealed class RecordWriter(
+        SegmentOutput output,
         int targetWidth,
         R22Transcoder transcoder,
         ulong sourceTerminator,
         ulong targetTerminator,
         IReadOnlySet<ulong> dropOwners,
-        Func<byte[], byte[], byte[]?>? tagFixer,
+        Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer,
         ProjectEdits? projectEdits,
-        HashSet<int> addedChannels,
-        HashSet<(ulong, int)> replacedRecords)
+        DowngradePayloadCache? cache,
+        List<DowngradePayloadCache.Entry>? reusable) : IDisposable
     {
-        var adler = new Adler32();
-        using var batch = new MemoryStream();
-        uint batchCount = 0;
-        long batchBodyBytes = 0;
+        private readonly Adler32 _adler = new();
+        private readonly MemoryStream _batch = new();
+        private readonly HashSet<int> _addedChannels = [];
+        private readonly HashSet<(ulong, int)> _replacedRecords = [];
+        private uint _batchCount, _channel, _flags, _opaque;
+        private long _batchBodyBytes;
+        private int _nextCached;
 
-        void FlushBatch()
+        internal bool InProjectBlock { get; set; }
+        internal bool EditsComplete => projectEdits is null ||
+            (_addedChannels.Count == 3 && _replacedRecords.Count == projectEdits.Replacements.Count);
+
+        internal void BeginChain(int channel, uint flags, uint opaque)
         {
-            if (batchCount == 0) return;
-            WriteSegment(output, targetTags, chain.UpperFlags, batchCount, checked((uint)batchBodyBytes), (uint)chain.Channel, chain.Opaque, batch.ToArray());
-            batch.SetLength(0);
-            batch.Position = 0;
-            batchCount = 0;
-            batchBodyBytes = 0;
+            _channel = (uint)channel;
+            _flags = flags;
+            _opaque = opaque;
         }
 
-        byte[] inf = chain.Inflated;
-        int at = 0;
-        while (at < inf.Length)
+        internal void FlushBatch()
         {
-            // The owner is written in the width of the whole stream, source and target alike.
-            if (at + sourceWidth > inf.Length) throw new InvalidDataException("Partition record ends inside its owner.");
-            ulong owner = sourceWidth == 8
-                ? BinaryPrimitives.ReadUInt64LittleEndian(inf.AsSpan(at, 8))
-                : BinaryPrimitives.ReadUInt32LittleEndian(inf.AsSpan(at, 4));
-            at += sourceWidth;
-            uint extra = 0;
-            bool hasExtra = chain.Channel != 101;
-            if (hasExtra)
-            {
-                if (at + 4 > inf.Length) throw new InvalidDataException("Partition record ends inside its checksum.");
-                extra = BinaryPrimitives.ReadUInt32LittleEndian(inf.AsSpan(at, 4));
-                at += 4;
-            }
-            if (at + 4 > inf.Length) throw new InvalidDataException("Partition record ends inside its length.");
-            int bodySize = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(inf.AsSpan(at, 4)));
-            int bodyAt = at + 4;
-            if (bodyAt + bodySize + 4 > inf.Length) throw new InvalidDataException("Partition record ends inside its body.");
-            byte[] body = new byte[bodySize];
-            Buffer.BlockCopy(inf, bodyAt, body, 0, bodySize);
-            at = bodyAt + bodySize + 4;
-            _ = extra;
+            if (_batchCount == 0) return;
+            output.WriteSegment(_flags, _batchCount, checked((uint)_batchBodyBytes), _channel, _opaque,
+                _batch.GetBuffer().AsSpan(0, (int)_batch.Length));
+            _batch.SetLength(0);
+            _batch.Position = 0;
+            _batchCount = 0;
+            _batchBodyBytes = 0;
+        }
 
-            bool isTerminator = owner == sourceTerminator && bodySize == 0;
-            ulong newOwner;
-            byte[] newBody;
-            uint newExtra;
-            if (isTerminator)
+        internal void Write(PartitionFraming.Record record) => WriteConverted(record, default);
+
+        internal void WriteConverted(PartitionFraming.Record record, ReadOnlyMemory<byte> converted)
+        {
+            ulong owner = record.Owner;
+            if (owner == sourceTerminator && record.Body.IsEmpty)
             {
-                if (projectEdits is not null && addedChannels.Add(chain.Channel))
+                if (InProjectBlock && projectEdits is not null && _addedChannels.Add(record.Channel))
                 {
                     foreach (var addition in projectEdits.Additions)
-                    {
-                        byte[] payload = addition.Payloads[chain.Channel - 101];
-                        adler.Reset();
-                        adler.Update(payload);
-                        WriteRecord(addition.Owner, payload, hasExtra ? (uint)adler.Value : 0);
-                    }
+                        WriteRecord(addition.Owner, addition.Payloads[record.Channel - 101]);
                 }
-                newOwner = targetTerminator;
-                newBody = [];
-                newExtra = 0;
+                WriteRecord(targetTerminator, default, checksum: 0);
+                return;
             }
-            else if (dropOwners.Contains(owner))
+            if (dropOwners.Contains(owner)) return;
+            if (targetWidth == 4 && owner > uint.MaxValue)
+                throw new DowngradeRefusedException("id-beyond-32-bits",
+                    $"Element id {owner} does not fit in 32 bits and cannot be downgraded to a 4-byte release.");
+
+            var rawBody = record.Body;
+            if (InProjectBlock && projectEdits?.Replacements.TryGetValue((owner, record.Channel), out var edit) == true)
             {
-                // The element's class has no counterpart in the target table: leave the record out.
-                continue;
+                WriteRecord(owner, edit);
+                _replacedRecords.Add((owner, record.Channel));
             }
+            else if (!converted.IsEmpty)
+                WriteRecord(owner, converted);
             else
             {
-                if (targetWidth == 4 && owner > uint.MaxValue)
-                    throw new DowngradeRefusedException("id-beyond-32-bits",
-                        $"Element id {owner} does not fit in 32 bits and cannot be downgraded to a 4-byte release.");
-                newOwner = owner;
-                byte[]? converted;
-                if (projectEdits?.Replacements.TryGetValue((owner, chain.Channel), out var edit) == true)
+                byte[]? cached = null;
+                if (reusable != null && cache is { Failed: false })
                 {
-                    converted = edit;
-                    replacedRecords.Add((owner, chain.Channel));
+                    while (_nextCached < reusable.Count && reusable[_nextCached].SourceOffset < record.Offset) _nextCached++;
+                    if (_nextCached < reusable.Count && reusable[_nextCached].SourceOffset == record.Offset)
+                        cached = cache.Read(reusable[_nextCached++].Payload);
                 }
-                else
-                {
-                    converted = bodySize >= 2 ? transcoder.Payload(body, 0, bodySize, out _) : null;
-                    if (converted is not null && tagFixer is not null && tagFixer(body, converted) is { } fixedBody)
-                        converted = fixedBody;
-                }
-                if (converted == null)
-                {
-                    // A body that cannot be rewritten on its own (an unknown nested structure) keeps its bytes
-                    // behind an unknown class tag; the element stays framed and is left out by readers.
-                    converted = new byte[bodySize >= 2 ? bodySize : 2];
-                    if (bodySize >= 2) Buffer.BlockCopy(body, 2, converted, 2, bodySize - 2);
-                    BinaryPrimitives.WriteUInt16LittleEndian(converted.AsSpan(0, 2), R22Transcoder.UnknownTag);
-                }
-                newBody = converted;
-                if (chain.Channel == 101) newExtra = 0;
-                else
-                {
-                    adler.Reset();
-                    adler.Update(newBody);
-                    newExtra = (uint)adler.Value;
-                }
+                WriteRecord(owner, DowngradeRecordBatch.RewritePayload(rawBody, transcoder, tagFixer, cached));
             }
-
-            WriteRecord(newOwner, newBody, newExtra);
         }
-        FlushBatch();
 
-        void WriteRecord(ulong owner, byte[] recordBody, uint checksum)
+        private void WriteRecord(ulong owner, ReadOnlyMemory<byte> body, uint? checksum = null)
         {
-            bool hasExtra = chain.Channel != 101;
-            byte[] header = new byte[targetWidth + (hasExtra ? 4 : 0) + 4];
-            int hp = 0;
-            if (targetWidth == 8) { BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(hp, 8), owner); hp += 8; }
-            else { BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(hp, 4), (uint)owner); hp += 4; }
-            if (hasExtra) { BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(hp, 4), checksum); hp += 4; }
-            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(hp, 4), (uint)recordBody.Length);
-            byte[] footer = new byte[4];
-            BinaryPrimitives.WriteUInt32LittleEndian(footer, (uint)recordBody.Length);
+            bool hasExtra = _channel != 101;
+            Span<byte> header = stackalloc byte[targetWidth + (hasExtra ? 4 : 0) + 4];
+            if (targetWidth == 8) BinaryPrimitives.WriteUInt64LittleEndian(header, owner);
+            else BinaryPrimitives.WriteUInt32LittleEndian(header, (uint)owner);
+            if (hasExtra)
+            {
+                _adler.Reset();
+                if (checksum is null)
+                {
+                    if (MemoryMarshal.TryGetArray(body, out var slice)) _adler.Update(slice);
+                    else _adler.Update(body.ToArray());
+                }
+                BinaryPrimitives.WriteUInt32LittleEndian(header[targetWidth..], checksum ?? (uint)_adler.Value);
+            }
+            BinaryPrimitives.WriteUInt32LittleEndian(header[^4..], (uint)body.Length);
 
-            int itemLength = header.Length + recordBody.Length + 4;
-            if (recordBody.Length > MaxSegmentBodyBytes)
+            if (body.Length > MaxSegmentBodyBytes)
             {
                 FlushBatch();
-                WriteSplitRecord(output, targetTags, chain, header, recordBody);
+                WriteSplitRecord(output, _channel, _flags, _opaque, header, body.Span);
+                return;
             }
-            else
-            {
-                if (batchCount > 0 && batch.Length + itemLength > MaxSegmentBodyBytes) FlushBatch();
-                batch.Write(header);
-                batch.Write(recordBody);
-                batch.Write(footer);
-                batchCount++;
-                batchBodyBytes += recordBody.Length;
-            }
+            int itemLength = header.Length + body.Length + 4;
+            if (_batchCount > 0 && _batch.Length + itemLength > MaxSegmentBodyBytes) FlushBatch();
+            Span<byte> footer = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(footer, (uint)body.Length);
+            _batch.Write(header);
+            _batch.Write(body.Span);
+            _batch.Write(footer);
+            _batchCount++;
+            _batchBodyBytes += body.Length;
         }
+
+        public void Dispose() => _batch.Dispose();
     }
 
-    private static int DetectSourceWidth(ChainSpan chain, ulong sourceTerminator) => sourceTerminator == ulong.MaxValue ? 8 : 4;
-
     private static void WriteSplitRecord(
-        MemoryStream output,
-        PartitionFraming.Tags tags,
-        ChainSpan chain,
+        SegmentOutput output,
+        uint channel, uint flags, uint opaque,
         ReadOnlySpan<byte> recordHeader,
         ReadOnlySpan<byte> recordBody)
     {
         byte[] firstSlice = new byte[recordHeader.Length + MaxSegmentBodyBytes];
         recordHeader.CopyTo(firstSlice);
         recordBody[..MaxSegmentBodyBytes].CopyTo(firstSlice.AsSpan(recordHeader.Length));
-        WriteSegment(output, tags, chain.UpperFlags | 2u, 1u, MaxSegmentBodyBytes, (uint)chain.Channel, chain.Opaque, firstSlice);
+        output.WriteSegment(flags | 2u, 1u, MaxSegmentBodyBytes, channel, opaque, firstSlice);
 
         int offset = MaxSegmentBodyBytes;
         while (recordBody.Length - offset > MaxSegmentBodyBytes)
         {
-            byte[] middleSlice = recordBody.Slice(offset, MaxSegmentBodyBytes).ToArray();
-            WriteSegment(output, tags, chain.UpperFlags | 3u, 0u, MaxSegmentBodyBytes, (uint)chain.Channel, chain.Opaque, middleSlice);
+            ReadOnlySpan<byte> middleSlice = recordBody.Slice(offset, MaxSegmentBodyBytes);
+            output.WriteSegment(flags | 3u, 0u, MaxSegmentBodyBytes, channel, opaque, middleSlice);
             offset += MaxSegmentBodyBytes;
         }
 
@@ -572,36 +540,93 @@ internal static class DowngradePartitionRewriter
         byte[] lastSlice = new byte[remaining + 4];
         recordBody[offset..].CopyTo(lastSlice);
         BinaryPrimitives.WriteUInt32LittleEndian(lastSlice.AsSpan(remaining, 4), (uint)recordBody.Length);
-        WriteSegment(output, tags, chain.UpperFlags | 1u, 0u, (uint)remaining, (uint)chain.Channel, chain.Opaque, lastSlice);
+        output.WriteSegment(flags | 1u, 0u, (uint)remaining, channel, opaque, lastSlice);
     }
 
-    private static void WriteSegment(
-        MemoryStream output,
-        PartitionFraming.Tags tags,
-        uint flags,
-        uint recordCount,
-        uint uncompressedBodyLength,
-        uint channel,
-        uint opaque,
-        ReadOnlySpan<byte> inflatedBytes)
+    private readonly record struct SegmentInfo(uint Flags, uint RecordCount, uint BodyLength, uint Channel, uint Opaque);
+    private readonly record struct PendingSegment(SegmentInfo Info, int Ticket, byte[] Input, int Length);
+
+    private sealed class SegmentOutput(PageCodec.PagedOutput output, PartitionFraming.Tags tags, IGzipQueue? gzip) : IDisposable
     {
-        byte[] gzPayload = GzipMember.Write(inflatedBytes);
-        uint segmentSize = checked((uint)(gzPayload.Length + 8));
+        private readonly Queue<PendingSegment> pending = new();
+        private IGzipQueue? queue = gzip;
+        private byte[]? compressed;
 
-        Span<byte> header = stackalloc byte[26];
-        BinaryPrimitives.WriteUInt16LittleEndian(header[0..], tags.SegmentMarker);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[2..], flags);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[6..], recordCount);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[10..], segmentSize);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[14..], uncompressedBodyLength);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[18..], channel);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[22..], opaque);
-        output.Write(header);
-        output.Write(gzPayload);
+        internal void WriteSegment(uint flags, uint count, uint bodyLength, uint channel, uint opaque, ReadOnlySpan<byte> input)
+        {
+            var info = new SegmentInfo(flags, count, bodyLength, channel, opaque);
+            if (queue != null)
+            {
+                if (pending.Count == queue.Capacity) CollectFirst();
+                int ticket = queue?.Submit(input) ?? -1;
+                if (ticket >= 0)
+                {
+                    byte[] copy = ArrayPool<byte>.Shared.Rent(input.Length);
+                    input.CopyTo(copy);
+                    pending.Enqueue(new(info, ticket, copy, input.Length));
+                    return;
+                }
+                queue = null;
+                Flush();
+            }
+            WriteMember(info, GzipMember.Write(input, CompressionLevel.Optimal));
+        }
 
-        Span<byte> footer = stackalloc byte[6];
-        BinaryPrimitives.WriteUInt16LittleEndian(footer[0..], tags.SegmentCheckback);
-        BinaryPrimitives.WriteUInt32LittleEndian(footer[2..], segmentSize);
-        output.Write(footer);
+        internal void Flush()
+        {
+            while (pending.Count > 0) CollectFirst();
+        }
+
+        private void CollectFirst()
+        {
+            var item = pending.Dequeue();
+            try
+            {
+                if (queue != null)
+                {
+                    compressed ??= ArrayPool<byte>.Shared.Rent(MaxGzipMemberBytes);
+                    var buffer = compressed.AsSpan(0, MaxGzipMemberBytes);
+                    int bytes = queue.Collect(item.Ticket, buffer);
+                    if (bytes is >= 18 and <= MaxGzipMemberBytes)
+                    {
+                        WriteMember(item.Info, buffer[..bytes]);
+                        return;
+                    }
+                    queue = null;
+                }
+                // The pending inputs remain available if a browser worker stops.
+                WriteMember(item.Info, GzipMember.Write(item.Input.AsSpan(0, item.Length), CompressionLevel.Optimal));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(item.Input);
+            }
+        }
+
+        private void WriteMember(SegmentInfo info, ReadOnlySpan<byte> payload)
+        {
+            uint segmentSize = checked((uint)(payload.Length + 8));
+            Span<byte> header = stackalloc byte[26];
+            BinaryPrimitives.WriteUInt16LittleEndian(header[0..], tags.SegmentMarker);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[2..], info.Flags);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[6..], info.RecordCount);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[10..], segmentSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[14..], info.BodyLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[18..], info.Channel);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[22..], info.Opaque);
+            output.Write(header);
+            output.Write(payload);
+
+            Span<byte> footer = stackalloc byte[6];
+            BinaryPrimitives.WriteUInt16LittleEndian(footer[0..], tags.SegmentCheckback);
+            BinaryPrimitives.WriteUInt32LittleEndian(footer[2..], segmentSize);
+            output.Write(footer);
+        }
+
+        public void Dispose()
+        {
+            while (pending.TryDequeue(out var item)) ArrayPool<byte>.Shared.Return(item.Input);
+            if (compressed != null) ArrayPool<byte>.Shared.Return(compressed);
+        }
     }
 }

@@ -16,6 +16,21 @@ public sealed class ContainerRewriterTests : IDisposable
 
     private string P(string name) => Path.Combine(_folder, name);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ContainerStreamHash_MatchesSha256AcrossWritesAndResets(bool useManaged)
+    {
+        var input = new byte[3 * 1024 * 1024 + 67];
+        new Random(2718).NextBytes(input);
+        using var hash = new ContainerStreamHash(useManaged);
+        hash.Append(input.AsSpan(0, 17));
+        hash.Append(input.AsSpan(17, 1024 * 1024));
+        hash.Append(input.AsSpan(17 + 1024 * 1024));
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(input)), hash.Finish());
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(Array.Empty<byte>())), hash.Finish());
+    }
+
     /// <summary>Deterministic bytes that do not repeat inside a sector.</summary>
     private static byte[] Content(string seed, int length)
     {
