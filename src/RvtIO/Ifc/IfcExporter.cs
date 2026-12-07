@@ -8500,11 +8500,13 @@ public partial class IfcExporter
         var representationIds = new List<int> { mappedRepresentationId };
         // The Light Source solids the instance owns (UseLightSourceGeometryCurrent appended them to its geometry, which the maps do
         // not write) go beside the mapped body, as a Body representation of their own. A symbol that has a Light Source of its own
-        // holds it in its map already, and the placed copy the instance carries of it is not written a second time.
+        // holds it in its map already: a solid of the instance that is a copy of it, placed where the map places it, is not
+        // written a second time; any other solid is.
         if (CurrentProfile && element.SerializedComputedSymbolGeometry == null
-            && element.LightSourceGeometry is { Faces.Count: > 0 } light
-            && !instances.Any(instance => elementsById.TryGetValue(instance.SymbolId, out var owner)
-                && owner.LightSourceGeometry is { Faces.Count: > 0 }))
+            && element.LightSourceGeometry is { Faces.Count: > 0 } ownLight
+            && LightSourceBesideMappedBody(ownLight, instances.Select(instance =>
+                (elementsById.TryGetValue(instance.SymbolId, out var owner) ? owner.LightSourceGeometry : null,
+                    instance.Transform))) is { Faces.Count: > 0 } light)
         {
             var lightWrite = CreateFacetedShapeRepresentations(w, light, subCtxId);
             representationIds.AddRange(lightWrite.RepresentationIds);
