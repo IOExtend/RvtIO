@@ -94,6 +94,8 @@ public static partial class PlanPrinter
         internal List<ProjectedStairStroke>? StairOutlineStrokes { get; init; }
         internal List<FloorClippedStairFill>? FloorClippedStairFills { get; init; }
         internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
+        /// <summary>The top view of the railings that are drawn whole, in the pen of the railing category.</summary>
+        internal List<(double X1, double Y1, double X2, double Y2)>? RailingViewLines { get; init; }
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
@@ -260,6 +262,12 @@ public static partial class PlanPrinter
             content.FurnitureFillRings?.Select(MapPolygon).ToList())
         {
             RailFillRings = content.RailFillRings?.Select(MapPolygon).ToList(),
+            RailingViewLines = content.RailingViewLines?.Select(line =>
+            {
+                var a = Map(line.X1, line.Y1);
+                var b = Map(line.X2, line.Y2);
+                return (a.X, a.Y, b.X, b.Y);
+            }).ToList(),
             FloorClippedStairFills = content.FloorClippedStairFills?.Select(fill => new FloorClippedStairFill(
                 MapPolygon(fill.Ring), fill.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList())).ToList(),
             FramingProfiles = framingProfiles,
@@ -1053,6 +1061,8 @@ public static partial class PlanPrinter
         var stairOutlineStrokes = new List<ProjectedStairStroke>();
         var floorClippedStairFills = new List<FloorClippedStairFill>();
         List<FramingFloorCover>? planFloorCovers = null;
+        var railingViewLines = new List<(double X1, double Y1, double X2, double Y2)>();
+        HashSet<int>? toppedRailings = null;
         var stairRailings = opaqueFurniture && planRange != null
             && hiddenCategories?.Contains((int)BuiltInCategory.OST_StairsRailingAboveCut) != true
             ? document.Elements.Where(rail => rail is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
@@ -1313,6 +1323,27 @@ public static partial class PlanPrinter
                 continue;
             }
             if (LevelOf(element) != levelId) continue;
+            // A railing off any stair that stands under the cut is seen from above, its rails and posts hiding one
+            // another. A railing whose top rail is an element of its own keeps the lines of that rail.
+            if (opaqueFurniture && planRange is { } guardRange
+                && element is { CategoryId: (int)BuiltInCategory.OST_StairsRailing,
+                    SerializedRailingStairHostId: not > 0, BoundingBox: { Length: 6 } guard }
+                && guard[5] > guardRange.Bottom && guard[5] <= guardRange.Cut
+                && !(toppedRailings ??= document.Elements
+                    .Where(rail => rail.CategoryId == (int)BuiltInCategory.OST_RailingTopRail)
+                    .Select(rail => rail.SerializedOwningElementId.GetValueOrDefault()).ToHashSet())
+                    .Contains(element.Id)
+                && FixtureProfiles(geometry, solidProfiles: true) is { Count: > 0 } guardEdges)
+            {
+                railingViewLines.AddRange(guardEdges.Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)));
+                // What the railing covers does not show through it.
+                foreach (var face in FurnitureFaces(geometry.Faces.Where(face => face.Normal[2] > 1e-6)))
+                {
+                    furnitureFill.Add(face.Outer);
+                    furnitureFill.AddRange(face.Holes);
+                }
+                continue;
+            }
             foreach (var face in geometry.Faces)
             {
                 if (Math.Abs(face.Normal[2]) < 0.9) continue;
@@ -1428,6 +1459,7 @@ public static partial class PlanPrinter
             StairOutlineStrokes = stairOutlineStrokes.Count > 0 ? stairOutlineStrokes : null,
             FloorClippedStairFills = floorClippedStairFills.Count > 0 ? floorClippedStairFills : null,
             RailFillRings = railFillRings,
+            RailingViewLines = railingViewLines.Count > 0 ? railingViewLines : null,
             GenericModelLines = genericModelLines,
             FramingProfiles = framingProfiles,
             FramingFloorCovers = !wireframePatterns && framingProfiles?.Any(profile => profile.Fill.HasValue) == true
@@ -2141,6 +2173,7 @@ public static partial class PlanPrinter
             if (clipRect != null) page.EndClip();
         }
         DrawContextLines(content.RailLines, (int)topRailCategory, 0.3, useSavedStyle: true);
+        DrawContextLines(content.RailingViewLines, (int)BuiltInCategory.OST_StairsRailing, 0.3, useSavedStyle: true);
 
         // A door is drawn as its leaf and the quarter arc it sweeps: the leaf stands at one jamb, perpendicular to the
         // wall and on the side of the building the door opens into.

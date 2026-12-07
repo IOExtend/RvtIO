@@ -15,7 +15,8 @@ public static partial class PlanPrinter
     private static List<ElevationPrinter.CollectedEdge>? FixtureProfiles(
         GeometryData geometry, bool respectTopPlanVisibility = false, bool ignoreInactiveNodes = false,
         bool includePlanarSteps = false, bool includeCircularSteps = false,
-        IReadOnlyList<FixtureFacet>? furnitureCovers = null, Func<int, int>? projectionStyle = null)
+        IReadOnlyList<FixtureFacet>? furnitureCovers = null, Func<int, int>? projectionStyle = null,
+        bool solidProfiles = false)
     {
         if (geometry is not { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
                 PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
@@ -23,7 +24,8 @@ public static partial class PlanPrinter
             return null;
 
         var circularSteps = includeCircularSteps ? FixtureCircularSteps(geometry) : null;
-        bool drawSolidProfiles = geometry.BrepSolids.Count > 1 || includePlanarSteps || furnitureCovers is { Count: > 0 };
+        bool drawSolidProfiles = solidProfiles || geometry.BrepSolids.Count > 1 || includePlanarSteps
+            || furnitureCovers is { Count: > 0 };
         if (!drawSolidProfiles && circularSteps == null) return null;
 
         var groups = new List<(List<FixtureFacet> Facets, List<int> FaceIndices)>();

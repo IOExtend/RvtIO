@@ -3997,6 +3997,59 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(false, false, true)]
+    // The rail of a stair railing and a railing with a top rail of its own are drawn elsewhere.
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    // One rail alone is a single solid.
+    [InlineData(false, false, true, false)]
+    public void CollectLevel_DrawsAFreeStandingRailingAsSeenFromAbove(bool onStair, bool topped, bool seen,
+        bool twoRails = true)
+    {
+        const int levelId = 10, viewId = 30;
+        // A rail 1 foot wide over a narrower one, which it hides.
+        var geometry = ExtrudePlanRing([(0, 0), (8, 0), (8, 1), (0, 1)]);
+        var lower = ExtrudePlanRing([(0, 0.25), (8, 0.25), (8, 0.75), (0, 0.75)]);
+        foreach (var vertex in geometry.Faces.SelectMany(face => face.OuterVertices!)) vertex[2] = vertex[2] > 0 ? 3 : 2.5;
+        foreach (var vertex in lower.Faces.SelectMany(face => face.OuterVertices!)) vertex[2] = vertex[2] > 0 ? 1 : 0.5;
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        if (twoRails)
+        {
+            geometry.Faces.AddRange(lower.Faces);
+            geometry.BrepSolids.Add(new() { IsClosed = true, FaceIndices = [6, 7, 8, 9, 10, 11] });
+        }
+        var railing = new Element
+        {
+            Id = 20, CategoryId = (int)BuiltInCategory.OST_StairsRailing, BoundingBox = [0, 0, 0.5, 8, 1, 3],
+            Geometry = geometry, SerializedRailingStairHostId = onStair ? 40 : null,
+        };
+        Add(railing, BuiltInParameter.LEVEL_PARAM, StorageType.ElementId, levelId);
+        var elements = new List<Element> { Level(levelId, "First", 0), Wall(21, levelId, 0, 5, 8, 5), railing };
+        if (topped)
+            elements.Add(new Element
+            {
+                Id = 22, CategoryId = (int)BuiltInCategory.OST_RailingTopRail, SerializedOwningElementId = 20,
+            });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = elements,
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        var lines = content.RailingViewLines ?? [];
+        Assert.Equal(seen, lines.Count > 0);
+        // Seen whole, the railing leaves no filled faces of its own and masks what is under it.
+        Assert.Equal(seen, content.Furniture.Count == 0);
+        Assert.Equal(seen, content.FurnitureFillRings is { Count: > 0 });
+        // Only the outline of the upper rail shows: no line of the hidden one, 76 and 229 mm from the edge.
+        Assert.All(lines.Where(line => line.Y1 == line.Y2), line => Assert.True(
+            Math.Abs(line.Y1) < 0.01 || Math.Abs(line.Y1 - 304.8) < 0.01, $"line at {line.Y1}"));
+    }
+
+    [Theory]
     [InlineData(false, 9.0)]
     [InlineData(true, 9.0)]
     [InlineData(false, 4.0)]
