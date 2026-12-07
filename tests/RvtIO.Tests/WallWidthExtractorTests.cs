@@ -29,16 +29,25 @@ public class WallWidthExtractorTests
         Assert.Equal(6.0, state.ElemBipDoubles[23][-1001001]);
     }
 
-    [Fact]
-    public void Extract_KeepsFirstOrderedBlockGridBeforeRecordFallback()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Extract_KeepsFirstOrderedBlockGridBeforeRecordFallback(bool storeInScratch)
     {
+        using var stream = new CountingReadStream();
+        var scratch = storeInScratch ? new PartitionChunks.Backing(stream) : null;
         var state = new ParsingState();
         state.Records[420] = new ElementRecord { CategoryId = -2000011, Body = Grid(1.5) };
         state.Records[421] = new ElementRecord { CategoryId = -2000011, Body = Grid(2) };
         state.Records[422] = new ElementRecord { CategoryId = -2000011, Body = Grid(3) };
         state.ElemBipDoubles[422] = new() { [-1001105] = 9 };
-        state.NonRecordChunks = [Block(420, 0.5)];
-        state.RecordChunks = [Block(420, 1)];
+        var nonRecord = new PartitionChunks(scratch);
+        nonRecord.Add(Block(420, 0.5));
+        nonRecord.Add(Block(422, 1.75));
+        var record = new PartitionChunks(scratch);
+        record.Add(Block(420, 1));
+        state.NonRecordChunks = nonRecord;
+        state.RecordChunks = record;
 
         WallWidthExtractor.Extract(state);
 
@@ -46,6 +55,12 @@ public class WallWidthExtractorTests
         Assert.Equal(0.5, state.ElemBipDoubles[420][-1001000]);
         Assert.Equal(2.0, state.WallTypeWidths[421]);
         Assert.False(state.WallTypeWidths.ContainsKey(422));
+        if (storeInScratch)
+        {
+            Assert.Equal(3, stream.ReadCount);
+            Assert.Equal(64, nonRecord[0].Length);
+            Assert.Equal(4, stream.ReadCount);
+        }
     }
 
     [Fact]
@@ -119,7 +134,7 @@ public class WallWidthExtractorTests
         BitConverter.GetBytes(firstPreview).CopyTo(bytes, 125); // Less than 300 bytes before the grid.
         Grid(0.75).CopyTo(bytes, 420);
         var chunks = new CountingChunks(bytes);
-        var state = new ParsingState { Chunks = chunks };
+        var state = new ParsingState { Chunks = chunks, NonRecordChunks = [Block(secondType, 1.25)] };
         state.ElemTable[firstType] = state.ElemTable[secondType] = 521;
         state.ElemTable[firstPreview] = state.ElemTable[secondPreview] = 520;
         state.Records[firstType] = new ElementRecord { CategoryId = -2000011, References = [firstPreview] };
