@@ -135,6 +135,20 @@ public class GRepParserV2Tests
         Assert.Equal(5, Get<Dictionary<int, (int Tag, int Control, int Category, uint Flags)>>("ObjectGInfo")[41].Tag);
     }
 
+    // A trial under a root filter records its sub-node children too, not only its conditions. All of them go with the trial.
+    [Fact]
+    public void ResyncForgetsEveryChildLinkATrialRecorded()
+    {
+        var cursor = new GRepParserV2.Cur();
+        cursor.Queue.AddRange([(2015, 1), (1736, 2), (1736, 3), (1996, 4)]);
+        cursor.QueueLinks.AddRange([(-1, "m_subNodes"), (0, "m_subNodes"), (0, "m_subNodes"), (0, "m_oConditions")]);
+        cursor.QueueChildren[0] = [1, 2, 3];
+
+        GRepParserV2.ForgetQueueChildren(cursor, first: 2);
+
+        Assert.Equal([1], cursor.QueueChildren[0]);
+    }
+
     [Fact]
     public void ThinSamples_KeepsShortListsAndThinsLongOnesKeepingTheEndsAndKnots()
     {

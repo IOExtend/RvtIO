@@ -2661,6 +2661,18 @@ internal static partial class GRepParserV2
         writes.Clear();
     }
 
+    /// <summary>Removes the child links of the queue entries from <paramref name="first"/> on, whichever rule of
+    /// <c>Enqueue</c> recorded them, so that a rolled back trial leaves no index behind.</summary>
+    internal static void ForgetQueueChildren(Cur c, int first)
+    {
+        for (int i = c.QueueLinks.Count - 1; i >= first; i--)
+        {
+            int parent = c.QueueLinks[i].ParentQueueIndex;
+            if (parent >= 0 && c.QueueChildren.TryGetValue(parent, out var children) && children.Count > 0 && children[^1] == i)
+                children.RemoveAt(children.Count - 1);
+        }
+    }
+
     /// <summary>
     /// Blob-anchored queue relock after a walk failure (format-variant boundary or a zero gap
     /// spliced in by desync recovery).
@@ -2698,15 +2710,7 @@ internal static partial class GRepParserV2
             // Roll the dry run back - the caller's loop re-walks for real.
             c.Pos = snap.Pos;
             // Only existing queue entries were visited. Their new children are the appended suffix.
-            for (int i = c.QueueLinks.Count - 1; i >= snap.Q; i--)
-            {
-                var (parent, field) = c.QueueLinks[i];
-                if (parent >= 0 && (c.Debug || field == "m_oConditions"))
-                {
-                    var children = c.QueueChildren[parent];
-                    children.RemoveAt(children.Count - 1);
-                }
-            }
+            ForgetQueueChildren(c, snap.Q);
             c.Queue.RemoveRange(snap.Q, c.Queue.Count - snap.Q);
             if (c.QueueLinks.Count > snap.Q)
                 c.QueueLinks.RemoveRange(snap.Q, c.QueueLinks.Count - snap.Q);
