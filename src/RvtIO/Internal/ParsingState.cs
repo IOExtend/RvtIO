@@ -258,6 +258,15 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, PlanFixtureGraphics> PlanFixtureGraphicsBySymbol { get; } = new();
     public Dictionary<int, IReadOnlyList<StyledModelLine>> AnalyticalMemberGraphics { get; } = new();
     public Dictionary<uint, DetailGraphics> DetailGraphicsByElement { get; } = new();
+
+    /// <summary>Keeps the first detail graphics read for an element, except that a block of lines alone gives way to
+    /// a later one with filled faces or a repetition.</summary>
+    internal void AddDetailGraphics(uint elementId, DetailGraphics graphics)
+    {
+        if (!DetailGraphicsByElement.TryGetValue(elementId, out var kept)
+            || kept is { Fills: null, Repetition: null } && (graphics.Fills != null || graphics.Repetition != null))
+            DetailGraphicsByElement[elementId] = graphics;
+    }
     public Dictionary<int, IReadOnlyList<ImportedCadGraphic>> ImportedCadGraphics { get; } = new();
     internal Dictionary<uint, (int BlockCount, TfBlockDeserializer.OwnRailingQuantityInput? Input)> RailingQuantityInputs { get; } = new();
 

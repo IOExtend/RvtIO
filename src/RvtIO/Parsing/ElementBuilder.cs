@@ -7427,7 +7427,10 @@ internal static partial class ElementBuilder
                 if (detail.OwnerViewId is not > 0) continue;
                 if (detail.CategoryId == (int)BuiltIns.BuiltInCategory.OST_DetailComponents
                     && detail.Transform is { SymbolId: > 0 } placement)
-                    detail.DetailSymbolFills = state.DetailGraphicsByElement.GetValueOrDefault((uint)placement.SymbolId)?.Fills;
+                {
+                    var graphics = state.DetailGraphicsByElement.GetValueOrDefault((uint)placement.SymbolId);
+                    (detail.DetailSymbolFills, detail.DetailSymbolLines) = (graphics?.Fills, graphics?.Lines);
+                }
                 else if (state.DetailGraphicsByElement.GetValueOrDefault((uint)detail.Id)?.Repetition is { } repetition
                     && StoredClass((uint)detail.Id) == "CurveElem"
                     && IsRigidPlacement(repetition.Transform)

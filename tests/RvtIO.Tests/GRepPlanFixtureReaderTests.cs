@@ -293,6 +293,83 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Theory]
+    [InlineData("line", 1)]
+    [InlineData("nested groups", 1)]
+    // A quarter of a turn, in chords of a ninety-sixth.
+    [InlineData("arc", 24)]
+    [InlineData("conditional filter", 0)]
+    [InlineData("conditional filter above", 0)]
+    [InlineData("hidden line", 0)]
+    [InlineData("hidden group", 0)]
+    [InlineData("no style", 0)]
+    [InlineData("root filter", 0)]
+    [InlineData("other block", 0)]
+    [InlineData("out of the family plane", 0)]
+    public void ReadDetailSymbolLines_TakesTheUnconditionalCurvesOfTheSymbol(string variant, int chords)
+    {
+        var frame = new Frame();
+        int Seen(ushort cls, int parent)
+        {
+            int node = frame.Node(cls, parent, "m_subNodes");
+            frame.Cur.ObjectGInfo[frame.Cur.Queue[node].V] = (0, 0, 0, variant == "hidden group" && parent < 0 ? 0x20u : 0);
+            return node;
+        }
+        int root = Seen(variant == "root filter" ? (ushort)2015 : (ushort)2009, -1);
+        int filter = Seen(2015, root);
+        if (variant is "nested groups" or "conditional filter above")
+        {
+            if (variant == "conditional filter above") frame.Node(1996, filter, "m_oConditions");
+            filter = Seen(2015, Seen(2009, Seen(2009, filter)));
+        }
+        if (variant == "conditional filter") frame.Node(1996, filter, "m_oConditions");
+        int curve = frame.Node(variant == "arc" ? (ushort)1974 : (ushort)1736, filter, "m_subNodes");
+        var info = new byte[16];
+        BitConverter.GetBytes(variant == "no style" ? -1 : 101).CopyTo(info, 8);
+        BitConverter.GetBytes(variant == "hidden line" ? 0x20u : 0u).CopyTo(info, 12);
+        (frame.Cur.D, frame.Cur.Pos, frame.Cur.RootClass) = (info, 0, variant == "other block" ? (ushort)1829 : (ushort)2007);
+        var shape = new GRepParserV2.ArcRec { T0 = 0, T1 = 2 };
+        shape.X = [1, 0, 0];
+        if (variant == "out of the family plane") shape.C = [0, 0, 1];
+        if (variant == "arc") (shape.R, shape.T1, shape.Y) = (1, Math.PI / 2, [0, 1, 0]);
+
+        GRepParserV2.CaptureDetailLine(frame.Cur, curve, shape);
+        var lines = GRepParserV2.ReadDetailSymbolLines(frame.Cur);
+
+        if (chords == 0)
+        {
+            Assert.Null(lines);
+            return;
+        }
+        var drawn = Assert.Single(lines!);
+        Assert.Equal(101, drawn.StyleId);
+        Assert.Equal(chords + 1, drawn.Points.Count);
+        Assert.Equal(variant == "arc" ? [1, 0, 0] : new double[] { 0, 0, 0 }, drawn.Points[0]);
+        Assert.Equal(variant == "arc" ? 1 : 0, drawn.Points[^1][1], 12);
+        Assert.Equal(variant == "arc" ? 0 : 2, drawn.Points[^1][0], 12);
+    }
+
+    [Theory]
+    [InlineData(false, true, "fills")]
+    [InlineData(true, false, "fills")]
+    [InlineData(true, true, "fills")]
+    [InlineData(false, false, "first lines")]
+    public void AddDetailGraphics_LetsABlockOfLinesAloneGiveWayToOneWithFills(bool firstFilled, bool secondFilled,
+        string kept)
+    {
+        DetailGraphics Block(bool filled, int style) =>
+            new(filled ? [] : null, null, [new([[0, 0, 0], [1, 0, 0]], style)]);
+        var state = new ParsingState();
+
+        state.AddDetailGraphics(7, Block(firstFilled, 1));
+        state.AddDetailGraphics(7, Block(secondFilled, 2));
+
+        var graphics = state.DetailGraphicsByElement[7];
+        Assert.Equal(kept == "fills", graphics.Fills != null);
+        // Of two blocks with fills, and of two of lines alone, the first stays.
+        Assert.Equal(!firstFilled && secondFilled ? 2 : 1, Assert.Single(graphics.Lines!).StyleId);
+    }
+
+    [Theory]
     [InlineData(4, 1, 0.5, true)]
     [InlineData(1, 1, 0, true)]
     [InlineData(0, 1, 0.5, false)]

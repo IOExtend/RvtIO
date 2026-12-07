@@ -139,6 +139,7 @@ internal static partial class GRepParserV2
         public Dictionary<int, Dictionary<string, List<byte>>> QueueBytes = new();
         public Dictionary<int, (int Tag, int Control, int Category, uint Flags)> ObjectGInfo = new();
         public List<(int Index, int Tag, int StyleId, ArcRec Line)>? ViewLineCandidates;
+        public List<(int Index, int StyleId, ArcRec Curve)>? DetailLineCandidates;
         public List<(int Filter, uint Handle, uint Flags, bool Filled, int StyleId)>? PlanCurveCandidates;
         public List<(int FaceIndex, uint Handle)>? PlanMaskCandidates;
         public List<(int FaceIndex, int PatternId, uint Color, bool Masking)>? DetailFillCandidates;
@@ -1212,7 +1213,8 @@ internal static partial class GRepParserV2
         {
             var fills = ReadDetailSymbolFills(c);
             var repetition = ReadRepeatingDetail(c);
-            if (fills != null || repetition != null) collectDetailGraphics(new(fills, repetition));
+            var lines = ReadDetailSymbolLines(c);
+            if (fills != null || repetition != null || lines != null) collectDetailGraphics(new(fills, repetition, lines));
         }
         var built = BuildRepresentation(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
         if (built != null && c.Pos == c.End)
@@ -1810,6 +1812,7 @@ internal static partial class GRepParserV2
                         ar.C[k] = BitConverter.ToDouble(c.D, c.Pos + 88 + 8 * k);
                     }
                     CapturePlanCutCurve(c, qi, (uint)v, c.D[c.Pos + 112] != 0);
+                    CaptureDetailLine(c, qi, ar);
                     c.Take(113);
                     if (IsFinite(ar.R) && IsFinite(ar.C[0]) && Math.Abs(ar.R) > 1e-9 && Math.Abs(ar.R) < 1e5)
                         c.Curves[(uint)v] = ar;
@@ -1875,6 +1878,7 @@ internal static partial class GRepParserV2
                             (c.ViewLineCandidates ??= []).Add((qi, BitConverter.ToInt32(c.D, c.Pos), style, ln));
                     }
                     CapturePlanCutCurve(c, qi, (uint)v, false);
+                    CaptureDetailLine(c, qi, ln);
                     c.Take(80);
                     if (IsFinite(ln.C[0]) && IsFinite(ln.X[0]))
                         c.Curves[(uint)v] = ln;

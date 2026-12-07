@@ -8,7 +8,10 @@ internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId
 internal sealed record DetailSymbolFill(IReadOnlyList<List<double[]>> Rings, int PatternId, int StyleId, uint Color,
     bool Masking = false, IReadOnlyList<StyledModelLine>? Outline = null);
 internal sealed record RepeatingDetailPlacement(int SymbolId, int Count, double[] Transform, double[] Step);
-internal sealed record DetailGraphics(IReadOnlyList<DetailSymbolFill>? Fills, RepeatingDetailPlacement? Repetition);
+/// <summary>One line or arc of a detail family in the family's plane; an arc is a run of short chords.</summary>
+internal sealed record DetailSymbolCurve(IReadOnlyList<double[]> Points, int StyleId);
+internal sealed record DetailGraphics(IReadOnlyList<DetailSymbolFill>? Fills, RepeatingDetailPlacement? Repetition,
+    IReadOnlyList<DetailSymbolCurve>? Lines = null);
 internal sealed record PlacedRepeatingDetail(RepeatingDetailPlacement Placement, IReadOnlyList<DetailSymbolFill> Fills);
 internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,

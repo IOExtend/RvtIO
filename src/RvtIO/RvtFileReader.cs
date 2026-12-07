@@ -3502,7 +3502,7 @@ public partial class RvtFileReader
                     BlockParser.ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Segment, job.Start, job.Size);
                     if (planFixtures[index] is { } graphics)
                         state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
-                    if (detailGraphics[index] is { } fills) state.DetailGraphicsByElement.TryAdd(job.Eid, fills);
+                    if (detailGraphics[index] is { } fills) state.AddDetailGraphics(job.Eid, fills);
                     if (geometry == null) unreadable?.Add(new(job.Segment, job.Start, job.Size));
                     if (StoreFirstDecodableGRep(state, job.Eid, geometry)) count++;
                 });
@@ -3539,7 +3539,7 @@ public partial class RvtFileReader
             BlockParser.ReadCurveOnlyDisplayGraphics(state, candidate.Eid, candidate.Segment, candidate.Start, candidate.Size);
             if (planFixtures[index] is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(jobs[index].Eid, graphics);
-            if (detailGraphics[index] is { } fills) state.DetailGraphicsByElement.TryAdd(jobs[index].Eid, fills);
+            if (detailGraphics[index] is { } fills) state.AddDetailGraphics(jobs[index].Eid, fills);
             if (failed[index])
             {
                 var job = jobs[index];

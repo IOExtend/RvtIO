@@ -58,7 +58,7 @@ internal static class FilledRegions
 
         foreach (var element in document.Elements)
         {
-            if (element.DetailSymbolFills is not { } fills || !Visible(element)
+            if (element.DetailSymbolFills == null && element.DetailSymbolLines == null || !Visible(element)
                 || breaks?.Any(detail => detail.ElementId == element.Id) == true
                 || element.Transform is not { Origin.Length: 3, BasisX.Length: 3, BasisY.Length: 3, BasisZ.Length: 3 } placement
                 || Math.Abs(Project(placement.BasisZ, right)) > 1e-6 || Math.Abs(Project(placement.BasisZ, up)) > 1e-6)
@@ -69,7 +69,10 @@ internal static class FilledRegions
             double yx = Project(placement.BasisY, right) / scale, yy = Project(placement.BasisY, up) / scale;
             double determinant = xx * yy - xy * yx;
             if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(determinant) || determinant == 0) continue;
-            DrawDetailFills(fills, point => (x + xx * point[0] + yx * point[1], y + xy * point[0] + yy * point[1]));
+            (double X, double Y) Placed(double[] point) =>
+                (x + xx * point[0] + yx * point[1], y + xy * point[0] + yy * point[1]);
+            DrawDetailFills(element.DetailSymbolFills ?? [], Placed);
+            foreach (var curve in element.DetailSymbolLines ?? []) DrawFamilyCurve(curve, Placed);
         }
 
         for (int i = 0; i < clips; i++) page.EndClip();
@@ -162,7 +165,6 @@ internal static class FilledRegions
                 foreach (var stroke in fill.Outline ?? [])
                     DrawStroke(stroke);
             }
-
             void DrawStroke(StyledModelLine stroke)
             {
                 if (document.RawData.GraphicsStylePens?.TryGetValue(stroke.StyleId, out var style) != true
@@ -176,6 +178,30 @@ internal static class FilledRegions
                 for (int copy = 0; copy < count; copy++)
                     page.DrawLine(x0 + copy * dx, y0 + copy * dy, x1 + copy * dx, y1 + copy * dy, width, Color(style.Color));
             }
+        }
+
+        // A line or arc of a detail family, in its own line style, with round ends and joints. A dash pattern runs along
+        // the whole curve.
+        void DrawFamilyCurve(DetailSymbolCurve curve, Func<double[], (double X, double Y)> project)
+        {
+            if (document.RawData.GraphicsStylePens?.TryGetValue(curve.StyleId, out var style) != true
+                || style.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                || hiddenCategories?.Contains(style.CategoryId) == true || style.Color is < 0 or > 0xffffff
+                || document.RawData.PenWidthTable is not { } pens
+                || !PenWidths.TryPenWidth(pens, style.PenNumber, (int)Math.Round(scale), out double width))
+                return;
+            double[] dashes = [];
+            if (style.LinePatternId != -3000010
+                && !LinePatterns.TryGetPatternDashes(document, style.LinePatternId, out dashes))
+                return;
+
+            var points = curve.Points.Select(project).ToArray();
+            double length = 0;
+            for (int i = 1; i < points.Length; i++)
+                length += Math.Sqrt(Math.Pow(points[i].X - points[i - 1].X, 2) + Math.Pow(points[i].Y - points[i - 1].Y, 2));
+            EnsureClips();
+            page.DrawRoundDashedPolyline(points, width,
+                dashes.Length == 0 ? dashes : LinePatterns.FitEndpointDashes(length * 72 / 25.4, dashes), Color(style.Color));
         }
 
         void DrawHatch(List<IReadOnlyList<(double X, double Y)>> rings,
