@@ -108,6 +108,125 @@ public class WallWidthExtractorTests
         Assert.Equal(1.25, state.WallTypeWidths[owner]);
     }
 
+    [Fact]
+    public void Extract_FindsTheNearestEligiblePreviewWithoutReadingTheChunkTwice()
+    {
+        const uint firstType = 420, secondType = 421, firstPreview = 201, secondPreview = 202;
+        var bytes = new byte[520];
+        Array.Fill(bytes, (byte)0xff);
+        BitConverter.GetBytes(firstPreview).CopyTo(bytes, 101);
+        BitConverter.GetBytes(secondPreview).CopyTo(bytes, 111);
+        BitConverter.GetBytes(firstPreview).CopyTo(bytes, 125); // Less than 300 bytes before the grid.
+        Grid(0.75).CopyTo(bytes, 420);
+        var chunks = new CountingChunks(bytes);
+        var state = new ParsingState { Chunks = chunks };
+        state.ElemTable[firstType] = state.ElemTable[secondType] = 521;
+        state.ElemTable[firstPreview] = state.ElemTable[secondPreview] = 520;
+        state.Records[firstType] = new ElementRecord { CategoryId = -2000011, References = [firstPreview] };
+        state.Records[secondType] = new ElementRecord { CategoryId = -2000011, References = [secondPreview] };
+
+        WallWidthExtractor.Extract(state);
+
+        Assert.Equal(1, chunks.Reads);
+        Assert.Equal(0.75, state.WallTypeWidths[secondType]);
+        Assert.Equal(0.75, state.ElemBipDoubles[secondType][-1001000]);
+        Assert.False(state.WallTypeWidths.ContainsKey(firstType));
+    }
+
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(9, true)]
+    public void Extract_WallWidthAnchorMustBeAlignedAndFirstAlignedAnchorWins(int firstOffset, bool found)
+    {
+        const uint owner = 420;
+        const int type = 430;
+        var bytes = new byte[16 + 104];
+        BitConverter.GetBytes(owner).CopyTo(bytes, 0);
+        BitConverter.GetBytes(bytes.Length - 16).CopyTo(bytes, 8);
+        BitConverter.GetBytes(0xFFFF0000u).CopyTo(bytes, 12);
+        WriteAnchor(firstOffset);
+        BitConverter.GetBytes(0.5).CopyTo(bytes, 16 + 48);
+        WriteAnchor(64);
+        var state = new ParsingState { NonRecordChunks = [bytes] };
+        state.Records[owner] = new ElementRecord { CategoryId = -2000011 };
+
+        WallWidthExtractor.Extract(state);
+
+        Assert.Equal(found, state.WallTypeWidths.TryGetValue(type, out double width));
+        if (found)
+        {
+            Assert.Equal(1.0, width);
+            Assert.Equal(1.0, state.ElemBipDoubles[owner][-1001000]);
+        }
+
+        void WriteAnchor(int start)
+        {
+            int[] values = [type, 17, -9, -9, -9, -1];
+            for (int i = 0; i < values.Length; i++)
+                BitConverter.GetBytes(values[i]).CopyTo(bytes, 16 + start + i * sizeof(int));
+        }
+    }
+
+    [Fact]
+    public void FindPreviews_MatchesEveryAlignmentAndTheLastPossibleStartInOrder()
+    {
+        var bytes = new byte[103];
+        new Random(5871).NextBytes(bytes);
+        const uint low = 0x80001130, high = 0xfedcba97;
+        var previews = new Dictionary<uint, uint> { [low] = 501, [high] = 502 };
+        int[] offsets = [0, 5, 14, 23, 56, 81, bytes.Length - 4];
+        for (int i = 0; i < offsets.Length; i++)
+            BitConverter.GetBytes(i % 2 == 0 ? low : high).CopyTo(bytes, offsets[i]);
+        var expected = new List<(int Offset, uint WallType)>();
+        for (int offset = 0; offset <= bytes.Length - sizeof(uint); offset++)
+            if (previews.TryGetValue(BitConverter.ToUInt32(bytes, offset), out uint wallType))
+                expected.Add((offset, wallType));
+        var actual = new List<(int Offset, uint WallType)>();
+
+        WallWidthExtractor.FindPreviews(bytes, previews, low, high, actual);
+
+        Assert.Equal(expected, actual);
+        Assert.All(offsets, offset => Assert.Contains(actual, match => match.Offset == offset));
+    }
+
+    [Fact]
+    public void TryScanGrid_PreservesTheStartBoundaryAndTheTrailingRowsOfABlock()
+    {
+        const int offset = 21;
+        var bytes = new byte[180];
+        Array.Fill(bytes, (byte)0xff);
+        Grid(0.5).CopyTo(bytes, offset);
+        BitConverter.GetBytes(0.75).CopyTo(bytes, offset + 48);
+        Grid(4.5).CopyTo(bytes, 101);
+        int next = 0;
+        Assert.False(WallWidthExtractor.TryScanGrid(bytes, offset + 47, ref next, out _));
+        next = 0;
+        Assert.True(WallWidthExtractor.TryScanGrid(bytes, offset + 48, ref next, out var first));
+        Assert.Equal((offset, 0.75, 3), first);
+        Assert.Equal(offset + 72, next);
+        Assert.True(WallWidthExtractor.TryScanGrid(bytes, bytes.Length, ref next, out var second));
+        Assert.Equal((101, 4.5, 2), second);
+        Assert.False(WallWidthExtractor.TryScanGrid(bytes, bytes.Length, ref next, out _));
+    }
+
+    private sealed class CountingChunks(byte[] bytes) : IReadOnlyList<byte[]>
+    {
+        internal int Reads { get; private set; }
+        public int Count => 1;
+        public byte[] this[int index]
+        {
+            get
+            {
+                Assert.Equal(0, index);
+                Reads++;
+                return bytes;
+            }
+        }
+
+        public IEnumerator<byte[]> GetEnumerator() { yield return this[0]; }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private sealed class CountingReadStream : MemoryStream
     {
         public int ReadCount { get; private set; }
