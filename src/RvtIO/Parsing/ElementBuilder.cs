@@ -2046,16 +2046,22 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>
-    /// HOST_ID_PARAM of a family instance from the stored InsertableInst.m_hostId: curtain cells
-    /// and mullions report their curtain host, beams their beam system or truss.
+    /// Resolves the host, origin offsets and level elevation before archiving the instance parameters.
     /// </summary>
-    internal static void ApplyHostIdParam(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement,
+    internal static void ApplyInstancePlacementParameters(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement,
         IReadOnlyDictionary<int, Element>? byId = null, Action<Element>? archiveParameters = null)
     {
         byId ??= IndexElements(info.Elements);
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
-            if (e.SerializedHostId is not int host || host <= 0) continue;
+            ApplyHostId(e);
+            ApplyOriginOffset(e);
+            ApplyElevationFromLevel(e);
+        }
+
+        void ApplyHostId(Element e)
+        {
+            if (e.SerializedHostId is not int host || host <= 0) return;
             int? value = null;
             if (e.IsCurtainMemberInstance) value = host;
             else if (byId.TryGetValue(host, out var hostElement)
@@ -2068,33 +2074,39 @@ internal static partial class ElementBuilder
                 bool workPlane = classByElement != null && classByElement.TryGetValue((uint)host, out var hostClass) && hostClass == 3607;
                 value = hostBased && !workPlane ? host : -1;
             }
-            if (value is not int hostId) continue;
+            if (value is not int hostId) return;
             var existing = e.Parameters.FirstOrDefault(p => p.Id == -1002108);
             if (existing != null) { existing.Value = hostId; existing.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1002108, "HOST_ID_PARAM", StorageType.ElementId, hostId));
         }
-    }
 
-    /// <summary>
-    /// Placement height of family instances from the stored FamilyInstance.m_instOrigin z. Other
-    /// instances that carry Offset from Host get it as that value; which instances carry it is left
-    /// to the existing passes.
-    /// </summary>
-    internal static void ApplyInstanceOriginOffsets(RevitFileInfo info, Action<Element>? archiveParameters = null)
-    {
-        foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
+        static void ApplyOriginOffset(Element e)
         {
-            if (e.InstanceOriginZ is not double z || e.NativeMasterSymbolId == null) continue;
+            if (e.InstanceOriginZ is not double z || e.NativeMasterSymbolId == null) return;
             if (e.CategoryId == -2001300) // OST_StructuralFoundation
             {
                 e.Parameters.RemoveAll(p => p.Id is -1001364 or -1001360);
                 var height = e.Parameters.FirstOrDefault(p => p.Id == -1001951);
                 if (height != null) { height.Value = z; height.StorageType = StorageType.Double; }
                 else e.Parameters.Add(BipHelpers.MakeBipParam(-1001951, "FLOOR_HEIGHTABOVELEVEL_PARAM", StorageType.Double, z));
-                continue;
+                return;
             }
             var offset = e.Parameters.FirstOrDefault(p => p.Id == -1001364);
             if (offset != null) { offset.Value = z; offset.StorageType = StorageType.Double; }
+        }
+
+        void ApplyElevationFromLevel(Element e)
+        {
+            if (e.NativeMasterSymbolId == null || e.Transform?.Origin is not { Length: 3 } origin) return;
+            var elevationParam = e.Parameters.FirstOrDefault(p => p.Id == -1001360);
+            if (elevationParam == null) return;
+            if (e.Parameters.FirstOrDefault(p => p.Id == -1002108)?.Value is not int host || host != -1) return;
+            if (e.Parameters.FirstOrDefault(p => p.Id == -1001352)?.Value is not int level || level <= 0
+                || !byId.TryGetValue(level, out var levelElement)
+                || levelElement.ReadParameters.FirstOrDefault(p => p.Id == -1007102)?.Value is not double levelElevation)
+                return;
+            elevationParam.Value = origin[2] - levelElevation;
+            elevationParam.StorageType = StorageType.Double;
         }
     }
 
@@ -2968,25 +2980,6 @@ internal static partial class ElementBuilder
         if (existing != null) { existing.Value = value; existing.StorageType = storage; }
         else e.Parameters.Add(BipHelpers.MakeBipParam(id, name, storage, value));
         e.BoundingBoxDimensionParamIds?.Remove(id);
-    }
-
-    /// <summary>Which instances carry the parameter is left to the existing passes.</summary>
-    internal static void ApplyInstanceElevationFromLevel(RevitFileInfo info, IReadOnlyDictionary<int, Element>? byId = null, Action<Element>? archiveParameters = null)
-    {
-        byId ??= IndexElements(info.Elements);
-        foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
-        {
-            if (e.NativeMasterSymbolId == null || e.Transform?.Origin is not { Length: 3 } origin) continue;
-            var elevationParam = e.Parameters.FirstOrDefault(p => p.Id == -1001360);
-            if (elevationParam == null) continue;
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1002108)?.Value is not int host || host != -1) continue;
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1001352)?.Value is not int level || level <= 0
-                || !byId.TryGetValue(level, out var levelElement)
-                || levelElement.ReadParameters.FirstOrDefault(p => p.Id == -1007102)?.Value is not double levelElevation)
-                continue;
-            elevationParam.Value = origin[2] - levelElevation;
-            elevationParam.StorageType = StorageType.Double;
-        }
     }
 
     private static void AddBipIfMissing(Element e, int id, string name, int value)
@@ -7384,9 +7377,7 @@ internal static partial class ElementBuilder
             CoerceParamStorageByForge(rvtInfo, state);
             ApplyDerivedDesignOptionName(rvtInfo, archiveParameters);
             ApplyCurveDriverLevelParams(rvtInfo, elemByIdLookup);
-            ApplyHostIdParam(rvtInfo, state?.ElemClassIdx, elemByIdLookup, archiveParameters);
-            ApplyInstanceOriginOffsets(rvtInfo, archiveParameters);
-            ApplyInstanceElevationFromLevel(rvtInfo, elemByIdLookup, archiveParameters);
+            ApplyInstancePlacementParameters(rvtInfo, state?.ElemClassIdx, elemByIdLookup, archiveParameters);
             ApplyStructuralColumnParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyRoomLevelParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyFramingSymbolLength(rvtInfo, elemByIdLookup, archiveParameters);

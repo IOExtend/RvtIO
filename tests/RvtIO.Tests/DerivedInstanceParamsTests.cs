@@ -225,7 +225,7 @@ public class DerivedInstanceParamsTests
         var onPlane = new Element { Id = 23, SerializedHostId = 30, NativeMasterSymbolId = 4 };
         var info = new RevitFileInfo { Elements = [family, hostedFamily, symbol, hostedSymbol, floor, wall, onFloor, inWall, panel, onPlane] };
 
-        ElementBuilder.ApplyHostIdParam(info, new Dictionary<uint, ushort> { [30] = 3607 });
+        ElementBuilder.ApplyInstancePlacementParameters(info, new Dictionary<uint, ushort> { [30] = 3607 });
 
         Assert.Equal(-1, Value(onFloor, -1002108));
         Assert.Equal(11, Value(inWall, -1002108));
@@ -242,12 +242,60 @@ public class DerivedInstanceParamsTests
         footing.Parameters.Add(P(-1001364, StorageType.Double, 9.0));
         footing.Parameters.Add(P(-1001360, StorageType.Double, 9.0));
 
-        ElementBuilder.ApplyInstanceOriginOffsets(new RevitFileInfo { Elements = [chair, footing] });
+        ElementBuilder.ApplyInstancePlacementParameters(new RevitFileInfo { Elements = [chair, footing] }, null);
 
         Assert.Equal(1.5, Value(chair, -1001364));
         Assert.Equal(-2.0, Value(footing, -1001951));
         Assert.Null(Value(footing, -1001364));
         Assert.Null(Value(footing, -1001360));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlacementParametersUseTheNewHostAndStoreEachInstanceOnce(bool useArchive)
+    {
+        var free = Instance(32, hostBefore: 40);
+        var hosted = Instance(33, hostBefore: -1);
+        hosted.IsCurtainMemberInstance = true;
+        var footing = Instance(34, hostBefore: 40);
+        footing.CategoryId = -2001300;
+        Element[] instances = [free, hosted, footing];
+        var info = new RevitFileInfo
+        {
+            Elements = [.. instances, new Element { Id = 10, FamilyIsHostBased = false },
+                new Element { Id = 11, SymbolFamilyId = 10 }, new Element { Id = 40, Category = "OST_Walls" }, Level(50, 5)],
+        };
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var stored = new List<int>();
+        if (useArchive)
+            foreach (var element in info.Elements) archive.Archive(element);
+
+        ElementBuilder.ApplyInstancePlacementParameters(info, null, archiveParameters: useArchive ? ArchiveElement : null);
+
+        Assert.Equal(useArchive ? new[] { 32, 33, 34 } : Array.Empty<int>(), stored);
+        Assert.Equal(-1, Value(free, -1002108));
+        Assert.Equal(10.0, Value(free, -1001364));
+        Assert.Equal(4.0, Value(free, -1001360));
+        Assert.Equal(40, Value(hosted, -1002108));
+        Assert.Equal(99.0, Value(hosted, -1001360));
+        Assert.Null(Value(footing, -1001360));
+        Assert.Equal(10.0, Value(footing, -1001951));
+
+        void ArchiveElement(Element element)
+        {
+            if (instances.Contains(element)) stored.Add(element.Id);
+            archive.Archive(element);
+        }
+
+        static Element Instance(int id, int hostBefore) => new()
+        {
+            Id = id, NativeMasterSymbolId = 11, SerializedHostId = 40, InstanceOriginZ = 10,
+            Transform = new InstanceTransform { Origin = [0, 0, 9] },
+            Parameters = [P(-1002108, StorageType.ElementId, hostBefore), P(-1001352, StorageType.ElementId, 50),
+                P(-1001364, StorageType.Double, 99.0), P(-1001360, StorageType.Double, 99.0)],
+        };
     }
 
     [Fact]
