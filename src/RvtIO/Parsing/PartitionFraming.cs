@@ -198,8 +198,7 @@ internal static partial class PartitionFraming
                     sizeSum += unc;
                     if (recordSequence != null)
                     {
-                        Inflate(payload, chain, scratch);
-                        recordSequence.Read(chain.GetBuffer().AsMemory(0, (int)chain.Length));
+                        recordSequence.Read(Inflate(payload, chain, scratch, streamRecords: true));
                         chain.SetLength(0);
                         chain.Position = 0;
                         if (mode is not (0 or 1)) continue;
@@ -371,7 +370,8 @@ internal static partial class PartitionFraming
         internal readonly MemoryStream Output = new();
     }
 
-    private static void Inflate(ReadOnlyMemory<byte> member, MemoryStream chain, InflateScratch scratch)
+    private static ReadOnlyMemory<byte> Inflate(
+        ReadOnlyMemory<byte> member, MemoryStream chain, InflateScratch scratch, bool streamRecords = false)
     {
         var payload = member.Span;
         Require(payload.Length >= 18 && payload[..10].SequenceEqual(GzipHeader), "gzip-header");
@@ -380,11 +380,13 @@ internal static partial class PartitionFraming
 #if RVTIO_EXACT_ZLIB
         if (scratch.ExactBuffer is { } exact && ExactBrowserGzip.TryInflate(payload, exact, expectedLength))
         {
+            // The streamed reader consumes this member before the next inflate reuses its buffer.
+            if (streamRecords) return exact.AsMemory(0, (int)expectedLength);
             Require(chain.Length + expectedLength <= int.MaxValue, "gzip-length");
             // Preserve the managed decoder's chain growth. A member's trailer does not size the chain.
             for (int offset = 0; offset < (int)expectedLength; offset += scratch.Buffer.Length)
                 chain.Write(exact, offset, Math.Min(scratch.Buffer.Length, (int)expectedLength - offset));
-            return;
+            return default;
         }
 #endif
         // shortcut: independently compressed members only; dictionary-dependent members reject
@@ -412,6 +414,7 @@ internal static partial class PartitionFraming
             chain.Write(buffer, 0, count);
         }
         Require(inflater.RemainingInput == 0 && length == expectedLength && crc.Value == expectedCrc, "gzip-crc-length-or-extent");
+        return streamRecords ? chain.GetBuffer().AsMemory(0, (int)chain.Length) : default;
     }
 
     private static void Require(bool condition, string reason)
