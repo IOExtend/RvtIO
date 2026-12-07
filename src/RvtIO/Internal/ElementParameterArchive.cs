@@ -29,6 +29,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     [Flags]
     private enum PhaseFields : byte { None = 0, Created = 1, Demolished = 2 }
 
+    private const Element.LocalParameterRules ForgeRules =
+        Element.LocalParameterRules.MissingForgeId | Element.LocalParameterRules.ForgePlaceholder;
+
     private struct TypeParameterReferences
     {
         private Element.TypeParameterReference type;
@@ -139,6 +142,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             var parameter = parameters[index];
             categoryFamily.Observe(parameter);
             nameFacts.Observe(parameter);
+            if ((localRules & ForgeRules) != ForgeRules) localRules |= ForgeRule(parameter);
             // The public type reference uses definition names and skips nonpositive values.
             if (familyTypeId < 0 && parameter.Value is int referenceId && referenceId > 0)
             {
@@ -296,6 +300,14 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     private static DimensionValue GetDimensionValue(Parameter parameter) =>
         parameter.Value is double ? DimensionValue.Double : DimensionValue.Other;
 
+    private static Element.LocalParameterRules ForgeRule(Parameter parameter)
+    {
+        if (string.IsNullOrEmpty(parameter.ForgeId))
+            return parameter.Id > 0 ? Element.LocalParameterRules.MissingForgeId : Element.LocalParameterRules.None;
+        return ElementBuilder.IsForgePlaceholder(parameter.Value)
+            ? Element.LocalParameterRules.ForgePlaceholder : Element.LocalParameterRules.None;
+    }
+
     private static bool NeedsOtherDimension(DimensionValue generic, DimensionValue panel) =>
         (generic, panel) is (DimensionValue.Double, DimensionValue.Absent) or (DimensionValue.Absent, DimensionValue.Double);
 
@@ -450,6 +462,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 }
                 else DemolishedPhase = phase;
                 phaseEdits |= field;
+                if (value is 0 or -1) LocalRules |= Element.LocalParameterRules.ForgePlaceholder;
                 if (value == 0)
                 {
                     ZeroReferences |= Parameter.ZeroReferenceKinds.Phase;
@@ -506,6 +519,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 AppendEncoded();
                 categoryFamily.Observe(parameter);
                 nameFacts.Observe(parameter);
+                LocalRules |= ForgeRule(parameter);
                 Count++;
             }
             finally
@@ -538,6 +552,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                         needsMainModelName = !categoryFamily.HasDesignOptionName;
                     categoryFamily.Observe(parameter);
                     nameFacts.Observe(parameter);
+                    LocalRules |= ForgeRule(parameter);
                     typeParameters.Observe(parameter, Count);
                     Count++;
                 }

@@ -8,6 +8,61 @@ namespace RvtIO.Tests;
 public class ElementParameterArchiveTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForgeCoercionSkipsArchivedListsOnlyWhenTheRulesHaveNoCandidates(bool hasDefinitions)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1002108, StorageType = StorageType.ElementId, Value = -1 },
+                new() { Id = 20, ForgeId = "autodesk.spec.string", StorageType = StorageType.String, Value = "Assigned" },
+                new() { Id = 25, StorageType = StorageType.ElementId, Value = -1 },
+            ],
+        };
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        if (hasDefinitions) state.ForgeParamDefs[25] = ("autodesk.spec.string", "Caption");
+        archive.Archive(element);
+
+        ElementBuilder.CoerceParamStorageByForge(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal(hasDefinitions ? 1 : 0, scratch.Reads);
+        var parameter = element.ReadParameters[2];
+        Assert.Equal(hasDefinitions ? "Caption" : null, parameter.DefinitionName);
+        Assert.Equal(hasDefinitions ? StorageType.String : StorageType.ElementId, parameter.StorageType);
+        Assert.Equal(hasDefinitions ? (object)"" : -1, parameter.Value);
+        Assert.Equal(hasDefinitions, parameter.HasNoRevitValue);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForgeCoercionConsidersStoredAndDeferredPhasePlaceholders(bool deferPhaseEdit)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1012100, ForgeId = "autodesk.spec.string", StorageType = StorageType.ElementId, Value = deferPhaseEdit ? 12 : -1 },
+            ],
+        };
+        archive.Archive(element);
+        if (deferPhaseEdit) Assert.True(element.TryReplaceArchivedPhase(created: true, -1));
+
+        ElementBuilder.CoerceParamStorageByForge(new RevitFileInfo { Elements = [element] }, null);
+
+        var parameter = element.Parameters[0];
+        Assert.Equal(StorageType.String, parameter.StorageType);
+        Assert.Equal("", parameter.Value);
+        Assert.True(parameter.HasNoRevitValue);
+    }
+
+    [Theory]
     [InlineData(1000, 2301, 2302, 2301)]
     [InlineData(1000, -1, 2302, 2302)]
     [InlineData(2400, 2301, 2302, 2400)]

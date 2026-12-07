@@ -8303,11 +8303,14 @@ internal static partial class ElementBuilder
     /// Final pass: coerce a parameter's StorageType/Value based on its ForgeId spec when the
     /// current storage type clearly disagrees.
     /// </summary>
-    private static void CoerceParamStorageByForge(RevitFileInfo rvtInfo, ParsingState? state)
+    internal static void CoerceParamStorageByForge(RevitFileInfo rvtInfo, ParsingState? state)
     {
         var byForgeId = new Dictionary<string, (bool Text, bool Boolean, bool Numeric)>(StringComparer.Ordinal);
+        var rules = Element.LocalParameterRules.ForgePlaceholder;
+        if (state?.ForgeParamDefs.Count > 0) rules |= Element.LocalParameterRules.MissingForgeId;
         foreach (var e in rvtInfo.Elements)
         {
+            if (e.CanSkipArchivedLocalRule(rules)) continue;
             int index = -1;
             foreach (var original in e.ReadParameters)
             {
@@ -8326,11 +8329,7 @@ internal static partial class ElementBuilder
                 }
                 var fid = p.ForgeId;
                 if (string.IsNullOrEmpty(fid)) continue;
-                bool isEmptyPlaceholder = p.Value == null
-                    || (p.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
-                    || (p.Value is int iv && (iv == 0 || iv == -1))
-                    || (p.Value is double dv && dv == 0.0);
-                if (!isEmptyPlaceholder) continue;
+                if (!IsForgePlaceholder(p.Value)) continue;
                 if (!byForgeId.TryGetValue(fid, out var spec))
                     byForgeId[fid] = spec = (fid.Contains("spec.string") || fid.Contains("string:url"),
                         fid.Contains("spec.bool") || fid.Contains("spec:bool"),
@@ -8366,6 +8365,9 @@ internal static partial class ElementBuilder
             state?.ArchiveSceneParameters?.Invoke(e);
         }
     }
+
+    internal static bool IsForgePlaceholder(object? value) =>
+        value is null or "" or "-1" or 0 or -1 or 0.0;
 
     private static Parameter.DefinitionData FamilyDefinition(uint id, ParsingState state,
         Dictionary<uint, Parameter.DefinitionData> definitions)

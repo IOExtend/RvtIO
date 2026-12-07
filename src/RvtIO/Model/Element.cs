@@ -2066,6 +2066,8 @@ namespace RvtIO.Model
             ScheduleLevel = 8,
             PanelDimensions = 16,
             UnresolvedSymbolId = 32,
+            MissingForgeId = 64,
+            ForgePlaceholder = 128,
         }
 
         internal bool CanSkipArchivedLocalRule(LocalParameterRules rule) =>
