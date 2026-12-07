@@ -72,21 +72,39 @@ public class ReaderScanTests
         Assert.Null(results[2]);
     }
 
+    [Fact]
+    public void BrowserNameScanRefillsAWorkerBeforeCollectingTheNextReply()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        for (byte value = 11; value <= 16; value++) chunks.Add([value]);
+        var results = new Dictionary<uint, List<string>>?[5];
+        using var queue = new EmptyNameQueue();
+
+        Assert.True(BrowserNameScan.TryScan(chunks, 1, results.Length, queue, results,
+            (_, _) => Assert.Fail("Expected the worker to accept the chunk")));
+        Assert.Equal([12, 13, -12, 14, -13, 15, -14, 16, -15, -16], queue.Events);
+        Assert.All(results, result => Assert.Null(result));
+    }
+
     private sealed class EmptyNameQueue : BrowserNameScan.IQueue
     {
         public int Capacity => 2;
         internal List<byte> Submitted { get; } = [];
+        internal List<int> Events { get; } = [];
         internal int Collected { get; private set; }
 
         public int Submit(ReadOnlySpan<byte> chunk)
         {
             Submitted.Add(chunk[0]);
+            Events.Add(chunk[0]);
             return Submitted.Count - 1;
         }
 
         public byte[] Collect(int ticket)
         {
             Collected++;
+            Events.Add(-Submitted[ticket]);
             return [0, 0, 0, 0];
         }
         public void Dispose() { }

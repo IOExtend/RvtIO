@@ -17,25 +17,27 @@ internal static class BrowserNameScan
         PartitionChunks.ChunkScan? scanAlongsideWorker = null)
     {
         Span<int> tickets = stackalloc int[queue.Capacity];
-        for (int start = 0; start < count; start += tickets.Length)
+        for (int i = 0; i < count; i++)
         {
-            int length = Math.Min(tickets.Length, count - start);
-            for (int i = 0; i < length; i++)
+            int slot = i % tickets.Length;
+            int previous = i - tickets.Length;
+            // Refill the freed slot before waiting on any of the other workers.
+            if (previous >= 0 && tickets[slot] >= 0 && !TryRead(queue.Collect(tickets[slot]), out results[previous]))
+                return false;
+
+            int ticket = -1;
+            chunks.ScanChunk(first + i, (index, data) =>
             {
-                int ticket = -1;
-                chunks.ScanChunk(first + start + i, (index, data) =>
-                {
-                    if (data.Length <= InputLimit) ticket = queue.Submit(data.Span);
-                    if (ticket < 0) scanLocally(index, data.Span);
-                    else scanAlongsideWorker?.Invoke(index, data.Span);
-                });
-                tickets[i] = ticket;
-            }
-            for (int i = 0; i < length; i++)
-            {
-                if (tickets[i] < 0) continue;
-                if (!TryRead(queue.Collect(tickets[i]), out results[start + i])) return false;
-            }
+                if (data.Length <= InputLimit) ticket = queue.Submit(data.Span);
+                if (ticket < 0) scanLocally(index, data.Span);
+                else scanAlongsideWorker?.Invoke(index, data.Span);
+            });
+            tickets[slot] = ticket;
+        }
+        for (int i = Math.Max(0, count - tickets.Length); i < count; i++)
+        {
+            int ticket = tickets[i % tickets.Length];
+            if (ticket >= 0 && !TryRead(queue.Collect(ticket), out results[i])) return false;
         }
         return true;
     }
