@@ -5181,6 +5181,65 @@ public class PlanPrinterTests
         }
     }
 
+    // A wall tag shows the type mark of its wall; a straight leader runs from the symbol back to the wall line. A saved
+    // distance that disagrees with the wall leaves the tag out.
+    [SkippableTheory]
+    [InlineData(null, 1, 4)]
+    [InlineData(3d, 1, 5)]
+    [InlineData(-3d, 0, 0)]
+    [InlineData(3d, 0, 0, true)]
+    public void DrawContent_PrintsASavedWallTagWithItsLeader(double? offset, int texts, int lines,
+        bool tagsHidden = false)
+    {
+        const int viewId = 30, symbol = 900;
+        var wall = Wall(100, 1, 0, 0, 0, 10);
+        wall.TypeId = 500;
+        var type = new Element { Id = 500, CategoryId = (int)BuiltInCategory.OST_Walls };
+        Add(type, BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType.String, "A1");
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+
+        var (textsWithout, linesWithout) = Drawn(null);
+        var (textsWith, linesWith) = Drawn([new(100, symbol, -3, 4, offset)]);
+
+        Assert.Equal(texts, textsWith - textsWithout);
+        Assert.Equal(lines, linesWith - linesWithout);
+
+        (int Texts, int Lines) Drawn(List<RevitFileInfo.PlanOpeningTag>? tags)
+        {
+            var document = RvtDocument.FromInfo(new RevitFileInfo
+            {
+                Elements = [Level(1, "First", 0), wall, type],
+                ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                    { [viewId] = tagsHidden ? [(int)BuiltInCategory.OST_WallTags] : [] },
+                PlanOpeningTags = tags == null ? null
+                    : new Dictionary<int, List<RevitFileInfo.PlanOpeningTag>> { [viewId] = tags },
+                PlanOpeningTagStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle>
+                {
+                    [symbol] = new(new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0,
+                        (int)BuiltInParameter.ALL_MODEL_TYPE_MARK, "", ""), 10,
+                        [new(0.02, 0, 0, 0.02, 0), new(0, 0.02, -0.02, 0, 0), new(-0.02, 0, 0, -0.02, 0),
+                            new(0, -0.02, 0.02, 0, 0)], []),
+                },
+            });
+            var pdf = new PdfDocument { Font = font };
+            PlanPrinter.DrawContent(pdf.AddPage(PdfPageSize.A3), PlanPrinter.CollectLevel(document, 1, viewId)!, 100,
+                20, 20, 0.9, null, document, planViewId: viewId);
+            return (Count(Content(pdf), " Tj ET"), Count(Content(pdf), " l S"));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 10, -3, 4, 3, 0, 4)]
+    [InlineData(10, 0, 4, 3, 3, 4, 0)]
+    [InlineData(10, 10, 4, 3, 3, null, null)]
+    public void WallLeaderEnd_DropsTheTagHeadOnAnAxisAlignedWallLine(double toX, double toY, double x, double y,
+        double offset, int? endX, int? endY)
+    {
+        var end = PlanPrinter.WallLeaderEnd(Wall(100, 1, 0, 0, toX, toY), x, y, offset);
+
+        Assert.Equal(endX == null ? null : (endX.Value, endY!.Value), end);
+    }
+
     // A saved tag of the view's own, or none, over a wall with a door D1 and a window W1; counts the texts drawn. The door
     // is hidden through its category or through its own id.
     private static int OpeningTagTexts(bool savedDoorTag, bool doorsHidden, bool windowTagged = false,

@@ -44,6 +44,10 @@ public partial class RvtFileReader
         var openingTargets = info.Elements.Where(element =>
                 element.CategoryId is (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)
             .Select(element => element.Id).ToHashSet();
+        var wallTargets = info.Elements.Where(element => element.CategoryId == (int)BuiltInCategory.OST_Walls)
+            .Select(element => element.Id).ToHashSet();
+        var wallTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_WallTags)
+            .Select(e => e.Id).ToHashSet();
         var symbols = new HashSet<int>();
         var viewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle>();
         var titleSymbols = new HashSet<int>();
@@ -175,6 +179,21 @@ public partial class RvtFileReader
                     if (!openings.TryGetValue(view, out var openingTags)) openings.Add(view, openingTags = new());
                     openingTags.Add(new(target, tagSymbol, head.Value.X, head.Value.Y));
                     openingSymbols.Add(tagSymbol);
+                }
+                if (tagSymbol > 0 && wallTargets.Contains(target) && wallTagIds.Contains((int)id))
+                {
+                    double? offset = leader == 1 && fields.GetValueOrDefault("527:m_leaderEndCondition", -1) == 0
+                        && fields.GetValueOrDefault("527:m_tagRelOffsetCondition", -1) == 2
+                        && fields.GetValueOrDefault("527:m_isRelPosValid", -1) == 1
+                        && fields.GetValueOrDefault("3936:m_isStraightLeader", -1) == 1
+                        && fields.GetValueOrDefault("3936:m_needReconcile", -1) == 0
+                        ? Point("3934:m_relHeadLocation")?.Y : null;
+                    if (leader == 0 || offset != null)
+                    {
+                        if (!openings.TryGetValue(view, out var wallTags)) openings.Add(view, wallTags = new());
+                        wallTags.Add(new(target, tagSymbol, head.Value.X, head.Value.Y, offset));
+                        openingSymbols.Add(tagSymbol);
+                    }
                 }
                 if (tagSymbol > 0 && leader == 0 && target > 0 && lightingTagIds.Contains((int)id))
                 {

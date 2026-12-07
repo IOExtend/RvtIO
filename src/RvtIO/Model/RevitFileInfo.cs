@@ -242,7 +242,9 @@ namespace RvtIO.Model
 
         internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? PlanOpeningTags { get; set; }
         internal IReadOnlyDictionary<int, PlanOpeningTagStyle>? PlanOpeningTagStyles { get; set; }
-        internal sealed record PlanOpeningTag(int ElementId, int SymbolId, double X, double Y);
+        // A saved tag of a door, window or wall. LeaderOffset is set for a wall tag with a straight leader: the signed
+        // distance of the head from the wall line the leader runs back to.
+        internal sealed record PlanOpeningTag(int ElementId, int SymbolId, double X, double Y, double? LeaderOffset = null);
         internal IReadOnlyDictionary<int, List<PlanLightingTag>>? PlanLightingTags { get; set; }
         internal sealed record PlanLightingTag(int ElementId, int SymbolId, double X, double Y);
         internal IReadOnlyDictionary<int, List<ElectricalEquipmentTag>>? ElectricalEquipmentTags { get; set; }

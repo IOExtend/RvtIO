@@ -1,4 +1,4 @@
-﻿using RvtIO.BuiltIns;
+using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
