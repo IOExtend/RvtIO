@@ -211,7 +211,9 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
     internal readonly record struct FinePlacement(GeometryData? Local, GRepData? Box, IReadOnlyList<GRepInstance> Instances);
 
     internal void BeginFinePlacementCache(Func<GRepData, GeometryData?> build, long limit = PartitionChunks.Backing.CacheLimit)
-        => finePlacements = new(build, limit);
+    {
+        if (archive != null) finePlacements = new(build, limit);
+    }
 
     internal void EndFinePlacementCache(bool report = false)
     {

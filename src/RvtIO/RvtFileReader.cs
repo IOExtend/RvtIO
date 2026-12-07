@@ -1136,7 +1136,7 @@ public partial class RvtFileReader
 
         if (state.PartitionScratch == null) state.SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance);
         else state.ScratchSymbolPlacementGeometry = ElementBuilder.CacheScratchSymbolGeometry(state.SeparateFacesWithDistinctOpenings);
-        if (archiveSourceGeometry && archiveGeometry != null && state.ScratchSymbolPlacementGeometry is { } scratchPlacement)
+        if (archiveGeometry != null && state.ScratchSymbolPlacementGeometry is { } scratchPlacement)
             state.GrepBlocks.BeginFinePlacementCache(scratchPlacement);
         state.ReaderParameterDefinitions = ElementBuilder.ReaderParameterDefinitions(state);
         Action? onElementBuilt = archiveGeometry != null || archiveParameters != null || progress != null ? ElementBuilt : null;
