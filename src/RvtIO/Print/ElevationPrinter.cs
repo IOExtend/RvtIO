@@ -5093,6 +5093,12 @@ public static partial class ElevationPrinter
                     ? Math.Max(Math.Abs(edge.Y1 - kept.Y1), Math.Abs(edge.Y2 - kept.Y2))
                     : Math.Max(Math.Abs(edge.X1 - kept.X1), Math.Abs(edge.X2 - kept.X2));
                 if (sep > ToleranceMillimetres) continue;
+                // The reference inks a beam's edge as often as the file draws it: its sheet export carries a beam's lower
+                // edge twice at one place, and the doubled stroke prints darker. Projected framing edges that coincide
+                // within a millimetre stay; framing edges farther apart still collapse when they print as one stroke.
+                if (sep <= DuplicateMillimetres && !edge.IsCut && !kept.IsCut
+                    && edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
+                    && kept.CategoryId == (int)BuiltInCategory.OST_StructuralFraming) continue;
                 // Both silhouette edges of a fixture's cylinder are visible even within one pen width.
                 if (sep > 0.1 && keepFineSectionProfiles && edge.FixtureCylinder is { } cylinder
                     && kept.FixtureCylinder == cylinder) continue;

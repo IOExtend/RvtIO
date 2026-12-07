@@ -3280,6 +3280,15 @@ residual is not missing geometry in most places:
   draws all of its strokes with them: the mean moves from 0.521 to 0.519 but one page gets worse (0.82 to 0.84), so the
   strokes stay as they were.
 
+- A beam's lower edge twice. The sheet export of the reference holds two identical lines for the lower edge of each
+  beam of an elevation and one for the upper edge, and the PDF repeats them: the doubled stroke prints darker, since
+  anti-aliased strokes add up. The collapse of coincident edges took the second line for a duplicate, as it does for
+  a railing board drawn four times, so those bands were pale in ours. Projected structural framing edges that coincide
+  within a millimetre now stay as two lines; farther apart they still collapse when they print as one stroke (the
+  jambs of two members 8 mm apart at 1:100), and cut edges and every other category keep the old rule. Collapsing
+  no framing edge at all took the elevation page 0.01 lower still, but it also drew those jambs twice. The page falls
+  from 0.86 to 0.79, the mean from 0.520 to 0.517, and no other page moves.
+
 - Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
   that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped
   over all pages. Two changes were tried: reading a flat face on its plane, and judging an edge stretch by stretch.

@@ -13677,6 +13677,24 @@ public class ElevationPrinterTests
         Assert.Equal(7178, merged[0].X2, 0);
     }
 
+    [Theory]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, false, 0.02, 2)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, false, 0.9, 2)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, false, 1.5, 1)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, true, 0.02, 1)]
+    [InlineData(BuiltInCategory.OST_StructuralColumns, false, 0.02, 1)]
+    public void ConsolidateCoincident_InksCoincidentFramingEdgesAsOftenAsTheyAreDrawn(
+        BuiltInCategory category, bool cut, double separation, int printed)
+    {
+        // A beam's lower edge drawn twice at one place prints doubled in the reference; only projected framing
+        // within a millimetre keeps both, a cut, another category or a wider gap that prints as one stroke collapses.
+        var first = H(0, 4000, 1000, -13000) with { CategoryId = (int)category, IsCut = cut };
+        var second = first with { Y1 = 1000 + separation, Y2 = 1000 + separation };
+
+        Assert.Equal(printed, ElevationPrinter.ConsolidateCoincident([first, second], strokeWidth: 10).Count);
+        Assert.Equal(printed, ElevationPrinter.ConsolidateCoincident([second, first], strokeWidth: 10).Count);
+    }
+
     [Fact]
     public void ConsolidateCoincident_KeepsBothSidesOfFineStairCut()
     {
