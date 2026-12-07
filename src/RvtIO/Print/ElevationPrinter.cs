@@ -7435,8 +7435,6 @@ public static partial class ElevationPrinter
         }
         if (content.Levels.Count > 0)
         {
-            if (Environment.GetEnvironmentVariable("RVTIO_DEBUG_LEVELS") == "1")
-                Console.WriteLine($"[levels] levels={content.Levels.Count} clip=[{clipX0:F0},{clipX1:F0}]x[{clipY0:F0},{clipY1:F0}] hasClip={clipRect.HasValue}");
             // A level line is thin (0.283 pt on the reference) and dashed short: 3 mm on, 1.5 mm off.
             // It follows its datum while it stays near the crop; only its height is always clipped to the crop.
             // The line stays near the crop: a datum far wider than a narrow crop (the stair at 1:50) would

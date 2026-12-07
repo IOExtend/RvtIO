@@ -760,11 +760,6 @@ public static partial class PlanPrinter
                 (windowPlanEdges ??= []).AddRange(savedWindowEdges);
                 savedWindow = true;
             }
-            if (Environment.GetEnvironmentVariable("RVTIO_DEBUG_DOOR") == "2" && viewId == 312)
-                Console.WriteLine($"[ins] id={insert.Id} cat={insert.CategoryId} '{insert.Name}' mark=" +
-                    $"'{insert.LookupParameter(BuiltInParameter.DOOR_NUMBER)?.Value}' host={insert.SerializedHostId} " +
-                    $"inWalls={wallById.ContainsKey(insert.SerializedHostId ?? -1)} symbols={insert.OwnDoorPlanSymbols?.Symbols.Count ?? 0} " +
-                    $"cut={cutHeight:F2}");
             bool savedDoor = false;
             // A curtain-wall door hangs in a host the plan wall list does not carry (a curtain wall has no wall
             // curve), so the saved symbol must not depend on the host: its own transform places it.
@@ -777,11 +772,6 @@ public static partial class PlanPrinter
                     && CollectDoorFrameCuts(document, insert, height, hiddenCategories) is { } frames)
                     (doorFrameCuts ??= []).AddRange(frames);
                 savedDoor = true;
-                if (Environment.GetEnvironmentVariable("RVTIO_DEBUG_DOOR") == "1")
-                    Console.WriteLine($"[door] level={levelId} view={viewId} insert={insert.Id} " +
-                        $"'{insert.Name}' host={insert.SerializedHostId} bbox=({insert.BoundingBox?[0]:F1},{insert.BoundingBox?[1]:F1}) " +
-                        $"transform=({display.Transform[9]:F1},{display.Transform[10]:F1}) " +
-                        $"curves={symbol.Curves.Count} arcs={symbol.Curves.Count(c => c.R > 0)} cut={symbol.CutRange} h={cutHeight:F2}");
             }
             if (insert.OwnSingleFamilyCutout is not { } cutout || cutout.Transform is not { Length: 12 } matrix) continue;
             // shortcut: a door whose host wall the view hides keeps its saved leaf but gets no approximated swing or mark.
