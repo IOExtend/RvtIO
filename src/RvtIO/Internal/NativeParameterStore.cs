@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
@@ -101,38 +100,25 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         }
 
         // The scratch record starts with the references, integer parameters and named integer fields.
-        ReadOnlySpan<byte> bytes = backing!.Read(entry.Stored!);
-        VisitIntPairs(ref bytes);
-        VisitIntPairs(ref bytes);
-        int count = ReadInt32(ref bytes);
+        var reader = new ParameterArchiveReader(backing!.Read(entry.Stored!));
+        VisitIntPairs(ref reader);
+        VisitIntPairs(ref reader);
+        int count = reader.ReadInt32();
         for (int i = 0; i < count; i++)
         {
-            bool literalName = bytes[0] == 0;
-            while ((bytes[0] & 0x80) != 0) bytes = bytes[1..];
-            bytes = bytes[1..];
-            if (literalName)
-            {
-                int length = ReadInt32(ref bytes);
-                bytes = bytes[checked(length * sizeof(char))..];
-            }
-            visit(ReadInt32(ref bytes));
+            if (reader.Read7BitEncodedInt() == 0)
+                reader.Take(checked(reader.ReadInt32() * sizeof(char)));
+            visit(reader.ReadInt32());
         }
 
-        void VisitIntPairs(ref ReadOnlySpan<byte> data)
+        void VisitIntPairs(ref ParameterArchiveReader data)
         {
-            int count = ReadInt32(ref data);
+            int count = data.ReadInt32();
             for (int i = 0; i < count; i++)
             {
-                data = data[sizeof(int)..]; // parameter ID
-                visit(ReadInt32(ref data));
+                data.Take(sizeof(int)); // parameter ID
+                visit(data.ReadInt32());
             }
-        }
-
-        static int ReadInt32(ref ReadOnlySpan<byte> bytes)
-        {
-            int value = BinaryPrimitives.ReadInt32LittleEndian(bytes);
-            bytes = bytes[sizeof(int)..];
-            return value;
         }
     }
 
@@ -172,8 +158,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         WriteNullableInts(writer, value.RoofExtrusionFaceTags);
         WritePairs(writer, value.Doubles, static (w, v) => w.Write(v));
         WritePairs(writer, value.Strings, WriteString);
-        WriteFields(writer, value.DoubleFields, static (w, v) => w.Write(v));
-        WriteFields(writer, value.StringFields, WriteString);
+        WriteFields(writer, value.CapturedDoubleFields, static (w, v) => w.Write(v));
+        WriteFields(writer, value.CapturedStringFields, WriteString);
         writer.Write(value.NamedParams.Count);
         foreach (var entry in value.NamedParams)
         {
@@ -191,22 +177,28 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private NativeParams Read(Entry entry)
     {
         if (entry.Resident is { } resident) return resident;
-        using var reader = new BinaryReader(new MemoryStream(backing!.Read(entry.Stored!), writable: false));
+        var reader = new ParameterArchiveReader(backing!.Read(entry.Stored!));
         var parameters = new NativeParams { ExtensibleStorage = entry.Entities };
-        ReadPairs(reader, ref parameters.ElementIds, static r => r.ReadInt32());
-        ReadPairs(reader, ref parameters.Ints, static r => r.ReadInt32());
-        ReadFields(reader, parameters.Fields.Add, static r => r.ReadInt32());
+        ReadPairs(ref reader, ref parameters.ElementIds, static (ref ParameterArchiveReader r) => r.ReadInt32());
+        ReadPairs(ref reader, ref parameters.Ints, static (ref ParameterArchiveReader r) => r.ReadInt32());
+        int integerFields = reader.ReadInt32();
+        for (int i = 0; i < integerFields; i++) parameters.Fields.Add(ReadFieldName(ref reader), reader.ReadInt32());
         parameters.RootParameterStoresComplete = reader.ReadBoolean();
         parameters.TailWalkComplete = reader.ReadBoolean();
-        parameters.CellClasses = ReadNullableInts(reader);
-        if (ReadNullableInts(reader) is { } tags) parameters.RoofExtrusionFaceTags = tags.ToHashSet();
-        ReadPairs(reader, ref parameters.Doubles, static r => r.ReadDouble());
-        ReadPairs(reader, ref parameters.Strings, ReadString);
-        ReadFields(reader, parameters.DoubleFields.Add, static r => r.ReadDouble());
-        ReadFields(reader, parameters.StringFields.Add, ReadString);
+        parameters.CellClasses = ReadNullableInts(ref reader);
+        if (ReadNullableInts(ref reader) is { } tags) parameters.RoofExtrusionFaceTags = tags.ToHashSet();
+        ReadPairs(ref reader, ref parameters.Doubles, static (ref ParameterArchiveReader r) => r.ReadDouble());
+        ReadPairs(ref reader, ref parameters.Strings, static (ref ParameterArchiveReader r) => r.ReadString());
+        int doubleFields = reader.ReadInt32();
+        if (doubleFields > 0)
+            ReadFields(ref reader, doubleFields, parameters.DoubleFields, static (ref ParameterArchiveReader r) => r.ReadDouble());
+        int stringFields = reader.ReadInt32();
+        if (stringFields > 0)
+            ReadFields(ref reader, stringFields, parameters.StringFields, static (ref ParameterArchiveReader r) => r.ReadString());
         int count = reader.ReadInt32();
+        parameters.NamedParams.EnsureAdditionalCapacity(count);
         for (int i = 0; i < count; i++)
-            parameters.NamedParams.Add(new NamedParam(reader.ReadInt32(), reader.ReadBoolean() ? ReadString(reader) : null,
+            parameters.NamedParams.Add(new NamedParam(reader.ReadInt32(), reader.ReadBoolean() ? reader.ReadString() : null,
                 reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
         return parameters;
     }
@@ -218,7 +210,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         foreach (int value in values) writer.Write(value);
     }
 
-    private static int[]? ReadNullableInts(BinaryReader reader)
+    private static int[]? ReadNullableInts(ref ParameterArchiveReader reader)
     {
         int count = reader.ReadInt32();
         if (count == -1) return null;
@@ -237,16 +229,20 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         }
     }
 
-    private static void ReadPairs<T>(BinaryReader reader, ref TfBlockDeserializer.NativeRows<(int ParamId, T Value)> values, Func<BinaryReader, T> readValue)
+    private delegate T ReadValue<T>(ref ParameterArchiveReader reader);
+
+    private static void ReadPairs<T>(ref ParameterArchiveReader reader,
+        ref TfBlockDeserializer.NativeRows<(int ParamId, T Value)> values, ReadValue<T> readValue)
     {
         int count = reader.ReadInt32();
         values.EnsureAdditionalCapacity(count);
-        for (int i = 0; i < count; i++) values.Add((reader.ReadInt32(), readValue(reader)));
+        for (int i = 0; i < count; i++) values.Add((reader.ReadInt32(), readValue(ref reader)));
     }
 
-    private void WriteFields<T>(BinaryWriter writer, IReadOnlyDictionary<string, T> fields, Action<BinaryWriter, T> writeValue)
+    private void WriteFields<T>(BinaryWriter writer, IReadOnlyDictionary<string, T>? fields, Action<BinaryWriter, T> writeValue)
     {
-        writer.Write(fields.Count);
+        writer.Write(fields?.Count ?? 0);
+        if (fields == null) return;
         foreach (var (name, value) in fields)
         {
             if (!fieldNameIds.TryGetValue(name, out int index)
@@ -262,15 +258,17 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         }
     }
 
-    private void ReadFields<T>(BinaryReader reader, Action<string, T> add, Func<BinaryReader, T> readValue)
+    private string ReadFieldName(ref ParameterArchiveReader reader)
     {
-        int count = reader.ReadInt32();
+        int index = reader.Read7BitEncodedInt();
+        return index == 0 ? reader.ReadString() : fieldNames[index - 1];
+    }
+
+    private void ReadFields<T>(ref ParameterArchiveReader reader, int count, Dictionary<string, T> fields, ReadValue<T> readValue)
+    {
+        fields.EnsureCapacity(count);
         for (int i = 0; i < count; i++)
-        {
-            int index = reader.Read7BitEncodedInt();
-            string name = index == 0 ? ReadString(reader) : fieldNames[index - 1];
-            add(name, readValue(reader));
-        }
+            fields.Add(ReadFieldName(ref reader), readValue(ref reader));
     }
 
     internal static void WriteString(BinaryWriter writer, string value)

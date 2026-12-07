@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Collections;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -299,7 +298,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         lock (readLock)
         {
             if (ReferenceEquals(cached, block)) return cachedParameters!;
-            var reader = new ParameterReader(backing.Read(block));
+            var reader = new ParameterArchiveReader(backing.Read(block));
             var parameters = new Parameter[count];
             for (int i = 0; i < parameters.Length; i++)
             {
@@ -371,7 +370,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         WriteText(writer, definition.BuiltIn);
     }
 
-    private Parameter ReadParameter(ref ParameterReader reader)
+    private Parameter ReadParameter(ref ParameterArchiveReader reader)
     {
         int tag = reader.Read7BitEncodedInt();
         return tag switch
@@ -567,7 +566,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         SavedTextBytes += sizeof(int) + value.Length * sizeof(char) - (index < 128 ? 1 : 2);
     }
 
-    private object? ReadValue(ref ParameterReader reader) => (ValueKind)reader.ReadByte() switch
+    private object? ReadValue(ref ParameterArchiveReader reader) => (ValueKind)reader.ReadByte() switch
     {
         ValueKind.None => null,
         ValueKind.Integer => Parameter.BoxParsedValue(reader.ReadInt32()),
@@ -584,41 +583,4 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (value != null) writer.Write(MemoryMarshal.AsBytes(value.AsSpan()));
     }
 
-    private ref struct ParameterReader(ReadOnlySpan<byte> bytes)
-    {
-        private ReadOnlySpan<byte> remaining = bytes;
-        internal byte ReadByte() => Take(1)[0];
-        internal bool ReadBoolean() => ReadByte() != 0;
-        internal int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(sizeof(int)));
-        internal long ReadInt64() => BinaryPrimitives.ReadInt64LittleEndian(Take(sizeof(long)));
-        internal double ReadDouble() => BitConverter.Int64BitsToDouble(ReadInt64());
-
-        internal int Read7BitEncodedInt()
-        {
-            uint value = 0;
-            for (int shift = 0; shift < 28; shift += 7)
-            {
-                byte part = ReadByte();
-                value |= (uint)(part & 0x7f) << shift;
-                if (part < 0x80) return (int)value;
-            }
-            byte last = ReadByte();
-            if (last > 0x0f) throw new InvalidDataException("Invalid archived parameter integer.");
-            return (int)(value | (uint)last << 28);
-        }
-
-        internal string? ReadText()
-        {
-            int length = ReadInt32();
-            return length == -1 ? null : new string(MemoryMarshal.Cast<byte, char>(Take(checked(length * sizeof(char)))));
-        }
-
-        internal ReadOnlySpan<byte> Take(int count)
-        {
-            if ((uint)count > (uint)remaining.Length) throw new EndOfStreamException("Truncated archived parameter record.");
-            var part = remaining[..count];
-            remaining = remaining[count..];
-            return part;
-        }
-    }
 }

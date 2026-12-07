@@ -55,6 +55,35 @@ public class NativeParameterStoreTests
         Assert.False(store.TryGetValue(9, out _));
     }
 
+    [Fact]
+    public void ScratchLeavesMissingTypedFieldsUnallocated()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        var source = new TfBlockDeserializer.NativeParams { Fields = { ["integer"] = 14 } };
+        store[1] = source;
+
+        Assert.Null(source.CapturedDoubleFields);
+        Assert.Null(source.CapturedStringFields);
+        var restored = store[1];
+        Assert.Equal(14, restored.Fields["integer"]);
+        Assert.Null(restored.CapturedDoubleFields);
+        Assert.Null(restored.CapturedStringFields);
+    }
+
+    [Fact]
+    public void ScratchRejectsAnInvalidFieldNameIndexEncoding()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        store[1] = new TfBlockDeserializer.NativeParams { Fields = { ["field"] = 4 } };
+        scratch.Position = 3 * sizeof(int); // Skip the reference, integer and named-field counts.
+        scratch.Write([0xff, 0xff, 0xff, 0xff, 0xff]);
+
+        Assert.Throws<InvalidDataException>(() => store[1]);
+        Assert.Throws<InvalidDataException>(() => store.VisitProjectReferences(1, _ => { }));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
