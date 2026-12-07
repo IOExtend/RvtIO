@@ -33,6 +33,12 @@ internal ref struct ParameterArchiveReader(ReadOnlySpan<byte> bytes)
         return length == -1 ? null : ReadUtf16(length);
     }
 
+    internal void SkipText()
+    {
+        int length = ReadInt32();
+        if (length != -1) Take(checked(length * sizeof(char)));
+    }
+
     internal string ReadString() => ReadUtf16(ReadInt32());
 
     private string ReadUtf16(int length) => new(MemoryMarshal.Cast<byte, char>(Take(checked(length * sizeof(char)))));

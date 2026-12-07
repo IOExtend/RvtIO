@@ -7,6 +7,37 @@ namespace RvtIO.Tests;
 
 public class ElementParameterArchiveTests
 {
+    [Fact]
+    public void ArchivedIdScanSkipsValuesDefinitionsAndMetadataInRecordOrder()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -20 },
+                new() { Id = 20, Value = 7 },
+                new()
+                {
+                    Id = 21, Value = new string('v', 600), Definition = new Definition { Id = 21, Name = new string('n', 600) },
+                    Guid = Guid.Empty, ForgeId = "autodesk.spec.string", SpecType = "test", UnitSymbol = "m",
+                    ConversionFactor = 0.3048, NativeElementId = 9,
+                },
+                new() { Id = 22, Value = 1.5, Definition = new Definition { Id = 22, Name = "Cached" } },
+                new() { Id = 22, Value = true, Definition = new Definition { Id = 22, Name = "Cached" } },
+                new() { Id = 23, Value = "Shared" },
+            ],
+        };
+        archive.Archive(element);
+
+        var missing = new HashSet<int> { -20, 20, 21, 22, 23, 24 };
+        element.RemovePresentPositiveParameterIds(missing);
+
+        Assert.Equal(new[] { -20, 24 }, missing.Order());
+        Assert.Equal(1, scratch.Reads);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

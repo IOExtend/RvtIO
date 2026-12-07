@@ -1923,6 +1923,15 @@ namespace RvtIO.Model
 
         internal IReadOnlyList<Parameter> ReadParameters => _parameters ?? _storedParameters!;
 
+        internal void RemovePresentPositiveParameterIds(HashSet<int> ids)
+        {
+            if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                archived.RemovePresentPositiveParameterIds(ids);
+            else
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id > 0 && ids.Remove(parameter.Id) && ids.Count == 0) break;
+        }
+
         internal int FamilyNameReferenceId
         {
             get
@@ -2032,6 +2041,7 @@ namespace RvtIO.Model
 
         internal interface IArchivedParameters : IReadOnlyList<Parameter>
         {
+            void RemovePresentPositiveParameterIds(HashSet<int> ids);
             int FamilyNameReferenceId { get; }
             ParameterNameFacts NameFacts { get; }
             int FamilyTypeId { get; }

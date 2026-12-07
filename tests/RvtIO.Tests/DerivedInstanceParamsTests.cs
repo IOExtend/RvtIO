@@ -95,17 +95,39 @@ public class DerivedInstanceParamsTests
         Assert.Null(Value(other, -1002050));
     }
 
-    [Fact]
-    public void TypeElementIdParametersKeepReferenceOrderAndEachInstancesStoredValues()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TypeElementIdParametersKeepReferenceOrderAndEachInstancesStoredValues(bool useArchive)
     {
         var stored = new Element { Id = 10, TypeId = 20, Parameters = [P(501, StorageType.ElementId, 3000)] };
         var empty = new Element { Id = 11, TypeId = 20 };
+        var complete = new Element
+        {
+            Id = 12, TypeId = 20,
+            Parameters = [P(501, StorageType.ElementId, 3000), P(502, StorageType.ElementId, 4000), P(502, StorageType.ElementId, 5000)],
+        };
         var type = new Element { Id = 20, References = [502, 501, 502, 503] };
         var first = new Element { Id = 501, TypeId = 2000, Name = "First" };
         var second = new Element { Id = 502, TypeId = 2000, Name = "Second" };
         var foreign = new Element { Id = 503, TypeId = 2000, Name = "Unverified definition" };
-        var info = new RevitFileInfo { Elements = [stored, empty, type, first, second, foreign, new Element { Id = 2000 }] };
-        var state = new ParsingState();
+        var info = new RevitFileInfo { Elements = [stored, empty, complete, type, first, second, foreign, new Element { Id = 2000 }] };
+
+        using var scratch = new MemoryStream();
+        Action<Element>? archiveParameters = null;
+        if (useArchive)
+        {
+            var archive = new RvtIO.Internal.ElementParameterArchive(new PartitionChunks.Backing(scratch));
+            archive.Archive(stored);
+            archive.Archive(complete);
+            var original = complete.ReadParameters;
+            archiveParameters = element =>
+            {
+                if (ReferenceEquals(element, complete)) Assert.Same(original, element.ReadParameters);
+                archive.Archive(element);
+            };
+        }
+        var state = new ParsingState { ArchiveSceneParameters = archiveParameters };
         state.OwnedElementClassRoots[501] = new(1, 2870);
         state.OwnedElementClassRoots[502] = new(1, 2870);
         state.OwnedElementClassRoots[503] = new(2, 2870);
@@ -116,6 +138,8 @@ public class DerivedInstanceParamsTests
         Assert.Equal([502, 501], empty.Parameters.Select(parameter => parameter.Id));
         Assert.Equal(3000, Value(stored, 501));
         Assert.Equal(2000, Value(empty, 501));
+        Assert.Equal(new[] { 501, 502, 502 }, complete.ReadParameters.Select(parameter => parameter.Id));
+        Assert.Equal(new object?[] { 3000, 4000, 5000 }, complete.ReadParameters.Select(parameter => parameter.Value));
         Assert.NotSame(stored.Parameters[1], empty.Parameters[0]);
         Assert.NotSame(stored.Parameters[1].Definition, empty.Parameters[0].Definition);
     }

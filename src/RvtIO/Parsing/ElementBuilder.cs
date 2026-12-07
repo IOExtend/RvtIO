@@ -8528,7 +8528,7 @@ internal static partial class ElementBuilder
         Dictionary<int, Element> elemById)
     {
         if (state == null) return;
-        var existing = new HashSet<int>();
+        var missing = new HashSet<int>();
         var definitionsByType = new Dictionary<int, List<InheritedTypeParameter>?>();
         var definitionsById = new Dictionary<int, InheritedTypeParameter?>();
         foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
@@ -8552,12 +8552,12 @@ internal static partial class ElementBuilder
             }
             if (definitions == null) continue;
 
-            existing.Clear();
-            foreach (var parameter in e.Parameters)
-                if (parameter.Id > 0) existing.Add(parameter.Id);
+            missing.Clear();
+            foreach (var definition in definitions) missing.Add(definition.Id);
+            e.RemovePresentPositiveParameterIds(missing);
             foreach (var definition in definitions)
             {
-                if (!existing.Add(definition.Id)) continue;
+                if (!missing.Remove(definition.Id)) continue;
                 e.Parameters.Add(new Parameter(definition.Data)
                 {
                     Id = definition.Id,

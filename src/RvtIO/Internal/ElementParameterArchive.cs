@@ -357,6 +357,46 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         }
     }
 
+    private void RemovePresentPositiveParameterIds(PartitionChunks.Chunk block, int count, HashSet<int> ids)
+    {
+        var reader = new ParameterArchiveReader(backing.Read(block));
+        for (int index = 0; index < count; index++)
+        {
+            int id = reader.ReadInt32();
+            if (id > 0 && ids.Remove(id) && ids.Count == 0) return;
+            reader.Read7BitEncodedInt();
+            var flags = (ParameterFlags)reader.ReadByte();
+            SkipValue(ref reader);
+            if (reader.Read7BitEncodedInt() == 1)
+            {
+                reader.ReadInt32();
+                reader.SkipText();
+                reader.SkipText();
+            }
+            if ((flags & ParameterFlags.Metadata) == 0) continue;
+            if (reader.ReadBoolean()) reader.Take(16);
+            reader.SkipText();
+            reader.SkipText();
+            reader.SkipText();
+            if (reader.ReadBoolean()) reader.Take(sizeof(double));
+            if (reader.ReadBoolean()) reader.Take(sizeof(long));
+        }
+    }
+
+    private static void SkipValue(ref ParameterArchiveReader reader)
+    {
+        switch ((ValueKind)reader.ReadByte())
+        {
+            case ValueKind.None: break;
+            case ValueKind.Integer: reader.Take(sizeof(int)); break;
+            case ValueKind.Double: reader.Take(sizeof(double)); break;
+            case ValueKind.Text: reader.SkipText(); break;
+            case ValueKind.SharedText: reader.Read7BitEncodedInt(); break;
+            case ValueKind.Boolean: reader.ReadBoolean(); break;
+            default: throw new InvalidDataException("Unknown archived parameter value.");
+        }
+    }
+
     private void WriteDefinition(BinaryWriter writer, (int Id, string? Name, string? BuiltIn)? fields)
     {
         if (fields is not { } definition)
@@ -439,6 +479,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public bool NeedsValueFinalization { get; private set; }
         public Element.LocalParameterRules LocalRules { get; private set; }
         public Element.ProductParameterValues ProductParameters { get; private set; }
+        public void RemovePresentPositiveParameterIds(HashSet<int> ids) => store.RemovePresentPositiveParameterIds(block!, Count, ids);
         public Parameter this[int index] => store.Read(block!, this)[index];
         public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, this)).GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
