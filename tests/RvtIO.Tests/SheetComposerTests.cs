@@ -1131,9 +1131,10 @@ public class SheetComposerTests
 
     // Grid lines ring every cell of a schedule, so one without an outline still closes its title and its rows.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Render_RingsAScheduleWithItsGridLines(bool grid)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Render_RingsAScheduleWithItsGridLines(bool grid, bool headed)
     {
         const int sheet = 100, instance = 401, schedule = 402;
         const double pointsPerFoot = 12 * 72;
@@ -1147,13 +1148,20 @@ public class SheetComposerTests
         document.RawData.ScheduleTables = new Dictionary<int, TfBlockDeserializer.ScheduleTableDef>
         {
             [schedule] = new([("Level", 100 / pointsPerFoot), ("Topic", 100 / pointsPerFoot)],
-                (int)BuiltInCategory.OST_GenericModel, true, true, grid, false, 0, 0, 20 / pointsPerFoot, [],
+                (int)BuiltInCategory.OST_GenericModel, headed, headed, grid, false, 0, 0, 20 / pointsPerFoot, [],
                 [new(["Level", "Topic"], 0, 1)], 0)
             { TitleText = "How" },
         };
 
         string content = Assert.Single(SheetComposer.Render(document, sheet).Pages).Content;
 
+        if (!headed)
+        {
+            // One row alone, 17.244 points high.
+            Assert.Contains("100 500 m 300 500 l S", content);
+            Assert.Contains("100 500 m 100 482.756 l S", content);
+            return;
+        }
         // The title row from 500 down to 480 points, then the header and one row.
         string[] rules =
         [

@@ -1418,6 +1418,9 @@ public static partial class SheetComposer
         }
         if (!separateTableBlocks && schedule.ShowGridLines && y < gridTop)
             DrawColumnRules(gridTop, y);
+        // With neither a title nor headers nothing above has closed the first row.
+        if (!drewTitleArea && !schedule.ShowHeaders && schedule.ShowGridLines && !schedule.ShowOutline && y < tableTop)
+            page.DrawLine(edges[0], tableTop, edges[^1], tableTop, gridMm);
         // The outline closes the table at its own weight: the top rule, the outer verticals and the bottom
         // rule. Without an outline the header box and body rules stand as drawn above.
         if (schedule.ShowOutline && y < tableTop)

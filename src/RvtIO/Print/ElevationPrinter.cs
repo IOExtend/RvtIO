@@ -6538,12 +6538,21 @@ public static partial class ElevationPrinter
             double sdx = savedEnd.X - sx, sdy = savedEnd.Y - sy;
             double slen = Math.Sqrt(sdx * sdx + sdy * sdy);
             if (slen < 1e-9) continue;
-            if (traces.Any(trace =>
+            int same = traces.FindIndex(trace =>
             {
                 double mdx = trace.End.X - trace.Start.X, mdy = trace.End.Y - trace.Start.Y;
                 return Math.Abs(trace.Start.X - sx) < 50 && Math.Abs(trace.Start.Y - sy) < 50
                     && Math.Abs((mdx * sdx + mdy * sdy) / (Math.Sqrt(mdx * mdx + mdy * mdy) * slen)) > 0.99;
-            })) continue;
+            });
+            if (same >= 0)
+            {
+                // A mark whose cut stands outside the plan does not stand for a wider one that crosses it.
+                if (usesPlanExtent && !marks[same].UsesPlanExtent && viewportView?.ViewCrop is { Active: true } seen
+                    && SheetComposer.CropContentRect(seen) is var box && marks[same].Points is [var a, .., var b]
+                    && !ClipSegment(a.X, a.Y, b.X, b.Y, box.X0, box.Y0, box.X1, box.Y1, out _, out _, out _, out _))
+                    marks[same] = new SectionMark(points, bounded, name, view.Id, true);
+                continue;
+            }
             traces.Add((savedStart, savedEnd));
             marks.Add(new SectionMark(points, bounded, name, view.Id, usesPlanExtent));
         }

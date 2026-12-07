@@ -54,6 +54,18 @@ public class SectionViewMarkTests
         Assert.Contains(Segments(page), s => Near(s, x, OriginY + 12 * Feet / Scale, x, OriginY + 2 * Feet / Scale));
     }
 
+    [SkippableFact]
+    public void DrawSectionViewMarks_StandsAMarkOffSquareWhereItMeetsThePlaneOfTheView()
+    {
+        var (document, view) = Build([1, 0, 0], [[5, -5, 0], [5.035, 30, 0]], 2, 12);
+        var page = NewPage();
+
+        ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
+
+        double x = OriginX + 5.005 * Feet / Scale;
+        Assert.Contains(Segments(page), s => Near(s, x, OriginY + 12 * Feet / Scale, x, OriginY + 2 * Feet / Scale));
+    }
+
     [SkippableTheory]
     [InlineData("inside", true)]
     [InlineData("beside the crop", false)]
@@ -65,11 +77,18 @@ public class SectionViewMarkTests
     [InlineData("not square to the view", false)]
     [InlineData("jogged", false)]
     [InlineData("hidden in coarser views", false)]
+    [InlineData("a hair off square", true)]
+    [InlineData("further off square", false)]
+    [InlineData("wider than its saved cut", true)]
+    [InlineData("without a saved view direction", true)]
+    [InlineData("a callout of another section", false)]
     public void DrawSectionViewMarks_MarksOnlyTheStraightSectionsThatMeetTheCutLineOfTheView(string where, bool drawn)
     {
-        double[] direction = [1, 0, 0];
+        double[]? direction = [1, 0, 0];
         double[][] cut = [[5, -5, 0], [5, 30, 0]];
         double bottom = -30, top = 40, coarser = 0;
+        double[]? width = null;
+        int parent = -1;
         switch (where)
         {
             case "beside the crop": cut = [[15, -5, 0], [15, 30, 0]]; break;
@@ -81,8 +100,14 @@ public class SectionViewMarkTests
             case "not square to the view": direction = [0, 1, 0]; break;
             case "jogged": cut = [[5, -5, 0], [5, 10, 0], [6, 10, 0], [6, 30, 0]]; break;
             case "hidden in coarser views": coarser = 1 / 20.0; break;
+            // 0.08 and 0.3 degrees from square.
+            case "a hair off square": cut = [[5, -5, 0], [5.05, 30, 0]]; break;
+            case "further off square": cut = [[5, -5, 0], [5.19, 30, 0]]; break;
+            case "wider than its saved cut": cut = [[5, 5, 0], [5, 30, 0]]; width = [-5, 30]; break;
+            case "without a saved view direction": direction = null; break;
+            case "a callout of another section": parent = ViewId; break;
         }
-        var (document, view) = Build(direction, cut, bottom, top, coarser);
+        var (document, view) = Build(direction, cut, bottom, top, coarser, width, parent);
         var page = NewPage();
 
         ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
@@ -218,9 +243,46 @@ public class SectionViewMarkTests
         }
     }
 
-    private static (RvtDocument Document, Element View) Build(double[] direction, double[][] cut,
-        double sectionBottom, double sectionTop, double coarser = 0)
+    // Two sections in one plane share one mark: the one that reaches the plan, not the one whose cut stands outside it.
+    [Theory]
+    [InlineData(100)]
+    [InlineData(101)]
+    public void SectionMarks_KeepsTheSectionThatReachesThePlanOfTwoInOnePlane(int wide)
     {
+        const int plan = 200;
+        Element Section(int id) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewSection",
+            Name = "Section", ViewOrigin = [10, 100, 6], ViewDirection = [-1, 0, 0],
+            ViewVerticalDirection = [0, 0, 1], ViewHorizontalDirection = [0, 1, 0], SectionViewerId = id + 200,
+            ViewCrop = new(10, 100, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], id == wide ? -190 : -6, 0, 6, 10, true),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                new Element { Id = plan, ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], -30, -30, 30, 30, true) },
+                Section(100),
+                Section(101),
+            },
+            SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            {
+                [300] = (-1, 0.01, [[10, 106, 0], [10, 94, 0]]),
+                [301] = (-1, 0.01, [[10, 106, 0], [10, 94, 0]]),
+            },
+        });
+
+        var mark = Assert.Single(ElevationPrinter.SectionMarks(document, plan, 100));
+
+        Assert.Equal(wide, mark.ViewId);
+        Assert.True(mark.UsesPlanExtent);
+    }
+
+    private static (RvtDocument Document, Element View) Build(double[]? direction, double[][] cut,
+        double sectionBottom, double sectionTop, double coarser = 0, double[]? width = null, int parent = -1)
+    {
+        // The section runs along y: its crop is as wide as its cut unless told otherwise.
+        width ??= [cut.Min(point => point[1]), cut.Max(point => point[1])];
         double tip = 0.02 * Math.Sqrt(2);
         // The view is cut along 12 ft of its width, 6 ft to either side of its origin.
         var view = new Element
@@ -238,7 +300,8 @@ public class SectionViewMarkTests
                 {
                     Id = SectionId, TypeId = TypeId, CategoryId = (int)BuiltInCategory.OST_Views,
                     NativeRootClassName = "DBViewSection", SectionViewerId = 800, ViewDirection = direction,
-                    ViewCrop = new(5, 10, 0, [0, -1, 0], [0, 0, 1], [1, 0, 0], -5, sectionBottom, 5, sectionTop, true),
+                    ViewCrop = new(5, 10, 0, [0, -1, 0], [0, 0, 1], [1, 0, 0], 10 - width[1], sectionBottom, 10 - width[0],
+                        sectionTop, true),
                 },
                 new Element { Id = TypeId, Parameters = { Param(BuiltInParameter.SECTION_TAG, TagId) } },
                 new Element { Id = HeadId, FamilyName = "M_Section Head - Filled",
@@ -262,7 +325,7 @@ public class SectionViewMarkTests
         });
         document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
         {
-            [800] = (-1, coarser, cut),
+            [800] = (parent, coarser, cut),
             [801] = (-1, 0, [[-6, 0, 0], [6, 0, 0]]),
         };
         return (document, view);

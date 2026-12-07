@@ -9,8 +9,12 @@ public static partial class ElevationPrinter
     /// <summary>One inch of paper in millimetres: a section mark in a section view stands this far past the crop.</summary>
     private const double SectionViewMarkOvershootMillimetres = 25.4;
 
+    /// <summary>The angle tolerance of the reference, a tenth of a degree: a section that far from square to a view
+    /// still marks it.</summary>
+    private const double SectionViewMarkSkew = Math.PI / 1800;
+
     /// <summary>Draws the marks of the other sections that cross a vertical view: a straight section whose plane is
-    /// square to the view direction, whose trace crosses the line the view is cut along, in a view no coarser than
+    /// square to the view direction, whose width crosses the line the view is cut along, in a view no coarser than
     /// the section allows and at heights the view covers. It shows as a filled head and tail line standing the crop
     /// height plus one inch of paper past each edge, narrowed to the heights of the section itself. The head is at
     /// the top and looks the way the other section looks.</summary>
@@ -43,38 +47,49 @@ public static partial class ElevationPrinter
                 || hidden?.Contains(other.Id) == true || hidden?.Contains(viewerId) == true
                 || document.RawData.SectionViews.TryGetValue(viewerId, out var record) != true
                 || record.FrontCut is not { Count: >= 2 } cut
-                || other.ViewDirection is not { Length: 3 } direction
                 || other.ViewCrop is not { } otherCrop || !IsVertical(otherCrop)
+                || (other.ViewDirection ?? otherCrop.Look) is not { Length: 3 } direction
                 || Math.Abs(direction[2]) > 1e-6)
+                continue;
+
+            // A callout of another section marks that view only, as for a plan.
+            if (record.ParentViewId > 0 && document.GetElement(record.ParentViewId)?.RootClassName
+                    is "DBViewSection" or "DBViewElevation")
                 continue;
 
             // A section hides in views coarser than its own limit, the way a plan hides it.
             if (record.CoarserScale > 0 && 1.0 / scale < record.CoarserScale - 1e-9) continue;
 
-            double across = double.PositiveInfinity, acrossMax = double.NegativeInfinity;
-            double near = double.PositiveInfinity, far = double.NegativeInfinity;
-            foreach (var point in cut)
-            {
-                double dx = point[0] - crop.OriginX, dy = point[1] - crop.OriginY;
-                double u = dx * crop.Right[0] + dy * crop.Right[1];
-                double depth = dx * crop.Look[0] + dy * crop.Look[1];
-                across = Math.Min(across, u);
-                acrossMax = Math.Max(acrossMax, u);
-                near = Math.Min(near, depth);
-                far = Math.Max(far, depth);
-            }
+            (double Across, double Depth) Place(double x, double y) =>
+                ((x - crop.OriginX) * crop.Right[0] + (y - crop.OriginY) * crop.Right[1],
+                    (x - crop.OriginX) * crop.Look[0] + (y - crop.OriginY) * crop.Look[1]);
+            var first = Place(cut[0][0], cut[0][1]);
+            var last = Place(cut[^1][0], cut[^1][1]);
+            if (!(Math.Abs(last.Depth - first.Depth) > 1e-9)) continue;
+            double slope = (last.Across - first.Across) / (last.Depth - first.Depth);
             // A jogged trace has no single place across the view.
-            if (acrossMax - across > 1e-3 || across < left || acrossMax > right || near > 0 || far < 0)
+            if (Math.Abs(slope) > Math.Tan(SectionViewMarkSkew)
+                || cut.Any(point => Place(point[0], point[1]) is var p
+                    && Math.Abs(p.Across - first.Across - slope * (p.Depth - first.Depth)) > 1e-3))
                 continue;
+            // The mark stands where the section meets the plane of this view.
+            double across = first.Across - slope * first.Depth;
+            // The section reaches as far as its saved cut, or as the width of its crop where that goes further.
+            var reach = new List<double> { first.Depth, last.Depth };
+            if (otherCrop.Active)
+                foreach (double edge in new[] { otherCrop.X0, otherCrop.X1 })
+                    reach.Add(Place(otherCrop.OriginX + edge * otherCrop.Right[0],
+                        otherCrop.OriginY + edge * otherCrop.Right[1]).Depth);
+            if (across < left || across > right || reach.Min() > 0 || reach.Max() < 0) continue;
             double otherBottom = otherCrop.OriginZ + Math.Min(otherCrop.Y0, otherCrop.Y1);
             double otherTop = otherCrop.OriginZ + Math.Max(otherCrop.Y0, otherCrop.Y1);
             if (otherTop < viewBottom || otherBottom > viewTop) continue;
 
             double top = Math.Min(viewTop + overshoot, otherTop), bottom = Math.Max(viewBottom - overshoot, otherBottom);
-            double x = originX + (cut[0][0] * crop.Right[0] + cut[0][1] * crop.Right[1]) * FeetToMillimetres / scale
-                - minX / scale;
+            double x = originX + (across + crop.OriginX * crop.Right[0] + crop.OriginY * crop.Right[1])
+                * FeetToMillimetres / scale - minX / scale;
             double side = direction[0] * crop.Right[0] + direction[1] * crop.Right[1];
-            if (!(top > bottom) || Math.Abs(Math.Abs(side) - 1) > 1e-6) continue;
+            if (!(top > bottom) || !(Math.Abs(side) > Math.Cos(SectionViewMarkSkew))) continue;
             double ToY(double z) => originY + (z * FeetToMillimetres - minY) / scale;
             PlanPrinter.DrawFilledSectionMark(page, document, other.Id, [(x, ToY(top)), (x, ToY(bottom))],
                 0, -1, Math.Sign(side), 0, pen);
