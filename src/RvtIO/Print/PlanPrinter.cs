@@ -697,9 +697,16 @@ public static partial class PlanPrinter
             minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
         }
 
+        // A column of another level that the cut plane passes through is cut in this plan as well. A family type and the
+        // content of a loaded family keep their bodies at the family origin and are not such columns.
+        bool CutFromAnotherLevel(Element element) => cutHeight is double through && IsColumn(element)
+            && element is { IsDiscovered: false, IsBlockOnly: false, NativeIsSymbol: not true, SerializedFamilyId: not > 0,
+                SerializedUnplacedOwnerId: not > 0, Geometry.UnresolvedSymbol: false, BoundingBox: { Length: 6 } span }
+            && !element.RootClassIs("FamilySymbol") && span[2] < through && through < span[5];
         foreach (var element in document.Elements)
         {
-            if (LevelOf(element) != levelId || IsHidden(element)) continue;
+            bool otherLevel = LevelOf(element) != levelId;
+            if (otherLevel && !CutFromAnotherLevel(element) || IsHidden(element)) continue;
 
             if (element.CategoryId == (int)BuiltInCategory.OST_Walls)
             {
@@ -725,7 +732,9 @@ public static partial class PlanPrinter
                     var profile = box[5] > cut ? CutColumnProfile(document, element, cut)
                         : CutColumnProfile(document, element, box[5] - 10 / FeetToMillimetres) is { } seen
                             && SpansBox(seen, box) ? seen with { Below = true } : null;
+                    // The box stands in only for a column of this level: it would draw a round column square.
                     if (profile != null) (columnProfiles ??= []).Add(columns.Count, profile);
+                    else if (otherLevel) continue;
                 }
                 columns.Add((x, y, width, height));
             }
@@ -2655,7 +2664,10 @@ public static partial class PlanPrinter
             wallMaxY = Math.Max(wallMaxY, Math.Max(wall.Y1, wall.Y2));
         }
         foreach (var column in content.Columns)
+        {
+            if (clipRect is { } clip && (column.Y > clip.Y1 || column.Y + column.Height < clip.Y0)) continue;
             wallMaxY = Math.Max(wallMaxY, column.Y + column.Height);
+        }
         if (content.Walls.Count == 0 && content.Columns.Count == 0) return;
         if (wallMaxY == double.MinValue) return;
         // The reference draws the top chain just outside the building's outer wall face, not at the

@@ -4331,6 +4331,70 @@ public class PlanPrinterTests
         Assert.Equal(outlined, content.ColumnProfiles?.Values.Single().Below == true);
     }
 
+    // A column outside the crop of a viewport, such as one of a lower level, does not move the dimension chain.
+    [Fact]
+    public void DrawContent_KeepsTheDimensionChainByTheColumnsTheCropShows()
+    {
+        static List<string> Chain(params (double X, double Y, double Width, double Height)[] columns)
+        {
+            var content = new PlanPrinter.PlanContent([(1, 0, 0, 4000, 0, 200)], [.. columns],
+                [(0, -500, 0, 500, "A"), (4000, -500, 4000, 500, "B")], [], [], [], [], [], [], [], [], 0, 0, 4000, 9300);
+            using var output = new MemoryStream();
+            using (var canvas = new SvgPlanCanvas(output, PdfPageSize.A1, 10, null, 100, 100, 10, 20, 20, 0, 0, 4000, 9300))
+                PlanPrinter.DrawContent(canvas, content, 100, 20, 20, clipRect: (-500, -500, 4500, 2000), drawGrids: false);
+            return System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n')
+                .Where(line => line.Contains("<line") && line.Contains("stroke-width=\"0.15\"")).ToList();
+        }
+
+        var chain = Chain();
+
+        Assert.NotEmpty(chain);
+        Assert.Equal(chain, Chain((0, 9000, 300, 300)));
+    }
+
+    // A column that the cut plane of a plan passes through is cut there, whatever level it stands on. One that ends under
+    // the cut, one whose cut outline cannot be read, a family type and the content of a loaded family stay out.
+    [Theory]
+    [InlineData(2, true, false, false, true)]
+    [InlineData(5, true, false, false, false)]
+    [InlineData(2, false, false, false, false)]
+    [InlineData(2, true, true, false, false)]
+    [InlineData(2, true, false, true, false)]
+    public void CollectLevel_CutsAColumnOfAnotherLevelThatCrossesTheCutPlane(
+        double cutOffset, bool readable, bool familyType, bool familyContent, bool cut)
+    {
+        const int lower = 10, upper = 11, view = 30;
+        var column = Column(20, lower, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        column.BoundingBox = [0, 0, 0, 4, 4, 8];
+        var geometry = ExtrudePlanRing([(0, 0), (4, 0), (4, 4), (0, 4)]);
+        if (!readable) geometry.Faces[2].CurvedSurface = true;
+        column.Geometry = geometry;
+        if (familyType)
+        {
+            column.NativeRootClassName = "FamilySymbol";
+            column.NativeRootClassChain = ["FamilySymbol"];
+        }
+        if (familyContent) column.SerializedFamilyId = 40;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(lower, "First", 0), Level(upper, "Second", 4), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])>
+                { [view] = ([cutOffset, 8, -4], [upper, upper, upper]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, upper, view);
+
+        // The level holds nothing else, so without the column it has no plan at all.
+        if (!cut)
+        {
+            Assert.Null(content);
+            return;
+        }
+        Assert.Single(Assert.IsType<PlanPrinter.PlanContent>(content).Columns);
+        Assert.False(Assert.Single(content!.ColumnProfiles!.Values).Below);
+    }
+
     [Theory]
     [InlineData(1.0, true)]
     // A curved side that is not a vertical cylinder leaves the column without a cut outline.
