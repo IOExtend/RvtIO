@@ -1704,7 +1704,11 @@ public static partial class ElevationPrinter
                 bool fineWindowFace = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Windows
                     && face.PlaneSurface && facing > 1 - 1e-9;
                 bool fineEquipmentFace = fineOverviewEquipment && face.PlaneSurface && facing > 1 - 1e-9;
-                bool fineFace = ruledFurniture || roundServiceFront || roundColumnFront || fineFixtureCylinder || fineWindowFace
+                // With consistent colours a flat face does not ink its smooth join with a round, so each facet of the
+                // round that faces the view stays in, however narrow: the joint where it turns away is the silhouette.
+                bool consistentRoundFront = consistentColors && surface.HasValue && Project(face.Normal, D, 1) < -1e-9;
+                bool fineFace = ruledFurniture || roundServiceFront || roundColumnFront || consistentRoundFront
+                    || fineFixtureCylinder || fineWindowFace
                     || visibleEquipment && face.PlaneSurface
                     || fineEquipmentFace
                     || fineFixture && facing > 0.5 && (face.PlaneSurface

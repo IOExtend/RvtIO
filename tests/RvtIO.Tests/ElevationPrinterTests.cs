@@ -924,6 +924,43 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Collect_InksTheSilhouetteOfANarrowRoundBesideAFlatFace(bool consistentColors)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        // A flat face, a facet of a round that is a sliver in the view (under 2 mm wide) and the next facet, edge-on.
+        double turn = 15 * Math.PI / 180, far = 7 - 0.006 * Math.Tan(turn);
+        var member = QuadWall(901, [[7, 0, 0], [7, 2, 0], [7, 2, 3], [7, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StructuralFraming);
+        member.Geometry!.Faces[0].PlaneSurface = true;
+        foreach (var facet in new[]
+        {
+            QuadWall(0, [[7, 2, 0], [far, 2.006, 0], [far, 2.006, 3], [7, 2, 3]], [Math.Cos(turn), Math.Sin(turn), 0]),
+            QuadWall(0, [[far, 2.006, 0], [6.9, 2.006, 0], [6.9, 2.006, 3], [far, 2.006, 3]], [0, 1, 0]),
+        })
+        {
+            var face = facet.Geometry!.Faces[0];
+            face.GeometryNode = 11;
+            face.MeshMarker = 1;
+            member.Geometry.Faces.Add(face);
+        }
+        member.Geometry.MeshNodes = [new GeometryNode(11, 0,
+            [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [] }], 1)];
+        var document = Document(view, member);
+        document.RawData.SectionMaterialPatternViews = new Dictionary<int, bool> { [view.Id] = false };
+        if (consistentColors) document.RawData.ConsistentColorSectionViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        bool InkedAt(double y) => content.Edges.Any(edge => !edge.IsCut
+            && Math.Abs(edge.X1 - y * FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - y * FeetToMillimetres) < 1e-6);
+        // Consistent colours move the line from the join of the flat face to the silhouette of the round.
+        Assert.Equal(consistentColors, InkedAt(2.006));
+        Assert.Equal(!consistentColors, InkedAt(2));
+    }
+
+    [Theory]
     // A section inks the projected edges of every category with that category's pen, in any visual style.
     [InlineData(0.82, "0.26 w")]
     // An elevation inks them the same way, as the reference does for a structural elevation.
