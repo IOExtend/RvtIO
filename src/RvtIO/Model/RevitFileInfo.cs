@@ -9,6 +9,10 @@ namespace RvtIO.Model
         internal IReadOnlyList<GridAxis> CurvedGridAxes { get; set; } = [];
         internal IReadOnlySet<int>? GridChainMemberIds { get; set; }
         internal bool IsStandaloneFamily { get; set; }
+        /// <summary>The owner family of a family document, as a key of <see cref="Elements"/>; null for a project.</summary>
+        internal int? FamilyOwnerId { get; set; }
+        /// <summary>What the family document records about its own elements; null for a project.</summary>
+        internal Families.FamilyData? Family { get; set; }
 
         /// <summary>The basic file information.</summary>
         public FileMetadata Metadata { get; set; } = new();

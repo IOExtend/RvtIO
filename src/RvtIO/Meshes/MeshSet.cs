@@ -15,6 +15,14 @@ public sealed class MeshSet
     /// 2022, such as the Revit 2020 and 2025 samples) opened without <see cref="RvtReaderOptions.R22Layout"/>. Its elements are listed
     /// with <see cref="MeshCoverage.Undecoded"/>.</summary>
     public bool GeometryUndecoded { get; init; }
+
+    /// <summary>For a family document: why the shape of the family at its saved type is incomplete, empty when it is not. Each
+    /// code is listed once: <c>void</c> (an element has a cut of its own that its faces may not include), <c>visibility</c>
+    /// (what the file records about the visibility of an element is not recognised), <c>missing-geometry</c> (a shown form or
+    /// nested instance has no geometry) and <c>unknown-geometry</c> (an element of a kind that is not recognised has
+    /// geometry). A family file whose owner family is not found is read as a project, which leaves family content out: its only
+    /// code is <c>owner</c>.</summary>
+    public IReadOnlyList<string> FamilyGaps { get; init; } = [];
 }
 
 /// <summary>The geometry of one element: its own triangles in the coordinates of the document, plus symbols placed whole.</summary>
@@ -83,8 +91,8 @@ public sealed class TriangleMesh
     /// <summary>Three vertex indices per triangle, counter-clockwise seen from the side the normals point to.</summary>
     public int[] Indices { get; init; } = [];
 
-    /// <summary>Unit normal x, y, z per vertex. Vertices are not shared between faces, so a face keeps its own normal and the
-    /// edges between faces stay sharp.</summary>
+    /// <summary>Unit normal x, y, z per vertex. Faces whose normals differ do not share vertices, so a face keeps its own normal
+    /// and the edges between faces stay sharp.</summary>
     public double[] Normals { get; init; } = [];
 
     /// <summary>The material element id of the triangles, 0 for none.</summary>

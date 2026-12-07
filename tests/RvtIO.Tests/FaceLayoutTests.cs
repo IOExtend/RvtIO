@@ -213,6 +213,7 @@ public class FaceLayoutTests
         if (type == typeof(List<int>)) return new List<int> { 1 };
         if (type == typeof(ModelFacePattern)) return new ModelFacePattern(5, [1, 2, 3], [1, 0, 0], [0, 1, 0]);
         if (type == typeof(List<SurfaceMaterialRegion>) || type == typeof(IReadOnlyList<SurfaceMaterialRegion>)) return new List<SurfaceMaterialRegion> { new(7, [[0, 0, 0]], []) };
+        if (type == typeof(ExactSurface)) return ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1)!;
         throw new InvalidOperationException($"no sample value for {type}");
     }
 }

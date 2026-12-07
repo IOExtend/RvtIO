@@ -65,7 +65,7 @@ internal sealed class DowngradePlan
 internal static class DowngradePlanner
 {
     /// <summary>The newest release tested as a source.</summary>
-    internal const int NewestSourceRelease = 2026;
+    internal const int NewestSourceRelease = 2027;
 
     /// <summary>The plan from two parsed schemas. <paramref name="elementCounts"/> maps class names to the elements the source file holds
     /// (null: not counted).</summary>
@@ -145,7 +145,8 @@ internal static class DowngradePlanner
     }
 
     /// <summary>The outcome of planning two files.</summary>
-    internal sealed record Result(DowngradePlan Plan, int SourceRelease, int TargetRelease, int SourceStreamBytes, int EditedStreamBytes, string? CountFailure);
+    internal sealed record Result(DowngradePlan Plan, int SourceRelease, int TargetRelease, int SourceStreamBytes,
+        int EditedStreamBytes, string? CountFailure, int? OmittedContextualMembers);
 
     /// <summary>Reads the source file and the profile file and plans the edit. Nothing is written.</summary>
     /// <exception cref="RvtInputException">A file is missing, not a compound file, cut or damaged, or its Formats/Latest cannot be read.</exception>
@@ -174,10 +175,16 @@ internal static class DowngradePlanner
 
         var plan = Compute(sourceSchema, profileSchema, rule);
         string? countFailure = null;
+        int? omittedContextualMembers = null;
         if (countElements)
         {
             var counts = ElementCensus.CountByClass(sourceRoot, sourceSchema, out countFailure);
-            if (counts is not null) plan = Compute(sourceSchema, profileSchema, rule, counts);
+            if (counts is not null)
+            {
+                plan = Compute(sourceSchema, profileSchema, rule, counts);
+                if (targetRelease == 2022)
+                    omittedContextualMembers = counts.GetValueOrDefault(R22Transcoder.ContextualAnalyticalMember);
+            }
         }
 
         byte[] edited;
@@ -186,7 +193,7 @@ internal static class DowngradePlanner
         {
             throw new DowngradeRefusedException("edit-not-applicable", $"The planned edit does not apply to the class table of the source: {exception.Message}");
         }
-        return new Result(plan, sourceRelease, targetRelease, sourceStream.Length, edited.Length, countFailure);
+        return new Result(plan, sourceRelease, targetRelease, sourceStream.Length, edited.Length, countFailure, omittedContextualMembers);
     }
 
     private static byte[] ReadStream(RootStorage root, string role, string path)

@@ -44,4 +44,19 @@ rvtio project.rvt --glb project.glb --ifc project.ifc --compact-json project.jso
 
 With `--report`, a GLB-only run includes element, node and mesh counts in `export`. When IFC or JSON provides the main `export` summary, the GLB counts appear in `glbExport`.
 
-When `--glb` is combined with `--ifc`, `--scene`, `--compact-json`, or `--full-json`, the `.rvt` file is read once (and `ElementMeshes` is extracted once when paired with `--scene`).
+When `--glb` is combined with `--csv`, `--ifc`, `--scene`, `--compact-json`, or `--full-json`, the `.rvt` file is read once (and `ElementMeshes` is extracted once when paired with `--scene`).
+
+## Element CSV
+
+```sh
+rvtio project.rvt --csv elements.csv
+rvtio project.rvt --glb project.glb --csv elements.csv
+```
+
+The CSV has one record per decoded element, sorted by `elementId`, including types and elements without geometry.
+It excludes orphan geometry blocks and discovered records outside an exact element table. Join the CSV to glTF node
+`extras.elementId` from the same model. The CSV and GLB also share `uniqueId` and `ifcGuid` when available.
+
+The measurement columns `length_m`, `area_m2`, and `volume_m3` contain stored Revit quantities converted to metres,
+square metres, and cubic metres. Missing or approximate measurements are blank, and stored zeroes are written as zero.
+The CSV uses UTF-8 with a BOM and invariant decimal formatting. The library API is `RvtIO.Csv.ElementCsvExporter.Export`.

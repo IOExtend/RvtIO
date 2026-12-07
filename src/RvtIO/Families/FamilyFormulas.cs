@@ -1,0 +1,340 @@
+using System.Globalization;
+using OpenMcdf;
+using RvtIO.Lookup;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Writing;
+using static RvtIO.Writing.LoadedFamilyParameterWriter;
+
+namespace RvtIO.Families;
+
+/// <summary>The parameters of a family document with their formulas and size tables, read from its record, and the values they
+/// give for the inputs of a type. Every calculation is Revit's or it is refused: an expression, a function or a table the
+/// reader does not know gives a refusal, never a nearby value. Lengths are in feet, as the file stores them.</summary>
+internal sealed class FamilyFormulas
+{
+    private const double Tolerance = 1e-9; // Revit's relative tolerance for comparing numbers
+    private const double RevitPi = 3.14159265358979;
+    private const string TableCount = "size-tables", TableName = "size-table-name", RowCount = "size-table-rows",
+        ColumnCount = "size-table-columns", ColumnName = "size-table-column-name", ColumnUnit = "size-table-column-unit",
+        RowCells = WideBlockWalker.AllItemsKeyPrefix + "size-table-row";
+    private const string Arguments = WideBlockWalker.AllItemsKeyPrefix + "FunctionExpression.m_subexpressions";
+
+    private enum Function : long
+    {
+        Sin = 1, Cos = 2, Tan = 3, Asin = 4, Acos = 5, Atan = 6, Exp = 7, Log = 8, Sqrt = 9, If = 10, Or = 11, And = 12,
+        Not = 13, Abs = 14, Pi = 16, Round = 18, RoundUp = 19, RoundDown = 20, SizeLookup = 21, Ln = 22,
+    }
+
+    /// <summary>A size table: its columns by name and its rows of numbers and texts, in the order of the file; a number is in
+    /// feet, or whatever internal unit its column measures. The first column names the row; the lookup keys of a formula are
+    /// matched against the columns after it.</summary>
+    internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows);
+
+    internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored);
+
+    internal readonly record struct Val(double Number = 0, string? Text = null);
+
+    private sealed class Refused(string code, string detail) : Exception
+    {
+        public RvtFamilyRefusal Refusal { get; } = new(code, detail);
+    }
+
+    private readonly WideBlockWalker _walker;
+    private readonly WideBlockWalker.Walk _walk;
+    private readonly Dictionary<long, Row> _rows;
+
+    internal FamilyFormulas(WideBlockWalker walker, WideBlockWalker.Walk walk, Dictionary<long, Row> rows, SizeTable[] tables)
+    {
+        (_walker, _walk, _rows, Tables) = (walker, walk, rows, tables);
+    }
+
+    /// <summary>The size tables of the document.</summary>
+    internal IReadOnlyList<SizeTable> Tables { get; }
+
+    /// <summary>The parameters a formula gives the value of.</summary>
+    internal IReadOnlySet<long> Driven => _rows.Values.Where(row => row.Formula != null).Select(row => row.Id).ToHashSet();
+
+    /// <summary>The parameters whose value is measured from the geometry of the document: no formula calculates them, and
+    /// another type has another value.</summary>
+    internal IReadOnlySet<long> Reporting => _rows.Values.Where(row => row.Reporting).Select(row => row.Id).ToHashSet();
+
+    /// <summary>The numbers the document stores for its parameters.</summary>
+    internal IReadOnlyDictionary<long, double> Stored =>
+        _rows.Values.Where(row => row.Storage is StorageType.Double or StorageType.Integer or StorageType.ElementId)
+            .ToDictionary(row => row.Id, row => row.Stored.Number);
+
+    /// <summary>The formulas and tables of the family <paramref name="ownerId"/> in the partitions of <paramref name="block"/>, or why
+    /// they are not read.</summary>
+    internal static (FamilyFormulas? Formulas, string? Error) Read(RootStorage root, long ownerId, ElementIdMap? ids,
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block)
+    {
+        try
+        {
+            var (walker, family, bodies) = FamilyRecordReader.WalkFamilyRecord(root, ownerId, currentCopies, block, CaptureKey);
+            var store = ReadStore(walker, family, "FamilyBase.m_familyParams");
+            var rows = new Dictionary<long, Row>();
+            foreach (var named in store.Rows)
+            {
+                var storage = FamilyRecordReader.StorageOf(walker, bodies, ids, named.Id);
+                int? formula = named.Fields[1].Integer != 0 ? ParameterFormulaEvaluator.ChildSlot(named.Fields[1], family) : null;
+                var stored = storage switch
+                {
+                    StorageType.Double => new Val(named.Fields[2].Real),
+                    StorageType.Integer or StorageType.ElementId => new Val(named.Value(storage).Integer),
+                    StorageType.String => new Val(Text: named.Fields[0].Text ?? ""),
+                    _ => default,
+                };
+                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored)))
+                    throw ParameterWriter.Unverified($"The family stores parameter {named.Id} twice.");
+            }
+            return (new FamilyFormulas(walker, family, rows, ReadTables(family)), null);
+        }
+        catch (RvtWriteRefusedException ex) { return (null, ex.Message); }
+    }
+
+    private static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
+    {
+        ("FamilySizeTableManager", "m_mapSizeTables") => TableCount,
+        ("std::pair< AString, FamilySizeTable >", "first") => TableName,
+        ("FamilySizeTable", "m_cellValues") => RowCount,
+        ("FamilySizeTable", "m_columns") => ColumnCount,
+        ("FamilySizeTableColumn", "m_name") => ColumnName,
+        ("ForgeTypeId", "m_typeId") => ColumnUnit,
+        ("FamilySizeTableRow", "m_rowValues") => RowCells,
+        ("DoubleParameterValue" or "IntegerParameterValue" or "StringParameterValue", "m_value") => declaring.Name + ".m_value",
+        _ => StandaloneFamilyParameterWriter.CaptureKey(declaring, field),
+    };
+
+    private static SizeTable[] ReadTables(WideBlockWalker.Walk walk)
+    {
+        if (walk.Captures.Where(c => c.Key == TableCount + "#").ToArray() is not [var count]) return [];
+        var items = walk.Captures.Where(c => c.QueueIndex == count.QueueIndex).ToArray();
+        int at = Array.IndexOf(items, count) + 1;
+        var tables = new List<SizeTable>();
+        for (long t = 0; t < count.Integer; t++)
+        {
+            string name = Next(TableName).Text ?? throw Bad();
+            var rowCount = Next(RowCount + "#");
+            var rows = new List<IReadOnlyList<object>>();
+            for (long r = 0; r < rowCount.Integer; r++)
+            {
+                long cells = Next(RowCells + "#").Integer;
+                var row = new List<object>();
+                for (long c = 0; c < cells; c++)
+                {
+                    int cell = ParameterFormulaEvaluator.ChildSlot(Next(RowCells + "@" + c), walk);
+                    var values = walk.Captures.Where(x => x.QueueIndex == cell && x.Key.EndsWith(".m_value", StringComparison.Ordinal)).ToArray();
+                    row.Add(values is [var value] ? value.Key switch
+                    {
+                        "DoubleParameterValue.m_value" => value.Real,
+                        "IntegerParameterValue.m_value" => (double)value.Integer,
+                        "StringParameterValue.m_value" => value.Text ?? "",
+                        _ => throw Bad(),
+                    } : throw Bad());
+                }
+                rows.Add(row);
+            }
+            // Every column holds at least its name and two units: a count the rest of the record cannot hold is not read, and no
+            // array is made from a number the file gives.
+            int columnCount = Count(Next(ColumnCount + "#").Integer, (items.Length - at) / 3);
+            var columns = new string[columnCount];
+            var factors = new double[columnCount];
+            for (int c = 0; c < columnCount; c++)
+            {
+                columns[c] = Next(ColumnName).Text ?? throw Bad();
+                // The specification of the column, then its unit: a column of texts has neither.
+                _ = Next(ColumnUnit);
+                string unit = Next(ColumnUnit).Text ?? throw Bad();
+                factors[c] = unit.Length == 0 ? 1 : ParameterMeasurement.InternalPerUnit(unit)
+                    ?? throw ParameterWriter.Unverified("A size table column has the unit " + unit + ", which is not known.");
+            }
+            if (rows.Any(row => row.Count != columns.Length)) throw Bad();
+            rows = [.. rows.Select(row => (IReadOnlyList<object>)[.. row.Select((cell, c) => cell is double number ? number * factors[c] : cell)])];
+            tables.Add(new(name, columns, rows));
+        }
+        return [.. tables];
+
+        WideBlockWalker.Capture Next(string key) => at < items.Length && items[at].Key == key ? items[at++] : throw Bad();
+        static RvtWriteRefusedException Bad() => ParameterWriter.Unverified("A size table of the family could not be read exactly.");
+    }
+
+    /// <summary>A count the file gives, when it is not negative and the record can hold that many items.</summary>
+    internal static int Count(long count, long available) =>
+        count >= 0 && count <= available ? (int)count : throw ParameterWriter.Unverified("A size table of the family could not be read exactly.");
+
+    /// <summary>How deep the expressions of a formula may nest, parameters that give a value to one another included: a file
+    /// made to nest deeper must not be able to use up the stack.</summary>
+    internal const int MaxDepth = 200;
+
+    /// <summary>Why a formula does not reproduce the value the document stores for its parameter; null when every one does.</summary>
+    internal string? CheckStored()
+    {
+        var (values, refusal) = Evaluate(_ => null);
+        if (values == null) return $"{refusal!.Code}: {refusal.Detail}";
+        foreach (var row in _rows.Values.Where(row => row.Formula != null && row.Storage is StorageType.Double or StorageType.Integer))
+            if (!Close(values[row.Id], row.Stored.Number)) return $"parameter {row.Id} is {values[row.Id]:R}, stored {row.Stored.Number:R}";
+        return null;
+    }
+
+    /// <summary>The number of every numeric parameter for the inputs of a type: <paramref name="input"/> gives the value of a
+    /// parameter no formula calculates (null: the stored one); the formulas are calculated from them. Or why it cannot be done.</summary>
+    internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth)
+    {
+        var memo = new Dictionary<long, Val>();
+        var active = new HashSet<long>();
+        int depth = 0;
+        try
+        {
+            foreach (var row in _rows.Values.Where(row => row.Storage is StorageType.Double or StorageType.Integer or StorageType.ElementId))
+                Parameter(row.Id);
+            return (_rows.Values.Where(row => memo.ContainsKey(row.Id) && row.Storage is StorageType.Double or StorageType.Integer or StorageType.ElementId)
+                .ToDictionary(row => row.Id, row => memo[row.Id].Number), null);
+        }
+        catch (Refused refused) { return (null, refused.Refusal); }
+        catch (RvtWriteRefusedException ex) { return (null, new("unsupported-construct", ex.Message)); }
+
+        Val Parameter(long id)
+        {
+            if (memo.TryGetValue(id, out var known)) return known;
+            if (!_rows.TryGetValue(id, out var row)) throw new Refused("unrecognized-reference", "formula parameter " + Text(id));
+            if (!active.Add(id)) throw new Refused("unsupported-construct", "formulas of parameter " + Text(id) + " depend on each other");
+            Val value;
+            if (row.Formula is int slot) value = Visit(slot);
+            else if (input(id) is double given) value = new(given);
+            else if (row.Reporting) throw new Refused("underdetermined", "measured parameter " + Text(id));
+            else value = row.Stored;
+            active.Remove(id);
+            memo[id] = value;
+            return value;
+        }
+
+        Val Visit(int slot)
+        {
+            if (++depth > maxDepth) throw Unsupported("formulas nested deeper than " + Text(maxDepth));
+            try { return Evaluated(slot); }
+            finally { depth--; }
+        }
+
+        Val Evaluated(int slot)
+        {
+            switch (_walker.Class(_walk.Queue[slot])?.Name)
+            {
+                case "ParameterExpression": return Parameter(Field(slot, "formula-reference").Integer);
+                case "NumberConstantExpression": return new(Field(slot, "NumberConstantExpression.m_value").Real);
+                case "StringConstantExpression": return new(Text: Field(slot, "StringConstantExpression.m_value").Text ?? "");
+                case "ParenExpression": return Visit(Child(slot, "ParenExpression.m_pSubexpression"));
+                case "UnaryOperatorExpression":
+                    if (Field(slot, "UnaryOperatorExpression.m_unaryOperator").Integer != 1) throw Unsupported("unary operator");
+                    return new(-Number(Visit(Child(slot, "UnaryOperatorExpression.m_pSubexpression"))));
+                case "BinaryOperatorExpression":
+                    long operation = Field(slot, "BinaryOperatorExpression.m_binaryOperator").Integer;
+                    double left = Number(Visit(Child(slot, "BinaryOperatorExpression.m_pLeftSubexpression")));
+                    double right = Number(Visit(Child(slot, "BinaryOperatorExpression.m_pRightSubexpression")));
+                    return operation switch
+                    {
+                        1 => new(left + right),
+                        2 => new(left - right),
+                        3 => new(left * right),
+                        4 when Math.Abs(right) > Tolerance => new(left / right),
+                        5 when Math.Pow(left, right) is double power && double.IsFinite(power) => new(power),
+                        6 => Truth(Compare(left, right) == 0),
+                        7 => Truth(Compare(left, right) > 0),
+                        8 => Truth(Compare(left, right) < 0),
+                        _ => throw Unsupported("binary operator " + Text(operation)),
+                    };
+                case "FunctionExpression": return Call(slot);
+                default: throw Unsupported(_walker.Class(_walk.Queue[slot])?.Name ?? "an expression");
+            }
+        }
+
+        Val Call(int slot)
+        {
+            var function = (Function)Field(slot, "FunctionExpression.m_function").Integer;
+            long given = Field(slot, Arguments + "#").Integer;
+            int count = given is >= 0 and <= 1024 ? (int)given : throw Unsupported("number of arguments " + Text(given));
+            Val Argument(int index) => Visit(Child(slot, Arguments + "@" + index));
+            if (function == Function.SizeLookup) return Lookup(count, Argument);
+            if (function == Function.Pi && count == 0) return new(RevitPi);
+            switch (function, count)
+            {
+                case (Function.If, 3): return Argument(Flag(Argument(0)) ? 1 : 2);
+                case (Function.And, 2): return Truth(Flag(Argument(0)) && Flag(Argument(1)));
+                case (Function.Or, 2): return Truth(Flag(Argument(0)) || Flag(Argument(1)));
+                case (Function.Not, 1): return Truth(!Flag(Argument(0)));
+            }
+            double x = count == 1 ? Number(Argument(0)) : throw Unsupported("function " + Text((long)function));
+            return function switch
+            {
+                Function.Abs => new(Math.Abs(x)),
+                Function.Sqrt when x >= 0 => new(Math.Sqrt(x)),
+                Function.Exp when Math.Exp(x) is double e && Math.Abs(e) <= 1e30 => new(e),
+                Function.Log when x >= Tolerance => new(Math.Log10(x)),
+                Function.Ln when x >= Tolerance => new(Math.Log(x)),
+                Function.Sin => new(Math.Sin(x)),
+                Function.Cos => new(Math.Cos(x)),
+                Function.Tan when Math.Abs(Math.Cos(x)) > Tolerance => new(Math.Tan(x)),
+                Function.Asin when Math.Abs(x) <= 1 => new(Math.Asin(x)),
+                Function.Acos when Math.Abs(x) <= 1 => new(Math.Acos(x)),
+                Function.Atan => new(Math.Atan(x)),
+                Function.Round => new(ParameterFormulaEvaluator.Round(x)),
+                Function.RoundUp => new(Math.Ceiling(x)),
+                Function.RoundDown => new(Math.Floor(x)),
+                _ => throw Unsupported("argument of function " + Text((long)function)),
+            };
+        }
+
+        // size_lookup(table, column, default, key...): the value of the column in the row whose columns after the first are the keys.
+        Val Lookup(int count, Func<int, Val> argument)
+        {
+            if (count < 4 || argument(0).Text is not { } tableName || argument(1).Text is not { } columnName)
+                throw Unsupported("size_lookup arguments");
+            var table = Tables.SingleOrDefault(candidate => candidate.Name == tableName)
+                ?? throw new Refused("unrecognized-reference", "size table " + tableName);
+            int column = IndexOf(table.Columns, columnName);
+            double[] keys = [.. Enumerable.Range(3, count - 3).Select(index => Number(argument(index)))];
+            if (keys.Length >= table.Columns.Count) throw Unsupported("size_lookup keys");
+            // Only a row that has every key is the row; no row is no value, as the default Revit gives is not a size of the family.
+            var rows = table.Rows.Where(row => keys.Select((key, index) => row[index + 1] is double cell && Close(cell, key)).All(match => match)).ToArray();
+            return rows is [var found] && found[column] is double result ? new(result)
+                : throw new Refused("underdetermined", $"row of {tableName} for {string.Join(", ", keys.Select(key => key.ToString("R", CultureInfo.InvariantCulture)))}");
+        }
+
+        int Child(int parent, string key) => ParameterFormulaEvaluator.ChildSlot(FieldOf(parent, key), _walk);
+
+        WideBlockWalker.Capture Field(int slot, string key) => FieldOf(slot, key);
+
+        WideBlockWalker.Capture FieldOf(int slot, string key) =>
+            _walk.Captures.Where(c => c.QueueIndex == slot && c.Key == key).ToArray() is [var field] ? field
+                : throw Unsupported("expression field " + key);
+    }
+
+    private static int IndexOf(IReadOnlyList<string> columns, string name)
+    {
+        for (int i = 0; i < columns.Count; i++)
+            if (columns[i] == name) return i;
+        throw new Refused("unrecognized-reference", "size table column " + name);
+    }
+
+    private static double Number(Val value) =>
+        value.Text == null ? value.Number : throw Unsupported("a text where a number is");
+
+    private static bool Flag(Val value) => value.Text == null ? value.Number != 0 : throw Unsupported("a text where a condition is");
+
+    /// <summary>A yes or a no, as a yes/no parameter holds it.</summary>
+    private static Val Truth(bool holds) => new(holds ? 1 : 0);
+
+    private static bool Close(double a, double b) => Math.Abs(a - b) <= Tolerance * (Math.Abs(a) + Math.Abs(b));
+
+    // Two numbers that differ by no more than Revit's tolerance are not told apart the way it does: that is not established.
+    private static int Compare(double a, double b)
+    {
+        if (a == b) return 0;
+        if (Close(a, b)) throw Unsupported("a comparison within Revit's tolerance");
+        return a < b ? -1 : 1;
+    }
+
+    private static string Text(long number) => number.ToString(CultureInfo.InvariantCulture);
+
+    private static Refused Unsupported(string what) => new("unsupported-construct", what);
+}

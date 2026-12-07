@@ -4,19 +4,20 @@ using System.Xml;
 using System.Xml.Linq;
 using OpenMcdf;
 using RvtIO.BuiltIns;
+using RvtIO.Families;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using static RvtIO.Writing.ImportedImageReference;
 using static RvtIO.Writing.LoadedFamilyParameterWriter;
 using static RvtIO.Writing.ParameterWriter;
 using static RvtIO.Writing.UserParameterWriter;
+using FamilyType = RvtIO.Families.FamilyTypeTable.StoredType;
 
 namespace RvtIO.Writing;
 
 internal static class StandaloneFamilyParameterWriter
 {
     internal sealed record Edit(string TypeName, long ParameterId, string? Value);
-    private sealed record FamilyType(string Name, FamilyStore Values);
     private sealed record FamilyDefinition(WideBlockWalker.Walk Walk, int Slot, int Mode, Guid? SharedGuid);
     private sealed record BuiltInField(string Name, string Type, string? DisplayName = null, UnitType? Quantity = null)
     {
@@ -40,6 +41,10 @@ internal static class StandaloneFamilyParameterWriter
     private static readonly string[] ConstraintFields =
         ["m_paramExprs", "m_drivenDimSegs", "m_additionalParamExprs", "m_dimSegDataMap"];
 
+    /// <summary>The kind of value of a built-in family parameter whose storage is established; null for any other.</summary>
+    internal static StorageType? VerifiedStorage(long parameterId) =>
+        BuiltInFields.TryGetValue(parameterId, out var field) ? field.Storage : null;
+
     internal static void Validate(long parameterId, string? value)
     {
         if (parameterId < 0)
@@ -54,7 +59,7 @@ internal static class StandaloneFamilyParameterWriter
         ParameterWriter.Validate(parameterId, value);
     }
 
-    private static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
+    internal static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
         ("AUnits", "m_formatOptionsArr") => ParameterMeasurement.LegacyFormats,
         ("ADocument", "m_ownerFamilyId" or "m_ownerFamilyContainingGroupId") or
@@ -82,12 +87,10 @@ internal static class StandaloneFamilyParameterWriter
             throw Unverified("The family schema could not be read exactly.");
         var formats = new FormatsSchema(schema);
         var walker = new WideBlockWalker(schema, CaptureKey, ["ForgeTypeId", "FormatOptions", "AUnits"]);
-        if (PagedGzipStream.Read(root, "Global", "Latest") is not { Length: >= 2 } latest
-            || BinaryPrimitives.ReadUInt16LittleEndian(latest) != formats.IdOf("ADocument"))
+        if (PagedGzipStream.Read(root, "Global", "Latest") is not { } latest
+            || FamilyDocument.Header(latest, formats, walker) is not { } header)
             throw Unverified("The family document header could not be located.");
-        var header = walker.Run(latest, 0, latest.Length, BinaryPrimitives.ReadUInt16LittleEndian(latest), rootOnly: true);
-        if (!header.RootRead || Integer(header, "ADocument.m_ownerFamilyId") is not long familyId || familyId <= 0
-            || Integer(header, "ADocument.m_ownerFamilyContainingGroupId") != -1)
+        if (FamilyDocument.OwnerOf(header) is not long familyId)
             throw Unverified("The family document's owner could not be verified.");
 
         if (ElemTableLayout.IdWidth(formats) != idWidth || PagedGzipStream.Read(root, "Global", "ElemTable") is not { } table
@@ -543,24 +546,9 @@ internal static class StandaloneFamilyParameterWriter
 
     private static (FamilyType[] Types, FamilyType Current) ReadTypes(WideBlockWalker walker, WideBlockWalker.Walk family)
     {
-        if (!family.Exact || Integer(family, "FamilyBase.m_pFamilyTypes") is not long tag
-            || walker.Class((int)tag)?.Name != "FamilyTypeTable"
-            || family.Queue.Select((cls, index) => (cls, index)).Where(p => p.cls == tag).ToArray() is not [{ index: var slot }])
-            throw Unverified("The family type table could not be read exactly.");
-        var fields = family.Captures.Where(c => c.QueueIndex == slot).ToArray();
-        var names = fields.Select((capture, index) => (capture, index)).Where(p => p.capture.Key == "FamilyTypePair.name").ToArray();
-        if (Integer(family, "FamilyTypeTable.m_pairs#", slot) != names.Length
-            || Integer(family, "FamilyTypeTable.m_idx", slot) is not long current || current < 0 || current >= names.Length
-            || names.Any(p => p.capture.Text is null)
-            || names.Select(p => p.capture.Text).Distinct(StringComparer.Ordinal).Count() != names.Length)
-            throw Unverified("The family type names or current type could not be verified.");
-        var types = new FamilyType[names.Length];
-        for (int i = 0; i < types.Length; i++)
-        {
-            int end = i + 1 == types.Length ? fields.Length : names[i + 1].index;
-            types[i] = new FamilyType(names[i].capture.Text!, ReadStore(fields[(names[i].index + 1)..end]));
-        }
-        return (types, types[current]);
+        var (types, current) = FamilyTypeTable.Read(walker, family);
+        // A family without types has no value this writer could set.
+        return current < 0 ? throw Unverified("The family type names or current type could not be verified.") : (types, types[current]);
     }
 
     private static byte[]? EditBuiltInPartAtom(RootStorage root, Pending pending, BuiltInField field, FamilyType[] types, FamilyType selected,

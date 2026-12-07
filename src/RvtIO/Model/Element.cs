@@ -1159,6 +1159,14 @@ namespace RvtIO.Model
         /// (<see cref="RvtIO.Parsing.NativeTypePointers"/>), so type guesses must not replace it.</summary>
         internal bool TypeFromNativePointer { get; set; }
 
+        /// <summary>The id of the graphic style or the category element that a guess of this element's type named (0: none did).
+        /// Neither is a type: the element has none through that guess, and no other guess puts a type in its place.</summary>
+        internal int TypeGuessOnNoType { get; set; }
+
+        /// <summary>The id of the graphic style or the category element that the guess of <see cref="TypeId"/> named (0: none did),
+        /// which leaves the element without a type id.</summary>
+        internal int TypeIdOnNoType { get; set; }
+
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>
         [JsonIgnore]
@@ -1330,6 +1338,13 @@ namespace RvtIO.Model
         /// symbol (for example louvers whose own geometry is the box they fill). Null for any other element.</summary>
         [JsonIgnore]
         internal GeometryData? SerializedComputedSymbolGeometry { get; set; }
+
+        /// <summary>The solids of the Light Source of the element, alone (Revit's exporter writes the Light Source subcategory of a
+        /// lighting fixture family as part of the body): closed shells made of faces whose graphics style has the category
+        /// OST_LightingFixtureSource. The current profile exports the element with them appended to a copy of its full
+        /// <see cref="Geometry"/> (see IfcExporter.UseLightSourceGeometryCurrent); null when the element has none.</summary>
+        [JsonIgnore]
+        internal GeometryData? LightSourceGeometry { get; set; }
 
         /// <summary>The panels of a curtain wall in the order its CurtainGrid stores them (m_panelIds, the grids of its
         /// drivers one after the other): the order they are exported in. Null for any other element and for a wall whose

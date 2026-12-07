@@ -43,6 +43,14 @@ internal record GRepData
     /// <summary>The Geometry nodes written as triangle sets (see GRepParserV2.BuildNodes); null when the mesher is off or no node qualifies.</summary>
     public List<RvtIO.Parsing.GeometryNode>? MeshNodes { get { if (Volatile.Read(ref _again) != null) Fill(); return _meshNodes; } set { if (Volatile.Read(ref _again) != null) Fill(); _meshNodes = value; } }
 
+    /// <summary>The faces of Geometry nodes that only bit 0x40000000 of their GInfo keeps out of <see cref="Faces"/>, with their
+    /// polygons, in the order of the block; null when there are none. Which of them are solids of a Light Source is told by the
+    /// graphics style of their node (ElementBuilder.BuildLightSourceGeometry), which the file gives only once it is read.</summary>
+    public List<GRepFace>? LightSourceFaces { get; set; }
+
+    /// <summary>The closed shells of <see cref="LightSourceFaces"/>, as indices into that list.</summary>
+    public List<GRepSolid>? LightSourceSolids { get; set; }
+
     private List<GRepFace> _faces = new();
     private List<GRepFace>? _inactiveFaces;
     private List<RvtIO.Parsing.GeometryNode>? _meshNodes;
@@ -73,6 +81,9 @@ internal record GRepData
         _meshNodes = null;
         _nodeMeasures = null;
         _solids = [];
+        // the candidates of a Light Source are read by the element built from the block, before the block is left to demand
+        LightSourceFaces = null;
+        LightSourceSolids = null;
         Volatile.Write(ref _again, again);
     }
 
@@ -307,6 +318,7 @@ internal record GRepFace
         public double? QuadratureArea;
         public double? FileNormalZ;
         public double[]? PlaneX, PlaneY;
+        public ExactSurface? Surface;
 
         internal RareFields Copy() => (RareFields)MemberwiseClone();
 
@@ -323,7 +335,8 @@ internal record GRepFace
                 && ReferenceEquals(one.AlternativeOuterVertices, other.AlternativeOuterVertices)
                 && ReferenceEquals(one.MeshPlaneEnvelopeCorners, other.MeshPlaneEnvelopeCorners) && ReferenceEquals(one.MeshArcs, other.MeshArcs)
                 && Nullable.Equals(one.QuadratureArea, other.QuadratureArea) && Nullable.Equals(one.FileNormalZ, other.FileNormalZ)
-                && ReferenceEquals(one.PlaneX, other.PlaneX) && ReferenceEquals(one.PlaneY, other.PlaneY);
+                && ReferenceEquals(one.PlaneX, other.PlaneX) && ReferenceEquals(one.PlaneY, other.PlaneY)
+                && ReferenceEquals(one.Surface, other.Surface);
         }
     }
 
@@ -416,6 +429,14 @@ internal record GRepFace
     {
         get => _rare?.PlaneY;
         init { if (value != null || _rare != null) Rare.PlaneY = value; }
+    }
+
+    /// <summary>The surface a patch of a curved face lies on, read only where the faces are to be shown round (a family file);
+    /// null for every other face, and for a surface that is not read.</summary>
+    public ExactSurface? Surface
+    {
+        get => _rare?.Surface;
+        set { if (value != null || _rare != null) Rare.Surface = value; }
     }
 
     public GRepFace() { }

@@ -13,7 +13,7 @@ internal enum PageCheckStatus
     BadPage,
     /// <summary>The check bytes of the last, short page do not match its content.</summary>
     BadTail,
-    /// <summary>The length of the last, short page is not one this codec writes, so it was not checked.</summary>
+    /// <summary>The stored length of the last page fits none of the verified layouts.</summary>
     UnsupportedTail,
 }
 
@@ -25,17 +25,16 @@ internal readonly record struct PageCheck(PageCheckStatus Status, int Page);
 /// Writer of the page layer of the paged streams (Partitions, Formats/Latest, Global): the layout that
 /// <see cref="PagedGzipStream"/> reads, with the check bytes of every page.
 ///
-/// Every page holds 64,896 payload bytes and 353 check bytes (65,249 bytes in all). Read as a little-endian bit string, a page
+/// A full page holds 64,896 payload bytes and 353 check bytes (65,249 bytes in all). Read as a little-endian bit string, a page
 /// is split into D interleaved lanes: bit k belongs to lane k mod D. Each lane is a Hamming code of 2,047 bits with the generator
 /// y^11 + y^9 + 1, holding 2,036 data bits and 11 parity bits. A full page has D = 255 lanes: its 519,168 payload bits and 12 zero
 /// bits make the 2,036 data bits of each lane, and the 2,805 parity bits come next, followed by 7 zero bits. This is the cyclic
 /// code with generator x^2805 + x^2295 + 1 (the lane generator in y = x^255).
 ///
-/// The last page of a stream may be shorter. This codec writes it in one form only, the form measured on the long last pages of
-/// the streams of the sample files: D is the smallest odd number of lanes whose data bits hold the content and two zero bytes of
-/// slack, the data bits not used by the content are written as zero (the files keep a few set bits at the end of that region, which
-/// is not reproduced), and the parity bits follow the data bits directly. The stored page is ceil(D * 2,047 / 8) bytes long. Shorter last pages are stored differently (other lane codes), and a last page that holds exactly
-/// 64,896 bytes does not follow this rule; neither is written (see <see cref="NaturalPadding"/>).
+/// Short pages use the first measured code whose lane capacity holds the content and its reserved bits. At 65 lanes the
+/// code can omit low-order zeros, which still take part in the parity calculation. Larger lane counts use full-length lanes.
+/// The long last-page form uses the smallest odd lane count that holds the content and two zero bytes of slack.
+/// Unused data bits are written as zero. See <see cref="NaturalPadding"/> for empty or exact-full-page tails.
 ///
 /// <see cref="PagedGzipStream"/> only looks at the first two bytes of the check bytes of a page and removes them; it does not read the
 /// parity bits, so a flipped payload bit is found there only through the CRC of the gzip member. <see cref="Verify"/> checks the parity bits.
@@ -46,9 +45,16 @@ internal static class PageCodec
     private const int ParityBitsPerLane = 11;
     private const int FullPageLanes = 255;
     private const int SlackBytes = 2;
+    private const int ShortenedTailLanes = 65;
+    private const int SmallestVerifiedTailSize = 82;
 
-    /// <summary>Shortest last page (content bytes) written. Below it the stored form differs (fewer lanes, some of them shortened).</summary>
-    internal const int MinTailLength = 16_541;
+    // The lane limits and reserved bits follow the shapes measured on Revit-saved pages. Some reserved-bit counts
+    // give identical shapes at the measured lengths. Each generator is y^ParityBits + y^Tap + 1.
+    private static readonly (int ParityBits, int Tap, int MaxLanes, int ReservedBits)[] ShortTailCodes =
+        [(4, 3, 77, 4), (5, 3, 79, 4), (6, 5, 77, 4), (7, 6, 85, 5), (9, 5, 81, 7), (11, 9, 65, 9)];
+
+    /// <summary>Shortest content length encoded with the measured short-page codes.</summary>
+    internal const int MinTailLength = 44;
 
     /// <summary>Longest last page (content bytes) written: a full page minus one byte.</summary>
     internal const int MaxTailLength = PagedGzipStream.PageDataLength - 1;
@@ -64,8 +70,8 @@ internal static class PageCodec
                 $"The last page would hold {tailLength} bytes; only {MinTailLength} to {MaxTailLength} bytes are written. " +
                 "Append the zero bytes of NaturalPadding to the content first.");
         int pages = (content.Length - tailLength) / PagedGzipStream.PageDataLength;
-        int lanes = TailLanes(tailLength);
-        var stored = new byte[checked(pages * PagedGzipStream.PageStride + TailStoredLength(lanes))];
+        var (lanes, codeBits, parityBits, tap) = TailLayout(tailLength);
+        var stored = new byte[checked(pages * PagedGzipStream.PageStride + (lanes * codeBits + 7) / 8)];
         for (int page = 0; page < pages; page++)
         {
             Span<byte> block = stored.AsSpan(page * PagedGzipStream.PageStride, PagedGzipStream.PageStride);
@@ -74,7 +80,7 @@ internal static class PageCodec
         }
         Span<byte> last = stored.AsSpan(pages * PagedGzipStream.PageStride);
         content[(pages * PagedGzipStream.PageDataLength)..].CopyTo(last);
-        Seal(last, lanes);
+        Seal(last, lanes, codeBits, parityBits, tap);
         return stored;
     }
 
@@ -120,13 +126,80 @@ internal static class PageCodec
         int rest = stored.Length - at;
         if (rest == 0) return new PageCheck(PageCheckStatus.Valid, page);
         int lanes = LanesOfStoredTail(rest);
-        if (lanes == 0) return new PageCheck(PageCheckStatus.UnsupportedTail, page);
+        if (lanes == 0) return new PageCheck(CheckShortTail(stored[at..]), page);
         return new PageCheck(IsSealed(stored[at..], lanes) ? PageCheckStatus.Valid : PageCheckStatus.BadTail, page);
+    }
+
+    private static PageCheckStatus CheckShortTail(ReadOnlySpan<byte> tail)
+    {
+        if (tail.Length < SmallestVerifiedTailSize || tail.Length >= TailStoredLength(ShortenedTailLanes + 2))
+            return PageCheckStatus.UnsupportedTail;
+
+        int storedBits = tail.Length * 8;
+        int shortenedCodeBits = storedBits / ShortenedTailLanes;
+        bool fitsShortenedLanes = storedBits % ShortenedTailLanes <= 7;
+        PageCheckStatus status = PageCheckStatus.UnsupportedTail;
+        // A stored byte length can fit several layouts. Check them without inferring Revit's choice from the length alone.
+        foreach (var (parityBits, tap, _, _) in ShortTailCodes)
+        {
+            int fullCodeBits = (1 << parityBits) - 1;
+            int fullLanes = storedBits / fullCodeBits;
+            if (fullLanes is >= ShortenedTailLanes and <= FullPageLanes && (fullLanes & 1) != 0 &&
+                storedBits % fullCodeBits <= 7)
+            {
+                if (IsShortTailSealed(tail, fullLanes, fullCodeBits, parityBits, tap)) return PageCheckStatus.Valid;
+                status = PageCheckStatus.BadTail;
+            }
+
+            if (!fitsShortenedLanes || shortenedCodeBits <= parityBits || shortenedCodeBits >= fullCodeBits) continue;
+            if (IsShortTailSealed(tail, ShortenedTailLanes, shortenedCodeBits, parityBits, tap)) return PageCheckStatus.Valid;
+            status = PageCheckStatus.BadTail;
+        }
+        return status;
+    }
+
+    private static bool IsShortTailSealed(ReadOnlySpan<byte> tail, int lanes, int codeBits, int parityBits, int tap)
+    {
+        int padding = tail.Length * 8 - lanes * codeBits;
+        if ((tail[^1] >> (8 - padding)) != 0) return false;
+
+        int dataEnd = lanes * (codeBits - parityBits);
+        int words = (lanes + 63) >> 6;
+        Span<ulong> planes = stackalloc ulong[parityBits * words];
+        int head = CalculateParity(tail, lanes, codeBits, parityBits, tap, planes, words);
+        for (int bit = 0; bit < parityBits; bit++)
+        {
+            int slot = (head + bit) % parityBits;
+            for (int word = 0; word < words; word++)
+            {
+                int firstLane = word * 64;
+                ulong mask = ulong.MaxValue >> (64 - Math.Min(64, lanes - firstLane));
+                if (planes[slot * words + word] != (Read64(tail, dataEnd + (long)bit * lanes + firstLane) & mask))
+                    return false;
+            }
+        }
+        return true;
     }
 
     // Content bytes of the last page: the last 1 to 64,896 bytes (0 only for empty content).
     private static int TailLength(int contentLength) =>
         contentLength == 0 ? 0 : (contentLength - 1) % PagedGzipStream.PageDataLength + 1;
+
+    private static (int Lanes, int CodeBits, int ParityBits, int Tap) TailLayout(int length)
+    {
+        foreach (var (parityBits, tap, maxLanes, reservedBits) in ShortTailCodes)
+        {
+            int fullCodeBits = (1 << parityBits) - 1;
+            int capacity = fullCodeBits - parityBits;
+            int dataBits = length * 8 + reservedBits;
+            if (dataBits > maxLanes * capacity) continue;
+            if (dataBits <= ShortenedTailLanes * capacity)
+                return (ShortenedTailLanes, (dataBits + ShortenedTailLanes - 1) / ShortenedTailLanes + parityBits, parityBits, tap);
+            int lanes = ((dataBits + capacity - 1) / capacity) | 1;
+            return (lanes, fullCodeBits, parityBits, tap);
+        }
+        return (TailLanes(length), LaneDataBits + ParityBitsPerLane, ParityBitsPerLane, 9);
+    }
 
     // Smallest odd lane count whose data bits hold the content and the slack.
     private static int TailLanes(int tailLength) =>
@@ -138,7 +211,7 @@ internal static class PageCodec
     // (a stored page of 65,249 bytes is a full page and is checked as one).
     private static int LanesOfStoredTail(int length)
     {
-        for (int lanes = TailLanes(MinTailLength); lanes < FullPageLanes; lanes += 2)
+        for (int lanes = ShortenedTailLanes + 2; lanes < FullPageLanes; lanes += 2)
             if (TailStoredLength(lanes) == length) return lanes;
         return 0;
     }
@@ -150,41 +223,21 @@ internal static class PageCodec
         return copy.AsSpan().SequenceEqual(block);
     }
 
-    /// <summary>Clears every bit of the block from the end of the data bits on, then writes the parity bits there. The data bits
-    /// are the first lanes * 2,036 bits; the block holds lanes * 2,047 bits rounded up to whole bytes.</summary>
-    private static void Seal(Span<byte> block, int lanes)
+    /// <summary>Clears the bits after the data, then writes the parity planes and zero byte padding.</summary>
+    private static void Seal(Span<byte> block, int lanes, int codeBits = LaneDataBits + ParityBitsPerLane,
+        int parityBits = ParityBitsPerLane, int tap = 9)
     {
-        long dataBits = (long)lanes * LaneDataBits;
+        long dataBits = (long)lanes * (codeBits - parityBits);
         int wholeBytes = (int)(dataBits >> 3), extraBits = (int)(dataBits & 7);
         if (extraBits != 0) block[wholeBytes++] &= (byte)((1 << extraBits) - 1);
         block[wholeBytes..].Clear();
 
-        // Per lane the parity is (data(y) * y^11) mod (y^11 + y^9 + 1), by long division from the highest data bit down.
-        // The remainder coefficients are kept as 11 planes, each holding that coefficient for all lanes (bit j = lane j);
-        // plane i sits in slot (head + i) mod 11, so shifting the remainder up one place only moves head.
         int words = (lanes + 63) >> 6;
-        Span<ulong> planes = stackalloc ulong[ParityBitsPerLane * words];
-        planes.Clear();
-        int head = 0;
-        for (int step = 0; step < LaneDataBits + ParityBitsPerLane; step++)
+        Span<ulong> planes = stackalloc ulong[parityBits * words];
+        int head = CalculateParity(block, lanes, codeBits, parityBits, tap, planes, words);
+        for (int plane = 0; plane < parityBits; plane++)
         {
-            int slot = (head + ParityBitsPerLane - 1) % ParityBitsPerLane; // the plane that leaves through y^11
-            Span<ulong> carry = planes.Slice(slot * words, words);
-            Span<ulong> nine = planes.Slice((slot + 9) % ParityBitsPerLane * words, words);
-            for (int w = 0; w < words; w++) nine[w] ^= carry[w]; // y^11 = y^9 + 1
-            if (step < LaneDataBits)
-            {
-                long offset = (long)lanes * (LaneDataBits - 1 - step); // bit k = j + lanes * t is lane j, position t
-                for (int w = 0; w < words; w++) carry[w] ^= Read64(block, offset + 64L * w);
-                int lastBits = lanes & 63;
-                if (lastBits != 0) carry[words - 1] &= (1UL << lastBits) - 1;
-            }
-            head = slot;
-        }
-
-        for (int plane = 0; plane < ParityBitsPerLane; plane++)
-        {
-            int slot = (head + plane) % ParityBitsPerLane;
+            int slot = (head + plane) % parityBits;
             for (int w = 0; w < words; w++)
             {
                 ulong bits = planes[slot * words + w];
@@ -196,6 +249,32 @@ internal static class PageCodec
                 }
             }
         }
+    }
+
+    private static int CalculateParity(ReadOnlySpan<byte> block, int lanes, int codeBits, int parityBits, int tap,
+        Span<ulong> planes, int words)
+    {
+        // Divide the interleaved lane polynomials together. After the data, roll in the omitted zeros and the parity degree.
+        int dataBitsPerLane = codeBits - parityBits;
+        int fullCodeBits = (1 << parityBits) - 1;
+        planes.Clear();
+        int head = 0;
+        for (int step = 0; step < fullCodeBits; step++)
+        {
+            int slot = (head + parityBits - 1) % parityBits;
+            Span<ulong> carry = planes.Slice(slot * words, words);
+            Span<ulong> tapped = planes.Slice((slot + tap) % parityBits * words, words);
+            for (int w = 0; w < words; w++) tapped[w] ^= carry[w];
+            if (step < dataBitsPerLane)
+            {
+                long offset = (long)lanes * (dataBitsPerLane - 1 - step);
+                for (int w = 0; w < words; w++) carry[w] ^= Read64(block, offset + 64L * w);
+                int lastBits = lanes & 63;
+                if (lastBits != 0) carry[words - 1] &= (1UL << lastBits) - 1;
+            }
+            head = slot;
+        }
+        return head;
     }
 
     // The 64 bits that start at this bit offset (bit i of byte j has index 8 * j + i); bits past the end read as zero.

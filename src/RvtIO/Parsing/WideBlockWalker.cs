@@ -24,10 +24,16 @@ namespace RvtIO.Parsing;
 internal sealed partial class WideBlockWalker
 {
     internal readonly record struct Capture(string Key, CaptureKind Kind, long Integer, double Real, string? Text, bool AtRoot, int QueueIndex,
-        string DeclaringClass, string Field, int ValueOffset = -1, int QueuePosition = -1);
-
+        string DeclaringClass, string Field, int ValueOffset = -1, int QueuePosition = -1,
+        int? TargetQueueIndex = null, bool IsElementId = false)
+    {
+        internal int Offset => Kind != CaptureKind.PointerClass ? ValueOffset :
+            TargetQueueIndex.HasValue ? ValueOffset + sizeof(uint) : -1;
+    }
 
     internal enum CaptureKind { Integer, Real, Text, PointerClass }
+
+    internal readonly record struct ArchiveKey(int Offset, uint Key, bool Owned);
 
     internal sealed partial class Walk
     {
@@ -36,6 +42,7 @@ internal sealed partial class WideBlockWalker
         public string? Error;
         public int Position;
         public readonly List<int> Queue = [];
+        internal List<ArchiveKey>? ArchiveKeys;
         public readonly List<Capture> Captures = [];
         public Dictionary<string, int>? RootPointers;
         /// <summary>Per queued object (same index as <see cref="Queue"/>) the first position of its fields, -1 when not reached.</summary>
@@ -190,9 +197,10 @@ internal sealed partial class WideBlockWalker
     /// behind it can be read, inside the payload, from exactly one start position and <paramref name="tailValid"/> (walk, index of the first
     /// object read again) accepts what was read there (RebarShape: the constraints of the edges lie behind the ESEntityCell of the shape;
     /// their values tell a real start from a misaligned one).</summary>
-    internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null, bool rootOnly = false)
+    internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null,
+        bool rootOnly = false, bool captureArchiveKeys = false)
     {
-        var walk = new Walk();
+        var walk = new Walk { ArchiveKeys = captureArchiveKeys ? [] : null };
         var ctx = new Context(data, offset + 2, offset + size, walk);
         int failedAt = -1;
         try
@@ -254,7 +262,8 @@ internal sealed partial class WideBlockWalker
         if (first >= walk.Queue.Count) return false;
         int failPos = ctx.Pos;
         int queue = walk.Queue.Count, captures = walk.Captures.Count, records = walk.Records.Count, starts = walk.QueueStart.Count,
-            ends = walk.QueueEnd.Count, counts = walk.QueueCountAtStart.Count;
+            ends = walk.QueueEnd.Count, counts = walk.QueueCountAtStart.Count,
+            keys = walk.ArchiveKeys?.Count ?? 0;
         void Rollback()
         {
             walk.Queue.RemoveRange(queue, walk.Queue.Count - queue);
@@ -263,6 +272,7 @@ internal sealed partial class WideBlockWalker
             walk.QueueStart.RemoveRange(starts, walk.QueueStart.Count - starts);
             walk.QueueEnd.RemoveRange(ends, walk.QueueEnd.Count - ends);
             walk.QueueCountAtStart.RemoveRange(counts, walk.QueueCountAtStart.Count - counts);
+            if (walk.ArchiveKeys is { } archiveKeys) archiveKeys.RemoveRange(keys, archiveKeys.Count - keys);
         }
         bool TryAt(int position)
         {
@@ -542,6 +552,7 @@ internal sealed partial class WideBlockWalker
         {
             int offset = c.Pos;
             uint back = U32(c);
+            if (back is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(c.Pos - sizeof(uint), back, Owned: false));
             if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, back, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, offset));
             if (record != null) record[f.Name] = (long)back;
             return;
@@ -579,8 +590,9 @@ internal sealed partial class WideBlockWalker
                 }
             }
             if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,
-                c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, handleAt, queuePosition));
+                c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, handleAt, queuePosition, TargetQueueIndex: tag != 0 ? walk.Queue.Count - 1 : null));
             if (record != null) record[f.Name] = record is EntityFields ? UnavailableEntityValue : (long)tag;
+            if (handle is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(handleAt, handle, Owned: tag != 0));
             return;
         }
         if (f.Ref is int reference)
@@ -592,7 +604,7 @@ internal sealed partial class WideBlockWalker
                 long id = _idWidth == 8 ? BitConverter.ToInt64(c.D, p) : BitConverter.ToInt32(c.D, p);
                 if (record is EntityFields) { record[f.Name] = ExactEntityInteger(id); return; }
                 if (_ids != null) id = _ids.Key(id);
-                if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, id, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, p));
+                if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, id, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, p, IsElementId: true));
                 if (record != null) record[f.Name] = id;
                 return;
             }
@@ -628,6 +640,7 @@ internal sealed partial class WideBlockWalker
             return;
         }
         {
+            int handleAt = c.Pos;
             uint handle = U32(c);
             int tag = 0;
             if (handle == 0xFFFFFFFF)
@@ -637,7 +650,10 @@ internal sealed partial class WideBlockWalker
                 if (walk.Queue.Count >= 1_000_000) throw new Fail("queue");
                 walk.Queue.Add(tag);
             }
-            if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name));
+            if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,
+                c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, ValueOffset: handleAt,
+                TargetQueueIndex: tag != 0 ? walk.Queue.Count - 1 : null));
+            if (handle is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(handleAt, handle, Owned: false));
         }
     }
 }

@@ -45,7 +45,8 @@ internal static class RecordRouting
     }
 
     /// <summary>Walks one partition stream into the census; false (with the reason) when its framing does not hold.</summary>
-    internal static bool Collect(Census census, int partition, byte[] raw, out string? failure)
+    internal static bool Collect(Census census, int partition, byte[] raw, out string? failure,
+        Action<PartitionFraming.Record>? visit = null)
     {
         var lengths = new List<int>();
         var holders = new List<(ulong Owner, long Offset, int Length)>();
@@ -58,6 +59,7 @@ internal static class RecordRouting
             {
                 if (r.Owner == (census.IdWidth == 8 ? ulong.MaxValue : uint.MaxValue)) return;
                 if (r.Block != 0) { if (r.Channel == 101) keyed++; return; }
+                visit?.Invoke(r);
                 holders.Add((r.Owner, r.Offset, r.Item.Length));
                 if (!hashers.TryGetValue(r.Owner, out var hasher))
                     hashers[r.Owner] = hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);

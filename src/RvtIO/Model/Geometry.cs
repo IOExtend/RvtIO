@@ -6,6 +6,14 @@ namespace RvtIO.Model
     /// </summary>
     public class GeometryData
     {
+        /// <summary>A geometry with every value of this one, whose lists are shared with it: a caller that changes one replaces it
+        /// by a list of its own. The faces are read first, so that a geometry left to demand is the one that is copied.</summary>
+        internal GeometryData ShallowCopy()
+        {
+            _ = Faces;
+            return (GeometryData)MemberwiseClone();
+        }
+
         /// <summary>GStyle element ID (material/graphics style reference).</summary>
         public int GStyleElemId { get; set; }
 
@@ -246,6 +254,24 @@ namespace RvtIO.Model
             public IReadOnlyList<double[]>? FirstSourceLoop;
             public IReadOnlyList<List<double[]>>? SourceLoops;
             public List<int>? EdgeIndices;
+            public RvtIO.Internal.ExactSurface? Surface;
+
+            internal RareFields Copy() => (RareFields)MemberwiseClone();
+        }
+
+        /// <summary>The curved surface of the file a patch lies on; read only for the faces of a family document.</summary>
+        internal RvtIO.Internal.ExactSurface? Surface
+        {
+            get => _rare?.Surface;
+            set { if (value != null || _rare != null) Rare.Surface = value; }
+        }
+
+        /// <summary>A face with every value of this one: giving the copy a value leaves this face as it is.</summary>
+        internal GeoFace Copy()
+        {
+            var copy = (GeoFace)MemberwiseClone();
+            copy._rare = _rare?.Copy();
+            return copy;
         }
 
         // Placed polygon faces expose writable zero axes, which a mesh export rarely reads.
@@ -420,6 +446,10 @@ namespace RvtIO.Model
         /// <summary>GInfo flags of the serialized Face this polygon came from; null for a face placed from a nested symbol
         /// or not read (see <see cref="ProductRules.HasOnlyUnfilledFaces"/>).</summary>
         internal uint? GInfoFlags { get; set; }
+
+        /// <summary>GInfo tag of that face, the number its element's geometry history gives it; meaningful only with
+        /// <see cref="GInfoFlags"/>.</summary>
+        internal int GInfoTag { get; set; }
 
         /// <summary>Whether the serialized Face is an earlier state of its solid (see <see cref="ProductRules.FaceActiveFlag"/>).
         /// False for a face whose flags are not known.</summary>

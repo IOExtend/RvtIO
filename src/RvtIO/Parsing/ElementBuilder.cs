@@ -700,6 +700,7 @@ internal static partial class ElementBuilder
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
                 Area = f.Area,
                 PlaneSurface = f.PlaneSurface,
+                Surface = rigid ? f.Surface?.Placed(t) : f.Surface?.Scaled(t),
                 ExcludedFromTopPlan = preservesVertical && f.ExcludedFromTopPlan,
                 ModelPattern = f.ModelPattern is { } pattern
                     ? pattern with { Origin = Map(pattern.Origin), U = MapAxis(pattern.U), V = MapAxis(pattern.V) }
@@ -768,11 +769,15 @@ internal static partial class ElementBuilder
             || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])
             return source;
 
+        // The stored box and the stored corners of what lies on it differ in their last bits: a corner this close to a plane, in
+        // feet, is on it.
+        const double OnPlane = 1e-9;
+
         static bool Inside(double[] point, double[] box)
             => point.Length >= 3
-                && point[0] >= box[0] && point[0] <= box[3]
-                && point[1] >= box[1] && point[1] <= box[4]
-                && point[2] >= box[2] && point[2] <= box[5];
+                && point[0] >= box[0] - OnPlane && point[0] <= box[3] + OnPlane
+                && point[1] >= box[1] - OnPlane && point[1] <= box[4] + OnPlane
+                && point[2] >= box[2] - OnPlane && point[2] <= box[5] + OnPlane;
 
         foreach (var face in source.Faces)
             if (face.InnerVertices is { Count: > 0 }
@@ -791,9 +796,12 @@ internal static partial class ElementBuilder
             List<double[]> polygon, int axis, double limit, bool keepGreater, ref bool changed)
         {
             if (polygon.Count == 0) return polygon;
-            bool IsInside(double[] point) => keepGreater ? point[axis] >= limit : point[axis] <= limit;
+            bool IsInside(double[] point) => keepGreater ? point[axis] >= limit - OnPlane : point[axis] <= limit + OnPlane;
             double[] Intersect(double[] a, double[] b)
             {
+                // A side that leaves from a corner on the plane meets it at that corner.
+                if (Math.Abs(a[axis] - limit) <= OnPlane) return a;
+                if (Math.Abs(b[axis] - limit) <= OnPlane) return b;
                 double denominator = b[axis] - a[axis];
                 double t = denominator == 0 ? 0 : (limit - a[axis]) / denominator;
                 var point = new[]
@@ -877,7 +885,8 @@ internal static partial class ElementBuilder
                 face.OuterVertices = polygon;
                 face.Envelope = null;
                 face.QuadratureArea = null;
-                if (faceChanged) face.MeshArcs = null;
+                // The corners a cut makes are on the box, not on the surface of the face.
+                if (faceChanged) { face.MeshArcs = null; face.Surface = null; }
                 result.Faces.Add(face);
             }
             else
@@ -893,6 +902,7 @@ internal static partial class ElementBuilder
                         ring.Select(point => (double[])point.Clone()).ToList()).ToList(),
                     Area = face.Area,
                     PlaneSurface = face.PlaneSurface,
+                    Surface = faceChanged ? null : face.Surface,
                     MeshArcs = faceChanged ? null : face.MeshArcs,
                     ExcludedFromTopPlan = face.ExcludedFromTopPlan,
                     ModelPattern = face.ModelPattern,
@@ -968,6 +978,54 @@ internal static partial class ElementBuilder
         // not Span.Sort: see Ordering
         Ordering.Ascending(corners);
         return Convert.ToBase64String(MemoryMarshal.AsBytes(corners));
+    }
+
+    /// <summary>The category of the Light Source subcategory of a lighting fixture (OST_LightingFixtureSource): the category of the
+    /// graphics style the solid of the light source is drawn with.</summary>
+    internal const int LightSourceCategoryId = -2001121;
+
+    /// <summary>The solids of the Light Source of the block, alone (not added to the body of the block: Revit's exporter writes them
+    /// as part of the body of a lighting fixture, and <c>IfcExporter.UseLightSourceGeometryCurrent</c> appends them to the
+    /// full geometry of the element, nested symbols included, when the current profile exports it); null when it has none. The
+    /// block keeps them apart (GRepData.LightSourceFaces) because they carry bit 0x40000000 of the GInfo, which is also what other
+    /// geometry that is no body carries. A face is a light source when the graphics style of its Geometry node has the category
+    /// <see cref="LightSourceCategoryId"/>; only the closed shells made entirely of such faces are kept.</summary>
+    internal static GeometryData? BuildLightSourceGeometry(GRepData grep, ParsingState state)
+    {
+        if (grep.LightSourceFaces is not { Count: > 0 } candidates || grep.LightSourceSolids is not { Count: > 0 } shells) return null;
+        bool IsLight(GRepFace face) => face.GeometryNode > 0 && face.GeometryStyle > 0
+            && state.GraphicsStyles.TryGetValue((uint)face.GeometryStyle, out var style)
+            && style is { BlockCount: 1, CategoryId: LightSourceCategoryId };
+        var light = new List<GRepFace>();
+        var lightIndex = new Dictionary<int, int>();
+        var solids = new List<GRepSolid>();
+        foreach (var shell in shells)
+        {
+            if (!shell.IsClosed || shell.FaceIndices.Count < 4
+                || shell.FaceIndices.Any(index => (uint)index >= (uint)candidates.Count || !IsLight(candidates[index]))) continue;
+            var indices = new List<int>(shell.FaceIndices.Count);
+            foreach (int index in shell.FaceIndices)
+            {
+                if (!lightIndex.TryGetValue(index, out int mapped))
+                {
+                    mapped = light.Count;
+                    lightIndex[index] = mapped;
+                    light.Add(candidates[index]);
+                }
+                indices.Add(mapped);
+            }
+            solids.Add(new GRepSolid { FaceIndices = indices, IsClosed = true });
+        }
+        if (solids.Count == 0) return null;
+        double[] bounds = [double.MaxValue, double.MaxValue, double.MaxValue, double.MinValue, double.MinValue, double.MinValue];
+        foreach (var point in light.SelectMany(face => face.Vertices ?? []))
+            for (int axis = 0; axis < 3; axis++)
+            {
+                bounds[axis] = Math.Min(bounds[axis], point[axis]);
+                bounds[axis + 3] = Math.Max(bounds[axis + 3], point[axis]);
+            }
+        return BuildGeometryData(new GRepData { Faces = light, Solids = solids, BoundingBox = bounds },
+            state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
     }
 
     public static GeometryData? BuildGeometryData(GRepData grep, bool separateFacesWithDistinctOpenings = false) =>
@@ -1097,6 +1155,7 @@ internal static partial class ElementBuilder
                     MeshArcs = fp.MeshArcs,
                     QuadratureArea = fp.QuadratureArea,
                     CurvedSurface = fp.CurvedSurface,
+                    Surface = fp.Surface,
                     PlaneSurface = fp.PlaneSurface,
                     ExcludedFromTopPlan = fp.ExcludedFromTopPlan,
                     PolygonMesh = fp.PolygonMesh,
@@ -1113,6 +1172,7 @@ internal static partial class ElementBuilder
                     NodeOrder = fp.NodeOrder,
                     GeometryStyle = fp.GeometryStyle,
                     GInfoFlags = fp.GInfoFlags,
+                    GInfoTag = fp.GInfoTag ?? 0,
                 };
                 int added = geo.Faces.Count;
                 geo.Faces.Add(gf);
@@ -1150,6 +1210,7 @@ internal static partial class ElementBuilder
                 NodeOrder = fp.NodeOrder,
                 GeometryStyle = fp.GeometryStyle,
                 GInfoFlags = fp.GInfoFlags,
+                GInfoTag = fp.GInfoTag ?? 0,
             };
             if (fp.Envelope is { Length: 4 } env2)
             {
@@ -1469,10 +1530,17 @@ internal static partial class ElementBuilder
     {
         if (state.ElementNameTable.TryGetValue(eid, out var tableName))
             return tableName;
+        // the class stores no name, so only the name table can have one for it
+        if (state.IsGraphicStyle(eid)) return null;
+        // a category element has the name its Category stores
+        if (state.CategoryNames.TryGetValue(eid, out var category) && category is { BlockCount: 1, Name: not null })
+            return category.Name.Length > 0 ? category.Name : null;
         if (state.NativeElementNames.TryGetValue(eid, out var nativeName))
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
             return wideName;
+        // what is left is a string found near the id of a category element: that of another element
+        if (state.IsCategoryElement(eid)) return null;
         string? foundName = null;
         if (state.ElemStrings.TryGetValue(eid, out var blkStrs))
             foundName = blkStrs.FirstOrDefault(StringScanner.IsValidElementName);
@@ -1583,6 +1651,7 @@ internal static partial class ElementBuilder
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(elemId, grepDataForElem, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepDataForElem, state);
             ExpandInstanceGeometry(elem, grepDataForElem, state);
         }
 
@@ -1663,8 +1732,21 @@ internal static partial class ElementBuilder
     /// Resolve ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM / SYMBOL_ID_PARAM to the real type
     /// element id for instances whose binary body didn't carry it.
     /// </summary>
-    internal static void ResolveTypeParams(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId)
+    internal static void ResolveTypeParams(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId, ParsingState? state = null)
     {
+        // A graphic style and a category element are no type: a guess that lands on one makes none. The type parameters then follow
+        // the type id of the element where that names a type of its category and the guess is of another one, as the later fix of
+        // the type parameters (EnrichTypeLevelBips) makes them follow it; otherwise the element has none.
+        bool NoType(int id) => state?.StoresNoType((uint)id) == true;
+        int TypeOfGuess(Element e, int guess)
+        {
+            if (!NoType(guess)) return guess;
+            if (e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfId) && typeOfId.CategoryId == e.CategoryId
+                && byId.TryGetValue(guess, out var landedOn) && landedOn.CategoryId != e.CategoryId) return e.TypeId;
+            e.TypeGuessOnNoType = guess;
+            return -1;
+        }
+
         // Weak (automatic) dimensions reference their dim style FIRST - a small built-in element id
         // (e.g. 277), below the >1000 cutoff of the voting heuristic underneath.
         foreach (var e in info.Elements)
@@ -1672,6 +1754,8 @@ internal static partial class ElementBuilder
             if (e.CategoryId != -2000261 || e.References is not { Count: > 0 }) continue;
             int t = e.References[0];
             if (t <= 0 || TypeParamOf(e) > 0) continue;
+            t = TypeOfGuess(e, t);
+            if (t <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", t);
             AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", t);
             AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", t);
@@ -1690,8 +1774,9 @@ internal static partial class ElementBuilder
         {
             int t = TypeParamOf(e);
             if (t > 0) seed.Add(t);
+            if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
             if (e.References is not { Count: > 0 }) continue;
-            if (t <= 0) unresolved.Add(e);
+            if (t <= 0 && e.TypeGuessOnNoType == 0 && !NoType(e.Id)) unresolved.Add(e); // a style or a category element has no type
             if (e.CategoryId is not int c) continue;
             seenRefs.Clear();
             foreach (var r in e.References)
@@ -1738,6 +1823,8 @@ internal static partial class ElementBuilder
             }
 
             if (chosen < 0) continue;
+            chosen = TypeOfGuess(e, chosen);
+            if (chosen <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", chosen);
             AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", chosen);
             AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", chosen);
@@ -4886,6 +4973,7 @@ internal static partial class ElementBuilder
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(eid, grepData, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -4946,6 +5034,7 @@ internal static partial class ElementBuilder
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(bid, grepData, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -6181,7 +6270,7 @@ internal static partial class ElementBuilder
     {
         foreach (Element element in elements)
         {
-            if (element.TypeId <= 0) continue;
+            if (element.TypeId <= 0 || state.StoresNoType((uint)element.Id)) continue;
             if (TryResolveFamilyNameViaTable((uint)element.TypeId, state, out var famName)
                 && !string.IsNullOrWhiteSpace(famName))
                 element.FamilyName = famName;
@@ -6642,6 +6731,8 @@ internal static partial class ElementBuilder
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Name!);
 
         var elemByIdLookup = rvtInfo.Elements.ToDictionary(e => e.Id);
+        // A graphic style and a category element are no type: a guess that lands on one makes none.
+        bool NoType(int id) => state?.StoresNoType((uint)id) == true;
 
         // Inherit category from type element or references Phase 1: TypeId and ELEM_TYPE_PARAM
         // (safe, direct type->instance)
@@ -6829,6 +6920,9 @@ internal static partial class ElementBuilder
         ReadOnlySpan<int> typeParamIds = [-1002050, -1002000, -1002052];
         foreach (var e in rvtInfo.Elements)
         {
+            // The file stores no type for a graphic style or a category element: what its references would give is a guess about
+            // something that has no type.
+            if (NoType(e.Id)) continue;
             // Trust current TypeId only if it resolves to an element of the SAME category.
             // Otherwise it's likely a Tf-class index or a leaked phase/sentinel value.
             bool currentValid = e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var curType)
@@ -6859,7 +6953,16 @@ internal static partial class ElementBuilder
                     }
                 }
             }
-            if (resolved.HasValue) e.TypeId = resolved.Value;
+            if (!resolved.HasValue) continue;
+            if (!NoType(resolved.Value)) { e.TypeId = resolved.Value; continue; }
+            // A graphic style or a category element is no type: the element keeps no type id. The parameters that hold no element
+            // would have taken it as their value below, which makes it a known type to the vote of the type parameters.
+            e.TypeIdOnNoType = resolved.Value;
+            foreach (int paramId in typeParamIds)
+            {
+                var p = FindParameterById(e.Parameters, paramId);
+                if (p != null && !(p.Value is int v && v > 0 && elemByIdLookup.ContainsKey(v))) e.TypeGuessOnNoType = resolved.Value;
+            }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when
         // the resolved TypeId differs from the stored garbage (e.g. 528 Tf-class index)
@@ -6888,6 +6991,7 @@ internal static partial class ElementBuilder
             // Materials are document definitions, not family instances. Their TypeId is an internal
             // material/asset link and must not replace the authored name.
             if (e.CategoryId is -2000700 or -2000220) continue;
+            if (state?.StoresNoType((uint)e.Id) == true) continue; // it has no type
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
                 // Instances always use type name; only keep existing name if no type available
@@ -6965,6 +7069,7 @@ internal static partial class ElementBuilder
         int realHasTypeParam = 0, realNoNameEntryHasTypeParam = 0;
         foreach (var e in rvtInfo.Elements)
         {
+            if (state.StoresNoType((uint)e.Id)) continue; // no type, so no family
             bool isReal = !e.IsDiscovered && !e.IsBlockOnly;
             if (isReal) realTotal++;
             // Symbol id: the element's own id if IT has a name entry with a parent, otherwise its
@@ -7128,7 +7233,7 @@ internal static partial class ElementBuilder
         // reports its TYPE's name. Apply where the type name is table-backed.
         foreach (var e in rvtInfo.Elements)
         {
-            if (e.CategoryId == -2000220) continue;
+            if (e.CategoryId == -2000220 || state.StoresNoType((uint)e.Id)) continue;
             if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             var tp = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id
@@ -7289,7 +7394,7 @@ internal static partial class ElementBuilder
             }
         }
 
-        ResolveTypeParams(rvtInfo, elemByIdLookup);
+        ResolveTypeParams(rvtInfo, elemByIdLookup, state);
         ApplyDetailLines(rvtInfo, state);
         ApplyBlockSignatureCategories(rvtInfo, state);
         // Native (schema-deserialized) params land BEFORE the default-emitting passes so
@@ -8812,21 +8917,24 @@ internal static partial class ElementBuilder
             if (rid == ownerId || rid <= 0) return;
             switch (category)
             {
-                case -2000700: scan.MaterialId ??= rid; break; // OST_Materials
+                case -2000700: // OST_Materials: an element has this category by inheritance from what it refers to, but is a material
+                    // only when the file stores it as one (MaterialElem, class 2486)
+                    if (state.ElemClassIdx.GetValueOrDefault((uint)rid) == 2486) scan.MaterialId ??= rid;
+                    break;
                 case -2009014: scan.CoverTypeId ??= rid; break; // OST_CoverType
-                case -2000081: scan.FillPatternId ??= rid; break; // OST_FillPatterns
                 case -2000240: // OST_Levels - first is base, second is top
                     if (scan.FirstLevelId == -1) scan.FirstLevelId = rid;
                     else if (scan.SecondLevelId == null && rid != scan.FirstLevelId) scan.SecondLevelId = rid;
                     break;
             }
-            // Fallback: detect cover type / fill pattern by Category string when ID doesn't match
+            // The cover type may be identified by category name alone.
             if (scan.CoverTypeId == null && refElem.Category == "OST_CoverType") scan.CoverTypeId = rid;
-            if (scan.FillPatternId == null && refElem.Category == "OST_FillPatterns") scan.FillPatternId = rid;
-            // Fill pattern often has no category in our output but its name is the pattern name
-            // (for example concrete or hatch names) - accept refs in the right ID range as candidates.
-            if (scan.FillPatternId == null && refElem.Category == null && rid > 100 && rid < 10000
-                && !string.IsNullOrEmpty(refElem.Name) && isWall)
+            // A category can be inherited. Require the FillPatternElem record even when the category matches.
+            // Named fill patterns without a category can still be used for walls within the existing ID range.
+            if (scan.FillPatternId == null
+                && (category == -2000081 || refElem.Category == "OST_FillPatterns"
+                    || (refElem.Category == null && isWall && rid > 100 && rid < 10000 && !string.IsNullOrEmpty(refElem.Name)))
+                && state.ElemClassIdx.GetValueOrDefault((uint)rid) == 1851)
                 scan.FillPatternId = rid;
         }
         RefScan ScanRefs(Element e, List<int>? typeRefs, bool isWall)
@@ -8910,6 +9018,19 @@ internal static partial class ElementBuilder
                     if (iv <= 0 || !elemById.TryGetValue(iv, out var currentType)
                         || (currentType.CategoryId != e.CategoryId && type.CategoryId == e.CategoryId))
                         p.Value = e.TypeId;
+                }
+            }
+            else if (e.TypeIdOnNoType > 0 && elemById.TryGetValue(e.TypeIdOnNoType, out var noType) && noType.CategoryId == e.CategoryId)
+            {
+                // The type id named a graphic style or a category element that has the category of the element, which replaced a
+                // voted type of another category. There is no such type: the voted one goes, and no other takes its place.
+                foreach (int pid in (ReadOnlySpan<int>)[-1002050, -1002000, -1002052, -1002051])
+                {
+                    if (!parametersById.TryGetValue(pid, out var p) || p.FromNativeFields || p.Value is not int iv
+                        || !elemById.TryGetValue(iv, out var currentType) || currentType.CategoryId == e.CategoryId) continue;
+                    e.Parameters.Remove(p);
+                    parametersById.Remove(pid);
+                    e.TypeGuessOnNoType = e.TypeIdOnNoType;
                 }
             }
 

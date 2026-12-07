@@ -10,14 +10,15 @@ internal static partial class Program
         Usage: rvtio <file.rvt|file.rfa> [output.ifc|output.json|output.glb] [options]
                rvtio --help | --version
 
-        Reads a Revit file and writes IFC, GLB, JSON, or an IOScene scene. A .ifc output path writes IFC and a .glb
+        Reads a Revit file and writes IFC, GLB, element CSV, JSON, or an IOScene scene. A .ifc output path writes IFC and a .glb
         output path writes binary glTF 2.0 (GLB); any other path writes JSON (default output.json). Pass multiple output
-        options (--ifc, --glb, --scene, --compact-json, --full-json) to write several formats from a single file read.
+        options (--ifc, --glb, --csv, --scene, --compact-json, --full-json) to write several formats from a single file read.
         Diagnostics go to standard error.
 
         Export options:
           --ifc <file.ifc>                  write IFC output to the specified path
           --glb <file.glb>                  write binary glTF 2.0 (.glb) output to the specified path
+          --csv <file.csv>                  write one record per element with GLB identifiers and SI quantities
           --scene <file.json>               write IOScene scene JSON to the specified path
           --compact-json [file.json]        write compact JSON (optionally to the specified path)
           --full-json <file.json>           write the full JSON dump to the specified path
@@ -96,10 +97,11 @@ internal static partial class Program
           --dev-collisions <tsv>            compact JSON: write user parameters that share a group and label
           --dev-solids <tsv>                compact JSON: write the solid quantities; with --dev-solids-only stop after it
           --dev-native <ids>                compact JSON: print the native record of elements
-          downgrade <source.rvt> --target-profile <file> --check [--guid-rule exact|minimal] [--report <report.json>]
+          downgrade <source.rvt> --target-profile <file> (--check | --output <file>) [--guid-rule exact|minimal] [--allow-loss] [--restore-legacy-analytics] [--report <report.json>]
                                             (first argument) plan the class table edit that would let an older release load a newer
-                                            project and report it; the profile is a project or family saved by that older release;
-                                            writes nothing but the report; exit code 5 when the releases are out of scope
+                                            project (--check) and write a downgraded copy with BasicFileInfo pointed
+                                            at the target release (--output, same-width edit or cross-width transcode); the profile is a project or
+                                            family saved by that older release; exit code 5 when the releases are out of scope
           save-as <source.rvt|source.rfa> [<output.rvt|output.rfa>] [--check] [--report <report.json>]
                                             (first argument) inspect the write-capability matrix (--check) or write a verified lossless
                                             copy of a local 2020-2027 project or family; exit code 5 when refused by the matrix
@@ -109,6 +111,8 @@ internal static partial class Program
                                             replace a supported parameter on a type in a local Revit 2020-2027 family
           edit-parameters <source.rvt|source.rfa> <output.rvt|output.rfa> <edits.json>
                                             apply an ordered batch of supported parameter assignments and clears atomically
+          audit-shared-parameters <model.rvt|model.rte|model.rfa> <shared-parameters.txt> [--report <report.json>]
+                                            compare shared parameter definitions by GUID and write a JSON report
           coverage <file.rvt> [--report <report.json>] [--top <n>]
                                             (first argument) count the records of the partition streams that the class schema of the
                                             file walks to their last byte, per channel and class; writes nothing but the report
@@ -131,7 +135,7 @@ internal static partial class Program
     // Options that take one value, and options that take two; every other option starting with "--" is a switch.
     private static readonly HashSet<string> OneValueOptions =
     [
-        "--ifc", "--glb", "--scene", "--full-json", "--json",
+        "--ifc", "--glb", "--csv", "--scene", "--full-json", "--json",
         "--ifc-profile", "--ifc-phase", "--ifc-room-phase",
         RvtIO.Cli.IfcConfigurationOptions.SchemaOption,
         RvtIO.Cli.IfcConfigurationOptions.ModelViewOption,
@@ -190,6 +194,7 @@ internal static partial class Program
         if (args[0] == "set-parameter") return RvtIO.Cli.SetParameterCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "set-family-parameter") return RvtIO.Cli.SetParameterCommand.Run(args[1..], Console.Out, Console.Error, familyFile: true);
         if (args[0] == "edit-parameters") return RvtIO.Cli.SetParameterCommand.RunBatch(args[1..], Console.Out, Console.Error);
+        if (args[0] == "audit-shared-parameters") return RvtIO.Cli.SharedParameterAuditCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "coverage") return RvtIO.Cli.CoverageCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "info") return RvtIO.Cli.InfoCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "diff") return RvtIO.Cli.DiffCommand.Run(args[1..], Console.Out, Console.Error);
@@ -214,6 +219,7 @@ internal static partial class Program
 
         string? ifcPath = null;
         string? glbPath = null;
+        string? csvPath = null;
         string? scenePath = null;
         string? fullJsonPath = null;
         string? explicitJsonPath = null;
@@ -223,7 +229,7 @@ internal static partial class Program
         for (int i = 1; i < args.Length; i++)
         {
             string arg = args[i];
-            if (arg is "--ifc" or "--glb" or "--scene" or "--full-json" or "--json")
+            if (arg is "--ifc" or "--glb" or "--csv" or "--scene" or "--full-json" or "--json")
             {
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(args[i + 1]))
                 {
@@ -233,6 +239,7 @@ internal static partial class Program
                 string path = args[++i];
                 if (arg == "--ifc") ifcPath = path;
                 else if (arg == "--glb") glbPath = path;
+                else if (arg == "--csv") csvPath = path;
                 else if (arg == "--scene") scenePath = path;
                 else if (arg == "--full-json") fullJsonPath = path;
                 else if (arg == "--json") explicitJsonPath = path;
@@ -294,7 +301,7 @@ internal static partial class Program
                 : "output.json";
         }
 
-        bool anyExplicitOutput = ifcPath != null || glbPath != null || scenePath != null || compactJsonPath != null || fullJsonPath != null;
+        bool anyExplicitOutput = ifcPath != null || glbPath != null || csvPath != null || scenePath != null || compactJsonPath != null || fullJsonPath != null;
         if (!anyExplicitOutput)
         {
             if (jsonFull) fullJsonPath = "output.json";
@@ -408,7 +415,7 @@ internal static partial class Program
             && !RvtIO.Cli.IfcConfigurationOptions.CanSaveConfiguration(
                 saveConfigPath, hasIfcOutput || !rvtPath.StartsWith("--", StringComparison.Ordinal) ? rvtPath : null,
                 cliIfcOptions.ConfigPath, hasIfcOutput ? [
-                    ifcPath, glbPath, compactJsonPath, fullJsonPath, scenePath, ValueOf(args, "--report"), ValueOf(args, "--dev-external-dump"),
+                    ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath, ValueOf(args, "--report"), ValueOf(args, "--dev-external-dump"),
                     ..RvtIO.Cli.ReportPathOption.DumpOptions.Select(option => ValueOf(args, option)),
                 ] : []))
             return 1;
@@ -505,7 +512,7 @@ internal static partial class Program
         if (inspectBatchIdsFile != null && inspectBatchOutPath != null) return InspectBatch(rvtPath, inspectBatchIdsFile, inspectBatchOutPath);
         if (listCategoryOutPath != null) return ListCategory(rvtPath, listCategoryId, listCategoryOutPath);
 
-        return Export(new ExportArguments(args, rvtPath, ifcPath, glbPath, compactJsonPath, fullJsonPath, scenePath,
+        return Export(new ExportArguments(args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath,
             externalDumpPath, externalDumpClassPrefix, resolvedIfcConfiguration.Profile,
             jsonClassPrefix, mergedIfcConfiguration, cliIfcOptions.SaveConfigPath));
     }

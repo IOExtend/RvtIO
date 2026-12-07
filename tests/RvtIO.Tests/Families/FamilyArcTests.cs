@@ -1,0 +1,718 @@
+using RvtIO.Families;
+using RvtIO.Meshes;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+public class FamilyArcTests
+{
+    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103;
+
+    private static FamilyModel Model(FamilyRecords records)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        return model!;
+    }
+
+    private static (FamilyModel Model, double[] Positions) Solve(FamilyRecords records,
+        params (long Parameter, double Value)[] changes)
+    {
+        var model = Model(records);
+        var values = new Dictionary<long, double>
+            { [Width] = 3, [Height] = 2, [Diameter] = 2, [Radius] = 0.25 };
+        foreach (var (parameter, value) in changes) values[parameter] = value;
+        var solution = FamilySolver.Solve(model, values);
+        Assert.Null(solution.Refusal);
+        return (model, solution.Positions!);
+    }
+
+    private static void AssertRefused(FamilyRecords records, string code, string detail)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Equal(code, refusal!.Code);
+        Assert.Contains(detail, refusal.Detail);
+    }
+
+    private static (double U, double V) Corner(FamilyModel model, double[] positions, int loop, int i)
+    {
+        var vertex = model.Extrusions[0].Loops[loop][i];
+        return (Math.Round(positions[vertex.X], 9), Math.Round(positions[vertex.Y], 9));
+    }
+
+    [Fact]
+    public void ACircleOfTwoHalfArcsHasItsStoredShape()
+    {
+        var (model, positions) = Solve(SyntheticArcs.Disc());
+
+        var extrusion = Assert.Single(model.Extrusions);
+        Assert.Equal(2, extrusion.Loops[0].Count);
+        Assert.Equal((1, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((-1, 0), Corner(model, positions, 0, 1));
+        var arcs = extrusion.Arcs![0].Select(arc => arc!.Value).ToArray();
+        Assert.All(arcs, arc =>
+        {
+            Assert.Equal(1, positions[arc.Radius], 1e-12);
+            Assert.Equal((0, 0), (Math.Round(positions[arc.CenterU], 9), Math.Round(positions[arc.CenterV], 9)));
+            Assert.Equal((1, 2), (arc.Way, arc.Quarters));
+        });
+        Assert.Equal([0, 2], arcs.Select(arc => arc.StartQuarter));
+    }
+
+    // A circle that is one closed arc of the sketch: the profile has its two halves, and what the sketch holds of the circle
+    // (the radial dimension, the alignments of its centre) holds both.
+    [Fact]
+    public void ACircleOfOneClosedArcHasItsStoredShape()
+    {
+        var (model, positions) = Solve(SyntheticArcs.ClosedDisc());
+
+        var extrusion = Assert.Single(model.Extrusions);
+        Assert.Equal(2, extrusion.Loops[0].Count);
+        Assert.Equal((1, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((-1, 0), Corner(model, positions, 0, 1));
+        Assert.All(extrusion.Arcs![0], arc =>
+        {
+            Assert.Equal(1, positions[arc!.Value.Radius], 1e-12);
+            Assert.Equal((0, 0), (Math.Round(positions[arc.Value.CenterU], 9), Math.Round(positions[arc.Value.CenterV], 9)));
+        });
+    }
+
+    [Fact]
+    public void ADiameterOfAClosedArcSetsTheRadiusOfBothHalves()
+    {
+        var (model, positions) = Solve(SyntheticArcs.ClosedDisc(), (Diameter, 3));
+
+        Assert.Equal((1.5, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((-1.5, 0), Corner(model, positions, 0, 1));
+        Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal(1.5, positions[arc!.Value.Radius], 1e-12));
+    }
+
+    // The circle of a hole is drawn the other way round: its halves turn the other way from the closed arc of the sketch, about
+    // the same centre and radius (the hole of the extrusion of the sample valve is stored so).
+    [Fact]
+    public void ACircleWhoseHalvesTurnTheOtherWayFromTheClosedArcIsTheSameCircle()
+    {
+        var (model, positions) = Solve(SyntheticArcs.ClosedDisc(halvesFlipped: true), (Diameter, 3));
+
+        Assert.Equal((1.5, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((-1.5, 0), Corner(model, positions, 0, 1));
+        Assert.All(model.Extrusions[0].Arcs![0], arc =>
+        {
+            Assert.Equal(-1, arc!.Value.Way);
+            Assert.Equal(1.5, positions[arc.Value.Radius], 1e-12);
+        });
+    }
+
+    // A half is of a circle only when the closed arc it names is that circle.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void AHalfOfNoSuchCircleIsRefused(int fault)
+    {
+        var disc = SyntheticArcs.ClosedDisc();
+        var halves = disc.Lines.Select(line => line.Id switch
+        {
+            -1 when fault == 0 => line with { CircleId = 999 },
+            -1 when fault == 1 => line with { CircleId = 41, Arc = line.Arc! with { Radius = 1.5 } },
+            41 when fault == 2 => line with { Arc = line.Arc! with { Center = [0.5, 0, 0] } },
+            _ => line,
+        }).ToList();
+
+        AssertRefused(disc with { Lines = halves }, "unrecognized-reference", "curve -1");
+    }
+
+    // The sample family of the Revit MEP extension: its round forms are circles that are one closed arc of the sketch, each
+    // split in two half arcs in the profile of its extrusion.
+    [SkippableFact]
+    public void EveryTypeOfAFamilyWithClosedCirclesComputes()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/rme_advanced_sample_family.rfa"),
+            new RvtReaderOptions { R22Layout = true });
+
+        var halves = document.RawData.Family!.Records!.Lines.Where(line => line.CircleId != null).ToList();
+        Assert.Equal(6, halves.Count);
+        Assert.Equal(7, document.FamilyTypes!.Types.Count);
+        for (int type = 0; type < document.FamilyTypes.Types.Count; type++)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+            Assert.True(computed.Elements is { Count: > 0 }, $"type {type}: {computed.Refusal?.Code} {computed.Refusal?.Detail}");
+        }
+    }
+
+    // The diameter of the radial dimension is twice the radius of both halves, which meet where the circle ends.
+    [Fact]
+    public void ADiameterSetsTheRadiusOfBothHalves()
+    {
+        var (model, positions) = Solve(SyntheticArcs.Disc(), (Diameter, 3));
+
+        Assert.Equal((1.5, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((-1.5, 0), Corner(model, positions, 0, 1));
+        Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal(1.5, positions[arc!.Value.Radius], 1e-12));
+    }
+
+    [Fact]
+    public void ARadiusStyleSetsTheRadiusItself()
+    {
+        var disc = SyntheticArcs.Disc(style: 0, value: 1, parameter: Radius);
+
+        var (model, positions) = Solve(disc, (Radius, 1.5));
+
+        Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal(1.5, positions[arc!.Value.Radius], 1e-12));
+    }
+
+    [Fact]
+    public void AnArcDrawnTheOtherWayRoundTurnsTheOtherWay()
+    {
+        var (model, _) = Solve(SyntheticArcs.Disc(flipped: true));
+
+        Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal((-1, 2), (arc!.Value.Way, arc.Value.Quarters)));
+    }
+
+    [Fact]
+    public void AProfileCurveThatRunsAgainstItsArcTurnsTheOtherWay()
+    {
+        var disc = SyntheticArcs.Disc().WithExtrusion(e => e with
+        {
+            ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(41, true), [1] = new(42, true) },
+        });
+
+        var (model, positions) = Solve(disc);
+
+        // It leaves from the end of the line it copies, and turns the other way.
+        Assert.Equal((-1, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((1, 0), Corner(model, positions, 0, 1));
+        var arcs = model.Extrusions[0].Arcs![0].Select(arc => arc!.Value).ToArray();
+        Assert.Equal([-1, -1], arcs.Select(arc => arc.Way));
+        Assert.Equal([2, 0], arcs.Select(arc => arc.StartQuarter));
+    }
+
+    [Fact]
+    public void TheFacetsOfTheStoredFacesAreKept()
+    {
+        var defaults = Assert.Single(Model(SyntheticArcs.Disc()).Extrusions).Arcs![0];
+        var stored = Model(SyntheticArcs.Disc().WithExtrusion(e => e with
+        {
+            FaceFacets = new Dictionary<int, int> { [2] = 4, [3] = 5 },
+        })).Extrusions[0].Arcs![0];
+
+        // Three to a quarter turn when the file stores none.
+        Assert.Equal([6, 6], defaults.Select(arc => arc!.Value.Facets));
+        Assert.Equal([4, 5], stored.Select(arc => arc!.Value.Facets));
+    }
+
+    [Fact]
+    public void ARoundedRectangleKeepsItsLinesBetweenItsArcs()
+    {
+        var (model, positions) = Solve(SyntheticArcs.RoundedLeaf(), (Width, 4), (Radius, 0.4));
+
+        var corners = Enumerable.Range(0, 8).Select(i => Corner(model, positions, 0, i)).ToList();
+        Assert.Equal([(-1.6, -0.5), (1.6, -0.5), (2, -0.1), (2, 0.1), (1.6, 0.5), (-1.6, 0.5), (-2, 0.1), (-2, -0.1)],
+            corners);
+        var arcs = model.Extrusions[0].Arcs![0];
+        Assert.Equal([false, true, false, true, false, true, false, true], arcs.Select(arc => arc != null));
+        Assert.All(arcs.OfType<FamilyArcSegment>(), arc =>
+        {
+            Assert.Equal(0.4, positions[arc.Radius], 1e-12);
+            Assert.Equal((1, 1, 3), (arc.Way, arc.Quarters, arc.Facets));
+        });
+        Assert.Equal([3, 0, 1, 2], arcs.OfType<FamilyArcSegment>().Select(arc => arc.StartQuarter));
+        Assert.Null(FamilyContourChecks.Check(model, positions,
+            new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Radius] = 0.4 }));
+    }
+
+    // Two corners of 0.6 leave the right line of 1 high with a length of -0.2.
+    [Fact]
+    public void ARadiusThatTurnsALineBackIsDegenerate()
+    {
+        var (model, positions) = Solve(SyntheticArcs.RoundedLeaf(), (Radius, 0.6));
+
+        var refusal = FamilyContourChecks.Check(model, positions,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 0.6 });
+
+        Assert.Equal("degenerate-geometry", refusal?.Code);
+    }
+
+    [Fact]
+    public void ARadiusOfZeroIsDegenerate()
+    {
+        var (model, positions) = Solve(SyntheticArcs.Disc(), (Diameter, 0));
+
+        var refusal = FamilyContourChecks.Check(model, positions, new Dictionary<long, double> { [Height] = 2, [Diameter] = 0 });
+
+        Assert.Equal("degenerate-geometry", refusal?.Code);
+    }
+
+    [Fact]
+    public void AnArcOffTheAxesThroughItsCentreIsUnsupported() =>
+        AssertRefused(SyntheticArcs.Disc().WithLine(41, _ => SyntheticArcs.Arc(41, 40, [0, 0, 0], 1, 0.1, Math.PI)),
+            "unsupported-construct", "41");
+
+    // A frame of 1e10 puts the direction of an end at 1e10 along an axis: it is refused whatever the runtime does with a
+    // double that no int holds (the .NET 8 cast gives int.MinValue, whose absolute value throws).
+    [Fact]
+    public void AnArcWithAnHugeFrameIsUnsupported() =>
+        AssertRefused(SyntheticArcs.Disc().WithLine(41, line => line with
+            { Arc = line.Arc! with { XAxis = [1e10, 0, 0], YAxis = [0, 1e10, 0] } }), "unsupported-construct", "41");
+
+    [Fact]
+    public void AnArcWhoseEndsAreNotHeldAtAnAngleRefuses()
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+
+        AssertRefused(leaf with { ArcEndAngles = Without(leaf, (45, 1)) }, "unsupported-construct", "45");
+        AssertRefused(leaf with { ArcEndAngles = Without(leaf, (47, 0), (47, 1)) }, "unsupported-construct", "47");
+        AssertRefused(leaf with { ArcEndAngles = null }, "unsupported-construct", "45");
+    }
+
+    private static List<FamilyArcEndAngle> Without(FamilyRecords records, params (int Arc, int End)[] ends) =>
+        records.ArcEndAngles!.Where(a => !ends.Contains((a.ArcLineId, a.End))).ToList();
+
+    // The circle tool holds three of the four ends of its two half arcs at an angle: the fourth end is where the other half
+    // joins it, so the two halves are one circle.
+    [Theory]
+    [InlineData(42, 1)]
+    [InlineData(42, 0)]
+    [InlineData(41, 0)]
+    public void ACircleWithOneEndOfOneHalfFreeIsStillACircle(int arc, int end)
+    {
+        var disc = SyntheticArcs.Disc();
+        var circle = disc with { ArcEndAngles = Without(disc, (arc, end)) };
+
+        var (model, positions) = Solve(circle, (Diameter, 3));
+
+        Assert.Equal((1.5, 0), Corner(model, positions, 0, 0));
+        Assert.All(model.Extrusions[0].Arcs![0], a => Assert.Equal(1.5, positions[a!.Value.Radius], 1e-12));
+    }
+
+    // Free ends of both halves, or of one half at both ends, leave a half that may be any arc through its two points.
+    [Fact]
+    public void ACircleWithMoreFreeEndsIsUnsupported()
+    {
+        var disc = SyntheticArcs.Disc();
+
+        AssertRefused(disc with { ArcEndAngles = Without(disc, (41, 1), (42, 1)) }, "unsupported-construct", "41");
+        AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 0), (42, 1)) }, "unsupported-construct", "42");
+        AssertRefused(disc with { ArcEndAngles = null }, "unsupported-construct", "41");
+    }
+
+    // Two arcs that are not both joined at both ends and turn a full circle between them are no circle.
+    [Fact]
+    public void ATwoArcLoopOfOtherTurnsNeedsEveryEndHeld()
+    {
+        var disc = SyntheticArcs.Disc().WithLine(42, line => SyntheticArcs.Arc(42, 40, [0, 0, 0], 1, Math.PI, 1.5 * Math.PI));
+
+        AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1)) }, "unsupported-construct", "42");
+    }
+
+    // A damaged file: the other curve of a two-arc loop is a line that was not read. It is a refusal, not an exception, whichever
+    // curve of the loop is looked at first.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void ALoopWhoseOtherCurveIsNoLineOfTheSketchIsRefusedAsUnrecognized(int missing)
+    {
+        var disc = SyntheticArcs.Disc();
+        var damaged = disc.WithExtrusion(e => e with
+        {
+            ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(missing == 0 ? 99 : 41, false), [1] = new(missing == 1 ? 99 : 42, false) },
+        });
+
+        // The arc that is read first has a free end, so that the loop is looked at for the circle it may complete.
+        AssertRefused(damaged with { ArcEndAngles = Without(disc, (missing == 0 ? 42 : 41, 1)) }, "unrecognized-reference",
+            $"profile curve {missing} of");
+    }
+
+    [Fact]
+    public void AnArcOfAFullTurnIsUnsupported() =>
+        AssertRefused(SyntheticArcs.Disc().WithLine(41, _ => SyntheticArcs.Arc(41, 40, [0, 0, 0], 1, 0, 2 * Math.PI)),
+            "unsupported-construct", "41");
+
+    [Fact]
+    public void ALoopOfTwoLinesIsUnsupported()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        AssertRefused(leaf.WithExtrusion(e => e with { Loops = [[0, 1]] }), "unsupported-construct", "profile of 50");
+    }
+
+    [Fact]
+    public void AnUnknownKindOfRadialDimensionStyleRefuses()
+    {
+        var disc = SyntheticArcs.Disc();
+
+        AssertRefused(disc with { RadialDimensions = [disc.RadialDimensions![0] with { StyleType = 5 }] },
+            "unrecognized-reference", "25");
+    }
+
+    [Fact]
+    public void ARadialDimensionOfAnUnknownArcRefuses()
+    {
+        var disc = SyntheticArcs.Disc();
+
+        AssertRefused(disc with { RadialDimensions = [disc.RadialDimensions![0] with { Arc = new(999, 0, -1) }] },
+            "unrecognized-reference", "25");
+    }
+
+    [Fact]
+    public void ALinearDimensionToAWholeArcIsUnsupported() =>
+        AssertRefused(SyntheticArcs.Disc().Add(SyntheticFamily.Alignment(32, 0, (1, 0, -1), (41, 0, -1))),
+            "unsupported-construct", "41");
+
+    [Fact]
+    public void ALinearDimensionToAnArcEndIsRead()
+    {
+        var withEnd = SyntheticArcs.Disc().Add(SyntheticFamily.Alignment(32, 1, (4, 0, -1), (41, 0, 0)));
+
+        Assert.Null(FamilyModelBuilder.Build(withEnd).Refusal);
+    }
+
+    [Fact]
+    public void ADimensionToTheCentreAlongTheExtrusionIsUnsupported() =>
+        AssertRefused(SyntheticArcs.Disc().Add(SyntheticFamily.Alignment(32, 2, (7, 0, -1), (41, 1, -1))),
+            "unsupported-construct", "centre of arc 41");
+
+    // An arc of a sketch that makes no form of the shown extrusions: a dimension to its centre or its ends is one more relation
+    // about a place of its own, which leaves the other forms where they are.
+    private static FamilyRecords WithHiddenArc(params FamilyDimensionRecord[] dimensions)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        return leaf with
+        {
+            Lines = [.. leaf.Lines, SyntheticArcs.Arc(60, 90, [0.3, 0.2, 0], 0.1, 0, Math.PI / 2)],
+            Dimensions = [.. leaf.Dimensions, .. dimensions],
+            Referrers = [.. leaf.Referrers, .. dimensions.Select(d =>
+                new FamilyReferrer(d.Id, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 60))],
+        };
+    }
+
+    [Theory]
+    [InlineData(1, -1)]
+    [InlineData(0, 1)]
+    public void ADimensionToTheCentreOrAnEndOfAnArcOutsideTheProfileIsRead(int tag, int sub)
+    {
+        var records = WithHiddenArc(SyntheticFamily.Linear(36, 0, 12, [(2, 0, -1), (60, tag, sub)], [0], [-1], [1.8]));
+
+        var (model, positions) = Solve(records, (Width, 4));
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)],
+            Enumerable.Range(0, 4).Select(i => Corner(model, positions, 0, i)));
+    }
+
+    [Fact]
+    public void ADimensionToAWholeArcOutsideTheProfileIsUnsupported() =>
+        AssertRefused(WithHiddenArc(SyntheticFamily.Linear(36, 0, 12, [(2, 0, -1), (60, 0, -1)], [0], [-1], [1.8])),
+            "unsupported-construct", "60");
+
+    // A straight line of such a sketch that runs along no axis is a place of its own at each end likewise.
+    private static FamilyRecords WithHiddenSlant(FamilyDimensionRecord dimension)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        return leaf with
+        {
+            Lines = [.. leaf.Lines, new FamilySketchLine(61, 90, true, [0.3, 0.2, 0], [0.9, 0.7, 0])],
+            Dimensions = [.. leaf.Dimensions, dimension],
+            Referrers = [.. leaf.Referrers,
+                new FamilyReferrer(dimension.Id, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 61)],
+        };
+    }
+
+    [Theory]
+    [InlineData(0, 1.8)]
+    [InlineData(1, 2.4)]
+    public void ADimensionToAnEndOfASlantedLineOutsideTheProfileIsRead(int end, double distance)
+    {
+        var records = WithHiddenSlant(SyntheticFamily.Linear(36, 0, 12, [(2, 0, -1), (61, 0, end)], [0], [-1], [distance]));
+
+        var (model, positions) = Solve(records, (Width, 4));
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)],
+            Enumerable.Range(0, 4).Select(i => Corner(model, positions, 0, i)));
+    }
+
+    [Fact]
+    public void ADimensionToAWholeSlantedLineIsUnsupported() =>
+        AssertRefused(WithHiddenSlant(SyntheticFamily.Linear(36, 0, 12, [(2, 0, -1), (61, 0, -1)], [0], [-1], [1.8])),
+            "unsupported-construct", "61");
+
+    // A control icon is the arrow that flips an element: it has no place the family keeps. A dimension to it that holds nothing
+    // changes nothing; one that holds something is a relation to a place this does not know.
+    private static FamilyRecords WithIconDimension(long segmentFlags, long parameter, bool listed)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var dimension = SyntheticFamily.Linear(36, 0, 12, [(2, 0, -1), (99, 0, -1)], [segmentFlags], [parameter], [0.5]);
+        return leaf with
+        {
+            Dimensions = [.. leaf.Dimensions, dimension],
+            ControlIconIds = listed ? new HashSet<int> { 99 } : null,
+        };
+    }
+
+    [Fact]
+    public void AnUnlabelledUnlockedDimensionToAControlIconChangesNothing()
+    {
+        var (model, positions) = Solve(WithIconDimension(0, -1, listed: true), (Width, 4));
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)],
+            Enumerable.Range(0, 4).Select(i => Corner(model, positions, 0, i)));
+    }
+
+    [Theory]
+    [InlineData(1, -1, true)]
+    [InlineData(0, 100, true)]
+    [InlineData(0, -1, false)]
+    public void AnyOtherDimensionToAControlIconIsARelationToAnUnknownPlace(long segmentFlags, long parameter, bool listed) =>
+        AssertRefused(WithIconDimension(segmentFlags, parameter, listed), "unrecognized-reference", "99");
+
+    [Fact]
+    public void AFormulaOnTheParameterOfARadialDimensionTakesTheValueTheTypeStores()
+    {
+        var (_, positions) = Solve(SyntheticArcs.Disc(), (Diameter, 3));
+
+        var (_, formulaPositions) = Solve(
+            SyntheticArcs.Disc() with { FormulaParameterIds = new HashSet<long> { Diameter } }, (Diameter, 3));
+
+        Assert.Equal(positions, formulaPositions);
+    }
+
+    // The circle faces: two ends of the outline made of the facets, and a row of flat sides for each half.
+    [Fact]
+    public void ACircleExtrudesToAFacetedCylinder()
+    {
+        var (model, positions) = Solve(SyntheticArcs.Disc());
+        var keys = new List<FamilyFaceKey>();
+
+        var faces = FamilyExtrusionBuilder.Faces(model.Extrusions[0], positions, key =>
+        {
+            keys.Add(key);
+            return 0;
+        });
+
+        Assert.Equal(2 + 12, faces.Count);
+        Assert.Equal(6, keys.Count(key => key == new FamilyFaceKey(FamilyFaceKind.Side, 0, 0)));
+        Assert.Equal(6, keys.Count(key => key == new FamilyFaceKey(FamilyFaceKind.Side, 0, 1)));
+        var caps = faces.Where(face => face.OuterVertices!.Count == 12).ToList();
+        Assert.Equal(2, caps.Count);
+        Assert.All(faces.SelectMany(face => face.OuterVertices!),
+            point => Assert.Equal(1, Math.Sqrt(point[0] * point[0] + point[1] * point[1]), 1e-9));
+        // The sides face outward. The caps face inward, as the file stores the caps of every circle it holds (17 extrusions
+        // of the corpus, drawn either way round), and the corners of each face wind round its normal.
+        foreach (var face in faces)
+        {
+            double outward = Enumerable.Range(0, 3).Sum(i => face.Normal[i] * (face.OuterVertices![0][i] - (i == 2 ? 1 : 0)));
+            Assert.True(face.OuterVertices!.Count == 12 ? outward < 0 : outward > 0);
+            var corners = face.OuterVertices;
+            var wound = new double[3];
+            for (int i = 0; i < corners.Count; i++)
+            {
+                var (a, b) = (corners[i], corners[(i + 1) % corners.Count]);
+                wound[0] += a[1] * b[2] - a[2] * b[1];
+                wound[1] += a[2] * b[0] - a[0] * b[2];
+                wound[2] += a[0] * b[1] - a[1] * b[0];
+            }
+            Assert.True(Enumerable.Range(0, 3).Sum(i => face.Normal[i] * wound[i]) > 0);
+        }
+    }
+
+    // A ring of two circles, the hole drawn the other way round (the extrusion of the flange ring of the sample valve): the
+    // caps of the outer circle face inward, as those of a circle alone, and carry the hole.
+    [Fact]
+    public void ARingOfTwoCirclesHasItsCapsFacingInward()
+    {
+        // 0, 1 centre; 2, 3 outer and inner radius; 4, 5 ends of the extrusion; 6..9 the corners at +-2 and +-1 on the axis of U.
+        double[] positions = [0, 0, 2, 1, 0, 1, 2, -2, 1, -1];
+        FamilyVertex Corner(int u) => new(u, 1, 1);
+        FamilyArcSegment Half(int radius, int way, int quarter) => new(0, 1, radius, way, quarter, 2, 6);
+        var ring = new FamilyExtrusion(50, [[Corner(6), Corner(7)], [Corner(8), Corner(9)]], 2, 4, 5,
+            new Dictionary<FamilyFaceKey, int>(), null, null,
+            [[Half(2, 1, 0), Half(2, 1, 2)], [Half(3, -1, 0), Half(3, -1, 2)]]);
+
+        var faces = FamilyExtrusionBuilder.Faces(ring, positions, _ => 0);
+
+        var caps = faces.Where(face => face.InnerVertices != null).ToList();
+        Assert.Equal(2, caps.Count);
+        Assert.Equal([1.0, -1.0], caps.Select(cap => cap.Normal[2]));
+        Assert.All(caps, cap => Assert.Single(cap.InnerVertices!));
+        // Each corner of a face winds round its normal, the hole against the outline.
+        foreach (var cap in caps)
+        {
+            double Wound(List<double[]> loop) => Enumerable.Range(0, loop.Count)
+                .Sum(i => loop[i][0] * loop[(i + 1) % loop.Count][1] - loop[(i + 1) % loop.Count][0] * loop[i][1]);
+            Assert.True(cap.Normal[2] * Wound(cap.OuterVertices!) > 0);
+            Assert.True(cap.Normal[2] * Wound(cap.InnerVertices![0]) < 0);
+        }
+    }
+
+    [Fact]
+    public void ASideFacetOfAnArcFacesOutwardAtTheMiddleOfItsTurn()
+    {
+        var (model, positions) = Solve(SyntheticArcs.RoundedLeaf());
+
+        var faces = FamilyExtrusionBuilder.Faces(model.Extrusions[0], positions, _ => 0);
+
+        // The first facet of the corner at the front right turns from -90° to -60°: its normal is at -75°.
+        var facet = faces.First(face => face.OuterVertices!.Count == 4 && Math.Abs(face.Normal[0] - Math.Cos(-Math.PI * 5 / 12)) < 1e-9);
+        Assert.Equal(Math.Sin(-Math.PI * 5 / 12), facet.Normal[1], 1e-9);
+    }
+
+    [Fact]
+    public void TheStoredFacetedStateMatches()
+    {
+        foreach (var records in new[] { SyntheticArcs.Disc(), SyntheticArcs.RoundedLeaf() })
+        {
+            var model = Model(records);
+            var stored = FamilyExtrusionBuilder.Faces(model.Extrusions[0],
+                model.Variables.Select(v => v.Stored).ToArray(), _ => 40);
+            var values = new Dictionary<long, double>
+                { [Width] = 3, [Height] = 2, [Diameter] = 2, [Radius] = 0.25 };
+
+            var refusal = FamilySavedState.Check(model, values, (_, _) => 40,
+                new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = stored });
+
+            Assert.Null(refusal);
+        }
+    }
+
+    [Fact]
+    public void AStoredCylinderWithOtherFacetsIsAMismatch()
+    {
+        var model = Model(SyntheticArcs.Disc());
+        var other = Model(SyntheticArcs.Disc().WithExtrusion(e => e with
+        {
+            FaceFacets = new Dictionary<int, int> { [2] = 4, [3] = 4 },
+        }));
+        var stored = FamilyExtrusionBuilder.Faces(other.Extrusions[0], other.Variables.Select(v => v.Stored).ToArray(), _ => 40);
+
+        var refusal = FamilySavedState.Check(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2 },
+            (_, _) => 40, new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = stored });
+
+        Assert.Equal("saved-state-mismatch", refusal?.Code);
+    }
+}
+
+/// <summary>Families with arcs in the profile of their extrusion.</summary>
+internal static class SyntheticArcs
+{
+    public static FamilySketchLine Arc(int id, int sketch, double[] centre, double radius, double start, double end,
+        bool flipped = false)
+    {
+        double[] x = [1, 0, 0], y = flipped ? [0, -1, 0] : [0, 1, 0];
+        double[] At(double angle) => [.. Enumerable.Range(0, 3)
+            .Select(i => centre[i] + radius * (Math.Cos(angle) * x[i] + Math.Sin(angle) * y[i]))];
+        return new(id, sketch, false, At(start), At(end), new FamilyArc(centre, x, y, radius, start, end));
+    }
+
+    private static FamilySketchLine Line(int id, double[] start, double[] end) => new(id, 40, true, start, end);
+
+    private static FamilyArcEndAngle[] EndAngles(params int[] arcs) =>
+        [.. arcs.SelectMany(arc => new[] { new FamilyArcEndAngle(40, arc, 0), new FamilyArcEndAngle(40, arc, 1) })];
+
+    /// <summary>A circle of the diameter 2 made of two half arcs about the origin, extruded 2 up from the level; its centre
+    /// is on both centre planes and the radial dimension 25 labels it (by default its diameter, with the parameter 102).</summary>
+    public static FamilyRecords Disc(bool flipped = false, long style = 9, double value = 2, long parameter = 102)
+    {
+        FamilyPlaneRecord[] planes =
+        [
+            new(1, "RefPlane", 1, [0, 0, 0], [1, 0, 0]), new(4, "RefPlane", 4, [0, 0, 0], [0, 1, 0]),
+            new(7, "Level", 0, [0, 0, 0], [0, 0, 1]), new(8, "RefPlane", 8, [0, 0, 2], [0, 0, 1]),
+        ];
+        FamilyDimensionRecord[] dimensions =
+        [
+            SyntheticFamily.Linear(24, 2, 8, [(7, 0, -1), (8, 0, -1)], [0], [101], [2]),
+            SyntheticFamily.Alignment(30, 0, (1, 0, -1), (41, 1, -1)), SyntheticFamily.Alignment(31, 1, (4, 0, -1), (41, 1, -1)),
+            SyntheticFamily.Alignment(34, 2, (8, 0, -1), (SyntheticFamily.Extrusion, 0, -1)),
+        ];
+        FamilySketchLine[] lines =
+        [
+            Arc(41, 40, [0, 0, 0], 1, 0, Math.PI, flipped), Arc(42, 40, [0, 0, 0], 1, Math.PI, 2 * Math.PI, flipped),
+        ];
+        FamilySketchJoint[] joints = [new(41, 1, 42, 0), new(42, 1, 41, 0)];
+        var extrusion = new FamilyExtrusionRecord(SyntheticFamily.Extrusion, 40, 0, 2, [0, 0, 0], [0, 0, 1], new(7, 0, -1),
+            [[0, 1]], new Dictionary<int, FamilyProfileCurve> { [0] = new(41, false), [1] = new(42, false) },
+            new Dictionary<int, int[]> { [1] = [1], [0] = [2], [2] = [3, 0], [3] = [3, 1] },
+            new Dictionary<int, int[]>(), new Dictionary<int, int>());
+        return new FamilyRecords(dimensions, lines, joints,
+            [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchArcEndAngleConstrObj")], planes, [extrusion],
+            [
+                new(24, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 7),
+                new(30, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", 41),
+                new(25, "RadialDim", "ArcRef.GeomRef.m_elemId", 41),
+                new(51, "SketchPlane", "OnDatumPlaneRef.OneElementMovablePlaneRef.m_datumPlaneId", 7),
+                new(SyntheticFamily.Extrusion, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40),
+                new(41, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 42),
+                new(42, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 41),
+                new(40, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 41),
+            ], [], new HashSet<long>(), [], [new FamilyRadialDimension(25, new(41, 0, -1), parameter, value, 12, 0, false, style)],
+            EndAngles(41, 42));
+    }
+
+    /// <summary>The circle of <see cref="Disc"/> as the file has it: the closed arc 41 is all the sketch holds, and the profile
+    /// has two half arcs, -1 and -2, that copy it.</summary>
+    public static FamilyRecords ClosedDisc(bool halvesFlipped = false)
+    {
+        var disc = Disc();
+        var circle = disc.Lines[0].Arc!;
+        FamilySketchLine[] lines =
+        [
+            Arc(41, 40, [0, 0, 0], 1, 0, 0) with { End = disc.Lines[0].Start },
+            Arc(-1, 40, [0, 0, 0], 1, 0, Math.PI, halvesFlipped) with { CircleId = 41 },
+            Arc(-2, 40, [0, 0, 0], 1, Math.PI, 2 * Math.PI, halvesFlipped) with { CircleId = 41 },
+        ];
+        return disc with
+        {
+            Lines = lines,
+            Joints = [new(-1, 1, -2, 0), new(-2, 1, -1, 0)],
+            Constraints = [new(40, "VarSketchPPConstrObj")],
+            ArcEndAngles = [],
+            Extrusions = [disc.Extrusions[0] with
+            {
+                ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(-1, false), [1] = new(-2, false) },
+            }],
+            Referrers = disc.Referrers.Where(r => r.ClassName != "CurveElem").ToList(),
+        };
+    }
+
+    /// <summary>The box of <see cref="SyntheticFamily.Leaf"/> with its four corners rounded: lines 41 to 44 as before, and
+    /// the arcs 45 to 48 at the corners, each labelled by the parameter 103 (a radius, 0.25 at the stored state).</summary>
+    public static FamilyRecords RoundedLeaf()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        const double a = 1.5, b = 0.5, c = 0.25;
+        FamilySketchLine[] lines =
+        [
+            Line(41, [-a + c, -b, 0], [a - c, -b, 0]), Line(42, [a, -b + c, 0], [a, b - c, 0]),
+            Line(43, [a - c, b, 0], [-a + c, b, 0]), Line(44, [-a, b - c, 0], [-a, -b + c, 0]),
+            Arc(45, 40, [a - c, -b + c, 0], c, -Math.PI / 2, 0), Arc(46, 40, [a - c, b - c, 0], c, 0, Math.PI / 2),
+            Arc(47, 40, [-a + c, b - c, 0], c, Math.PI / 2, Math.PI),
+            Arc(48, 40, [-a + c, -b + c, 0], c, Math.PI, 3 * Math.PI / 2),
+        ];
+        FamilySketchJoint[] joints =
+        [
+            new(41, 1, 45, 0), new(45, 1, 42, 0), new(42, 1, 46, 0), new(46, 1, 43, 0),
+            new(43, 1, 47, 0), new(47, 1, 44, 0), new(44, 1, 48, 0), new(48, 1, 41, 0),
+        ];
+        int[] order = [41, 45, 42, 46, 43, 47, 44, 48];
+        var extrusion = leaf.Extrusions[0] with
+        {
+            Loops = [[0, 1, 2, 3, 4, 5, 6, 7]],
+            ProfileCurves = order.Select((line, key) => (line, key))
+                .ToDictionary(item => item.key, item => new FamilyProfileCurve(item.line, false)),
+            FaceHistory = new Dictionary<int, int[]>[] { new() { [1] = [1], [0] = [2] } }[0]
+                .Concat(Enumerable.Range(0, 8).ToDictionary(i => 2 + i, i => new[] { 3, i })).ToDictionary(p => p.Key, p => p.Value),
+        };
+        var radials = Enumerable.Range(0, 4)
+            .Select(i => new FamilyRadialDimension(61 + i, new(45 + i, 0, -1), 103, c, 12, 0, false, 0)).ToList();
+        return leaf with
+        {
+            Lines = lines,
+            Joints = joints,
+            Constraints = [.. leaf.Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            Extrusions = [extrusion],
+            Referrers = [.. leaf.Referrers, .. radials.Select(r => new FamilyReferrer(r.Id, "RadialDim", "ArcRef.GeomRef.m_elemId", r.Arc.ElementId))],
+            RadialDimensions = radials,
+            ArcEndAngles = EndAngles(45, 46, 47, 48),
+        };
+    }
+}
