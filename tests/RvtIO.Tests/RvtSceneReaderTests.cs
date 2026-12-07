@@ -916,6 +916,103 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
+    public void ArchivedParameterNamesAndLevelEvidenceReadOnlyListsWithMissingNames()
+    {
+        const int category = -1012107, level = -2000240, elevation = -1007102;
+        using var stream = new ReadCountingStream();
+        var scratch = new SceneMeshScratch(stream);
+        var named = new Element
+        {
+            Parameters =
+            [
+                new() { Id = category, Value = 0 }, new() { Id = category, Value = level },
+                new() { Id = elevation, Value = 8.5 }, new() { Id = elevation, Value = 9.0 },
+                new() { Id = 123, Definition = new Definition { Name = "Existing" } },
+            ],
+        };
+        var unnamed = new Element
+        {
+            Parameters = [new() { Id = elevation, Value = "Invalid first value" },
+                new() { Id = elevation, Value = 2.5 }, new() { Id = 123, Value = 12 }],
+        };
+        scratch.ArchiveParameters(named);
+        scratch.ArchiveParameters(unnamed);
+        Dictionary<int, string> names = new() { [123] = "From definition" };
+
+        var resolved = ElementBuilder.ResolveParameterNamesAndLevelFacts(named, names);
+        Assert.Equal(0, stream.Reads);
+        Assert.True(resolved.IsStoredLevel);
+        Assert.True(resolved.HasElevationParameter);
+        Assert.Equal(8.5, resolved.FirstElevation);
+
+        var missing = ElementBuilder.ResolveParameterNamesAndLevelFacts(unnamed, new Dictionary<int, string>());
+        Assert.Equal(0, stream.Reads);
+        Assert.True(missing.HasUnnamedDefinition);
+        Assert.Null(missing.FirstElevation);
+        missing = ElementBuilder.ResolveParameterNamesAndLevelFacts(unnamed, names);
+        Assert.Equal(1, stream.Reads);
+        Assert.Null(missing.FirstElevation);
+        Assert.Equal("From definition", unnamed.ReadParameters[2].DefinitionName);
+        Assert.Equal("Existing", named.ReadParameters[4].DefinitionName);
+        scratch.ArchiveParameters(unnamed);
+        Assert.False(unnamed.ArchivedParameterNameFacts!.Value.HasUnnamedDefinition);
+    }
+
+    [Fact]
+    public void ArchivedFamilyNameReferencesUseTheFirstValueAndTrackAppendedDefaults()
+    {
+        const int family = -1002051, type = -1002050;
+        using var stream = new ReadCountingStream();
+        var scratch = new SceneMeshScratch(stream);
+        var first = new Element { Parameters = [new() { Id = family, Value = "Invalid" }, new() { Id = family, Value = 78 }] };
+        var second = new Element { Parameters = [new() { Id = family, Value = 81 }, new() { Id = family, Value = 82 }] };
+        var appended = new Element { Parameters = [new() { Id = type, Value = 1101 }] };
+        Assert.Equal(0, first.FamilyNameReferenceId);
+        Assert.Equal(81, second.FamilyNameReferenceId);
+        foreach (var element in new[] { first, second, appended }) scratch.ArchiveParameters(element);
+        Assert.Equal(0, first.FamilyNameReferenceId);
+        Assert.Equal(81, second.FamilyNameReferenceId);
+        Assert.Equal(0, appended.FamilyNameReferenceId);
+        Assert.Equal(0, stream.Reads);
+
+        ElementBuilder.AddCategoryAndFamilyParams(new RevitFileInfo { Elements = [first, second, appended] }, scratch.ArchiveParameters);
+        int readsBeforeLookup = stream.Reads;
+        Assert.Equal(0, first.FamilyNameReferenceId);
+        Assert.Equal(81, second.FamilyNameReferenceId);
+        Assert.Equal(1101, appended.FamilyNameReferenceId);
+        Assert.Equal(readsBeforeLookup, stream.Reads);
+        appended.Parameters.Single(parameter => parameter.Id == family).Value = 1159;
+        Assert.Equal(1159, appended.FamilyNameReferenceId);
+        scratch.ArchiveParameters(appended);
+        Assert.Equal(1159, appended.FamilyNameReferenceId);
+    }
+
+    [Fact]
+    public void ArchivedProductTypeReferencesKeepFirstPositiveDefinitionsInParameterOrder()
+    {
+        using var stream = new ReadCountingStream();
+        var scratch = new SceneMeshScratch(stream);
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1002050, Value = 11 },
+                Reference("ELEM_TYPE_PARAM", -1), Reference("ELEM_FAMILY_AND_TYPE_PARAM", 42),
+                Reference("ELEM_TYPE_PARAM", 43), Reference("ELEM_TYPE_PARAM", 44),
+            ],
+        };
+        Assert.Equal(43, element.FamilyTypeId);
+        Assert.Equal(42, element.GetTypeReferenceId(includeFamilyAndType: true));
+        scratch.ArchiveParameters(element);
+        Assert.Equal(43, element.FamilyTypeId);
+        Assert.Equal(42, element.GetTypeReferenceId(includeFamilyAndType: true));
+        Assert.Equal(0, stream.Reads);
+
+        static Parameter Reference(string name, int value) =>
+            new() { Id = 123, Value = value, Definition = new Definition { Name = name } };
+    }
+
+    [Fact]
     public void WorksharingOwnersUseTheEmittedCategoryWithoutRetainingParameterLists()
     {
         using var stream = new MemoryStream();

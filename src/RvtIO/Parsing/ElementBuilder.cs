@@ -3031,6 +3031,7 @@ internal static partial class ElementBuilder
         internal bool HasDesignOptionName { get; private set; }
         private bool hasDemolishedPhase;
         private int typeValue;
+        internal int FamilyNameReferenceId { get; private set; }
 
         internal void Observe(Parameter parameter)
         {
@@ -3038,7 +3039,10 @@ internal static partial class ElementBuilder
             {
                 case -1140362: hasCategory = true; break;
                 case -1140363: hasCategoryMt = true; break;
-                case -1002051: hasFamily = true; break;
+                case -1002051 when !hasFamily:
+                    hasFamily = true;
+                    if (parameter.Value is int familyId && familyId > 0) FamilyNameReferenceId = familyId;
+                    break;
                 case -1002050: if (parameter.Value is int id && id > 1000) typeValue = id; break;
                 case -1002108: hasHost = true; break;
                 case -1001370: hasOffset = true; break;
@@ -3094,6 +3098,28 @@ internal static partial class ElementBuilder
             if (additions.Count != 0) element.Parameters.AddRange(additions);
             archiveParameters?.Invoke(element);
         }
+    }
+
+    internal static Element.ParameterNameFacts ResolveParameterNamesAndLevelFacts(Element element,
+        IReadOnlyDictionary<int, string> names)
+    {
+        var archived = element.ArchivedParameterNameFacts;
+        if (archived is { } stored && (!stored.HasUnnamedDefinition || names.Count == 0)) return stored;
+
+        var facts = new Element.ParameterNameFacts();
+        int index = 0;
+        foreach (var parameter in element.ReadParameters)
+        {
+            if (facts.Observe(parameter) && names.TryGetValue(parameter.Id, out var name))
+            {
+                var editable = element.Parameters[index];
+                editable.Definition ??= new Definition();
+                editable.Definition.Id = parameter.Id;
+                editable.Definition.Name = name;
+            }
+            index++;
+        }
+        return facts;
     }
 
     /// <summary>
@@ -6858,8 +6884,8 @@ internal static partial class ElementBuilder
                 continue;
             }
 
-            var famParam = e.ReadParameters.FirstOrDefault(p => p.Id == -1002051);
-            if (famParam?.Value is int famId && famId > 0)
+            int famId = e.FamilyNameReferenceId;
+            if (famId > 0)
             {
                 if (state.ElementNameTable.TryGetValue((uint)famId, out var tblName))
                 {
@@ -6877,8 +6903,8 @@ internal static partial class ElementBuilder
             // Fallback: look at type element's ELEM_FAMILY_PARAM
             if (hasTypeParam && elemByIdLookup.TryGetValue(typeId, out var typeElem))
             {
-                var typeFam = typeElem.ReadParameters.FirstOrDefault(p => p.Id == -1002051);
-                if (typeFam?.Value is int typeFamId && typeFamId > 0 && idToName.TryGetValue(typeFamId, out var typeFamName))
+                int typeFamId = typeElem.FamilyNameReferenceId;
+                if (typeFamId > 0 && idToName.TryGetValue(typeFamId, out var typeFamName))
                 {
                     e.FamilyName = typeFamName; viaTypeElement++;
                     continue;
@@ -6988,34 +7014,14 @@ internal static partial class ElementBuilder
         state.SceneParameterNames = null;
         if (releaseExportData) state.ElemStrings = [];
         const int BIP_LEVEL_ELEV = -1007102;
-        const int BIP_ELEM_CATEGORY = -1012107;
-        const int OST_LEVELS = -2000240;
         var levelElemIdSet = new HashSet<int>();
         var levelSamples = new List<(IReadOnlyList<int> References, double Elevation)>();
         foreach (var e in rvtInfo.Elements)
         {
-            int index = -1;
-            bool sawLevelElevation = false;
-            foreach (var p in e.ReadParameters)
-            {
-                index++;
-                if (p.Id == BIP_ELEM_CATEGORY && p.Value is OST_LEVELS)
-                    levelElemIdSet.Add(e.Id);
-                if (p.Id == BIP_LEVEL_ELEV && !sawLevelElevation)
-                {
-                    sawLevelElevation = true;
-                    if (p.Value is double elevation && e.ReadReferences is { Count: > 0 } references)
-                        levelSamples.Add((references, elevation));
-                }
-                if (p.Id > 0 && string.IsNullOrEmpty(p.DefinitionName)
-                    && paramDefNames.TryGetValue(p.Id, out var paramName))
-                {
-                    var editable = e.Parameters[index];
-                    editable.Definition ??= new Definition();
-                    editable.Definition.Id = p.Id;
-                    editable.Definition.Name = paramName;
-                }
-            }
+            var facts = ResolveParameterNamesAndLevelFacts(e, paramDefNames);
+            if (facts.IsStoredLevel) levelElemIdSet.Add(e.Id);
+            if (facts.FirstElevation is double elevation && e.ReadReferences is { Count: > 0 } references)
+                levelSamples.Add((references, elevation));
             state.ArchiveSceneParameters?.Invoke(e);
         }
 
@@ -7055,7 +7061,8 @@ internal static partial class ElementBuilder
                 {
                     if (!inferredLevelElevs.TryGetValue(levelId, out double elev)) continue;
                     if (!elemByIdLookup.TryGetValue(levelId, out var levelElem)) continue;
-                    if (levelElem.ReadParameters.Any(p => p.Id == BIP_LEVEL_ELEV)) continue; // already set
+                    if (levelElem.ArchivedParameterNameFacts?.HasElevationParameter
+                        ?? levelElem.ReadParameters.Any(p => p.Id == BIP_LEVEL_ELEV)) continue; // already set
 
                     BipNames.Lookup.TryGetValue(BIP_LEVEL_ELEV, out string? bipName);
                     levelElem.Parameters.Add(new Parameter

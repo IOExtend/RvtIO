@@ -1923,6 +1923,50 @@ namespace RvtIO.Model
 
         internal IReadOnlyList<Parameter> ReadParameters => _parameters ?? _storedParameters!;
 
+        internal int FamilyNameReferenceId
+        {
+            get
+            {
+                if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                    return archived.FamilyNameReferenceId;
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id == (int)BuiltIns.BuiltInParameter.ELEM_FAMILY_PARAM)
+                        return parameter.Value is int id && id > 0 ? id : 0;
+                return 0;
+            }
+        }
+
+        internal struct ParameterNameFacts
+        {
+            private double elevation;
+            private bool hasElevation;
+            internal bool HasElevationParameter { get; private set; }
+            internal bool IsStoredLevel { get; private set; }
+            internal bool HasUnnamedDefinition { get; private set; }
+            internal readonly double? FirstElevation => hasElevation ? elevation : null;
+
+            internal bool Observe(Parameter parameter)
+            {
+                if (parameter.Id == -1012107 && parameter.Value is (int)BuiltIns.BuiltInCategory.OST_Levels)
+                    IsStoredLevel = true;
+                if (parameter.Id == (int)BuiltIns.BuiltInParameter.LEVEL_ELEV && !HasElevationParameter)
+                {
+                    HasElevationParameter = true;
+                    if (parameter.Value is double value)
+                    {
+                        elevation = value;
+                        hasElevation = true;
+                    }
+                }
+                if (parameter.Id <= 0 || !string.IsNullOrEmpty(parameter.DefinitionName)) return false;
+                HasUnnamedDefinition = true;
+                return true;
+            }
+        }
+
+        internal ParameterNameFacts? ArchivedParameterNameFacts =>
+            _parameters == null && _storedParameters is IArchivedParameters archived ? archived.NameFacts : null;
+
         internal enum ProductParameter
         {
             PhaseCreated = (int)BuiltIns.BuiltInParameter.PHASE_CREATED,
@@ -1988,6 +2032,8 @@ namespace RvtIO.Model
 
         internal interface IArchivedParameters : IReadOnlyList<Parameter>
         {
+            int FamilyNameReferenceId { get; }
+            ParameterNameFacts NameFacts { get; }
             int FamilyTypeId { get; }
             int FamilyAndTypeReferenceId { get; }
             int? FirstBuiltInTypeParameterValue { get; }

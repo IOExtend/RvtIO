@@ -124,15 +124,32 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         bool seenDesignOption = false, hasDesignOptionName = false, isMainModel = false;
         int? firstBuiltInTypeParameterValue = null;
         var typeParameters = new TypeParameterReferences();
+        int familyTypeId = -1, familyAndTypeReferenceId = -1;
         int firstTypeVote = -1;
         int? productPhase = null, exportToIfc = null, exportTypeToIfc = null;
         bool seenExportToIfc = false, seenExportTypeToIfc = false;
         DimensionValue height = default, panelHeight = default, width = default, panelWidth = default;
         var categoryFamily = new ElementBuilder.CategoryFamilyParameterState();
+        var nameFacts = new Element.ParameterNameFacts();
         for (int index = 0; index < parameters.Count; index++)
         {
             var parameter = parameters[index];
             categoryFamily.Observe(parameter);
+            nameFacts.Observe(parameter);
+            // The public type reference uses definition names and skips nonpositive values.
+            if (familyTypeId < 0 && parameter.Value is int referenceId && referenceId > 0)
+            {
+                switch (parameter.DefinitionName)
+                {
+                    case "ELEM_TYPE_PARAM":
+                        familyTypeId = referenceId;
+                        if (familyAndTypeReferenceId < 0) familyAndTypeReferenceId = referenceId;
+                        break;
+                    case "ELEM_FAMILY_AND_TYPE_PARAM" when familyAndTypeReferenceId < 0:
+                        familyAndTypeReferenceId = referenceId;
+                        break;
+                }
+            }
             zeroReferences |= parameter.ClassifyZeroReference();
             switch ((BuiltInParameter)parameter.Id)
             {
@@ -222,8 +239,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (NeedsOtherDimension(height, panelHeight) || NeedsOtherDimension(width, panelWidth))
             localRules |= Element.LocalParameterRules.PanelDimensions;
         archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, workset,
-            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue, typeParameters, firstTypeVote,
-            new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily);
+            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
+            typeParameters, firstTypeVote, familyTypeId, familyAndTypeReferenceId,
+            new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily, nameFacts);
         ClearOutput();
         return archived;
     }
@@ -370,9 +388,12 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         private int capacity;
         private bool needsMainModelName;
         private ElementBuilder.CategoryFamilyParameterState categoryFamily;
+        private Element.ParameterNameFacts nameFacts;
         private TypeParameterReferences typeParameters;
         internal ElementParameterArchive Owner => store;
         public int Count { get; private set; }
+        public int FamilyNameReferenceId => categoryFamily.FamilyNameReferenceId;
+        public Element.ParameterNameFacts NameFacts => nameFacts;
         public int FamilyTypeId { get; private set; }
         public int FamilyAndTypeReferenceId { get; private set; }
         public int? FirstBuiltInTypeParameterValue { get; private set; }
@@ -402,6 +423,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 store.WriteParameter(writer, parameter);
                 AppendEncoded();
                 categoryFamily.Observe(parameter);
+                nameFacts.Observe(parameter);
                 Count++;
                 needsMainModelName = false;
             }
@@ -431,6 +453,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     if (parameter.Id == (int)BuiltInParameter.DESIGN_OPTION_ID)
                         needsMainModelName = !categoryFamily.HasDesignOptionName;
                     categoryFamily.Observe(parameter);
+                    nameFacts.Observe(parameter);
                     typeParameters.Observe(parameter, Count);
                     Count++;
                 }
@@ -464,9 +487,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase,
             Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
             Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
-            TypeParameterReferences typeParameters, int firstTypeVote,
+            TypeParameterReferences typeParameters, int firstTypeVote, int familyTypeId, int familyAndTypeReferenceId,
             Element.ProductParameterValues productParameters, bool needsMainModelName,
-            ElementBuilder.CategoryFamilyParameterState categoryFamily)
+            ElementBuilder.CategoryFamilyParameterState categoryFamily, Element.ParameterNameFacts nameFacts)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
             if (block != null && Count == parameters.Count && data.Length == block.Length
@@ -475,8 +498,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             Count = parameters.Count;
             this.needsMainModelName = needsMainModelName;
             this.categoryFamily = categoryFamily;
-            FamilyTypeId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: false);
-            FamilyAndTypeReferenceId = Element.FindTypeReferenceId(parameters, includeFamilyAndType: true);
+            this.nameFacts = nameFacts;
+            FamilyTypeId = familyTypeId;
+            FamilyAndTypeReferenceId = familyAndTypeReferenceId;
             FirstBuiltInTypeParameterValue = firstBuiltInTypeParameterValue;
             this.typeParameters = typeParameters;
             FirstTypeVote = firstTypeVote;
