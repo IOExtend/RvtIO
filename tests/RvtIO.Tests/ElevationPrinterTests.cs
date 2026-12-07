@@ -3351,6 +3351,34 @@ public class ElevationPrinterTests
             edge => Assert.Equal(gap, edge));
     }
 
+    [Fact]
+    public void WithoutSlabSeams_DropsTheSpanWhereASlabEdgeTouchesTheFloorAndKeepsTheRest()
+    {
+        const int floors = (int)BuiltInCategory.OST_Floors, edges = (int)BuiltInCategory.OST_EdgeSlab;
+        // The floor's underside runs from 0 to 900; the slab edge's top lies on it from 300 to 900.
+        var chords = new List<(double X1, double Y1, double X2, double Y2, double Nx, double Ny, double Nz, int TypeId,
+            int CategoryId, double Depth)>
+        {
+            (900, -100, 0, -100, 0, 0, -1, 1, floors, 0),
+            (900, -100, 300, -100, 0, 0, 1, 2, edges, 0),
+            (900, -100, 300, -100, 0, 0, -1, 2, edges, 0),
+            // Two floors that touch keep their own cut lines.
+            (200, -100, 100, -100, 0, 0, 1, 3, floors, 0),
+        };
+        var owners = new Dictionary<int, (int ElementId, int CategoryId)>
+        {
+            [0] = (10, floors), [1] = (20, edges), [2] = (20, edges), [3] = (30, floors),
+        };
+        ElevationPrinter.CollectedEdge Chord(int i) => new(chords[i].X1, chords[i].Y1, chords[i].X2, chords[i].Y2, 0, 0, -1, -1, 0, 0, 0, 0,
+            true, chords[i].CategoryId);
+
+        var floor = Assert.Single(ElevationPrinter.WithoutSlabSeams(Chord(0), 0, owners, chords));
+        Assert.Equal((300, -100, 0, -100), (floor.X1, floor.Y1, floor.X2, floor.Y2));
+        Assert.Empty(ElevationPrinter.WithoutSlabSeams(Chord(1), 1, owners, chords));
+        // A face turned the same way as the floor's underside is not a seam.
+        Assert.Single(ElevationPrinter.WithoutSlabSeams(Chord(2), 2, owners, chords));
+    }
+
     [Theory]
     [InlineData("section", 50, true, false, true)]
     [InlineData("section", 100, true, false, true)]

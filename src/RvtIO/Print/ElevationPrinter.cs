@@ -373,6 +373,7 @@ public static partial class ElevationPrinter
         var rawChords = new List<(double X1, double Y1, double X2, double Y2,
             double Nx, double Ny, double Nz, int TypeId, int CategoryId, double Depth)>();
         var wallChordSources = new Dictionary<int, (int WallId, int MaterialId)>();
+        var slabChordOwners = new Dictionary<int, (int ElementId, int CategoryId)>();
         var wallCutRegions = new List<(int WallId, int MaterialId, List<(double X, double Y)> Ring)>();
         bool hideModel = planeView?.LookupParameter(BuiltInParameter.VIEW_MODEL_DISPLAY_MODE)?.Value is 2;
         bool detailPath = window != null || isDetail || cropWindow != null;
@@ -1565,6 +1566,8 @@ public static partial class ElevationPrinter
                         if (nl > 1e-12) { nnx = face.Normal[0] / nl; nny = face.Normal[1] / nl; nnz = face.Normal[2] / nl; }
                         if (wallMaterial is int chordMaterial)
                             wallChordSources.Add(rawChords.Count, (element.Id, chordMaterial));
+                        if (categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab)
+                            slabChordOwners.Add(rawChords.Count, (element.Id, categoryId));
                         rawChords.Add((ax, ay, bx, by, nnx, nny, nnz,
                             element.TypeId, element.CategoryId ?? 0, planeDepth));
                         if (fixtureBase && Math.Abs(ay - by) < 1e-6)
@@ -2572,6 +2575,10 @@ public static partial class ElevationPrinter
                 var covers = wallCutRegions.Where(region => region.WallId != source.WallId
                     && region.MaterialId == source.MaterialId).Select(region => region.Ring);
                 cutChords.AddRange(VisibleTerrainEdges([edge], covers, [], coverBoundary: false));
+            }
+            else if (slabChordOwners.ContainsKey(i))
+            {
+                cutChords.AddRange(WithoutSlabSeams(edge, i, slabChordOwners, rawChords));
             }
             else
             {

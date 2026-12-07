@@ -3271,6 +3271,15 @@ residual is not missing geometry in most places:
   sheet). The title-block lines on the same pages already agreed. The power diagram falls from 0.69 to 0.49, the duct
   sheet from 0.69 to 0.45 and the legend from 0.35 to 0.27, the mean from 0.541 to 0.521, and no other page changes.
 
+- A slab edge against its floor. A detail at grade carries a floor 100 mm thick and a haunched slab edge under it; their
+  cuts touch along 600 mm of the floor's underside, and each cut drew its own 0.7 mm line there. The reference draws
+  the outline of the two as one slab: the span is absent, and the floor's underside stays only where nothing hangs
+  from it. The chords of a floor and of a slab edge on one line with opposite face normals now cancel over their common
+  span, and nothing else does (two floors that touch keep both lines). The section sheet of that model falls from 0.80
+  to 0.79 and no other page changes. Round caps on every stroke were measured in the same round, since the reference
+  draws all of its strokes with them: the mean moves from 0.521 to 0.519 but one page gets worse (0.82 to 0.84), so the
+  strokes stay as they were.
+
 - Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
   that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped
   over all pages. Two changes were tried: reading a flat face on its plane, and judging an edge stretch by stretch.
