@@ -318,6 +318,72 @@ public class TfStreamWalkerStreamingTests
     }
 
     [Fact]
+    public void TargetLocationIndexReplaysLaterTargetsWithoutReadingThePartitions()
+    {
+        const int chunkSize = 2_000_000, segmentSize = 11_000_000;
+        var bytes = new byte[6 * chunkSize + 200];
+        Write(32, 101, 0x0346);
+        Write(chunkSize - 13, 102, 0x07D7); // marker crosses a physical chunk
+        Write(2 * chunkSize + 57, 103, 0x07D6);
+        Write(5 * chunkSize + 32, 104, 0x07D7);
+        Write(6 * chunkSize + 100, 105, 0x0346);
+        byte[][] chunks = bytes.Chunk(chunkSize).ToArray();
+        using var scratch = new TargetReadCountingStream();
+        var backed = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        foreach (var chunk in chunks) backed.Add(chunk);
+
+        HashSet<uint> initial = [101, 104];
+        HashSet<uint> later = [101, 102, 103, 104, 105];
+        var first = new List<(uint Owner, ushort Class)>();
+        var index = TfStreamWalker.ScanTargetLocations(backed, initial,
+            (_, cls, id, _) => first.Add((id, cls)), maxCachedHits: 5, segmentTarget: segmentSize);
+        Assert.NotNull(index);
+        Assert.Equal(5, index.Count);
+        Assert.Equal(Expected(initial), first);
+
+        int readsBeforeReplay = scratch.Reads;
+        var replayed = new List<(uint Owner, ushort Class)>();
+        index.Visit(later, (_, cls, id, _) => replayed.Add((id, cls)));
+        Assert.Equal(readsBeforeReplay, scratch.Reads);
+        Assert.Equal(Expected(later), replayed);
+
+        var fallback = new List<(uint Owner, ushort Class)>();
+        Assert.Null(TfStreamWalker.ScanTargetLocations(backed, initial,
+            (_, cls, id, _) => fallback.Add((id, cls)), maxCachedHits: 4, segmentTarget: segmentSize));
+        Assert.Equal(first, fallback);
+
+        fallback.Clear();
+        Assert.Null(TfStreamWalker.ScanTargetLocations(backed, initial,
+            (_, cls, id, _) => fallback.Add((id, cls)), maxBufferedHits: 0, maxCachedHits: 5, segmentTarget: segmentSize));
+        Assert.Equal(first, fallback);
+
+        List<(uint Owner, ushort Class)> Expected(HashSet<uint> targets)
+        {
+            var result = new List<(uint Owner, ushort Class)>();
+            TfStreamWalker.ScanBlocks(chunks, targets, (_, _, _, cls, id) => result.Add((id, cls)), segmentTarget: segmentSize);
+            return result;
+        }
+
+        void Write(int offset, uint owner, ushort cls)
+        {
+            BitConverter.GetBytes(owner).CopyTo(bytes, offset);
+            BitConverter.GetBytes(20u).CopyTo(bytes, offset + 8);
+            BitConverter.GetBytes(cls).CopyTo(bytes, offset + 12);
+        }
+    }
+
+    private sealed class TargetReadCountingStream : MemoryStream
+    {
+        internal int Reads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Reads++;
+            return base.Read(buffer);
+        }
+    }
+
+    [Fact]
     public void LocatedBlocksUseLongOffsetsInTheConcatenatedChunks()
     {
         using var scratch = new MemoryStream();

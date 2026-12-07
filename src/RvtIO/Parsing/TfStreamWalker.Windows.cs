@@ -48,21 +48,38 @@ internal static partial class TfStreamWalker
             ScanTargetSegment(source, start, length, limit, maxBlock, targetIds, visit);
     }
 
-    internal static void ScanTargetLocations(IReadOnlyList<byte[]> chunks, HashSet<uint> targetIds,
-        LocatedTargetVisitor visit, int maxBufferedHits = 262_144)
+    internal readonly record struct TargetLocation(long Start, uint Size, uint Owner, int Segment, ushort Class);
+
+    internal sealed class TargetLocationIndex(PartitionChunks.WindowSource source, List<TargetLocation> hits)
+    {
+        internal int Count => hits.Count;
+
+        internal void Visit(HashSet<uint> targetIds, LocatedTargetVisitor visit)
+        {
+            foreach (var hit in hits)
+                if (targetIds.Contains(hit.Owner))
+                    visit(hit.Size, hit.Class, hit.Owner, new(source, hit.Start, checked((int)hit.Size + 16)));
+        }
+    }
+
+    internal static TargetLocationIndex? ScanTargetLocations(IReadOnlyList<byte[]> chunks, HashSet<uint> targetIds,
+        LocatedTargetVisitor visit, int maxBufferedHits = 262_144, int maxCachedHits = 0, int segmentTarget = SegmentTarget)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxBufferedHits);
-        if (targetIds.Count == 0) return;
+        ArgumentOutOfRangeException.ThrowIfNegative(maxCachedHits);
+        if (targetIds.Count == 0) return null;
         if (chunks is not PartitionChunks { Store: not null } stored)
         {
             ScanLocated(chunks, targetIds, (_, _, size, cls, owner, block) => visit(size, cls, owner, block));
-            return;
+            return null;
         }
 
         var source = new PartitionChunks.WindowSource(stored);
         var bytes = new byte[(int)Math.Min(source.Length, WindowStep + MaxTargetBlock + 16)];
-        List<(long Start, uint Size, ushort Class, uint Owner)>[] hits = [new(), new(), new()];
-        foreach (var (start, length, limit) in source.Segments(SegmentTarget, MaxTargetBlock))
+        List<TargetLocation>[] hits = [new(), new(), new()];
+        List<TargetLocation>? cached = maxCachedHits == 0 ? null : new();
+        int segment = 0;
+        foreach (var (start, length, limit) in source.Segments(segmentTarget, MaxTargetBlock))
         {
             int count = 0;
             for (int position = 0; position < limit && count <= maxBufferedHits;)
@@ -72,27 +89,51 @@ internal static partial class TfStreamWalker
                 long windowStart = start + position;
                 int windowLength = end - position;
                 source.Read(windowStart, bytes.AsSpan(0, windowLength));
-                ScanWindow(bytes, windowLength, 0, stop - position, null, MaxTargetBlock, targetIds, (_, offset, size, cls, owner) =>
+                bool cacheWindow = cached != null;
+                ScanWindow(bytes, windowLength, 0, stop - position, null, MaxTargetBlock,
+                    cacheWindow ? null : targetIds, (_, offset, size, cls, owner) =>
                 {
+                    var hit = new TargetLocation(windowStart + offset, size, owner, segment, cls);
+                    if (cached != null)
+                    {
+                        if (cached.Count == maxCachedHits) cached = null;
+                        else cached.Add(hit);
+                    }
+                    if (cacheWindow && !targetIds.Contains(owner)) return;
                     if (count++ < maxBufferedHits)
                     {
                         int group = cls == 0x07D7 ? 0 : cls == 0x07D6 ? 1 : 2;
-                        hits[group].Add((windowStart + offset, size, cls, owner));
+                        hits[group].Add(hit);
                     }
                 });
                 position = stop;
             }
 
             if (count > maxBufferedHits)
+            {
+                // The buffered scan may have left windows unread. A partial index cannot answer later searches.
+                cached = null;
                 ScanTargetSegment(source, start, length, limit, MaxTargetBlock, targetIds,
                     (_, _, size, cls, owner, block) => visit(size, cls, owner, block));
+            }
             else
                 // Defer only offsets so the window can be released, then replay the established marker order.
                 foreach (var group in hits)
                     foreach (var hit in group)
                         visit(hit.Size, hit.Class, hit.Owner, new(source, hit.Start, checked((int)hit.Size + 16)));
             foreach (var group in hits) group.Clear();
+            segment++;
         }
+
+        if (cached == null) return null;
+        cached.Sort(static (a, b) =>
+        {
+            int bySegment = a.Segment.CompareTo(b.Segment);
+            if (bySegment != 0) return bySegment;
+            int byClass = b.Class.CompareTo(a.Class); // 0x07D7, 0x07D6, 0x0346
+            return byClass != 0 ? byClass : a.Start.CompareTo(b.Start);
+        });
+        return new(source, cached);
     }
 
     private static void ScanTargetSegment(PartitionChunks.WindowSource source, long start, int length, int limit,

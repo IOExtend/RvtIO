@@ -356,7 +356,7 @@ internal static partial class TfStreamWalker
     }
 
     private static void ScanWindow(byte[] bytes, int length, int start, int stop, byte? marker, int maxBlock,
-        HashSet<uint> targetIds, BlockVisitor visit)
+        HashSet<uint>? targetIds, BlockVisitor visit)
     {
         int end = Math.Min(stop, length - 13) + 12;
         if (marker == null && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
@@ -379,7 +379,7 @@ internal static partial class TfStreamWalker
         {
             int bs = p - 12;
             uint eid = BitConverter.ToUInt32(bytes, bs);
-            if (!targetIds.Contains(eid)) return;
+            if (targetIds != null && !targetIds.Contains(eid)) return;
             uint ds = BitConverter.ToUInt32(bytes, bs + 8);
             if (ds >= 20 && ds < maxBlock && bs + 16L + ds <= length)
                 visit(bytes, bs, ds, BitConverter.ToUInt16(bytes, p), eid);

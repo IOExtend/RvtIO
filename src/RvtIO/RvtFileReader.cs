@@ -3723,6 +3723,9 @@ public partial class RvtFileReader
                 foreach (var r in rec.References)
                     if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missingIds.Add((uint)r);
         if (notReferredTo != null) missingIds.ExceptWith(notReferredTo);
+        TfStreamWalker.TargetLocationIndex? targetLocations = null;
+        int cachedTargetScans = 0;
+        bool cacheTargetLocations = OperatingSystem.IsBrowser() && paged && notReferredTo is { Count: > 0 };
         ScanForMissing(missingIds, reportScan: true);
         // The scan counts the blocks of a room it meets: an id is a target of one scan only.
         var scanned = missingIds;
@@ -3762,6 +3765,9 @@ public partial class RvtFileReader
                 scanned.UnionWith(missing);
             }
         }
+        if (targetLocations != null && progress != null)
+            Console.WriteLine($"IOExtend geometry target index: reused in {cachedTargetScans} searches");
+        targetLocations = null;
         state.CollectedGReps = null;
         progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
         ReadOwnWallPlanarBodies(state, wallGReps, recoveryProgress, recoveryQueue != null);
@@ -3778,16 +3784,21 @@ public partial class RvtFileReader
             var scanGReps = new List<RecoveryJob>();
             bool scanSlices = dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
             if (paged && scanSlices)
-                TfStreamWalker.ScanTargetLocations(state.Chunks, missingIds, (size, cls, id, block) =>
+            {
+                if (targetLocations != null)
                 {
-                    if (cls == 0x0346 || state.RoomNameSource.ContainsKey(id))
-                    {
-                        var (seg, start) = block.Read();
-                        VisitTarget(seg, start, size, cls, id, block);
-                    }
-                    else if (!state.GrepBlocks.ContainsKey(id))
-                        scanGReps.Add(new RecoveryJob(block, size, id));
-                });
+                    targetLocations.Visit(missingIds, VisitLocation);
+                    cachedTargetScans++;
+                }
+                else
+                {
+                    targetLocations = TfStreamWalker.ScanTargetLocations(state.Chunks, missingIds, VisitLocation,
+                        maxCachedHits: cacheTargetLocations ? 262_144 : 0);
+                    if (cacheTargetLocations && progress != null)
+                        Console.WriteLine($"IOExtend geometry target index: {targetLocations?.Count ?? 0} cached locations");
+                    cacheTargetLocations = false;
+                }
+            }
             else if (paged)
                 TfStreamWalker.ScanLocated(state.Chunks, missingIds,
                     (seg, bs, ds, cls, id, block) => VisitTarget(seg, bs, ds, cls, id, block));
@@ -3800,6 +3811,17 @@ public partial class RvtFileReader
                     var (data, start) = segmentSources.Retain(seg, bs, (int)ds + 16);
                     VisitTarget(seg, bs, ds, cls, id, new(data, start, (int)ds + 16, null));
                 }, segmentSources);
+
+            void VisitLocation(uint size, ushort cls, uint id, PartitionChunks.Block block)
+            {
+                if (cls == 0x0346 || state.RoomNameSource.ContainsKey(id))
+                {
+                    var (seg, start) = block.Read();
+                    VisitTarget(seg, start, size, cls, id, block);
+                }
+                else if (!state.GrepBlocks.ContainsKey(id))
+                    scanGReps.Add(new RecoveryJob(block, size, id));
+            }
 
             void VisitTarget(byte[] seg, int bs, uint ds, ushort cls, uint eid, PartitionChunks.Block block)
             {
