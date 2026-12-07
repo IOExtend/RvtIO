@@ -349,10 +349,15 @@ public partial class RvtFileReader
             sourceRecordBytes = allocated;
             sourceRecordTimer.Restart();
         }
+        if (wideSchema == null && state.ReadSourceSceneGeometry && _options.PreviewOwnGeometry is { } preview
+            && FileSchema.Read(root) is { Release: 2022 } savedSchema)
+            ShowIndexedPreview(partitionStreams, framedStreams, savedSchema, state,
+                id => id is >= 0 and <= int.MaxValue && state.ElemTable.ContainsKey((uint)id),
+                includeDetailLevels: !_options.SceneOnly, preview);
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag,
             readSceneGeometry: state.ReadSourceSceneGeometry, sceneOnly: _options.SceneOnly,
             captureCurveLengths: _options.ReadSourceCurveLengths && !r22View,
-            trace: sourceRecordTimer == null ? null : TraceSourceRecords);
+            trace: sourceRecordTimer == null ? null : TraceSourceRecords, previewOwnGeometry: _options.PreviewOwnGeometry);
         ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
         // A rewritten file: from here on the read works on the rewritten streams, and the streams of the file itself are
         // read once more, for the type references of their records. With those prepared now the streams of the file go
@@ -1672,7 +1677,7 @@ public partial class RvtFileReader
         IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams, IReadOnlyList<PartitionFraming.Framed?> framedStreams,
         FileSchema? schema, TextWriter? diag, bool readSceneGeometry = false, bool sceneOnly = false,
         bool captureCurveLengths = false,
-        Action<string>? trace = null)
+        Action<string>? trace = null, Func<int, int, GRepData, bool>? previewOwnGeometry = null)
     {
         if (schema == null) return;
         state.WideSchema = schema;
@@ -1699,9 +1704,12 @@ public partial class RvtFileReader
         var wallShim = new Dictionary<uint, ElementRecord>();
         uint Key(long sourceId) => ids == null ? (uint)sourceId : (uint)ids.Key(sourceId);
         long SourceId(uint key) => ids == null ? key : ids.SourceId((int)key);
-        var index = WideElementRecords.BuildIndexWithPartitions(partitionStreams, schema,
-            id => ids == null ? id is >= 0 and <= uint.MaxValue && state.AllKnownIds.Contains((uint)id)
-                : ids.TryGetKey(id, out int key) && state.AllKnownIds.Contains((uint)key),
+        bool Wanted(long id) => ids == null ? id is >= 0 and <= uint.MaxValue && state.AllKnownIds.Contains((uint)id)
+            : ids.TryGetKey(id, out int key) && state.AllKnownIds.Contains((uint)key);
+        if (previewOwnGeometry != null && readSceneGeometry
+            && ShowIndexedPreview(partitionStreams, framedStreams, schema, state, Wanted, !sceneOnly, previewOwnGeometry))
+            previewOwnGeometry = null;
+        var index = WideElementRecords.BuildIndexWithPartitions(partitionStreams, schema, Wanted,
             (sourceId, data, offset, size, cls, partition) =>
             {
                 uint id = Key(sourceId);
@@ -1940,7 +1948,7 @@ public partial class RvtFileReader
         if (readSceneGeometry)
         {
             // Scene consumers use the visible body. Detached detail levels supply IFC quantities.
-            ReadSourceSceneGeometry(state, schemaDocument, framedStreams, diag, includeDetailLevels: !sceneOnly);
+            ReadSourceSceneGeometry(state, schemaDocument, framedStreams, diag, includeDetailLevels: !sceneOnly, previewOwnGeometry);
             trace?.Invoke("geometry from source schema");
         }
         if (gridBlocks.Count > 0) state.GridAxes = gridReader!.Build();
@@ -1949,11 +1957,14 @@ public partial class RvtFileReader
     }
 
     internal static void ReadSourceSceneGeometry(ParsingState state, SchemaDocument schema,
-        IReadOnlyList<PartitionFraming.Framed?> partitions, TextWriter? diag, bool includeDetailLevels = true)
+        IReadOnlyList<PartitionFraming.Framed?> partitions, TextWriter? diag, bool includeDetailLevels = true,
+        Func<int, int, GRepData, bool>? previewOwnGeometry = null)
     {
         var reader = new NativeGRepReader(schema, captureSceneGraph: true, includeDetailLevels,
             fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
         var sourceTypes = schema.Classes.Where(type => type.Name is "GElement" or "GRep").Select(type => type.Id).ToHashSet();
+        var previewSchema = previewOwnGeometry == null ? null : state.WideSchema;
+        var previewSymbol = previewSchema?.ByName("Symbol");
         var ids = state.ElementIds;
         int RuntimeId(long source) => ids?.Key(source) ?? unchecked((int)source);
         Func<long, int> replayId = source => ids == null ? unchecked((int)source)
@@ -1998,6 +2009,18 @@ public partial class RvtFileReader
             var geometry = result is { } decoded ? decoded.Geometry : ReadLocally();
             if (geometry == null) return;
             built++;
+            if (previewOwnGeometry != null && previewSymbol != null && geometry.Instances.Count == 0 && geometry.Faces.Count > 0
+                && state.ElemTable.ContainsKey((uint)owner)
+                && state.HeaderCategories.TryGetValue((uint)owner, out var category) && category is int categoryId
+                && state.HeaderDesignOptions.GetValueOrDefault((uint)owner) == -1
+                && state.NativeRootClassNames.TryGetValue((uint)owner, out string? className)
+                && previewSchema!.ByName(className) is { } rootClass && !previewSchema.IsSubclassOf(rootClass.Id, previewSymbol.Id)
+                && state.NativeParams.TryGetValue((uint)owner, out var native)
+                && HasPreviewPlacement(native.Fields)
+                && state.HeaderBoundingBoxes.GetValueOrDefault((uint)owner) is { Present: true, Box: { Length: 6 } headerBox }
+                && ContainsGeometryBounds(headerBox, geometry.BoundingBox)
+                && !previewOwnGeometry(owner, categoryId, geometry))
+                previewOwnGeometry = null;
             var stored = job.Stored;
             if (stored == null && state.PartitionScratch is { } scratch)
                 stored = new PartitionChunks.Block(job.Data, job.Start, job.Length, scratch);
@@ -2011,6 +2034,7 @@ public partial class RvtFileReader
                 return reader.ReadSceneGeometry(data, start, job.Length, owner, RuntimeId);
             }
         }
+
     }
 
     private static void ReadNarrowGridAxes(RootStorage root, ParsingState state, TextWriter? diag)

@@ -132,6 +132,8 @@ public class RvtReaderOptions
     public Func<Stream>? CreatePartitionScratch { get; set; }
 
     internal bool SceneOnly { get; set; }
+
+    internal Func<int, int, RvtIO.Internal.GRepData, bool>? PreviewOwnGeometry { get; set; }
     internal bool ReadSourceSceneGeometry { get; set; }
     internal bool ReadSourceCurveLengths { get; set; }
     internal Action<Model.Element>? ArchiveSceneGeometry { get; set; }

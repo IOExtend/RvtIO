@@ -20,6 +20,10 @@ internal static class ProductRules
     /// "Assignment - Rectangular opening (floor)"). Faces whose flags are not known (placed from a nested symbol) count as filled.</summary>
     internal static bool HasOnlyUnfilledFaces(Element element) => element.Geometry?.HasOnlyUnfilledFaces == true;
 
+    internal static bool IsGeometryPreviewCategory(int category) =>
+        (BuiltInCategory)category is BuiltInCategory.OST_Walls or BuiltInCategory.OST_Floors or BuiltInCategory.OST_Roofs
+            or BuiltInCategory.OST_StructuralColumns or BuiltInCategory.OST_StructuralFraming;
+
     internal static bool IsUnfilledFace(GeoFace face) =>
         face.GInfoFlags is uint flags && (flags & FaceFillFlag) == 0;
 

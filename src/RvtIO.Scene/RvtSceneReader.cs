@@ -154,7 +154,63 @@ public static class RvtSceneReader
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
             CreatePartitionScratch = options?.CreatePartitionScratch,
+            PreviewOwnGeometry = CreateGeometryPreview(options),
         };
+
+    private static Func<int, int, Internal.GRepData, bool>? CreateGeometryPreview(RvtSceneOptions? options)
+    {
+        if (options?.EarlyGeometryPreview is not { } report || !options.ReadSourceSceneGeometry) return null;
+
+        const int elementBudget = 24;
+        const int faceBudgetPerElement = 256;
+        const int vertexBudgetPerElement = 2048;
+        string key = options.ModelKey ?? "RVT";
+        var preview = new SceneDocument { Title = key };
+        preview.Models.Add(new SceneModel { Id = ModelId, Key = key, Name = key, SourceFormat = "rvt", SourceLengthUnit = "ft" });
+        var included = new HashSet<int>();
+        bool reported = false;
+        return (owner, category, source) =>
+        {
+            // The first preview uses project structures whose own meshes do not depend on a resolved symbol.
+            if (reported) return false;
+            if (!ProductRules.IsGeometryPreviewCategory(category)
+                || included.Contains(owner) || source.Faces.Count > faceBudgetPerElement) return true;
+            int vertices = 0;
+            foreach (var face in source.Faces)
+            {
+                vertices += face.Vertices?.Count ?? 4;
+                if (face.InnerVertices is { } holes)
+                    foreach (var hole in holes) vertices += hole.Count;
+                vertices += face.InnerLoops.Count * 4;
+                if (vertices > vertexBudgetPerElement) return true;
+            }
+
+            if (Parsing.ElementBuilder.BuildGeometryData(source, separateFacesWithDistinctOpenings: true)
+                is not { HasOnlyUnfilledFaces: false } body)
+                return true;
+            var (meshes, _) = ElementMeshes.Triangulate(body.ReadFaces, static _ => 0, body.GhostNodes is { Count: > 0 });
+            if (meshes.Count == 0 || meshes[0].Positions.Length < 3) return true;
+            var positions = meshes[0].Positions;
+            var origin = new MeshVector(positions[0], positions[1], positions[2]);
+            preview.Elements.Add(new SceneElement { Id = owner, ModelId = ModelId, Kind = SceneNodeKind.Element });
+            foreach (var mesh in meshes)
+            {
+                var geometry = Geometry(preview.Geometries.Count + 1, mesh, origin);
+                preview.Geometries.Add(geometry);
+                preview.Instances.Add(new SceneInstance
+                {
+                    ElementId = owner,
+                    GeometryId = geometry.Id,
+                    Transform = Transform3d.Translate(Vector(origin) * MetresPerFoot),
+                });
+            }
+            included.Add(owner);
+            if (included.Count != elementBudget) return true;
+            reported = true;
+            report(preview);
+            return false;
+        };
+    }
 
     /// <summary>The scene diagnostics of a read: <c>read-cut</c> for each stream a reader limit cut, then for each stream read, in
     /// the order read, the members that failed to decode, were rebuilt by structural recovery or decoded without a matching

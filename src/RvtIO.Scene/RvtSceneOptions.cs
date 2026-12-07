@@ -31,6 +31,11 @@ public sealed class RvtSceneOptions
     /// This skips conversion to the Revit 2022 layout. Off by default.</summary>
     public bool ReadSourceSceneGeometry { get; set; }
 
+    /// <summary>Receives at most one partial scene while source project geometry is still being decoded.
+    /// It contains a bounded selection of real geometry without element properties. Some files produce
+    /// only the complete scene. The callback runs on the calling thread.</summary>
+    public Action<IOScene.SceneDocument>? EarlyGeometryPreview { get; set; }
+
     /// <summary>Draws the circular edges of cylinders with the points the file stores, so a circle looks round instead of a polygon
     /// of about eight sides. It is <see cref="RvtReaderOptions.FineCircularEdges"/> of the read, and for a family file it also cuts
     /// the curved faces finer on their surfaces (<see cref="RvtIO.Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>); default false,
