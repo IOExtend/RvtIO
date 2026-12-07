@@ -2861,9 +2861,9 @@ internal static partial class ElementBuilder
             }
         }
 
-        static void ApplyPhase(Element element, int index, int parameterId, int value, bool needsUpdate)
+        void ApplyPhase(Element element, int index, int parameterId, int value, bool needsUpdate)
         {
-            if (needsUpdate)
+            if (needsUpdate && (archiveParameters == null || !element.TryReplaceArchivedPhase(parameterId == -1012100, value)))
             {
                 var editable = element.Parameters[index];
                 editable.Value = Parameter.BoxParsedValue(value);
@@ -7510,7 +7510,7 @@ internal static partial class ElementBuilder
         foreach (var element in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
             if (worksets != null) ApplyWorkset(element, worksets, nonWorkshared2027);
-            if (phaseValue != null) SetUnresolvedCreatedPhase(element, phaseValue);
+            if (phaseValue != null) SetUnresolvedCreatedPhase(element, phaseValue, useArchive: true);
             TryFixWallStructuralUsage(element);
             FixWallBaseConstraint(element);
         }
@@ -7523,12 +7523,13 @@ internal static partial class ElementBuilder
         object? phaseValue = Parameter.BoxParsedValue(domPhase);
 
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
-            SetUnresolvedCreatedPhase(e, phaseValue);
+            SetUnresolvedCreatedPhase(e, phaseValue, useArchive: archiveParameters != null);
     }
 
-    private static void SetUnresolvedCreatedPhase(Element e, object? phaseValue)
+    private static void SetUnresolvedCreatedPhase(Element e, object? phaseValue, bool useArchive)
     {
         if (e.CanSkipArchivedLocalRule(Element.LocalParameterRules.UnresolvedCreatedPhase)) return;
+        if (useArchive && phaseValue is int id && e.TryReplaceArchivedPhase(created: true, id)) return;
         int index = -1;
         foreach (var parameter in e.ReadParameters)
         {

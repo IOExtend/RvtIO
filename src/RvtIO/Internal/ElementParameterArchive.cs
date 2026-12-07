@@ -26,6 +26,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     private enum DimensionValue : byte { Absent, Other, Double }
 
+    [Flags]
+    private enum PhaseFields : byte { None = 0, Created = 1, Demolished = 2 }
+
     private struct TypeParameterReferences
     {
         private Element.TypeParameterReference type;
@@ -109,6 +112,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         var zeroReferences = Parameter.ZeroReferenceKinds.None;
         int firstPhase = -1;
         Element.ArchivedPhaseParameter createdPhase = new(-1, null), demolishedPhase = new(-1, null);
+        var editablePhases = PhaseFields.None;
         var workset = Element.WorksetParameter.Absent;
         bool quantityPlaceholder = false;
         bool hasFreeHost = false;
@@ -157,7 +161,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     {
                         createdPhase = ReadPhase(parameter, index);
                         productPhase = parameter.Value as int?;
+                        if (CanDeferPhaseEdit(parameter)) editablePhases |= PhaseFields.Created;
                     }
+                    else editablePhases &= ~PhaseFields.Created;
                     if (parameter.Value is int phase)
                     {
                         if (phase < 0) localRules |= Element.LocalParameterRules.UnresolvedCreatedPhase;
@@ -165,7 +171,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     }
                     break;
                 case BuiltInParameter.PHASE_DEMOLISHED:
-                    if (!demolishedPhase.IsPresent) demolishedPhase = ReadPhase(parameter, index);
+                    if (!demolishedPhase.IsPresent)
+                    {
+                        demolishedPhase = ReadPhase(parameter, index);
+                        if (CanDeferPhaseEdit(parameter)) editablePhases |= PhaseFields.Demolished;
+                    }
                     break;
                 case BuiltInParameter.IFC_EXPORT_ELEMENT when !seenExportToIfc:
                     seenExportToIfc = true;
@@ -237,7 +247,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (hasScheduleLevelSource && !hasScheduleLevel) localRules |= Element.LocalParameterRules.ScheduleLevel;
         if (NeedsOtherDimension(height, panelHeight) || NeedsOtherDimension(width, panelWidth))
             localRules |= Element.LocalParameterRules.PanelDimensions;
-        archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, workset,
+        archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, editablePhases, workset,
             quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
             typeParameters, firstTypeVote, familyTypeId, familyAndTypeReferenceId,
             new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily, nameFacts);
@@ -293,13 +303,18 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         => new(index, parameter.StorageType == StorageType.ElementId && !parameter.HasNoRevitValue
             && !parameter.HasResolvedZeroElementId && parameter.Value is int id ? id : null);
 
-    private Parameter[] Read(PartitionChunks.Chunk block, int count)
+    private static bool CanDeferPhaseEdit(Parameter parameter) =>
+        parameter.StorageType != StorageType.Double && !parameter.HasResolvedZeroElementId
+        && !(parameter.StorageType == StorageType.ElementId && parameter.Value is 0)
+        && parameter.DefinitionName is not ("ELEM_TYPE_PARAM" or "ELEM_FAMILY_AND_TYPE_PARAM");
+
+    private Parameter[] Read(PartitionChunks.Chunk block, ParameterList list)
     {
         lock (readLock)
         {
             if (ReferenceEquals(cached, block)) return cachedParameters!;
             var reader = new ParameterArchiveReader(backing.Read(block));
-            var parameters = new Parameter[count];
+            var parameters = new Parameter[list.Count];
             for (int i = 0; i < parameters.Length; i++)
             {
                 int id = reader.ReadInt32();
@@ -324,6 +339,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 if (reader.ReadBoolean()) parameter.ConversionFactor = reader.ReadDouble();
                 if (reader.ReadBoolean()) parameter.NativeElementId = reader.ReadInt64();
             }
+            list.ApplyPhaseEdits(parameters);
             cached = block;
             return cachedParameters = parameters;
         }
@@ -389,6 +405,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         private ElementBuilder.CategoryFamilyParameterState categoryFamily;
         private Element.ParameterNameFacts nameFacts;
         private TypeParameterReferences typeParameters;
+        private PhaseFields editablePhases;
+        // Keep updates separate from the encoded page until a full list edit writes it back.
+        private PhaseFields phaseEdits;
         internal ElementParameterArchive Owner => store;
         public int Count { get; private set; }
         public int FamilyNameReferenceId => categoryFamily.FamilyNameReferenceId;
@@ -408,9 +427,55 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public bool NeedsValueFinalization { get; private set; }
         public Element.LocalParameterRules LocalRules { get; private set; }
         public Element.ProductParameterValues ProductParameters { get; private set; }
-        public Parameter this[int index] => store.Read(block!, Count)[index];
-        public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, Count)).GetEnumerator();
+        public Parameter this[int index] => store.Read(block!, this)[index];
+        public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, this)).GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public bool TryReplacePhase(bool created, int value)
+        {
+            var field = created ? PhaseFields.Created : PhaseFields.Demolished;
+            if ((editablePhases & field) == 0) return false;
+            lock (store.readLock)
+            {
+                var phase = created ? CreatedPhase : DemolishedPhase;
+                if (phase.ElementId == value) return true;
+                phase = phase with { ElementId = value };
+                if (created)
+                {
+                    CreatedPhase = phase;
+                    ProductParameters = ProductParameters with { PhaseCreated = value };
+                    FirstPositiveCreatedPhase = value > 0 ? value : -1;
+                    if (value < 0) LocalRules |= Element.LocalParameterRules.UnresolvedCreatedPhase;
+                    else LocalRules &= ~Element.LocalParameterRules.UnresolvedCreatedPhase;
+                }
+                else DemolishedPhase = phase;
+                phaseEdits |= field;
+                if (value == 0)
+                {
+                    ZeroReferences |= Parameter.ZeroReferenceKinds.Phase;
+                    NeedsValueFinalization = true;
+                    // Removing zero would need to recount any other contributions to those summaries.
+                    editablePhases &= ~field;
+                }
+                if (ReferenceEquals(store.cached, block))
+                    SetPhase(store.cachedParameters![phase.Index], value);
+                return true;
+            }
+        }
+
+        internal void ApplyPhaseEdits(Parameter[] parameters)
+        {
+            if ((phaseEdits & PhaseFields.Created) != 0)
+                SetPhase(parameters[CreatedPhase.Index], CreatedPhase.ElementId!.Value);
+            if ((phaseEdits & PhaseFields.Demolished) != 0)
+                SetPhase(parameters[DemolishedPhase.Index], DemolishedPhase.ElementId!.Value);
+        }
+
+        private static void SetPhase(Parameter parameter, int value)
+        {
+            parameter.Value = Parameter.BoxParsedValue(value);
+            parameter.StorageType = StorageType.ElementId;
+        }
 
         public void ApplyMainModelDesignOptionName()
         {
@@ -448,7 +513,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 foreach (var parameter in additions)
                 {
                     if (parameter.Id == (int)BuiltInParameter.PHASE_DEMOLISHED)
+                    {
                         DemolishedPhase = ReadPhase(parameter, Count);
+                        if (CanDeferPhaseEdit(parameter)) editablePhases |= PhaseFields.Demolished;
+                    }
                     if (parameter.Id == (int)BuiltInParameter.DESIGN_OPTION_ID)
                         needsMainModelName = !categoryFamily.HasDesignOptionName;
                     categoryFamily.Observe(parameter);
@@ -483,7 +551,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         }
 
         internal void Save(ReadOnlySpan<byte> data, List<Parameter> parameters, Parameter.ZeroReferenceKinds zeroReferences,
-            int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase,
+            int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase, PhaseFields editablePhases,
             Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
             Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
             TypeParameterReferences typeParameters, int firstTypeVote, int familyTypeId, int familyAndTypeReferenceId,
@@ -491,7 +559,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             ElementBuilder.CategoryFamilyParameterState categoryFamily, Element.ParameterNameFacts nameFacts)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
-            if (block != null && Count == parameters.Count && data.Length == block.Length
+            if (phaseEdits == PhaseFields.None && block != null && Count == parameters.Count && data.Length == block.Length
                 && data.SequenceEqual(store.backing.Read(block))) return;
             ReplaceBlock(data);
             Count = parameters.Count;
@@ -507,6 +575,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             FirstPositiveCreatedPhase = firstPhase;
             CreatedPhase = createdPhase;
             DemolishedPhase = demolishedPhase;
+            this.editablePhases = editablePhases;
+            phaseEdits = PhaseFields.None;
             Workset = workset;
             HasHostQuantityPlaceholder = quantityPlaceholder;
             HasFreeHostParameter = hasFreeHost;

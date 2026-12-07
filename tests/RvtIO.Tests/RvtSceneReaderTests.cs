@@ -1159,6 +1159,102 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
+    public void StoredPhaseEditsUpdateCachedAndReloadedParametersWithoutScratchTransfers()
+    {
+        const int created = -1012100, demolished = -1012101;
+        using var stream = new ReadCountingStream();
+        var scratch = new SceneMeshScratch(stream);
+        var element = new Element
+        {
+            Id = 1,
+            SerializedCreatedPhaseId = 7,
+            SerializedDemolishedPhaseId = 8,
+            Parameters = [Phase(created, -1), Phase(demolished, -1)],
+        };
+        var other = new Element { Id = 2, Parameters = [Phase(created, -1)] };
+        var info = new RevitFileInfo { Elements = [element, other] };
+        foreach (var entry in info.Elements) scratch.ArchiveParameters(entry);
+        Assert.Equal(-1, element.ReadParameters[0].Value);
+        int reads = stream.Reads;
+        byte[] original = stream.ToArray();
+
+        ElementBuilder.ApplyStoredPhases(info, new Dictionary<uint, ushort> { [7] = 3065, [8] = 3065 },
+            archiveParameters: scratch.ArchiveParameters);
+        ElementBuilder.FinalizeArchivedLocalParameters(info, null, scratch.ArchiveParameters);
+
+        Assert.Equal(reads, stream.Reads);
+        Assert.Equal(original, stream.ToArray());
+        Assert.Equal(7, element.FirstPositiveCreatedPhase);
+        Assert.Equal(7, other.FirstPositiveCreatedPhase);
+        Assert.True(element.CanSkipArchivedLocalRule(Element.LocalParameterRules.UnresolvedCreatedPhase));
+        Assert.Equal(7, element.FirstProductParameterInteger(Element.ProductParameter.PhaseCreated));
+        Assert.Equal(7, element.ReadParameters[0].Value);
+        Assert.Equal(7, other.ReadParameters[0].Value);
+        Assert.Equal(8, element.ReadParameters[1].Value);
+        Assert.True(element.ReadParameters[1].IsReadOnly);
+
+        // Reverting to the original bytes through a full edit still has to replace the summaries.
+        element.Parameters[0].Value = -1;
+        element.Parameters[1].Value = -1;
+        scratch.ArchiveParameters(element);
+        Assert.Equal(-1, element.FirstPositiveCreatedPhase);
+        Assert.Equal(-1, element.ReadParameters[0].Value);
+        Assert.Equal(-1, element.ReadParameters[1].Value);
+
+        static Parameter Phase(int id, int value) =>
+            new() { Id = id, StorageType = StorageType.ElementId, Value = value, IsReadOnly = true };
+    }
+
+    [Fact]
+    public void StoredPhaseEditsPreserveZeroReferencesAndDuplicateCreatedPhaseVotes()
+    {
+        const int created = -1012100;
+        using var stream = new MemoryStream();
+        var scratch = new SceneMeshScratch(stream);
+        var element = new Element { Id = 1, SerializedCreatedPhaseId = 0, Parameters = [Phase(-1), Phase(8)] };
+        scratch.ArchiveParameters(element);
+
+        ElementBuilder.ApplyStoredPhases(new RevitFileInfo { Elements = [element] },
+            new Dictionary<uint, ushort> { [0] = 3065 }, archiveParameters: scratch.ArchiveParameters);
+
+        Assert.Equal(Parameter.ZeroReferenceKinds.Phase, element.ArchivedZeroReferences);
+        Assert.Equal(8, element.FirstPositiveCreatedPhase);
+        Assert.Equal(0, element.ReadParameters[0].Value);
+        Assert.Equal(8, element.ReadParameters[1].Value);
+
+        static Parameter Phase(int value) => new() { Id = created, StorageType = StorageType.ElementId, Value = value };
+    }
+
+    [Fact]
+    public void SettingPhaseZeroFromAMissingValueRecordsItForFinalizationWithoutReadingScratch()
+    {
+        const int created = -1012100;
+        using var stream = new ReadCountingStream();
+        var scratch = new SceneMeshScratch(stream);
+        var missing = new Parameter { Id = created, StorageType = StorageType.Integer, Value = -1 };
+        missing.HasNoRevitValue = true;
+        var element = new Element { Id = 1, SerializedCreatedPhaseId = 0, Parameters = [missing] };
+        var info = new RevitFileInfo { Elements = [element] };
+        var phaseClasses = new Dictionary<uint, ushort> { [0] = 3065, [7] = 3065 };
+        scratch.ArchiveParameters(element);
+
+        ElementBuilder.ApplyStoredPhases(info, phaseClasses, archiveParameters: scratch.ArchiveParameters);
+
+        Assert.Equal(0, stream.Reads);
+        Assert.Equal(Parameter.ZeroReferenceKinds.Phase, element.ArchivedZeroReferences);
+        Assert.False(element.CanSkipArchivedValueFinalization);
+        Assert.Equal(StorageType.ElementId, element.ReadParameters[0].StorageType);
+        Assert.Equal(0, element.ReadParameters[0].Value);
+        Assert.False(element.ReadParameters[0].HasNoRevitValue);
+
+        element.SerializedCreatedPhaseId = 7;
+        ElementBuilder.ApplyStoredPhases(info, phaseClasses, archiveParameters: scratch.ArchiveParameters);
+        Assert.Equal(Parameter.ZeroReferenceKinds.None, element.ArchivedZeroReferences);
+        Assert.True(element.CanSkipArchivedValueFinalization);
+        Assert.Equal(7, element.ReadParameters[0].Value);
+    }
+
+    [Fact]
     public void ArchiveReusesTheSlotOfAnExpandedParameterListWithoutStaleReads()
     {
         using var stream = new MemoryStream();

@@ -2051,6 +2051,7 @@ namespace RvtIO.Model
             ProductParameterValues ProductParameters { get; }
             void ApplyMainModelDesignOptionName();
             void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
+            bool TryReplacePhase(bool created, int value);
         }
 
         [Flags]
@@ -2107,6 +2108,9 @@ namespace RvtIO.Model
             created = demolished = default;
             return false;
         }
+
+        internal bool TryReplaceArchivedPhase(bool created, int value) =>
+            _parameters == null && _storedParameters is IArchivedParameters archived && archived.TryReplacePhase(created, value);
 
         internal WorksetParameter? ArchivedWorkset =>
             _parameters == null && _storedParameters is IArchivedParameters archived ? archived.Workset : null;
