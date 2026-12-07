@@ -2848,6 +2848,62 @@ public class PlanPrinterTests
         Assert.Equal((3 * 304.8, -2 * 304.8, 0.5 * 304.8), Assert.Single(rotated.DetailCircles!));
     }
 
+    // A line drawn in a plan view prints over the model in its line style. Another view's line, a hidden one, one whose
+    // line style the view hides, one drawn as an invisible line and one without a decoded style stay out.
+    [Theory]
+    [InlineData(700, false, false, true, true)]
+    [InlineData(701, false, false, true, false)]
+    [InlineData(700, true, false, true, false)]
+    [InlineData(700, false, true, true, false)]
+    [InlineData(700, false, false, false, false)]
+    [InlineData(700, false, false, true, false, (int)BuiltInCategory.OST_InvisibleLines)]
+    public void CollectLevel_CollectsTheLinesDrawnInTheViewItself(
+        int owner, bool hiddenElement, bool hiddenStyle, bool styled, bool visible, int styleCategory = 71)
+    {
+        const int level = 500, view = 700, id = 800, style = 70;
+        var line = new Element
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Lines, NativeRootClassName = "CurveElem",
+            SerializedOwnerDbViewId = owner,
+            Location = new() { CurveType = "Line", StartPoint = [2, 3, 0], EndPoint = [6, 3, 0] },
+        };
+        if (styled) Add(line, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, style);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), line },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hiddenElement ? [id] : [] },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [view] = hiddenStyle ? [styleCategory] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [style] = (styleCategory, -1, 1, 1, 0, -3000010) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        if (!visible)
+        {
+            Assert.Null(content.DetailLines);
+            return;
+        }
+        var drawn = Assert.Single(PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]).DetailLines!);
+        Assert.Equal(3 * 304.8, drawn.X1, 6);
+        Assert.Equal(-2 * 304.8, drawn.Y1, 6);
+        Assert.Equal(3 * 304.8, drawn.X2, 6);
+        Assert.Equal(-6 * 304.8, drawn.Y2, 6);
+        Assert.Equal(style, drawn.StyleId);
+
+        var with = Lines(content);
+        Assert.Equal(1, with - Lines(PlanPrinter.CollectLevel(document, level)!));
+
+        int Lines(PlanPrinter.PlanContent plan)
+        {
+            var pdf = new PdfDocument();
+            PlanPrinter.DrawContent(pdf.AddPage(PdfPageSize.A3), plan, 100, 20, 20, 0.9, null, document,
+                planViewId: view);
+            return Count(Content(pdf), " l S");
+        }
+    }
+
     [Theory]
     [InlineData(false, false, BuiltInCategory.OST_PlumbingFixtures, 4, 8)]
     [InlineData(true, false, BuiltInCategory.OST_PlumbingFixtures, 4, 8)]

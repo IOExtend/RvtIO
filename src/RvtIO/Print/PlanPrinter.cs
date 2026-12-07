@@ -99,6 +99,7 @@ public static partial class PlanPrinter
         internal List<(double X, double Y, double Radius)>? FixtureCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
+        internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? DetailLines { get; init; }
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
         internal List<PlanRebarPath>? RebarPaths { get; init; }
         internal List<FoundationProjection>? Foundations { get; init; }
@@ -318,6 +319,12 @@ public static partial class PlanPrinter
                 }
                 return profile with { Ring = MapPolygon(profile.Ring), Circle = circle };
             }),
+            DetailLines = content.DetailLines?.Select(line =>
+            {
+                var a = Map(line.X1, line.Y1);
+                var b = Map(line.X2, line.Y2);
+                return (a.X, a.Y, b.X, b.Y, line.StyleId);
+            }).ToList(),
             DetailCircles = content.DetailCircles?.Select(circle =>
             {
                 var center = Map(circle.X, circle.Y);
@@ -1014,6 +1021,7 @@ public static partial class PlanPrinter
         List<(double X, double Y, double Radius)>? fixtureCircles = null;
         List<(double X1, double Y1, double X2, double Y2, bool Cut)>? genericModelLines = null;
         List<(double X, double Y, double Radius)>? detailCircles = null;
+        List<(double X1, double Y1, double X2, double Y2, int StyleId)>? detailLines = null;
         bool opaqueFurniture = viewId is int fixtureView && document.RawData.OpaquePlanViews?.Contains(fixtureView) == true;
         // A wireframe plan that shows surface patterns still fills the top of a beam with its material's solid pattern.
         bool wireframePatterns = viewId is int wireframePatternView
@@ -1110,6 +1118,20 @@ public static partial class PlanPrinter
                 && element.DetailCircle is { } circle)
                 (detailCircles ??= []).Add((circle.X * FeetToMillimetres, circle.Y * FeetToMillimetres,
                     circle.Radius * FeetToMillimetres));
+            if (viewId is int lineView && element.OwnerViewId == lineView
+                && element is { RootClassName: "CurveElem", CategoryId: (int)BuiltInCategory.OST_Lines,
+                    Location: { CurveType: "Line", StartPoint.Length: 3, EndPoint.Length: 3 } drawn }
+                && !(document.RawData.ElemTableIsExact && element.IsDiscovered)
+                && drawn.StartPoint.All(double.IsFinite) && drawn.EndPoint.All(double.IsFinite)
+                && element.LookupParameter(BuiltInParameter.BUILDING_CURVE_GSTYLE)?.Value is int drawnStyle
+                && !(document.RawData.GraphicsStylePens?.TryGetValue(drawnStyle, out var drawnPen) == true
+                    && (drawnPen.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                        || hiddenCategories?.Contains(drawnPen.CategoryId) == true)))
+            {
+                var (x1, y1) = InPlan(drawn.StartPoint);
+                var (x2, y2) = InPlan(drawn.EndPoint);
+                (detailLines ??= []).Add((x1, y1, x2, y2, drawnStyle));
+            }
             if (opaqueFurniture && element is { CategoryId: (int)BuiltInCategory.OST_GenericModel,
                     RootClassName: "FamilyInstance", BoundingBox: { Length: 6 } bounds, Geometry: { } modelGeometry }
                 && planRange is { } modelRange && double.IsFinite(bounds[2]) && double.IsFinite(bounds[5])
@@ -1501,7 +1523,7 @@ public static partial class PlanPrinter
             FramingFloorCovers = !wireframePatterns && framingProfiles?.Any(profile => profile.Fill.HasValue) == true
                 && planRange is { } coverRange
                 ? CollectFramingFloorCovers(document, IsHidden, coverRange.Bottom, coverRange.Cut) : null,
-            DetailCircles = detailCircles, FixtureCircles = fixtureCircles,
+            DetailCircles = detailCircles, DetailLines = detailLines, FixtureCircles = fixtureCircles,
             ProjectedWallTops = viewId is int wallView && planRange is { } wallRange
                 && document.RawData.UnshadedHiddenLineViews?.Contains(wallView) == true
                 ? CollectProjectedWallTops(document, walls.Select(wall => wall.Id), gaps, wallRange.Bottom, wallRange.Cut)
@@ -2341,6 +2363,10 @@ public static partial class PlanPrinter
         else
             foreach (var column in content.Columns)
                 canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2, 1);
+
+        // The lines drawn in the view itself lie over the model and its white covers, each in its line style.
+        if (page != null && content.DetailLines is { Count: > 0 } viewLines)
+            DrawFixtureLines(page, document, viewLines, scale, 0.1, ToX, ToY, clipRect);
 
         if (page != null && content.LegacyStairLabels is { Count: > 0 } stairLabels)
         {
