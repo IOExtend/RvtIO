@@ -3821,7 +3821,9 @@ internal static partial class ElementBuilder
             // Revit 2027 reports the default local workset as 0 through WorksetId and -1 through the parameter.
             int value = nonWorkshared2027 && ws == 0 ? -1 : (int)ws;
             if (existing.Index < 0)
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1002053, "ELEM_PARTITION_PARAM", StorageType.Integer, value));
+            {
+                if (!e.TryAppendArchivedWorkset(value)) e.Parameters.Add(WorksetParameter(value));
+            }
             else if (!existing.HasStoredInteger || existing.Value != value)
             {
                 var editable = e.Parameters[existing.Index];
@@ -3847,6 +3849,9 @@ internal static partial class ElementBuilder
             return Element.WorksetParameter.Absent;
         }
     }
+
+    internal static Parameter WorksetParameter(int value) =>
+        BipHelpers.MakeBipParam(-1002053, "ELEM_PARTITION_PARAM", StorageType.Integer, value);
 
     /// <summary>
     /// The model group an element is a member of, from its GroupMembership cell (422:m_groupId).

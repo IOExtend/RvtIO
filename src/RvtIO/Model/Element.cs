@@ -2052,6 +2052,7 @@ namespace RvtIO.Model
             void ApplyMainModelDesignOptionName();
             void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
             void ApplyEditedByDefault(string user);
+            void AppendWorkset(int value);
             bool TryReplacePhase(bool created, int value);
         }
 
@@ -2117,6 +2118,13 @@ namespace RvtIO.Model
         {
             if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
             archived.ApplyEditedByDefault(user);
+            return true;
+        }
+
+        internal bool TryAppendArchivedWorkset(int value)
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.AppendWorkset(value);
             return true;
         }
 

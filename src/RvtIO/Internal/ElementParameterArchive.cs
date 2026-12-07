@@ -490,6 +490,13 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 AppendParameter(BipHelpers.MakeBipParam(-1002067, "EDITED_BY", StorageType.String, value));
         }
 
+        public void AppendWorkset(int value)
+        {
+            var parameter = ElementBuilder.WorksetParameter(value);
+            AppendParameter(parameter);
+            Workset = Element.WorksetParameter.Read(parameter, Count - 1);
+        }
+
         private void AppendParameter(Parameter parameter)
         {
             try

@@ -1362,7 +1362,7 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
-    public void WorksetsUseArchiveIndexForMatchingAndFallbackValuesWithoutReadingBack()
+    public void WorksetsUseArchiveIndexForMatchingFallbackAndMissingValuesWithoutReadingBack()
     {
         const int workset = -1002053;
         using var stream = new ReadCountingStream();
@@ -1381,17 +1381,24 @@ public class RvtSceneReaderTests
             Id = 2,
             Parameters = [new() { Id = workset, StorageType = StorageType.ElementId, Value = 8 }],
         };
-        var info = new RevitFileInfo { Elements = [matching, fallback] };
-        var state = new RvtIO.Internal.ParsingState { ElemWorksets = { [1] = 4 } };
+        var missing = new Element { Id = 3, Parameters = [new() { Id = 99, Value = "keep" }] };
+        var info = new RevitFileInfo { Elements = [matching, fallback, missing] };
+        var state = new RvtIO.Internal.ParsingState { ElemWorksets = { [1] = 4, [3] = 6 } };
         foreach (var element in info.Elements) scratch.ArchiveParameters(element);
 
+        ElementBuilder.FinalizeArchivedLocalParameters(info, state, scratch.ArchiveParameters);
         ElementBuilder.FinalizeArchivedLocalParameters(info, state, scratch.ArchiveParameters);
 
         Assert.Equal(0, stream.Reads);
         Assert.Equal(4, matching.WorksetId);
         Assert.Equal(8, fallback.WorksetId);
+        Assert.Equal(6, missing.WorksetId);
         Assert.Equal(10, matching.ReadParameters[1].Value);
         Assert.Equal(StorageType.ElementId, fallback.ReadParameters[0].StorageType);
+        Assert.Equal("keep", missing.ReadParameters[0].Value);
+        var added = Assert.Single(missing.ReadParameters, parameter => parameter.Id == workset);
+        Assert.Equal(6, added.Value);
+        Assert.Equal(StorageType.Integer, added.StorageType);
     }
 
     [Fact]
