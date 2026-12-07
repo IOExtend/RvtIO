@@ -383,6 +383,7 @@ public partial class RvtFileReader
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
         bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
         var scanIndex = new StringScanner.ElementIdIndex(state.AllKnownIds);
+        PartitionChunks.ChunkScan? scanAlongsideNames = null;
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
         try
@@ -413,6 +414,21 @@ public partial class RvtFileReader
             Console.WriteLine($"IOExtend property pass: {name} {stop - propertyStepStarted} ms");
             propertyStepStarted = stop;
         }
+        byte[] forgeMarker = System.Text.Encoding.Unicode.GetBytes("autodesk.parameter.aec.revit.");
+        var forgeHitsByChunk = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>?[state.Chunks.Count];
+        var rawCaptionsByChunk = new Dictionary<Guid, string>?[state.Chunks.Count];
+        var ownedCaptionsByChunk = new Dictionary<uint, (Guid Guid, string Caption)>?[state.Chunks.Count];
+        var wallFunctionsByChunk = new List<(uint Id, int Function)>?[state.Chunks.Count];
+        var familyForgeIdsByChunk = new Dictionary<uint, List<string>>?[state.Chunks.Count];
+        var nonRecordReferences = new HashSet<PartitionChunks.Chunk>(nonRecordChunks.Count, ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < nonRecordChunks.Count; i++) nonRecordReferences.Add(nonRecordChunks.Reference(i));
+        // With local name scanning, take the other byte-only findings while the same bounded chunk is in memory.
+        // The findings are still applied after the name and GUID definitions, in the original order.
+        if (stringScan == null && chunks.Store != null && BrowserNameScan.QueueFactory == null
+            && ReferenceEquals(chunks, state.Chunks)
+            && Environment.GetEnvironmentVariable("RVTIO_COMBINED_PROPERTY_SCAN") != "0")
+            scanAlongsideNames = ScanChunkProperties;
+
         // Keep the archive walk in batches so name scans don't hold every partition in memory.
         UserParameterCatalog? userParameters = null;
         if (stringScan != null)
@@ -447,6 +463,7 @@ public partial class RvtFileReader
                     var localStrings = new Dictionary<uint, List<string>>();
                     StringScanner.ScanChunkWithIndex(chunk, scanIndex, localStrings, namesAndCaptionsOnly);
                     partialResults[index - first] = localStrings.Count > 0 ? localStrings : null;
+                    scanAlongsideNames?.Invoke(index, chunk);
                 }
                 if (activeQueue == null || !BrowserNameScan.TryScan(chunks, first, count,
                         activeQueue, partialResults, ScanLocally))
@@ -468,7 +485,7 @@ public partial class RvtFileReader
                 Console.WriteLine($"IOExtend string scan: {chunks.Count} chunks in {Environment.TickCount64 - scanStarted} ms; {scanIndex.Count} IDs, {scanIndex.PackedCount} packed IDs in {scanIndex.PackedBytes} bytes");
         }
         LogPhase("Strings scanned");
-        LogPropertyStep("names and catalog");
+        LogPropertyStep(scanAlongsideNames == null ? "names and catalog" : "names, raw properties and catalog");
         diag?.WriteLine($"Elements with BIP doubles: {state.ElemBipDoubles.Count}");
 
         WallWidthExtractor.Extract(state);
@@ -492,16 +509,11 @@ public partial class RvtFileReader
         // Extract param captions from binary data (no dump needed)
         int rawCaptionApplied = 0;
 
-        byte[] forgeMarker = System.Text.Encoding.Unicode.GetBytes("autodesk.parameter.aec.revit.");
         var forgeIdHits = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>();
-        var forgeHitsByChunk = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>?[state.Chunks.Count];
-        var rawCaptionsByChunk = new Dictionary<Guid, string>?[state.Chunks.Count];
-        var ownedCaptionsByChunk = new Dictionary<uint, (Guid Guid, string Caption)>?[state.Chunks.Count];
-        var wallFunctionsByChunk = new List<(uint Id, int Function)>?[state.Chunks.Count];
-        var familyForgeIdsByChunk = new Dictionary<uint, List<string>>?[state.Chunks.Count];
-        var nonRecordReferences = new HashSet<PartitionChunks.Chunk>(nonRecordChunks.Count, ReferenceEqualityComparer.Instance);
-        for (int i = 0; i < nonRecordChunks.Count; i++) nonRecordReferences.Add(nonRecordChunks.Reference(i));
-        PartitionChunks.ScanReadOnly(state.Chunks, 0, state.Chunks.Count, (ci, chunk) =>
+        if (scanAlongsideNames == null)
+            PartitionChunks.ScanReadOnly(state.Chunks, 0, state.Chunks.Count, ScanChunkProperties);
+
+        void ScanChunkProperties(int ci, ReadOnlySpan<byte> chunk)
         {
             // Reuse this chunk for the search passes that only need its own bytes.
             var ownerLookup = nonRecordReferences.Contains(chunks.Reference(ci)) ? state : null;
@@ -545,7 +557,7 @@ public partial class RvtFileReader
                 (forgeHitsByChunk[ci] ??= new()).Add((ci, sLenOff, fid, parsedId));
                 j += fid.Length * 2;
             }
-        });
+        }
         // Classification preserves the partition order. Apply raw owner matches before ForgeId resolution.
         foreach (var matches in ownedCaptionsByChunk)
         {
@@ -563,7 +575,9 @@ public partial class RvtFileReader
         int familyHits = forgeIdHits.Count(h => h.forgeId.Contains("family:"));
         int externalHits = forgeIdHits.Count(h => h.forgeId.Contains("external."));
         diag?.WriteLine($"  ForgeId scan: {forgeIdHits.Count} ({familyHits} family, {externalHits} external)");
-        LogPropertyStep($"ForgeId and raw caption scan ({forgeIdHits.Count} ForgeIds)");
+        LogPropertyStep(scanAlongsideNames == null
+            ? $"ForgeId and raw caption scan ({forgeIdHits.Count} ForgeIds)"
+            : $"ForgeId and raw caption merge ({forgeIdHits.Count} ForgeIds)");
 
         // Layout: [CaptionLen:4][Caption][ParamElemId:i64][bools:3][ForgeIdLen:4][ForgeId]
         // So ForgeId len is at offset (forgeStart), and ParamElemId is at (forgeStart - 11)
