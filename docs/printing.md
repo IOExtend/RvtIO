@@ -684,6 +684,13 @@ stub of its end beside the column, which a detail of the connection drew as a pl
 the geometry for the other consumers, and a face whose flags are not known (placed from a nested symbol) is drawn. Plan views
 still read every face.
 
+A Consistent Colors section also keeps the join of a flat face and a curved facet out of the drawing when the facet is one the
+drawing leaves out (a curved surface with no analytic cylinder, or a sliver thinner than the page can show). The fillet of a steel
+purlin is a mesh of such facets, and the flat face beside it used to ink its edge at every skipped facet as a line across the
+fillet. The edge is not inked where both faces turn toward the viewer and their normals differ by less than one facet step (a
+dot product of 0.85 or more, the rule that already merges two drawn faces); a crease, the silhouette of a round and the other
+visual styles keep their line.
+
 A section saved with the Consistent Colors style (`m_surfaces` 7) differs from Wireframe in three more
 ways, measured against the native rst_basic S201 Longitudinal Section. Each visible face without a solid
 pattern is filled flat with the material's shading color (the saved material color, for materials that

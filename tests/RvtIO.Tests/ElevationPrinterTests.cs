@@ -846,6 +846,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true, 0, 15, false)]
+    // Another visual style inks every edge of the flat face.
+    [InlineData(false, 0, 15, true)]
+    // A fold of 45 degrees is a crease, not the step of a round.
+    [InlineData(true, 0, 45, true)]
+    // A facet that turns away from the viewer is the silhouette of the round, however small the step.
+    [InlineData(true, 59.5, 91, true)]
+    [InlineData(false, 59.5, 91, true)]
+    public void Collect_DropsTheJoinOfAFlatFaceAndACurvedFacetThatTheDrawingLeavesOut(
+        bool consistentColors, double plateDegrees, double facetDegrees, bool jointInked)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        // The angles are measured from the direction to the viewer, toward the next face.
+        double plateAngle = plateDegrees * Math.PI / 180, facetAngle = facetDegrees * Math.PI / 180;
+        var plate = QuadWall(901, [[7, 0, 0], [7, 2, 0], [7, 2, 3], [7, 0, 3]],
+            [Math.Cos(plateAngle), Math.Sin(plateAngle), 0]);
+        plate.Geometry!.Faces[0].PlaneSurface = true;
+        // The first facet of a round with no analytic surface: it is not drawn, but it still meets the flat face.
+        var round = QuadWall(902, [[7, 2, 0], [7, 3, 0], [7, 3, 3], [7, 2, 3]],
+            [Math.Cos(facetAngle), Math.Sin(facetAngle), 0]);
+        round.Geometry!.Faces[0].CurvedSurface = true;
+        var document = Document(view, plate, round);
+        document.RawData.SectionMaterialPatternViews = new Dictionary<int, bool> { [view.Id] = false };
+        if (consistentColors) document.RawData.ConsistentColorSectionViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(jointInked, content.Edges.Any(edge => !edge.IsCut
+            && Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - 2 * FeetToMillimetres) < 1e-6));
+        // The outer sides of the flat face stay inked.
+        Assert.Contains(content.Edges, edge => Math.Abs(edge.X1) < 1e-6 && Math.Abs(edge.X2) < 1e-6);
+    }
+
+    [Theory]
     // A section inks the projected edges of every category with that category's pen, in any visual style.
     [InlineData(0.82, "0.26 w")]
     // An elevation inks them the same way, as the reference does for a structural elevation.

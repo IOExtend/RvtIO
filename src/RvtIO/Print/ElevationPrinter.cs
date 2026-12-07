@@ -677,6 +677,8 @@ public static partial class ElevationPrinter
         bool keepCurtainCategories = overviewSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
         ILookup<int, Element>? cutCurtainMullions = null;
+        // The curved facets of a Consistent Colors view that stay out of the drawing, by their edges.
+        Dictionary<SegmentKey, List<double[]>>? skippedFacets = consistentColors ? [] : null;
         foreach (var element in document.Elements)
         {
             if (hideModel && element.OwnerViewId != planeView!.Id || hiddenElements?.Contains(element.Id) == true
@@ -1463,7 +1465,13 @@ public static partial class ElevationPrinter
                     ? meshSurface : null;
                 bool fineFixtureCylinder = fineSection && fineFixture && surface is { Radius: > 0 } fixtureSurface
                     && 2 * fixtureSurface.Radius * FeetToMillimetres <= strokeWidth;
-                if (face.CurvedSurface && !cylinderPatch && !shadedRoundService) continue;
+                if (face.CurvedSurface && !cylinderPatch && !shadedRoundService)
+                {
+                    if (skippedFacets != null)
+                        AddSkippedFacet(skippedFacets, vertices.Select(vertex => new[] { vertex[0] * FeetToMillimetres,
+                            vertex[1] * FeetToMillimetres, vertex[2] * FeetToMillimetres }).ToList(), face.Normal);
+                    continue;
+                }
                 var corners = new List<double[]>(vertices.Count);
                 foreach (var vertex in vertices)
                     corners.Add([vertex[0] * FeetToMillimetres, vertex[1] * FeetToMillimetres,
@@ -1697,7 +1705,12 @@ public static partial class ElevationPrinter
                 bool fineFurnitureSurface = furnitureCylinder is { Radius: > 0 } && meshSilhouette != null
                     && document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is not > 0;
-                if (Math.Abs(projected) < (projectedSilhouette || fineFace || fineFurnitureSurface ? 1e-6 : 4000)) continue;
+                if (Math.Abs(projected) < (projectedSilhouette || fineFace || fineFurnitureSurface ? 1e-6 : 4000))
+                {
+                    // The facets of a round that stay out as slivers still keep its flat neighbours from inking the join.
+                    if (skippedFacets != null && !face.PlaneSurface) AddSkippedFacet(skippedFacets, corners, face.Normal);
+                    continue;
+                }
                 depth /= corners.Count;
                 foreach (var (x, y) in points)
                 {
@@ -2595,6 +2608,9 @@ public static partial class ElevationPrinter
             }
             edgeFaces.RemoveAll(face => replacedTubeOutlines.Contains(face.FaceIndex));
         }
+        if (skippedFacets is { Count: > 0 })
+            for (int i = 0; i < edgeFaces.Count; i++)
+                edgeFaces[i] = WithoutSmoothFacetEdges(edgeFaces[i], skippedFacets, D);
         HashSet<(long Ax, long Ay, long Bx, long By)>? railSeams = fineSection ? [] : null;
         // Coincident nosing edges can lie at different depths. Keep the front candidate through occlusion.
         bool keepStairDepths = paintDetailCuts || overviewSection;
@@ -4030,6 +4046,60 @@ public static partial class ElevationPrinter
         long ax = (long)Math.Round(x1 * 10), ay = (long)Math.Round(y1 * 10);
         long bx = (long)Math.Round(x2 * 10), by = (long)Math.Round(y2 * 10);
         return (ax < bx || (ax == bx && ay <= by)) ? (ax, ay, bx, by) : (bx, by, ax, ay);
+    }
+
+    /// <summary>A 3D edge of a face, in 0.1 mm, whichever way it runs.</summary>
+    private readonly record struct SegmentKey(long X1, long Y1, long Z1, long X2, long Y2, long Z2);
+
+    private static SegmentKey KeyOfSegment(double[] a, double[] b)
+    {
+        (long, long, long) first = ((long)Math.Round(a[0] * 10), (long)Math.Round(a[1] * 10), (long)Math.Round(a[2] * 10));
+        (long, long, long) second = ((long)Math.Round(b[0] * 10), (long)Math.Round(b[1] * 10), (long)Math.Round(b[2] * 10));
+        if (first.CompareTo(second) > 0) (first, second) = (second, first);
+        return new(first.Item1, first.Item2, first.Item3, second.Item1, second.Item2, second.Item3);
+    }
+
+    /// <summary>Notes the edges of a curved facet that the drawing leaves out, with its unit normal.</summary>
+    private static void AddSkippedFacet(Dictionary<SegmentKey, List<double[]>> facets, List<double[]> corners, double[] normal)
+    {
+        double length = Math.Sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+        // A curved surface that is not a facet of a mesh has no single normal.
+        if (length < 0.5) return;
+        double[] unit = [normal[0] / length, normal[1] / length, normal[2] / length];
+        for (int i = 0; i < corners.Count; i++)
+        {
+            var key = KeyOfSegment(corners[i], corners[(i + 1) % corners.Count]);
+            if (!facets.TryGetValue(key, out var normals)) facets[key] = normals = [];
+            normals.Add(unit);
+        }
+    }
+
+    /// <summary>A face that turns toward the viewer meets a facet that the drawing leaves out in no edge when that
+    /// turns toward the viewer too and their normals differ by less than one facet step: the join is smooth, not a
+    /// crease. The silhouette of a round stays an edge of the face that turns away (see <see cref="DedupeEdges"/>,
+    /// which does the same where both faces are drawn).</summary>
+    private static ProjectionFace WithoutSmoothFacetEdges(ProjectionFace face,
+        Dictionary<SegmentKey, List<double[]>> facets, double[] viewDirection)
+    {
+        if (face.Ring.Count != face.Points.Count) return face;
+        double facing = (face.Nx * viewDirection[0] + face.Ny * viewDirection[1] + face.Nz * viewDirection[2]) / 1000.0;
+        if (facing >= -1e-3) return face;
+        bool[]? inked = null;
+        for (int i = 0; i < face.Ring.Count; i++)
+        {
+            int next = (i + 1) % face.Ring.Count;
+            if (face.IncomingEdges?[next] == false
+                || !facets.TryGetValue(KeyOfSegment(face.Ring[i], face.Ring[next]), out var normals)) continue;
+            if (!normals.Any(normal =>
+                {
+                    double neighbourFacing = normal[0] * viewDirection[0] + normal[1] * viewDirection[1] + normal[2] * viewDirection[2];
+                    return neighbourFacing < -1e-3
+                        && (face.Nx * normal[0] + face.Ny * normal[1] + face.Nz * normal[2]) / 1000.0 >= 0.85;
+                })) continue;
+            inked ??= face.IncomingEdges?.ToArray() ?? Enumerable.Repeat(true, face.Ring.Count).ToArray();
+            inked[next] = false;
+        }
+        return inked == null ? face : face with { IncomingEdges = inked };
     }
 
     /// <summary>Visible edges of the projected faces: an edge shared by exactly two coplanar faces is a
