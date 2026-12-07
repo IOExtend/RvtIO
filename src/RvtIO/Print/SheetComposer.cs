@@ -390,6 +390,8 @@ public static partial class SheetComposer
                             // Turning off the crop does not change the view origin or the viewport transform.
                             frameX = centerX + (content.MinX - uncropped.OriginX * FeetToMillimetres) / drawScale;
                             frameY = centerY + (content.MinY - uncropped.OriginY * FeetToMillimetres) / drawScale;
+                            // Nothing crops this view: Revit prints it wherever it reaches, over the title block too.
+                            page2.BeginClip(0, 0, layout.WidthMillimetres, layout.HeightMillimetres);
                         }
                         else
                         {
@@ -397,10 +399,10 @@ public static partial class SheetComposer
                             frameX = centerX - frameWidth / 2;
                             frameY = centerY - frameHeight / 2;
                             ClampFrame(ref frameX, ref frameY, frameWidth, frameHeight);
+                            ClipFrame(frameX, frameY, frameWidth, frameHeight);
                         }
                         drawOriginX = frameX;
                         drawOriginY = frameY;
-                        ClipFrame(frameX, frameY, frameWidth, frameHeight);
                     }
                     var planGrids = view?.ViewCrop is { } datumCrop && datumCrop.Active == cropped
                         ? PlanPrinter.CollectPlanGrids(document, view, datumCrop, drawScale) : null;
@@ -439,8 +441,9 @@ public static partial class SheetComposer
                     PlanPrinter.DrawPlanDimensions(page2, planDimensions, content, drawScale, drawOriginX, drawOriginY);
                     if (view?.ViewCrop is { } noteFrame && noteFrame.Active == cropped)
                         PlanPrinter.DrawPlanNotes(page2, document, viewId, noteFrame, content, drawScale, drawOriginX, drawOriginY);
-                    if (cropped && planCrop != null && view != null)
-                        PlanElevationMarks.Draw(page2, document, view, planCrop, drawScale, centerX, centerY);
+                    if (view?.ViewCrop is { } markFrame && markFrame.Active == cropped
+                        && double.IsFinite(markFrame.OriginX) && double.IsFinite(markFrame.OriginY))
+                        PlanElevationMarks.Draw(page2, document, view, markFrame, drawScale, centerX, centerY);
                     effectiveScale = (int)Math.Round(drawScale);
                     bool exactElements = document.RawData.ElemTableIsExact;
                     if (options.DrawRoomLegend && pdf.Font != null && content.Rooms.Count > 0

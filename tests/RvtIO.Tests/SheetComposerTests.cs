@@ -1151,6 +1151,24 @@ public class SheetComposerTests
     }
 
     [Fact]
+    public void Render_PrintsAnUncroppedPlanPastTheTitleBlockStrip()
+    {
+        var view = View(400, "Level 1", 500);
+        view.ViewCrop = new(3000 / FeetToMillimetres, 2000 / FeetToMillimetres, 0,
+            [1, 0, 0], [0, 1, 0], [0, 0, -1], -10000, -10000, 10000, 10000, false);
+        var document = Document(Sheet(100, "A101", "Plans"), TitleBlockType(300), TitleBlock(301, 100, 300),
+            view, Level(500, "Level 1"), Wall(600, 500, 43000, 2000, 53000, 2000),
+            Viewport(700, 100, 400, 300, 300));
+
+        string content = Assert.Single(SheetComposer.Render(document, 100).Pages).Content;
+
+        // The wall stands 700 to 800 mm from the left of the 841 mm sheet, where the title block strip is, and only
+        // the page itself limits the view.
+        Assert.Contains("0 0 2383.937 1683.7795 re W n", content);
+        Assert.Contains("1984.252 853.2283 m 2267.7165 853.2283 l", content);
+    }
+
+    [Fact]
     public void Render_RejectsAnElementThatIsNotANumberedSheet()
     {
         var document = Document(TitleBlockType(300));
