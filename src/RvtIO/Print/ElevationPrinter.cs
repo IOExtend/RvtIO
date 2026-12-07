@@ -1300,7 +1300,7 @@ public static partial class ElevationPrinter
                 ? document.GetElement(element.TypeId) : null;
             var roofStack = roofType?.SerializedHostTypeLayers;
             bool layeredRoofCut = roofStack is { Length: > 1 };
-            bool horizontalHostWithOpenings = opaqueSection && viewDetail == 3
+            bool horizontalHostWithOpenings = opaqueSection
                 && categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Ceilings
                 && geometry.Faces.Any(face => face.InnerVertices is { Count: > 0 });
             var hostOpeningRings = horizontalHostWithOpenings

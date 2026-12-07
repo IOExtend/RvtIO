@@ -970,9 +970,10 @@ over a flat deck, the layers above it follow the saved top profile and the layer
 stored thickness from the underside. The remaining depth belongs to the variable layer. The outlines
 and drafting cut patterns stop at the decoded openings. Roof layer boundaries print after the model
 edges have been resolved. Nested rings and incomplete geometry use the fallback.
-Opaque Fine sections stop floor and ceiling cut chords at verified openings. The visible back edge
-of the opening keeps its projection pen. Curved floor patches can be outside the cut plane when
-the remaining faces provide the closed cut.
+Opaque sections stop floor and ceiling cut chords at verified openings, at every detail level. The
+visible back edge of the opening keeps its projection pen. Curved floor patches can be outside the
+cut plane when the remaining faces provide the closed cut. Only the floor layers and the cut fills
+of a Fine section depend on the detail level, since the opening is part of the slab's geometry.
 In aligned fine sections, a stair with one decoded face material and closed cut profiles uses that
 material's drafting cut pattern. The stair body's profiles supply the hatch once even when a modeled
 landing shares part of the cut. Fine overview sections with surface patterns use the saved Fill Patterns
@@ -3288,6 +3289,15 @@ residual is not missing geometry in most places:
   jambs of two members 8 mm apart at 1:100), and cut edges and every other category keep the old rule. Collapsing
   no framing edge at all took the elevation page 0.01 lower still, but it also drew those jambs twice. The page falls
   from 0.86 to 0.79, the mean from 0.520 to 0.517, and no other page moves.
+
+- A slab cut across its opening. In a structural section at 1:200 the reference cuts each floor only in the bays where
+  the slab stands: three stretches of a few metres, with the back edge of the opening drawn thin between them. We cut
+  the whole width with the heavy pen, because the stop at openings was kept to Fine sections (detail level 3) and this
+  section is Coarse. The opening is part of the floor's geometry, so the gate is now the verification alone (an opaque
+  view, closed opening faces, a cut that the remaining faces explain) at every detail level. The page falls from 0.65
+  to 0.57 and the mean from 0.517 to 0.514, and the 25 other pages do not change apart from the print date. Left
+  unfixed on the same page: the small mark inside the cut of a beam, the filled section arrow and the dimension strings
+  of the plan.
 
 - Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
   that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped

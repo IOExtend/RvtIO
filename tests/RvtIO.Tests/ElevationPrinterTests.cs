@@ -7827,11 +7827,15 @@ public class ElevationPrinterTests
     [Theory]
     [InlineData(BuiltInCategory.OST_Ceilings, true, 3, true)]
     [InlineData(BuiltInCategory.OST_Ceilings, false, 3, false)]
-    [InlineData(BuiltInCategory.OST_Ceilings, true, 2, false)]
+    [InlineData(BuiltInCategory.OST_Ceilings, true, 2, true)]
+    [InlineData(BuiltInCategory.OST_Ceilings, true, 1, true)]
+    [InlineData(BuiltInCategory.OST_Ceilings, false, 1, false)]
     [InlineData(BuiltInCategory.OST_Floors, true, 3, true)]
     [InlineData(BuiltInCategory.OST_Floors, false, 3, false)]
-    [InlineData(BuiltInCategory.OST_Floors, true, 2, false)]
-    public void Collect_FineHorizontalCutStopsAtDecodedOpenings(
+    [InlineData(BuiltInCategory.OST_Floors, true, 2, true)]
+    [InlineData(BuiltInCategory.OST_Floors, true, 1, true)]
+    [InlineData(BuiltInCategory.OST_Floors, false, 1, false)]
+    public void Collect_OpaqueHorizontalCutStopsAtDecodedOpenings(
         BuiltInCategory hostCategory, bool closedOpening, int detailLevel, bool split)
     {
         int category = (int)hostCategory;
