@@ -252,6 +252,53 @@ public class ReaderScanTests
     }
 
     [Fact]
+    public void CombinedLevelAndBipScanKeepsTheirDistinctOwnershipRules()
+    {
+        const int bip = -1_010_000;
+        var ignored = Item(58, 99, 'X', closed: true);
+        var legacy = new byte[12 + ignored.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(legacy, 59);
+        BinaryPrimitives.WriteUInt32LittleEndian(legacy.AsSpan(4), (uint)ignored.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(legacy.AsSpan(8), 0x04F8);
+        ignored.CopyTo(legacy.AsSpan(12));
+        byte[] chunk =
+        [
+            .. legacy,
+            .. Item(42, 12, 'X', closed: false),
+            .. Item(42, 25, 'A', closed: true),
+            .. Item(42, 50, 'B', closed: true),
+            .. Item(84, -24, 'C', closed: true),
+            .. Item(100, 8, 'Y', closed: true).AsSpan(0, 30),
+        ];
+        var state = new ParsingState();
+
+        BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
+
+        Assert.Collection(state.LevelElevCandidates,
+            first => Assert.Equal(new KeyValuePair<uint, double>(42, 12), first),
+            second => Assert.Equal(new KeyValuePair<uint, double>(84, -24), second));
+        Assert.Equal("A", Assert.Single(state.BipKeyedStrings[42]).Value);
+        Assert.Equal("C", Assert.Single(state.BipKeyedStrings[84]).Value);
+        Assert.Equal(2, state.BipKeyedStrings.Count);
+
+        static byte[] Item(uint id, double elevation, char value, bool closed)
+        {
+            const uint size = 52;
+            var item = new byte[16 + size];
+            BinaryPrimitives.WriteUInt32LittleEndian(item, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(item.AsSpan(8), size);
+            BinaryPrimitives.WriteDoubleLittleEndian(item.AsSpan(16), elevation);
+            BinaryPrimitives.WriteInt64LittleEndian(item.AsSpan(24), long.MinValue); // -0.0
+            BinaryPrimitives.WriteDoubleLittleEndian(item.AsSpan(32), -1);
+            BinaryPrimitives.WriteInt32LittleEndian(item.AsSpan(45), bip);
+            BinaryPrimitives.WriteUInt32LittleEndian(item.AsSpan(49), 1);
+            BinaryPrimitives.WriteUInt16LittleEndian(item.AsSpan(53), value);
+            if (closed) BinaryPrimitives.WriteUInt32LittleEndian(item.AsSpan(64), size);
+            return item;
+        }
+    }
+
+    [Fact]
     public void BlockStringsKeepTheFirstTwentyDistinctTrimmedValues()
     {
         byte[] chunk = new byte[28 * 12];

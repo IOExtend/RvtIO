@@ -2589,107 +2589,94 @@ internal static class BlockParser
     /// [bipId:i32 (negative built-in parameter id)][len:u32][UTF-16 value].
     /// Source of per-element string parameters (marks, descriptions, comments, keynotes).
     /// </summary>
-    internal static void CollectBipStrings(byte[] d, ParsingState state)
+    internal static void CollectBipStrings(byte[] d, ParsingState state) =>
+        CollectLevelAndBipBlocks(d, state, collectLevels: false, collectStrings: true);
+
+    /// <summary>
+    /// Reads the level's elevation before [-0.0:f64][-1.0:f64] in its line record.
+    /// Application checks that the owner belongs to the Levels category.
+    /// </summary>
+    internal static void CollectLevelElevations(byte[] d, ParsingState state) =>
+        CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: false);
+
+    internal static void CollectLevelElevationsAndBipStrings(byte[] d, ParsingState state) =>
+        CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: true);
+
+    private static void CollectLevelAndBipBlocks(byte[] d, ParsingState state, bool collectLevels, bool collectStrings)
     {
+        ReadOnlySpan<byte> levelMarker = [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0xF0, 0xBF];
         int pos = 0;
-        while (pos + 16 <= d.Length)
+        while (pos <= d.Length - 16)
         {
             uint eid = BitConverter.ToUInt32(d, pos);
-            if (pos + 12 <= d.Length)
-            {
-                uint rb = BitConverter.ToUInt32(d, pos + 4);
-                ushort mg = BitConverter.ToUInt16(d, pos + 8);
-                if ((mg == 0x053C || mg == 0x04F8)
-                    && ElementIdEncoding.IsSupported(eid) && rb > 0 && rb < 500_000
-                    && pos + 12 + (int)rb <= d.Length)
-                { pos += 12 + (int)rb; continue; }
-            }
             uint dataSize = BitConverter.ToUInt32(d, pos + 8);
+            if ((ushort)dataSize is 0x053C or 0x04F8 && ElementIdEncoding.IsSupported(eid))
+            {
+                uint recordSize = BitConverter.ToUInt32(d, pos + 4);
+                if (recordSize is > 0 and < 500_000 && recordSize <= d.Length - pos - 12)
+                {
+                    pos += 12 + (int)recordSize;
+                    continue;
+                }
+            }
             if (dataSize > 1_000_000) { pos++; continue; }
             if (eid == 0) { pos += 4; continue; }
             if (dataSize == 0) { pos++; continue; }
-            if (pos + 16 + (int)dataSize > d.Length) break;
+            if (dataSize > d.Length - pos - 16) break;
 
-            // A block repeats its size at its end. Without that copy the bytes only read as a header, and the strings behind
-            // them are not those of the id they happen to hold.
-            if (ElementIdEncoding.IsSupported(eid) && BitConverter.ToUInt32(d, pos + 12 + (int)dataSize) == dataSize)
+            int start = pos + 16;
+            int end = start + (int)dataSize;
+            if (ElementIdEncoding.IsSupported(eid))
             {
-                int ds = pos + 16, de = ds + (int)dataSize;
-                int limit = de - 9;
-                for (int j = ds; j < limit; j++)
+                if (collectLevels && dataSize >= 24 && !state.LevelElevCandidates.ContainsKey(eid))
                 {
-                    // -1,200,000 through -1,000,000 have 0xED..0xF0 in byte two.
-                    int next = d.AsSpan(j + 2, limit - j).IndexOfAnyInRange((byte)0xED, (byte)0xF0);
-                    if (next < 0) break;
-                    j += next;
-                    if (d[j + 3] != 0xFF) continue;
-                    int bip = BitConverter.ToInt32(d, j);
-                    if (bip > -1_000_000 || bip < -1_200_000) continue;
-                    uint ln = BitConverter.ToUInt32(d, j + 4);
-                    if (ln < 1 || ln > 400 || j + 8 + (int)ln * 2 > de) continue;
-                    bool ok = true, alpha = false;
-                    for (int k = 0; k < (int)ln && ok; k++)
+                    int marker = d.AsSpan(start + 8, (int)dataSize - 8).IndexOf(levelMarker);
+                    if (marker >= 0)
                     {
-                        char c = (char)(d[j + 8 + k * 2] | (d[j + 8 + k * 2 + 1] << 8));
-                        // Revit also stores whitespace-encoded metadata (U+2000..U+206F, BOM)
-                        // in some material description/keynote strings - accept those too.
-                        bool plain = c >= 0x20 && c < 0x2000;
-                        bool punct = (c >= 0x2000 && c <= 0x206F) || c == 0xFEFF;
-                        if (!plain && !punct) ok = false;
-                        else if (c > 0x20) alpha = true;
+                        double elevation = BitConverter.ToDouble(d, start + marker);
+                        if (!double.IsNaN(elevation) && Math.Abs(elevation) < 1e5)
+                            state.LevelElevCandidates[eid] = elevation;
                     }
-                    if (!ok || !alpha) continue;
-                    if (!state.BipKeyedStrings.TryGetValue(eid, out var map))
-                        state.BipKeyedStrings[eid] = map = new Dictionary<int, string>();
-                    map.TryAdd(bip, System.Text.Encoding.Unicode.GetString(d, j + 8, (int)ln * 2));
-                    j += 7 + (int)ln * 2;
                 }
+
+                // Only strings require the closing size. Level candidates are checked when applied.
+                if (collectStrings && BitConverter.ToUInt32(d, end - 4) == dataSize)
+                    CollectBipStrings(d, state, eid, start, end);
             }
-            pos += 16 + (int)dataSize;
+            pos = end;
         }
     }
 
-    /// <summary>
-    /// Chunk-level scan for level-elevation candidates: the level's line record ends with
-    /// [elevation:f64][-0.0:f64][-1.0:f64]; the elevation sits 8 bytes before the marker.
-    /// The marker also occurs in non-level data, so candidates are gated by the element's
-    /// category (OST_Levels) at application time. Owner = enclosing block's element id.
-    /// </summary>
-    internal static void CollectLevelElevations(byte[] d, ParsingState state)
+    private static void CollectBipStrings(byte[] d, ParsingState state, uint eid, int start, int end)
     {
-        // marker: -0.0 followed by -1.0
-        ReadOnlySpan<byte> mark = [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0xF0, 0xBF];
-        int pos = 0;
-        while (pos + 16 <= d.Length)
+        int limit = end - 9;
+        for (int j = start; j < limit; j++)
         {
-            uint eid = BitConverter.ToUInt32(d, pos);
-            if (pos + 12 <= d.Length)
+            // -1,200,000 through -1,000,000 have 0xED..0xF0 in byte two.
+            int next = d.AsSpan(j + 2, limit - j).IndexOfAnyInRange((byte)0xED, (byte)0xF0);
+            if (next < 0) break;
+            j += next;
+            if (d[j + 3] != 0xFF) continue;
+            int bip = BitConverter.ToInt32(d, j);
+            if (bip > -1_000_000 || bip < -1_200_000) continue;
+            uint ln = BitConverter.ToUInt32(d, j + 4);
+            if (ln < 1 || ln > 400 || j + 8 + (int)ln * 2 > end) continue;
+            bool ok = true, alpha = false;
+            for (int k = 0; k < (int)ln && ok; k++)
             {
-                uint rb = BitConverter.ToUInt32(d, pos + 4);
-                ushort mg = BitConverter.ToUInt16(d, pos + 8);
-                if ((mg == 0x053C || mg == 0x04F8)
-                    && ElementIdEncoding.IsSupported(eid) && rb > 0 && rb < 500_000
-                    && pos + 12 + (int)rb <= d.Length)
-                { pos += 12 + (int)rb; continue; }
+                char c = (char)(d[j + 8 + k * 2] | (d[j + 8 + k * 2 + 1] << 8));
+                // Revit also stores whitespace-encoded metadata (U+2000..U+206F, BOM)
+                // in some material description/keynote strings - accept those too.
+                bool plain = c >= 0x20 && c < 0x2000;
+                bool punct = (c >= 0x2000 && c <= 0x206F) || c == 0xFEFF;
+                if (!plain && !punct) ok = false;
+                else if (c > 0x20) alpha = true;
             }
-            uint dataSize = BitConverter.ToUInt32(d, pos + 8);
-            if (dataSize > 1_000_000) { pos++; continue; }
-            if (eid == 0) { pos += 4; continue; }
-            if (dataSize == 0) { pos++; continue; }
-            if (pos + 16 + (int)dataSize > d.Length) break;
-
-            if (dataSize >= 24 && ElementIdEncoding.IsSupported(eid) && !state.LevelElevCandidates.ContainsKey(eid))
-            {
-                int ds = pos + 16;
-                int marker = d.AsSpan(ds + 8, (int)dataSize - 8).IndexOf(mark);
-                if (marker >= 0)
-                {
-                    double elev = BitConverter.ToDouble(d, ds + marker);
-                    if (!double.IsNaN(elev) && Math.Abs(elev) < 1e5)
-                        state.LevelElevCandidates[eid] = elev;
-                }
-            }
-            pos += 16 + (int)dataSize;
+            if (!ok || !alpha) continue;
+            if (!state.BipKeyedStrings.TryGetValue(eid, out var map))
+                state.BipKeyedStrings[eid] = map = new Dictionary<int, string>();
+            map.TryAdd(bip, System.Text.Encoding.Unicode.GetString(d, j + 8, (int)ln * 2));
+            j += 7 + (int)ln * 2;
         }
     }
 

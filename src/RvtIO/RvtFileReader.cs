@@ -4409,30 +4409,35 @@ public partial class RvtFileReader
             state.AllKnownIds.Add(eid);
 
         // Each scan owns its result maps and keeps the original order of its input chunks.
-        var scans = new (string Name, Action<byte[]> Scan)[]
+        var commonScans = new (string Name, Action<byte[]> Scan)[]
         {
             ("name table", chunk => NameTableScanner.Scan(chunk, state)),
             ("shading entries", chunk => BlockParser.CollectShadingEntries(chunk, state.ShadingEntries)),
             ("hvac tables", chunk => BlockParser.CollectHvacTables(
                 chunk, state.AllKnownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs)),
-            ("level elevations", chunk => BlockParser.CollectLevelElevations(chunk, state)),
-            ("bip strings", chunk => BlockParser.CollectBipStrings(chunk, state)),
         };
         if (state.PartitionScratch != null)
         {
             // A scratch chunk is expensive to restore. Run independent scans while its bytes are in hand.
             ScanChunks(chunk =>
             {
-                foreach (var (_, scan) in scans) scan(chunk);
+                foreach (var (_, scan) in commonScans) scan(chunk);
+                BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
                 BlockParser.CollectTextNotes(chunk, state);
                 BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
             });
             diag?.WriteLine($"Timing: scratch block scans {lap.Elapsed.TotalSeconds:F1}s");
-            completedPasses += scans.Length + 1;
+            completedPasses += commonScans.Length + 3; // elevations, strings, and view planes
             progress?.Report(new("element-blocks", completedPasses, passCount));
         }
         else
         {
+            (string Name, Action<byte[]> Scan)[] scans =
+            [
+                .. commonScans,
+                ("level elevations", chunk => BlockParser.CollectLevelElevations(chunk, state)),
+                ("bip strings", chunk => BlockParser.CollectBipStrings(chunk, state)),
+            ];
             var scanTimes = new TimeSpan[scans.Length + 1];
             Parallel.For(0, scanTimes.Length, index =>
             {
