@@ -221,6 +221,9 @@ public class SheetComposerTests
     [InlineData("alternate-below", false, true, false)]
     [InlineData("moved", false, true, false)]
     [InlineData("moved-without-leader", false, true, false)]
+    [InlineData("arrows", true, true, false)]
+    // Arrows too long for their segment leave the dimension unprinted, and the grid chain stands in.
+    [InlineData("short-arrows", true, false, true)]
     public void Render_UsesThePlacedPlansDimensions(string mode, bool cropped, bool nativeDimension, bool fallback)
     {
         const int dimensionCategory = (int)BuiltInCategory.OST_Dimensions;
@@ -244,7 +247,7 @@ public class SheetComposerTests
             ViewHiddenElements = mode == "hidden-element" ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionId] } : null,
             ViewHiddenCategories = mode == "hidden-category"
                 ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionCategory] } : null,
-            PlanDimensions = nativeDimension || mode is "hidden-element" or "hidden-category"
+            PlanDimensions = nativeDimension || mode is "hidden-element" or "hidden-category" or "short-arrows"
                 ? new Dictionary<int, List<RevitFileInfo.PlanDimension>>
                 {
                     [view.Id] =
@@ -259,8 +262,9 @@ public class SheetComposerTests
                 } : null,
             PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
             {
-                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, 0.01)
+                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, mode == "short-arrows" ? 0.03 : 0.01)
                 {
+                    ArrowAngle = mode is "arrows" or "short-arrows" ? 0.5 : 0,
                     CurvedLeaderForMovedText = true,
                     AlternateFormatBelow = mode == "alternate-below"
                         ? new("", "", "autodesk.unit.unit:feetFractionalInches-1.0.0", 1d / 12, 0, 0, 0, 0, 0, 0, 0)
@@ -1562,7 +1566,7 @@ public class SheetComposerTests
                     mark => mark.Name == "Building Section");
             }
 
-            var dimensions = PlanPrinter.CollectPlanDimensions(document, level.ViewId, crop);
+            var dimensions = PlanPrinter.CollectPlanDimensions(document, level.ViewId, crop, level.Scale);
             Assert.Equal(2, dimensions.Count);
             var topChain = Assert.Single(dimensions, dimension => dimension.Labels.Length == 6);
             Assert.All(topChain.Labels, label => Assert.Equal("3000", label));

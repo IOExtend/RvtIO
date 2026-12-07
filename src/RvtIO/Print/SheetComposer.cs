@@ -410,7 +410,7 @@ public static partial class SheetComposer
                     var planGrids = view?.ViewCrop is { } datumCrop && datumCrop.Active == cropped
                         ? PlanPrinter.CollectPlanGrids(document, view, datumCrop, drawScale) : null;
                     var planDimensions = view?.ViewCrop is { } dimensionFrame && dimensionFrame.Active == cropped
-                        ? PlanPrinter.CollectPlanDimensions(document, viewId, dimensionFrame) : [];
+                        ? PlanPrinter.CollectPlanDimensions(document, viewId, dimensionFrame, drawScale) : [];
                     var sectionMarks = ElevationPrinter.SectionMarks(document, viewId, viewScale);
                     bool coarseMechanical = PlanPrinter.IsCoarseMechanical(view);
                     bool drawFallbackRoomGraphics = !PlanPrinter.IsElectrical(view) && !coarseMechanical;

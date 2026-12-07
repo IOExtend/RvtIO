@@ -675,6 +675,50 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(20)]
+    // Arrows that would meet are moved out by Revit; such a dimension is left out.
+    [InlineData(6)]
+    public void DrawSectionDimensions_DrawsOpenArrowsAndWitnessLinesAcrossTheLine(double length)
+    {
+        var view = SectionView(900, [4, 0, 0]);
+        view.ViewAnnotationCropActive = false;
+        // The first element stands 2 ft off the dimension line, the second only half a foot, within the 1 mm gap.
+        var dimension = new RevitFileInfo.PlanDimension(901, 902, [0, 10, 0], [1, 0, 0],
+            [[0, 12, 0], [length, 10.5, 0]], [length]) { EqualityText = "EQ" };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            PlanDimensions = new Dictionary<int, List<RevitFileInfo.PlanDimension>> { [view.Id] = [dimension] },
+            PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
+            {
+                [902] = new(0.01, 60, 61, 0, 3 / FeetToMillimetres, 1 / FeetToMillimetres, 0.001, 2 / FeetToMillimetres)
+                    { ArrowAngle = 2 * Math.Atan(0.25), },
+            },
+        });
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 100, 100, true);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawSectionDimensions(page, document, view, crop, FeetToMillimetres, 0, 0, 0, 0);
+
+        if (length < 8)
+        {
+            Assert.Empty(page.Content);
+            return;
+        }
+        var expected = new PdfDocument().AddPage(PdfPageSize.A3);
+        expected.DrawLine(0, 10, 20, 10, 0.1);
+        expected.DrawLine(0, 10, 2, 10.5, 0.5);
+        expected.DrawLine(0, 10, 2, 9.5, 0.5);
+        expected.DrawLine(20, 10, 18, 10.5, 0.5);
+        expected.DrawLine(20, 10, 18, 9.5, 0.5);
+        expected.DrawLine(0, 10, 0, 11, 0.1);
+        expected.DrawLine(0, 10, 0, 7, 0.1);
+        expected.DrawLine(20, 10, 20, 9.5, 0.1);
+        expected.DrawLine(20, 10, 20, 13, 0.1);
+        Assert.Equal(expected.Content, page.Content);
+    }
+
+    [Theory]
     [InlineData(true, true, true, true)]
     [InlineData(false, true, false, true)]
     [InlineData(null, true, false, false)]

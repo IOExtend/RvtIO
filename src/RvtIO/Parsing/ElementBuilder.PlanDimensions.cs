@@ -63,7 +63,7 @@ internal static partial class ElementBuilder
             int tickId = fields.GetValueOrDefault("174:m_arrowHeadStyleId");
             int category = fields.GetValueOrDefault("625:m_categoryId");
             int tickCategory = fields.GetValueOrDefault("174:m_tickCategoryId");
-            // Continuous dimensions with one diagonal tick and the project length format.
+            // Continuous dimensions with the project length format and either one diagonal tick or open arrows.
             if (fields.GetValueOrDefault("174:m_dimensionStyleType", -1) != 0
                 || fields.GetValueOrDefault("174:m_linearDimType") != 1
                 || fields.GetValueOrDefault("174:m_textAlignment") != 1
@@ -73,10 +73,19 @@ internal static partial class ElementBuilder
                 || !string.IsNullOrEmpty(style.StringFields.GetValueOrDefault("174:m_prefix"))
                 || !string.IsNullOrEmpty(style.StringFields.GetValueOrDefault("174:m_suffix"))
                 || category <= 0 || tickCategory <= 0 || fontId <= 0 || tickId <= 0
-                || fields.GetValueOrDefault("174:m_interiorTickMarkStyleId") != tickId
                 || !state.NativeParams.TryGetValue((uint)fontId, out var font)
-                || !state.NativeParams.TryGetValue((uint)tickId, out var tick)
-                || tick.Fields.GetValueOrDefault("2295:m_tickType", -1) != 0) return null;
+                || !state.NativeParams.TryGetValue((uint)tickId, out var tick)) return null;
+            int tickType = tick.Fields.GetValueOrDefault("2295:m_tickType", -1);
+            double arrowAngle = 0;
+            if (tickType == 8 && tick.Fields.GetValueOrDefault("2295:m_arrowFilled", -1) == 0
+                && tick.Fields.GetValueOrDefault("2295:m_arrowClosed", -1) == 0)
+            {
+                // The interior tick of an arrow style stands in only where the arrows do not fit.
+                arrowAngle = PlanAnnotationDouble(tick, BuiltInParameter.LEADER_ARROW_WIDTH);
+                if (!(arrowAngle is > 0 and < 2)) return null;
+            }
+            else if (tickType != 0 || fields.GetValueOrDefault("174:m_interiorTickMarkStyleId") != tickId)
+                return null;
             double height = font.DoubleFields.GetValueOrDefault("1923:m_size");
             double size = PlanAnnotationDouble(tick, BuiltInParameter.ARROW_SIZE);
             double extension = PlanAnnotationDouble(style, BuiltInParameter.DIM_LINE_EXTENSION);
@@ -95,6 +104,7 @@ internal static partial class ElementBuilder
                     CurvedLeaderForMovedText = fields.GetValueOrDefault("174:m_leaderType") == 1
                         && fields.GetValueOrDefault("174:m_leaderDisplayCondition") == 1
                         && fields.GetValueOrDefault("174:m_leaderTextLocation", -1) == 0,
+                    ArrowAngle = arrowAngle,
                 } : null;
         }
     }

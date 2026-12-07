@@ -135,6 +135,33 @@ public class PlanAnnotationReaderTests
     }
 
     [Theory]
+    [InlineData(0, 0, 0.5, true)]
+    [InlineData(1, 0, 0.5, false)]
+    [InlineData(0, 1, 0.5, false)]
+    [InlineData(0, 0, 2.0, false)]
+    [InlineData(0, 0, null, false)]
+    public void Dimension_ReadsOpenArrowsWhateverTheInteriorTick(int filled, int closed, double? angle, bool read)
+    {
+        var state = Dimensions();
+        Int(state, DimensionStyle, "174:m_interiorTickMarkStyleId", 51);
+        Int(state, Tick, "2295:m_tickType", 8);
+        Int(state, Tick, "2295:m_arrowFilled", filled);
+        Int(state, Tick, "2295:m_arrowClosed", closed);
+        Parameter(state, Tick, BuiltInParameter.LEADER_ARROW_WIDTH, angle);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        if (!read)
+        {
+            Assert.Empty(info.PlanDimensions!);
+            return;
+        }
+        Assert.Single(info.PlanDimensions![(int)View]);
+        Assert.Equal(angle, Assert.Single(info.PlanDimensionStyles!).Value.ArrowAngle);
+    }
+
+    [Theory]
     [InlineData(8, false)]
     [InlineData(12, true)]
     public void Dimension_KeepsLabelPlacementAndWitnessGap(int flags, bool leader)

@@ -3997,6 +3997,100 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(false, 9.0)]
+    [InlineData(true, 9.0)]
+    [InlineData(false, 4.0)]
+    public void DrawContent_OutlinesAColumnThatEndsUnderTheCutInItsProjectionPen(bool round, double cut)
+    {
+        const int levelId = 10, viewId = 30;
+        var column = Column(20, levelId, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        column.BoundingBox = [0, 0, 0, 4, 4, 8];
+        var geometry = ExtrudePlanRing([(0, 2), (2, 0), (4, 2), (2, 4)]);
+        if (round)
+        {
+            geometry.Faces[0].PlaneSurface = geometry.Faces[1].PlaneSurface = true;
+            foreach (var side in geometry.Faces.Skip(2))
+            {
+                side.CurvedSurface = true;
+                side.AnalyticCylinderAxis = [0, 0, 1];
+                side.AnalyticCylinderOrigin = [2, 2, 0];
+                side.AnalyticCylinderRadius = 2;
+            }
+            geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        }
+        column.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(levelId, "Level 1", 0), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([cut], [levelId]) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = ((int)BuiltInCategory.OST_StructuralColumns, -1, 1, 1, 0, -1),
+                [71] = ((int)BuiltInCategory.OST_StructuralColumns, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.35 / 304.8] }, []),
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, drawFallbackDimensions: false);
+
+        bool below = cut > 8;
+        Assert.Equal(below, Assert.Single(content.ColumnProfiles!).Value.Below);
+        Assert.Equal(below, page.Content.Contains("0.2835 w", StringComparison.Ordinal));
+        Assert.Equal(!below, page.Content.Contains("0.9921 w", StringComparison.Ordinal));
+        Assert.Equal(round, page.Content.Contains(" c ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(4.0, true)]
+    // A base plate or a sloped top makes the column wider than it is just under its top.
+    [InlineData(5.0, false)]
+    public void CollectLevel_OutlinesAColumnUnderTheCutOnlyWhereItsTopIsAsWideAsItsBox(double boxWidth, bool outlined)
+    {
+        var column = Column(20, 10, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        column.BoundingBox = [0, 0, 0, boxWidth, 4, 8];
+        column.Geometry = ExtrudePlanRing([(0, 0), (4, 0), (4, 4), (0, 4)]);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(10, "First", 0), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [30] = ([9], [10]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 10, 30));
+
+        Assert.Equal(outlined, content.ColumnProfiles?.Values.Single().Below == true);
+    }
+
+    [Theory]
+    [InlineData(1.0, true)]
+    // A curved side that is not a vertical cylinder leaves the column without a cut outline.
+    [InlineData(0.0, false)]
+    public void CollectLevel_CutsAColumnAcrossTheVerticalCylindersOfItsFillets(double axisZ, bool cuts)
+    {
+        var column = Column(20, 10, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        var geometry = ExtrudePlanRing([(0, 0), (4, 0), (4, 3), (3, 4), (0, 4)]);
+        var fillet = geometry.Faces[4];
+        fillet.CurvedSurface = true;
+        fillet.AnalyticCylinderAxis = [1 - axisZ, 0, axisZ];
+        fillet.AnalyticCylinderOrigin = [3, 3, 0];
+        fillet.AnalyticCylinderRadius = 1;
+        column.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(10, "First", 0), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [30] = ([4], [10]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 10, 30));
+
+        Assert.Equal(cuts ? 5 : null, content.ColumnProfiles?.Values.Single().Ring.Count);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [InlineData(true, true)]

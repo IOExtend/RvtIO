@@ -1906,6 +1906,8 @@ saved segment text offsets and plain text below the value. Supported moved label
 leader when enabled, and a straight witness line uses its saved gap where one was edited.
 Continuous dimensions can print an explicitly formatted alternate unit below the line, including
 fractional feet and inches. The upper row uses the project length format.
+A supported style ends in a diagonal tick or in open arrows. A dimension with arrows is unsupported when one of
+its segments is shorter than four arrow lengths on paper, where the reference moves the arrows outside.
 A sheet plan without visible dimension elements omits the generated grid chain. The grid approximation remains available
 when only unsupported dimensions are visible, and in standalone level plans.
 

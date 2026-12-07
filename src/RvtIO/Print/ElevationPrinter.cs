@@ -6453,7 +6453,8 @@ public static partial class ElevationPrinter
         {
             if (view.CategoryId != (int)BuiltInCategory.OST_Views) continue;
             if (view.RootClassName is not ("DBViewSection" or "DBViewElevation") || hidden?.Contains(view.Id) == true) continue;
-            if (viewportView != null && !PlanElevationMarks.ShowsMarkOf(viewportView, view)) continue;
+            if (viewportView != null && (!PlanElevationMarks.ShowsMarkOf(viewportView, view)
+                    || !ReachesViewRange(document, viewportView, view))) continue;
             string name = view.Name ?? "";
             // The crop frame carries the same axes where the view saved none of its own.
             var own = view.ViewCrop;
@@ -6543,6 +6544,28 @@ public static partial class ElevationPrinter
             marks.Add(new SectionMark(points, bounded, name, view.Id, usesPlanExtent));
         }
         return marks;
+    }
+
+    /// <summary>Whether the crop of a section reaches into the view range of a plan: the plan shows the mark only
+    /// then. A floor plan sees from its view depth up to its top, a reflected ceiling plan looks up, from its bottom
+    /// to its view depth. A section without an upright crop, and a view without a decoded range, are not
+    /// limited.</summary>
+    private static bool ReachesViewRange(RvtDocument document, Element view, Element section)
+    {
+        if (section.ViewCrop is not { Active: true } crop || !IsVertical(crop)
+            || document.RawData.PlanViewRanges?.GetValueOrDefault(view.Id) is not
+                ({ Length: >= 4 } offsets, { Length: >= 4 } levels))
+            return true;
+        bool looksUp = view.NativeListFields?.GetValueOrDefault(
+            Parsing.TfClassNames.Key("DBViewPlan", "m_planViewType")) == 2;
+        double low = Plane(looksUp ? 2 : 3, double.NegativeInfinity);
+        double high = Plane(looksUp ? 3 : 1, double.PositiveInfinity);
+        return !(crop.OriginZ + Math.Min(crop.Y0, crop.Y1) > high || crop.OriginZ + Math.Max(crop.Y0, crop.Y1) < low);
+
+        // A plane that is not decoded is NaN, which limits nothing.
+        double Plane(int index, double unlimited) => levels[index] == -4 ? unlimited
+            : document.GetElement(levels[index])?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double height
+                ? height + offsets[index] : double.NaN;
     }
 
     private static bool ApplyPlanSectionExtent(List<(double X, double Y)> points, double ux, double uy,

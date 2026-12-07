@@ -701,8 +701,15 @@ public static partial class PlanPrinter
                 if (box is not { Length: 6 } || box[3] <= box[0] || box[4] <= box[1]) continue;
                 double x = box[0] * FeetToMillimetres, y = box[1] * FeetToMillimetres;
                 double width = (box[3] - box[0]) * FeetToMillimetres, height = (box[4] - box[1]) * FeetToMillimetres;
-                if (cutHeight is double cut && CutColumnProfile(document, element, cut) is { } profile)
-                    (columnProfiles ??= []).Add(columns.Count, profile);
+                if (cutHeight is double cut)
+                {
+                    // A column that ends under the cut shows the outline it has just under its top, which is what is
+                    // seen from above only where the column is as wide there as anywhere.
+                    var profile = box[5] > cut ? CutColumnProfile(document, element, cut)
+                        : CutColumnProfile(document, element, box[5] - 10 / FeetToMillimetres) is { } seen
+                            && SpansBox(seen, box) ? seen with { Below = true } : null;
+                    if (profile != null) (columnProfiles ??= []).Add(columns.Count, profile);
+                }
                 columns.Add((x, y, width, height));
             }
         }

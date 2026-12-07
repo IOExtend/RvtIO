@@ -217,6 +217,9 @@ namespace RvtIO.Model
         {
             internal bool CurvedLeaderForMovedText { get; init; }
             internal Parsing.TfBlockDeserializer.UnitFormatOption? AlternateFormatBelow { get; init; }
+            /// <summary>The angle between the two strokes of an open arrow, in radians; 0 for diagonal ticks. The
+            /// tick size is then the length of the arrow along the dimension line.</summary>
+            internal double ArrowAngle { get; init; }
         }
 
         internal IReadOnlyDictionary<int, List<CircularAnnotation>>? CircularAnnotations { get; set; }
