@@ -6546,11 +6546,11 @@ public static partial class ElevationPrinter
             });
             if (same >= 0)
             {
-                // A mark whose cut stands outside the plan does not stand for a wider one that crosses it.
-                if (usesPlanExtent && !marks[same].UsesPlanExtent && viewportView?.ViewCrop is { Active: true } seen
-                    && SheetComposer.CropContentRect(seen) is var box && marks[same].Points is [var a, .., var b]
-                    && !ClipSegment(a.X, a.Y, b.X, b.Y, box.X0, box.Y0, box.X1, box.Y1, out _, out _, out _, out _))
-                    marks[same] = new SectionMark(points, bounded, name, view.Id, true);
+                // A mark that stands outside the cropped plan does not stand for one that crosses it.
+                if (bounded && marks[same].Bounded && viewportView?.ViewCrop is { Active: true } seen
+                    && SheetComposer.CropContentRect(seen) is var box
+                    && !Meets(marks[same].Points, box) && Meets(points, box))
+                    marks[same] = new SectionMark(points, bounded, name, view.Id, usesPlanExtent);
                 continue;
             }
             traces.Add((savedStart, savedEnd));
@@ -6558,6 +6558,11 @@ public static partial class ElevationPrinter
         }
         return marks;
     }
+
+    /// <summary>Whether any leg of a trace passes through a box.</summary>
+    private static bool Meets(List<(double X, double Y)> trace, (double X0, double Y0, double X1, double Y1) box) =>
+        trace.Skip(1).Where((end, i) => ClipSegment(trace[i].X, trace[i].Y, end.X, end.Y,
+            box.X0, box.Y0, box.X1, box.Y1, out _, out _, out _, out _)).Any();
 
     /// <summary>Whether the crop of a section reaches into the view range of a plan: the plan shows the mark only
     /// then. A floor plan sees from its view depth up to its top, a reflected ceiling plan looks up, from its bottom

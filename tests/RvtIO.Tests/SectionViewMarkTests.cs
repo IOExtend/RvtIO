@@ -82,6 +82,8 @@ public class SectionViewMarkTests
     [InlineData("wider than its saved cut", true)]
     [InlineData("without a saved view direction", true)]
     [InlineData("a callout of another section", false)]
+    [InlineData("saved cut and crop on opposite sides of the view", false)]
+    [InlineData("sections turned off in the view", false)]
     public void DrawSectionViewMarks_MarksOnlyTheStraightSectionsThatMeetTheCutLineOfTheView(string where, bool drawn)
     {
         double[]? direction = [1, 0, 0];
@@ -106,8 +108,12 @@ public class SectionViewMarkTests
             case "wider than its saved cut": cut = [[5, 5, 0], [5, 30, 0]]; width = [-5, 30]; break;
             case "without a saved view direction": direction = null; break;
             case "a callout of another section": parent = ViewId; break;
+            case "saved cut and crop on opposite sides of the view": cut = [[5, 5, 0], [5, 30, 0]]; width = [-30, -5]; break;
         }
         var (document, view) = Build(direction, cut, bottom, top, coarser, width, parent);
+        if (where == "sections turned off in the view")
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [ViewId] = [(int)BuiltInCategory.OST_Sections] };
         var page = NewPage();
 
         ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
@@ -276,6 +282,38 @@ public class SectionViewMarkTests
 
         Assert.Equal(wide, mark.ViewId);
         Assert.True(mark.UsesPlanExtent);
+    }
+
+    // A jogged section whose first leg crosses the plan keeps its mark, though the line between its ends misses it.
+    [Fact]
+    public void SectionMarks_KeepsAJoggedMarkWhoseLegCrossesThePlan()
+    {
+        const int plan = 200;
+        Element Section(int id) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewSection",
+            Name = "Section", ViewOrigin = [10, 100, 6], ViewDirection = [-1, 0, 0],
+            ViewVerticalDirection = [0, 0, 1], ViewHorizontalDirection = [0, 1, 0], SectionViewerId = id + 200,
+            ViewCrop = new(10, 100, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -106, 0, 6, 10, true),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                new Element { Id = plan, ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], -30, -30, 10.5, 30, true) },
+                Section(100),
+                Section(101),
+            },
+            SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+            {
+                [300] = (-1, 0.01, [[10, 106, 0], [10, 20, 0], [12, 20, 0], [12, -80, 0]]),
+                [301] = (-1, 0.01, [[10, 106, 0], [10, 0, 0]]),
+            },
+        });
+
+        var mark = Assert.Single(ElevationPrinter.SectionMarks(document, plan, 100));
+
+        Assert.Equal(100, mark.ViewId);
     }
 
     private static (RvtDocument Document, Element View) Build(double[]? direction, double[][] cut,

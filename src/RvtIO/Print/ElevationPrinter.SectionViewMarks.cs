@@ -22,7 +22,9 @@ public static partial class ElevationPrinter
         double scale, double originX, double originY, double minX, double minY)
     {
         if (page.Owner.Font == null || !(scale > 0) || document.RawData.SectionViews == null
-            || !IsVertical(crop)) return;
+            || !IsVertical(crop)
+            || document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id)
+                ?.Contains((int)BuiltInCategory.OST_Sections) == true) return;
 
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
         double pen = PenWidths.TryGetAnnotationWidth(document, (int)BuiltInCategory.OST_Sections, out double width)
@@ -74,13 +76,12 @@ public static partial class ElevationPrinter
                 continue;
             // The mark stands where the section meets the plane of this view.
             double across = first.Across - slope * first.Depth;
-            // The section reaches as far as its saved cut, or as the width of its crop where that goes further.
-            var reach = new List<double> { first.Depth, last.Depth };
-            if (otherCrop.Active)
-                foreach (double edge in new[] { otherCrop.X0, otherCrop.X1 })
-                    reach.Add(Place(otherCrop.OriginX + edge * otherCrop.Right[0],
-                        otherCrop.OriginY + edge * otherCrop.Right[1]).Depth);
-            if (across < left || across > right || reach.Min() > 0 || reach.Max() < 0) continue;
+            // The section reaches the view with its saved cut, or else with the width of its crop.
+            double Edge(double u) => Place(otherCrop.OriginX + u * otherCrop.Right[0],
+                otherCrop.OriginY + u * otherCrop.Right[1]).Depth;
+            static bool Crosses(double from, double to) => Math.Min(from, to) <= 0 && Math.Max(from, to) >= 0;
+            if (across < left || across > right || !(Crosses(first.Depth, last.Depth)
+                    || otherCrop.Active && Crosses(Edge(otherCrop.X0), Edge(otherCrop.X1)))) continue;
             double otherBottom = otherCrop.OriginZ + Math.Min(otherCrop.Y0, otherCrop.Y1);
             double otherTop = otherCrop.OriginZ + Math.Max(otherCrop.Y0, otherCrop.Y1);
             if (otherTop < viewBottom || otherBottom > viewTop) continue;
