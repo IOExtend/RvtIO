@@ -12,7 +12,8 @@ internal static class BrowserSourceGeometry
     internal interface IQueue : IDisposable
     {
         int Capacity { get; }
-        int Submit(byte[] packet);
+        // Copy the packet during this call, before the producer reuses its buffer.
+        int Submit(Span<byte> packet);
         byte[] Collect(int ticket);
 
         // Consume the reply before collecting another packet from this queue.
@@ -90,20 +91,24 @@ internal static class BrowserSourceGeometry
         {
             if (pending.Count == 0) return;
 
-            var input = packet.ToArray();
-            packet.SetLength(0);
             if (pipeline == null)
             {
-                ApplyResults(dispatch!(input), pending);
+                var ownedInput = packet.ToArray();
+                packet.SetLength(0);
+                ApplyResults(dispatch!(ownedInput), pending);
                 pending.Clear();
                 return;
             }
 
             MakeRoom();
+            var input = packet.GetBuffer().AsSpan(0, (int)packet.Length);
+            byte[]? replay = null;
             for (int i = 0; i < pending.Count; i++)
                 if (pending[i].Stored == null)
-                    pending[i] = pending[i] with { Data = input };
-            Enqueue(new(pipeline.Submit(input), pending, default));
+                    pending[i] = pending[i] with { Data = replay ??= input.ToArray() };
+            int ticket = pipeline.Submit(input);
+            packet.SetLength(0);
+            Enqueue(new(ticket, pending, default));
             pending = [];
         }
 

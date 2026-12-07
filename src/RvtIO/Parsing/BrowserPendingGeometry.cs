@@ -111,7 +111,7 @@ internal static class BrowserPendingGeometry
             else
             {
                 if (submitted.Count == queue.Capacity) CollectFirst();
-                int ticket = packet.Length == 0 ? -1 : queue.Submit(packet.ToArray());
+                int ticket = packet.Length == 0 ? -1 : queue.Submit(packet.GetBuffer().AsSpan(0, (int)packet.Length));
                 submitted.Enqueue((first, end, ticket));
             }
             first = end;

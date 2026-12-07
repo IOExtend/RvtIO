@@ -277,6 +277,7 @@ public class NativeGRepReaderTests
         using var worker = new RecordingGeometryQueue(failFirstPacket);
         byte[] first = [10, 11, 12, 13];
         var stored = new PartitionChunks.Block(first, 1, 2, backing);
+        byte[] second = [20, 21, 22, 23];
         byte[] large = new byte[BrowserPendingGeometry.MaxPacketBytes];
         byte[] last = [40, 41, 42, 43];
         var committed = new List<long>();
@@ -284,20 +285,22 @@ public class NativeGRepReaderTests
         {
             committed.Add(job.Owner);
             Assert.Equal(2, worker.Submitted);
-            Assert.Equal(job.Owner == 202 || job.Owner == 101 && failFirstPacket, !result.HasValue);
+            Assert.Equal(job.Owner == 202 || (job.Owner is 101 or 102) && failFirstPacket, !result.HasValue);
             var (bytes, start) = job.OpenInput();
             if (job.Owner == 101) Assert.Equal(new byte[] { 11, 12 }, bytes.AsSpan(start, job.Length).ToArray());
+            if (job.Owner == 102) Assert.Equal(new byte[] { 21, 22 }, bytes.AsSpan(start, job.Length).ToArray());
             if (job.Owner == 202) Assert.Same(large, bytes);
             if (job.Owner == 303) Assert.Equal(new byte[] { 41, 42 }, bytes.AsSpan(start, job.Length).ToArray());
         }, pipeline: worker);
 
         batch.Add(new(101, first, 1, 2, stored));
+        batch.Add(new(102, second, 1, 2, null));
         batch.Add(new(202, large, 0, large.Length, null));
         batch.Add(new(303, last, 1, 2, null));
         Assert.Empty(committed);
         batch.Flush();
 
-        Assert.Equal(new long[] { 101, 202, 303 }, committed);
+        Assert.Equal(new long[] { 101, 102, 202, 303 }, committed);
         Assert.Equal(1, batch.LocalWithPendingPackets);
         Assert.Equal(3, batch.MaxQueued);
     }
@@ -308,11 +311,11 @@ public class NativeGRepReaderTests
         public int Capacity => 3;
         public int Submitted => replies.Count;
 
-        public int Submit(byte[] packet)
+        public int Submit(Span<byte> packet)
         {
             int ticket = replies.Count;
             replies.Add(failFirstPacket && ticket == 0 ? [] : SourceWorkerReply(
-                BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, _) =>
+                BrowserPendingGeometry.EncodeWorkerBatch(packet.ToArray(), (_, _, output, _) =>
                 {
                     output.Write(1);
                     output.Write(0);

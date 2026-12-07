@@ -82,9 +82,9 @@ public class GRepBlockDecodeTests
 
         public int Capacity => 1;
 
-        public int Submit(byte[] packet)
+        public int Submit(Span<byte> packet)
         {
-            byte[] reply = dispatch(packet);
+            byte[] reply = dispatch(packet.ToArray());
             reply.CopyTo(buffer, 5);
             length = reply.Length;
             return 0;
@@ -188,7 +188,7 @@ public class GRepBlockDecodeTests
     {
         private int nextTicket;
         public int Capacity => 2;
-        public int Submit(byte[] packet)
+        public int Submit(Span<byte> packet)
         {
             int ticket = nextTicket++;
             events.Add($"submit {ticket}");
