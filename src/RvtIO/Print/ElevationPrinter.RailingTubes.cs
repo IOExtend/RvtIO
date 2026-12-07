@@ -193,11 +193,17 @@ public static partial class ElevationPrinter
         GeometryData geometry, double[] horizontal, double[] vertical, double[] view, double[] origin, bool column,
         double? farDepth)
     {
-        if (Math.Abs(vertical[2] - 1) > 1e-9 || origin.Length != 3
-            || geometry.Instances is not [{ Transform: { Length: 12 } transform } instance]
-            || !ElementBuilder.IsRigidPlacement(transform) || Math.Abs(Math.Abs(transform[8]) - 1) > 1e-9
-            || document.GetElement(instance.SymbolId)?.Geometry is not { BrepSolids: { } solids } symbol
-            || geometry.Faces.Count != symbol.Faces.Count) yield break;
+        if (Math.Abs(vertical[2] - 1) > 1e-9 || origin.Length != 3) yield break;
+        double[] transform;
+        GeometryData? symbol;
+        if (geometry.Instances is [{ Transform: { Length: 12 } placement } instance])
+            (transform, symbol) = (placement, document.GetElement(instance.SymbolId)?.Geometry);
+        // A column that a join or a cut changed keeps its own solid in model space instead of placing its type.
+        else if (column && geometry.Instances is not { Count: > 0 })
+            (transform, symbol) = ([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], geometry);
+        else yield break;
+        if (!ElementBuilder.IsRigidPlacement(transform) || Math.Abs(Math.Abs(transform[8]) - 1) > 1e-9
+            || symbol is not { BrepSolids: { } solids } || geometry.Faces.Count != symbol.Faces.Count) yield break;
 
         foreach (var indices in ShaftFaceIndices())
         {
@@ -208,8 +214,11 @@ public static partial class ElevationPrinter
                 || native.Except(sides).Any(face => !face.PlaneSurface || Math.Abs(face.Normal[2]) < 1 - 1e-9))
                 || sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } axisOrigin,
                     AnalyticCylinderRadius: > 0 and < double.PositiveInfinity and double radius }
+                // The two halves of a cylinder come out of the file with parameters that differ in the last bits.
                 || sides.Any(face => face.AnalyticCylinderAxis is not { Length: 3 } axis || Math.Abs(Math.Abs(axis[2]) - 1) > 1e-9
-                    || face.AnalyticCylinderRadius != radius || face.AnalyticCylinderOrigin?.SequenceEqual(axisOrigin) != true)
+                    || Math.Abs(face.AnalyticCylinderRadius - radius) > 1e-9
+                    || face.AnalyticCylinderOrigin is not { Length: 3 } centreline
+                    || centreline.Zip(axisOrigin).Any(pair => Math.Abs(pair.First - pair.Second) > 1e-9))
                 || (facets[0].RenderStyleId ?? facets[0].NestedRenderStyleId) is not (> 0 and int material)
                 || facets.Any(face => (face.RenderStyleId ?? face.NestedRenderStyleId) != material)
                 || !native.Zip(facets).All(pair => pair.First.OuterVertices is { Count: >= 3 } source

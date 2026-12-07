@@ -1325,9 +1325,16 @@ public class ElevationPrinterTests
     [InlineData(100, true, false, false, false, true, true, false, 0, true)]
     [InlineData(100, false, false, false, false, false, false, false, 0, true)]
     [InlineData(100, true, false, false, false, false, false, false, 0, true, true)]
+    // A joined column keeps its own solid in model space; only a column is read that way.
+    [InlineData(100, true, false, false, false, false, false, false, 0, false, false, true)]
+    [InlineData(100, true, false, false, false, false, false, true, 0, false, false, true, 1e-13)]
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, true)]
+    // Two halves whose centrelines really differ are not one shaft.
+    [InlineData(100, true, false, false, false, false, false, false, 0, false, false, false, 1e-3)]
     public void Collect_ProjectsAVerifiedRoundShaftWithItsSurfacePattern(int scale, bool matchingPlacement,
         bool backingWall, bool genericModel, bool missingTangent, bool foregroundWall = false, bool opening = false,
-        bool placed = false, double farClip = 0, bool elevation = false, bool sunlit = false)
+        bool placed = false, double farClip = 0, bool elevation = false, bool sunlit = false, bool ownSolid = false,
+        double axisNoise = 0)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
@@ -1357,7 +1364,7 @@ public class ElevationPrinterTests
             Id = 903, CategoryId = (int)(genericModel ? BuiltInCategory.OST_GenericModel : BuiltInCategory.OST_StructuralColumns),
             Geometry = new GeometryData
             {
-                Instances = [new() { SymbolId = symbol.Id, Transform = transform }],
+                Instances = ownSolid ? [] : [new() { SymbolId = symbol.Id, Transform = transform }],
                 BrepSolids = [solid],
             },
         };
@@ -1395,7 +1402,7 @@ public class ElevationPrinterTests
             { [904] = ("Surface", [grid]) };
 
         var content = ElevationPrinter.Collect(document, genericModel || elevation ? "east" : "section", planeView: view)!;
-        if (matchingPlacement && !missingTangent && !sunlit)
+        if (matchingPlacement && !missingTangent && !sunlit && !(ownSolid && genericModel) && axisNoise < 1e-9)
         {
             var face = Assert.Single(content.Faces, face => content.Hatch!.DashedFaces.ContainsKey(face.Points));
             Assert.Equal((centreAcross - halfWidth) * FeetToMillimetres, face.Points.Min(point => point.X), 5);
@@ -1448,23 +1455,31 @@ public class ElevationPrinterTests
         }
         else
         {
-            Assert.Null(content.Hatch);
-            Assert.All(content.Faces, face => Assert.All(face.Points,
+            // Curved sides that no shaft replaces may leave the view with nothing to draw.
+            Assert.Null(content?.Hatch);
+            Assert.All(content?.Faces ?? [], face => Assert.All(face.Points,
                 point => Assert.InRange(point.X, -half * FeetToMillimetres, half * FeetToMillimetres)));
         }
 
         void AddFace(List<double[]> ring, double[] normal, bool side, uint handle = 0)
         {
+            // The second half of the cylinder may carry a centreline and a radius that differ from the first.
+            double[] centreline = handle == 278 ? [axisOrigin[0] + axisNoise, axisOrigin[1], axisOrigin[2]] : axisOrigin;
+            double radius = handle == 278 ? 1 + axisNoise : 1;
             symbol.Geometry!.Faces.Add(new GeoFace
             {
                 OuterVertices = ring, Normal = normal, PlaneSurface = !side, CurvedSurface = side, SourceFace = handle,
-                AnalyticCylinderOrigin = side ? axisOrigin : null, AnalyticCylinderAxis = side ? [0, 0, 1] : null,
-                AnalyticCylinderRadius = side ? 1 : 0, RenderStyleId = material.Id,
+                AnalyticCylinderOrigin = side ? centreline : null, AnalyticCylinderAxis = side ? [0, 0, 1] : null,
+                AnalyticCylinderRadius = side ? radius : 0, RenderStyleId = material.Id,
             });
             column.Geometry!.Faces.Add(new GeoFace
             {
                 OuterVertices = ring.Select(Place).ToList(),
                 Normal = normal, PlaneSurface = !side, RenderStyleId = material.Id,
+                CurvedSurface = ownSolid && side, SourceFace = ownSolid ? handle : 0,
+                AnalyticCylinderOrigin = ownSolid && side ? Place(centreline) : null,
+                AnalyticCylinderAxis = ownSolid && side ? [0, 0, 1] : null,
+                AnalyticCylinderRadius = ownSolid && side ? radius : 0,
             });
         }
     }
@@ -5013,6 +5028,7 @@ public class ElevationPrinterTests
         Assert.Equal(0.25 * FeetToMillimetres, hatch.Polygon.Max(p => p.X), 6);
         Assert.Equal(0, hatch.Polygon.Min(p => p.Y), 6);
         Assert.Equal(3 * FeetToMillimetres, hatch.Polygon.Max(p => p.Y), 6);
+        Assert.Equal(0.1, hatch.PenWidth);
     }
 
     [Theory]

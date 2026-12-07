@@ -2488,7 +2488,7 @@ public static partial class ElevationPrinter
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
                         paintDetailCuts || hasClosedWallCut && detailCallout || drawSectionWallLayers || horizontalCutRings != null
                             ? layerBoundaries : null, wallCutRings ?? horizontalCutRings,
-                        halftone: unshadedCutSection && engineeringSection);
+                        penWidth: overviewWallCut ? 0.1 : null, halftone: unshadedCutSection && engineeringSection);
                 if (layerBoundaries?.Count > priorBoundaries)
                 {
                     if (drawSectionWallLayers && joinSectionCores) jointRings!.TryAdd(element.Id, wallCutRings!);
