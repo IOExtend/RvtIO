@@ -1196,7 +1196,7 @@ public partial class RvtFileReader
             ElementBuilder.BuildBlockOnlyElement(bid, state, rvtInfo, parameterIds);
             ElementBuilt();
         }
-        state.GrepBlocks.EndFinePlacementCache(report: traceBuild);
+        state.GrepBlocks.EndFinePlacementCache(report: progress != null);
         // A caller of the public option keeps only the model, so the state of the read goes at its last reader. The Compact JSON
         // export and the command line tool read the state after the read and keep all of it.
         bool releaseReaderState = _options.ReleasePartitions && !ReleaseExportPartitions;
