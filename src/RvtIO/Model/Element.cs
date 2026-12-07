@@ -452,6 +452,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)? OwnSingleFamilyCutout { get; set; }
         internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols { get; set; }
+        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols { get; set; }
         internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
         internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
         /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>

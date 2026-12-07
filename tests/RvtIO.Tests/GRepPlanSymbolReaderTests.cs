@@ -440,6 +440,27 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Equal([47, 2029], Assert.Single(GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!).StyleIds!);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlanSymbols_ReadOpenLineDrawingsOnlyOnRequest(bool swing)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Direction(filter, 6, [0, 0, 1]);
+        frame.PlanCurve(filter, Line([0, 0, 0], [1, 0, 0], 0, 3), style: 37);
+        frame.PlanCurve(filter, swing ? Arc() : Line([3, 0, 0], [0, 1, 0], 0, 1), style: 39);
+
+        var lines = GRepParserV2.ReadDoorPlanSymbols(frame.Cur, lineDrawings: true);
+        if (swing)
+            Assert.Null(lines);
+        else
+        {
+            Assert.Equal([37, 39], Assert.Single(lines!).StyleIds!);
+            Assert.Null(GRepParserV2.ReadDoorPlanSymbols(frame.Cur));
+        }
+    }
+
     [Fact]
     public void DoorPlanSymbols_TakeTheCutRangeOfARangeCondition()
     {

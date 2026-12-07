@@ -5,7 +5,42 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
-    private sealed record WindowSill(int HostId, double Height, ElevationPrinter.CollectedEdge Edge);
+    private const double SillHeightTolerance = 1e-8, SillEdgeTolerance = 0.1;
+
+    /// <summary>The lower edge of a window cut. A bare sill has nothing of the window's model over it in plan.</summary>
+    private sealed record WindowSill(int HostId, double Height, ElevationPrinter.CollectedEdge Edge, bool Bare = false);
+
+    /// <summary>The level tops of a wall that a plan can see: height in feet, counter-clockwise outline in millimetres.</summary>
+    private static IEnumerable<(double Height, List<(double X, double Y)> Ring)> WallTops(RvtDocument document, int wallId)
+    {
+        foreach (var face in document.GetElement(wallId)?.Geometry?.Faces ?? [])
+        {
+            if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, > 0.999999],
+                    OuterVertices: { Count: >= 3 } vertices }
+                || face.InnerLoops is { Count: > 0 } || face.InnerVertices is { Count: > 0 }
+                || !UsableWallRing(vertices)) continue;
+            double height = vertices[0][2];
+            if (vertices.Any(point => Math.Abs(point[2] - height) > SillHeightTolerance)) continue;
+            var ring = vertices.Select(InPlan).ToList();
+            if (SignedArea(ring) < 0) ring.Reverse();
+            yield return (height, ring);
+        }
+    }
+
+    /// <summary>The wall tops under bare sills: the plan looks straight down on them.</summary>
+    private static List<List<(double X, double Y)>> CollectBareWindowSills(RvtDocument document, List<WindowSill> sills)
+    {
+        var result = new List<List<(double X, double Y)>>();
+        foreach (var group in sills.Where(sill => sill.Bare).GroupBy(sill => sill.HostId))
+            foreach (var (height, ring) in WallTops(document, group.Key))
+            {
+                var rim = ElevationPrinter.OutlineJoinedRings([ring], (int)BuiltInCategory.OST_Walls).ToList();
+                if (group.Any(sill => Math.Abs(sill.Height - height) <= SillHeightTolerance && rim.Any(edge =>
+                        ElevationPrinter.CommonCollinearSpan(edge, sill.Edge, SillEdgeTolerance) != null)))
+                    result.Add(ring);
+            }
+        return result;
+    }
 
     private static WindowSill? ReadWindowSill(int hostId, IReadOnlyList<double[]> vertices, double[] transform,
         double bottom, double cut)
@@ -26,22 +61,16 @@ public static partial class PlanPrinter
     private static List<ElevationPrinter.CollectedEdge> CollectWindowSillJoints(RvtDocument document,
         List<WindowSill> sills, List<FramingFloorCover> floors)
     {
-        const double heightTolerance = 1e-8, edgeTolerance = 0.1;
+        const double heightTolerance = SillHeightTolerance, edgeTolerance = SillEdgeTolerance;
         const int category = (int)BuiltInCategory.OST_Walls;
         var result = new List<ElevationPrinter.CollectedEdge>();
         foreach (var group in sills.GroupBy(sill => sill.HostId))
         {
-            if (document.GetElement(group.Key)?.Geometry is not { Faces.Count: > 0 } geometry) continue;
-            foreach (var face in geometry.Faces)
+            foreach (var (height, top) in WallTops(document, group.Key))
             {
-                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, > 0.999999],
-                        OuterVertices: { Count: >= 3 } vertices }
-                    || face.InnerLoops is { Count: > 0 } || face.InnerVertices is { Count: > 0 }
-                    || !UsableWallRing(vertices)) continue;
-                double height = vertices[0][2];
                 var guides = group.Where(sill => Math.Abs(sill.Height - height) <= heightTolerance)
                     .Select(sill => sill.Edge).ToList();
-                if (guides.Count == 0 || vertices.Any(point => Math.Abs(point[2] - height) > heightTolerance)) continue;
+                if (guides.Count == 0) continue;
 
                 var adjacent = floors.Where(floor => Math.Abs(floor.Height - height) <= heightTolerance)
                     .SelectMany(floor => floor.Rings.SelectMany((ring, index) => Boundary(ring, hole: index > 0)))
@@ -49,7 +78,7 @@ public static partial class PlanPrinter
                 var higher = floors.Where(floor => floor.Height > height + heightTolerance).Select(floor => floor.Rings).ToList();
                 var holes = higher.Where(rings => rings.Count > 1).ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList());
                 var contacts = new List<ElevationPrinter.CollectedEdge>();
-                foreach (var rim in Boundary(vertices.Select(InPlan).ToList()))
+                foreach (var rim in Boundary(top))
                     foreach (var floor in adjacent)
                     {
                         // Opposite directions place the wall and the floor on either side of the joint.

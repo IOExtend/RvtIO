@@ -168,6 +168,7 @@ internal record GRepData
     public List<StyledModelLine>? CoarseStrokes { get; set; }
     public CoarsePipeElbow? PipeElbow { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }
+    public IReadOnlyList<DoorPlanSymbol>? WindowPlanSymbols { get; set; }
 
     /// <summary>For a FamilySymbol complex cutter, the authored dummy-host closure plane
     /// in family-local coordinates. Replacing the symmetric dummy-host slab delimited by

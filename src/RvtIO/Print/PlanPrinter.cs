@@ -1,4 +1,4 @@
-using RvtIO.BuiltIns;
+﻿using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -117,6 +117,7 @@ public static partial class PlanPrinter
         internal HashSet<int>? ResolvedCurtainWalls { get; init; }
         internal List<ElevationPrinter.CollectedEdge>? WindowPlanEdges { get; init; }
         internal List<ElevationPrinter.CollectedEdge>? WindowSillJoints { get; init; }
+        internal List<List<(double X, double Y)>>? BareWindowSills { get; init; }
         internal List<FramingProfile>? FramingProfiles { get; init; }
         internal List<FramingFloorCover>? FramingFloorCovers { get; init; }
     }
@@ -305,6 +306,7 @@ public static partial class PlanPrinter
             ResolvedCurtainWalls = content.ResolvedCurtainWalls,
             WindowPlanEdges = content.WindowPlanEdges?.Select(MapEdge).ToList(),
             WindowSillJoints = content.WindowSillJoints?.Select(MapEdge).ToList(),
+            BareWindowSills = content.BareWindowSills?.Select(MapPolygon).ToList(),
             ColumnProfiles = content.ColumnProfiles?.ToDictionary(entry => entry.Key, entry =>
             {
                 var profile = entry.Value;
@@ -766,7 +768,7 @@ public static partial class PlanPrinter
             // insert itself draws (its leaf, glass, symbol and tag) is dropped.
             bool hiddenInsert = IsHidden(insert);
             bool isWindow = insert.CategoryId == (int)BuiltInCategory.OST_Windows;
-            bool savedWindow = false;
+            bool savedWindow = false, bareSill = false;
             if (!hiddenInsert && isWindow && insert.SerializedHostId is int hostId
                 && wallById.ContainsKey(hostId) && cutHeight is double windowCut
                 && CollectWindowPlanEdges(document, insert, windowCut, planRange?.Bottom, hiddenCategories)
@@ -775,6 +777,14 @@ public static partial class PlanPrinter
                 (windowPlanEdges ??= []).AddRange(savedWindowEdges);
                 savedWindow = true;
             }
+            // A window family that keeps all of its model geometry out of plan draws its own plan lines instead.
+            if (!hiddenInsert && isWindow && cutHeight is double lineCut && insert.OwnWindowPlanSymbols is { } drawings
+                && insert.Geometry?.Faces is { Count: > 0 } modelFaces && modelFaces.All(face => face.ExcludedFromTopPlan)
+                && SelectDoorPlanSymbol(drawings.Symbols, drawings.Transform, lineCut, insert.BoundingBox) is { } drawing)
+            {
+                (doorSymbols ??= []).Add((VisibleCurves(document, drawing, hiddenCategories), drawings.Transform));
+                savedWindow = bareSill = true;
+            }
             bool savedDoor = false;
             // A curtain-wall door hangs in a host the plan wall list does not carry (a curtain wall has no wall
             // curve), so the saved symbol must not depend on the host: its own transform places it.
@@ -782,7 +792,7 @@ public static partial class PlanPrinter
                 && insert.OwnDoorPlanSymbols is { } display
                 && SelectDoorPlanSymbol(display.Symbols, display.Transform, height, insert.BoundingBox) is { } symbol)
             {
-                (doorSymbols ??= []).Add((symbol, display.Transform));
+                (doorSymbols ??= []).Add((VisibleCurves(document, symbol, hiddenCategories), display.Transform));
                 if (symbol.Curves.All(curve => curve.R == 0)
                     && CollectDoorFrameCuts(document, insert, height, hiddenCategories) is { } frames)
                     (doorFrameCuts ??= []).AddRange(frames);
@@ -820,7 +830,7 @@ public static partial class PlanPrinter
             list.Add((from, to));
             if (isWindow && planRange is { } sillRange
                 && ReadWindowSill(wall.Id, cutout.Loop.Vertices, matrix, sillRange.Bottom, sillRange.Cut) is { } sill)
-                windowSills.Add(sill);
+                windowSills.Add(sill with { Bare = bareSill });
             if (hiddenInsert) continue;
             if (isWindow)
             {
@@ -1460,6 +1470,7 @@ public static partial class PlanPrinter
         var curtainProfiles = viewId is int curtainView && cutHeight is double curtainCut
             ? CollectCurtainProfiles(document, curtainView, curtainCut, planRange?.Bottom, walls,
                 out resolvedCurtainWalls) : null;
+        var bareWindowSills = architecturalHiddenLine ? CollectBareWindowSills(document, windowSills) : null;
         return new PlanContent(walls, columns, grids, gaps, windowGaps, doorGaps, floorLoops, openingLoops, rooms,
             furniture, tags, minX, minY, maxX, maxY, roomPatterns, stairLines, railLines, furnitureLines, colors, furnitureFill)
         {
@@ -1497,9 +1508,11 @@ public static partial class PlanPrinter
                 : null,
             CurtainProfiles = curtainProfiles, ResolvedCurtainWalls = resolvedCurtainWalls,
             WindowPlanEdges = windowPlanEdges,
+            BareWindowSills = bareWindowSills,
             WindowSillJoints = architecturalHiddenLine && windowSills.Count > 0 && planRange is { } junctionRange
                 ? CollectWindowSillJoints(document, windowSills,
-                    planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, junctionRange.Bottom, junctionRange.Cut))
+                        planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, junctionRange.Bottom, junctionRange.Cut))
+                    .Concat(ElevationPrinter.OutlineJoinedRings(bareWindowSills!, (int)BuiltInCategory.OST_Walls)).ToList()
                 : null,
         };
     }
@@ -1826,6 +1839,16 @@ public static partial class PlanPrinter
                     page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, 0.1);
                 if (clipped) page.EndClip();
             }
+
+        // The wall top under a bare window sill hides the floor edges and hatching below it.
+        foreach (var sill in content.BareWindowSills ?? [])
+        {
+            var shown = clipRect is { } crop
+                ? ElevationPrinter.ClipToWindow(sill, crop.X0, crop.X1, crop.Y0, crop.Y1) : sill;
+            if (shown.Count >= 3)
+                canvas.DrawPolyline(shown.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
+                    new PdfColor(1, 1, 1));
+        }
 
         // Plan grids dash with the file's center-segment pattern like elevation grids do (the reference
         // draws dashed centerlines, not solids; a solid fills the dash gaps with unscored extras while the

@@ -5114,6 +5114,73 @@ public class PlanPrinterTests
         };
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void CollectLevel_DrawsAWindowThatKeepsItsModelOutOfPlanByItsOwnLines(bool modelLeftOut, bool hideGlass)
+    {
+        const int viewId = 30, wallId = 100, glassStyle = 70, frameStyle = 71;
+        const int glass = -2000016, frame = -2000018;
+        const double mm = 304.8;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var wall = Wall(wallId, 1, 0, 0.25, 10, 0.25, 0.5);
+        wall.Geometry = new GeometryData
+        {
+            Faces = [new() { PlaneSurface = true, Normal = [0, 0, 1],
+                OuterVertices = [[2, 0, 3], [4, 0, 3], [4, 0.5, 3], [2, 0.5, 3]] }],
+        };
+        double[] placement = [1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 3];
+        var window = new Element
+        {
+            Id = 200, CategoryId = (int)BuiltInCategory.OST_Windows,
+            OwnSingleFamilyCutout = (300, wallId, placement,
+                new FamilyCutLoopData([[0, 0, 0], [2, 0, 0], [2, 0, 4], [0, 0, 4]], [0, -1, 0], 0)),
+            OwnWindowPlanSymbols = ([new DoorPlanSymbol((0, 2), [
+                new GRepParserV2.ArcRec { C = [0, 0.25, 0], X = [1, 0, 0], T1 = 2 },
+                new GRepParserV2.ArcRec { C = [0, 0, 0], X = [0, 1, 0], T1 = 0.5 },
+            ], [glassStyle, frameStyle])], placement),
+            Geometry = new GeometryData { Faces = [new() { ExcludedFromTopPlan = modelLeftOut,
+                OuterVertices = [[2, 0, 5], [4, 0, 5], [4, 0.5, 5]] }] },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), view, wall, window],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [1, 1, 1]) },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = hideGlass ? [glass] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [glassStyle] = (glass, -1, 1, 1, 0, -1), [frameStyle] = (frame, -1, 2, 2, 0, -1) },
+        });
+
+        var plan = PlanPrinter.CollectLevel(document, 1, viewId)!;
+        if (!modelLeftOut)
+        {
+            Assert.Null(plan.DoorSymbols);
+            Assert.Empty(plan.BareWindowSills!);
+            Assert.Single(plan.WindowGaps);
+            return;
+        }
+
+        Assert.Empty(plan.WindowGaps);
+        Assert.Equal(hideGlass ? [frameStyle] : [glassStyle, frameStyle],
+            Assert.Single(plan.DoorSymbols!).Symbol.StyleIds!);
+        // The wall top under the opening shows both wall faces and covers what lies below it.
+        Assert.Equal(4, Assert.Single(plan.BareWindowSills!).Count);
+        foreach (double face in new[] { 0, 0.5 * mm })
+            Assert.Contains(plan.WindowSillJoints!, edge => Math.Abs(edge.Y1 - face) < 1e-6
+                && Math.Abs(edge.Y2 - face) < 1e-6 && Math.Abs(Math.Abs(edge.X2 - edge.X1) - 2 * mm) < 1e-6);
+        Assert.Equal(WhiteFills(plan with { BareWindowSills = null }) + 1, WhiteFills(plan));
+
+        int WhiteFills(PlanPrinter.PlanContent content)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+            PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId);
+            return page.Content.Split("1 1 1 rg").Length - 1;
+        }
+    }
+
     // A saved tag of the view's own, or none, over a wall with a door D1 and a window W1; counts the texts drawn. The door
     // is hidden through its category or through its own id.
     private static int OpeningTagTexts(bool savedDoorTag, bool doorsHidden, bool windowTagged = false,

@@ -48,6 +48,18 @@ public static partial class PlanPrinter
         return found;
     }
 
+    /// <summary>The symbol without the curves whose line style belongs to a category the view hides.</summary>
+    private static DoorPlanSymbol VisibleCurves(RvtDocument document, DoorPlanSymbol symbol,
+        IReadOnlySet<int>? hiddenCategories)
+    {
+        if (hiddenCategories is not { Count: > 0 } || symbol.StyleIds is not { } styleIds
+            || document.RawData.GraphicsStylePens is not { } styles) return symbol;
+        var shown = Enumerable.Range(0, styleIds.Count).Where(i =>
+            !styles.TryGetValue(styleIds[i], out var style) || !hiddenCategories.Contains(style.CategoryId)).ToArray();
+        return shown.Length == styleIds.Count ? symbol
+            : new(symbol.CutRange, shown.Select(i => symbol.Curves[i]).ToArray(), shown.Select(i => styleIds[i]).ToArray());
+    }
+
     private static List<List<(double X, double Y)>>? CollectDoorFrameCuts(RvtDocument document, Element door,
         double cutHeight, IReadOnlySet<int>? hiddenCategories)
     {

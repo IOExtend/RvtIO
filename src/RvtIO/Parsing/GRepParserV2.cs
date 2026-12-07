@@ -1221,6 +1221,7 @@ internal static partial class GRepParserV2
             if (resyncs == 0)
             {
                 built.DoorPlanSymbols = ReadDoorPlanSymbols(c);
+                built.WindowPlanSymbols = ReadDoorPlanSymbols(c, lineDrawings: true);
                 built.CoarseStrokes = ReadCoarseStrokes(c);
                 built.PipeElbow = ReadCoarsePipeElbow(c);
             }
@@ -2269,7 +2270,10 @@ internal static partial class GRepParserV2
         (c.PlanCurveCandidates ??= []).Add((filter, handle, BitConverter.ToUInt32(c.D, c.Pos + 12), filled, style));
     }
 
-    internal static List<DoorPlanSymbol>? ReadDoorPlanSymbols(Cur c)
+    /// <summary>The curve groups a family symbol shows in a plan seen from above: a door's swing or closed leaf, or,
+    /// with <paramref name="lineDrawings"/>, the groups of straight lines a window family draws in place of its model
+    /// geometry.</summary>
+    internal static List<DoorPlanSymbol>? ReadDoorPlanSymbols(Cur c, bool lineDrawings = false)
     {
         if (c.PlanCurveCandidates == null) return null;
         var symbols = new List<DoorPlanSymbol>();
@@ -2304,7 +2308,7 @@ internal static partial class GRepParserV2
             }
             if (curves.Count != group.Count()) continue;
             bool swing = curves.Any(curve => curve.R > 0) && curves.Any(curve => curve.R == 0);
-            if (swing || IsRectangularDoorOutline(curves))
+            if (lineDrawings ? curves.All(curve => curve.R == 0) : swing || IsRectangularDoorOutline(curves))
                 symbols.Add(new(cutRange, curves, group.Select(item => item.StyleId).ToArray()));
         }
         return symbols.Count == 0 ? null : symbols;
