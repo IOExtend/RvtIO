@@ -463,6 +463,8 @@ public static partial class ElevationPrinter
             && document.RawData.DetailSectionViews?.Contains(planeView.Id) == true;
         bool opaqueSection = cut && planeView != null && document.RawData.OpaquePlanViews?.Contains(planeView.Id) == true;
         bool opaqueFineSection = opaqueSection && fineSection && sectionCrop != null;
+        // A section drawn without surface shading still fills its cut hosts with their material's cut pattern.
+        bool unshadedCutSection = cut && !opaqueSection && fineSection && sectionCrop != null;
         bool fullSectionCallout = opaqueFineSection && detailCallout && !detailPath;
         bool regularFineSection = opaqueFineSection && !detailPath && !detailCallout;
         bool regularOpaqueSection = regularFineSection || opaqueSection && drawTerrainCut && showSurfacePatterns;
@@ -2367,7 +2369,8 @@ public static partial class ElevationPrinter
                             stairViewOrigin, fineOverviewSection ? fillPatternWidth : null);
                 }
             }
-            if (paintDetailCuts && viewDetail is 2 or 3 && layerHatches != null && rawChords.Count > firstChord
+            if ((paintDetailCuts || unshadedCutSection && categoryId == (int)BuiltInCategory.OST_Floors)
+                && viewDetail is 2 or 3 && layerHatches != null && rawChords.Count > firstChord
                 && planeView?.ViewOrigin is { Length: 3 } detailCutOrigin
                 && categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab
                     or (int)BuiltInCategory.OST_StructuralFraming or (int)BuiltInCategory.OST_StructuralFoundation)
@@ -2385,7 +2388,8 @@ public static partial class ElevationPrinter
                 {
                     int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id) ?? 0;
                     if (rgb is < 0 or > 0xffffff) rgb = 0;
-                    PdfColor? color = engineeringHiddenLine && categoryId == (int)BuiltInCategory.OST_Floors
+                    PdfColor? color = (engineeringHiddenLine || unshadedCutSection && engineeringSection)
+                        && categoryId == (int)BuiltInCategory.OST_Floors
                         ? EngineeringHalftone(rgb)
                         : rgb != 0 ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d) : null;
                     foreach (var ring in detailRings)
@@ -2416,7 +2420,9 @@ public static partial class ElevationPrinter
             if (layerHatches != null && (!cut || sectionCrop != null || overviewWallCut) && rawChords.Count > firstChord
                 && planeView?.ViewOrigin is { Length: 3 } viewOrigin)
             {
-                if (overviewWallCut || !isDetail && opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Walls)
+                if (overviewWallCut || !isDetail && opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Walls
+                    || unshadedCutSection && categoryId == (int)BuiltInCategory.OST_Walls
+                    && document.GetElement(element.TypeId)?.SerializedHostTypeLayers is [{ RawMaterialId: > 0 }])
                     wallCutRings ??= ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V);
 
                 bool drawSectionWallLayers = (regularFineSection && viewDetail == 3 || overviewWallCut)
@@ -2440,13 +2446,15 @@ public static partial class ElevationPrinter
                 {
                     foreach (var ring in wallCutRings)
                         DetailAnnotations.AddMaterialCutHatch(layerHatches, document, singleWallLayer.RawMaterialId,
-                            ring, H, V, viewOrigin, penWidth: overviewWallCut ? 0.1 : null);
+                            ring, H, V, viewOrigin, penWidth: overviewWallCut ? 0.1 : null,
+                            halftone: unshadedCutSection && engineeringSection);
                 }
                 else if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
                         paintDetailCuts || hasClosedWallCut && detailCallout || drawSectionWallLayers || horizontalCutRings != null
-                            ? layerBoundaries : null, wallCutRings ?? horizontalCutRings);
+                            ? layerBoundaries : null, wallCutRings ?? horizontalCutRings,
+                        halftone: unshadedCutSection && engineeringSection);
                 if (layerBoundaries?.Count > priorBoundaries)
                 {
                     if (drawSectionWallLayers && joinSectionCores) jointRings!.TryAdd(element.Id, wallCutRings!);

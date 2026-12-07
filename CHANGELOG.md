@@ -12,6 +12,10 @@ API between minor releases.
   imitates (600 dpi by default, as before). Revit rounds the media of a metric sheet down to the device grid of that
   quality, so a 840 × 594 mm sheet is one device unit lower in a 300 dpi export than in a 600 dpi export; the fitted
   sheet falls on the pixel of the reference only on the grid of the reference.
+- Hatch the cut floors and walls of a cropped Medium or Fine section at 1:50 or larger that is not saved with the opaque
+  display style: a floor or wall of one material layer takes the cut pattern of its material, and the layers of a
+  compound host take the cut-pattern color of their materials instead of black. In a view of the mechanical or
+  electrical discipline the pattern keeps a third of its color, as the reference does.
 - Draw the ducts, duct fittings, flex ducts and pipes of a Coarse Hidden Line engineering section as single lines in
   the projection pen of their category, as the reference does, instead of the outlines of their bodies; a run that the
   cutting plane passes through keeps its line.

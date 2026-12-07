@@ -35,20 +35,28 @@ internal static class DetailAnnotations
     }
 
     internal static void AddMaterialCutHatch(List<LayerHatch> output, RvtDocument document, int materialId,
-        List<(double X, double Y)> ring, double[] right, double[] up, double[] viewOrigin, double? penWidth = null)
+        List<(double X, double Y)> ring, double[] right, double[] up, double[] viewOrigin, double? penWidth = null,
+        bool halftone = false)
     {
         if (CutGrids(document, materialId) is not { } grids) return;
+        output.Add(new(ring, grids, Project(viewOrigin, right), Project(viewOrigin, up), penWidth,
+            CutPatternColor(document, materialId, halftone)));
+    }
+
+    /// <summary>The colour a material's cut pattern is drawn in; black (null) when the material names none.
+    /// A halftoned view keeps a third of it, so a black pattern turns grey.</summary>
+    internal static PdfColor? CutPatternColor(RvtDocument document, int materialId, bool halftone = false)
+    {
         int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(materialId) ?? 0;
-        PdfColor? color = rgb is > 0 and <= 0xffffff
-            ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d)
-            : null;
-        output.Add(new(ring, grids, Project(viewOrigin, right), Project(viewOrigin, up), penWidth, color));
+        if (rgb is < 0 or > 0xffffff) rgb = 0;
+        if (halftone) return ElevationPrinter.EngineeringHalftone(rgb);
+        return rgb > 0 ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d) : null;
     }
 
     internal static void AddLayerHatches(List<LayerHatch> output, RvtDocument document, Element host,
         IEnumerable<(double X1, double Y1, double X2, double Y2)> cuts,
         double[] right, double[] up, double[] viewOrigin, List<LayerBoundary>? boundaries = null,
-        List<List<(double X, double Y)>>? cutSections = null, double? penWidth = null)
+        List<List<(double X, double Y)>>? cutSections = null, double? penWidth = null, bool halftone = false)
     {
         bool horizontalHost = host.CategoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Ceilings;
         if (Math.Abs(up[2] - 1) > 1e-6
@@ -94,6 +102,7 @@ internal static class DetailAnnotations
             if (end != start)
             {
                 var grids = CutGrids(document, layers[i].RawMaterialId);
+                var gridColor = CutPatternColor(document, layers[i].RawMaterialId, halftone);
                 var layerLines = end > left + 0.01 && end < rightmost - 0.01 ? boundaries : null;
                 if (cutSections != null)
                 {
@@ -106,7 +115,7 @@ internal static class DetailAnnotations
                                 double.NegativeInfinity, double.PositiveInfinity);
                             if (band.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(band)) > 1e-6)
                                 output.Add(new(horizontalHost ? band.Select(p => Point(p.X, p.Y)).ToList() : band,
-                                    grids, anchorX, anchorY, penWidth));
+                                    grids, anchorX, anchorY, penWidth, gridColor));
                         }
                         if (layerLines != null)
                         {
@@ -124,7 +133,7 @@ internal static class DetailAnnotations
                         if (high <= low) continue;
                         if (grids != null)
                             output.Add(new([Point(start, low), Point(end, low), Point(end, high), Point(start, high)],
-                                grids, anchorX, anchorY, penWidth));
+                                grids, anchorX, anchorY, penWidth, gridColor));
                         layerLines?.Add(new(Point(end, low), Point(end, high), host.CategoryId!.Value));
                     }
             }

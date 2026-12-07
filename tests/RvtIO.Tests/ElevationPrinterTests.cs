@@ -5678,6 +5678,58 @@ public class ElevationPrinterTests
             Assert.Empty(content.LayerHatches ?? []);
     }
 
+    [Theory]
+    [InlineData(BuiltInCategory.OST_Walls, 1, 3, false, 3)]
+    [InlineData(BuiltInCategory.OST_Walls, 8, 3, true, 3)]
+    [InlineData(BuiltInCategory.OST_Walls, 8, 1, true, 0)]
+    [InlineData(BuiltInCategory.OST_Floors, 1, 2, false, 4)]
+    [InlineData(BuiltInCategory.OST_Floors, 8, 3, true, 4)]
+    [InlineData(BuiltInCategory.OST_Floors, 8, 1, true, 0)]
+    public void Collect_HatchesTheSingleLayerCutOfAnUnshadedFineSection(
+        BuiltInCategory category, int discipline, int detailLevel, bool halftone, int areaInSquareFeet)
+    {
+        const int material = 700, pattern = 703;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        bool wall = category == BuiltInCategory.OST_Walls;
+        var host = new Element
+        {
+            Id = 901, TypeId = 902, CategoryId = (int)category,
+            Geometry = wall ? ZoneBox(0, 3, -0.5, 0.5) : ZoneBox(-1, 0, -2, 2),
+            BoundingBox = wall ? [8, -0.5, 0, 12, 0.5, 3] : [8, -2, -1, 12, 2, 0],
+        };
+        foreach (var face in host.Geometry.Faces) face.RenderStyleId = material;
+        var type = new Element
+        {
+            Id = 902,
+            SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(1), 1, -1, material, -1, 0, 1)],
+        };
+        var doc = Document(view, host, type);
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.0025, 0.0275], 0);
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (pattern, -1, null) };
+        doc.RawData.MaterialCutPatternColors = new Dictionary<int, int> { [material] = 0x0000ff };
+        doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Concrete", [grid]) };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(doc, "section", planeView: view));
+
+        if (areaInSquareFeet == 0)
+        {
+            Assert.Empty(content.LayerHatches ?? []);
+            return;
+        }
+
+        var hatch = Assert.Single(content.LayerHatches!);
+        Assert.Same(grid, Assert.Single(hatch.Grids));
+        Assert.Equal(areaInSquareFeet * FeetToMillimetres * FeetToMillimetres,
+            Math.Abs(PlanPrinter.SignedArea(hatch.Polygon)), 6);
+        // A halftoned view keeps a third of the pattern colour.
+        Assert.Equal(halftone ? new PdfColor(1, 2d / 3, 2d / 3) : new PdfColor(1, 0, 0), hatch.Color);
+    }
+
     [Fact]
     public void AddLayerLines_SubdividesAWallPairByItsTypeStack()
     {

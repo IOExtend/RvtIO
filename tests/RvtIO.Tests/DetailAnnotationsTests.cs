@@ -374,6 +374,44 @@ public sealed class DetailAnnotationsTests
         Assert.Equal(650, Assert.Single(fills).Polygon.Max(p => p.Y), 6);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LayerHatches_TakeTheCutPatternColorOfEachLayerMaterial(bool halftone)
+    {
+        var wall = new Element
+        {
+            Id = 1, TypeId = 2, CategoryId = (int)BuiltInCategory.OST_Walls, SerializedWallFlipped = true,
+            Location = new LocationCurve { StartPoint = [0, 0, 0], EndPoint = [1, 0, 0], Direction = [1, 0, 0] },
+        };
+        var type = new Element
+        {
+            Id = 2,
+            SerializedHostTypeLayers =
+            [
+                new(BitConverter.DoubleToInt64Bits(0.25), 1, -1, 10, -1, 0, 1),
+                new(BitConverter.DoubleToInt64Bits(0.75), 1, -1, 20, -1, 1, 1),
+            ],
+        };
+        var doc = RvtDocument.FromInfo(new RevitFileInfo { Elements = { wall, type } });
+        var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
+        doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)>
+            { [10] = (100, -1, null), [20] = (100, -1, null) };
+        // The first material names a red pattern, the second none, which is black.
+        doc.RawData.MaterialCutPatternColors = new Dictionary<int, int> { [10] = 0x0000ff, [20] = 0 };
+        doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [100] = ("Finish", [grid]) };
+        var fills = new List<DetailAnnotations.LayerHatch>();
+
+        DetailAnnotations.AddLayerHatches(fills, doc, wall, [(0, 0, 0, 600), (304.8, 0, 304.8, 600)],
+            [0, 1, 0], [0, 0, 1], [0, 0, 0], null, [[(0, 0), (304.8, 0), (304.8, 600), (0, 600)]],
+            halftone: halftone);
+
+        Assert.Equal(2, fills.Count);
+        Assert.Equal(halftone ? new PdfColor(1, 2d / 3, 2d / 3) : new PdfColor(1, 0, 0), fills[0].Color);
+        Assert.Equal(halftone ? new PdfColor(2d / 3, 2d / 3, 2d / 3) : null, fills[1].Color);
+    }
+
     [Fact]
     public void ContinuousDraftingGrid_InksOnlyTheUnionOfClippedSpans()
     {

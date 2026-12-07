@@ -907,6 +907,10 @@ by its source cut. The narrower edge keeps its own pen outside that span.
 Sections at 1:50 or larger with a usable model crop use the same cut patterns through the regular section
 projection path, including cropped stair sections. Opaque Fine sections also draw the saved ceiling layer
 boundaries where the closed cut matches the total thickness of the compound structure.
+A cropped Medium or Fine section at 1:50 or larger that is not saved with the opaque display style still hatches
+the cuts of floors and walls: a host of one material layer takes that material's cut pattern, and the layers of a
+compound host take their materials' cut-pattern colors. Views of the mechanical or electrical discipline keep a
+third of each color, so a black pattern prints gray.
 When decoded roof openings divide a layered roof into separate closed cuts, the section ends its roof
 outlines and layer boundaries at the openings. For an oblique roof cut, the layer offsets are measured
 using the roof normal projected into the section plane.
