@@ -123,12 +123,16 @@ public class SectionViewMarkTests
 
     [SkippableTheory]
     [InlineData(-30, true, true, 15)]
-    // A plan whose crop is off does not cut the trace, so the saved cut stays.
-    [InlineData(-30, false, false, 6)]
+    // A plan whose crop is off shows the whole width of the section, wherever its crop box stands.
+    [InlineData(-30, false, true, 15)]
+    [InlineData(20, false, true, 15)]
     // A trace that stands outside the crop of the plan is not drawn there at all, so it is not stretched either.
     [InlineData(20, true, false, 6)]
-    public void SectionMarks_StretchesAStraightSectionToItsCropWidthOnlyWhereTheCroppedPlanMeetsIt(
-        double planLeftFeet, bool cropped, bool stretched, double headFeet)
+    // The plan the section was drawn in keeps its saved trace; any other view the section was drawn in does not matter.
+    [InlineData(-30, false, false, 6, 200)]
+    [InlineData(-30, false, true, 15, 201)]
+    public void SectionMarks_StretchesAStraightSectionToItsCropWidthWhereThePlanShowsIt(
+        double planLeftFeet, bool cropped, bool stretched, double headFeet, int drawnIn = 0)
     {
         const int plan = 200, viewer = 300;
         var document = RvtDocument.FromInfo(new RevitFileInfo
@@ -153,6 +157,7 @@ public class SectionViewMarkTests
             {
                 [viewer] = (-1, 0.01, [[10, 6, 0], [10, -6, 0]]),
             },
+            SectionCreationViews = drawnIn == 0 ? null : new Dictionary<int, int> { [viewer] = drawnIn },
         });
 
         var mark = Assert.Single(ElevationPrinter.SectionMarks(document, plan, 100));

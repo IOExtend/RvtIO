@@ -1169,6 +1169,40 @@ public class SheetComposerTests
     }
 
     [Fact]
+    public void Render_PaintsAReachingSectionLineOverTheViewsPlacedAfterItsPlan()
+    {
+        var plan = View(400, "Level 1", 500);
+        var next = View(401, "Level 2", 501);
+        foreach (var view in new[] { plan, next })
+            view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -10000, -10000, 10000, 10000, false);
+        var section = new Element
+        {
+            Id = 402, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewSection",
+            Name = "Section", ViewOrigin = [0, 0, 0], ViewDirection = [-1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+            SectionViewerId = 900,
+            ViewCrop = new(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+                -5000 / FeetToMillimetres, 0, 5000 / FeetToMillimetres, 10, true),
+        };
+        var document = Document(Sheet(100, "A101", "Plans"), TitleBlockType(300), TitleBlock(301, 100, 300),
+            plan, next, section, Level(500, "Level 1"), Level(501, "Level 2"),
+            Wall(600, 500, 0, 0, 10000, 0), Wall(601, 501, 0, 0, 10000, 0),
+            Viewport(700, 100, 400, 200, 300), Viewport(701, 100, 401, 400, 300));
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [900] = (-1, 0.01,
+                [[0, -2000 / FeetToMillimetres, 0], [0, 2000 / FeetToMillimetres, 0]]),
+        };
+
+        string content = Assert.Single(SheetComposer.Render(document, 100).Pages).Content;
+
+        // The section line of the first plan stands at x 200 mm; the wall of the second view starts at x 400 mm.
+        int line = content.IndexOf("566.9291 708.6614 m 566.9291 992.126 l", StringComparison.Ordinal);
+        int wall = content.IndexOf("1133.8583 853.2283 m 1417.3228 853.2283 l", StringComparison.Ordinal);
+        Assert.True(wall >= 0, "The wall of the second view was not drawn");
+        Assert.True(line > wall, $"The section line at {line} is not drawn over the second view at {wall}");
+    }
+
+    [Fact]
     public void Render_RejectsAnElementThatIsNotANumberedSheet()
     {
         var document = Document(TitleBlockType(300));

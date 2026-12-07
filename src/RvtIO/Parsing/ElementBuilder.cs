@@ -6562,6 +6562,9 @@ internal static partial class ElementBuilder
         rvtInfo.SectionTraceOrigins = state?.SectionViews
             .Where(pair => pair.Value is { BlockCount: 1, Viewdata.TraceOrigin: not null })
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Viewdata!.TraceOrigin!.Value);
+        rvtInfo.SectionCreationViews = state?.SectionViews
+            .Where(pair => pair.Value is { BlockCount: 1, Viewdata.CreationViewId: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Viewdata!.CreationViewId!.Value);
         rvtInfo.SiteCutGraphics = state is { SiteCutGraphicsCount: 1 } ? state.SiteCutGraphics : null;
         rvtInfo.PropertyBearingFormat = state is { PropertyBearingFormatCount: 1 } ? state.PropertyBearingFormat : null;
         rvtInfo.DatumExtents = state?.DatumExtents

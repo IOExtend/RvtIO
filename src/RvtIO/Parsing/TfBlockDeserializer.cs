@@ -4771,7 +4771,8 @@ internal static partial class TfBlockDeserializer
         (double X, double Y)? TraceOrigin = null,
         double[]? CalloutElbow = null,
         int? ReferencedViewId = null,
-        ViewCropFrame? ReferenceBoundary = null);
+        ViewCropFrame? ReferenceBoundary = null,
+        int? CreationViewId = null);
 
     internal static bool TryExtractSectionViewdata(
         byte[] d, int blockStart, uint dataSize, ushort classId, out SectionViewdata viewdata)
@@ -4888,14 +4889,15 @@ internal static partial class TfBlockDeserializer
             var frontCut = TryReadFrontCut(cur);
             double[]? calloutHead = null;
             double[]? calloutElbow = null;
+            int? creationViewId = null;
             var annotationCrop = frontCut != null
                 ? ReadSectionDecorations(cur, queue, annotationCropActive ? annotationCropIndex : -1,
-                    fields, parentViewId, out calloutHead, out calloutElbow) : null;
+                    fields, parentViewId, out calloutHead, out calloutElbow, out creationViewId) : null;
             int? reference = referenceViewer && referencedViewId > 0 ? referencedViewId : null;
             var boundary = reference.HasValue && boundaryOffset >= 0
                 ? ReadReferenceCalloutBoundary(d, boundaryOffset) : null;
             viewdata = new(parentViewId, coarserScale, frontCut, annotationCrop, calloutHead, traceOrigin,
-                calloutElbow, reference, boundary);
+                calloutElbow, reference, boundary, creationViewId);
             return true;
         }
         catch (DecodeFail) { failure = $"decodefail pos={cur.Pos}"; return false; }
@@ -4956,15 +4958,21 @@ internal static partial class TfBlockDeserializer
 
     private static (double Left, double Right, double Top, double Bottom)? ReadSectionDecorations(
         Cursor cur, List<(ushort Cls, uint Id)> queue, int index, IReadOnlyList<TfField> fields,
-        int parentViewId, out double[]? calloutHead, out double[]? calloutElbow)
+        int parentViewId, out double[]? calloutHead, out double[]? calloutElbow, out int? creationViewId)
     {
         calloutHead = null;
         calloutElbow = null;
+        creationViewId = null;
+        (double Left, double Right, double Top, double Bottom)? crop = null;
         if (!HasExactSchemaField(fields, 2249, "m_pCreationViewData", 14, 1, null)
             || !HasExactSchemaField(fields, 2249, "m_viewDataMapForCallout", 14, 80, null)) return null;
         try
         {
+            int creationIndex = queue.Count;
             ReadPtr(cur, queue);
+            if (queue.Count != creationIndex + 1 || queue[creationIndex].Cls != 885
+                || SerializationFields(885) is not [{ Name: "m_dbviewId", Type: 14, Mods: 0, Ref: 20 }, _])
+                creationIndex = -1;
             uint count = ReadU32(cur);
             if (count == uint.MaxValue) count = 0;
             if (count > 10000) return null;
@@ -5010,14 +5018,34 @@ internal static partial class TfBlockDeserializer
             }
             calloutHead = point;
             calloutElbow = bend;
-            if (index < 0 || SerializationFields(334) is not
-                [{ Name: "m_leftRightTopBottomOffsets", Type: 7, Mods: 16, Cnt: 4 }]) return null;
-            for (int i = 0; i < index; i++)
-                ReadInlineStruct(cur, queue[i].Cls, queue, 0);
-            double left = ReadF64(cur), right = ReadF64(cur), top = ReadF64(cur), bottom = ReadF64(cur);
-            return Valid(left) && Valid(right) && Valid(top) && Valid(bottom) ? (left, right, top, bottom) : null;
+            if (SerializationFields(334) is not [{ Name: "m_leftRightTopBottomOffsets", Type: 7, Mods: 16, Cnt: 4 }])
+                index = -1;
+            // The pointed objects follow in the order of their pointers: the annotation crop of the viewer comes
+            // before the data of the view the section was drawn in, which opens with that view's id.
+            for (int i = 0; i <= Math.Max(index, creationIndex); i++)
+            {
+                if (i == index)
+                {
+                    double left = ReadF64(cur), right = ReadF64(cur), top = ReadF64(cur), bottom = ReadF64(cur);
+                    if (Valid(left) && Valid(right) && Valid(top) && Valid(bottom)) crop = (left, right, top, bottom);
+                }
+                else if (i == creationIndex)
+                    creationViewId = ReadI32(cur) is > 0 and var view ? view : null;
+                else if (queue[i].Cls == 4114 && SerializationFields(4114) is
+                    [{ Name: "m_arrViewRegions", Type: 14, Mods: 80 }, { Name: "m_iDim", Type: 4, Mods: 0 }])
+                {
+                    // The view layout: three doubles for each region of a split view, which the generic walk
+                    // under-reads, and the dimension of the split.
+                    uint regions = ReadU32(cur);
+                    if (regions == uint.MaxValue) regions = 0;
+                    if (regions > 100 || !cur.Take((int)regions * 3 * sizeof(double) + sizeof(int))) throw Fail;
+                }
+                else
+                    ReadInlineStruct(cur, queue[i].Cls, queue, 0);
+            }
+            return crop;
         }
-        catch (DecodeFail) { return null; }
+        catch (DecodeFail) { return crop; }
 
         double[] ReadPoint(int offset) =>
             [BitConverter.ToDouble(cur.D, offset), BitConverter.ToDouble(cur.D, offset + sizeof(double)),

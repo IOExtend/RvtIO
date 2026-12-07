@@ -228,6 +228,9 @@ public static partial class SheetComposer
         // The scale each drawing was finally printed at: a view the layout had to reduce no longer shows its nominal
         // scale, and the title of the view and the sheet tell the scale the geometry is printed at.
         var effectiveScales = new Dictionary<int, int>();
+        // The section lines of uncropped plans and of the like reach past their view: they go over every drawing,
+        // so that the faces of a later viewport do not paint them out.
+        var marksOverDrawings = new List<Action>();
         double areaLeft = 5, areaBottom = 5;
         double areaRight = layout.WidthMillimetres - 5 - Math.Min(180, layout.WidthMillimetres * 0.22) - 3;
         double areaTop = layout.HeightMillimetres - 5;
@@ -413,7 +416,9 @@ public static partial class SheetComposer
                     bool drawFallbackRoomGraphics = !PlanPrinter.IsElectrical(view) && !coarseMechanical;
                     PlanPrinter.DrawContent(page2, content, drawScale, drawOriginX, drawOriginY, coarseMechanical ? 1 : 0.9,
                         sectionMarks.Where(mark => !mark.UsesPlanExtent).ToArray(), document,
-                        (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
+                        // A section mark of a view that nothing crops may stand past the model.
+                        view?.ViewCrop is { Active: false } ? null
+                            : (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
                         clipRect: cropped && planCrop != null ? CropContentRect(planCrop) : null,
                         drawGrids: planGrids == null,
                         drawFallbackDimensions: planDimensions.Count == 0 && PlanPrinter.HasVisiblePlanDimensions(document, viewId),
@@ -432,9 +437,11 @@ public static partial class SheetComposer
                     page2.EndClip();
                     if (view != null)
                         PlanPrinter.DrawMatchlines(page2, document, view, content, drawScale, drawOriginX, drawOriginY, cropped);
-                    PlanPrinter.DrawSectionMarks(new PdfPlanCanvas(page2), content, drawScale, drawOriginX, drawOriginY,
-                        sectionMarks.Where(mark => mark.UsesPlanExtent).ToArray(), null, document, viewId);
-                    CircularAnnotations.DrawViewport(page2, document, view, CircularAnnotations.Project(document, viewId),
+                    var reachingMarks = sectionMarks.Where(mark => mark.UsesPlanExtent).ToArray();
+                    (double Scale, double X, double Y) markPlace = (drawScale, drawOriginX, drawOriginY);
+                    int markedViewId = viewId;
+                    marksOverDrawings.Add(() => PlanPrinter.DrawSectionMarks(new PdfPlanCanvas(page2), content,
+                        markPlace.Scale, markPlace.X, markPlace.Y, reachingMarks, null, document, markedViewId));                    CircularAnnotations.DrawViewport(page2, document, view, CircularAnnotations.Project(document, viewId),
                         drawScale, drawOriginX, drawOriginY, content.MinX, content.MinY, cropped ? planCrop : null);
                     if (planGrids != null)
                         PlanPrinter.DrawPlanGrids(page2, document, planGrids, content, drawScale, drawOriginX, drawOriginY);
@@ -902,6 +909,7 @@ public static partial class SheetComposer
             }
         }
 
+        foreach (var drawMarks in marksOverDrawings) drawMarks();
         DrawPlanarContent(page2, document, sheet, SheetPlane, -originX, -originY, 1, sheetOwned: true, roundLineCaps: true);
         SheetPrinter.DrawSheetNotes(page2, document, sheet.Id, -originX, -originY);
 

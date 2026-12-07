@@ -294,9 +294,13 @@ public class ViewCropTests
     [InlineData(true, 0.125, true, 312, false, false)]
     [InlineData(true, 0.125, true, 312, false, true, true, true)]
     [InlineData(true, 0.125, true, 312, false, true, true, false)]
+    // A viewer that names the view it was drawn in stores that view's data after the annotation offsets and the
+    // view layout, whether the annotation crop is on or off.
+    [InlineData(true, 0.125, true, 312, true, true, false, true, 777)]
+    [InlineData(false, 0.125, false, 312, true, true, false, true, 777)]
     public void SectionViewer_ReadsAnnotationOffsetsAndParentCallout(
         bool active, double left, bool hasCrop, int calloutView, bool straight, bool matchingAnchor,
-        bool reference = false, bool boundaryActive = true)
+        bool reference = false, bool boundaryActive = true, int drawnIn = 0)
     {
         const uint sectionId = 55;
         const ushort sectionClass = 3545, annotationOffsetsClass = 334;
@@ -324,13 +328,14 @@ public class ViewCropTests
         writer.Write(new byte[3 * 4 + 2 + 2]); // Other IDs, method and flags preceding the reference flag.
         writer.Write(reference);
         writer.Write(active);
-        writer.Write(0u); // ViewLayout.
+        WritePointer(4114); // ViewLayout.
         writer.Write(0u); // Crop loops.
         writer.Write(0.01);
         writer.Write(new byte[6 * 8]); // Section offsets.
         writer.Write(312); // Parent view.
         writer.Write(new byte[3 * 4 + 4]); // Old parent, creation method, angle and flags.
-        writer.Write(new byte[2 * 4]); // Empty front cut and creation pointer.
+        writer.Write(0u); // Empty front cut.
+        WritePointer(885); // Creation view data.
         writer.Write(1); // One CalloutGraphicsViewData.
         writer.Write(calloutView);
         writer.Write(1.25);
@@ -342,12 +347,21 @@ public class ViewCropTests
         writer.Write(new byte[32]); // Leader fields through m_extraData.
         writer.Write(straight);
         foreach (double value in new[] { left, 0.25, 0.375, 0.5 }) writer.Write(value);
+        if (drawnIn != 0)
+        {
+            writer.Write(1); // One region of the view layout.
+            writer.Write(new byte[3 * 8]);
+            writer.Write(0); // The dimension of the split.
+            writer.Write(drawnIn);
+            writer.Write(1); // The start of the view's data.
+        }
         uint size = (uint)(stream.Position + 4 - 16);
         writer.Write(size);
         stream.Position = 8;
         writer.Write(size);
 
         Assert.True(TfBlockDeserializer.TryExtractSectionViewdata(stream.ToArray(), 0, size, sectionClass, out var section));
+        Assert.Equal(drawnIn == 0 ? (int?)null : drawnIn, section.CreationViewId);
         Assert.Equal(312, section.ParentViewId);
         Assert.Equal(hasCrop ? (left, 0.25, 0.375, 0.5) : ((double, double, double, double)?)null, section.AnnotationCrop);
         bool hasCallout = calloutView == section.ParentViewId && (straight || matchingAnchor);
@@ -363,6 +377,18 @@ public class ViewCropTests
         else
         {
             Assert.Null(section.ReferenceBoundary);
+        }
+
+        // A pointer to an object the viewer carries, or a null one when it is not drawn in a view.
+        void WritePointer(ushort pointedClass)
+        {
+            if (drawnIn == 0)
+            {
+                writer.Write(0u);
+                return;
+            }
+            writer.Write(uint.MaxValue);
+            writer.Write(pointedClass);
         }
     }
 

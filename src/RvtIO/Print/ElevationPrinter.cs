@@ -6440,6 +6440,10 @@ public static partial class ElevationPrinter
         int? viewportViewId = null, double? viewportScaleDenominator = null)
     {
         var marks = new List<SectionMark>();
+        var traces = new List<((double X, double Y) Start, (double X, double Y) End)>();
+        var viewportView = viewportViewId is int shownId ? document.GetElement(shownId) : null;
+        if (viewportViewId is int categoriesId && document.RawData.ViewHiddenCategories?.GetValueOrDefault(categoriesId)
+            ?.Contains((int)BuiltInCategory.OST_Sections) == true) return marks;
         var hidden = viewportViewId is int planId ? ViewPhaseVisibility.HiddenInView(document.RawData, planId) : null;
         var planExtents = viewportViewId is int ownerId
             && document.GetElement(ownerId) is { ViewAnnotationCropActive: false, ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } }
@@ -6449,10 +6453,13 @@ public static partial class ElevationPrinter
         {
             if (view.CategoryId != (int)BuiltInCategory.OST_Views) continue;
             if (view.RootClassName is not ("DBViewSection" or "DBViewElevation") || hidden?.Contains(view.Id) == true) continue;
+            if (viewportView != null && !PlanElevationMarks.ShowsMarkOf(viewportView, view)) continue;
             string name = view.Name ?? "";
-            if (!name.Contains("section", StringComparison.OrdinalIgnoreCase)) continue;
-            if (view.ViewOrigin is not { Length: 3 } origin || view.ViewDirection is not { Length: 3 } direction
-                || view.ViewVerticalDirection is not { Length: 3 } vertical) continue;
+            // The crop frame carries the same axes where the view saved none of its own.
+            var own = view.ViewCrop;
+            if ((view.ViewOrigin ?? (own == null ? null : [own.OriginX, own.OriginY, own.OriginZ])) is not { Length: 3 } origin
+                || (view.ViewDirection ?? own?.Look) is not { Length: 3 } direction
+                || (view.ViewVerticalDirection ?? own?.Up) is not { Length: 3 } vertical) continue;
             if (Math.Abs(vertical[2]) < 0.9) continue;
             // A plan trace needs the file's section extent: traces are drawn from Section records, so a
             // section view with no decoded extent (no viewer record) leaves no trace, the way the
@@ -6486,24 +6493,27 @@ public static partial class ElevationPrinter
             // The file's front-cut polyline is the true trace (a jogged section draws its jogs); without a
             // decoded extent the mark stays a straight ray through the plane origin, as before.
             List<(double X, double Y)> points;
+            (double X, double Y) savedStart, savedEnd;
             bool bounded, usesPlanExtent = false;
             if (section.FrontCut is { Count: >= 2 } cut)
             {
                 points = cut.Select(p => (p[0] * FeetToMillimetres, p[1] * FeetToMillimetres)).ToList();
+                (savedStart, savedEnd) = (points[0], points[^1]);
                 if (planExtents?.GetValueOrDefault(viewerId) is { } extent && extent.SegmentCount == points.Count - 1
                     && document.RawData.SectionTraceOrigins?.TryGetValue(viewerId, out var traceOrigin) == true)
                     usesPlanExtent = ApplyPlanSectionExtent(points, ux, uy, traceOrigin, extent);
-                // A cropped plan with no extent of its own draws a straight section that meets its crop over the
-                // width of the section's own crop.
-                if (!usesPlanExtent && viewportViewId is int croppedPlanId
-                    && document.GetElement(croppedPlanId) is { ViewCrop: { Active: true, Right: [1, 0, 0], Up: [0, 1, 0] } planCrop }
+                // A plan with no extent of its own draws a straight section over the width of the section's own
+                // crop: a plan that is not cropped always, a cropped one where the trace meets its crop. The view
+                // the section was drawn in keeps the saved trace.
+                if (!usesPlanExtent && viewportView?.ViewCrop is { Right: [1, 0, 0], Up: [0, 1, 0] } planCrop
                     && view.ViewCrop is { Active: true } sectionCrop
-                    && points.Count == 2 && ClipSegment(points[0].X, points[0].Y, points[1].X, points[1].Y,
+                    && document.RawData.SectionCreationViews?.GetValueOrDefault(viewerId) != viewportViewId
+                    && points.Count == 2 && (!planCrop.Active || ClipSegment(points[0].X, points[0].Y, points[1].X, points[1].Y,
                         Math.Min(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
                         Math.Min(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
                         Math.Max(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
                         Math.Max(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
-                        out _, out _, out _, out _))
+                        out _, out _, out _, out _)))
                     usesPlanExtent = ApplyCropWidth(points, sectionCrop);
                 bounded = true;
             }
@@ -6514,24 +6524,22 @@ public static partial class ElevationPrinter
             else
             {
                 points = [(x, y), (x + ux, y + uy)];
+                (savedStart, savedEnd) = (points[0], points[^1]);
                 bounded = false;
             }
             // A detail section that shares the plane of the building section marks the same cut: one mark is enough.
-            var (sx, sy) = points[0];
-            var (ex, ey) = points[^1];
-            double sdx = ex - sx, sdy = ey - sy;
+            // The saved cuts are compared, before either mark was stretched to what its plan shows.
+            var (sx, sy) = savedStart;
+            double sdx = savedEnd.X - sx, sdy = savedEnd.Y - sy;
             double slen = Math.Sqrt(sdx * sdx + sdy * sdy);
             if (slen < 1e-9) continue;
-            if (marks.Any(mark =>
+            if (traces.Any(trace =>
             {
-                var (mx, my) = mark.Points[0];
-                var (mex, mey) = mark.Points[^1];
-                double mdx = mex - mx, mdy = mey - my;
-                double mlen = Math.Sqrt(mdx * mdx + mdy * mdy);
-                if (mlen < 1e-9) return false;
-                return Math.Abs(mark.Points[0].X - sx) < 50 && Math.Abs(mark.Points[0].Y - sy) < 50
-                    && Math.Abs((mdx * sdx + mdy * sdy) / (mlen * slen)) > 0.99;
+                double mdx = trace.End.X - trace.Start.X, mdy = trace.End.Y - trace.Start.Y;
+                return Math.Abs(trace.Start.X - sx) < 50 && Math.Abs(trace.Start.Y - sy) < 50
+                    && Math.Abs((mdx * sdx + mdy * sdy) / (Math.Sqrt(mdx * mdx + mdy * mdy) * slen)) > 0.99;
             })) continue;
+            traces.Add((savedStart, savedEnd));
             marks.Add(new SectionMark(points, bounded, name, view.Id, usesPlanExtent));
         }
         return marks;
