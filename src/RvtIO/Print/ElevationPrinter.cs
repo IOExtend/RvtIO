@@ -2230,7 +2230,9 @@ public static partial class ElevationPrinter
                             ?.SerializedMaterialTransparency is not > 0)
                         furnitureCovers.Add(faces.Count - 1, farDepth);
                 }
+                // A shaded electrical view shows its services through the architectural context.
                 if (spanOccluders != null && face.PlaneSurface && !element.IsDiscovered
+                    && !(shadedElectricalView && IsElectricalViewBackground(categoryId))
                     && (face.InnerLoops is not { Count: > 0 } loops || patternedOverviewElevation
                         && Math.Max(face.InnerVertices?.Count ?? 0, faceOpenings?.Count ?? 0) >= loops.Count)
                     && (patternedOverviewElevation || face.InnerVertices is not { Count: > 0 } && faceOpenings is not { Count: > 0 })
@@ -3692,7 +3694,7 @@ public static partial class ElevationPrinter
         // Stable at each depth. Shaded electrical views paint equipment and duct caps over muted context.
         var painted = shadedElectricalView
             ? faces.Select((face, index) => (Face: face,
-                    Foreground: faceOccluders[index].CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment
+                    Foreground: IsSeenThroughContext(faceOccluders[index].CategoryId)
                         || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
@@ -4761,7 +4763,7 @@ public static partial class ElevationPrinter
                     && DistToPolygon(x, y, faces[f].Points) <= 1e-5)
                     return false;
                 if ((ignoreArchitecturalContext || mechanicalThroughContext
-                    && edge.CategoryId == (int)BuiltInCategory.OST_MechanicalEquipment)
+                    && IsSeenThroughContext(edge.CategoryId))
                     && IsElectricalViewBackground(categoryId)) return false;
                 // The glazing of a roof insert can meet its frame along the projected edge of a bevel.
                 // Only the interior of that face can cover the glazing line along the opening.
@@ -7361,6 +7363,15 @@ public static partial class ElevationPrinter
             or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Ceilings or (int)BuiltInCategory.OST_Roofs
             or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing
             or (int)BuiltInCategory.OST_StairsTrisers;
+
+    // The building services a shaded electrical view shows through the architectural context in front of them.
+    private static bool IsSeenThroughContext(int categoryId) => categoryId is
+        (int)BuiltInCategory.OST_MechanicalEquipment or (int)BuiltInCategory.OST_DuctCurves
+        or (int)BuiltInCategory.OST_FlexDuctCurves or (int)BuiltInCategory.OST_DuctFitting
+        or (int)BuiltInCategory.OST_DuctTerminal or (int)BuiltInCategory.OST_DuctAccessory
+        or (int)BuiltInCategory.OST_PipeCurves or (int)BuiltInCategory.OST_PipeFitting
+        or (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_ElectricalFixtures
+        or (int)BuiltInCategory.OST_LightingFixtures or (int)BuiltInCategory.OST_LightingDevices;
 
     private static bool IsShadedElectricalService(int categoryId) => categoryId is
         (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_DuctCurves

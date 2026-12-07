@@ -746,7 +746,10 @@ model patterns in halftone. The pattern uses its authored position in model spac
 decoded face openings clear.
 When the view saves ambient light at 30 and sunlight at zero, front-facing equipment and duct faces
 without a face or category material use the neutral shade from Revit's default service display.
-The mechanical equipment bodies and projection edges remain visible through the halftone architectural context.
+The building services remain visible through the halftone architectural context: mechanical and electrical
+equipment, ducts, flexible ducts, duct terminals and accessories, pipes and their fittings, electrical fixtures,
+lighting fixtures and lighting devices paint over the context behind which they stand, and its faces neither hide
+nor clip their edges.
 In Coarse electrical elevations, straight ducts parallel to the view plane print their saved axes.
 End-on rectangular ducts use the decoded face at the near end or at the view plane when the duct
 crosses it. The corresponding Rise
@@ -3298,6 +3301,20 @@ residual is not missing geometry in most places:
   to 0.57 and the mean from 0.517 to 0.514, and the 25 other pages do not change apart from the print date. Left
   unfixed on the same page: the small mark inside the cut of a beam, the filled section arrow and the dimension strings
   of the plan.
+
+- Services behind a partition. In a Fine electrical section the reference draws a flexible duct, a diffuser and the
+  light fixtures above a ceiling in full, although a partition stands between them and the cut plane. We painted that
+  partition's face white over everything farther than it, so the half of the duct behind the partition and the fixture
+  vanished, and the same face hid their edges (a second path clipped the fixture's edges against every planar face of
+  the context). The rule that the context does not hide a service existed for mechanical equipment alone, read from a
+  Coarse view. The view's discipline is electrical, and the reference shows the services of every discipline there,
+  so a shaded electrical view now paints ducts, flexible ducts, terminals, accessories, pipes, fittings, equipment,
+  fixtures and lighting devices over the context and keeps its faces out of their edge tests. The page falls from
+  0.880 to 0.852, a second electrical page from 0.488 to 0.486 and the mean from 0.514 to 0.513; the 24 other pages
+  do not change apart from the print date. The reference prints these views as an image with gradient shading where
+  we fill flat grey, which bounds the gain. Left unfixed on the same page: the roof fan's housing (ribbed louvres
+  against a smooth dome in the reference), the outline of the terminal flange at the foot of the duct, and the
+  segmented outline of the flexible duct.
 
 - Cutting edges into visible stretches, measured on the five samples against the build with far clipping. Pixels
   that a variant adds or drops are counted on the reference's strokes and off them; "net" is added minus dropped

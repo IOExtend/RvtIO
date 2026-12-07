@@ -10498,10 +10498,21 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(false, "east")]
-    [InlineData(true, "east")]
-    [InlineData(true, "section")]
-    public void Collect_PaintsMechanicalEquipmentThroughContextOnlyInShadedElectricalElevation(bool shaded, string direction)
+    [InlineData(BuiltInCategory.OST_MechanicalEquipment, false, "east", false)]
+    [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "east", true)]
+    [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "section", true)]
+    [InlineData(BuiltInCategory.OST_FlexDuctCurves, false, "east", false)]
+    [InlineData(BuiltInCategory.OST_FlexDuctCurves, true, "east", true)]
+    [InlineData(BuiltInCategory.OST_DuctTerminal, false, "east", false)]
+    [InlineData(BuiltInCategory.OST_DuctTerminal, true, "east", true)]
+    [InlineData(BuiltInCategory.OST_PipeFitting, true, "east", true)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, false, "east", false)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, true, "east", true)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, false, "section", false)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, true, "section", true)]
+    [InlineData(BuiltInCategory.OST_Furniture, true, "east", false)]
+    public void Collect_PaintsServicesThroughContextOnlyInShadedElectricalElevation(
+        BuiltInCategory serviceCategory, bool shaded, string direction, bool throughContext)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
@@ -10509,8 +10520,10 @@ public class ElevationPrinterTests
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
         view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
             -8, -1, 8, 6, true) { FarClip = 5 };
-        const int category = (int)BuiltInCategory.OST_MechanicalEquipment;
+        int category = (int)serviceCategory;
         var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
+        // A planar wall face also covers the fixture edges that are clipped by span.
+        wall.Geometry!.Faces[0].PlaneSurface = true;
         var equipment = QuadWall(601, [[8, -2, 1], [8, 2, 1], [8, 2, 4], [8, -2, 4]], [1, 0, 0], category);
         var document = Document(view, wall, equipment);
         if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
@@ -10518,8 +10531,9 @@ public class ElevationPrinterTests
         var content = ElevationPrinter.Collect(document, direction, planeView: view)!;
 
         Assert.Equal(2, content.Faces.Count);
-        Assert.Equal(-(shaded ? 8 : 9) * FeetToMillimetres, content.Faces[^1].Depth, 6);
-        Assert.Equal(shaded, content.Edges.Any(edge => edge.CategoryId == category));
+        bool shadedThrough = shaded && throughContext;
+        Assert.Equal(-(shadedThrough ? 8 : 9) * FeetToMillimetres, content.Faces[^1].Depth, 6);
+        Assert.Equal(shadedThrough, content.Edges.Any(edge => edge.CategoryId == category));
     }
 
     [Theory]
