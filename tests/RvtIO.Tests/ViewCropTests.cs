@@ -81,6 +81,23 @@ public class ViewCropTests
         Assert.Empty(state.ViewCropBlocks);
     }
 
+    [Fact]
+    public void CollectViewCrops_AcrossChunksKeepsTheFirstBoxOfAnIdInChunkOrder()
+    {
+        var chunks = new List<byte[]>
+        {
+            ChunkWithViewerBlock(313, Origin, Basis, Offsets, Flags),
+            ChunkWithViewerBlock(500, Origin, Basis, Offsets, Flags),
+            ChunkWithViewerBlock(313, Origin, Basis, Offsets, Flags, viewId: 999),
+        };
+        var state = new ParsingState();
+
+        BlockParser.CollectViewCrops(chunks, state);
+
+        Assert.Equal([313u, 500u], state.ViewCropBlocks.Keys);
+        Assert.Equal(312, state.ViewCropBlocks[313].RawViewId);
+    }
+
     private static (ParsingState State, Element View) JoinedState(int viewId = 312)
     {
         var state = new ParsingState();

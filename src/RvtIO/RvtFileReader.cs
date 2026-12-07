@@ -3630,8 +3630,7 @@ public partial class RvtFileReader
             foreach (var chunk in state.Chunks)
                 if (planeChunks.Add(chunk)) BlockParser.CollectViewPlanes(chunk, state);
             // Viewer crop boxes (m_boundedSpace): the crop rectangle each viewport draws, with the basis of its view.
-            foreach (var chunk in state.Chunks)
-                BlockParser.CollectViewCrops(chunk, state);
+            BlockParser.CollectViewCrops(state.Chunks, state);
         }
         // a file read by its framing or an unrewritten 64-bit file: skip the legacy 32-bit partition chunk scan
         bool framedBlocks = state.ReadsFramedRecords;

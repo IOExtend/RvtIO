@@ -2332,7 +2332,20 @@ internal static class BlockParser
     /// 7 flag bytes (the six m_boundActive flags and m_isOn, each 0 or 1). The 18 doubles are contiguous; the
     /// orthonormal basis rows identify the pattern, so no class index is trusted: the file assigns those per schema.
     /// </summary>
-    internal static void CollectViewCrops(byte[] chunk, ParsingState state)
+    internal static void CollectViewCrops(byte[] chunk, ParsingState state) => CollectViewCrops(chunk, state.ViewCropBlocks);
+
+    /// <summary>Searches the chunks in parallel and merges them in their order, so an id keeps its first box.</summary>
+    internal static void CollectViewCrops(IReadOnlyList<byte[]> chunks, ParsingState state)
+    {
+        var found = new Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)>[chunks.Count];
+        Parallel.For(0, chunks.Count, index => CollectViewCrops(chunks[index], found[index] = new()));
+        foreach (var crops in found)
+            foreach (var (id, crop) in crops)
+                state.ViewCropBlocks.TryAdd(id, crop);
+    }
+
+    private static void CollectViewCrops(byte[] chunk,
+        Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
     {
         int pos = 0;
         while (pos + 16 <= chunk.Length)
@@ -2344,13 +2357,14 @@ internal static class BlockParser
                 pos++;
                 continue;
             }
-            if (!state.ViewCropBlocks.ContainsKey(eid))
-                TryFindViewCrop(chunk, pos + 16, pos + 16 + size, eid, state);
+            if (!crops.ContainsKey(eid))
+                TryFindViewCrop(chunk, pos + 16, pos + 16 + size, eid, crops);
             pos += 16 + size;
         }
     }
 
-    private static void TryFindViewCrop(byte[] d, int start, int end, uint eid, ParsingState state)
+    private static void TryFindViewCrop(byte[] d, int start, int end, uint eid,
+        Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
     {
         static bool Unit(double x, double y, double z)
         {
@@ -2359,6 +2373,11 @@ internal static class BlockParser
         }
         for (int i = start; i + 151 <= end; i++)
         {
+            // The seven flag bytes go first: they are the cheapest test, and a byte above 1 also rules out
+            // every later start whose flags still cover it.
+            int bad = 6;
+            while (bad >= 0 && d[i + 144 + bad] <= 1) bad--;
+            if (bad >= 0) { i += bad; continue; }
             double ox = BitConverter.ToDouble(d, i), oy = BitConverter.ToDouble(d, i + 8),
                 oz = BitConverter.ToDouble(d, i + 16);
             if (!double.IsFinite(ox) || !double.IsFinite(oy) || !double.IsFinite(oz)
@@ -2384,20 +2403,14 @@ internal static class BlockParser
             }
             if (!sane || offsets[0] < offsets[1] || offsets[2] < offsets[3] || offsets[4] < offsets[5]) continue;
             var active = new bool[6];
-            for (int k = 0; k < 7; k++)
-            {
-                byte flag = d[i + 144 + k];
-                if (flag > 1) { sane = false; break; }
-                if (k < 6) active[k] = flag != 0;
-            }
-            if (!sane) continue;
+            for (int k = 0; k < 6; k++) active[k] = d[i + 144 + k] != 0;
             // The viewed element id follows the bounded space after a fixed run (a pointer, two point triples
             // and a double): all 24 viewers of the sample file carry it exactly there. The join below keeps it
             // only when it names a real view, so a wrong offset degrades to no crop.
             if (i + 217 > end) continue;
             int rawViewId = BitConverter.ToInt32(d, i + 213);
             if (rawViewId <= 0 || rawViewId > 50_000_000) continue;
-            state.ViewCropBlocks[eid] = (
+            crops[eid] = (
                 [ox, oy, oz],
                 [[r0x, r0y, r0z], [r1x, r1y, r1z], [r2x, r2y, r2z]],
                 offsets, active, rawViewId);
