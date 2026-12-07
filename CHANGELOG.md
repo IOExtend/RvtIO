@@ -8,7 +8,52 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export, current profile (review fixes): the Light Source solid an instance owns is written beside the mapped body of a
+  fixture (a `Body` representation of its own; a Light Source of the symbol stays in the map, and only a solid of the instance
+  that is a copy of it placed by the map's transform, face for face with the same outer loop and holes, is not written twice;
+  any other solid of the instance is); the Light
+  Source candidates of a block whose body comes from a mesh or placed symbols are kept; the loose open mesh of a family is written
+  as one `IfcConnectedFaceSet` per group of faces that share vertices, in the one `IfcFaceBasedSurfaceModel`; and a clipped
+  instance mapped to an unclipped symbol keeps its approximated grade in the legacy profile (the exact grade is the current
+  profile's). The legacy profile's IFC, GLB and compact JSON are byte-identical on the four sample files.
 - Save the requested report before publishing a downgraded RVT so the same output path can be retried after a report write failure.
+- IFC export, current profile: a family solid whose stored faces are a tessellated cylinder with analytic-cylinder provenance
+  (triangulated or stacked sides, caps with an alternative ring order) is written as an `IfcExtrudedAreaSolid` over an
+  `IfcCircleProfileDef`, as Revit writes it, instead of a faceted brep. It applies to mapped symbols of any class and to
+  directly written columns. The legacy profile is unchanged, and polygonal prisms without cylinder provenance stay faceted.
+  Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3 export of it: 170 round columns went from
+  7.8% under Revit's volume to matching it, and no other product changed. Two Revit 2025 reference models export byte-identical.
+- IFC export, current profile: the Light Source solid of a lighting family (faces kept out of the body only by the
+  `0x40000000` face flag and styled by the Light Source subcategory) is added to the body of the fixture, as Revit's
+  exporter does. Only closed shells made entirely of light-source faces are added. The legacy profile, the scene and glTF
+  meshes, the parsed faces and the element bounds are unchanged. Measured on the same public sample project: 41 light
+  fixtures went from 0.5 m3 to Revit's 12.9 m3 of body volume and all now match Revit's box. Two Revit 2025 reference
+  models export byte-identical.
+- IFC export, current profile: the open mesh of a family (the faces that belong to no Geometry node, to no solid and to no hidden
+  face, such as the lamp and housing of a lighting fixture) is written as an `IfcFaceBasedSurfaceModel` of one connected face set
+  beside the solids of the body (the surface model is the item type Revit writes for such bodies; the solids stay their own
+  `Brep` representation). It was left out whenever the body had solids, so fixtures were exported with the box of their solids
+  alone. Faces whose flags carry a visibility bit (`0x1E0`) are left out, and a geometry without any Geometry node writes none. The
+  legacy profile is unchanged. Measured on a public Revit 2021 sample project against Revit 2021's own IFC2X3 export of it: the
+  bodies of 736 air terminals and light fixtures went from 44% to 100% with a box overlap of 0.9 or more, and no other class
+  changed. On the other two Revit 2021 sample projects the figures against their references are the same or better.
+- IFC export report: an element whose body is written from the full geometry of the symbols it maps is no longer graded
+  `approximated` because the faces its own instance holds were cut to the box of its representation (the instance's
+  `PlacedSymbolClipped` flag); what is written is the symbol, so the symbols' own flags alone decide. 410 light fixtures of a
+  public sample project grade `exact`. The glTF, scene, CSV and JSON output and the reader options are unchanged.
+- IFC export, current profile: a straight round pipe, conduit or round duct segment whose body is a cylinder (its faces carry the
+  cylinder they lie on) is written as a circle profile extruded over its length instead of a faceted Brep, as Revit writes it; so
+  is a steel pipe pile exported as a slab (a structural foundation). A round tube (two coaxial cylinders and annular end caps) is
+  written as a hollow circle profile with its wall thickness, in a mapped symbol as well as directly. A cylinder whose two halves
+  leave a narrow strip undecoded at each seam is still recovered, and a vertex off the circle that is not an end of such a strip
+  rejects it. Flex ducts and pipes, bent bodies and bodies without cylinder provenance stay Breps. The circle profile is named
+  after the type of the product in the current profile, round columns (which the entry above left unnamed) and mapped symbols
+  included: in Revit 2021's exports of the three public sample projects every round column, flow segment, flow fitting, proxy,
+  furnishing and foundation-slab circle profile carries the type name, and only the profiles of openings and of two slabs do
+  not. The legacy profile is unchanged, circle profiles included (unnamed). Measured on the public Revit 2021 sample projects
+  against Revit 2021's own IFC2X3 exports: the flow segments of the mechanical project within 5% of Revit's volume went from 69%
+  to 100%, the steel pipe piles of the structural project from 67% to 100% of the slabs, and its beams from 93% to 99%; no other
+  class changed.
 
 ## [0.7.0] - 2026-12-04
 

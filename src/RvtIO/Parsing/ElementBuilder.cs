@@ -902,6 +902,54 @@ internal static partial class ElementBuilder
         return Convert.ToBase64String(MemoryMarshal.AsBytes(corners));
     }
 
+    /// <summary>The category of the Light Source subcategory of a lighting fixture (OST_LightingFixtureSource): the category of the
+    /// graphics style the solid of the light source is drawn with.</summary>
+    internal const int LightSourceCategoryId = -2001121;
+
+    /// <summary>The solids of the Light Source of the block, alone (not added to the body of the block: Revit's exporter writes them
+    /// as part of the body of a lighting fixture, and <c>IfcExporter.UseLightSourceGeometryCurrent</c> appends them to the
+    /// full geometry of the element, nested symbols included, when the current profile exports it); null when it has none. The
+    /// block keeps them apart (GRepData.LightSourceFaces) because they carry bit 0x40000000 of the GInfo, which is also what other
+    /// geometry that is no body carries. A face is a light source when the graphics style of its Geometry node has the category
+    /// <see cref="LightSourceCategoryId"/>; only the closed shells made entirely of such faces are kept.</summary>
+    internal static GeometryData? BuildLightSourceGeometry(GRepData grep, ParsingState state)
+    {
+        if (grep.LightSourceFaces is not { Count: > 0 } candidates || grep.LightSourceSolids is not { Count: > 0 } shells) return null;
+        bool IsLight(GRepFace face) => face.GeometryNode > 0 && face.GeometryStyle > 0
+            && state.GraphicsStyles.TryGetValue((uint)face.GeometryStyle, out var style)
+            && style is { BlockCount: 1, CategoryId: LightSourceCategoryId };
+        var light = new List<GRepFace>();
+        var lightIndex = new Dictionary<int, int>();
+        var solids = new List<GRepSolid>();
+        foreach (var shell in shells)
+        {
+            if (!shell.IsClosed || shell.FaceIndices.Count < 4
+                || shell.FaceIndices.Any(index => (uint)index >= (uint)candidates.Count || !IsLight(candidates[index]))) continue;
+            var indices = new List<int>(shell.FaceIndices.Count);
+            foreach (int index in shell.FaceIndices)
+            {
+                if (!lightIndex.TryGetValue(index, out int mapped))
+                {
+                    mapped = light.Count;
+                    lightIndex[index] = mapped;
+                    light.Add(candidates[index]);
+                }
+                indices.Add(mapped);
+            }
+            solids.Add(new GRepSolid { FaceIndices = indices, IsClosed = true });
+        }
+        if (solids.Count == 0) return null;
+        double[] bounds = [double.MaxValue, double.MaxValue, double.MaxValue, double.MinValue, double.MinValue, double.MinValue];
+        foreach (var point in light.SelectMany(face => face.Vertices ?? []))
+            for (int axis = 0; axis < 3; axis++)
+            {
+                bounds[axis] = Math.Min(bounds[axis], point[axis]);
+                bounds[axis + 3] = Math.Max(bounds[axis + 3], point[axis]);
+            }
+        return BuildGeometryData(new GRepData { Faces = light, Solids = solids, BoundingBox = bounds },
+            state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
+    }
+
     public static GeometryData? BuildGeometryData(GRepData grep, bool separateFacesWithDistinctOpenings = false) =>
         BuildGeometryData(grep, separateFacesWithDistinctOpenings, includeEdgesAndInstances: true);
 
@@ -1516,6 +1564,7 @@ internal static partial class ElementBuilder
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(elemId, grepDataForElem, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepDataForElem, state);
             ExpandInstanceGeometry(elem, grepDataForElem, state);
         }
 
@@ -4624,6 +4673,7 @@ internal static partial class ElementBuilder
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(eid, grepData, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -4684,6 +4734,7 @@ internal static partial class ElementBuilder
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(bid, grepData, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 

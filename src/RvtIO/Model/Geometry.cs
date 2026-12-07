@@ -6,6 +6,14 @@ namespace RvtIO.Model
     /// </summary>
     public class GeometryData
     {
+        /// <summary>A geometry with every value of this one, whose lists are shared with it: a caller that changes one replaces it
+        /// by a list of its own. The faces are read first, so that a geometry left to demand is the one that is copied.</summary>
+        internal GeometryData ShallowCopy()
+        {
+            _ = Faces;
+            return (GeometryData)MemberwiseClone();
+        }
+
         /// <summary>GStyle element ID (material/graphics style reference).</summary>
         public int GStyleElemId { get; set; }
 

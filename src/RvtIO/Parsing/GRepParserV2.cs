@@ -3079,6 +3079,10 @@ internal static partial class GRepParserV2
         // faces that only the display-surface bit keeps out of the body (see
         // GRepData.DisplayOnlyNodes)
         var displayFaceHandles = new HashSet<uint>();
+        // faces that only bit 0x40000000 keeps out of the body: the solid of a Light Source subcategory is one of them, and
+        // which graphics style is that subcategory is known only once the file is read (see GRepData.LightSourceFaces)
+        var lightSourceCandidates = new HashSet<uint>();
+        var lightSourceHandles = new List<uint>();
         var lightingFaceHandles = measureLighting || bodyMeasure == BodyMeasure.DirectionalRawSurface ? new HashSet<uint>() : null;
         var regionFaces = new HashSet<uint>();
         var walkedFaceHandles = c.FaceOrder.ToHashSet();
@@ -3123,12 +3127,16 @@ internal static partial class GRepParserV2
             if (body) bodyFaceHandles.Add((uint)item.V);
             else if (IsPhysicalModelBranch(c, faceQueueIndex, allowDisplaySurface: true))
                 displayFaceHandles.Add((uint)item.V);
+            else if (!c.ExactPlanarSpaceBoundary && walkedFaceHandles.Contains((uint)item.V)
+                && IsPhysicalModelBranch(c, faceQueueIndex, keepSourceBit: true))
+                lightSourceCandidates.Add((uint)item.V);
             if (lightingFaceHandles != null && (body || IsPhysicalModelBranch(c, faceQueueIndex, forLightingQuantity: true)))
                 lightingFaceHandles.Add((uint)item.V);
         }
         var inactiveBodyFaceHandles = bodyFaceHandles.Where(deadFaces.Contains).ToArray();
         bodyFaceHandles.ExceptWith(deadFaces);
         displayFaceHandles.ExceptWith(deadFaces);
+        lightSourceCandidates.ExceptWith(deadFaces);
         var loopsByFace = c.ExactPlanarSpaceBoundary && !c.CurvedSpaceBoundary ? new Dictionary<uint, List<int>>() : completeLoops;
         if (bodyMeasure != BodyMeasure.None)
         {
@@ -3172,6 +3180,8 @@ internal static partial class GRepParserV2
         // and a node it does not take is marked with a negative id (the faces stay in the geometry
         // for every other consumer): see ResolveGeometryNodes.
         var geometryNodeByFace = ResolveGeometryNodes(c.Queue, c.QueueLinks, c.ObjectGInfo, c.IncludeNonVisible);
+        // a candidate of a Light Source belongs to a taken Geometry node with a graphics style, or is not kept
+        lightSourceCandidates.RemoveWhere(handle => !(geometryNodeByFace.TryGetValue(handle, out var owner) && owner.Node > 0 && owner.Style > 0));
         foreach (uint handle in inactiveBodyFaceHandles)
         {
             if (!c.DirectSurfaceByFace.TryGetValue(handle, out var surface) || surface.Kind == SurfKind.Unknown
@@ -3241,8 +3251,10 @@ internal static partial class GRepParserV2
                 string kindName = handleToSurf.TryGetValue(handle, out var counted) ? counted.Kind.ToString() : "direct/none";
                 kindCounts[kindName] = kindCounts.GetValueOrDefault(kindName) + 1;
             }
-            if (!bodyFaceHandles.Contains(handle) && walkedFaceHandles.Contains(handle)) return;
-            var boundedFace = ClipToSerializedBounds(face, authoritativeBounds);
+            bool lightSource = lightSourceCandidates.Contains(handle);
+            if (!lightSource && !bodyFaceHandles.Contains(handle) && walkedFaceHandles.Contains(handle)) return;
+            // (the serialized box covers the visible geometry; the solid of a light source lies in the symbol whole)
+            var boundedFace = lightSource ? face : ClipToSerializedBounds(face, authoritativeBounds);
             if (c.ExactPlanarSpaceBoundary && !ReferenceEquals(boundedFace, face))
                 throw Stop;
             if (boundedFace == null)
@@ -3287,8 +3299,14 @@ internal static partial class GRepParserV2
                 && World(ToPlane(sourcePlane), sourceEnv[0], sourceEnv[1]) is { } minCorner
                 && World(ToPlane(sourcePlane), sourceEnv[2], sourceEnv[3]) is { } maxCorner
                 ? [.. minCorner, .. maxCorner] : null;
-            int index = gd.Faces.Count;
             if (c.FaceRenderStyle.TryGetValue(handle, out int renderStyleId)) face.RenderStyleId = renderStyleId;
+            if (lightSource)
+            {
+                (gd.LightSourceFaces ??= []).Add(face);
+                lightSourceHandles.Add(handle);
+                return;
+            }
+            int index = gd.Faces.Count;
             gd.Faces.Add(face);
             faceHandleByIndex.Add(handle);
             if (!faceIndicesByHandle.TryGetValue(handle, out var indices))
@@ -3314,7 +3332,7 @@ internal static partial class GRepParserV2
             if (deadFaces.Contains(kv.Key) || regionFaces.Contains(kv.Key)) continue;
             t_coarseTessellation = gd.Faces.Count >= CoarseTessellationFaceBudget;
             var surf = handleToSurf[kv.Key];
-            bool emitPolygons = c.Debug || kindDiag || bodyFaceHandles.Contains(kv.Key) || !walkedFaceHandles.Contains(kv.Key);
+            bool emitPolygons = c.Debug || kindDiag || bodyFaceHandles.Contains(kv.Key) || lightSourceCandidates.Contains(kv.Key) || !walkedFaceHandles.Contains(kv.Key);
             if (surf.Kind == SurfKind.Hermite)
             {
                 if (!emitPolygons) continue;
@@ -3575,9 +3593,17 @@ internal static partial class GRepParserV2
             gd.SourceCapAreas = MeasureHorizontalCaps(c, bodyFaceHandles, handleToSurf, loopsByFace);
         }
 
+        // The closed shells of the Light Source candidates (their faces are in no body, so gd.Faces does not hold them)
+        List<GRepSolid> LightSourceShells(List<GRepFace> faces) => BuildTopologicalSolids(faces, lightSourceHandles,
+            c.Edges.Where(edge => (lightSourceCandidates.Contains(edge.FaceA) || lightSourceCandidates.Contains(edge.FaceB))
+                    && !deadFaces.Contains(edge.FaceA) && !deadFaces.Contains(edge.FaceB))
+                .Select(edge => (edge.FaceA, edge.FaceB)));
+
         if (gd.Faces.Count == 0 && gd.LightingBodyMeasures == null && gd.SourceBodyMeasures == null
             && !(requireCompleteWalk && bodyFaceHandles.Count == 0))
-            return PolyMeshGeometry(c) ?? (c.Instances.Count > 0 ? InstanceGeometry(c) : null);
+            // the body comes from a mesh or from the symbols placed in it: the Light Source of the block goes with it
+            return WithLightSourceCandidates(PolyMeshGeometry(c) ?? (c.Instances.Count > 0 ? InstanceGeometry(c) : null),
+                gd.LightSourceFaces, LightSourceShells);
 
         if (c.ExactPlanarSpaceBoundary)
         {
@@ -3671,6 +3697,8 @@ internal static partial class GRepParserV2
                         && !regionFaces.Contains(edge.FaceA) && !regionFaces.Contains(edge.FaceB)
                         && !chainFaces.Contains(edge.FaceA) && !chainFaces.Contains(edge.FaceB))
                 .Select(edge => (edge.FaceA, edge.FaceB))));
+        if (gd.LightSourceFaces is { Count: > 0 } lightSourceFaces)
+            gd.LightSourceSolids = LightSourceShells(lightSourceFaces);
         if (measureSourceNodes && gd.Solids.Count > 1)
         {
             // The saved framing cut keeps the trimmed body's faces and the detached pieces in separate shells.
@@ -3756,6 +3784,18 @@ internal static partial class GRepParserV2
             }
         }
         return edges.Count == 0;
+    }
+
+    /// <summary><paramref name="block"/> (null: none), a block whose body comes from a mesh or from placed symbols and which has no
+    /// face of its own, with the Light Source candidates of the walk that returned it and their closed shells
+    /// (<paramref name="shellsOf"/>), which <c>ElementBuilder.BuildLightSourceGeometry</c> reads.</summary>
+    internal static GRepData? WithLightSourceCandidates(GRepData? block, List<GRepFace>? candidates,
+        Func<List<GRepFace>, List<GRepSolid>> shellsOf)
+    {
+        if (block == null || candidates is not { Count: > 0 }) return block;
+        block.LightSourceFaces = candidates;
+        block.LightSourceSolids = shellsOf(candidates);
+        return block;
     }
 
     internal static List<GRepSolid> BuildTopologicalSolids(
@@ -4023,7 +4063,8 @@ internal static partial class GRepParserV2
     }
 
     /// <summary>Evaluate the serialized ownership path of a drawable GNode.</summary>
-    private static bool IsPhysicalModelBranch(Cur c, int nodeQueueIndex, bool allowDisplaySurface = false, bool forLightingQuantity = false)
+    private static bool IsPhysicalModelBranch(Cur c, int nodeQueueIndex, bool allowDisplaySurface = false, bool forLightingQuantity = false,
+        bool keepSourceBit = false)
     {
         // (a display surface is taken only below filters whose every condition is one this decoder
         // evaluates)
@@ -4034,7 +4075,7 @@ internal static partial class GRepParserV2
         var node = c.Queue[nodeQueueIndex];
         if (c.ObjectGInfo.TryGetValue(node.V, out var nodeInfo)
             && !IsPhysicalBodySurface(NodeSurfaceFlags(node.Cls, c.ExactPlanarSpaceBoundary, nodeInfo.Flags)
-                & (allowDisplaySurface ? ~DisplaySurfaceBit : ~0u) & (forLightingQuantity ? ~0x40000000u : ~0u)))
+                & (allowDisplaySurface ? ~DisplaySurfaceBit : ~0u) & (forLightingQuantity || keepSourceBit ? ~0x40000000u : ~0u)))
             return false;
 
         bool body = true;
