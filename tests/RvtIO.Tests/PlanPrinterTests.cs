@@ -2435,6 +2435,73 @@ public class PlanPrinterTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 0, 0, true, false, false, false)]
+    [InlineData(1, 0, 0, true, false, false, true)]
+    [InlineData(2, 0, 0, true, false, false, false)]
+    [InlineData(0, 3, 0, true, false, false, true)]
+    [InlineData(0, 0, 7000, true, false, false, true)]
+    [InlineData(0, 0, 0, false, false, false, true)]
+    [InlineData(0, 0, 0, true, true, true, false)]
+    [InlineData(1, 0, 0, true, true, true, true)]
+    public void DrawContent_DraftsTheSurfacePatternOfAFloorTopOnce(int colouredRoom, double roomTop, double roomX,
+        bool samePattern, bool slopedCover, bool solidLines, bool drawsRoomHatch)
+    {
+        IReadOnlyList<TfBlockDeserializer.PatternGrid> sand =
+            [new(0, 0, 0, 0, 0.02, solidLines ? [] : [0.02, 0.02], Target: 0, Orientation: 0)];
+        const int level = 10, view = 30, material = 80, fill = 81;
+        var plan = new Element { Id = view, ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -10, -10, 30, 30, false) };
+        Add(plan, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var floor = new Element
+        {
+            Id = 90, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new() { Faces = [Top(0, 20, 0, 0), Top(5, 10, 2, slopedCover ? 1 : 0)] },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(level, "Main", 0), plan, floor],
+            UnshadedHiddenLineViews = new HashSet<int> { view },
+            OpaqueViewsWithSurfacePatterns = new HashSet<int> { view },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (-1, fill, 0x404080) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [fill] = ("Sand", sand) },
+        });
+        List<(double X, double Y)> office = [(roomX, 0), (roomX + 1000, 0), (roomX + 1000, 1000), (roomX, 1000)];
+        var colours = new Dictionary<string, uint>();
+        if (colouredRoom != 0) colours[colouredRoom == 1 ? "Office" : "Corridor"] = 0x00c0c0;
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [],
+            [(office, "Office", "101", 10), ([(2000, 0), (3000, 0), (3000, 1000)], "Corridor", "102", 5)],
+            [], [], 0, 0, 6096, 6096, RoomColors: colours);
+
+        string without = Print(content);
+        string with = Print(content with
+        {
+            RoomPatterns = [([.. office], samePattern ? sand : [.. sand], roomTop)],
+        });
+
+        // The whole top is drafted in the material's colour, and the lower top gives way to the higher floor.
+        Assert.Contains("0.502 0.251 0.251 RG", without, StringComparison.Ordinal);
+        var clips = without.Split("W* n\n", StringSplitOptions.None);
+        Assert.Equal(slopedCover ? 2 : 3, clips.Length - 1);
+        Assert.StartsWith(clips[0][(clips[0].LastIndexOf("q ", StringComparison.Ordinal) + 2)..], clips[1], StringComparison.Ordinal);
+        Assert.Equal(2, clips[1].Split(" m ", StringSplitOptions.None).Length - 1);
+        Assert.Equal(drawsRoomHatch, with != without);
+
+        string Print(PlanPrinter.PlanContent drawn)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A3);
+            PlanPrinter.DrawContent(page, drawn, 100, 20, 20, document: document, planViewId: view,
+                planLevelId: level, drawFallbackDimensions: false);
+            return page.Content;
+        }
+        static GeoFace Top(double from, double to, double height, double rise) => new()
+        {
+            PlaneSurface = true, Normal = rise == 0 ? [0, 0, 1] : [0, -0.196, 0.981], RenderStyleId = material,
+            OuterVertices = [[from, from, height], [to, from, height], [to, to, height + rise], [from, to, height + rise]],
+        };
+    }
+
     [Fact]
     public void DrawContent_UsesCutAndProjectionPensForWallsFromAnotherLevelInWireframe()
     {

@@ -1753,6 +1753,7 @@ public static partial class PlanPrinter
             canvas.DrawPolyline(floor.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true, floorFill);
 
         StairPatternCover[]? stairPatternCovers = null;
+        List<DraftedFloorTop>? draftedFloors = null;
         if (page != null && document != null && planViewId is int surfaceView && planLevelId is int surfaceLevel
             && document.GetElement(surfaceView) is { ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } } savedView)
         {
@@ -1765,8 +1766,8 @@ public static partial class PlanPrinter
                 stairPatternCovers = content.LegacyStairCovers?.Select(cover => new StairPatternCover(cover.FirstRise,
                     cover.Ring(scale).Select(point => (ToX(point.X), ToY(point.Y))).ToArray())).ToArray();
             if (underlay || architectural)
-                DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY, clipRect, underlay,
-                    stairPatternCovers);
+                draftedFloors = DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY,
+                    clipRect, underlay, stairPatternCovers);
         }
 
         const int floorCategory = (int)BuiltInCategory.OST_Floors;
@@ -1795,11 +1796,13 @@ public static partial class PlanPrinter
             }
         }
 
+        var filledRooms = new List<List<(double X, double Y)>>();
         for (int i = 0; i < content.Rooms.Count; i++)
         {
             var room = content.Rooms[i];
             if (content.RoomColors?.ContainsKey(room.Name) ?? drawFallbackRoomGraphics)
             {
+                filledRooms.Add(room.Polygon);
                 var outline = content.RoomColorOutlines?.GetValueOrDefault(i) ?? room.Polygon;
                 canvas.DrawPolyline(outline.Select(point => (ToX(point.X), ToY(point.Y))).ToList(), 0, true,
                     RoomFill(room.Name, content.RoomColors));
@@ -1812,9 +1815,15 @@ public static partial class PlanPrinter
         if (page != null && (drawFallbackRoomGraphics || content.RoomColors is { Count: > 0 }))
             foreach (var pattern in content.RoomPatterns ?? [])
             {
+                // The floor top under the room may carry this pattern already; only a room fill over it needs it again.
+                double centreX = pattern.Polygon.Average(point => point.X), centreY = pattern.Polygon.Average(point => point.Y);
+                bool drafted = draftedFloors?.Any(top => ReferenceEquals(top.Grids, pattern.Grids)
+                    && Math.Abs(top.Height - pattern.TopZ) < 1e-6 && PointInPolygon(centreX, centreY, top.Outline)) == true;
+                if (drafted && !filledRooms.Any(room => room.SequenceEqual(pattern.Polygon))) continue;
                 var outline = pattern.Polygon.Select(point => (ToX(point.X), ToY(point.Y))).ToArray();
                 bool clipped = ClipPatternAtStairs(page, outline, pattern.TopZ, stairPatternCovers, clipOpen: false);
-                FillHatch.Draw(page, outline, pattern.Grids, ToX(0), ToY(0), 0.1);
+                foreach (var line in FillHatch.Strokes([outline], pattern.Grids, ToX(0), ToY(0), continuousLines: drafted))
+                    page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, 0.1);
                 if (clipped) page.EndClip();
             }
 
