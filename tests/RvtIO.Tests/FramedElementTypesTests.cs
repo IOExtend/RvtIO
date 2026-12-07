@@ -9,6 +9,19 @@ namespace RvtIO.Tests;
 public class FramedElementTypesTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchTypeSourcesSurviveReleaseWithoutReadingDuringPreparation(bool crossesSegments)
+    {
+        var fixture = new Fixture();
+        fixture.Add("Viewer3d", 10, w => { fixture.Id(w, 20); w.Write(false); });
+        fixture.Add("DBView3d", 20, w => { fixture.Id(w, 30); fixture.Id(w, 10); });
+        fixture.Add("DBViewType", 30);
+
+        Assert.Equal(30, fixture.TypeOfAfterScratchRelease(10, crossesSegments));
+    }
+
+    [Theory]
     [InlineData(4, true)]
     [InlineData(8, true)]
     [InlineData(4, false)]
@@ -497,6 +510,45 @@ public class FramedElementTypesTests
         internal long TypeOf(int owner, BuiltInCategory category = BuiltInCategory.INVALID, bool wasRouted = false, int? stairOwner = null)
             => Apply(new Element { Id = owner, TypeId = 99, CategoryId = (int)category }, wasRouted, stairOwner);
 
+        internal long TypeOfAfterScratchRelease(int owner, bool crossesSegments)
+        {
+            using var scratch = new CountingScratch();
+            var backing = new PartitionChunks.Backing(scratch);
+            var frames = new List<PartitionFraming.Framed?>();
+            foreach (var frame in _frames)
+            {
+                byte[] bytes = Assert.Single(frame.Segments);
+                var item = Assert.Single(frame.Items) with { BodyClass = BitConverter.ToUInt16(bytes, _width + 8) };
+                var chunks = new PartitionChunks(backing);
+                if (crossesSegments)
+                {
+                    int split = bytes.Length / 2;
+                    chunks.Add(bytes[..split]);
+                    chunks.Add(bytes[split..]);
+                }
+                else chunks.Add(bytes);
+                frames.Add(frame with { Segments = chunks, Items = [item] });
+            }
+
+            var ids = new ElementIdMap(_ids.Select(id => new ElemTableLayout.Row(id, id, 0, 0, 0)).ToArray());
+            var state = new ParsingState { ElementIds = ids, ElemTable = _ids.ToDictionary(id => (uint)ids.Key(id), _ => 0u) };
+            var types = FramedElementTypes.Prepare(_schema, new Dictionary<Guid, SchemaField[]?>(), frames,
+                state, unroutedTypePartitions: null, recoverUnanchoredTypes: false);
+            Assert.NotNull(types);
+            Assert.Equal(0, scratch.Reads);
+
+            foreach (var frame in frames)
+            {
+                ((PartitionChunks)frame!.Segments).Clear();
+                frame.Items.Clear();
+            }
+            frames.Clear();
+            var element = new Element { Id = owner, TypeId = 99 };
+            Assert.Equal(1, types.Apply(state, [element], unroutedTypePartitions: null, recoverUnanchoredTypes: false));
+            Assert.True(scratch.Reads > 0);
+            return element.TypeId;
+        }
+
         internal long Apply(Element element, bool wasRouted = false, int? stairOwner = null,
             IReadOnlyDictionary<ulong, int>? typePartitions = null, bool recoverUnanchoredTypes = false, bool anchored = false)
         {
@@ -512,6 +564,17 @@ public class FramedElementTypesTests
             Assert.Equal(FramedElementTypes.Apply(_schema, entities, _frames, state, [element], typePartitions, recoverUnanchoredTypes), lateChanges);
             Assert.Equal(element.TypeId, copy.TypeId);
             return ids.SourceId(element.TypeId);
+        }
+    }
+
+    private sealed class CountingScratch : MemoryStream
+    {
+        internal int Reads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Reads++;
+            return base.Read(buffer);
         }
     }
 }
