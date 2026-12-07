@@ -3286,8 +3286,12 @@ public static partial class ElevationPrinter
             {
                 double datumOrigin = Project(levelOrigin, H);
                 double left = datumOrigin + freeEnd * FeetToMillimetres;
-                if (extent.Overrides != 0x30 && elevationDatumBounds is { } modelBounds)
-                    left = Math.Max(left, modelBounds.X0);
+                // An end that follows the model stops where the view does.
+                if (extent.Overrides != 0x30)
+                {
+                    if (elevationDatumBounds is { } modelBounds) left = Math.Max(left, modelBounds.X0);
+                    else if (sectionAnnotationCrop is { } levelAnnotation) left = Math.Max(left, levelAnnotation.X0);
+                }
                 // A leader remains authored when both endpoints use the model extent.
                 if (extent is { Overrides: 0, BubbleLeader: null }) continue;
                 double headX = extent.Overrides == 0

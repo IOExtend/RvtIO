@@ -10025,6 +10025,41 @@ public class ElevationPrinterTests
         Assert.Equal(0.02 * FeetToMillimetres, gridLine.Radius, 6);
     }
 
+    // A level end that follows the model stops at the annotation crop of a section; an end set in the view does not.
+    [Theory]
+    [InlineData(0, -3)]
+    [InlineData(0x20, -3)]
+    [InlineData(0x30, -4)]
+    public void Collect_StopsAModelLevelEndAtTheAnnotationCropOfASection(int levelOverrides, double leftFeet)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -2, 7, 4, true);
+        view.ViewAnnotationCropActive = true;
+        // A foot of model on each side at the default scale of 1:100.
+        view.ViewAnnotationCrop = (0.01, 0.01, 0.01, 0.01);
+        var wall = QuadWall(600, [[9, -1, 0], [9, 4, 0], [9, 4, 3], [9, -1, 3]], [1, 0, 0]);
+        var level = new Element
+        {
+            Id = 601, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels,
+            NativeRootClassName = "Level", TypeId = 100,
+            LevelPlane = new GridPlaneData([-40, -4, 4, 4], [0, 1, 0], [1, 0, 0], [0, 1, 0]),
+        };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0.0);
+        var levelHead = new Element { Id = 110, FamilyName = "M_Level Head - Circle",
+            BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0] };
+        var document = Document(view, wall, level, levelHead);
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead> { [100] = new(110, -1) };
+        document.RawData.DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+        {
+            [view.Id] = new(view.Id, [-1, 0, 0],
+                new() { [level.Id] = new(-5, 5, (byte)levelOverrides, new([10, 4, 0], [10, 5, -1], [10, 6, -1]), FreeEnd3d: -30) }),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(leftFeet * FeetToMillimetres, Assert.Single(content.NativeLevels!).Value.Left, 6);
+    }
+
     [Theory]
     [InlineData(14, 15, null, false)]
     [InlineData(0, 15, null, true)]
