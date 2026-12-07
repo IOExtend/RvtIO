@@ -374,7 +374,8 @@ public static partial class ElevationPrinter
             double Nx, double Ny, double Nz, int TypeId, int CategoryId, double Depth)>();
         var wallChordSources = new Dictionary<int, (int WallId, int MaterialId)>();
         var slabChordOwners = new Dictionary<int, (int ElementId, int CategoryId)>();
-        var roundCutCentres = new Dictionary<int, (double X, double Y)>();
+        var roundCuts = new Dictionary<int, (double X, double Y, double Radius)>();
+        var facetChords = new List<(int Index, double X1, double Y1, double X2, double Y2)>();
         var wallCutRegions = new List<(int WallId, int MaterialId, List<(double X, double Y)> Ring)>();
         bool hideModel = planeView?.LookupParameter(BuiltInParameter.VIEW_MODEL_DISPLAY_MODE)?.Value is 2;
         bool detailPath = window != null || isDetail || cropWindow != null;
@@ -1427,6 +1428,7 @@ public static partial class ElevationPrinter
             bool cutFaceOpenings = splitRoofCut || roofCutRings != null && roofType?.SerializedVariableLayerIndex != null
                 || hostOpeningRings != null || hasClosedWallCut;
             int firstChord = rawChords.Count;
+            facetChords.Clear();
             int firstFace = faces.Count;
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
             int? hostId = isInsert
@@ -1569,6 +1571,7 @@ public static partial class ElevationPrinter
                             wallChordSources.Add(rawChords.Count, (element.Id, chordMaterial));
                         if (categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab)
                             slabChordOwners.Add(rawChords.Count, (element.Id, categoryId));
+                        if (!face.PlaneSurface) facetChords.Add((rawChords.Count, ax, ay, bx, by));
                         rawChords.Add((ax, ay, bx, by, nnx, nny, nnz,
                             element.TypeId, element.CategoryId ?? 0, planeDepth));
                         if (fixtureBase && Math.Abs(ay - by) < 1e-6)
@@ -2350,9 +2353,7 @@ public static partial class ElevationPrinter
                     }
                 }
             }
-            if (rawChords.Count > firstChord)
-                AddRoundCuts(roundCutCentres, document, geometry,
-                    rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)).ToList(), firstChord, H, V, D);
+            if (facetChords.Count > 0) AddRoundCuts(roundCuts, document, geometry, facetChords, H, V, D);
             if (structuralPatterns && rawChords.Count > firstChord
                 && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int cutMaterial
                 && FillHatch.SolidMaterialPattern(document, cutMaterial, cut: true) is { } cutInk
@@ -2590,13 +2591,9 @@ public static partial class ElevationPrinter
             {
                 cutChords.AddRange(WithoutSlabSeams(edge, i, slabChordOwners, rawChords));
             }
-            else if (roundCutCentres.TryGetValue(i, out var centre))
-            {
-                cutChords.AddRange(AlongArc(edge, centre));
-            }
             else
             {
-                cutChords.Add(edge);
+                cutChords.Add(roundCuts.TryGetValue(i, out var circle) ? edge with { Round = circle } : edge);
             }
         }
         var joinedCores = jointRings is { Count: > 1 } && layerBoundaries is { Count: > 0 }
@@ -4046,7 +4043,9 @@ public static partial class ElevationPrinter
         internal bool SharedWindowFrameEdge { get; init; }
         internal bool WallOpening { get; init; }
         internal int TerrainSoilSide { get; init; }
-        /// <summary>A piece of a round cut, stroked with round ends so that its joints close.</summary>
+        /// <summary>The circle a chord of a round cut lies on: the chord is stroked as that arc.</summary>
+        internal (double X, double Y, double Radius)? Round { get; init; }
+        /// <summary>A piece of such an arc, stroked with round ends so that its joints close.</summary>
         internal bool OnRound { get; init; }
         /// <summary>Depth interpolated along a projected segment whose original endpoints are known.</summary>
         internal FaceDepth? EdgeDepth { get; init; }
@@ -7316,7 +7315,7 @@ public static partial class ElevationPrinter
         if (isSection && clipRect.HasValue)
             visibleEdges = TrimProjectedEdgesAtCuts(visibleEdges.ToList(),
                 edge => edge.ViewLineStyleId == 0 && CutPen(edge) >= projLine);
-        foreach (var edge in visibleEdges)
+        foreach (var edge in visibleEdges.SelectMany(AlongArc))
         {
             double x1 = edge.X1, y1 = edge.Y1, x2 = edge.X2, y2 = edge.Y2;
             if ((clipRect.HasValue || edge.CategoryId == (int)BuiltInCategory.OST_Topography)
