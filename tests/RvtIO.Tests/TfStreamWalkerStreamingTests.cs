@@ -280,6 +280,44 @@ public class TfStreamWalkerStreamingTests
     }
 
     [Fact]
+    public void BufferedTargetsMatchOnlyExactMarkerPairsAtEveryVectorOffset()
+    {
+        const int blockCount = 32, payloadSize = 20;
+        ushort[] classes = [0x07D7, 0x07D6, 0x0346];
+        var bytes = new byte[65 * blockCount + 5];
+        var targets = new HashSet<uint>();
+        var expected = new List<(uint Owner, ushort Class)>();
+        for (int index = 0; index < blockCount; index++)
+        {
+            int start = 65 * index;
+            uint owner = (uint)index + 1_001;
+            ushort cls = classes[index % classes.Length];
+            Write(start, owner, cls);
+            Write(start + 36, owner, (ushort)(cls ^ 0x0100));
+            targets.Add(owner);
+            expected.Add((owner, cls));
+        }
+        using var scratch = new MemoryStream();
+        var backed = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        foreach (var chunk in bytes.Chunk(113)) backed.Add(chunk);
+        var actual = new List<(uint Owner, ushort Class)>();
+        TfStreamWalker.ScanTargetLocations(backed, targets, (size, cls, owner, _) =>
+        {
+            Assert.Equal((uint)payloadSize, size);
+            actual.Add((owner, cls));
+        });
+
+        Assert.Equal(expected.OrderBy(item => Array.IndexOf(classes, item.Class)), actual);
+
+        void Write(int offset, uint owner, ushort cls)
+        {
+            BitConverter.GetBytes(owner).CopyTo(bytes, offset);
+            BitConverter.GetBytes((uint)payloadSize).CopyTo(bytes, offset + 8);
+            BitConverter.GetBytes(cls).CopyTo(bytes, offset + 12);
+        }
+    }
+
+    [Fact]
     public void LocatedBlocksUseLongOffsetsInTheConcatenatedChunks()
     {
         using var scratch = new MemoryStream();

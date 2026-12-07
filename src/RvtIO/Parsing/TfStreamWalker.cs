@@ -328,6 +328,29 @@ internal static partial class TfStreamWalker
                 }
             }
         }
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        {
+            int width = Vector128<byte>.Count;
+            var geometryMask = Vector128.Create((byte)0xFE);
+            var geometryLow = Vector128.Create((byte)0xD6);
+            var geometryHigh = Vector128.Create((byte)0x07);
+            var curveLow = Vector128.Create((byte)0x46);
+            var curveHigh = Vector128.Create((byte)0x03);
+            ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
+            for (; position <= end - width; position += width)
+            {
+                var low = Vector128.LoadUnsafe(ref first, (nuint)position);
+                var high = Vector128.LoadUnsafe(ref first, (nuint)(position + 1));
+                var geometry = Vector128.Equals(low & geometryMask, geometryLow) & Vector128.Equals(high, geometryHigh);
+                var curve = Vector128.Equals(low, curveLow) & Vector128.Equals(high, curveHigh);
+                uint candidates = (geometry | curve).ExtractMostSignificantBits();
+                while (candidates != 0)
+                {
+                    record(position + BitOperations.TrailingZeroCount(candidates));
+                    candidates &= candidates - 1;
+                }
+            }
+        }
         for (; position < end; position++)
             if (IsBlockMarker(data[position], data[position + 1])) record(position);
     }
@@ -336,6 +359,12 @@ internal static partial class TfStreamWalker
         HashSet<uint> targetIds, BlockVisitor visit)
     {
         int end = Math.Min(stop, length - 13) + 12;
+        if (marker == null && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        {
+            ScanMarkers(bytes, start + 12, end, VisitMarker);
+            return;
+        }
+
         var span = bytes.AsSpan(0, length);
         for (int p = start + 12; p < end; p++)
         {
@@ -343,14 +372,17 @@ internal static partial class TfStreamWalker
             int rel = marker is byte selected ? search.IndexOf(selected) : search.IndexOfAny((byte)0xD7, (byte)0xD6, (byte)0x46);
             if (rel < 0) break;
             p += rel;
+            if (IsBlockMarker(bytes[p], bytes[p + 1])) VisitMarker(p);
+        }
+
+        void VisitMarker(int p)
+        {
             int bs = p - 12;
-            byte hi = span[p] == 0x46 ? (byte)0x03 : (byte)0x07;
-            if (span[p + 1] != hi) continue;
-            uint eid = BitConverter.ToUInt32(span[bs..]);
-            if (!targetIds.Contains(eid)) continue;
-            uint ds = BitConverter.ToUInt32(span[(bs + 8)..]);
+            uint eid = BitConverter.ToUInt32(bytes, bs);
+            if (!targetIds.Contains(eid)) return;
+            uint ds = BitConverter.ToUInt32(bytes, bs + 8);
             if (ds >= 20 && ds < maxBlock && bs + 16L + ds <= length)
-                visit(bytes, bs, ds, BitConverter.ToUInt16(span[p..]), eid);
+                visit(bytes, bs, ds, BitConverter.ToUInt16(bytes, p), eid);
         }
     }
 
