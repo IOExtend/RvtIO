@@ -7380,10 +7380,7 @@ internal static partial class ElementBuilder
             var familyDefinitions = new Dictionary<uint, Parameter.DefinitionData>();
             PropagateChainPlaceholders(rvtInfo, state, familyDefinitions);
             PropagateTypeElementIdParams(rvtInfo, state, elemByIdLookup);
-            PropagateFamilySymbolBlockDoubles(rvtInfo, state, familyDefinitions);
-            PropagateFamilySymbolBlockStrings(rvtInfo, state);
-            PropagateFamilySymbolBlockInts(rvtInfo, state);
-            PropagateFamilyElementIdParams(rvtInfo, state, elemByIdLookup);
+            PropagateFamilySymbolParameters(rvtInfo, state, familyDefinitions, elemByIdLookup);
             CoerceParamStorageByForge(rvtInfo, state);
             ApplyDerivedDesignOptionName(rvtInfo, archiveParameters);
             ApplyCurveDriverLevelParams(rvtInfo, elemByIdLookup);
@@ -8208,10 +8205,9 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Resolve ElementId-valued type-level params from the 0x0725 chain.</summary>
-    private static void PropagateFamilyElementIdParams(RevitFileInfo rvtInfo, ParsingState? state,
+    private static Dictionary<uint, Dictionary<int, int>> CollectFamilyElementIdValues(ParsingState state,
         IReadOnlyDictionary<int, Element> elementsById)
     {
-        if (state == null) return;
         // Real referencable element = has a meaningful Category. Param-def sentinels have Category
         // == null. Materials have TypeId=523 too, so we filter by Category only.
         bool IsRealElement(int id) => elementsById.TryGetValue(id, out var element) && !string.IsNullOrEmpty(element.Category);
@@ -8244,41 +8240,14 @@ internal static partial class ElementBuilder
                 v[projKey] = elemValue; // pair-scan results take priority
             }
         }
-        if (symToVals.Count == 0) return;
-
-        var candidates = new List<uint>();
-        var seen = new HashSet<uint>();
-        foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
-        {
-            CollectFamilySymbolCandidates(e, symToVals, candidates, seen, typeFirst: false);
-
-            foreach (var symId in candidates)
-            {
-                foreach (var (projKey, elemValue) in symToVals[symId])
-                {
-                    var parameters = e.ReadParameters;
-                    for (int index = 0; index < parameters.Count; index++)
-                    {
-                        var existing = parameters[index];
-                        if (existing.Id != projKey) continue;
-                        if (existing.Value == null || existing.Value is int iv && (iv == 0 || iv == -1)
-                            || existing.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
-                        {
-                            var parameter = e.Parameters[index];
-                            parameter.Value = elemValue;
-                            parameter.StorageType = StorageType.ElementId;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+        return symToVals;
     }
 
     private static uint CollectFamilySymbolCandidates<T>(Element element, Dictionary<uint, T> valuesBySymbol,
         List<uint> candidates, HashSet<uint> seen, bool typeFirst)
     {
         candidates.Clear();
+        if (valuesBySymbol.Count == 0) return 0;
         seen.Clear();
         uint type = element.TypeId > 0 ? (uint)element.TypeId : 0;
         bool hasType = type != 0 && valuesBySymbol.ContainsKey(type);
@@ -8378,15 +8347,19 @@ internal static partial class ElementBuilder
         return definition;
     }
 
-    private static void PropagateFamilySymbolBlockDoubles(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<uint, Parameter.DefinitionData> definitions)
+    internal static void PropagateFamilySymbolParameters(RevitFileInfo rvtInfo, ParsingState? state,
+        Dictionary<uint, Parameter.DefinitionData> definitions, IReadOnlyDictionary<int, Element> elementsById)
     {
-        if (state == null || state.FamilySymbolBlockDoubles.Count == 0) return;
+        if (state == null) return;
+        var elementIds = CollectFamilyElementIdValues(state, elementsById);
+        if (state.FamilySymbolBlockDoubles.Count == 0 && state.FamilySymbolBlockStrings.Count == 0
+            && state.FamilySymbolBlockInts.Count == 0 && elementIds.Count == 0) return;
         var candidates = new List<uint>();
         var seen = new HashSet<uint>();
         var valuesBySymbol = new Dictionary<uint, (uint Id, object Value)[]>();
         foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
         {
+            // Keep the rule order within the element and archive its parameters once.
             // A shadow's instance value fills the slot before the type default.
             CollectFamilySymbolCandidates(e, state.FamilySymbolBlockDoubles, candidates, seen, typeFirst: false);
             foreach (var symId in candidates)
@@ -8428,22 +8401,12 @@ internal static partial class ElementBuilder
                     }
                 }
             }
-        }
-    }
 
-    /// <summary>
-    /// Apply type-level integer values extracted from the family symbol's 0x0725 block. Only fills
-    /// in params that ALREADY have Integer storage type (e.g. added by PropagateTypeElementIdParams
-    /// with Integer type from name heuristic).
-    /// </summary>
-    private static void PropagateFamilySymbolBlockInts(RevitFileInfo rvtInfo, ParsingState? state)
-    {
-        if (state == null || state.FamilySymbolBlockInts.Count == 0) return;
-        var candidates = new List<uint>();
-        var seen = new HashSet<uint>();
-        foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
-        {
-            uint typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockInts, candidates, seen, typeFirst: true);
+            uint typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockStrings, candidates, seen, typeFirst: true);
+            foreach (var symId in candidates)
+                ApplyTypeStrings(e, state.FamilySymbolBlockStrings[symId], state, symId != typeCandidate);
+
+            typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockInts, candidates, seen, typeFirst: true);
             foreach (var symId in candidates)
             {
                 bool isInstanceSpecific = symId != typeCandidate;
@@ -8460,23 +8423,28 @@ internal static partial class ElementBuilder
                     if (p.StorageType == StorageType.None) p.StorageType = StorageType.Integer;
                 }
             }
-        }
-    }
 
-    /// <summary>
-    /// Apply type-level string values extracted from the family symbol's 0x0725 block. Fills in
-    /// params whose current value is "" (placeholder default) or sentinel.
-    /// </summary>
-    private static void PropagateFamilySymbolBlockStrings(RevitFileInfo rvtInfo, ParsingState? state)
-    {
-        if (state == null || state.FamilySymbolBlockStrings.Count == 0) return;
-        var candidates = new List<uint>();
-        var seen = new HashSet<uint>();
-        foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
-        {
-            uint typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockStrings, candidates, seen, typeFirst: true);
+            CollectFamilySymbolCandidates(e, elementIds, candidates, seen, typeFirst: false);
             foreach (var symId in candidates)
-                ApplyTypeStrings(e, state.FamilySymbolBlockStrings[symId], state, symId != typeCandidate);
+            {
+                foreach (var (projKey, elemValue) in elementIds[symId])
+                {
+                    var parameters = e.ReadParameters;
+                    for (int index = 0; index < parameters.Count; index++)
+                    {
+                        var existing = parameters[index];
+                        if (existing.Id != projKey) continue;
+                        if (existing.Value == null || existing.Value is int iv && (iv == 0 || iv == -1)
+                            || existing.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
+                        {
+                            var parameter = e.Parameters[index];
+                            parameter.Value = elemValue;
+                            parameter.StorageType = StorageType.ElementId;
+                        }
+                        break;
+                    }
+                }
+            }
         }
     }
 

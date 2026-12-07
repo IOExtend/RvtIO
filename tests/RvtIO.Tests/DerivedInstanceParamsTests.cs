@@ -153,6 +153,63 @@ public class DerivedInstanceParamsTests
         return level;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FamilySymbolRulesKeepValuePrecedenceAndArchiveEachElementOnce(bool useArchive)
+    {
+        var instance = new Element
+        {
+            Id = 10, TypeId = 20, References = [30, 30, 20, 10],
+            Parameters =
+            [
+                P(100002, StorageType.Integer, -1),
+                P(100003, StorageType.Double, 0.0),
+                P(100003, StorageType.String, "Duplicate"),
+                P(100004, StorageType.ElementId, -1),
+                P(100005, StorageType.String, "Stored"),
+            ],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                instance,
+                new Element { Id = 700, Category = "OST_Materials" },
+                new Element { Id = 701, Category = "OST_Materials" },
+            ],
+        };
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        if (useArchive) archive.Archive(instance);
+        int stores = 0;
+        var state = new ParsingState { ArchiveSceneParameters = useArchive ? ArchiveElement : null };
+        state.FamilySymbolBlockDoubles[30] = new() { [100003] = 2.5, [100000] = 7.0 };
+        state.FamilySymbolBlockDoubles[20] = new() { [100000] = 9.0 };
+        state.FamilySymbolBlockStrings[20] = new() { [100001] = "Type", [100004] = "-1", [100005] = "Default" };
+        state.FamilySymbolBlockStrings[30] = new() { [100001] = "Instance", [100003] = "Specific" };
+        state.FamilySymbolBlockInts[20] = new() { [100002] = 2 };
+        state.FamilySymbolBlockInts[30] = new() { [100002] = 3, [100003] = 999, [100004] = 999 };
+        state.FamilyParamMaps[30] = new() { [700] = 100004 };
+        state.FamilySymbolBlockElemIds[30] = new() { [100004] = 701 };
+        state.FamilySymbolBlockElemIds[20] = new() { [100004] = 700 };
+
+        ElementBuilder.PropagateFamilySymbolParameters(info, state, new(), info.Elements.ToDictionary(element => element.Id));
+
+        Assert.Equal(useArchive ? 1 : 0, stores);
+        Assert.Equal([100002, 100003, 100003, 100004, 100005, 100000, 100001],
+            instance.ReadParameters.Select(parameter => parameter.Id));
+        Assert.Equal(new object?[] { 3, "Specific", "Duplicate", 701, "Stored", 7.0, "Instance" },
+            instance.ReadParameters.Select(parameter => parameter.Value));
+        Assert.Equal(StorageType.ElementId, instance.ReadParameters[3].StorageType);
+
+        void ArchiveElement(Element element)
+        {
+            if (ReferenceEquals(element, instance)) stores++;
+            archive.Archive(element);
+        }
+    }
+
     [Fact]
     public void HostId_FreeHostIsMinusOne_HostBasedFamilyAndCurtainMembersKeepTheirHost()
     {
