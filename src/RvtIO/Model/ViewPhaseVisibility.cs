@@ -7,7 +7,7 @@ namespace RvtIO.Model;
 /// Phase: an element's status in the view's phase (Revit's ElementOnPhaseStatus) picks a slot of the filter's stored table
 /// (PhaseFilterElem.m_phaseStatusPresentation), where 0 is "Not Displayed". No filter draws an element built after the
 /// view's phase or demolished before it. Rooms and spaces are drawn only in their own phase. A part of a stair or railing
-/// stores no phase and takes its owner's.
+/// stores no phase and takes its owner's, and is left out with an owner the view leaves out.
 /// Design options: an option's element is drawn only in the option the view shows for the set - the one the view picks,
 /// else the set's primary.
 /// Filters: an element that a filter of the view selects (its category is one of the filter's and its rules hold) is not drawn
@@ -28,8 +28,22 @@ internal static class ViewPhaseVisibility
     {
         var hidden = info.ViewHiddenElements?.GetValueOrDefault(viewId);
         var leftOut = LeftOut(info, viewId);
-        if (leftOut.Count == 0) return hidden;
-        return hidden == null ? leftOut : new HashSet<int>(leftOut.Concat(hidden));
+        IReadOnlySet<int>? all = leftOut.Count == 0 ? hidden
+            : hidden == null ? leftOut : new HashSet<int>(leftOut.Concat(hidden));
+        return all == null ? null : WithParts(info, all);
+    }
+
+    // A stair or railing the view leaves out takes its runs, supports and rails with it.
+    private static IReadOnlySet<int> WithParts(RevitFileInfo info, IReadOnlySet<int> hidden)
+    {
+        var parts = (info.PhaseGroups ??= ElementGroups.Of(info)).PartsByOwner;
+        var owners = new Stack<int>(hidden.Where(parts.ContainsKey));
+        if (owners.Count == 0) return hidden;
+        var all = new HashSet<int>(hidden);
+        while (owners.TryPop(out int owner))
+            foreach (int part in parts[owner])
+                if (all.Add(part) && parts.ContainsKey(part)) owners.Push(part);
+        return all;
     }
 
     /// <summary>Whether the view leaves the element out. For a check per element: no combined set is built.</summary>
@@ -126,16 +140,20 @@ internal static class ViewPhaseVisibility
     /// design option and each pair of phases, not each element.</summary>
     internal sealed record ElementGroups(DesignOptions Options, Dictionary<int, Element> ById,
         Dictionary<int, List<int>> ByOption, Dictionary<(int Created, int Demolished), List<int>> ByPhases,
-        Dictionary<int, List<int>> RoomsByPhase)
+        Dictionary<int, List<int>> RoomsByPhase, Dictionary<int, List<int>> PartsByOwner)
     {
         internal static ElementGroups Of(RevitFileInfo info)
         {
-            var groups = new ElementGroups(DesignOptions.Of(info.Elements), [], [], [], []);
+            var groups = new ElementGroups(DesignOptions.Of(info.Elements), [], [], [], [], []);
             foreach (var element in info.Elements) groups.ById.TryAdd(element.Id, element);
             var phased = PhaseSources(info);
             foreach (var element in info.Elements)
             {
                 if (element.NativeHeaderDesignOptionId is int option and > 0) Add(groups.ByOption, option, element.Id);
+                // A railing on a stair stays: it is an element of its own.
+                if (element.CategoryId != (int)BuiltInCategory.OST_StairsRailing && IsStairOrRailingPart(element.CategoryId)
+                    && element.SerializedOwningElementId is int assembly and > 0)
+                    Add(groups.PartsByOwner, assembly, element.Id);
                 if (element.CategoryId is (int)BuiltInCategory.OST_Rooms or (int)BuiltInCategory.OST_MEPSpaces)
                 {
                     if (element.SerializedRoomPhaseId is int room) Add(groups.RoomsByPhase, room, element.Id);

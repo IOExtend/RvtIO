@@ -158,6 +158,24 @@ public class ViewPhaseVisibilityTests
         Assert.False(ViewPhaseVisibility.Hides(info, 1, 3));
     }
 
+    // Hiding a stair or a railing takes its parts with it. A railing on a hidden stair is an element of its own.
+    [Fact]
+    public void AViewHidesThePartsOfAStairOrRailingItHides()
+    {
+        Element Part(int id, BuiltInCategory category, int owner) =>
+            new() { Id = id, CategoryId = (int)category, SerializedOwningElementId = owner };
+        var info = Info(Model(1, First, -1), Part(2, BuiltInCategory.OST_StairsRuns, 1),
+            Part(3, BuiltInCategory.OST_StairsStringerCarriage, 1), Part(4, BuiltInCategory.OST_StairsRailing, 1),
+            Part(5, BuiltInCategory.OST_RailingTopRail, 4), Part(6, BuiltInCategory.OST_GenericModel, 1),
+            Model(7, First, -1), Part(8, BuiltInCategory.OST_StairsRailingBaluster, 7),
+            Part(9, BuiltInCategory.OST_StairsRailingBaluster, 8));
+        info.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [ViewId] = [1, 7] };
+
+        Assert.Equal([1, 2, 3, 7, 8, 9], ViewPhaseVisibility.HiddenInView(info, ViewId)!.Order());
+        // The view's own saved set stays as stored.
+        Assert.Equal([1, 7], info.ViewHiddenElements[ViewId].Order());
+    }
+
     [Fact]
     public void PhaseFilterRecordKeepsItsPresentationTable()
     {
