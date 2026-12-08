@@ -1870,9 +1870,10 @@ public static partial class PlanPrinter
                     cover.Ring(scale).Select(point => (ToX(point.X), ToY(point.Y))).ToArray())).ToArray();
             bool structural = document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(surfaceView) == true
                 && IsFineStructuralHiddenLine(document, surfaceView, savedView);
-            if (underlay || architectural || structural)
+            bool wireframe = document.RawData.WireframePlans?.GetValueOrDefault(surfaceView) == true;
+            if (underlay || architectural || structural || wireframe)
                 draftedFloors = DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY,
-                    clipRect, underlay, stairPatternCovers, hideModelPatterns: structural);
+                    clipRect, underlay, stairPatternCovers, hideModelPatterns: structural, seeThrough: wireframe);
         }
 
         const int floorCategory = (int)BuiltInCategory.OST_Floors;

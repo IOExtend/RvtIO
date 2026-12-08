@@ -36,7 +36,7 @@ public static partial class PlanPrinter
     private static List<DraftedFloorTop> DrawPlanFloorPatterns(PdfPage page, RvtDocument document, int viewId, int levelId,
         double scale, Func<double, double> toX, Func<double, double> toY,
         (double X0, double Y0, double X1, double Y1)? clip, bool underlay,
-        StairPatternCover[]? stairCovers, bool hideModelPatterns = false)
+        StairPatternCover[]? stairCovers, bool hideModelPatterns = false, bool seeThrough = false)
     {
         const int floors = (int)BuiltInCategory.OST_Floors;
         const int surface = (int)BuiltInCategory.OST_FloorsSurfacePattern;
@@ -93,8 +93,8 @@ public static partial class PlanPrinter
             var color = new PdfColor(Channel(rgb & 255), Channel((rgb >> 8) & 255), Channel((rgb >> 16) & 255));
             page.BeginPolygonClip(outline);
             ClipPatternAtStairs(page, outline[0], height, stairCovers, clipOpen: true);
-            if (placement == null || hideModelPatterns)
-                // A higher floor, flat or sloped, hides the pattern of the floor under it.
+            if (!seeThrough && (placement == null || hideModelPatterns))
+                // A higher floor, flat or sloped, hides the pattern of the floor under it, except in wireframe.
                 foreach (var above in upward.Where(other => other.OuterVertices!.All(p => p[2] >= height - 1e-6)
                     && other.OuterVertices!.Any(p => p[2] > height + 1e-6)
                     && other.OuterVertices!.Any(p => p[2] <= range.Cut) && Overlaps(other.OuterVertices!, boundary)))
