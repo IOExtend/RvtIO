@@ -32,6 +32,8 @@ API between minor releases.
 - Print the cable trays and tray fittings of a Medium electrical plan as the outlines of the bodies they have at that
   detail level.
 - Print the floor surface patterns of a wireframe plan that shows surface patterns, also under higher floors.
+- Print the ends of framing members in elevations and sections: the sections of thin-walled members such as purlins, the
+  web lines of joists and the heavier pen of their chords.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

@@ -1,0 +1,111 @@
+using RvtIO.BuiltIns;
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+using RvtIO.Print;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>Framing members seen end-on in an elevation.</summary>
+public class ElevationFramingEndTests
+{
+    private const int ViewId = 900, WebStyle = 137, ChordStyle = 800, Subcategory = 801;
+    private const int Framing = (int)BuiltInCategory.OST_StructuralFraming;
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, true)]
+    [InlineData(BuiltInCategory.OST_GenericModel, false)]
+    public void ThinEndOfAFramingMemberIsOutlined(BuiltInCategory category, bool drawn)
+    {
+        // A wall 1.2 mm thick and 152 mm long, as the section of a cold formed purlin has.
+        var member = Member((int)category, Face(0, 0.5, 1, 1.004));
+
+        var document = Document(member, detail: 2);
+        var content = ElevationPrinter.Collect(document, "south", planeView: document.GetElement(ViewId),
+            viewportScale: 100);
+
+        // A view that draws nothing at all has no content.
+        Assert.Equal(drawn, content?.Edges.Any(edge => edge.CategoryId == (int)category
+            && Math.Abs(edge.X2 - edge.X1) > 100) == true);
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    // The web line of this member is for Medium detail only.
+    [InlineData(3, false)]
+    public void FramingMemberShowsTheLinesItsFamilyDrawsForTheViewDirection(int detail, bool drawn)
+    {
+        var member = Member(Framing, Face(0, 0.3, 2, 2.1), Face(0, 0.3, 1, 1.1));
+        var web = new ViewFacingLine([0.15, 2, 1.1], [0.15, 2, 2], [0, 1, 0], WebStyle, (3, 2));
+        var medium = member.Geometry!;
+        member.Geometry = new GeometryData { Faces = medium.Faces, ViewFacingLines = [web] };
+        // The Medium body has no lines of its own.
+        member.MediumGeometry = medium;
+
+        var content = Collect(member, detail);
+
+        Assert.Equal(drawn, content.Edges.Any(edge => edge.ViewLineStyleId == WebStyle));
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, true)]
+    [InlineData(BuiltInCategory.OST_GenericModel, false)]
+    public void FramingSubcategoryGeometryTakesTheSubcategoryPen(BuiltInCategory category, bool ownPen)
+    {
+        var chord = Face(0, 0.3, 2, 2.13);
+        chord.GeometryStyle = ChordStyle;
+        var member = Member((int)category, chord);
+        var document = Document(member, detail: 2);
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "south",
+            planeView: document.GetElement(ViewId), viewportScale: 100));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        ElevationPrinter.DrawContent(page, content, 100, 20, 20, document: document);
+
+        // 0.5 mm is the subcategory's third pen; the category itself has the 0.1 mm first one.
+        Assert.Equal(ownPen, page.Content.Contains("1.4173 w", StringComparison.Ordinal));
+    }
+
+    private static ElevationPrinter.ElevationContent Collect(Element member, int detail)
+    {
+        var document = Document(member, detail);
+        return Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "south",
+            planeView: document.GetElement(ViewId), viewportScale: 100));
+    }
+
+    private static RvtDocument Document(Element member, int detail)
+    {
+        var view = new Element
+        {
+            Id = ViewId, ViewOrigin = [0, 0, 0], ViewDirection = [0, 1, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+        };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail",
+            StorageType.Integer, detail));
+        int category = member.CategoryId!.Value;
+        return RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { view, member },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [WebStyle] = (category, -1, 1, 1, 0, -3000010),
+                [ChordStyle] = (Subcategory, -1, 1, 3, 0, -3000010),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.2 / 304.8, 0.5 / 304.8] }, []),
+        });
+    }
+
+    private static Element Member(int category, params GeoFace[] faces) => new()
+    {
+        Id = 700, CategoryId = category, Geometry = new GeometryData { Faces = [.. faces] },
+    };
+
+    /// <summary>A rectangle two feet beyond the view plane that faces the viewer.</summary>
+    private static GeoFace Face(double x0, double x1, double z0, double z1) => new()
+    {
+        PlaneSurface = true, Normal = [0, -1, 0],
+        OuterVertices = [[x0, 2, z0], [x1, 2, z0], [x1, 2, z1], [x0, 2, z1]],
+    };
+}

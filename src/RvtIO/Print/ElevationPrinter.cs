@@ -1735,8 +1735,11 @@ public static partial class ElevationPrinter
                 // With consistent colours a flat face does not ink its smooth join with a round, so each facet of the
                 // round that faces the view stays in, however narrow: the joint where it turns away is the silhouette.
                 bool consistentRoundFront = consistentColors && surface.HasValue && Project(face.Normal, D, 1) < -1e-9;
+                // The end of a thin-walled member is its section, drawn however little of the sheet its walls cover.
+                bool framingEnd = categoryId == (int)BuiltInCategory.OST_StructuralFraming && face.PlaneSurface
+                    && Project(face.Normal, D, 1) < -1 + 1e-9;
                 bool fineFace = ruledFurniture || roundServiceFront || roundColumnFront || consistentRoundFront
-                    || fineFixtureCylinder || fineWindowFace
+                    || fineFixtureCylinder || fineWindowFace || framingEnd
                     || visibleEquipment && face.PlaneSurface
                     || fineEquipmentFace
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
@@ -2339,6 +2342,9 @@ public static partial class ElevationPrinter
                         faces.Count - 1, element.CategoryId ?? 0, inkedEdges)
                     {
                         Surface = surface,
+                        PenStyleId = categoryId == (int)BuiltInCategory.OST_StructuralFraming
+                            && document.RawData.GraphicsStylePens?.GetValueOrDefault(face.GeometryStyle)
+                                is { GStyleType: 1 } faceStyle && faceStyle.CategoryId != categoryId ? face.GeometryStyle : 0,
                         FineFixtureCylinder = fineFixtureCylinder,
                         Curved = !face.PlaneSurface,
                         RuledFurniture = ruledFurniture,
@@ -2535,9 +2541,11 @@ public static partial class ElevationPrinter
                 }
             }
             if (planeOrigin.Length == 3 && firstFace < faces.Count
-                && isInsert
+                && (isInsert || categoryId == (int)BuiltInCategory.OST_StructuralFraming)
                 && !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
-                && element.SerializedUnplacedOwnerId is not > 0 && geometry.ViewFacingLines is { Count: > 0 } lines)
+                && element.SerializedUnplacedOwnerId is not > 0
+                // The lines carry their own detail condition, and the Medium body of a member does not repeat them.
+                && (geometry.ViewFacingLines ?? element.Geometry?.ViewFacingLines) is { Count: > 0 } lines)
             {
                 foreach (var line in lines)
                 {
@@ -4090,6 +4098,8 @@ public static partial class ElevationPrinter
         double? NearDepth = null)
     {
         internal int ViewLineStyleId { get; init; }
+        /// <summary>The line style of the subcategory whose pen inks this projected edge; 0 for the category's.</summary>
+        internal int PenStyleId { get; init; }
         /// <summary>A view line printed with the thinnest pen instead of the pen of its style.</summary>
         internal bool Hairline { get; init; }
         internal double PaneTransmission { get; init; } = 1;
@@ -4203,6 +4213,8 @@ public static partial class ElevationPrinter
     {
         /// <summary>The curved surface this flat face is a facet of; null for a face of the model.</summary>
         internal SmoothSurface? Surface { get; init; }
+        /// <summary>The projection line style of the subcategory the face belongs to; 0 for the element's category.</summary>
+        internal int PenStyleId { get; init; }
         internal bool FineFixtureCylinder { get; init; }
         /// <summary>A facet of a curved face, such as the round of a bent plate.</summary>
         internal bool Curved { get; init; }
@@ -4314,6 +4326,7 @@ public static partial class ElevationPrinter
                     isCut, categoryId, nearDepth)
                 {
                     FixtureCylinder = face.FineFixtureCylinder ? face.Surface : null,
+                    PenStyleId = face.PenStyleId,
                     EdgeDepth = edgeDepth,
                     SharedWindowFrameEdge = sharedWindowFrameEdge, WallOpening = face.WallOpening,
                 };
@@ -7513,8 +7526,15 @@ public static partial class ElevationPrinter
 
         // A Consistent Colors section inks a projected edge with its own category's projection pen.
         // A Coarse hidden-line section draws ducts and pipes as single lines inked with their category's projection pen.
-        double ProjectionPen(CollectedEdge edge) => document != null
-            && PenWidths.TryGetWidth(document, edge.CategoryId, false, penScale, out double width) ? width : projLine;
+        // A framing member drawn in a family subcategory, such as the chords of a joist, takes that subcategory's pen.
+        double ProjectionPen(CollectedEdge edge)
+        {
+            if (document == null) return projLine;
+            if (document.RawData.GraphicsStylePens?.GetValueOrDefault(edge.PenStyleId) is { GStyleType: 1 } own
+                && document.RawData.PenWidthTable is { } table
+                && PenWidths.TryPenWidth(table, own.PenNumber, penScale, out double width)) return width;
+            return PenWidths.TryGetWidth(document, edge.CategoryId, false, penScale, out width) ? width : projLine;
+        }
 
         IEnumerable<CollectedEdge> Unmasked(List<CollectedEdge> edges) =>
             masks == null ? edges : VisibleTerrainEdges(edges, masks, []);
