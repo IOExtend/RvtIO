@@ -717,7 +717,7 @@ public partial class GRepPlanSymbolReaderTests
         if (fineFace) frame.Node(1589, frame.Node(2092, filter, "m_subNodes"), "m_pFaces");
         if (plainFace) frame.Node(1589, frame.Node(2092, -1, "m_subNodes"), "m_pFaces");
 
-        Assert.Equal(expected, GRepParserV2.HasFineOnlyBody(frame.Cur));
+        Assert.Equal(expected, GRepParserV2.HasBodyOnlyAt(frame.Cur, 3));
     }
 
     [Theory]
@@ -733,7 +733,29 @@ public partial class GRepPlanSymbolReaderTests
         // The parser records the children of a nested group only for its conditions.
         frame.Cur.QueueChildren.Remove(nested);
 
-        Assert.Equal(insideFine, GRepParserV2.HasFineOnlyBody(frame.Cur));
+        Assert.Equal(insideFine, GRepParserV2.HasBodyOnlyAt(frame.Cur, 3));
+    }
+
+    // Each case is the comparison and the level of the conditions on two groups of faces.
+    [Theory]
+    [InlineData(3, 3, 3, 2, true, false)]
+    [InlineData(3, 3, 3, 3, true, true)]
+    [InlineData(3, 3, 3, 1, false, false)]
+    // "Not Coarse" is a body shown at Medium and Fine, and "not Fine" shows at Coarse.
+    [InlineData(0, 1, 0, 1, true, false)]
+    [InlineData(0, 3, 0, 3, false, false)]
+    public void ABodyShowsOnlyAtTheLevelsItsConditionsAllow(int firstComparison, int firstLevel, int secondComparison,
+        int secondLevel, bool aboveCoarse, bool fineOnly)
+    {
+        var frame = new Frame();
+        int first = frame.Filter(), second = frame.Filter();
+        frame.Detail(first, 3, firstComparison, firstLevel);
+        frame.Detail(second, 3, secondComparison, secondLevel);
+        frame.Node(1589, frame.Node(2092, first, "m_subNodes"), "m_pFaces");
+        frame.Node(1589, frame.Node(2092, second, "m_subNodes"), "m_pFaces");
+
+        Assert.Equal(aboveCoarse, GRepParserV2.HasBodyOnlyAt(frame.Cur, 2, 3));
+        Assert.Equal(fineOnly, GRepParserV2.HasBodyOnlyAt(frame.Cur, 3));
     }
 
     [Theory]

@@ -173,6 +173,7 @@ internal record GRepData
     /// <summary>The curves a family shows below Fine detail only.</summary>
     public List<StyledModelLine>? BelowFineStrokes { get; set; }
     public bool BodyOnlyInFine { get; set; }
+    public bool BodyOnlyAboveCoarse { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? WindowPlanSymbols { get; set; }
 

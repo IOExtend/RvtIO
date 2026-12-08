@@ -1402,7 +1402,8 @@ public partial class RvtFileReader
         state.PlanWires = reinforcement.PlanWires;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
         state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;
-        state.ConduitDropSymbol = reinforcement.ConduitDropSymbol;
+        state.ConduitRiseDropSymbol = reinforcement.ConduitRiseDropSymbol;
+        state.CableTrayRiseDropSymbol = reinforcement.CableTrayRiseDropSymbol;
         state.Matchlines = reinforcement.Matchlines;
         state.GraphicalColumnSchedules = reinforcement.ColumnSchedules;
         state.GraphicalColumnPlacements = reinforcement.ColumnPlacements;

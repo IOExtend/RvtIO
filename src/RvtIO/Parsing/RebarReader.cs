@@ -77,7 +77,8 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
 {
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
-    internal (double PaperSize, int Type)? ConduitDropSymbol { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
     internal Dictionary<uint, ViewModelDisplay> SectionDisplays { get; } = [];
     internal HashSet<int> ViewsWithoutAnalyticalModels { get; } = [];
 }
@@ -146,7 +147,8 @@ internal static partial class RebarReader
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             "RbsPipeSettingsElem" => field.Name is "m_bPipeUseAnnoScaleFor1LineFittings" or "m_dPipeFittingAnnotationSize",
             "RbsDuctSettingsElem" => field.Name == "m_dDuctFittingAnnotationSize",
-            "ConduitSettingsElem" => field.Name is "m_dRiseDropAnnotationSize" or "m_e1LineDropType",
+            "ConduitSettingsElem" or "CableTraySettingsElem" =>
+                field.Name is "m_dRiseDropAnnotationSize" or "m_e1LineDropType" or "m_e1LineRiseType",
             _ => false,
         };
         if (!wanted || field.Type == 9)
@@ -215,6 +217,7 @@ internal static partial class RebarReader
         var pipeSettings = schema.ByName("RbsPipeSettingsElem")?.Id;
         var ductSettings = schema.ByName("RbsDuctSettingsElem")?.Id;
         var conduitSettings = schema.ByName("ConduitSettingsElem")?.Id;
+        var traySettings = schema.ByName("CableTraySettingsElem")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
@@ -233,7 +236,7 @@ internal static partial class RebarReader
         var matchlineSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
-        int pipeSettingsCount = 0, ductSettingsCount = 0, conduitSettingsCount = 0;
+        int pipeSettingsCount = 0, ductSettingsCount = 0, conduitSettingsCount = 0, traySettingsCount = 0;
         void NoteAnalyticalModels(uint viewId, WideBlockWalker.Walk view)
         {
             ViewCategoryFilterReader.Read(walker, view, out bool? excluded);
@@ -265,17 +268,20 @@ internal static partial class RebarReader
                         ? sizeOnPaper : null;
                 return;
             }
-            if (cls == conduitSettings)
+            if (cls == conduitSettings || cls == traySettings)
             {
+                bool conduit = cls == conduitSettings;
+                string owner = conduit ? "ConduitSettingsElem" : "CableTraySettingsElem";
                 var settingsWalk = walker.Run(data, offset, size, cls);
-                conduitSettingsCount++;
                 var captured = settingsWalk.Captures.Where(field => field.AtRoot).ToList();
-                double diameter = captured.FirstOrDefault(field =>
-                    field.Key == "ConduitSettingsElem.m_dRiseDropAnnotationSize").Real;
-                reinforcement.ConduitDropSymbol = conduitSettingsCount == 1 && settingsWalk.Exact
+                double diameter = captured.FirstOrDefault(field => field.Key == owner + ".m_dRiseDropAnnotationSize").Real;
+                (double, int, int)? symbol = (conduit ? ++conduitSettingsCount : ++traySettingsCount) == 1 && settingsWalk.Exact
                     && diameter > 0 && double.IsFinite(diameter)
-                    && captured.Where(field => field.Key == "ConduitSettingsElem.m_e1LineDropType").ToArray() is [var type]
-                        ? (diameter, (int)type.Integer) : null;
+                    && captured.Where(field => field.Key == owner + ".m_e1LineDropType").ToArray() is [var drop]
+                    && captured.Where(field => field.Key == owner + ".m_e1LineRiseType").ToArray() is [var rise]
+                        ? (diameter, (int)drop.Integer, (int)rise.Integer) : null;
+                if (conduit) reinforcement.ConduitRiseDropSymbol = symbol;
+                else reinforcement.CableTrayRiseDropSymbol = symbol;
                 return;
             }
             if (cls == wire)

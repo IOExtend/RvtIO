@@ -684,8 +684,8 @@ public static partial class ElevationPrinter
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
-        var conduitLines = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double conduitFar
-            ? CollectConduits(document, H, V, D, viewPlaneDepth, conduitFar, viewportScale ?? viewScale,
+        var carrierLines = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double conduitFar
+            ? CollectCableCarriers(document, H, V, D, viewPlaneDepth, conduitFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
         // Medium and Fine sections keep the duct bodies and put the diagonals on the end of each duct they cut.
@@ -731,7 +731,7 @@ public static partial class ElevationPrinter
                 || (regularFineSection || drawTerrainCut) && element.RootClassName == "FillPatternElem"
                 || electricalPipes?.ReplacedBodies.Contains(element.Id) == true
                 || electricalDucts?.ReplacedBodies.Contains(element.Id) == true
-                || conduitLines?.ReplacedBodies.Contains(element.Id) == true) continue;
+                || carrierLines?.ReplacedBodies.Contains(element.Id) == true) continue;
             // The section projects the generated railing symbol through its saved occurrence.
             if (cut && element.NativeRecordClass == 492 && element.SerializedOwningElementId is > 0 and int railingId
                 && document.GetElement(railingId) is { SerializedBaseRailingSymbolId: int symbolId,
@@ -2573,7 +2573,7 @@ public static partial class ElevationPrinter
                 && SheetComposer.ViewBasisMatches(planeView, modelHiddenCrop))
                 (minX, minY, maxX, maxY) = SheetComposer.CropContentRect(modelHiddenCrop);
             else if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0
-                    || conduitLines?.Edges.Count > 0)
+                    || carrierLines?.Edges.Count > 0)
                 && zoneCrop is { } bounds)
                 (minX, minY, maxX, maxY) = bounds;
             else
@@ -2806,19 +2806,16 @@ public static partial class ElevationPrinter
         }
         // A drop symbol is an opaque disc at the depth of the conduit end it marks: nearer mass covers it, and it covers
         // what stands behind it.
-        if (shadedElectricalView && conduitLines?.DropSymbols is { Count: > 0 } dropSymbols
-            && PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_ConduitDrop, false, out _, out int dropColor))
-        {
-            var dropFill = DropSymbolFill(dropColor,
-                document.RawData.ShadedVerticalViewsWithAmbientLighting?.Contains(planeView!.Id) == true);
-            foreach (var (ring, depth, conduitId) in dropSymbols)
+        if (shadedElectricalView && carrierLines != null)
+            foreach (var (ring, depth, runId, dropCategory) in carrierLines.Discs)
             {
+                if (!PenWidths.TryGetStyle(document, dropCategory, false, out _, out int dropColor)) continue;
                 faces.Add((ring, depth, false));
-                faceOccluders.Add((depth, conduitId, null, (int)BuiltInCategory.OST_ConduitDrop, null,
-                    new FaceDepth(0, 0, depth, depth, depth), false, false, false));
-                solidSurfaces.Add(ring, dropFill);
+                faceOccluders.Add((depth, runId, null, dropCategory, null, new FaceDepth(0, 0, depth, depth, depth),
+                    false, false, false));
+                solidSurfaces.Add(ring, DropSymbolFill(dropColor,
+                    document.RawData.ShadedVerticalViewsWithAmbientLighting?.Contains(planeView!.Id) == true));
             }
-        }
         var behindRailings = new List<CollectedEdge>();
         var occluded = OccludeEdges(faces, faceOccluders, deduped, keepWindowJambs,
             stairMaskFaces: stairMasks.Count > 0 ? stairMasks : null,
@@ -3494,7 +3491,7 @@ public static partial class ElevationPrinter
         if (pipeCenterLines is { Count: > 0 })
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
                 mechanicalThroughContext: shadedElectricalView));
-        if (conduitLines?.Edges is { Count: > 0 } conduitEdges)
+        if (carrierLines?.Edges is { Count: > 0 } conduitEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, conduitEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
         // Keep layer edges out of the selection of coincident model edges.
@@ -3760,6 +3757,8 @@ public static partial class ElevationPrinter
                     Foreground: IsBuildingService(faceOccluders[index].CategoryId)
                         || viewDetail == 1 && faceOccluders[index].CategoryId
                             is (int)BuiltInCategory.OST_ConduitFitting or (int)BuiltInCategory.OST_ConduitDrop
+                                or (int)BuiltInCategory.OST_ConduitRiseDrop or (int)BuiltInCategory.OST_CableTrayDrop
+                                or (int)BuiltInCategory.OST_CableTrayRiseDrop
                         || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()

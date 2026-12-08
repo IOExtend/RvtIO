@@ -1227,7 +1227,8 @@ internal static partial class GRepParserV2
                 built.CoarseStrokes = ReadCoarseStrokes(c);
                 built.PipeElbow = ReadCoarsePipeElbow(c);
                 built.BelowFineStrokes = ReadCoarseStrokes(c, belowFine: true);
-                built.BodyOnlyInFine = built.BelowFineStrokes != null && HasFineOnlyBody(c);
+                built.BodyOnlyInFine = built.BelowFineStrokes != null && HasBodyOnlyAt(c, 3);
+                built.BodyOnlyAboveCoarse = built.CoarseStrokes != null && HasBodyOnlyAt(c, 2, 3);
             }
         }
         if (built != null && !includeNonVisible && t_detailLevel == 0

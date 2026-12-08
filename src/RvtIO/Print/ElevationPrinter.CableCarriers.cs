@@ -7,48 +7,68 @@ namespace RvtIO.Print;
 
 public static partial class ElevationPrinter
 {
-    // The saved one-line drop type whose symbol is a plain circle.
+    // The saved one-line drop and rise types whose symbols are a plain circle and a diagonal cross.
     internal const int CircleDropSymbol = 10;
+    internal const int CrossDropSymbol = 17;
 
-    internal sealed record ConduitGraphics(List<CollectedEdge> Edges, HashSet<int> ReplacedBodies,
-        List<(List<(double X, double Y)> Ring, double Depth, int Conduit)> DropSymbols);
+    internal sealed record CarrierGraphics(List<CollectedEdge> Edges, HashSet<int> ReplacedBodies,
+        List<(List<(double X, double Y)> Ring, double Depth, int Run, int Category)> Discs);
 
-    /// <summary>A Coarse view draws each conduit as its location line and each conduit fitting as the lines its family
-    /// shows below Fine detail, projected into the view. A conduit that runs away from the viewer out of a fitting gets
-    /// the drop symbol at its near end, which hides the conduit lines under it.</summary>
-    internal static ConduitGraphics CollectConduits(RvtDocument document,
+    /// <summary>A Coarse view draws each conduit and cable tray as its location line and each of their fittings as the
+    /// lines its family shows there, projected into the view. A run seen end-on where it turns at a fitting gets the saved
+    /// drop or rise symbol at its near end in place of its body. A circle also hides the lines under it.</summary>
+    internal static CarrierGraphics CollectCableCarriers(RvtDocument document,
         double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
         IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories)
     {
         const int conduits = (int)BuiltInCategory.OST_Conduit;
-        const int fittings = (int)BuiltInCategory.OST_ConduitFitting;
-        const int drop = (int)BuiltInCategory.OST_ConduitDrop;
+        const int conduitFittings = (int)BuiltInCategory.OST_ConduitFitting;
+        const int trays = (int)BuiltInCategory.OST_CableTray;
+        const int trayFittings = (int)BuiltInCategory.OST_CableTrayFitting;
         const double shortest = 1e-3;
         var edges = new List<CollectedEdge>();
         var replaced = new HashSet<int>();
-        var visible = document.Elements.Where(element => element.CategoryId is conduits or fittings
-            && element.ConduitStrokes != null && Visible(element)).ToList();
-        double radius = document.RawData.ConduitDropSymbol is { Type: CircleDropSymbol } symbol
-            && hiddenCategories?.Contains(drop) != true ? symbol.PaperSize * scale / 2 * FeetToMillimetres : 0;
-        var discs = new List<(double X, double Y, double Depth, int Conduit, int Fitting)>();
-        foreach (var conduit in visible)
+        var visible = document.Elements.Where(element => element.CategoryId
+            is conduits or conduitFittings or trays or trayFittings
+            && element.CarrierStrokes != null && Visible(element)).ToList();
+        var discs = new List<(double X, double Y, double Depth, double Radius, int Run, int Fitting, int Category)>();
+        foreach (var run in visible)
         {
-            if (!(radius > 0) || conduit.CategoryId != conduits || conduit.ConduitStrokes is not [var axis]
-                || Length(axis) > shortest) continue;
+            var (saved, fittings, drop, rise) = run.CategoryId switch
+            {
+                conduits => (document.RawData.ConduitRiseDropSymbol, conduitFittings,
+                    (int)BuiltInCategory.OST_ConduitDrop, (int)BuiltInCategory.OST_ConduitRiseDrop),
+                trays => (document.RawData.CableTrayRiseDropSymbol, trayFittings,
+                    (int)BuiltInCategory.OST_CableTrayDrop, (int)BuiltInCategory.OST_CableTrayRiseDrop),
+                _ => (null, 0, 0, 0),
+            };
+            if (saved is not { } settings || run.CarrierStrokes is not [var axis] || Length(axis) > shortest) continue;
             double start = Project(axis.Start, look), end = Project(axis.End, look);
-            if (Math.Abs(end - start) <= shortest) continue;
             double head = Math.Min(start, end);
-            if (head < near - 1e-6 || head > far + 1e-6
-                || Neighbour(conduit, start < end ? 0 : 1)
-                    is not { CategoryId: fittings, ConduitLinesReplaceBody: true } fitting
-                || fitting.ConduitStrokes?.Any(stroke => Length(stroke) > shortest) != true) continue;
-            var point = start < end ? axis.Start : axis.End;
-            discs.Add((Project(point, horizontal), Project(point, vertical), head, conduit.Id, fitting.Id));
-            replaced.Add(conduit.Id);
+            if (Math.Abs(end - start) <= shortest || head < near - 1e-6 || head > far + 1e-6) continue;
+            // The run goes away from the viewer out of a fitting at its near end, or comes toward the viewer out of
+            // a fitting at its far end.
+            int nearEnd = start < end ? 0 : 1;
+            var fitting = Turn(run, nearEnd, fittings);
+            var (type, category) = fitting != null ? (settings.Drop, drop) : (settings.Rise, rise);
+            fitting ??= Turn(run, 1 - nearEnd, fittings);
+            if (fitting == null || type is not (CircleDropSymbol or CrossDropSymbol)
+                || hiddenCategories?.Contains(category) == true) continue;
+            var point = nearEnd == 0 ? axis.Start : axis.End;
+            double x = Project(point, horizontal), y = Project(point, vertical);
+            double radius = settings.PaperSize * scale / 2 * FeetToMillimetres;
+            if (type == CircleDropSymbol)
+                discs.Add((x, y, head, radius, run.Id, fitting.Id, category));
+            else
+            {
+                Add(x - radius, y - radius, x + radius, y + radius, head, head, category);
+                Add(x - radius, y + radius, x + radius, y - radius, head, head, category);
+            }
+            replaced.Add(run.Id);
         }
 
         foreach (var element in visible)
-            foreach (var stroke in element.ConduitStrokes!)
+            foreach (var stroke in element.CarrierStrokes!)
             {
                 if (Length(stroke) <= shortest) continue;
                 // The part of the line between the section plane and the far clip.
@@ -62,7 +82,7 @@ public static partial class ElevationPrinter
                 }
                 else if (start < near - 1e-6 || start > far + 1e-6) continue;
                 if (to - from <= 1e-9) continue;
-                if (element.ConduitLinesReplaceBody) replaced.Add(element.Id);
+                if (element.CarrierLinesReplaceBody) replaced.Add(element.Id);
                 if (document.RawData.GraphicsStylePens?.GetValueOrDefault(stroke.StyleId) is { GStyleType: 1 } pen
                     && hiddenCategories?.Contains(pen.CategoryId) == true) continue;
                 double x = Project(stroke.Start, horizontal), y = Project(stroke.Start, vertical);
@@ -74,25 +94,26 @@ public static partial class ElevationPrinter
                     Math.Max(start + sink * from, start + sink * to));
                 List<(double From, double To)> spans = [(from, to)];
                 foreach (var disc in discs)
-                    if (element.Id == disc.Conduit || element.Id == disc.Fitting
+                    if (element.Id == disc.Run || element.Id == disc.Fitting
                         || Math.Min(start, start + sink) >= disc.Depth - 1e-6)
-                        spans = OutsideDisc(spans, x - disc.X, y - disc.Y, dx, dy, radius);
+                        spans = OutsideDisc(spans, x - disc.X, y - disc.Y, dx, dy, disc.Radius);
                 foreach (var (a, b) in spans)
                     Add(x + dx * a, y + dy * a, x + dx * b, y + dy * b, start + sink * a, start + sink * b,
                         element.CategoryId!.Value, depth);
             }
 
-        var symbols = new List<(List<(double X, double Y)> Ring, double Depth, int Conduit)>();
+        var rings = new List<(List<(double X, double Y)> Ring, double Depth, int Run, int Category)>();
         foreach (var disc in discs)
         {
             const int steps = 48;
-            var ring = Enumerable.Range(0, steps).Select(i => (X: disc.X + radius * Math.Cos(2 * Math.PI * i / steps),
-                Y: disc.Y + radius * Math.Sin(2 * Math.PI * i / steps))).ToList();
-            symbols.Add((ring, disc.Depth, disc.Conduit));
+            var ring = Enumerable.Range(0, steps).Select(i => (X: disc.X + disc.Radius * Math.Cos(2 * Math.PI * i / steps),
+                Y: disc.Y + disc.Radius * Math.Sin(2 * Math.PI * i / steps))).ToList();
+            rings.Add((ring, disc.Depth, disc.Run, disc.Category));
             for (int i = 0; i < steps; i++)
-                Add(ring[i].X, ring[i].Y, ring[(i + 1) % steps].X, ring[(i + 1) % steps].Y, disc.Depth, disc.Depth, drop);
+                Add(ring[i].X, ring[i].Y, ring[(i + 1) % steps].X, ring[(i + 1) % steps].Y, disc.Depth, disc.Depth,
+                    disc.Category);
         }
-        return new(edges, replaced, symbols);
+        return new(edges, replaced, rings);
 
         bool Visible(Element element) =>
             !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
@@ -107,6 +128,16 @@ public static partial class ElevationPrinter
             owner.SerializedConnectorGraph?.Where(port => port.Index == index).ToArray() is [var port]
                 && port.Refs.Where(link => link.Type == 1 && link.Id != owner.Id).ToArray() is [var peer]
                 && document.GetElement(peer.Id) is { } element && Visible(element) ? element : null;
+
+        // The fitting at that end where the run turns: none of the fitting's other runs goes on into the view.
+        Element? Turn(Element run, int index, int fittings) =>
+            Neighbour(run, index) is { CarrierLinesReplaceBody: true } fitting && fitting.CategoryId == fittings
+                && fitting.CarrierStrokes?.Any(stroke => Length(stroke) > shortest) == true
+                && fitting.SerializedConnectorGraph?.SelectMany(port => port.Refs).Any(link => link.Type == 1
+                    && link.Id != run.Id && link.Id != fitting.Id
+                    && document.GetElement(link.Id) is { CarrierStrokes: [var other] } element
+                    && element.CategoryId == run.CategoryId && Length(other) <= shortest) != true
+                    ? fitting : null;
 
         void Add(double x1, double y1, double x2, double y2, double startDepth, double endDepth, int category,
             FaceDepth? along = null) =>

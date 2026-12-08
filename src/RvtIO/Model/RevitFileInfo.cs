@@ -346,8 +346,10 @@ namespace RvtIO.Model
         internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
         internal double? PipeFittingAnnotationSize { get; set; }
         internal double? DuctFittingAnnotationSize { get; set; }
-        /// <summary>The one-line drop symbol of conduits: its diameter on paper in feet and the saved symbol type.</summary>
-        internal (double PaperSize, int Type)? ConduitDropSymbol { get; set; }
+        /// <summary>The one-line symbols of conduits and cable trays seen end-on: the size on paper in feet and the saved
+        /// symbol types of a run going away from the viewer (drop) and coming toward it (rise).</summary>
+        internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
+        internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
         internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
             double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
             int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,

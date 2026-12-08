@@ -8,7 +8,8 @@ internal class ParsingState : JsonReadFacts
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
-    internal (double PaperSize, int Type)? ConduitDropSymbol { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
     public Dictionary<uint, OwnPartitionParts.WallParts>? OwnPartitionWallParts { get; set; }
     public Dictionary<uint, int> OwnWallSide0Ids { get; } = new();
     /// <summary>Face-history table of the first BaseWallGStep of the current own wall root (see

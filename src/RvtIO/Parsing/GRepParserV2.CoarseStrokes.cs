@@ -47,21 +47,21 @@ internal static partial class GRepParserV2
         return strokes;
     }
 
-    /// <summary>True when the representation has faces and every one of them lies in a group shown at Fine detail
-    /// only, so that nothing of its body is left below Fine.</summary>
-    internal static bool HasFineOnlyBody(Cur c)
+    /// <summary>True when the representation has faces and every one of them lies in a group shown at one of the given
+    /// detail levels only, so that nothing of its body is left at the others.</summary>
+    internal static bool HasBodyOnlyAt(Cur c, params int[] levels)
     {
         const int faceClass = 1589;
         bool any = false;
         for (int index = 0; index < c.Queue.Count; index++)
         {
             if (c.Queue[index].Cls != faceClass) continue;
-            if (!InFineGroup(index)) return false;
+            if (!InGroupOfThoseLevels(index)) return false;
             any = true;
         }
         return any;
 
-        bool InFineGroup(int node)
+        bool InGroupOfThoseLevels(int node)
         {
             for (int parent = c.QueueLinks[node].ParentQueueIndex; parent >= 0; parent = c.QueueLinks[parent].ParentQueueIndex)
                 if (c.Queue[parent].Cls == 2015
@@ -69,8 +69,10 @@ internal static partial class GRepParserV2
                     && c.QueueChildren.GetValueOrDefault(parent)?.Where(i => c.QueueLinks[i].Field == "m_oConditions").ToArray()
                         is [int condition]
                     && c.Queue[condition].Cls == 1999 && c.QueueInts.GetValueOrDefault(condition) is { } values
-                    && values.GetValueOrDefault("m_param") == 3 && values.GetValueOrDefault("m_value") == 3
-                    && values.GetValueOrDefault("m_comp") == 3)
+                    && values.GetValueOrDefault("m_param") == 3 && values.TryGetValue("m_comp", out int comparison)
+                    && values.TryGetValue("m_value", out int value)
+                    // The condition must turn down every other detail level.
+                    && Enumerable.Range(1, 3).Except(levels).All(level => !CompareSerializedInteger(level, comparison, value)))
                     return true;
             return false;
         }
