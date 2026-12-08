@@ -105,6 +105,7 @@ internal static partial class ElementBuilder
                         && fields.GetValueOrDefault("174:m_leaderDisplayCondition") == 1
                         && fields.GetValueOrDefault("174:m_leaderTextLocation", -1) == 0,
                     ArrowAngle = arrowAngle,
+                    OpaqueText = fields.GetValueOrDefault("625:m_background", -1) == 0,
                 } : null;
         }
     }

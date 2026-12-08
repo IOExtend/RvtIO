@@ -162,7 +162,7 @@ public static partial class PlanPrinter
             if (page.Owner.Font is not { } font) continue;
             double inkHeight = style.TextHeightFeet * FeetToMillimetres;
             double textHeight = inkHeight / (font.CapHeight > 0 ? (double)font.CapHeight / font.UnitsPerEm : 0.7);
-            if ((dimension.EqualityText != null || alternateLabels != null) && font.CapHeight > 0
+            if (font.CapHeight > 0
                 && SheetComposer.SymbolLabelTextSize(font, inkHeight, style.TextHeightFeet) is > 0 and double roundedSize)
                 textHeight = roundedSize;
             double textGap = style.TextGapFeet * FeetToMillimetres - textHeight * font.Descent / font.UnitsPerEm;
@@ -199,6 +199,13 @@ public static partial class PlanPrinter
 
             void Text(string text, double u, double v)
             {
+                if (style.OpaqueText)
+                {
+                    double half = page.MeasureText(text, textHeight) / 2;
+                    double bottom = v - textSide * 0.225 * textHeight, top = v + textSide * 0.9 * textHeight;
+                    page.FillPolygons([[Position(u - half, bottom), Position(u + half, bottom),
+                        Position(u + half, top), Position(u - half, top)]], new PdfColor(1, 1, 1));
+                }
                 var point = Position(u, v);
                 page.DrawTextRotated(text, point.X, point.Y, textHeight, rotation, PdfTextAlignment.Center);
             }

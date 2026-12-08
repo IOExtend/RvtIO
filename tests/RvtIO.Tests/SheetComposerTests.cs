@@ -221,6 +221,7 @@ public class SheetComposerTests
     [InlineData("alternate-below", false, true, false)]
     [InlineData("moved", false, true, false)]
     [InlineData("moved-without-leader", false, true, false)]
+    [InlineData("opaque", false, true, false)]
     [InlineData("arrows", true, true, false)]
     // Arrows too long for their segment leave the dimension unprinted, and the grid chain stands in.
     [InlineData("short-arrows", true, false, true)]
@@ -228,7 +229,7 @@ public class SheetComposerTests
     {
         const int dimensionCategory = (int)BuiltInCategory.OST_Dimensions;
         const int dimensionId = 600, styleId = 601;
-        bool moved = mode is "moved" or "moved-without-leader";
+        bool moved = mode is "moved" or "moved-without-leader" or "opaque";
         var sheet = Sheet(100, "E101", "Lighting");
         var level = Level(20, "Level 1");
         var view = View(30, "Level 1", level.Id);
@@ -266,6 +267,7 @@ public class SheetComposerTests
                 {
                     ArrowAngle = mode is "arrows" or "short-arrows" ? 0.5 : 0,
                     CurvedLeaderForMovedText = true,
+                    OpaqueText = mode == "opaque",
                     AlternateFormatBelow = mode == "alternate-below"
                         ? new("", "", "autodesk.unit.unit:feetFractionalInches-1.0.0", 1d / 12, 0, 0, 0, 0, 0, 0, 0)
                         : null,
@@ -299,6 +301,13 @@ public class SheetComposerTests
             Assert.Contains("292.1046 374.7175 m 292.1046 357.4375 l S", content);
             Assert.Contains("292.1046 374.7175 m 292.1046 383.3575 l S", content);
             Assert.Equal(mode == "moved", content.Contains("326.6646 374.7175 m ", StringComparison.Ordinal));
+            // An opaque type paints a white box under the value and under the text below it.
+            Assert.Equal(mode == "opaque" ? 2 : 0,
+                System.Text.RegularExpressions.Regex.Matches(content, @"1 1 1 rg\n(\S+ \S+ [ml] ){4}h f\n").Count);
+            // The label is set in a whole number of half points.
+            var size = System.Text.RegularExpressions.Regex.Match(content, $@"(\S+) Tf [^\n]*<{below}> Tj");
+            Assert.True(size.Success);
+            Assert.Equal(0, double.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture) % 0.5);
         }
 
         static Element Grid(int id, double x) => new()

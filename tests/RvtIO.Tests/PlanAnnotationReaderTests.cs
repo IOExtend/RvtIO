@@ -135,6 +135,20 @@ public class PlanAnnotationReaderTests
     }
 
     [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Dimension_ReadsWhetherItsTextHidesWhatIsBehindIt(int background, bool opaque)
+    {
+        var state = Dimensions();
+        Int(state, DimensionStyle, "625:m_background", background);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        Assert.Equal(opaque, Assert.Single(info.PlanDimensionStyles!).Value.OpaqueText);
+    }
+
+    [Theory]
     [InlineData(0, 0, 0.5, true)]
     [InlineData(1, 0, 0.5, false)]
     [InlineData(0, 1, 0.5, false)]

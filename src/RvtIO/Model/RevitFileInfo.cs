@@ -216,6 +216,8 @@ namespace RvtIO.Model
             double TickSizeFeet)
         {
             internal bool CurvedLeaderForMovedText { get; init; }
+            /// <summary>The labels hide what is behind them.</summary>
+            internal bool OpaqueText { get; init; }
             internal Parsing.TfBlockDeserializer.UnitFormatOption? AlternateFormatBelow { get; init; }
             /// <summary>The angle between the two strokes of an open arrow, in radians; 0 for diagonal ticks. The
             /// tick size is then the length of the arrow along the dimension line.</summary>
