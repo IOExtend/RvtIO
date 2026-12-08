@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Keep the edges of a round body that its own facets used to hide in a section or elevation, such as the ribs of a
+  flexible duct and the end of a wall light.
 - Fade the generic models of a shaded electrical section or elevation with the rest of the building, instead of drawing
   them in black over a gray fill.
 - Put the diagonals on a rectangular duct that a Medium or Fine section cuts: one, or both when the duct's flow is

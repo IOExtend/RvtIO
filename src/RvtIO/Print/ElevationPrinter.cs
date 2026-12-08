@@ -4753,7 +4753,11 @@ public static partial class ElevationPrinter
             {
                 double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;
                 if (!CanHide(f, mx, my, out var sloped)) return false;
-                double coverDepth = sloped?.DepthAt(mx, my) ?? faceOccluders[f].MinDepth;
+                // A facet covers an edge of its own element at the depth it has there. Its nearest corner can stand in
+                // front of an edge that the facet itself passes behind, as on the rim of a round body.
+                double coverDepth = sloped?.DepthAt(mx, my)
+                    ?? (faceOccluders[f] is { MeshFacet: true, DepthPlane: { } facet } && faceOccluders[f].ElementId == source.ElementId
+                        ? facet.At(mx, my) : faceOccluders[f].MinDepth);
                 return coverDepth < edge.MidDepth - Clearance(f) && Within(faces[f].Points, mx, my)
                     && !IsNeighbourPaneBeside(f);
             }

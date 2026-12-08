@@ -10362,6 +10362,31 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void Collect_LetsAFacetCoverAnEdgeOfItsOwnElementOnlyWhereItIsInFront()
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        var fixture = QuadWall(600, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_LightingFixtures);
+        var flat = Assert.Single(fixture.Geometry!.Faces);
+        flat.PlaneSurface = false;
+        flat.GeometryNode = 11;
+        flat.MeshMarker = 1;
+        // This facet starts in front of the flat one and has passed behind it halfway up.
+        fixture.Geometry.Faces.Add(new GeoFace
+        {
+            OuterVertices = [[8.5, -1, 0], [8.5, 3, 0], [6, 3, 2], [6, -1, 2]],
+            Normal = [2 / Math.Sqrt(10.25), 0, 2.5 / Math.Sqrt(10.25)], GeometryNode = 11, MeshMarker = 2,
+        });
+        var document = Document(view, fixture);
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        Assert.Contains(content.Edges!, edge => Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.X2 - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - 2 * FeetToMillimetres) < 1e-6);
+    }
+
+    [Fact]
     public void Collect_PrintsTheSavedCoarseDuctAxisThroughTheArchitecturalContext()
     {
         var view = SectionView(900, [10, 0, 0]);
