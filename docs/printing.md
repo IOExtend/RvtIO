@@ -381,7 +381,9 @@ On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthogra
 and scale. The projection uses the RVT material colours (Flat Colors the stored shading colour, Realistic the colour
 of the material's appearance asset, see below), the saved switches for edges and surface patterns,
 and the view's element and category visibility, including the visibility of an element's owner. It follows the
-crop and the section box when enabled. For surface transparency, the element override takes precedence over
+crop and the section box when enabled. With edges on, a planar face also gets an edge where the box cuts it, in
+the cut pen of its category, or in the projection pen for a category that Revit never cuts; the cut itself is not
+capped. For surface transparency, the element override takes precedence over
 the category override and material. Standalone shape-driven bars in their ordinary non-solid, obscured mode
 use the saved centre lines and projection pen. The centre lines are depth-tested against solids and show
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position

@@ -2824,6 +2824,68 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void ShadedViewport_StrokesTheEdgesTheSectionBoxMakesInASavedView(bool categoryHasCutStyle, bool notched)
+    {
+        var view = View(300, "Section box", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        // The box keeps x from -1 to 3, so it cuts the left part of the face.
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [3, -1, 3, -3, 5, 0], [true, true, true, true, true, true]);
+        view.OrthographicDisplay = new(4, true, false, 0);
+        view.HasSavedOrthographicProjection = true;
+        // Either an opening inside the face or a notch in its side, both reaching across the cut.
+        List<double[]> outline = [[-2, -2, 1], [2, -2, 1], [2, 2, 1], [-2, 2, 1]];
+        if (notched) outline.AddRange([[-2, 0.5, 1], [0, 0.5, 1], [0, -0.5, 1], [-2, -0.5, 1]]);
+        List<double[]> opening = [[-1.5, -0.5, 1], [-1.5, 0.5, 1], [0, 0.5, 1], [0, -0.5, 1]];
+        var element = new Element
+        {
+            Id = 400,
+            CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new()
+            {
+                Faces = [new GeoFace
+                {
+                    Normal = [0, 0, 1], OuterVertices = outline, InnerVertices = notched ? null : [opening],
+                    PlaneSurface = true,
+                }],
+            },
+        };
+        var styles = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [51] = (element.CategoryId!.Value, -1, 1, 1, 0x0000ff, -1),
+        };
+        if (categoryHasCutStyle) styles[52] = (element.CategoryId.Value, -1, 2, 1, 0xff0000, -1);
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, element],
+            GraphicsStylePens = styles,
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [1d / 864] }, []),
+        });
+        var frame = ShadedViewport.Render(page, document, view, 100, 100, 100)!.Value;
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+
+        (byte Red, byte Blue) At(double x, double y)
+        {
+            int column = (int)((100 + x * FeetToMillimetres / 100 - frame.X) / frame.Width * image.Width);
+            int row = (int)((frame.Y + frame.Height - (100 + y * FeetToMillimetres / 100)) / frame.Height * image.Height);
+            int index = 3 * (row * image.Width + column);
+            return (image.Rgb[index], image.Rgb[index + 2]);
+        }
+        // The half of the line that lies on the face and the half beyond it, in the cut pen where there is one.
+        foreach (double x in new[] { -0.97, -1.03 })
+        {
+            var edge = At(x, 1.5);
+            Assert.True(categoryHasCutStyle ? edge.Blue > edge.Red : edge.Red > edge.Blue, $"Cut edge at {x}: {edge}");
+        }
+        // The box also crosses the opening or the notch, where there is no face to cut.
+        Assert.Equal(((byte)255, (byte)255), At(-1, 0));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_RailingTopRail, null, false, false, false)]
     [InlineData(BuiltInCategory.OST_RailingTopRail, null, true, false, true)]
     [InlineData(BuiltInCategory.OST_RailingTopRail, null, true, true, false)]
