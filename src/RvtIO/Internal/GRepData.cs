@@ -256,8 +256,11 @@ internal record GRepInstance
 
 internal sealed record ModelFacePattern(int PatternId, double[] Origin, double[] U, double[] V, int Color = 0);
 
+/// <param name="Axis">The one viewing direction the line is drawn for.</param>
+/// <param name="HiddenAlong">Set for a line that is drawn for every viewing direction except along these; its
+/// <paramref name="Axis"/> is then zero.</param>
 internal sealed record ViewFacingLine(double[] Start, double[] End, double[] Axis, int StyleId,
-    (int Comparison, int Level)? DetailCondition = null);
+    (int Comparison, int Level)? DetailCondition = null, double[][]? HiddenAlong = null);
 
 internal sealed record SurfaceMaterialRegion(int MaterialId, List<double[]> Outer, List<List<double[]>> Holes);
 

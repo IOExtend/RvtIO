@@ -88,7 +88,11 @@ internal static partial class ElementBuilder
             var turned = Turn(p);
             return [t[9] + turned[0], t[10] + turned[1], t[11] + turned[2]];
         }
-        return line with { Start = Move(line.Start), End = Move(line.End), Axis = Turn(line.Axis) };
+        return line with
+        {
+            Start = Move(line.Start), End = Move(line.End), Axis = Turn(line.Axis),
+            HiddenAlong = line.HiddenAlong?.Select(Turn).ToArray(),
+        };
     }
 
     /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,

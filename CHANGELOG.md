@@ -14,6 +14,7 @@ API between minor releases.
 - Draw the arrows that point from wires toward their panel, one for each circuit a wire carries, with the project's
   home run arrowhead. Wires printed without arrows before.
 - Print the saved tags of home runs with the numbers of their circuits.
+- Print the web lines of open web joists in Medium detail elevations and sections. Only the chords printed before.
 - Print the "DOWN" label of a sketched stair on the plan of the level it arrives at. Only the "UP" label printed
   before.
 - Print the lines of horizontal curtain mullions below the cut whose profile has a groove for the glass. Plans left

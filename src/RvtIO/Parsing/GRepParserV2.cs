@@ -1889,7 +1889,7 @@ internal static partial class GRepParserV2
                     }
                     if (c.RootClass == 2007 && !c.IncludeNonVisible
                         && c.QueueLinks[qi] is (>= 0 and int parentIndex, "m_subNodes")
-                        && c.Queue[parentIndex].Cls == 2015 && IsViewLineOwner(c, c.QueueLinks[parentIndex].ParentQueueIndex))
+                        && c.Queue[parentIndex].Cls == 2015)
                     {
                         int style = BitConverter.ToInt32(c.D, c.Pos + 8);
                         uint flags = BitConverter.ToUInt32(c.D, c.Pos + 12);
@@ -2575,12 +2575,8 @@ internal static partial class GRepParserV2
             && Math.Abs(curve.X[0] * curve.Y[0] + curve.X[1] * curve.Y[1]) <= 1e-9;
     }
 
-    /// <summary>The root, or the graphics a root instance embeds for its own cut of the symbol.</summary>
-    private static bool IsViewLineOwner(Cur c, int owner) => owner < 0
-        || c.QueueLinks[owner] is (>= 0 and int instance, "m_oEmbeddedSymbolGRep")
-            && c.QueueLinks[instance].ParentQueueIndex < 0;
-
-    /// <summary>The lines the filters of <paramref name="owner"/> draw for one viewing direction each.</summary>
+    /// <summary>The lines the filters of <paramref name="owner"/> draw for one viewing direction each, and the lines of
+    /// <see cref="ReadSideViewLines"/>.</summary>
     internal static List<ViewFacingLine>? ReadViewFacingLines(Cur c, int owner = -1)
     {
         if (c.ViewLineCandidates == null) return null;
@@ -2604,15 +2600,9 @@ internal static partial class GRepParserV2
             if (conditions.Length == 2)
             {
                 int detail = conditions.FirstOrDefault(i => c.Queue[i].Cls == 1999, -1);
-                if (detail < 0 || c.QueueInts.GetValueOrDefault(detail) is not { } level
-                    || level.GetValueOrDefault("m_param") != 3
-                    || !level.TryGetValue("m_comp", out int comparison) || comparison is < -1 or > 5
-                    || !level.TryGetValue("m_value", out int detailLevel) || detailLevel is < 1 or > 3) continue;
-                detailCondition = (comparison, detailLevel);
+                if (detail < 0 || (detailCondition = ReadLineDetailCondition(c, detail)) == null) continue;
             }
-            var start = Enumerable.Range(0, 3).Select(i => curve.C[i] + curve.T0 * curve.X[i]).ToArray();
-            var end = Enumerable.Range(0, 3).Select(i => curve.C[i] + curve.T1 * curve.X[i]).ToArray();
-            if (!start.All(IsFinite) || !end.All(IsFinite) || start.SequenceEqual(end)) continue;
+            if (LineEnds(curve) is not var (start, end)) continue;
             alternatives.Add((tag, side, new(start, end, unitAxis, style, detailCondition)));
         }
         var result = new List<ViewFacingLine>();
@@ -2634,6 +2624,7 @@ internal static partial class GRepParserV2
                     break;
                 }
         }
+        result.AddRange(ReadSideViewLines(c, owner));
         // An instance with lines that do not pair gets an empty list: the symbol's uncut lines must not stand in for them.
         return result.Count > 0 || owner >= 0 && alternatives.Count > 0 ? result : null;
 
@@ -2661,6 +2652,64 @@ internal static partial class GRepParserV2
             return Math.Abs(x - spacing * axis[0]) <= 1e-9 && Math.Abs(y - spacing * axis[1]) <= 1e-9
                 && Math.Abs(z - spacing * axis[2]) <= 1e-9;
         }
+    }
+
+    /// <summary>The lines a family draws at a view detail level from every direction but a few, such as the webs of a
+    /// joist: their group has one detail condition and, for each of those directions, a condition that turns down a view
+    /// along it. The groups between it and <paramref name="owner"/> have no condition.</summary>
+    private static List<ViewFacingLine> ReadSideViewLines(Cur c, int owner)
+    {
+        var groups = new Dictionary<int, ((int Comparison, int Level) Detail, double[][] HiddenAlong)?>();
+        var lines = new List<ViewFacingLine>();
+        foreach (var (index, _, style, curve) in c.ViewLineCandidates!)
+        {
+            int filter = c.QueueLinks[index].ParentQueueIndex;
+            if (!groups.TryGetValue(filter, out var rule)) groups.Add(filter, rule = ReadRule(filter));
+            if (rule is var (detail, hiddenAlong) && LineEnds(curve) is var (start, end))
+                lines.Add(new(start, end, new double[3], style, detail, hiddenAlong));
+        }
+        return lines;
+
+        ((int, int), double[][])? ReadRule(int filter)
+        {
+            (int, int)? detail = null;
+            var hiddenAlong = new List<double[]>();
+            foreach (int condition in Conditions(filter))
+                if (c.Queue[condition].Cls == 1999 && detail == null
+                    && ReadLineDetailCondition(c, condition) is { } read)
+                    detail = read;
+                else if (c.Queue[condition].Cls == 1996
+                    && c.QueueInts.GetValueOrDefault(condition)?.GetValueOrDefault("m_comp") == 8
+                    && c.QueueBytes.GetValueOrDefault(condition)?.GetValueOrDefault("m_negateDirCondition") is [1]
+                    && c.QueueDoubles.GetValueOrDefault(condition)?.GetValueOrDefault("m_dir") is { Count: 3 } direction
+                    && Normalize(direction.ToArray()) is { } unit)
+                    hiddenAlong.Add(unit);
+                else
+                    return null;
+            if (detail is not { } level || hiddenAlong.Count == 0 || IsHidden(filter)) return null;
+            for (int parent = c.QueueLinks[filter].ParentQueueIndex; parent != owner; parent = c.QueueLinks[parent].ParentQueueIndex)
+                if (parent < 0 || c.Queue[parent].Cls is not (2009 or 2015) || Conditions(parent).Any() || IsHidden(parent))
+                    return null;
+            return (level, hiddenAlong.ToArray());
+        }
+
+        IEnumerable<int> Conditions(int node) => c.QueueChildren.GetValueOrDefault(node)?
+            .Where(i => i < c.QueueLinks.Count && c.QueueLinks[i].Field == "m_oConditions") ?? [];
+
+        bool IsHidden(int node) => c.ObjectGInfo.TryGetValue(c.Queue[node].V, out var info) && (info.Flags & 0x20u) != 0;
+    }
+
+    private static (int Comparison, int Level)? ReadLineDetailCondition(Cur c, int condition) =>
+        c.QueueInts.GetValueOrDefault(condition) is { } values && values.GetValueOrDefault("m_param") == 3
+            && values.TryGetValue("m_comp", out int comparison) && comparison is >= -1 and <= 5
+            && values.TryGetValue("m_value", out int level) && level is >= 1 and <= 3
+            ? (comparison, level) : null;
+
+    private static (double[] Start, double[] End)? LineEnds(ArcRec line)
+    {
+        var start = Enumerable.Range(0, 3).Select(i => line.C[i] + line.T0 * line.X[i]).ToArray();
+        var end = Enumerable.Range(0, 3).Select(i => line.C[i] + line.T1 * line.X[i]).ToArray();
+        return start.All(IsFinite) && end.All(IsFinite) && !start.SequenceEqual(end) ? (start, end) : null;
     }
 
     /// <summary>

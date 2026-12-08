@@ -729,6 +729,12 @@ geometry before. The reader keeps that geometry beside the Fine one when the mem
 Coarse or Fine level reads the Fine one. The planar end face of a framing member with a saved hole (the end of a tube) clears the hole in
 the fill and no longer covers what lies behind it.
 
+An elevation or section also draws the lines a framing member or column family shows at the view's detail level from every direction
+except along a few of its own axes, such as the webs of an open web joist at the Medium level, where the member's solids are only the
+two chords. The faces of the member itself hide such a line where they stand in front of it, as they now do every line a family draws.
+A joined or cut member takes these lines like the other lines of its family: from the graphics it keeps for its cut, or else from
+its symbol.
+
 A serialized Face whose GInfo flags lack the active bit (0x80000; 0x8204 is what remains of a Face after a cut) is an earlier state
 of its solid: elevations, sections, details and shaded views leave it out. A framing member that ends at a column had such a closed
 stub of its end beside the column, which a detail of the connection drew as a plate the reference does not show. The faces stay in

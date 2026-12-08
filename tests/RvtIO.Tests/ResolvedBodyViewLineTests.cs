@@ -28,6 +28,17 @@ public class ResolvedBodyViewLineTests
         Assert.Equal(new[] { -1d, 0, 0 }, line.Axis);
     }
 
+    [Fact]
+    public void DirectionsThatHideALineTurnWithThePlacement()
+    {
+        var element = new Element { Id = 1 };
+
+        Add(element, Placement, symbolId: 5,
+            [new([0, 2, 3], [1, 2, 3], [0, 0, 0], 7, (3, 2), [[1, 0, 0], [0, 0, 1]])]);
+
+        Assert.Equal(new[] { new[] { 0d, 1, 0 }, [0, 0, 1] }, Assert.Single(element.Geometry!.ViewFacingLines!).HiddenAlong);
+    }
+
     [Theory]
     [InlineData(2, 5)] // a placement that scales
     [InlineData(1, 9)] // a symbol with no graphics

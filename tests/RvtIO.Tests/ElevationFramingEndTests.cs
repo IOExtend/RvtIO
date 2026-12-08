@@ -57,6 +57,55 @@ public class ElevationFramingEndTests
     }
 
     [Theory]
+    [InlineData(false)]
+    // The view looks along one of the directions that hide the line.
+    [InlineData(true)]
+    public void MemberShowsTheSideLinesOfItsFamilyBetweenItsChords(bool alongHidden)
+    {
+        // The top chord is the first face of the member, which a family line names as its own.
+        var member = Member(Framing, Face(0, 3, 2, 2.1), Face(0, 3, 1, 1.1));
+        // The web lies behind the faces of the chords and runs into both of them.
+        member.Geometry!.ViewFacingLines =
+        [
+            new([1, 2.2, 1.05], [2, 2.2, 2.05], [0, 0, 0], WebStyle, (3, 2),
+                [alongHidden ? [0, 1, 0] : [1, 0, 0], [0, 0, 1]]),
+        ];
+        var document = Document(member, detail: 2);
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "south",
+            planeView: document.GetElement(ViewId), viewportScale: 100));
+
+        var drawn = content.Edges.Where(edge => edge.ViewLineStyleId == WebStyle).ToList();
+        if (alongHidden)
+        {
+            Assert.Empty(drawn);
+            return;
+        }
+        var web = Assert.Single(drawn);
+        Assert.Equal(1.1 * 304.8, Math.Min(web.Y1, web.Y2), 3);
+        Assert.Equal(2 * 304.8, Math.Max(web.Y1, web.Y2), 3);
+    }
+
+    [Fact]
+    public void SideLineRunningIntoTheViewIsHiddenWhereItPassesBehindAFace()
+    {
+        // A face two feet from the view plane over the heights 1 to 2, and a web that crosses its plane at height 1.5.
+        var member = Member(Framing, Face(0, 3, 1, 2));
+        member.Geometry!.ViewFacingLines =
+        [
+            new([1, 1, 1], [2, 3, 2], [0, 0, 0], WebStyle, (3, 2), [[1, 0, 0], [0, 0, 1]]),
+        ];
+        var document = Document(member, detail: 2);
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "south",
+            planeView: document.GetElement(ViewId), viewportScale: 100));
+
+        var web = Assert.Single(content.Edges, edge => edge.ViewLineStyleId == WebStyle);
+        Assert.Equal(304.8, Math.Min(web.Y1, web.Y2), 3);
+        Assert.Equal(1.5 * 304.8, Math.Max(web.Y1, web.Y2), 0);
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_StructuralFraming, true)]
     [InlineData(BuiltInCategory.OST_GenericModel, false)]
     public void FramingSubcategoryGeometryTakesTheSubcategoryPen(BuiltInCategory category, bool ownPen)

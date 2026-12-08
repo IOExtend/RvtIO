@@ -407,6 +407,63 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Empty(GRepParserV2.ReadViewFacingLines(frame.Cur, owner)!);
     }
 
+    // ---- lines drawn from every direction but a few ----
+
+    /// <summary>The web line of a joist as its family keeps it: in a group for Medium detail that turns down a view along x
+    /// or along z, under a plain group of the root. A flaw breaks one rule of the reader.</summary>
+    private static List<ViewFacingLine>? ReadSideLine(string flaw = "", bool embedded = false)
+    {
+        var frame = new Frame();
+        int owner = embedded ? EmbeddedGraphics(frame) : -1;
+        int outer = frame.Filter(flaw == "hidden-parent" ? Hidden : 0, owner);
+        if (flaw == "conditional-parent") frame.Detail(outer, 3, 3, 2);
+        int group = frame.Node(flaw == "other-parent" ? (ushort)1976 : (ushort)2009, outer, "m_subNodes");
+        int filter = frame.Filter(flaw == "hidden" ? Hidden : 0, group);
+        if (flaw != "no-direction")
+        {
+            frame.Direction(filter, flaw == "other-comparison" ? 7 : 8, [1, 0, 0],
+                negate: flaw == "not-negated" ? (byte)0 : (byte)1);
+            frame.Direction(filter, 8, flaw == "zero-direction" ? [0, 0, 0] : [0, 0, 2], negate: 1);
+        }
+        if (flaw != "no-detail") frame.Detail(filter, flaw == "detail-parameter" ? 2 : 3, 3, 2);
+        if (flaw == "two-details") frame.Detail(filter, 3, 3, 3);
+        frame.ViewLine(filter, -1, 4, Line([1, 0, 0], [0, 0, 1]));
+        // The lines of the instance's graphics are not lines of its own root.
+        if (embedded) Assert.Null(GRepParserV2.ReadViewFacingLines(frame.Cur));
+        return GRepParserV2.ReadViewFacingLines(frame.Cur, owner);
+    }
+
+    [Fact]
+    public void SideViewLines_OfAnInstanceComeFromItsOwnGraphics() =>
+        Assert.Equal(new[] { 1d, 0, 2 }, Assert.Single(ReadSideLine(embedded: true)!).End);
+
+    [Fact]
+    public void SideViewLines_AreReadWithTheDirectionsThatHideThem()
+    {
+        var line = Assert.Single(ReadSideLine()!);
+
+        Assert.Equal(new[] { 1d, 0, 0 }, line.Start);
+        Assert.Equal(new[] { 1d, 0, 2 }, line.End);
+        Assert.Equal(new[] { 0d, 0, 0 }, line.Axis);
+        Assert.Equal((3, 2), line.DetailCondition);
+        Assert.Equal(new[] { new[] { 1d, 0, 0 }, [0, 0, 1] }, line.HiddenAlong);
+        Assert.Equal(4, line.StyleId);
+    }
+
+    [Theory]
+    [InlineData("hidden")]
+    [InlineData("hidden-parent")]
+    [InlineData("conditional-parent")]
+    [InlineData("other-parent")]
+    [InlineData("no-direction")]
+    [InlineData("other-comparison")]
+    [InlineData("not-negated")]
+    [InlineData("zero-direction")]
+    [InlineData("no-detail")]
+    [InlineData("detail-parameter")]
+    [InlineData("two-details")]
+    public void SideViewLines_NeedTheConditionsOfSuchAGroup(string flaw) => Assert.Null(ReadSideLine(flaw));
+
     // ---- ReadDoorPlanSymbols ----
 
     /// <summary>One filter that is shown from above, holding a straight leaf line and a quarter-circle swing. A flaw breaks one

@@ -2568,7 +2568,10 @@ public static partial class ElevationPrinter
             {
                 foreach (var line in lines)
                 {
-                    if (Project(line.Axis, D, 1) < 1 - 1e-9 || line.DetailCondition is { } detail
+                    bool facing = line.HiddenAlong is { } hiddenAlong
+                        ? hiddenAlong.All(direction => Math.Abs(Project(direction, D, 1)) < 1 - 1e-9)
+                        : Project(line.Axis, D, 1) >= 1 - 1e-9;
+                    if (!facing || line.DetailCondition is { } detail
                         && (viewDetail is not (>= 1 and <= 3)
                             || !Parsing.GRepParserV2.CompareSerializedInteger(viewDetail.Value, detail.Comparison, detail.Level))) continue;
                     // The view can turn off the family subcategory the line is drawn with.
@@ -2579,9 +2582,18 @@ public static partial class ElevationPrinter
                     if (Math.Min(startDepth, endDepth) < viewPlaneDepth - 1e-6
                         || Math.Max(startDepth, endDepth) > farClipDepth + 1e-6) continue;
                     double depth = (startDepth + endDepth) / 2;
-                    viewLines.Add(new CollectedEdge(Project(line.Start, H), Project(line.Start, V),
-                        Project(line.End, H), Project(line.End, V), depth, depth, firstFace, -1, 0, 0, 0, 0,
-                        CategoryId: categoryId, NearDepth: Math.Min(startDepth, endDepth)) { ViewLineStyleId = line.StyleId });
+                    double x1 = Project(line.Start, H), y1 = Project(line.Start, V);
+                    double x2 = Project(line.End, H), y2 = Project(line.End, V);
+                    // A side line of a member turned in plan runs into the view: it is hidden from the depth it has at
+                    // each point.
+                    double dx = x2 - x1, dy = y2 - y1, run = dx * dx + dy * dy, slope = (endDepth - startDepth) / run;
+                    var along = line.HiddenAlong == null || run <= 1e-12 || Math.Abs(endDepth - startDepth) <= 1e-6
+                        ? null
+                        : new FaceDepth(slope * dx, slope * dy, startDepth - slope * (dx * x1 + dy * y1),
+                            Math.Min(startDepth, endDepth), Math.Max(startDepth, endDepth));
+                    viewLines.Add(new CollectedEdge(x1, y1, x2, y2, depth, depth, firstFace, -1, 0, 0, 0, 0,
+                        CategoryId: categoryId, NearDepth: Math.Min(startDepth, endDepth))
+                    { ViewLineStyleId = line.StyleId, EdgeDepth = along });
                 }
             }
             if (roofLayers is { Count: > 1 })
@@ -4782,7 +4794,7 @@ public static partial class ElevationPrinter
 
             void AddHiddenStretches(int f)
             {
-                if (f == edge.FaceA || f == edge.FaceB || analyticFaces?.Contains(f) == true) return;
+                if (IsOwnFace(f) || analyticFaces?.Contains(f) == true) return;
                 var (left, bottom, right, top) = boxes[f];
                 if (Math.Max(edge.X1, edge.X2) < left - 0.5 || Math.Min(edge.X1, edge.X2) > right + 0.5
                     || Math.Max(edge.Y1, edge.Y2) < bottom - 0.5 || Math.Min(edge.Y1, edge.Y2) > top + 0.5) return;
@@ -4883,12 +4895,15 @@ public static partial class ElevationPrinter
                     && !IsNeighbourPaneBeside(f);
             }
 
+            // The faces the edge lies on cannot hide it. A family line only names a face of its element.
+            bool IsOwnFace(int f) => f == edge.FaceB || f == edge.FaceA && edge.ViewLineStyleId == 0;
+
             // Whether the face may hide the edge at a point of it, whatever the depths. sloped is the plane its depth is
             // read on there, null where the face counts at its nearest corner.
             bool CanHide(int f, double x, double y, out PlanarOcclusion? sloped)
             {
                 sloped = null;
-                if (f == edge.FaceA || f == edge.FaceB || analyticFaces?.Contains(f) == true) return false;
+                if (IsOwnFace(f) || analyticFaces?.Contains(f) == true) return false;
                 if (furnitureDepth is double lineDepth && furnitureCovers!.TryGetValue(f, out double farDepth)
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];
