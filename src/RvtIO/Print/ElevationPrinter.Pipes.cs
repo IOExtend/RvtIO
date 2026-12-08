@@ -8,6 +8,82 @@ public static partial class ElevationPrinter
 {
     internal sealed record ElectricalPipeGraphics(List<CollectedEdge> Edges, HashSet<int> ReplacedBodies);
 
+    // A Fine view draws the center line of each pipe along its axis, over the body of the pipe. A pipe seen end-on
+    // gets a cross there instead, each arm of it one nominal diameter long. A shaded view prints the line over a body
+    // as a hairline; the crosses keep the pen of their style.
+    private static List<CollectedEdge> CollectPipeCenterLines(RvtDocument document,
+        double[] horizontal, double[] vertical, double[] look, double near, double far,
+        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool shaded)
+    {
+        const int pipes = (int)BuiltInCategory.OST_PipeCurves;
+        const int centerLines = (int)BuiltInCategory.OST_PipeCurvesCenterLine;
+        var edges = new List<CollectedEdge>();
+        if (hiddenCategories?.Contains(pipes) == true || hiddenCategories?.Contains(centerLines) == true
+            || document.RawData.GraphicsStylePens?.FirstOrDefault(entry =>
+                entry.Value is { CategoryId: centerLines, OwnerId: -1, GStyleType: 1 }).Key is not (> 0 and var style))
+            return edges;
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId != pipes || element.IsDiscovered || element.NativeIsSymbol == true
+                || element.RootClassIs("FamilySymbol") || hiddenElements?.Contains(element.Id) == true
+                || element.MechanicalPlanStrokes is not [var axis]
+                || element.LookupParameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM)?.Value
+                    is not (double nominal and > 0))
+                continue;
+            double x1 = Project(axis.Start, horizontal), y1 = Project(axis.Start, vertical);
+            double x2 = Project(axis.End, horizontal), y2 = Project(axis.End, vertical);
+            double start = Project(axis.Start, look), end = Project(axis.End, look);
+            double dx = x2 - x1, dy = y2 - y1, run = Math.Sqrt(dx * dx + dy * dy), sink = end - start;
+            if (run > 1e-4)
+            {
+                // The part of the axis between the section plane and the far clip.
+                double from = 0, to = 1;
+                if (Math.Abs(sink) > 1e-6)
+                {
+                    double atNear = (near - start) / sink, atFar = (far - start) / sink;
+                    from = Math.Max(0, Math.Min(atNear, atFar));
+                    to = Math.Min(1, Math.Max(atNear, atFar));
+                }
+                else if (start < near - 1e-6 || start > far + 1e-6) continue;
+                if (to - from <= 1e-9) continue;
+                double outer = element.LookupParameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.Value
+                    is double diameter and > 0 ? diameter : nominal;
+                double radius = outer / 2 * FeetToMillimetres;
+                // In front of the pipe's own surface, which would otherwise hide the line. Along the line of sight that
+                // surface stands farther from the axis the more the pipe runs into the view, yet never more than a
+                // radius in front of the nearer end.
+                double front = radius * Math.Sqrt(run * run + sink * sink) / run + 1;
+                double slopeX = sink * dx / (run * run), slopeY = sink * dy / (run * run);
+                double nearest = Math.Max(Math.Min(start + sink * from, start + sink * to) - front,
+                    Math.Min(start, end) - radius - 1);
+                var depth = new FaceDepth(slopeX, slopeY, start - front - slopeX * x1 - slopeY * y1, nearest,
+                    Math.Max(nearest, Math.Max(start + sink * from, start + sink * to) - front));
+                double ax = x1 + dx * from, ay = y1 + dy * from, bx = x1 + dx * to, by = y1 + dy * to;
+                Add(ax, ay, bx, by, depth.At(ax, ay), depth.At(bx, by), depth, shaded);
+                continue;
+            }
+            double head = Math.Max(near, Math.Min(start, end));
+            if (head > Math.Max(start, end) + 1e-6 || head > far + 1e-6) continue;
+            // The cross stays on top of the fittings at the ends of the pipe.
+            foreach (var (_, _, links) in element.SerializedConnectorGraph ?? [])
+                foreach (var link in links)
+                    if (link.Type == 1 && document.GetElement(link.Id) is
+                        { CategoryId: (int)BuiltInCategory.OST_PipeFitting, BoundingBox: [var ax, var ay, var az, var bx, var by, var bz] })
+                        head = Math.Min(head, (Math.Min(ax * look[0], bx * look[0]) + Math.Min(ay * look[1], by * look[1])
+                            + Math.Min(az * look[2], bz * look[2])) * FeetToMillimetres);
+            double arm = nominal * FeetToMillimetres;
+            Add(x1 - arm, y1, x1 + arm, y1, head - 1, head - 1);
+            Add(x1, y1 - arm, x1, y1 + arm, head - 1, head - 1);
+        }
+        return edges;
+
+        void Add(double ax, double ay, double bx, double by, double startDepth, double endDepth,
+            FaceDepth? along = null, bool hairline = false) =>
+            edges.Add(new CollectedEdge(ax, ay, bx, by, Math.Min(startDepth, endDepth), (startDepth + endDepth) / 2,
+                -1, -1, 0, 0, 0, 0, CategoryId: pipes, NearDepth: Math.Min(startDepth, endDepth))
+            { ViewLineStyleId = style, Hairline = hairline, EdgeDepth = along });
+    }
+
     internal static ElectricalPipeGraphics CollectElectricalPipes(RvtDocument document,
         double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
         IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool plan = false)

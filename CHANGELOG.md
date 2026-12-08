@@ -8,11 +8,13 @@ API between minor releases.
 
 ### Added
 
+- Draw the center lines of pipes in Fine sections and elevations in their saved line style, and a cross on a pipe seen
+  end-on, as long each way as its nominal diameter. A shaded view prints the line over a pipe as a hairline.
 - Leave the pipe and duct symbols out of a view that does not display the model.
 - Keep the surface pattern of a wall that runs at an angle to an elevation: its far side no longer paints over the
   side towards the view.
-- Keep the edges of a round body that its own facets used to hide in a section or elevation, such as the ribs of a
-  flexible duct and the end of a wall light.
+- Keep the edges of a round duct, pipe or fixture that its own facets used to hide in a section or elevation, such as
+  the ribs of a flexible duct and the end of a wall light.
 - Fade the generic models of a shaded electrical section or elevation with the rest of the building, instead of drawing
   them in black over a gray fill.
 - Put the diagonals on a rectangular duct that a Medium or Fine section cuts: one, or both when the duct's flow is

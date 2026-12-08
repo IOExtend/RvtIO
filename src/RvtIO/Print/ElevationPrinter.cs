@@ -686,6 +686,10 @@ public static partial class ElevationPrinter
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, crossFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories, crossesOnly: true)
             : null;
+        var pipeCenterLines = !hideModel && !stairsOnly && viewDetail == 3
+            ? CollectPipeCenterLines(document, H, V, D, viewPlaneDepth, farClipDepth ?? double.PositiveInfinity,
+                hiddenElements, hiddenCategories, shadedElectricalView)
+            : null;
         // Hidden-line overview sections can ink the common boundary of a curtain panel and its mullion twice.
         bool keepCurtainCategories = overviewSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
@@ -3453,6 +3457,9 @@ public static partial class ElevationPrinter
         if ((electricalDucts ?? ductCrosses)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
+        if (pipeCenterLines is { Count: > 0 })
+            edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
+                mechanicalThroughContext: shadedElectricalView));
         // Keep layer edges out of the selection of coincident model edges.
         if (modelLayerEdges != null) edges.AddRange(modelLayerEdges);
         if (clippedCalloutWalls.Count > 0)
@@ -3713,7 +3720,7 @@ public static partial class ElevationPrinter
         // Stable at each depth. Shaded electrical views paint equipment and duct caps over muted context.
         var painted = shadedElectricalView
             ? faces.Select((face, index) => (Face: face,
-                    Foreground: IsSeenThroughContext(faceOccluders[index].CategoryId)
+                    Foreground: IsBuildingService(faceOccluders[index].CategoryId)
                         || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
@@ -4039,6 +4046,8 @@ public static partial class ElevationPrinter
         double? NearDepth = null)
     {
         internal int ViewLineStyleId { get; init; }
+        /// <summary>A view line printed with the thinnest pen instead of the pen of its style.</summary>
+        internal bool Hairline { get; init; }
         internal double PaneTransmission { get; init; } = 1;
         internal CollectedEdge? UnclippedViewLine { get; init; }
         /// <summary>For a piece that occlusion cut out of an edge, that whole edge.</summary>
@@ -4753,11 +4762,12 @@ public static partial class ElevationPrinter
             {
                 double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;
                 if (!CanHide(f, mx, my, out var sloped)) return false;
-                // A facet covers an edge of its own element at the depth it has there. Its nearest corner can stand in
-                // front of an edge that the facet itself passes behind, as on the rim of a round body.
+                // A facet of a building service covers an edge of its own element at the depth it has there. Its nearest
+                // corner can stand in front of an edge that the facet itself passes behind, as on the rim of a round body.
+                // Elsewhere the nearest corner is what hides the joints of a tessellated surface.
                 double coverDepth = sloped?.DepthAt(mx, my)
                     ?? (faceOccluders[f] is { MeshFacet: true, DepthPlane: { } facet } && faceOccluders[f].ElementId == source.ElementId
-                        ? facet.At(mx, my) : faceOccluders[f].MinDepth);
+                        && ReadsOwnFacetsInPlace(edge.CategoryId) ? facet.At(mx, my) : faceOccluders[f].MinDepth);
                 return coverDepth < edge.MidDepth - Clearance(f) && Within(faces[f].Points, mx, my)
                     && !IsNeighbourPaneBeside(f);
             }
@@ -4790,7 +4800,7 @@ public static partial class ElevationPrinter
                     && DistToPolygon(x, y, faces[f].Points) <= 1e-5)
                     return false;
                 if ((ignoreArchitecturalContext || mechanicalThroughContext
-                    && IsSeenThroughContext(edge.CategoryId))
+                    && IsBuildingService(edge.CategoryId))
                     && (mechanicalThroughContext ? IsShadedElectricalBackground(categoryId)
                         : IsElectricalViewBackground(categoryId))) return false;
                 // The glazing of a roof insert can meet its frame along the projected edge of a bevel.
@@ -7358,7 +7368,8 @@ public static partial class ElevationPrinter
                 var color = new PdfColor((style.Color & 255) / 255d, ((style.Color >> 8) & 255) / 255d,
                     ((style.Color >> 16) & 255) / 255d);
                 width = document.RawData.PenWidthTable is { } widths
-                    && PenWidths.TryPenWidth(widths, style.PenNumber, penScale, out double patternPen) ? patternPen : projLine;
+                    && PenWidths.TryPenWidth(widths, edge.Hairline ? 1 : style.PenNumber, penScale, out double patternPen)
+                        ? patternPen : projLine;
                 if (LinePatterns.TryGetPatternDashes(document, style.LinePatternId, out var dashes))
                 {
                     double dx = x2 - x1, dy = y2 - y1;
@@ -7468,14 +7479,21 @@ public static partial class ElevationPrinter
     private static bool IsShadedElectricalBackground(int categoryId) =>
         IsElectricalViewBackground(categoryId) || categoryId == (int)BuiltInCategory.OST_GenericModel;
 
-    // The building services a shaded electrical view shows through the architectural context in front of them.
-    private static bool IsSeenThroughContext(int categoryId) => categoryId is
+    // A shaded electrical view shows these through the architectural context in front of them.
+    private static bool IsBuildingService(int categoryId) => categoryId is
         (int)BuiltInCategory.OST_MechanicalEquipment or (int)BuiltInCategory.OST_DuctCurves
         or (int)BuiltInCategory.OST_FlexDuctCurves or (int)BuiltInCategory.OST_DuctFitting
         or (int)BuiltInCategory.OST_DuctTerminal or (int)BuiltInCategory.OST_DuctAccessory
         or (int)BuiltInCategory.OST_PipeCurves or (int)BuiltInCategory.OST_PipeFitting
         or (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_ElectricalFixtures
         or (int)BuiltInCategory.OST_LightingFixtures or (int)BuiltInCategory.OST_LightingDevices;
+
+    // Also the other runs and devices of the services, whose round bodies have the same rims.
+    private static bool ReadsOwnFacetsInPlace(int categoryId) => IsBuildingService(categoryId) || categoryId is
+        (int)BuiltInCategory.OST_PipeAccessory or (int)BuiltInCategory.OST_FlexPipeCurves
+        or (int)BuiltInCategory.OST_Conduit or (int)BuiltInCategory.OST_ConduitFitting
+        or (int)BuiltInCategory.OST_CableTray or (int)BuiltInCategory.OST_CableTrayFitting
+        or (int)BuiltInCategory.OST_Sprinklers;
 
     private static bool IsShadedElectricalService(int categoryId) => categoryId is
         (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_DuctCurves

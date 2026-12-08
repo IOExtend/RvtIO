@@ -10390,12 +10390,15 @@ public class ElevationPrinterTests
         Assert.Equal(shaded, HasDuctAxis(content));
     }
 
-    [Fact]
-    public void Collect_LetsAFacetCoverAnEdgeOfItsOwnElementOnlyWhereItIsInFront()
+    [Theory]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, true)]
+    [InlineData(BuiltInCategory.OST_Conduit, true)]
+    // The joints of other tessellated surfaces still go behind the nearest corner of a facet.
+    [InlineData(BuiltInCategory.OST_StructuralColumns, false)]
+    public void Collect_LetsAServiceFacetCoverItsOwnEdgeOnlyWhereItIsInFront(BuiltInCategory category, bool kept)
     {
         var view = SectionView(900, [10, 0, 0]);
-        var fixture = QuadWall(600, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0],
-            (int)BuiltInCategory.OST_LightingFixtures);
+        var fixture = QuadWall(600, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0], (int)category);
         var flat = Assert.Single(fixture.Geometry!.Faces);
         flat.PlaneSurface = false;
         flat.GeometryNode = 11;
@@ -10410,9 +10413,9 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
 
-        Assert.Contains(content.Edges!, edge => Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6
+        Assert.Equal(kept, content.Edges!.Any(edge => Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6
             && Math.Abs(edge.X2 - 2 * FeetToMillimetres) < 1e-6
-            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - 2 * FeetToMillimetres) < 1e-6);
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - 2 * FeetToMillimetres) < 1e-6));
     }
 
     [Fact]
@@ -10437,6 +10440,149 @@ public class ElevationPrinterTests
         Assert.Equal(4 * FeetToMillimetres, Math.Abs(axis.X2 - axis.X1), 7);
         Assert.Equal(2 * FeetToMillimetres, axis.Y1, 7);
         Assert.Equal(axis.Y1, axis.Y2);
+    }
+
+    private const int PipeCenterStyle = 70;
+
+    private static Element SizedPipe(int id, double[] start, double[] end, double nominal)
+    {
+        var pipe = new Element { Id = id, CategoryId = (int)BuiltInCategory.OST_PipeCurves };
+        pipe.MechanicalPlanStrokes = [new(start, end, -1)];
+        Add(pipe, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, StorageType.Double, nominal);
+        return pipe;
+    }
+
+    private static void SaveCenterLineStyle(RvtDocument document) =>
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [PipeCenterStyle] = ((int)BuiltInCategory.OST_PipeCurvesCenterLine, -1, 1, 4, 0, -3000010),
+        };
+
+    private static double Length(ElevationPrinter.CollectedEdge edge) =>
+        Math.Sqrt(Math.Pow(edge.X2 - edge.X1, 2) + Math.Pow(edge.Y2 - edge.Y1, 2));
+
+    [Theory]
+    [InlineData(3, false, false, 3)]
+    // Coarse and Medium views print a pipe as one line, with no center line; the line style can be hidden.
+    [InlineData(2, false, false, 0)]
+    [InlineData(3, true, false, 0)]
+    [InlineData(3, false, true, 0)]
+    public void Collect_DrawsTheCenterLinesOfPipesInAFineView(int detail, bool styleHidden, bool modelHidden, int count)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        if (modelHidden) Add(view, BuiltInParameter.VIEW_MODEL_DISPLAY_MODE, StorageType.Integer, 2);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -8, -1, 8, 6, true) { FarClip = 5 };
+        var wall = QuadWall(600, [[6, -5, 0], [6, 5, 0], [6, 5, 5], [6, -5, 5]], [1, 0, 0]);
+        var document = Document(view, wall, SizedPipe(601, [8, -2, 2], [8, 2, 2], 0.5),
+            SizedPipe(602, [9, 3, 1], [7, 3, 1], 0.25));
+        SaveCenterLineStyle(document);
+        if (styleHidden)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [view.Id] = [(int)BuiltInCategory.OST_PipeCurvesCenterLine] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view);
+
+        var lines = content?.Edges?.Where(edge => edge.ViewLineStyleId == PipeCenterStyle).ToList() ?? [];
+        Assert.Equal(count, lines.Count);
+        if (count == 0) return;
+        // The line along the axis, and a cross with arms of one nominal diameter on the pipe seen end-on.
+        Assert.Single(lines, edge => Math.Abs(Length(edge) - 4 * FeetToMillimetres) < 1e-6);
+        var cross = lines.Where(edge => Math.Abs(Length(edge) - 0.5 * FeetToMillimetres) < 1e-6).ToList();
+        Assert.Equal(2, cross.Count);
+        Assert.All(cross, edge => Assert.Equal(3 * FeetToMillimetres, (edge.X1 + edge.X2) / 2, 6));
+        Assert.All(lines, edge => Assert.False(edge.Hairline));
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 0)]
+    public void Collect_KeepsThePipeCrossOverTheFittingAtItsEnd(bool connected, int arms)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        var pipe = SizedPipe(601, [8, 0, 2], [7, 0, 2], 0.25);
+        var fitting = QuadWall(602, [[9, -1, 1], [9, 1, 1], [9, 1, 3], [9, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_PipeFitting);
+        fitting.Geometry!.Faces[0].PlaneSurface = true;
+        fitting.BoundingBox = [8, -1, 1, 9, 1, 3];
+        if (connected) pipe.SerializedConnectorGraph = [(0, 0, [(602, 0, 1)])];
+        var document = Document(view, pipe, fitting);
+        SaveCenterLineStyle(document);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(arms, content.Edges.Count(edge => edge.ViewLineStyleId == PipeCenterStyle));
+    }
+
+    [Theory]
+    // Square to the view, and running two feet into it over four feet across.
+    [InlineData(8, 8)]
+    [InlineData(9, 7)]
+    public void Collect_KeepsThePipeCenterLineInFrontOfItsOwnBody(double startX, double endX)
+    {
+        var view = CoarseDuctSection(detail: 3);
+        // The front of a pipe of one foot outer diameter, where the line of sight through its axis meets it. It starts
+        // short of the end, where that line meets the end of the pipe instead.
+        double front = 0.5 * Math.Sqrt(16 + (startX - endX) * (startX - endX)) / 4;
+        double nearX = startX + (endX - startX) / 16 + front;
+        var pipe = QuadWall(601, [[nearX, -1.75, 1.5], [endX + front, 2, 1.5], [endX + front, 2, 2.5],
+            [nearX, -1.75, 2.5]], [4, startX - endX, 0], (int)BuiltInCategory.OST_PipeCurves);
+        pipe.MechanicalPlanStrokes = [new([startX, -2, 2], [endX, 2, 2], -1)];
+        Add(pipe, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, StorageType.Double, 0.75);
+        Add(pipe, BuiltInParameter.RBS_PIPE_OUTER_DIAMETER, StorageType.Double, 1d);
+        var document = Document(view, pipe);
+        SaveCenterLineStyle(document);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var line = Assert.Single(content.Edges.Where(edge => edge.ViewLineStyleId == PipeCenterStyle));
+        Assert.Equal(4 * FeetToMillimetres, Length(line), 6);
+    }
+
+    [Fact]
+    public void Collect_ClipsThePipeCenterLineToTheViewDepth()
+    {
+        var view = CoarseDuctSection(detail: 3);
+        var wall = QuadWall(600, [[6, -8, 0], [6, 8, 0], [6, 8, 0.5], [6, -8, 0.5]], [1, 0, 0]);
+        // The section plane stands at x 10 and the far clip at x 5. Each pipe crosses one of them halfway.
+        var document = Document(view, wall, SizedPipe(601, [12, 0, 2], [8, 4, 2], 0.5),
+            SizedPipe(602, [7, -6, 3], [3, -2, 3], 0.5));
+        SaveCenterLineStyle(document);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var lines = content.Edges.Where(edge => edge.ViewLineStyleId == PipeCenterStyle)
+            .Select(edge => (From: Math.Min(edge.X1, edge.X2), To: Math.Max(edge.X1, edge.X2)))
+            .OrderBy(line => line.From).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Equal(-6 * FeetToMillimetres, lines[0].From, 6);
+        Assert.Equal(-4 * FeetToMillimetres, lines[0].To, 6);
+        Assert.Equal(2 * FeetToMillimetres, lines[1].From, 6);
+        Assert.Equal(4 * FeetToMillimetres, lines[1].To, 6);
+    }
+
+    [Fact]
+    public void DrawContent_PrintsTheCenterLineOverAShadedPipeAsAHairline()
+    {
+        var view = CoarseDuctSection(detail: 3);
+        var wall = QuadWall(600, [[6, -5, 0], [6, 5, 0], [6, 5, 5], [6, -5, 5]], [1, 0, 0]);
+        var document = Document(view, wall, SizedPipe(601, [8, -2, 2], [8, 2, 2], 0.5),
+            SizedPipe(602, [9, 3, 1], [7, 3, 1], 0.25));
+        SaveCenterLineStyle(document);
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 0 };
+        document.RawData.PenWidthTable =
+            (new Dictionary<int, double[]> { [50] = [0.3 / 864d, 1d / 864, 1.5 / 864, 2.2 / 864] }, []);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var lines = content.Edges.Where(edge => edge.ViewLineStyleId == PipeCenterStyle).ToList();
+        Assert.Equal(2 * FeetToMillimetres, Assert.Single(lines, edge => edge.Hairline).Y1, 6);
+        Assert.Equal(2, lines.Count(edge => !edge.Hairline));
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, document: document);
+        Assert.Contains("0.3 w", page.Content, StringComparison.Ordinal);
+        Assert.Contains("2.2 w", page.Content, StringComparison.Ordinal);
     }
 
     private static Element CoarseDuctSection(int discipline = 8, int detail = 1)
