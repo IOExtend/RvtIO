@@ -54,6 +54,7 @@ API between minor releases.
 - Cross the end of a cable tray that a Medium or Fine section cuts, in the line style and color of its rise symbol.
 - Print the lines drawn in section, detail and elevation views with their own line styles, so wide, medium and dashed
   lines keep their weight and pattern, and leave invisible lines out.
+- Print the ground line along the face of a slab edge in detail views, where a building pad digs the soil.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

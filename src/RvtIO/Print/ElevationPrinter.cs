@@ -3077,15 +3077,19 @@ public static partial class ElevationPrinter
             }
             return MergeOverlaps(OccludeEdges(faces, faceOccluders, spans, keepWindowJambs: false));
         }
+        var padSides = new List<CollectedEdge>();
         if (terrainSideEdges.Count > 0)
         {
             // Model cuts lie in front of the inset terrain side, including elevation cuts added below.
             var modelCuts = edges.Where(edge => edge.IsCut).Concat(elevationCutEdges).ToArray();
             var supports = opaqueSection ? modelCuts.Where(edge => edge.CategoryId is
                 (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_BuildingPad).ToArray() : [];
+            // A detail view prints a pad side over the face of the slab or slab edge it digs the soil from.
+            var covering = !paintDetailCuts ? modelCuts : modelCuts.Where(edge => edge.CategoryId is not
+                ((int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab)).ToArray();
             foreach (var (side, offset, soilSide) in terrainSideEdges)
             {
-                foreach (var visible in UncoveredCollinearSpans(side, modelCuts, 0.1))
+                foreach (var visible in UncoveredCollinearSpans(side, covering, 0.1))
                 {
                     // Compare a pad side and the adjacent cut on the same section plane. The
                     // terrain contour is drawn at its inset, so the two projected uprights can differ.
@@ -3094,24 +3098,26 @@ public static partial class ElevationPrinter
                         .OfType<CollectedEdge>().ToArray();
                     if (contacts.Length == 0)
                     {
-                        terrainEdges.Add(visible);
+                        (paintDetailCuts ? padSides : terrainEdges).Add(visible);
                         continue;
                     }
                     var spans = contacts.Select(edge => edge with
                     {
                         X1 = visible.X1, X2 = visible.X2, TerrainSoilSide = soilSide,
                     }).ToArray();
-                    terrainEdges.AddRange(UncoveredCollinearSpans(visible, spans, 0.1));
+                    (paintDetailCuts ? padSides : terrainEdges).AddRange(UncoveredCollinearSpans(visible, spans, 0.1));
                     terrainEdges.AddRange(spans);
                 }
             }
         }
-        if (terrainEdges.Count > 0)
+        if (terrainEdges.Count > 0 || padSides.Count > 0)
         {
             var terrainMasks = !cut ? terrainForeground
                 : terrainSectionMasks.Count > 0 ? terrainSectionMasks : faces.Select(face => face.Points);
-            var terrainProfile = MergeOverlaps(terrainEdges);
-            var visibleGrade = VisibleTerrainEdges(terrainProfile, terrainMasks, terrainPads).ToList();
+            var terrainProfile = MergeOverlaps([.. terrainEdges, .. padSides]);
+            var visibleGrade = VisibleTerrainEdges(MergeOverlaps(terrainEdges), terrainMasks, terrainPads)
+                .Concat(VisibleTerrainEdges(MergeOverlaps(padSides), terrainMasks, terrainPads, coverBoundary: false,
+                    boundaryTolerance: 0.1)).ToList();
             if (cropWindow is { } gradeCrop)
             {
                 foreach (var edge in visibleGrade)
@@ -5695,7 +5701,7 @@ public static partial class ElevationPrinter
         IEnumerable<List<(double X, double Y)>> polygons, List<(double From, double To)> pads,
         double minimumLengthSquared = 0.01, bool coverBoundary = true, bool coverOppositeEdges = false,
         IReadOnlyDictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? openings = null,
-        bool preserveDashOrigin = false, bool keepCovered = false)
+        bool preserveDashOrigin = false, bool keepCovered = false, double boundaryTolerance = 1e-5)
     {
         // Clip projected segments to the requested side of the opaque polygons.
         var masks = polygons.Select(points => (Points: points, X0: points.Min(p => p.X), Y0: points.Min(p => p.Y),
@@ -5736,7 +5742,7 @@ public static partial class ElevationPrinter
                     if (to - from < 1e-9) continue;
                     double mid = (from + to) / 2;
                     double x = edge.X1 + dx * mid, y = edge.Y1 + dy * mid;
-                    if (PointInPolygon(x, y, polygon) && (coverBoundary || DistToPolygon(x, y, polygon) > 1e-5)
+                    if (PointInPolygon(x, y, polygon) && (coverBoundary || DistToPolygon(x, y, polygon) > boundaryTolerance)
                         && holes?.Any(hole => PointInPolygon(x, y, hole)) != true)
                         covered.Add((from, to));
                 }

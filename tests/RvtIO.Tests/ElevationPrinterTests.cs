@@ -4740,6 +4740,40 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_PrintsAPadSideOverTheFaceOfASlabInADetailView(bool detail)
+    {
+        const int terrain = (int)BuiltInCategory.OST_Topography;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 10);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -4, 5, 5, true);
+        var pad = QuadWall(901, [[9, -4, -1], [11, -4, -1], [11, -3, -1], [9, -3, -1]], [0, 0, 1],
+            (int)BuiltInCategory.OST_BuildingPad);
+        // The saved soil side lies a fraction of a micrometre inside the slab, as the two faces never match exactly.
+        double face = 2 - 0.0004 / FeetToMillimetres;
+        var side = QuadWall(902, [[9, face, -1], [11, face, -1], [11, face, 2], [9, face, 2]], [0, 1, 0], terrain);
+        side.SerializedSiteBoundary = (903, pad.Id);
+        var slab = new Element
+        {
+            Id = 904, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = ZoneBox(0, 1, 1.6, 2), BoundingBox = [8, 1.6, 0, 12, 2, 1],
+        };
+        var document = Document(view, pad, side, slab);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: (-5 * FeetToMillimetres, -4 * FeetToMillimetres,
+                5 * FeetToMillimetres, 5 * FeetToMillimetres))!;
+        var spans = content.Edges.Where(edge => edge.CategoryId == terrain && edge.IsCut)
+            .Select(edge => (From: Math.Round(Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres, 6),
+                To: Math.Round(Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres, 6)))
+            .OrderBy(span => span.From);
+
+        Assert.Equal(detail ? [(-1d, 2d)] : [(-1d, 0d), (1d, 2d)], spans);
+    }
+
+    [Theory]
     [InlineData(1, false, 1)]
     [InlineData(2, true, 1)]
     [InlineData(1, false, 0.82)]

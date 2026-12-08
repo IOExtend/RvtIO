@@ -947,7 +947,8 @@ The printed grade stays inside the model crop. The hatch uses the site material 
 Its stroke width comes from the Topography Surface cut pen at the printed view scale.
 Upright sections and elevations that cut terrain use the inset terrain plane for the vertical faces of
 legacy topography linked to a building pad. The terrain cut pen inks their visible spans at the view scale.
-Nearer model cuts cover coincident spans of the terrain side.
+Nearer model cuts cover coincident spans of the terrain side. A detail view prints the side over the face
+of the floor or slab edge that it runs along, as the reference does.
 In opaque hidden-line construction sections, closed wall, floor, foundation, pad and layered roof cut
 profiles use a white base. The base covers projected surfaces and clips the spans of model edges behind the cut.
 In Fine sections the verified closed cuts of ceilings and curtain mullions also mask projected geometry.
