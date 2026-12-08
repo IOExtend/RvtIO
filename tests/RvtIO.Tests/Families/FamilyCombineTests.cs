@@ -20,23 +20,25 @@ public class FamilyCombineTests
             point[(axis + 2) % 3] = corner.V;
             return point;
         }
-        GeoFace Face(List<double[]> ring)
-        {
-            var (x, y, z) = Newell(ring);
-            double length = Math.Sqrt(x * x + y * y + z * z);
-            return new((double[])ring[0].Clone(), [x / length, y / length, z / length]) { OuterVertices = ring, RenderStyleId = style };
-        }
         var faces = new List<GeoFace>
         {
-            Face([.. polygon.Select(corner => At(corner, to))]),
-            Face([.. polygon.Reverse().Select(corner => At(corner, from))]),
+            Face([.. polygon.Select(corner => At(corner, to))], style),
+            Face([.. polygon.Reverse().Select(corner => At(corner, from))], style),
         };
         for (int i = 0; i < polygon.Count; i++)
         {
             var (a, b) = (polygon[i], polygon[(i + 1) % polygon.Count]);
-            faces.Add(Face([At(a, from), At(b, from), At(b, to), At(a, to)]));
+            faces.Add(Face([At(a, from), At(b, from), At(b, to), At(a, to)], style));
         }
         return faces;
+    }
+
+    // A face that looks the way its outline runs counter-clockwise about.
+    private static GeoFace Face(List<double[]> ring, int style = 0)
+    {
+        var (x, y, z) = Newell(ring);
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        return new((double[])ring[0].Clone(), [x / length, y / length, z / length]) { OuterVertices = ring, RenderStyleId = style };
     }
 
     private static List<GeoFace> Box(double x0, double y0, double z0, double x1, double y1, double z1, int style = 0) =>
@@ -110,6 +112,51 @@ public class FamilyCombineTests
         var faces = FamilyCombine.Join([Box(0, 0, 0, 4, 4, 1)], [hole], Material);
 
         if (faces != null) AssertClosed(faces);
+    }
+
+    // A blind round hole as wide as the plate is thick touches two faces along lines that part nothing off them.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ABlindHoleThatTouchesTwoFacesIsCut(double at)
+    {
+        const int Facets = 720;
+        double disc = 0.25 * Facets / 2.0 * Math.Sin(2 * Math.PI / Facets), around = Facets * Math.Sin(Math.PI / Facets);
+        var hole = Prism([.. Circle(Facets, 0.5).Select(corner => (corner.Item1 + at, corner.Item2 + 0.5))], 0.5, 2, axis: 0);
+
+        var faces = Join([Box(0, 0, 0, 3, 3, 1)], hole);
+
+        AssertShape(faces, 9 - 1.5 * disc, 30 + 1.5 * around + 2 * disc);
+        Assert.Equal(8 + Facets, faces.Count);
+    }
+
+    // A void that touches a face in a point leaves the face whole, also where the point is the middle of a triangle of it.
+    [Fact]
+    public void VoidsThatTouchFacesInAPointLeaveThemWhole()
+    {
+        // A pyramid with its tip in a side of the cube from 0 to 3, reaching 0.3 into it.
+        static List<GeoFace> Pyramid(int axis, bool far, double u, double v)
+        {
+            double[] At(double du, double dv, double depth)
+            {
+                var point = new double[3];
+                point[axis] = far ? 3 - depth : depth;
+                point[(axis + 1) % 3] = u + du;
+                point[(axis + 2) % 3] = v + dv;
+                return point;
+            }
+            double[][] square = [At(-0.1, -0.1, 0.3), At(0.1, -0.1, 0.3), At(0.1, 0.1, 0.3), At(-0.1, 0.1, 0.3)];
+            var rings = Enumerable.Range(0, 4).Select(i => new List<double[]> { square[(i + 1) % 4], square[i], At(0, 0, 0) })
+                .Append([.. square]).ToList();
+            if (far) rings.ForEach(ring => ring.Reverse()); // the mirror image turns every face over
+            return [.. rings.Select(ring => Face(ring))];
+        }
+
+        var faces = Join([Box(0, 0, 0, 3, 3, 3)], Pyramid(0, false, 2, 2), Pyramid(0, true, 1, 2), Pyramid(1, false, 2, 1),
+            Pyramid(1, true, 2, 2), Pyramid(2, false, 1, 1), Pyramid(2, true, 1, 2));
+
+        AssertShape(faces, 27 - 6 * 0.004, 54 + 6 * (0.04 + 0.4 * Math.Sqrt(0.1)));
+        Assert.Equal(36, faces.Count);
     }
 
     // The faces of a form close on one another, so no cut is refused for what a form is.

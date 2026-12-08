@@ -230,20 +230,36 @@ internal static class FamilyCombine
         return GeTess.TriangulateProfile(points, numbers, [.. Enumerable.Range(0, loops.Length).Select(ring => ring == 0)]);
     }
 
-    // The middle of the largest triangle of a piece: a point well inside it.
-    internal static (double X, double Y)? Inner(IReadOnlyList<(double X, double Y)>[] loops)
+    // How the corners of a triangle are weighed for a point inside it: its middle, then points off the lines through the middle.
+    private static readonly (int A, int B, int C)[] Weights = [(1, 1, 1), (6, 3, 1), (1, 6, 3), (3, 1, 6)];
+
+    /// <summary>A point well inside a piece that <paramref name="takes"/> accepts, in the largest triangle that has one; the middle
+    /// of the largest triangle where it accepts none in the sixteen largest. Null for a piece without area.</summary>
+    internal static (double X, double Y)? Inner(IReadOnlyList<(double X, double Y)>[] loops,
+        Func<(double X, double Y), bool>? takes = null)
     {
         var points = loops.SelectMany(ring => ring).ToList();
-        (double X, double Y)? middle = null;
-        double largest = 0;
-        foreach (var (a, b, c) in Triangles(loops))
-        {
-            var (p, q, r) = (points[a], points[b], points[c]);
-            double area = Math.Abs((q.X - p.X) * (r.Y - p.Y) - (q.Y - p.Y) * (r.X - p.X));
-            if (area <= largest) continue;
-            (largest, middle) = (area, ((p.X + q.X + r.X) / 3, (p.Y + q.Y + r.Y) / 3));
-        }
-        return middle;
+        (double X, double Y)? first = null;
+        foreach (var (p, q, r, _) in Triangles(loops)
+                     .Select(triangle => (P: points[triangle.A], Q: points[triangle.B], R: points[triangle.C]))
+                     .Select(t => (t.P, t.Q, t.R, Area: Math.Abs((t.Q.X - t.P.X) * (t.R.Y - t.P.Y) - (t.Q.Y - t.P.Y) * (t.R.X - t.P.X))))
+                     .Where(t => t.Area > 0).OrderByDescending(t => t.Area).Take(16))
+            foreach (var (a, b, c) in Weights)
+            {
+                var at = ((a * p.X + b * q.X + c * r.X) / (a + b + c), (a * p.Y + b * q.Y + c * r.Y) / (a + b + c));
+                first ??= at;
+                if (takes == null || takes(at)) return at;
+            }
+        return first;
+    }
+
+    // Whether the point is farther from the face than the sides of a piece are asked about.
+    private static bool Clear(Polygon face, double[] point)
+    {
+        if (Math.Abs(Dot(Minus(point, face.Origin), face.Normal)) > 2 * Aside) return true;
+        var at = Project(face, point);
+        return !GeTess.InsideEvenOdd(at, face.Flat) && face.Flat.All(ring => Enumerable.Range(0, ring.Count)
+            .All(k => Distance(at, ring[k], ring[(k + 1) % ring.Count]) > 2 * Aside));
     }
 
     private static bool AddPieces(List<Body> bodies, int own, Polygon face, Func<GeoFace, int> materialOf, List<GeoFace> result)
@@ -278,8 +294,18 @@ internal static class FamilyCombine
                 segments.Add((new(face.Flat[ring][i], face.Loops[ring][i]), new(face.Flat[ring][next], face.Loops[ring][next])));
             }
         var coplanar = new List<(int Body, Polygon Face)>();
+        var offPlane = new List<Polygon>();
         foreach (var (other, candidate) in near)
             if (Cut(face, candidate, segments)) coplanar.Add((other, candidate));
+            else offPlane.Add(candidate);
+        // A form may touch a face in a point, or along a line that parts no piece off it: asked there, the answer would be
+        // that of the touch and not of the piece. So a piece is asked about at a point that no face off its plane comes to,
+        // where one of the points tried is such.
+        bool Untouched((double X, double Y) at)
+        {
+            var point = Space(face, at);
+            return offPlane.TrueForAll(other => Clear(other, point));
+        }
 
         var graph = new Arrangement(segments);
         // Kept pieces of one kind, the way they look and their material, are one face again; a piece of no kind (0) is not kept.
@@ -289,7 +315,8 @@ internal static class FamilyCombine
         {
             if (graph.Region[cycle] != cycle) continue;
             var loops = graph.Loops(cycle);
-            if (Inner(loops) is not { } middle) continue;
+            // The triangles of a sliver may reach out of it, so a point is also looked up in the loops of the piece.
+            if (Inner(loops, at => GeTess.InsideEvenOdd(at, loops) && Untouched(at)) is not { } middle) continue;
             if (!GeTess.InsideEvenOdd(middle, face.Flat)) continue;
             var point = Space(face, middle);
             // Faces that lie in one another give a piece once: the form listed first does.

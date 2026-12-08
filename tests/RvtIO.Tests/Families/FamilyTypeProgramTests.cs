@@ -481,6 +481,28 @@ public class FamilyTypeProgramTests
         Assert.Equal(["degenerate-geometry", ""], codes);
     }
 
+    // A blind round hole along x as wide as the plate is thick: it touches two faces along lines that part nothing off them.
+    [SkippableFact]
+    public void ABlindHoleThatTouchesTwoFacesIsComputedAsInCSharp()
+    {
+        var model = new FamilyModel(
+            [new(0, true), new(3, true), new(0, true), new(3, true), new(0, true), new(1, true), new(0.5, true), new(2, true),
+                new(1.5, true), new(0.5, true), new(1, true), new(0.5, true), new(0.5, true)],
+            [],
+            [
+                Box(50, 0, 1, 2, 3, 4, 5),
+                new(51, [[new(6, 8, 11), new(6, 9, 11)]], 0, 6, 7, new Dictionary<FamilyFaceKey, int>(), null, null,
+                    [[new FamilyArcSegment(10, 11, 12, 1, 0, 2, 12), new FamilyArcSegment(10, 11, 12, 1, 2, 2, 12)]]),
+            ])
+        {
+            Combinations = [new(60, [50, 51]) { Voids = [51] }],
+        };
+
+        var codes = AssertSame(Cut(model, _ => 7), new (long Id, double Value)[0]);
+
+        Assert.Equal([""], codes);
+    }
+
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]

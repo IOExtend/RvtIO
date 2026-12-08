@@ -1546,22 +1546,40 @@
       return triangulateFace(points, numbers);
     };
 
-    // The middle of the largest triangle of a piece: a point well inside it.
-    const inner = (loops) => {
+    // How the corners of a triangle are weighed for a point inside it: its middle, then points off the lines through the middle.
+    const WEIGHTS = [[1, 1, 1], [6, 3, 1], [1, 6, 3], [3, 1, 6]];
+
+    // A point well inside a piece that takes accepts, in the largest triangle that has one; the middle of the largest triangle
+    // where it accepts none in the sixteen largest. Null for a piece without area.
+    const inner = (loops, takes = null) => {
       const points = loops.flat();
-      const triangles = trianglesOf(loops);
-      let middle = null;
-      let largest = 0;
-      for (let i = 0; i < triangles.length; i += 3) {
-        const p = points[triangles[i]];
-        const q = points[triangles[i + 1]];
-        const r = points[triangles[i + 2]];
+      const numbers = trianglesOf(loops);
+      const triangles = [];
+      for (let i = 0; i < numbers.length; i += 3) {
+        const p = points[numbers[i]];
+        const q = points[numbers[i + 1]];
+        const r = points[numbers[i + 2]];
         const area = Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
-        if (area <= largest) continue;
-        largest = area;
-        middle = [(p[0] + q[0] + r[0]) / 3, (p[1] + q[1] + r[1]) / 3];
+        if (area > 0) triangles.push({ p, q, r, area });
       }
-      return middle;
+      triangles.sort((a, b) => b.area - a.area);
+      let first = null;
+      for (const { p, q, r } of triangles.slice(0, 16)) {
+        for (const [a, b, c] of WEIGHTS) {
+          const at = [(a * p[0] + b * q[0] + c * r[0]) / (a + b + c), (a * p[1] + b * q[1] + c * r[1]) / (a + b + c)];
+          first ??= at;
+          if (takes === null || takes(at)) return at;
+        }
+      }
+      return first;
+    };
+
+    // Whether the point is farther from the face than the sides of a piece are asked about.
+    const clear = (face, point) => {
+      if (Math.abs(dot(vectorMinus(point, face.origin), face.normal)) > 2 * ASIDE) return true;
+      const at = project(face, point);
+      return !insideLoops(at, face.flat)
+        && face.flat.every((ring) => ring.every((corner, k) => fromSide(at, corner, ring[(k + 1) % ring.length]) > 2 * ASIDE));
     };
 
     const read = (faces, isVoid) => {
@@ -1981,7 +1999,19 @@
           segments.push([{ flat: face.flat[ring][i], space: loop[i] }, { flat: face.flat[ring][next], space: loop[next] }]);
         }
       }
-      const coplanar = near.filter(([, candidate]) => cutBy(face, candidate, segments));
+      const coplanar = [];
+      const offPlane = [];
+      for (const [body, candidate] of near) {
+        if (cutBy(face, candidate, segments)) coplanar.push([body, candidate]);
+        else offPlane.push(candidate);
+      }
+      // A form may touch a face in a point, or along a line that parts no piece off it: asked there, the answer would be
+      // that of the touch and not of the piece. So a piece is asked about at a point that no face off its plane comes to,
+      // where one of the points tried is such.
+      const untouched = (at) => {
+        const point = inSpace(face, at);
+        return offPlane.every((other) => clear(other, point));
+      };
 
       const graph = arrange(segments);
       // Kept pieces of one kind, the way they look and their material, are one face again; a piece of no kind (0) is not kept.
@@ -1989,7 +2019,9 @@
       const kind = graph.cycles.map(() => 0);
       for (let cycle = 0; cycle < graph.cycles.length; cycle++) {
         if (graph.region[cycle] !== cycle) continue;
-        const middle = inner(graph.loopsOf(cycle));
+        const loops = graph.loopsOf(cycle);
+        // The triangles of a sliver may reach out of it, so a point is also looked up in the loops of the piece.
+        const middle = inner(loops, (at) => insideLoops(at, loops) && untouched(at));
         if (middle === null || !insideLoops(middle, face.flat)) continue;
         const point = inSpace(face, middle);
         // Faces that lie in one another give a piece once: the form listed first does.
