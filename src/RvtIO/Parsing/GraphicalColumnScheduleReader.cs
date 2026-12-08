@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 using static RvtIO.Parsing.WideBlockWalker;
 
@@ -19,6 +20,8 @@ internal static class GraphicalColumnScheduleReader
                 or "m_heightAbove" or "m_heightBelow" or "m_heightBetween" or "m_meshWidth" or "m_sideWidth"
                 or "m_title" or "m_titleHeight" or "m_titleHeightLast" or "m_aoAttrs",
             "DBView" => field.Name == "m_scale",
+            "Element" => field.Name == "m_pParamValueSetInt",
+            "ParamValueInt" => field.Name is "m_paramId" or "m_value",
             "GCSTextInfo" => field.Name == "m_height",
             "LineAndTextAttr" => field.Name is "m_fontId" or "m_bBold" or "m_bItalic",
             "GridIntPnt" => field.Name is "m_grid0Id" or "m_grid1Id" or "m_offset0" or "m_offset1" or "m_columnIdArr",
@@ -70,7 +73,19 @@ internal static class GraphicalColumnScheduleReader
             && fields.Any(field => field.QueueIndex == manager && field is { Key: "ViewDisplayModel.m_surfaces", Integer: 7 });
         return new(levels, hidden.ToHashSet(), positions, (int)columns, scale, meshWidth, sideWidth,
             above, below, between, titleHeight, titleHeightLast, flatColors, Find(root, View + "m_title")?.Text ?? "",
-            Style(0, 1), Style(1, 2), Style(2, 0));
+            Style(0, 1), Style(1, 2), Style(2, 0)) { DetailLevel = DetailLevel(walk) };
+    }
+
+    /// <summary>The Detail Level of the view (1 coarse, 2 medium, 3 fine), one of the integer parameters its record
+    /// stores; 0 when the record has none.</summary>
+    private static int DetailLevel(Walk walk)
+    {
+        if (walk.RootPointers?.TryGetValue(AllItemsKeyPrefix + "Element.m_pParamValueSetInt", out int set) != true) return 0;
+        var parameters = walk.Captures.Where(field => field.QueueIndex == set).ToArray();
+        int at = Array.FindIndex(parameters, field => field.Key == AllItemsKeyPrefix + "ParamValueInt.m_paramId"
+            && field.Integer == (long)BuiltInParameter.VIEW_DETAIL_LEVEL);
+        return at >= 0 && at + 1 < parameters.Length && parameters[at + 1] is { Integer: >= 1 and <= 3 } value
+            && value.Key == AllItemsKeyPrefix + "ParamValueInt.m_value" ? (int)value.Integer : 0;
     }
 
     internal static GraphicalColumnPlacement? ReadPlacement(Walk walk)

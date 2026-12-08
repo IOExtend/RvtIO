@@ -7,6 +7,9 @@ internal sealed record GraphicalColumnSchedule(int[] LevelIds, IReadOnlySet<int>
     bool FlatColors, string Title, GraphicalColumnSchedule.TextStyle LevelText, GraphicalColumnSchedule.TextStyle LocationText,
     GraphicalColumnSchedule.TextStyle TitleText)
 {
+    /// <summary>The Detail Level of the view (1 coarse, 2 medium, 3 fine); 0 when it is unknown.</summary>
+    internal int DetailLevel { get; init; }
+    internal IReadOnlySet<int>? HiddenCategories { get; init; }
     internal ProjectionLineStyle CategoryProjection { get; init; }
     internal IReadOnlyDictionary<int, ProjectionLineStyle>? ElementProjections { get; init; }
     internal sealed record Position(int Grid0Id, int Grid1Id, double Offset0, double Offset1, int[] ColumnIds);

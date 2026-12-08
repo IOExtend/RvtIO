@@ -142,7 +142,10 @@ public static partial class SheetComposer
                             double lower = Math.Max(low, box[2] * scale);
                             double upper = Math.Min(high, box[5] * scale);
                             if (width > 0 && upper > lower)
+                            {
                                 DrawColumn(column, x - width / 2, y + lower, width, upper - lower);
+                                DrawFamilyLines(column, box, x, y, lower, upper);
+                            }
                         }
                         if (tags != null)
                             foreach (var tag in tags[column.Id])
@@ -178,10 +181,14 @@ public static partial class SheetComposer
             const double pointsPerMillimetre = 72 / 25.4;
             PdfColor? fill = null;
             if (schedule.FlatColors
-                && column.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() is > 0 and int material
-                && document.GetElement(material)?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value
-                    is int rgb and >= 0 and <= 0xffffff)
-                fill = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
+                && column.LookupParameter(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM)?.AsElementId() is > 0 and int material)
+            {
+                // A solid surface pattern of the material covers its shading colour.
+                fill = FillHatch.SolidMaterialPattern(document, material, cut: false);
+                if (fill == null && document.GetElement(material)?.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value
+                        is int rgb and >= 0 and <= 0xffffff)
+                    fill = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
+            }
             if (columnDashes.Length > 0)
             {
                 if (fill != null)
@@ -213,6 +220,29 @@ public static partial class SheetComposer
             page.DrawLine(x, y, x, y + height, tangentPen, tangentInk);
             page.DrawLine(x + width, y, x + width, y + height, tangentPen, tangentInk);
             if (tangentDashes.Length > 0) page.ResetDash();
+        }
+
+        // The family draws lines of its own on the side the schedule looks at, along the model y axis, such as the
+        // hidden web. A coarse schedule stands for each column with its symbol instead, so it has no such lines.
+        void DrawFamilyLines(Element column, double[] box, double centre, double origin, double lower, double upper)
+        {
+            if (schedule.DetailLevel < 2) return;
+            var lines = (column.Geometry?.ViewFacingLines ?? [])
+                .Where(line => line.Axis[1] > 1 - 1e-9
+                    && (line.DetailCondition is not { } detail
+                        || GRepParserV2.CompareSerializedInteger(schedule.DetailLevel, detail.Comparison, detail.Level))
+                    && !(document.RawData.GraphicsStylePens?.TryGetValue(line.StyleId, out var style) == true
+                        && schedule.HiddenCategories?.Contains(style.CategoryId) == true))
+                .Select(line => (line.Start[0] * FeetToMillimetres, line.Start[2] * FeetToMillimetres,
+                    line.End[0] * FeetToMillimetres, line.End[2] * FeetToMillimetres, line.StyleId))
+                .ToList();
+            if (lines.Count == 0) return;
+            double middle = (box[0] + box[3]) / 2;
+            PlanPrinter.DrawFixtureLines(page, document, lines, 1 / schedule.Scale, pen,
+                model => centre + (model / FeetToMillimetres - middle) * scale,
+                model => origin + model / FeetToMillimetres * scale,
+                (box[0] * FeetToMillimetres, lower / scale * FeetToMillimetres,
+                    box[3] * FeetToMillimetres, upper / scale * FeetToMillimetres));
         }
 
         void DrawTag(Element column, GraphicalColumnTag tag)

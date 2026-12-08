@@ -45,6 +45,8 @@ API between minor releases.
   subcategory the view hides.
 - Print the hidden web lines of framing members on Fine plans, and in a wireframe plan that shows surface patterns
   also the web seen through the top of the member.
+- Print the hidden web lines of the columns of a Medium or Fine graphical column schedule, and fill a column of a flat
+  color schedule with the solid surface pattern of its material rather than with the shading color under it.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

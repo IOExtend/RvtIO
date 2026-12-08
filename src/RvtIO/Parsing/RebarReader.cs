@@ -302,6 +302,7 @@ internal static partial class RebarReader
                 if (GraphicalColumnScheduleReader.ReadView(view) is { } schedule)
                     columnSchedules.TryAdd((int)id, schedule with
                     {
+                        HiddenCategories = ViewCategoryFilterReader.Read(walker, view, out _),
                         CategoryProjection = ViewProjectionStyleReader.Category(walker, view, (int)BuiltInCategory.OST_StructuralColumns),
                         ElementProjections = ViewProjectionStyleReader.Elements(walker, view),
                     });
