@@ -346,6 +346,9 @@ API between minor releases.
 
 ### Fixed
 
+- Print a sheet with a solar study when .NET runs in globalization-invariant mode
+  (`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, usual in containers): the date labels asked for the `en-US` culture, which
+  does not exist there, and printing ended with an unhandled `CultureNotFoundException`. The labels read as before.
 - `rvtio downgrade` keeps the document storage index of the source project, with its worksharing data, and converts it to
   the target release, instead of replacing it with the index of the target profile. An index that cannot be read or
   converted is refused (`contents-transcode-failed`).
