@@ -10336,6 +10336,31 @@ public class ElevationPrinterTests
         Assert.Equal(electricalDisplay, page.Content.Contains("2 w\n0 G\n1 0 0 RG", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(BuiltInCategory.OST_Walls)]
+    [InlineData(BuiltInCategory.OST_GenericModel)]
+    public void DrawContent_FadesTheBuildingAroundTheServicesOfAShadedElectricalView(BuiltInCategory background)
+    {
+        var view = CoarseDuctSection();
+        var element = QuadWall(600, [[9, -5, 0], [9, -2, 0], [9, -2, 4], [9, -5, 4]], [1, 0, 0], (int)background);
+        var document = Document(view, element);
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = ((int)background, -1, 1, 1, 0, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [0.5 / 864d] }, []);
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var face = Assert.Single(content.Faces);
+        Assert.Equal(1d, content.FaceFills?[face.Points]);
+
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, document: document);
+
+        Assert.Contains("0.6667 0.6667 0.6667 RG", page.Content, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Collect_PrintsTheSavedCoarseDuctAxisThroughTheArchitecturalContext()
     {

@@ -7455,7 +7455,7 @@ public static partial class ElevationPrinter
             or (int)BuiltInCategory.OST_CurtainWallMullions or (int)BuiltInCategory.OST_Windows
             or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Ceilings or (int)BuiltInCategory.OST_Roofs
             or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing
-            or (int)BuiltInCategory.OST_StairsTrisers;
+            or (int)BuiltInCategory.OST_StairsTrisers or (int)BuiltInCategory.OST_GenericModel;
 
     // The building services a shaded electrical view shows through the architectural context in front of them.
     private static bool IsSeenThroughContext(int categoryId) => categoryId is

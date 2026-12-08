@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Fade the generic models of a shaded electrical section or elevation with the rest of the building, instead of drawing
+  them in black over a gray fill.
 - Put the diagonals on a rectangular duct that a Medium or Fine section cuts: one, or both when the duct's flow is
   assigned.
 - Draw both sides of an upright round post of a generic model family in sections and details, also when the family
