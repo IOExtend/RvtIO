@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Put the diagonals on a rectangular duct that a Medium or Fine section cuts: one, or both when the duct's flow is
+  assigned.
 - Draw both sides of an upright round post of a generic model family in sections and details, also when the family
   models the post along one of its other axes and stands it up with the placement.
 - Give the text of a dimension type with an opaque background a white box, so that lines behind it do not show through,

@@ -10647,6 +10647,42 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(2, true, 0, false, 1)]
+    [InlineData(3, true, 0, false, 1)]
+    [InlineData(3, true, 1, false, 2)]
+    // A duct beyond the section plane keeps its end plain, and the rise symbols can be hidden.
+    [InlineData(3, false, 1, false, 0)]
+    [InlineData(3, true, 1, true, 0)]
+    public void Collect_PutsTheDiagonalsOnADuctThatAMediumOrFineSectionCuts(
+        int detail, bool crossesPlane, int flowDirection, bool hidden, int diagonals)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int ducts = (int)BuiltInCategory.OST_DuctCurves;
+        const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
+        double x = crossesPlane ? 11 : 9;
+        var duct = QuadWall(601, [[x, -1, 1], [x, 1, 1], [x, 1, 3], [x, -1, 3]], [1, 0, 0], ducts);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([x, 0, 2], [8, 0, 2], -1)];
+        duct.SerializedConnectorGraph = [(0, flowDirection, []), (1, flowDirection == 0 ? 0 : 2, [])];
+        // A wall beyond the duct keeps the view from being empty.
+        var document = Document(view, duct, QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [rise] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var marks = content.Edges.Where(edge => edge.CategoryId == rise).ToList();
+        Assert.Equal(diagonals, marks.Count);
+        Assert.All(marks, edge =>
+        {
+            Assert.Equal(2 * FeetToMillimetres, Math.Abs(edge.X2 - edge.X1), 6);
+            Assert.Equal(2 * FeetToMillimetres, Math.Abs(edge.Y2 - edge.Y1), 6);
+        });
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, false, "east", false)]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "east", true)]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "section", true)]

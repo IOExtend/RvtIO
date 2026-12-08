@@ -11,7 +11,7 @@ public static partial class ElevationPrinter
 
     private static ElectricalDuctGraphics CollectElectricalDucts(RvtDocument document,
         double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
-        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories)
+        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool crossesOnly = false)
     {
         const int ducts = (int)BuiltInCategory.OST_DuctCurves;
         const int fittings = (int)BuiltInCategory.OST_DuctFitting;
@@ -31,7 +31,7 @@ public static partial class ElevationPrinter
         double reach = 0;
         foreach (var element in document.Elements)
         {
-            if (!Visible(element)) continue;
+            if (!Visible(element) || crossesOnly && element.CategoryId != ducts) continue;
             reach = 0;
 
             if (element is { CategoryId: flexDucts, FlexDuctAxisNodes: { } nodes })
@@ -87,6 +87,7 @@ public static partial class ElevationPrinter
             double width = Math.Abs(end.X - start.X), height = Math.Abs(end.Y - start.Y);
             if (end.Depth - start.Depth <= tolerance && width + height > tolerance)
             {
+                if (crossesOnly) continue;
                 var joinedStart = AdjustDuctEnd(document, element, 0, axis.Start, axis.End, clearance, Visible,
                     out var startTap);
                 var joinedEnd = AdjustDuctEnd(document, element, 1, axis.End, axis.Start, clearance, Visible,
@@ -101,6 +102,8 @@ public static partial class ElevationPrinter
 
             if (width + height > tolerance || element.Geometry == null) continue;
             int category = start.Depth < near - tolerance ? rise : drop;
+            // With the whole body drawn, only the cut end of a duct is marked.
+            if (crossesOnly && category != rise) continue;
             if (hiddenCategories?.Contains(category) == true)
             {
                 replaced.Add(element.Id);
@@ -128,14 +131,18 @@ public static partial class ElevationPrinter
             var p1 = (right, bottom, depth);
             var p2 = (right, top, depth);
             var p3 = (left, top, depth);
-            Edge(p0, p1, category);
-            Edge(p1, p2, category);
-            Edge(p2, p3, category);
-            Edge(p3, p0, category);
+            if (!crossesOnly)
+            {
+                Edge(p0, p1, category);
+                Edge(p1, p2, category);
+                Edge(p2, p3, category);
+                Edge(p3, p0, category);
+            }
             Edge(p0, p2, category);
             // Ducts with resolved flow have the full cross. An unassigned run uses the common diagonal.
             if (element.SerializedConnectorGraph?.Any(port => port.Direction is 1 or 2) == true)
                 Edge(p1, p3, category);
+            if (crossesOnly) continue;
 
             double shift = (depth - start.Depth) / FeetToMillimetres;
             var ring = cap.OuterVertices!.Select(point => new[]

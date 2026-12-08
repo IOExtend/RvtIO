@@ -681,6 +681,11 @@ public static partial class ElevationPrinter
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
+        // Medium and Fine sections keep the duct bodies and put the diagonals on the end of each duct they cut.
+        var ductCrosses = cut && viewDetail is 2 or 3 && farClipDepth is double crossFar
+            ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, crossFar, viewportScale ?? viewScale,
+                hiddenElements, hiddenCategories, crossesOnly: true)
+            : null;
         // Hidden-line overview sections can ink the common boundary of a curtain panel and its mullion twice.
         bool keepCurtainCategories = overviewSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
@@ -3445,7 +3450,7 @@ public static partial class ElevationPrinter
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true));
-        if (electricalDucts?.Edges is { Count: > 0 } ductEdges)
+        if ((electricalDucts ?? ductCrosses)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true));
         // Keep layer edges out of the selection of coincident model edges.
