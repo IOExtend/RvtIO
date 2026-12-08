@@ -673,6 +673,8 @@ public static partial class ElevationPrinter
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
+        // The cut patterns of the building fade with its lines, whether or not the section paints opaque cuts.
+        bool halftoneCutPatterns = engineeringHiddenLine || unshadedCutSection && engineeringSection;
         var electricalPipes = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
@@ -2419,7 +2421,7 @@ public static partial class ElevationPrinter
                         modelSectionMasks?.AddRange(stairCut);
                     foreach (var ring in stairCut)
                         DetailAnnotations.AddMaterialCutHatch(layerHatches, document, stairMaterial, ring, H, V,
-                            stairViewOrigin, fineOverviewSection ? fillPatternWidth : null);
+                            stairViewOrigin, fineOverviewSection ? fillPatternWidth : null, halftone: halftoneCutPatterns);
                 }
             }
             // A Coarse view replaces the layers of a compound host with its coarse fill. A footing without layers keeps
@@ -2445,7 +2447,7 @@ public static partial class ElevationPrinter
                 {
                     int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id) ?? 0;
                     if (rgb is < 0 or > 0xffffff) rgb = 0;
-                    PdfColor? color = (engineeringHiddenLine || unshadedCutSection && engineeringSection)
+                    PdfColor? color = halftoneCutPatterns
                         && categoryId == (int)BuiltInCategory.OST_Floors
                         ? EngineeringHalftone(rgb)
                         : rgb != 0 ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d) : null;
@@ -2505,14 +2507,14 @@ public static partial class ElevationPrinter
                     foreach (var ring in wallCutRings)
                         DetailAnnotations.AddMaterialCutHatch(layerHatches, document, singleWallLayer.RawMaterialId,
                             ring, H, V, viewOrigin, penWidth: overviewWallCut ? 0.1 : null,
-                            halftone: unshadedCutSection && engineeringSection);
+                            halftone: halftoneCutPatterns);
                 }
                 else if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
                         paintDetailCuts || hasClosedWallCut && detailCallout || drawSectionWallLayers || horizontalCutRings != null
                             ? layerBoundaries : null, wallCutRings ?? horizontalCutRings,
-                        penWidth: overviewWallCut ? 0.1 : null, halftone: unshadedCutSection && engineeringSection);
+                        penWidth: overviewWallCut ? 0.1 : null, halftone: halftoneCutPatterns);
                 if (layerBoundaries?.Count > priorBoundaries)
                 {
                     if (drawSectionWallLayers && joinSectionCores) jointRings!.TryAdd(element.Id, wallCutRings!);

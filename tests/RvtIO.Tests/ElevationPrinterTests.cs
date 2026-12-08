@@ -1040,6 +1040,9 @@ public class ElevationPrinterTests
     // A Coarse view keeps the material of a footing, but not of a foundation slab built of layers.
     [InlineData(BuiltInCategory.OST_StructuralFoundation, true, 1, false)]
     [InlineData(BuiltInCategory.OST_StructuralFoundation, true, 1, false, true)]
+    // The wall of an engineering section fades its pattern too.
+    [InlineData(BuiltInCategory.OST_Walls, true, 3, true, true)]
+    [InlineData(BuiltInCategory.OST_Walls, true, 3, false, true)]
     public void Collect_CroppedDetailPrintsTheMaterialOfAClosedConcreteCut(
         BuiltInCategory category, bool closed, int detailLevel, bool engineering, bool layered = false)
     {
