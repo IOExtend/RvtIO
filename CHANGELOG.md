@@ -8,6 +8,22 @@ API between minor releases.
 
 ### Added
 
+- Write the height and offsets of a verified straight basic wall with `RvtWriter.SetParameters`: Unconnected Height
+  (`WALL_USER_HEIGHT_PARAM`), Base Offset (`WALL_BASE_OFFSET`) and, when the top is constrained to a level, Top Offset
+  (`WALL_TOP_OFFSET`). The wall body, its cached solid and bounds, and the verified rectangular openings it hosts are
+  updated together; a cut that the new height or base passes through is rebuilt, and Revit's "Rectangular opening
+  doesn't cut its host" warning is added or removed with it. Joins with other walls, room-bounding walls in a project
+  with spatial elements, unverified dependents or warnings, and positions at Revit's tolerance limits are refused.
+- Write the Base Offset, Top Offset, Base Constraint (`WALL_BASE_CONSTRAINT`) and Top Constraint (`WALL_HEIGHT_TYPE`) of
+  a verified rectangular wall opening.
+- Write the elevation of a main-model level (`LEVEL_ELEV`) that has no dependents or only verified plan views, sketch
+  planes, straight basic walls and rectangular openings, which are moved with it.
+- Write the name (`DATUM_TEXT`) of a level, a straight or radial grid, or a multi-segment grid together with its members.
+- Write the type identity fields of loaded Door, Window and Furniture families that have several types, on a primary or a
+  directly linked derived symbol, also when a global parameter drives them. A value imported from the family is edited on
+  the primary symbol.
+- Accept values in projects whose units display lengths in fractional feet and inches or fractional inches, or angles in
+  degrees and minutes or radians, where the writer must reproduce the displayed value.
 - Add `--export-dpi` to `rvtio print` and `SheetComposeOptions.ExportDpi` for the export quality of the Revit PDF a sheet
   imitates (600 dpi by default, as before). Revit rounds the media of a metric sheet down to the device grid of that
   quality, so a 840 × 594 mm sheet is one device unit lower in a 300 dpi export than in a 600 dpi export; the fitted
@@ -318,6 +334,11 @@ API between minor releases.
   one is computed too (it was refused as `unrecognized-reference`). An instance that can be neither computed nor taken from
   the file and that the saved type hides no longer refuses the family: a type that hides it draws nothing of it and is
   computed, and only a type that shows it is refused with the reason.
+
+### Changed
+
+- `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
+  removes (three records, header, element and geometry, per element), not only the replaced records.
 
 ### Fixed
 
