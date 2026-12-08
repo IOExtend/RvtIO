@@ -28,7 +28,7 @@ internal static class EnergyAnalysisArchive
     internal sealed record Attachment(string Partition, ulong Owner, byte[] Body);
 
     internal static Content? Capture(SchemaDocument doc, byte[] classTable, int release, int width,
-        PartitionFraming.Tags tags, IReadOnlyList<(string Path, byte[] Stored)> partitions)
+        PartitionFraming.Tags tags, IReadOnlyList<(string Path, Func<Stream> Open)> partitions)
     {
         // shortcut: one partition supplies an unambiguous current record for each element.
         if (partitions.Count != 1) return null;
@@ -38,8 +38,8 @@ internal static class EnergyAnalysisArchive
         if (classes.Count == 0) return null;
 
         var records = new Dictionary<ulong, Record>();
-        foreach (var (_, stored) in partitions)
-            Walk(stored, tags, width, r =>
+        foreach (var (_, open) in partitions)
+            Walk(open, tags, width, r =>
             {
                 if (r.Block == 0 && r.Channel == 102 && r.Body.Length >= 2
                     && classes.TryGetValue(BinaryPrimitives.ReadUInt16LittleEndian(r.Body.Span), out string? name))
@@ -49,7 +49,7 @@ internal static class EnergyAnalysisArchive
     }
 
     internal static Attachment? Prepare(Content content, SchemaDocument sourceDoc, SchemaDocument targetDoc,
-        PartitionFraming.Tags sourceTags, int sourceWidth, IReadOnlyList<(string Path, byte[] Stored)> partitions,
+        PartitionFraming.Tags sourceTags, int sourceWidth, IReadOnlyList<(string Path, Func<Stream> Open)> partitions,
         R22Transcoder transcoder, Dictionary<string, byte[]> replacements, IReadOnlySet<ulong>? dropped = null)
     {
         const string latestPath = "Global/Latest";
@@ -63,8 +63,8 @@ internal static class EnergyAnalysisArchive
             return null;
 
         var candidates = new Dictionary<ulong, (string Partition, byte[] Body)>();
-        foreach (var (path, stored) in partitions)
-            Walk(stored, sourceTags, sourceWidth, r =>
+        foreach (var (path, open) in partitions)
+            Walk(open, sourceTags, sourceWidth, r =>
             {
                 if (r.Block == 0 && r.Channel == 102 && r.Body.Length >= 2
                     && BinaryPrimitives.ReadUInt16LittleEndian(r.Body.Span) == projectInfo)
@@ -174,9 +174,10 @@ internal static class EnergyAnalysisArchive
     private static byte[] Text(string value) => [.. BitConverter.GetBytes(value.Length), .. Encoding.Unicode.GetBytes(value)];
     private static byte[] Pointer(int tag) => [.. BitConverter.GetBytes(uint.MaxValue), .. BitConverter.GetBytes(checked((ushort)tag))];
 
-    private static void Walk(byte[] stored, PartitionFraming.Tags tags, int width, Action<PartitionFraming.Record> visit)
+    private static void Walk(Func<Stream> open, PartitionFraming.Tags tags, int width, Action<PartitionFraming.Record> visit)
     {
-        if (!PartitionFraming.Walk(stored, tags, width, visit, out var failure, out _))
+        using var stored = open();
+        if (!PartitionFraming.WalkStream(stored, tags, width, visit, out var failure, out _))
             throw new InvalidDataException($"Cannot read the energy archive source partition: {failure}.");
     }
 }

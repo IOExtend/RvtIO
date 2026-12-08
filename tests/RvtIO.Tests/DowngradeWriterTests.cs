@@ -380,7 +380,7 @@ public sealed class DowngradeWriterTests : IDisposable
     }
 
     [Fact]
-    public void BasicFileInfoPatcher_ReplacesEveryYearOccurrence_KeepingLength()
+    public void BasicFileInfoPatcher_RewritesReleaseFields_KeepingLength()
     {
         byte[] data = RvtWriterTests.BuildBasicFileInfoBytes(2026);
         byte[] patched = BasicFileInfoPatcher.Patch(data, 2026, 2025);
@@ -389,6 +389,22 @@ public sealed class DowngradeWriterTests : IDisposable
         var info = BasicFileInfoReader.Parse(patched);
         Assert.Equal("2025", info["RevitVersion"]);
         Assert.DoesNotContain(Encoding.Unicode.GetBytes("2026"), patched);
+    }
+
+    [Fact]
+    public void BasicFileInfoPatcher_PreservesModelPathsThatContainTheReleaseYear()
+    {
+        const string central = @"C:\Models\2026\Central.rvt";
+        const string local = @"D:\Copies\Hospital-2026.rvt";
+        byte[] data = RvtWriterTests.BuildBasicFileInfoBytes(2026, worksharing: "File-Based Central",
+            centralPath: central, lastSavePath: local);
+
+        byte[] patched = BasicFileInfoPatcher.Patch(data, 2026, 2024);
+
+        var info = BasicFileInfoReader.Parse(patched);
+        Assert.Equal("2024", info["RevitVersion"]);
+        Assert.Equal(central, info["Central Model Path"]);
+        Assert.Equal(local, info["LastSavePath"]);
     }
 
     [Fact]
@@ -449,6 +465,268 @@ public sealed class DowngradeWriterTests : IDisposable
             Assert.Contains(101, ids);
             Assert.DoesNotContain(202, ids);
             input = output;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordQueuePreservesChainsAndProjectEditsWithOrWithoutAValidReply(bool corruptReply)
+    {
+        using var source = RootStorage.OpenRead(Synthetic(2026, "queued-source.rvt"));
+        using var profile = RootStorage.OpenRead(Synthetic(2023, "queued-profile.rvt"));
+        byte[] sourceSchema = PagedGzipStream.Read(source, "Formats", "Latest")!;
+        byte[] targetSchema = PagedGzipStream.Read(profile, "Formats", "Latest")!;
+        var sourceDoc = TfSchemaReader.Parse(sourceSchema);
+        var targetDoc = TfSchemaReader.Parse(targetSchema);
+        var sourceTags = PartitionFraming.TagsOf(new FormatsSchema(sourceDoc))!.Value;
+        var targetTags = PartitionFraming.TagsOf(new FormatsSchema(targetDoc))!.Value;
+        ushort sourceTag = (ushort)sourceDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
+        ushort targetTag = (ushort)targetDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
+        var elements = Enumerable.Range(1, 6000)
+            .Select(i => ((ulong)i, sourceTag, BitConverter.GetBytes(i))).ToArray();
+        var project = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, elements);
+        project = project with
+        {
+            Chains = project.Chains.SelectMany(chain => chain.Records.Chunk(1200)
+                .Select((records, index) => chain with { Records = records, Opaque = (uint)index + 7 })).ToArray(),
+        };
+        var family = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: true, [elements[0]]);
+        byte[] stored = PartitionStreamEditorTests.BuildPartitionStream(8, sourceTags, project, family);
+        var replacement = PartitionStreamEditorTests.TaggedBody(targetTag, BitConverter.GetBytes(-123));
+        var edits = new DowngradePartitionRewriter.ProjectEdits([new(7001, [replacement, replacement, replacement])],
+            new Dictionary<(ulong, int), byte[]> { [(1, 102)] = replacement });
+        var queue = new TestRecordQueue(corruptReply);
+        Assert.True(queue.Configure(sourceSchema, targetSchema, [], [], 8, 2023));
+
+        Assert.Equal(Rewrite(null), Rewrite(queue));
+        Assert.True(queue.Submissions >= 2);
+        Assert.Equal(queue.Submissions, queue.Collections);
+
+        var inspectors = new TestRecordQueue(corruptReply);
+        Assert.True(inspectors.Configure(sourceSchema, targetSchema, [], [], 8, 2023));
+        var serialEvidence = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(20_000), 20_000);
+        var workerEvidence = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(20_000), 20_000);
+        var first = Scan(null, serialEvidence);
+        var parallel = Scan(inspectors, workerEvidence);
+        Assert.Equal(first.Drops, parallel.Drops);
+        Assert.Equal(first.Observed, parallel.Observed);
+        Assert.Equal(serialEvidence.Count, workerEvidence.Count);
+        Assert.True(workerEvidence.Count > 0);
+        Assert.True(inspectors.Submissions >= 2);
+        Assert.Equal(inspectors.Submissions, inspectors.Collections);
+
+        var dropped = new HashSet<ulong> { 1, 3000 };
+        Assert.True(inspectors.SetDropped(dropped.ToArray()));
+        first = Scan(null, serialEvidence, dropped);
+        parallel = Scan(inspectors, workerEvidence, dropped);
+        Assert.Equal(first.Drops, parallel.Drops);
+        Assert.Equal(first.Kept, parallel.Kept);
+        Assert.Equal(first.Observed, parallel.Observed);
+
+        byte[] Rewrite(DowngradeRecordBatch.IQueue? workers)
+        {
+            using var input = new MemoryStream(stored);
+            using var output = new MemoryStream();
+            using var scratch = new MemoryStream();
+            var transcoder = new R22Transcoder(sourceDoc, targetDoc, 8, downgradeRelease: 2023);
+            var written = DowngradePartitionRewriter.Rewrite(input, output, scratch, sourceTags, 8, targetTags, 4,
+                transcoder, new HashSet<ulong>(), new Dictionary<int, uint>(), tagFixer: null, edits,
+                releaseSourceBuffer: true, recordQueue: workers, verifyOutputOnWrite: false);
+            byte[] bytes = output.ToArray();
+            using var readback = new MemoryStream(bytes);
+            string digest = DowngradePartitionRewriter.VerifyOutputAndHash(readback, targetTags, 4);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), digest);
+            Assert.Equal(written.Sha256, digest);
+            bytes[5] ^= 1;
+            Assert.Throws<InvalidDataException>(() => DowngradePartitionRewriter.VerifyOutputAndHash(readback, targetTags, 4));
+            bytes[5] ^= 1;
+            return bytes;
+        }
+
+        (ulong[] Drops, uint[] Kept, long[] Observed) Scan(DowngradeRecordBatch.IQueue? workers,
+            DowngradePartitionRewriter.InspectionResults evidence, HashSet<ulong>? alreadyDropped = null)
+        {
+            using var input = new MemoryStream(stored);
+            using var scratch = new MemoryStream();
+            var transcoder = new R22Transcoder(sourceDoc, targetDoc, 8, downgradeRelease: 2023);
+            if (alreadyDropped != null) transcoder.SetDroppedElementIds(alreadyDropped);
+            var kept = new Dictionary<int, uint>();
+            var observed = new List<long>();
+            var omissions = DowngradePartitionRewriter.Inspect(input, sourceTags, 8, transcoder, scratch,
+                alreadyDropped, kept, observe: record => observed.Add(record.Offset), previousInspection: evidence, recordQueue: workers);
+            return (omissions.Order().ToArray(), kept.OrderBy(pair => pair.Key).Select(pair => pair.Value).ToArray(), observed.ToArray());
+        }
+    }
+
+    public enum PayloadSource { Inline, Queue, Cache }
+
+    [Theory]
+    [InlineData("data", PayloadSource.Inline)]
+    [InlineData("data", PayloadSource.Queue)]
+    [InlineData("data", PayloadSource.Cache)]
+    [InlineData("class", PayloadSource.Inline)]
+    [InlineData("class", PayloadSource.Queue)]
+    [InlineData("class", PayloadSource.Cache)]
+    [InlineData("geometry", PayloadSource.Inline)]
+    [InlineData("geometry", PayloadSource.Queue)]
+    [InlineData("geometry", PayloadSource.Cache)]
+    public void RewriteRefusesARecordThatShouldHaveLeftItsOwnerOut(string failing, PayloadSource payloads)
+    {
+        var setup = UnwritableRecordSetup(failing);
+        // Planning leaves the owner out; the writer below is given no omissions, as a disagreeing queue or cache would.
+        Assert.Equal(new ulong[] { 2 }, setup.Plan());
+
+        var refusal = Assert.Throws<DowngradeRefusedException>(() => setup.Rewrite(payloads));
+        Assert.Equal("partition-transcode-failed", refusal.Kind);
+    }
+
+    [Theory]
+    [InlineData(PayloadSource.Inline)]
+    [InlineData(PayloadSource.Queue)]
+    [InlineData(PayloadSource.Cache)]
+    public void RewriteKeepsUntranslatedHeaderAndUnknownGeometryRecordsBehindTheUnknownTag(PayloadSource payloads)
+    {
+        var setup = UnwritableRecordSetup("header");
+        Assert.Empty(setup.Plan());
+
+        byte[] written = setup.Rewrite(payloads);
+        Assert.Equal(setup.Rewrite(PayloadSource.Inline), written);
+        var unknown = new List<(int Channel, ulong Owner)>();
+        Assert.True(PartitionFraming.Walk(written, setup.TargetTags, 4, record =>
+        {
+            if (record.Body.Length >= 2 && BitConverter.ToUInt16(record.Body.Span) == R22Transcoder.UnknownTag)
+                unknown.Add((record.Channel, record.Owner));
+        }, out string? failure, out _), failure);
+        Assert.Contains((101, 2ul), unknown);
+        Assert.Equal(3, unknown.Count(record => record.Channel == 103));
+        Assert.DoesNotContain(unknown, record => record.Channel == 102);
+    }
+
+    private sealed record UnwritableRecords(
+        Func<ulong[]> Plan, Func<PayloadSource, byte[]> Rewrite, PartitionFraming.Tags TargetTags);
+
+    /// <summary>Three owners of one project block; owner 2 has a record of the named kind that cannot be rewritten.</summary>
+    private UnwritableRecords UnwritableRecordSetup(string failing)
+    {
+        using var source = RootStorage.OpenRead(Synthetic(2026, $"unwritable-{failing}-source.rvt"));
+        using var profile = RootStorage.OpenRead(Synthetic(2023, $"unwritable-{failing}-profile.rvt"));
+        byte[] sourceSchema = PagedGzipStream.Read(source, "Formats", "Latest")!;
+        byte[] targetSchema = PagedGzipStream.Read(profile, "Formats", "Latest")!;
+        var sourceDoc = TfSchemaReader.Parse(sourceSchema);
+        var targetDoc = TfSchemaReader.Parse(targetSchema);
+        var sourceTags = PartitionFraming.TagsOf(new FormatsSchema(sourceDoc))!.Value;
+        var targetTags = PartitionFraming.TagsOf(new FormatsSchema(targetDoc))!.Value;
+        ushort item = (ushort)sourceDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
+        const ushort undeclared = 5;
+        Assert.DoesNotContain(sourceDoc.Classes, c => c.Id == undeclared);
+        // A trailing byte after the object: the class is known, but the body cannot be rewritten.
+        byte[] trailing = PartitionStreamEditorTests.TaggedBody(item, [1, 0, 0, 0, 9]);
+
+        var owners = new ulong[] { 1, 2, 3 };
+        PartitionStreamEditorTests.SpecRecord[] Chain(Func<ulong, byte[]> body) =>
+            [.. owners.Select(owner => new PartitionStreamEditorTests.SpecRecord(owner, body(owner))),
+                new PartitionStreamEditorTests.SpecRecord(ulong.MaxValue, [])];
+        var block = new PartitionStreamEditorTests.SpecBlock(false,
+        [
+            new(101, Chain(owner => owner == 2 && failing == "header" ? trailing : PartitionStreamEditorTests.TaggedBody(1, [(byte)owner]))),
+            new(102, Chain(owner => owner != 2 ? PartitionStreamEditorTests.TaggedBody(item, BitConverter.GetBytes((int)owner)) : failing switch
+            {
+                "data" => trailing,
+                "class" => PartitionStreamEditorTests.TaggedBody(undeclared, [2, 0, 0, 0]),
+                _ => PartitionStreamEditorTests.TaggedBody(item, [2, 0, 0, 0]),
+            })),
+            // Geometry of an undeclared class is copied through behind the unknown tag.
+            new(103, Chain(owner => owner == 2 && failing == "geometry" ? trailing : PartitionStreamEditorTests.TaggedBody(3, [9, 8, 7]))),
+        ]);
+        byte[] stored = PartitionStreamEditorTests.BuildPartitionStream(8, sourceTags, block);
+
+        return new(Plan, Rewrite, targetTags);
+
+        R22Transcoder NewTranscoder() => new(sourceDoc, targetDoc, 8, downgradeRelease: 2023);
+
+        ulong[] Plan()
+        {
+            using var input = new MemoryStream(stored);
+            using var scratch = new MemoryStream();
+            return [.. DowngradePartitionRewriter.Inspect(input, sourceTags, 8, NewTranscoder(), scratch).Order()];
+        }
+
+        byte[] Rewrite(PayloadSource payloads)
+        {
+            var transcoder = NewTranscoder();
+            TestRecordQueue? queue = null;
+            if (payloads == PayloadSource.Queue)
+            {
+                queue = new TestRecordQueue(corruptReply: false);
+                Assert.True(queue.Configure(sourceSchema, targetSchema, [], [], 8, 2023));
+            }
+            using var cache = payloads == PayloadSource.Cache ? new DowngradePayloadCache(new MemoryStream(), 1 << 20) : null;
+            List<DowngradePayloadCache.Entry>? reusable = null;
+            if (cache != null)
+            {
+                var evidence = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(1000), 1000, cache);
+                using var planned = new MemoryStream(stored);
+                using var planScratch = new MemoryStream();
+                DowngradePartitionRewriter.Inspect(planned, sourceTags, 8, transcoder, planScratch, previousInspection: evidence);
+                reusable = evidence.KeepUnaffectedPayloads(new HashSet<ulong>());
+                Assert.NotNull(reusable);
+            }
+            using var input = new MemoryStream(stored);
+            using var output = new MemoryStream();
+            using var scratch = new MemoryStream();
+            DowngradePartitionRewriter.Rewrite(input, output, scratch, sourceTags, 8, targetTags, 4, transcoder,
+                new HashSet<ulong>(), new Dictionary<int, uint>(), tagFixer: null, projectEdits: null,
+                releaseSourceBuffer: true, cache: cache, reusable: reusable, recordQueue: queue);
+            if (queue != null) Assert.True(queue.Collections > 0);
+            if (cache != null) Assert.True(cache.Hits > 0);
+            return output.ToArray();
+        }
+    }
+
+    private sealed class TestRecordQueue(bool corruptReply) : DowngradeRecordBatch.IQueue
+    {
+        private DowngradeRecordBatch.Converter? _converter;
+        private readonly Dictionary<int, byte[]> _replies = [];
+        public int Capacity => 2;
+        internal int Submissions { get; private set; }
+        internal int Collections { get; private set; }
+
+        public bool Configure(byte[] source, byte[] target, byte[] latest, ulong[] dropped, int sourceWidth, int release)
+        {
+            _converter = new(source, target, latest, dropped, sourceWidth, release);
+            return true;
+        }
+
+        public bool SetDropped(ulong[] dropped)
+        {
+            Assert.Empty(_replies);
+            _converter!.SetDropped(dropped);
+            return true;
+        }
+
+        public int Submit(ReadOnlySpan<byte> input, DowngradeRecordBatch.Operation mode)
+        {
+            Assert.True(_replies.Count < Capacity);
+            var bytes = input.ToArray();
+            var reply = mode switch
+            {
+                DowngradeRecordBatch.Operation.Rewrite => _converter!.Rewrite(bytes),
+                DowngradeRecordBatch.Operation.Inspect => _converter!.Inspect(bytes, includeReferences: false),
+                DowngradeRecordBatch.Operation.InspectWithReferences => _converter!.Inspect(bytes, includeReferences: true),
+                _ => throw new InvalidDataException(),
+            };
+            if (corruptReply && Submissions == 0) reply[0] = 0xFF;
+            _replies.Add(Submissions, reply);
+            return Submissions++;
+        }
+
+        public int Collect(int ticket, Span<byte> output)
+        {
+            Assert.True(_replies.Remove(ticket, out var reply));
+            reply.AsSpan().CopyTo(output);
+            Collections++;
+            return reply.Length;
         }
     }
 
@@ -584,6 +862,33 @@ public sealed class DowngradeWriterTests : IDisposable
     }
 
     [Fact]
+    public void Write_ReportsOmittedOwnersByTheirLastNumberedProjectRecord()
+    {
+        string source = Synthetic(2026, "omissions-source.rvt");
+        string profile = Synthetic(2025, "omissions-profile.rvt");
+        using (var root = RootStorage.Open(source, FileMode.Open))
+        {
+            var schema = TfSchemaReader.Read(root)!;
+            var tags = PartitionFraming.TagsOf(new FormatsSchema(schema))!.Value;
+            ushort item = (ushort)schema.Classes.Single(c => c.Name == "SyntheticItem").Id;
+            var parts = root.OpenStorage("Partitions");
+            var lastProject = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, [(202UL, item, new byte[4])]);
+            var family = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: true, [(202UL, 65002, new byte[4])]);
+            using (var tenth = parts.CreateStream("10"))
+                tenth.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, lastProject, family));
+            var earlier = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, [(202UL, 65001, new byte[4])]);
+            using var second = parts.CreateStream("2");
+            second.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, earlier));
+        }
+
+        var plan = DowngradePlanner.Plan(source, profile, GuidRule.Exact, countElements: false);
+        var result = DowngradeWriter.Write(source, profile, P("omissions-output.rvt"), plan, allowLoss: true);
+
+        Assert.Equal([202UL], result.OmittedRecordOwners);
+        Assert.Equal(new KeyValuePair<string, int>("SyntheticItem", 1), Assert.Single(result.OmittedProjectElements!));
+    }
+
+    [Fact]
     public void Write_DowngradedFile_StillOpens_InRvtIO()
     {
         string source = Synthetic(2026, "openable2026.rvt");
@@ -667,6 +972,55 @@ public sealed class DowngradeWriterTests : IDisposable
         Assert.Equal(2020, caps.EffectiveRelease);
         var doc = RvtDocument.Open(output);
         Assert.NotNull(doc.RawData);
+    }
+
+    [Fact]
+    public void Cli_WriteReusesTheCensusAndMatchesTheCheckReport()
+    {
+        string source = Synthetic(2026, "source.rvt");
+        string profile = Synthetic(2025, "profile.rvt");
+        string output = P("output.rvt");
+        string checkReport = P("check.json");
+        string writeReport = P("write.json");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(0, DowngradeCommand.Run([source, "--target-profile", profile, "--check", "--report", checkReport], stdout, stderr));
+        stdout.GetStringBuilder().Clear();
+        Assert.Equal(0, DowngradeCommand.Run([source, "--target-profile", profile, "--output", output, "--allow-loss", "--report", writeReport], stdout, stderr));
+        Assert.Contains("; elements in them:", stdout.ToString());
+        Assert.True(File.Exists(output));
+
+        using var check = JsonDocument.Parse(File.ReadAllText(checkReport));
+        using var write = JsonDocument.Parse(File.ReadAllText(writeReport));
+        foreach (string key in new[] { "classesOnlyInSource", "elementsInClassesOnlyInSource" })
+            Assert.Equal(check.RootElement.GetProperty(key).GetRawText(), write.RootElement.GetProperty(key).GetRawText());
+        Assert.Equal("202", Assert.Single(write.RootElement.GetProperty("omittedRecordOwners").EnumerateArray()).GetString());
+        Assert.False(write.RootElement.TryGetProperty("elementCountFailure", out _));
+    }
+
+    [Fact]
+    public void Cli_WriteReportsInvalidCensusFramingAsInputDamage()
+    {
+        string source = Synthetic(2026, "source.rvt");
+        string profile = Synthetic(2025, "profile.rvt");
+        string output = P("output.rvt");
+        string report = P("report.json");
+        using (var root = RootStorage.Open(source, FileMode.Open))
+        using (var partition = root.OpenStorage("Partitions").OpenStream("1"))
+        {
+            partition.SetLength(0);
+            partition.Write(new byte[8]);
+        }
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        Assert.Equal(2, DowngradeCommand.Run([source, "--target-profile", profile, "--output", output, "--report", report], stdout, stderr));
+        Assert.False(File.Exists(output));
+        Assert.Empty(stdout.ToString());
+        Assert.Contains("Partition stream 1 is damaged", stderr.ToString());
+        using var json = JsonDocument.Parse(File.ReadAllText(report));
+        Assert.Equal("truncated-or-damaged", json.RootElement.GetProperty("kind").GetString());
     }
 
     [Fact]

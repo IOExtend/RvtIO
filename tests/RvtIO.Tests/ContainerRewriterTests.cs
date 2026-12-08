@@ -16,6 +16,21 @@ public sealed class ContainerRewriterTests : IDisposable
 
     private string P(string name) => Path.Combine(_folder, name);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ContainerStreamHash_MatchesSha256AcrossWritesAndResets(bool useManaged)
+    {
+        var input = new byte[3 * 1024 * 1024 + 67];
+        new Random(2718).NextBytes(input);
+        using var hash = new ContainerStreamHash(useManaged);
+        hash.Append(input.AsSpan(0, 17));
+        hash.Append(input.AsSpan(17, 1024 * 1024));
+        hash.Append(input.AsSpan(17 + 1024 * 1024));
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(input)), hash.Finish());
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(Array.Empty<byte>())), hash.Finish());
+    }
+
     /// <summary>Deterministic bytes that do not repeat inside a sector.</summary>
     private static byte[] Content(string seed, int length)
     {
@@ -372,6 +387,52 @@ public sealed class ContainerRewriterTests : IDisposable
         Assert.NotNull(seen);
         Assert.Equal(_folder, Path.GetDirectoryName(seen));
         AssertOnlyFiles("source.rvt");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GeneratedStreamVerifierReadsTheFinishedContainerBeforeItCanBePublished(bool damage)
+    {
+        string source = CreateSource();
+        string output = P("output.rvt");
+        byte[] bytes = [2, 7, 11];
+        var generated = new Dictionary<string, Func<Stream, ContainerEntry>>
+        {
+            ["Small"] = stream =>
+            {
+                stream.Write(bytes);
+                return new ContainerEntry(true, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
+            },
+        };
+        int reads = 0;
+        ContainerRewriteResult Rewrite() => ContainerRewriter.Rewrite(source, output, NoReplacements,
+            temporary =>
+            {
+                if (!damage) return;
+                using var root = RootStorage.Open(temporary, FileMode.Open);
+                using var input = root.OpenStream("Small");
+                input.WriteByte(3);
+            },
+            generated: generated, verifyGenerated: (path, stream) =>
+            {
+                Assert.Equal("Small", path);
+                Assert.False(File.Exists(output));
+                reads++;
+                return Convert.ToHexString(SHA256.HashData(stream));
+            });
+
+        if (damage)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => Rewrite());
+            Assert.Contains("'Small' reads other bytes", error.Message);
+            AssertOnlyFiles("source.rvt");
+        }
+        else
+        {
+            ContainerRewriter.CheckWritten(output, Rewrite().Entries);
+        }
+        Assert.Equal(1, reads);
     }
 
     [SkippableFact]

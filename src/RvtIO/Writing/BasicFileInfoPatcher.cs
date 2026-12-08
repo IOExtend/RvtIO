@@ -4,8 +4,8 @@ using System.Text;
 namespace RvtIO.Writing;
 
 /// <summary>
-/// Patches the raw bytes of the <c>BasicFileInfo</c> stream when a file is downgraded: every UTF-16LE
-/// occurrence of the source release year becomes the target year, the stream version dword and the build
+/// Patches the raw bytes of the <c>BasicFileInfo</c> stream when a file is downgraded: release years
+/// outside saved and central model paths become the target year, the stream version dword and the build
 /// string are taken from the profile file, and the length-prefixed UTF-16 build value is re-written with
 /// its own length prefix (so a profile build of another length is accepted and the following values shift).
 /// The key-value text block of the stream is free text and is patched in place.
@@ -17,7 +17,12 @@ internal static class BasicFileInfoPatcher
         string from = sourceRelease.ToString(System.Globalization.CultureInfo.InvariantCulture);
         string to = targetRelease.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (from.Length != 4 || to.Length != 4) throw new ArgumentException("Releases must be four-digit years.");
-        byte[] patched = from == to ? [.. data] : ReplaceAll(data, Encoding.Unicode.GetBytes(from), Encoding.Unicode.GetBytes(to), required: true);
+        var sourceFields = Parsing.BasicFileInfoReader.Parse(data);
+        byte[][] paths = [.. new[] { "LastSavePath", "Last Save Path", "Central Model Path" }
+            .Select(key => sourceFields.GetValueOrDefault(key)).OfType<string>().Where(path => path.Length != 0)
+            .Distinct(StringComparer.Ordinal).Select(Encoding.Unicode.GetBytes)];
+        byte[] patched = from == to ? [.. data] : ReplaceAll(data, Encoding.Unicode.GetBytes(from),
+            Encoding.Unicode.GetBytes(to), paths, required: true);
 
         if (profileData is not null)
         {
@@ -29,13 +34,14 @@ internal static class BasicFileInfoPatcher
                 BinaryPrimitives.WriteInt32LittleEndian(patched.AsSpan(0, 4), streamVersionValue);
             }
 
-            string? sourceBuild = Parsing.BasicFileInfoReader.Parse(data).GetValueOrDefault("Build");
+            string? sourceBuild = sourceFields.GetValueOrDefault("Build");
             if (profileFields.TryGetValue("Build", out string? profileBuild) && sourceBuild is not null && profileBuild != sourceBuild)
             {
                 // The standalone value: [i32 length][UTF-16 chars]; the length prefix is rewritten with it.
                 patched = ReplaceLengthPrefixed(patched, sourceBuild, profileBuild);
                 // Any occurrence in the trailing key-value text block.
-                patched = ReplaceAll(patched, Encoding.Unicode.GetBytes(sourceBuild), Encoding.Unicode.GetBytes(profileBuild), required: false);
+                patched = ReplaceAll(patched, Encoding.Unicode.GetBytes(sourceBuild),
+                    Encoding.Unicode.GetBytes(profileBuild), paths, required: false);
             }
         }
 
@@ -65,19 +71,28 @@ internal static class BasicFileInfoPatcher
         return data;
     }
 
-    private static byte[] ReplaceAll(byte[] data, byte[] oldBytes, byte[] newBytes, bool required)
+    private static byte[] ReplaceAll(byte[] data, byte[] oldBytes, byte[] newBytes, byte[][] paths, bool required)
     {
-        var patched = new byte[data.Length];
-        Buffer.BlockCopy(data, 0, patched, 0, data.Length);
+        var pathRanges = new List<(int Start, int End)>();
+        foreach (byte[] path in paths)
+            for (int start = IndexOf(data, path, 0); start >= 0; start = IndexOf(data, path, start + path.Length))
+                pathRanges.Add((start, start + path.Length));
+
+        using var output = new MemoryStream(data.Length);
         int replacements = 0;
-        for (int at = IndexOf(patched, oldBytes, 0); at >= 0; at = IndexOf(patched, oldBytes, at + newBytes.Length))
+        int copied = 0;
+        for (int at = IndexOf(data, oldBytes, 0); at >= 0; at = IndexOf(data, oldBytes, at + oldBytes.Length))
         {
-            newBytes.CopyTo(patched, at);
+            if (pathRanges.Any(path => at < path.End && at + oldBytes.Length > path.Start)) continue;
+            output.Write(data.AsSpan(copied, at - copied));
+            output.Write(newBytes);
+            copied = at + oldBytes.Length;
             replacements++;
         }
         if (replacements == 0 && required)
             throw new InvalidDataException($"BasicFileInfo holds no expected '{Encoding.Unicode.GetString(oldBytes)}' value to patch.");
-        return patched;
+        output.Write(data.AsSpan(copied));
+        return output.ToArray();
     }
 
     private static int IndexOf(byte[] haystack, byte[] needle, int start)

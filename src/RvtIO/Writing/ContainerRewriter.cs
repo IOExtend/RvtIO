@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Globalization;
-using System.Security.Cryptography;
 using OpenMcdf;
 
 namespace RvtIO.Writing;
@@ -61,17 +60,25 @@ internal static class ContainerRewriter
     /// container) holds the given bytes.</summary>
     /// <param name="beforeCheck">Called with the path of the temporary file once it is written and before it is read back; tests change the file there.</param>
     /// <param name="beforePublish">Called after verification, before the temporary file is moved to its final path.</param>
+    /// <param name="verifyGenerated">If supplied, validates and hashes each generated stream in the finished temporary file.</param>
     /// <exception cref="ArgumentException">A key names no stream of the source (it may name a storage), or two keys name the same stream.</exception>
     /// <exception cref="IOException">The output exists (the source itself included), its folder is missing, the source is open for writing in
     /// another process (Windows only), or a file cannot be read or written.</exception>
     /// <exception cref="InvalidDataException">The source directory is damaged, or the written file differs from what was meant to be written.</exception>
     internal static ContainerRewriteResult Rewrite(string sourcePath, string outputPath, IReadOnlyDictionary<string, byte[]> replacements,
-        Action<string>? beforeCheck = null, Action? beforePublish = null)
+        Action<string>? beforeCheck = null, Action? beforePublish = null,
+        IReadOnlyDictionary<string, Func<Stream, ContainerEntry>>? generated = null,
+        Func<string, Stream, string>? verifyGenerated = null)
     {
         var replacementByName = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, bytes) in replacements)
             if (!replacementByName.TryAdd(name, bytes))
                 throw new ArgumentException($"The replacement map names the stream '{name}' twice (names compare without regard to case).", nameof(replacements));
+        var generatedByName = new Dictionary<string, Func<Stream, ContainerEntry>>(StringComparer.OrdinalIgnoreCase);
+        if (generated is not null)
+            foreach (var (name, write) in generated)
+                if (replacementByName.ContainsKey(name) || !generatedByName.TryAdd(name, write))
+                    throw new ArgumentException($"The replacement map names the stream '{name}' twice (names compare without regard to case).", nameof(generated));
 
         string output = Path.GetFullPath(outputPath);
         if (File.Exists(output) || Directory.Exists(output))
@@ -79,9 +86,10 @@ internal static class ContainerRewriter
         string temporary = Path.Combine(Path.GetDirectoryName(output)!, $".{Path.GetFileName(output)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            var result = WriteTemporary(sourcePath, temporary, replacementByName);
+            var result = WriteTemporary(sourcePath, temporary, replacementByName, generatedByName);
             beforeCheck?.Invoke(temporary);
-            CheckWritten(temporary, result.Entries, result.RootStorage);
+            CheckWritten(temporary, result.Entries, result.RootStorage, verifyGenerated is null ? null
+                : (path, stream) => generatedByName.ContainsKey(path) ? verifyGenerated(path, stream) : null);
             beforePublish?.Invoke();
             File.Move(temporary, output, overwrite: false);
             return result;
@@ -98,7 +106,8 @@ internal static class ContainerRewriter
         }
     }
 
-    private static ContainerRewriteResult WriteTemporary(string sourcePath, string temporary, Dictionary<string, byte[]> replacements)
+    private static ContainerRewriteResult WriteTemporary(string sourcePath, string temporary, Dictionary<string, byte[]> replacements,
+        Dictionary<string, Func<Stream, ContainerEntry>> generated)
     {
         using var sourceFile = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var source = RootStorage.Open(sourceFile, StorageModeFlags.LeaveOpen);
@@ -111,13 +120,13 @@ internal static class ContainerRewriter
         {
             using (var destination = RootStorage.Create(temporaryFile, version, StorageModeFlags.LeaveOpen))
             {
-                Copy(source, destination, "", replacements, used, entries, new byte[BufferLength], 0);
+                Copy(source, destination, "", replacements, generated, used, entries, new byte[BufferLength], 0);
                 rootMetadata = CopyRootMetadata(source, destination);
             }
             temporaryFile.Flush(flushToDisk: true);
         }
 
-        foreach (string name in replacements.Keys)
+        foreach (string name in replacements.Keys.Concat(generated.Keys))
             if (!used.Contains(name))
                 throw new ArgumentException($"The replacement map names '{name}', which is not a stream of the source.", nameof(replacements));
         return new ContainerRewriteResult(entries, used.Count, rootMetadata);
@@ -136,7 +145,8 @@ internal static class ContainerRewriter
         };
     }
 
-    private static void Copy(Storage from, Storage to, string prefix, Dictionary<string, byte[]> replacements, HashSet<string> used,
+    private static void Copy(Storage from, Storage to, string prefix, Dictionary<string, byte[]> replacements,
+        Dictionary<string, Func<Stream, ContainerEntry>> generated, HashSet<string> used,
         Dictionary<string, ContainerEntry> entries, byte[] buffer, int depth)
     {
         if (depth > MaxDepth) throw new InvalidDataException($"The directory nests storages deeper than {MaxDepth} levels at '{prefix}'.");
@@ -150,12 +160,20 @@ internal static class ContainerRewriter
                 var destinationChild = to.CreateStorage(entry.Name);
                 var metadata = ReadStorageMetadata(sourceChild);
                 Add(entries, path, new ContainerEntry(false, 0, "", metadata));
-                Copy(sourceChild, destinationChild, path + "/", replacements, used, entries, buffer, depth + 1);
+                Copy(sourceChild, destinationChild, path + "/", replacements, generated, used, entries, buffer, depth + 1);
                 ApplyStorageMetadata(destinationChild, metadata);
                 continue;
             }
 
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            if (generated.TryGetValue(path, out var write))
+            {
+                using var output = to.CreateStream(entry.Name);
+                Add(entries, path, write(output));
+                used.Add(path);
+                continue;
+            }
+
+            using var hash = new ContainerStreamHash();
             long length = 0;
             using (var output = to.CreateStream(entry.Name))
             {
@@ -163,7 +181,7 @@ internal static class ContainerRewriter
                 {
                     used.Add(path);
                     output.Write(bytes);
-                    hash.AppendData(bytes);
+                    hash.Append(bytes);
                     length = bytes.Length;
                 }
                 else
@@ -173,14 +191,14 @@ internal static class ContainerRewriter
                     while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         output.Write(buffer, 0, read);
-                        hash.AppendData(buffer, 0, read);
+                        hash.Append(buffer.AsSpan(0, read));
                         length += read;
                     }
                     if (length != entry.Length)
                         throw new InvalidDataException($"Stream '{path}' holds {length.ToString("N0", CultureInfo.InvariantCulture)} of its {entry.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes.");
                 }
             }
-            Add(entries, path, new ContainerEntry(true, length, Convert.ToHexString(hash.GetHashAndReset())));
+            Add(entries, path, new ContainerEntry(true, length, hash.Finish()));
         }
     }
 
@@ -213,14 +231,17 @@ internal static class ContainerRewriter
     /// <paramref name="expected"/>, each storage with its directory-entry metadata and each stream with its length and SHA-256.</summary>
     /// <exception cref="InvalidDataException">The first difference, named by its path.</exception>
     internal static void CheckWritten(string path, IReadOnlyDictionary<string, ContainerEntry> expected,
-        StorageDirectoryMetadata? expectedRoot = null)
+        StorageDirectoryMetadata? expectedRoot = null) => CheckWritten(path, expected, expectedRoot, null);
+
+    private static void CheckWritten(string path, IReadOnlyDictionary<string, ContainerEntry> expected,
+        StorageDirectoryMetadata? expectedRoot, Func<string, Stream, string?>? readGeneratedDigest)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var root = RootStorage.Open(file, StorageModeFlags.LeaveOpen);
         if (expectedRoot is { } rootWant)
             VerifyRootMetadata(root, rootWant);
         var found = new HashSet<string>(StringComparer.Ordinal);
-        Verify(root, "", expected, found, new byte[BufferLength], 0);
+        Verify(root, "", expected, found, new byte[BufferLength], 0, readGeneratedDigest);
         foreach (string name in expected.Keys)
             if (!found.Contains(name))
                 throw new InvalidDataException($"The written container lacks '{name}'.");
@@ -245,7 +266,8 @@ internal static class ContainerRewriter
             throw new InvalidDataException($"Storage '{path}' was written with modified FILETIME {want.ModifiedFileTime.ToString(CultureInfo.InvariantCulture)} and has {storage.ModifiedFileTime.ToString(CultureInfo.InvariantCulture)}.");
     }
 
-    private static void Verify(Storage storage, string prefix, IReadOnlyDictionary<string, ContainerEntry> expected, HashSet<string> found, byte[] buffer, int depth)
+    private static void Verify(Storage storage, string prefix, IReadOnlyDictionary<string, ContainerEntry> expected,
+        HashSet<string> found, byte[] buffer, int depth, Func<string, Stream, string?>? readGeneratedDigest)
     {
         if (depth > MaxDepth) throw new InvalidDataException($"The written container nests storages deeper than {MaxDepth} levels at '{prefix}'.");
         foreach (var entry in storage.EnumerateEntries())
@@ -258,28 +280,32 @@ internal static class ContainerRewriter
                 if (want.IsStream) throw new InvalidDataException($"'{path}' was written as a stream and is a storage.");
                 var child = storage.OpenStorage(entry.Name);
                 VerifyStorageMetadata(child, path, want.Storage);
-                Verify(child, path + "/", expected, found, buffer, depth + 1);
+                Verify(child, path + "/", expected, found, buffer, depth + 1, readGeneratedDigest);
                 continue;
             }
             if (!want.IsStream) throw new InvalidDataException($"'{path}' was written as a storage and is a stream.");
             // The declared length of the directory entry must be the written one; a stream whose sectors are missing reads as empty.
             if (entry.Length != want.Length)
                 throw new InvalidDataException($"Stream '{path}' was written with {want.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes and its directory entry declares {entry.Length.ToString("N0", CultureInfo.InvariantCulture)}.");
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            long length = 0;
-            using (var input = storage.OpenStream(entry.Name))
-            {
-                int read;
-                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    hash.AppendData(buffer, 0, read);
-                    length += read;
-                }
-            }
-            if (length != want.Length)
-                throw new InvalidDataException($"Stream '{path}' was written with {want.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes and reads {length.ToString("N0", CultureInfo.InvariantCulture)}.");
-            if (Convert.ToHexString(hash.GetHashAndReset()) != want.Sha256)
+            using var input = storage.OpenStream(entry.Name);
+            string digest = readGeneratedDigest?.Invoke(path, input) ?? ReadDigest(input, path, want.Length, buffer);
+            if (digest != want.Sha256)
                 throw new InvalidDataException($"Stream '{path}' reads other bytes than were written.");
         }
+    }
+
+    private static string ReadDigest(Stream input, string path, long expectedLength, byte[] buffer)
+    {
+        using var hash = new ContainerStreamHash();
+        long length = 0;
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            hash.Append(buffer.AsSpan(0, read));
+            length += read;
+        }
+        if (length != expectedLength)
+            throw new InvalidDataException($"Stream '{path}' was written with {expectedLength.ToString("N0", CultureInfo.InvariantCulture)} bytes and reads {length.ToString("N0", CultureInfo.InvariantCulture)}.");
+        return hash.Finish();
     }
 }
