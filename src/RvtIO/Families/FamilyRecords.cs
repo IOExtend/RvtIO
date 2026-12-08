@@ -88,7 +88,11 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
     double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<int>> Loops,
     IReadOnlyDictionary<int, FamilyProfileCurve> ProfileCurves, IReadOnlyDictionary<int, int[]> FaceHistory,
     IReadOnlyDictionary<int, int[]> EdgeHistory, IReadOnlyDictionary<int, int> FaceMaterials,
-    IReadOnlyDictionary<int, int>? FaceFacets = null);
+    IReadOnlyDictionary<int, int>? FaceFacets = null)
+{
+    /// <summary>The material painted over a face, by the tag of the face (<c>GeomMaterialMarker</c>); null when none is.</summary>
+    public IReadOnlyDictionary<int, int>? PaintedFaces { get; init; }
+}
 
 /// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is

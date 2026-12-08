@@ -349,6 +349,11 @@ API between minor releases.
   nothing holds leaves the type `underdetermined`. A sketch with such a side and a perpendicular constraint, or with a
   horizontal or vertical constraint that is not read to hold a line along an axis (a sketch with points among them), is
   refused as `unrecognized-reference`, and so is a side that an angular dimension measures. A sweep path stays along the axes.
+- A face of an extrusion that is painted over the material a family parameter gives keeps its paint in every type, in the
+  computed shape and in the page; before, such a family failed the comparison with its saved type. Paint on one of several
+  faces at one end of an extrusion is refused as `unsupported-construct`, and a cut through a painted solid is refused as
+  `degenerate-geometry` in a type where the faces of the solid differ in material. Paint on a revolution or a sweep whose
+  material a parameter gives is not read yet.
 
 ### Changed
 

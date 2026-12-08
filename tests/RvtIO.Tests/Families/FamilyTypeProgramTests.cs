@@ -51,7 +51,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MayBeEmpty ParameterId Sign SourceElementId Terms")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
-    [InlineData(typeof(FamilyExtrusion), "Arcs Axis ElementId End Loops MaterialParameterId Materials Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyExtrusion), "Arcs Axis ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius StartQuarter Way")]
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId Loops MaterialParameterId Materials Normal PlanePosition VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
@@ -81,6 +81,23 @@ public class FamilyTypeProgramTests
             [(Width, double.NaN), (Height, 2)]);
 
         Assert.Equal(["", "", "degenerate-geometry", "underdetermined", "inconsistent"], codes);
+    }
+
+    // The painted face keeps its paint in the page too, where the type gives the others another material.
+    [SkippableFact]
+    public void APaintedFaceIsComputedAsInCSharp()
+    {
+        var prepared = Prepared(Model(SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            PaintedFaces = new Dictionary<int, int> { [3] = 7 },
+        }) with { Associations = [new(SyntheticFamily.Extrusion, -1002107, Finish)] }));
+
+        var codes = AssertSame(prepared, [(Width, 3), (Height, 2), (Finish, 8)], [(Width, 5), (Height, 4), (Finish, 9)]);
+
+        Assert.Equal(["", ""], codes);
+        var element = Assert.Single(ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Finish] = 8 }, MaterialOf, 0).Elements!);
+        Assert.Equal([7, 8], element.Meshes.Select(mesh => mesh.MaterialId).Order());
     }
 
     // At the narrow width the slanted side crosses the side facing it.

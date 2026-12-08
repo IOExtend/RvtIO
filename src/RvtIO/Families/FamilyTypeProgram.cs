@@ -34,19 +34,24 @@ internal static class FamilyTypeProgram
             .Concat(model.Placements.Select(placement => placement.VisibilityParameterId))
             .OfType<long>().Distinct().Order().ToList();
 
-        // The stored face of each face of a form: the material it has without a parameter, and what gives it one without its own.
+        // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
+        // what gives it one without its own.
         var extrusions = model.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
         var finishes = forms.ToDictionary(form => form.ElementId, form => form.MaterialParameterId);
         var faces = prepared.Faces!.Select(pair =>
         {
             var ((element, key), held) = (pair.Key, pair.Value);
             bool extruded = extrusions.TryGetValue(element, out var extrusion);
-            int own = extruded ? extrusion!.Materials.GetValueOrDefault(key) : Math.Max(held.RenderStyleId ?? 0, 0);
+            int paint = 0;
+            bool painted = extruded && extrusion!.Paint?.TryGetValue(key, out paint) == true;
+            int own = painted ? paint
+                : extruded ? extrusion!.Materials.GetValueOrDefault(key) : Math.Max(held.RenderStyleId ?? 0, 0);
             int fallback = materialOf(new GeoFace([0, 0, 0], [0, 0, 1])
             {
                 GeometryStyle = held.GeometryStyle, NestedRenderStyleId = held.NestedRenderStyleId,
             });
-            return (Element: element, Key: key, Own: own, Fallback: fallback, Parameter: finishes[element]);
+            return (Element: element, Key: key, Own: own, Fallback: fallback, Painted: painted,
+                Parameter: painted ? null : finishes[element]);
         }).ToList();
         var candidates = faces.SelectMany(face => face.Parameter is long parameter
                 ? types.Where(values => values.ContainsKey(parameter)).Select(values => (int)values[parameter])
@@ -76,7 +81,9 @@ internal static class FamilyTypeProgram
             foreach (var element in faces.GroupBy(face => face.Element))
             {
                 json.WriteStartObject(Id(element.Key));
-                foreach (var face in element) Integers(Key(face.Key), [face.Own, face.Fallback]);
+                // A third number marks a painted face.
+                foreach (var face in element)
+                    Integers(Key(face.Key), face.Painted ? [face.Own, face.Fallback, 1] : [face.Own, face.Fallback]);
                 json.WriteEndObject();
             }
             json.WriteEndObject();
