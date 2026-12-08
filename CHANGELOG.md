@@ -43,6 +43,8 @@ API between minor releases.
 - Print the lines that structural columns and cut back or joined framing members draw for their hidden webs and flanges
   in elevations and sections, each ending where its own side of the member ends, and leave out those of a line
   subcategory the view hides.
+- Print the hidden web lines of framing members on Fine plans, and in a wireframe plan that shows surface patterns
+  also the web seen through the top of the member.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

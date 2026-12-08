@@ -47,8 +47,40 @@ public static partial class PlanPrinter
     }
 
     /// <param name="Hidden">A member under an opaque floor: its outline is drawn with the hidden-line pattern.</param>
+    /// <param name="Under">The lines inside the outline that a wireframe plan shows through the top of the member.</param>
     internal sealed record FramingProfile(List<(double X, double Y)> Ring, int PenNumber, PdfColor Color,
-        PdfColor? Fill, double Height, bool Hidden = false);
+        PdfColor? Fill, double Height, bool Hidden = false,
+        List<((double X, double Y) From, (double X, double Y) To)>? Under = null);
+
+    /// <summary>The upright faces of a member that stand inside its outline, each seen from above as a line, such as
+    /// the web of a beam under its top flange.</summary>
+    private static List<((double X, double Y) From, (double X, double Y) To)> UprightFaceLines(GeometryData geometry,
+        List<(double X, double Y)> ring)
+    {
+        var lines = new List<((double X, double Y) From, (double X, double Y) To)>();
+        foreach (var face in geometry.Faces)
+        {
+            if (face is not { ExcludedFromTopPlan: false, PlaneSurface: true, Normal: [var nx, var ny, var nz],
+                    OuterVertices: { Count: >= 3 } outer }
+                || Math.Abs(nz) > 1e-6 || outer.Any(point => point.Length < 3))
+                continue;
+
+            double Along((double X, double Y) point) => point.Y * nx - point.X * ny;
+            var points = outer.Select(InPlan).ToList();
+            var from = points.MinBy(Along);
+            var to = points.MaxBy(Along);
+            if (Along(to) - Along(from) > 1e-3 && !ring.Select((start, index) => (start, End: ring[(index + 1) % ring.Count]))
+                    .Any(edge => OnLine(from, edge.start, edge.End) && OnLine(to, edge.start, edge.End)))
+                lines.Add((from, to));
+        }
+        return lines;
+
+        static bool OnLine((double X, double Y) point, (double X, double Y) a, (double X, double Y) b)
+        {
+            double dx = b.X - a.X, dy = b.Y - a.Y, length = Math.Sqrt(dx * dx + dy * dy);
+            return length > 1e-3 && Math.Abs(dx * (point.Y - a.Y) - dy * (point.X - a.X)) / length < 1e-3;
+        }
+    }
 
     /// <param name="outlineOnly">Takes the covering top face whatever its graphics style, for a member whose outline
     /// is drawn with the hidden-line style instead.</param>

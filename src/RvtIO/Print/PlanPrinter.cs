@@ -201,7 +201,11 @@ public static partial class PlanPrinter
         }
         foreach (var wall in walls) { Grow(wall.X1, wall.Y1); Grow(wall.X2, wall.Y2); }
         foreach (var column in columns) Grow(column.Item1, column.Item2);
-        var framingProfiles = content.FramingProfiles?.Select(profile => profile with { Ring = MapPolygon(profile.Ring) }).ToList();
+        var framingProfiles = content.FramingProfiles?.Select(profile => profile with
+        {
+            Ring = MapPolygon(profile.Ring),
+            Under = profile.Under?.Select(line => (Map(line.From.X, line.From.Y), Map(line.To.X, line.To.Y))).ToList(),
+        }).ToList();
         foreach (var profile in framingProfiles ?? [])
             foreach (var point in profile.Ring) Grow(point.X, point.Y);
         var projectedFloorOutlines = content.ProjectedFloorOutlines?.Select(MapPolygon).ToList();
@@ -1322,8 +1326,21 @@ public static partial class PlanPrinter
                     && framingBounds[2] >= framingRange.Bottom && framingBounds[5] <= framingRange.Cut
                     && ProjectFramingTop(document, geometry, framingSurfacePatterns) is { } framing)
                 {
-                    (framingProfiles ??= []).Add(framing);
+                    (framingProfiles ??= []).Add(wireframePatterns
+                        ? framing with { Under = UprightFaceLines(geometry, framing.Ring) } : framing);
                     foreach (var point in framing.Ring) Grow(point.X, point.Y);
+                    // The family draws lines of its own over the member, such as the hidden web under its top flange.
+                    foreach (var line in geometry.ViewFacingLines ?? [])
+                    {
+                        if (line.Axis[2] > -1 + 1e-9 || line.DetailCondition is { } condition
+                            && !Parsing.GRepParserV2.CompareSerializedInteger(3, condition.Comparison, condition.Level)
+                            || document.RawData.GraphicsStylePens?.TryGetValue(line.StyleId, out var lineStyle) == true
+                            && hiddenCategories?.Contains(lineStyle.CategoryId) == true)
+                            continue;
+                        var (x1, y1) = InPlan(line.Start);
+                        var (x2, y2) = InPlan(line.End);
+                        (fixtureLines ??= []).Add((x1, y1, x2, y2, line.StyleId));
+                    }
                     // A wireframe hides nothing behind a beam. A structural plan shows the surface pattern of a floor
                     // over a beam, so there the beam hides only what is outside that floor.
                     var floorsOver = lowerRange == null || wireframePatterns ? [] : CoversOver(
@@ -2253,6 +2270,13 @@ public static partial class PlanPrinter
                 dash = length => page.SetDashPoints(LinePatterns.FitEndpointDashes(length / scale * 72 / 25.4, pattern));
             DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, null, clipRect, ink: framing.Color, beforeEdge: dash);
             if (dash != null) page!.ResetDash();
+            foreach (var (from, to) in framing.Under ?? [])
+            {
+                var (x0, y0, x1, y1) = (from.X, from.Y, to.X, to.Y);
+                if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
+                    clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+                canvas.DrawLine(ToX(x0), ToY(y0), ToX(x1), ToY(y1), pen, framing.Color);
+            }
         }
         if (content.GenericModelLines is { Count: > 0 } genericModelLines)
         {
