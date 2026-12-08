@@ -296,6 +296,7 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
         => backing != null && entries[index].Memory == null ? new Block(backing, entries[index], start, length) : null;
     internal void Add(Chunk chunk) => entries.Add(chunk);
     internal void Add(byte[] data) => Add(backing?.Add(data) ?? new Chunk(data.Length, data, 0));
+    internal void AddBorrowed(ReadOnlySpan<byte> data) => Add(backing?.Add(data) ?? new Chunk(data.Length, data.ToArray(), 0));
     internal void AddRange(PartitionChunks chunks) => entries.AddRange(chunks.entries);
 
     internal PartitionChunks Select(IEnumerable<int> indices)

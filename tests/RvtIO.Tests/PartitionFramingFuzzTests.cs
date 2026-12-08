@@ -197,9 +197,10 @@ public class PartitionFramingFuzzTests
         Assert.True(PartitionFraming.Walk(raw, FramingTags(), 4, _ => { }, out var failure, out _, segmentBytes: reference), failure);
         using var input = new MemoryStream(raw, writable: false);
         input.Position = input.Length;
-        var streamed = new List<byte[]>();
+        using var scratch = new MemoryStream();
+        var streamed = new PartitionChunks(new PartitionChunks.Backing(scratch));
         int calls = 0;
-        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => { }, out failure, out _, onSegment: streamed.Add,
+        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => { }, out failure, out _, onSegment: streamed.AddBorrowed,
             inflateBatch: batchInflation ? packet =>
             {
                 calls++;

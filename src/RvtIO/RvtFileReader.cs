@@ -2354,7 +2354,7 @@ public partial class RvtFileReader
             bool exact;
             if (raw == null)
                 exact = PartitionFraming.WalkStream(stream!, tags, idWidth, Collect, out framingFailure, out _,
-                    onSegment: segments.Add, inflateBatch: BrowserInflatePartitionMembers, verifiedPayloadLength: verifiedPayloadLength);
+                    onSegment: segments.AddBorrowed, inflateBatch: BrowserInflatePartitionMembers, verifiedPayloadLength: verifiedPayloadLength);
             else
             {
                 var resident = new List<byte[]>();

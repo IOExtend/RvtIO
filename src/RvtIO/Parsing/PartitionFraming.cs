@@ -47,6 +47,8 @@ internal static class PartitionFraming
     internal readonly record struct FamilyItem(string ContentKey, ProjectItem Item);
 
     internal delegate byte[]? CrossingRecordBuffer(ReadOnlySpan<byte> prefix, int length);
+    /// <summary>The inflated segment is borrowed for the duration of the callback.</summary>
+    internal delegate void StreamSegmentSink(ReadOnlySpan<byte> segment);
 
     /// <summary>A partition stream read by its framing: the output of every segment in file order, and the records of the project's own block
     /// (the null-key map) in file order, without the chain terminators. The records of the keyed blocks (loaded family documents) are not listed.
@@ -140,18 +142,19 @@ internal static class PartitionFraming
     internal static bool Walk(byte[] raw, Tags tags, int idWidth, Action<Record> onRecord, out string? failure, out int blocks,
         List<int>? segmentLengths = null, List<byte[]>? segmentBytes = null)
         => WalkCore(() => new Cursor(raw, paged: true), tags, idWidth, onRecord, out failure, out blocks,
-            segmentLengths, segmentBytes is null ? null : segmentBytes.Add, incremental: false);
+            segmentLengths, segmentBytes is null ? null : segmentBytes.Add, storeSegment: null, incremental: false);
 
     internal static bool WalkStream(Stream raw, Tags tags, int idWidth, Action<Record> onRecord, out string? failure, out int blocks,
-        List<int>? segmentLengths = null, Action<byte[]>? onSegment = null, Func<byte[], byte[]>? inflateBatch = null,
+        List<int>? segmentLengths = null, StreamSegmentSink? onSegment = null, Func<byte[], byte[]>? inflateBatch = null,
         long? verifiedPayloadLength = null)
         => WalkCore(() => new Cursor(raw, lookahead: onSegment != null && inflateBatch != null, verifiedPayloadLength),
             tags, idWidth,
-            onRecord, out failure, out blocks, segmentLengths, onSegment,
+            onRecord, out failure, out blocks, segmentLengths, retainSegment: null, storeSegment: onSegment,
             incremental: true, inflateBatch: inflateBatch);
 
     private static bool WalkCore(Func<Cursor> open, Tags tags, int idWidth, Action<Record> onRecord,
-        out string? failure, out int blocks, List<int>? segmentLengths, Action<byte[]>? onSegment, bool incremental,
+        out string? failure, out int blocks, List<int>? segmentLengths, Action<byte[]>? retainSegment, StreamSegmentSink? storeSegment,
+        bool incremental,
         Func<byte[], byte[]>? inflateBatch = null)
     {
         failure = null;
@@ -162,7 +165,8 @@ internal static class PartitionFraming
             Require(input.U32() == 9 && input.U32() == 0, "format");
             var keys = new HashSet<string>();
             var scratch = new InflateScratch();
-            using var prefetch = onSegment != null && (inflateBatch != null || (!incremental && !OperatingSystem.IsBrowser()))
+            using var prefetch = (retainSegment != null || storeSegment != null)
+                && (inflateBatch != null || (!incremental && !OperatingSystem.IsBrowser()))
                 ? new SegmentPrefetch(tags, inflateBatch) : null;
             long inflated = 0; // bytes of records already emitted
             using var chain = new MemoryStream();
@@ -207,29 +211,35 @@ internal static class PartitionFraming
                     if (mode is 0 or 2) Require(chainIndex == null, "chain-start");
                     else Require(chainIndex == index, "chain-continuation");
                     chainIndex = index;
-                    byte[]? decoded = prefetched ? prefetch!.Take() : null;
-                    if (decoded == null)
+                    ReadOnlyMemory<byte> decoded = default;
+                    if (!prefetched)
                     {
                         int before = (int)chain.Length;
                         Inflate(payload, chain, scratch);
                         int length = (int)chain.Length - before;
                         segmentLengths?.Add(length);
-                        onSegment?.Invoke(chain.GetBuffer().AsSpan(before, length).ToArray());
+                        var inflatedSegment = chain.GetBuffer().AsSpan(before, length);
+                        retainSegment?.Invoke(inflatedSegment.ToArray());
+                        storeSegment?.Invoke(inflatedSegment);
                     }
                     else
                     {
+                        decoded = prefetch!.Take();
                         Require(chain.Length + decoded.Length <= int.MaxValue, "gzip-length");
                         segmentLengths?.Add(decoded.Length);
-                        onSegment!(decoded);
-                        if (mode != 0) chain.Write(decoded);
+                        if (retainSegment != null)
+                            retainSegment(MemoryMarshal.TryGetArray(decoded, out var owned)
+                                && owned.Array is { } array && array.Length == owned.Count ? array : decoded.ToArray());
+                        storeSegment?.Invoke(decoded.Span);
+                        if (mode != 0) chain.Write(decoded.Span);
                     }
                     countSum += count;
                     sizeSum += unc;
                     bool final = mode is 0 or 1;
                     if (!final && !incremental) continue;
 
-                    var memory = decoded != null && mode == 0
-                        ? decoded.AsMemory() : chain.GetBuffer().AsMemory(0, checked((int)chain.Length));
+                    ReadOnlyMemory<byte> memory = prefetched && mode == 0
+                        ? decoded : chain.GetBuffer().AsMemory(0, checked((int)chain.Length));
                     var records = new Cursor(memory);
                     int committed = 0;
                     int headerSize = idWidth + (index == 101 ? 4 : 8);
@@ -304,7 +314,7 @@ internal static class PartitionFraming
         internal const int PageCacheLength =
             (BatchBytes + (BatchSize + 1) * 32 + PagedGzipStream.PageDataLength - 1) / PagedGzipStream.PageDataLength + 1;
         private readonly List<(long Start, ReadOnlyMemory<byte> Payload)> _batch = new(BatchSize);
-        private readonly byte[]?[] _decoded = new byte[BatchSize][];
+        private readonly ReadOnlyMemory<byte>[] _decoded = new ReadOnlyMemory<byte>[BatchSize];
         private readonly string?[] _errors = new string?[BatchSize];
         private readonly ThreadLocal<InflateScratch> _scratch = new(() => new InflateScratch());
         private int _next;
@@ -319,12 +329,12 @@ internal static class PartitionFraming
             return _batch.Count != 0;
         }
 
-        internal byte[] Take()
+        internal ReadOnlyMemory<byte> Take()
         {
             int index = _next++;
             if (_errors[index] is { } error) throw new InvalidDataException(error);
-            var output = _decoded[index]!;
-            _decoded[index] = null;
+            var output = _decoded[index];
+            _decoded[index] = default;
             return output;
         }
 
@@ -382,7 +392,7 @@ internal static class PartitionFraming
                 }
                 catch (Exception exception) when (exception is InvalidDataException or SharpZipBaseException or OverflowException)
                 {
-                    _decoded[index] = null;
+                    _decoded[index] = default;
                     _errors[index] = exception.Message;
                 }
             });
@@ -408,7 +418,7 @@ internal static class PartitionFraming
             for (int i = 0; i < _batch.Count; i++)
             {
                 int length = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_batch[i].Payload.Span[^4..]));
-                _decoded[i] = result.AsSpan(position, length).ToArray();
+                _decoded[i] = result.AsMemory(position, length);
                 position += length;
             }
             return true;
