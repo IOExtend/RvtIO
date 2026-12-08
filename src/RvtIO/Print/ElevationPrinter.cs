@@ -3343,6 +3343,10 @@ public static partial class ElevationPrinter
                 {
                     if (elevationDatumBounds is { } modelBounds) left = Math.Max(left, modelBounds.X0);
                     else if (sectionAnnotationCrop is { } levelAnnotation) left = Math.Max(left, levelAnnotation.X0);
+                    else if (fineSection && sectionCrop is { } modelEdge
+                        && planeView is { ViewAnnotationCropActive: false })
+                        left = Math.Max(left, modelEdge.X0
+                            - ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale));
                 }
                 // A leader remains authored when both endpoints use the model extent.
                 if (extent is { Overrides: 0, BubbleLeader: null }) continue;

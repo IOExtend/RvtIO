@@ -10205,6 +10205,53 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    // The free end follows the model, with the head on the model extent or moved in the view.
+    [InlineData(0, 50, true)]
+    [InlineData(0x20, 50, true)]
+    // An overview section and an end saved in the view keep their own length.
+    [InlineData(0, 100, false)]
+    [InlineData(0x30, 50, false)]
+    public void Collect_EndsASavedModelLevelEndAtTheCropOfAFineSection(byte overrides, int scale, bool cropped)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -2, 5, 2, true);
+        view.ViewAnnotationCropActive = false;
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var level = new Element
+        {
+            Id = 601, Name = "Level", CategoryId = (int)BuiltInCategory.OST_Levels,
+            NativeRootClassName = "Level", TypeId = 100,
+            LevelPlane = new GridPlaneData([-40, -40, 40, 40], [0, 1, 0], [1, 0, 0], [0, 1, 0]),
+        };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0d);
+        var levelHead = new Element { Id = 110, FamilyName = "Project Level Head",
+            BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0] };
+        var document = Document(view, wall, level, levelHead);
+        document.RawData.CircularDatumHeadRadiiFeet = new Dictionary<int, double> { [110] = 0.01 };
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+        {
+            [100] = new(110, -1, LevelLineCategory: 200),
+        };
+        document.RawData.DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+        {
+            [view.Id] = new(view.Id, [-1, 0, 0],
+                new()
+                {
+                    [level.Id] = new(-20, 5, overrides, new([10, 4, 0], [10, 5, 1], [10, 6, 1]), FreeEnd3d: -40),
+                }),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: scale)!;
+
+        double margin = scale * ElevationPrinter.ModelCropDatumMarginFeetOnPaper;
+        double expected = cropped ? -1 - margin : 1 + (overrides == 0x30 ? -20 : -40);
+        var line = Assert.Contains(0d, content.NativeLevels!);
+        Assert.Equal(expected * FeetToMillimetres, line.Left, 6);
+        Assert.Equal(6 * FeetToMillimetres, line.HeadX, 6);
+    }
+
+    [Theory]
     [InlineData(10, true)]
     [InlineData(9, false)]
     public void DrawNativeDatums_UsesSavedGridLeaderInAnOverviewSection(double leaderPlane, bool drawsLeader)
