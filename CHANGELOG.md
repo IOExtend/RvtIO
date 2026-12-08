@@ -339,9 +339,19 @@ API between minor releases.
 
 - `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
   removes (three records, header, element and geometry, per element), not only the replaced records.
+- The `RvtIO` package now depends on `BouncyCastle.Cryptography`, which computes the SHA-256 of written streams with
+  bounded memory in browser builds.
+- `rvtio downgrade` reads the partition streams while it converts them and writes each converted stream straight into the
+  output, instead of holding all of them in memory.
 
 ### Fixed
 
+- `rvtio downgrade` keeps the document storage index of the source project, with its worksharing data, and converts it to
+  the target release, instead of replacing it with the index of the target profile. An index that cannot be read or
+  converted is refused (`contents-transcode-failed`).
+- `rvtio downgrade` no longer changes the release year where it is part of the last save path or the central model path.
+- `rvtio downgrade` converts records with a numeric array of more than five million items when both releases store the
+  items alike, instead of failing on the item count.
 - A family whose size tables have many rows opens in seconds: each cell of a table, and each part of a formula, was looked
   for among all the fields of the record, which could take hours.
 - Draw the building services of a shaded electrical view in front of its architectural context, as the reference does: a Fine section painted a partition over a flexible duct, a diffuser and a light fixture that stand behind it, so half of the duct and the outline of the fixture were missing. Ducts, flexible ducts, duct terminals and accessories, pipes and their fittings, mechanical and electrical equipment, electrical fixtures, lighting fixtures and lighting devices now paint over the walls, floors, ceilings and other context behind which they stand, and that context neither hides their edges nor clips them. Other views are unchanged.
