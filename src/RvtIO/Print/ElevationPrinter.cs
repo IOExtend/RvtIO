@@ -1805,8 +1805,13 @@ public static partial class ElevationPrinter
                 bool inclinedWallTop = (!cut || overviewSection && opaqueSection)
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                     && face.Normal[2] > 1e-9 && Project(face.Normal, D, 1) < -1e-9;
+                // A building service keeps the outline of a flat face however steeply the view sees it: the faces beside it
+                // are often edge-on, as around the sloped frame of a ceiling diffuser, so nothing else would draw it.
+                bool steepServiceFace = face.PlaneSurface && IsBuildingService(categoryId)
+                    && Project(face.Normal, D, 1) < -1e-9;
                 bool outline = ductCap == null
-                    && (facing > 0.5 || fineFace || inclinedWallTop || dashedSurfacePatterns.ContainsKey(points));
+                    && (facing > 0.5 || fineFace || inclinedWallTop || steepServiceFace
+                        || dashedSurfacePatterns.ContainsKey(points));
                 if (roundShaft) roundShaftFaces.Add(faces.Count);
                 if (face.PlaneSurface && Project(face.Normal, D, 1) > 1e-9) turnedAwayFaces.Add(faces.Count);
                 faces.Add((points, depth, outline));

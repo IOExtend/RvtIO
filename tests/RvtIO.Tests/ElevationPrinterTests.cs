@@ -10942,6 +10942,27 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_DuctTerminal, true, 4)]
+    // Seen from behind, the face is not drawn; other categories keep dropping a face seen this steeply.
+    [InlineData(BuiltInCategory.OST_DuctTerminal, false, 0)]
+    [InlineData(BuiltInCategory.OST_Furniture, true, 0)]
+    public void Collect_OutlinesAServiceFaceSeenSteeply(BuiltInCategory category, bool front, int outline)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        // The sloped frame of a ceiling diffuser seen from the side: its normal is nearly across the view.
+        var face = QuadWall(601, [[9, -2, 1], [9, 2, 1], [8, 2, 1.2], [8, -2, 1.2]],
+            front ? [0.196, 0, 0.981] : [-0.196, 0, 0.981], (int)category);
+        face.Geometry!.Faces[0].PlaneSurface = true;
+        var document = Document(view, face, QuadWall(602, [[6, -3, 3], [6, 3, 3], [6, 3, 5], [6, -3, 5]], [1, 0, 0]));
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(outline, content.Edges.Count(edge => edge.CategoryId == (int)category));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, false, "east", false)]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "east", true)]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "section", true)]
